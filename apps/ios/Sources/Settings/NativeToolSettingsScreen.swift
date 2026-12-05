@@ -63,6 +63,7 @@ struct NativeToolSettingsScreen: View {
     }
 
     var body: some View {
+        let search = NativeToolSearch(query: self.query)
         List {
             if (self.inventory.isLoading && !self.inventory.hasLoaded) || self.inventory.failure != nil
                 || self.inventory.notice != nil
@@ -76,7 +77,7 @@ struct NativeToolSettingsScreen: View {
             }
             if self.kind == .skills {
                 self.sections(NativeToolSection<SkillStatus>.skills(
-                    self.inventory.skills.filter { self.matchesQuery($0.name) }))
+                    search.filter(self.inventory.skills, name: \.name)), search: search)
                 { skill in
                     self.row(
                         artwork: .skill(emoji: skill.emoji),
@@ -86,7 +87,7 @@ struct NativeToolSettingsScreen: View {
                 }
             } else {
                 self.sections(NativeToolSection<NativeInstalledPlugin>.plugins(
-                    self.inventory.plugins.filter { self.matchesQuery($0.name) }))
+                    search.filter(self.inventory.plugins, name: \.name)), search: search)
                 { plugin in
                     let status = NativeToolStatus.plugin(plugin)
                     self.row(
@@ -95,11 +96,6 @@ struct NativeToolSettingsScreen: View {
                         detail: plugin.description,
                         status: status.needsAttention ? status : nil)
                 }
-            }
-            if self.inventory.hasLoaded, self.isEmpty {
-                Text(self.emptyLabel)
-                    .font(SettingsType.label)
-                    .foregroundStyle(SettingsInk.secondary)
             }
         }
         .listStyle(.insetGrouped)
@@ -123,25 +119,15 @@ struct NativeToolSettingsScreen: View {
         }
     }
 
-    private var isEmpty: Bool {
-        switch self.kind {
-        case .skills: !self.inventory.skills.contains { self.matchesQuery($0.name) }
-        case .plugins: !self.inventory.plugins.contains { self.matchesQuery($0.name) }
-        }
-    }
-
-    private var emptyLabel: LocalizedStringKey {
-        if !self.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "No matches" }
+    private func emptyLabel(for search: NativeToolSearch) -> LocalizedStringKey {
+        if !search.isEmpty { return "No matches" }
         return self.kind == .skills ? "No skills available" : "No plugins installed"
     }
 
-    private func matchesQuery(_ name: String) -> Bool {
-        let filter = self.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return filter.isEmpty || name.localizedStandardContains(filter)
-    }
-
+    @ViewBuilder
     private func sections<Item: Identifiable>(
         _ sections: [NativeToolSection<Item>],
+        search: NativeToolSearch,
         @ViewBuilder row: @escaping (Item) -> some View) -> some View where Item.ID == String
     {
         ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
@@ -160,6 +146,11 @@ struct NativeToolSettingsScreen: View {
                     SettingsFootnote("Read-only access")
                 }
             }
+        }
+        if self.inventory.hasLoaded, sections.isEmpty {
+            Text(self.emptyLabel(for: search))
+                .font(SettingsType.label)
+                .foregroundStyle(SettingsInk.secondary)
         }
     }
 

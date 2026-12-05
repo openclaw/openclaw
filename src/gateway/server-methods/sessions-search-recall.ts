@@ -26,9 +26,8 @@ import {
   withReadySessionRows,
   type SessionRowReadView,
 } from "../session-row-prepared-read.js";
-import { selectionRow } from "../session-row-projection-record.js";
+import { hasEntry, type SelectionRow } from "../session-row-projection-record.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
-import { selectUniqueSessionRow } from "../session-row-selection.js";
 import { prepareProjectedSessionSharing } from "../session-sharing.js";
 import { resolveSessionChildOwners } from "../session-utils-core.js";
 import type { GatewayClient } from "./types.js";
@@ -88,6 +87,7 @@ export async function searchRecallSessionTranscripts(params: {
     target: SessionStoreTarget,
     keys: string[],
     read: SessionRowReadView,
+    select: (key: string) => SelectionRow | undefined,
     requesterChannelScope?: ReturnType<typeof resolveSessionChannelScope>,
   ) => {
     const { cfg, policyConfig, rowContext } = read.state;
@@ -98,35 +98,31 @@ export async function searchRecallSessionTranscripts(params: {
       sandboxed: recall.sandboxed,
     });
     const restrictToSpawned = context.restrictToSpawned || recall.restrictToSpawned;
-    const guards = [
-      context,
-      ...(recall.visibility
-        ? [
-            {
-              ...context,
-              sessionVisibility: recall.visibility,
-              mainSessionKey: recall.mainSessionKey,
-              a2aPolicy: createAgentToAgentPolicy({
-                tools: { agentToAgent: recall.agentToAgent },
-              }),
-            },
-          ]
-        : []),
-    ].map((policy) =>
+    const checker = (
+      visibility: typeof context.sessionVisibility,
+      mainSessionKey: string | undefined,
+      a2aPolicy: typeof context.a2aPolicy,
+    ) =>
       createSessionVisibilityRowChecker({
         action: "history",
         defaultAgentId: recall.requesterAgentId,
         requesterAgentId: recall.requesterAgentId,
         requesterSessionKey: context.effectiveRequesterKey,
-        mainSessionKey: policy.mainSessionKey,
-        visibility: policy.sessionVisibility,
-        a2aPolicy: policy.a2aPolicy,
+        mainSessionKey,
+        visibility,
+        a2aPolicy,
         requesterChannelScope,
-      }),
-    );
+      });
+    const current = checker(context.sessionVisibility, context.mainSessionKey, context.a2aPolicy);
+    const requested = recall.visibility
+      ? checker(
+          recall.visibility,
+          recall.mainSessionKey,
+          createAgentToAgentPolicy({ tools: { agentToAgent: recall.agentToAgent } }),
+        )
+      : undefined;
     const now = Date.now();
     const subagentRuns = rowContext.subagentRuns.atTime(now);
-    const scope = projection.state.scope({});
     const sharing =
       params.client === undefined
         ? undefined
@@ -155,10 +151,7 @@ export async function searchRecallSessionTranscripts(params: {
       // Global has no agent prefix: authorize the physical transcript owner, not
       // another store's federated copy of the same sentinel.
       const physical = key === "global" ? projection.capture({ ...target, key }) : undefined;
-      const row =
-        key === "global"
-          ? physical && selectionRow(physical)
-          : selectUniqueSessionRow(cfg, scope, projection.selectEntries({ key, sortBy: null }));
+      const row = key === "global" ? (hasEntry(physical) ? physical : undefined) : select(key);
       if (
         !row ||
         row.entry.incognito ||
@@ -181,15 +174,13 @@ export async function searchRecallSessionTranscripts(params: {
       ) {
         return false;
       }
-      return guards.every(
-        (guard) =>
-          guard.check({
-            key,
-            agentId: row.agentId,
-            childOwnerSessionKeys,
-            channelScope: channelScopeFor(row),
-          }).allowed,
-      );
+      const facts = {
+        key,
+        agentId: row.agentId,
+        childOwnerSessionKeys,
+        channelScope: channelScopeFor(row),
+      };
+      return current.check(facts).allowed && requested?.check(facts).allowed !== false;
     });
   };
   const targetIdentity = (target: SessionStoreTarget, key: string) =>
@@ -251,7 +242,9 @@ export async function searchRecallSessionTranscripts(params: {
                 )
               : keys.map(() => false);
           }
-          const allowed = authorize(target, keys, read, requester?.channelScope);
+          const allowed = projection.withExactEntrySelection((select) =>
+            authorize(target, keys, read, select, requester?.channelScope),
+          );
           if (recall.visibility === "channel") {
             for (const [index, key] of keys.entries()) {
               if (!allowed[index]) {
@@ -298,28 +291,30 @@ export async function searchRecallSessionTranscripts(params: {
         if (revision !== projection.sharingRevision) {
           return false;
         }
-        const requesterCurrent = recall.visibility !== "channel" || requesterRetained(read);
-        const current = requesterCurrent
-          ? pages.flatMap(({ target, page }) => {
-              if (recall.visibility !== "channel") {
-                const visible = authorize(
-                  target,
-                  page.hits.map((hit) => hit.sessionKey),
-                  read,
-                );
-                return visible.every(Boolean) ? [{ page }] : [];
-              }
-              const hits = page.hits.filter((hit) =>
-                targetRetained(target, hit.sessionKey, hit.sessionId, read),
-              );
-              // Counts and flags describe the whole worker page. Withhold them when rows drop.
-              const authorizedPage: typeof page =
-                hits.length === page.hits.length
-                  ? page
-                  : { hits, indexing: false, truncated: false };
-              return [{ page: authorizedPage }];
-            })
-          : [];
+        const current = projection.withExactEntrySelection((select) => {
+          if (recall.visibility !== "channel") {
+            return pages.filter(({ target, page }) =>
+              authorize(
+                target,
+                page.hits.map((hit) => hit.sessionKey),
+                read,
+                select,
+              ).every(Boolean),
+            );
+          }
+          if (!requesterRetained(read)) {
+            return [];
+          }
+          return pages.map(({ target, page }) => {
+            const hits = page.hits.filter((hit) =>
+              targetRetained(target, hit.sessionKey, hit.sessionId, read),
+            );
+            // Counts and flags describe the whole worker page. Withhold them when rows drop.
+            const authorizedPage: typeof page =
+              hits.length === page.hits.length ? page : { hits, indexing: false, truncated: false };
+            return { page: authorizedPage };
+          });
+        });
         if (revision !== projection.sharingRevision) {
           return false;
         }

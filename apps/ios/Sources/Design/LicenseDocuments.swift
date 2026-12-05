@@ -11,12 +11,21 @@ struct LicenseDocument: Identifiable {
 enum LicenseDocumentLoader {
     static let directoryName = "Licenses"
 
-    static func bundledDocuments(bundle: Bundle = .main) -> [LicenseDocument] {
-        guard let resourceURL = bundle.resourceURL else { return [] }
-        return self.documents(in: resourceURL.appendingPathComponent(self.directoryName, isDirectory: true))
+    /// The installed bundle is immutable. Keep its text, but sort for the current locale on every visit.
+    private static let bundledContents: [LicenseDocument] = {
+        guard let resourceURL = Bundle.main.resourceURL else { return [] }
+        return readDocuments(in: resourceURL.appendingPathComponent(directoryName, isDirectory: true))
+    }()
+
+    static func bundledDocuments() -> [LicenseDocument] {
+        self.sorted(self.bundledContents)
     }
 
     static func documents(in directoryURL: URL) -> [LicenseDocument] {
+        self.sorted(self.readDocuments(in: directoryURL))
+    }
+
+    private static func readDocuments(in directoryURL: URL) -> [LicenseDocument] {
         let fileManager = FileManager.default
         guard let urls = try? fileManager.contentsOfDirectory(
             at: directoryURL,
@@ -26,7 +35,11 @@ enum LicenseDocumentLoader {
             return []
         }
 
-        return urls.compactMap(self.document(from:)).sorted { lhs, rhs in
+        return urls.compactMap(self.document(from:))
+    }
+
+    private static func sorted(_ documents: [LicenseDocument]) -> [LicenseDocument] {
+        documents.sorted { lhs, rhs in
             let titleComparison = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
             if titleComparison == .orderedSame {
                 return lhs.filename.localizedCaseInsensitiveCompare(rhs.filename) == .orderedAscending

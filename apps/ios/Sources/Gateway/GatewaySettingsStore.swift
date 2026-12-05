@@ -231,7 +231,7 @@ enum GatewaySettingsStore {
         let account = self.customHeadersAccount(stableID: stableID)
         let legacyAccount = self.legacyCustomHeadersAccount(stableID: stableID)
         let canonicalJSON = GenericPasswordKeychainStore.loadString(service: service, account: account)
-        let legacyJSON = self.canSafelyReadLegacyRawStorageKey(stableID)
+        let legacyJSON = canonicalJSON == nil && self.canSafelyReadLegacyRawStorageKey(stableID)
             ? GenericPasswordKeychainStore.loadString(service: service, account: legacyAccount)
             : nil
         guard let json = canonicalJSON ?? legacyJSON,

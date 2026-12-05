@@ -9,10 +9,14 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeMediaExecutionProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
-import { normalizeBaseUrl } from "../agents/provider-request-config.js";
+import {
+  mergeProviderRequestHeaders,
+  normalizeBaseUrl,
+} from "../agents/provider-request-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { assertSecretInputResolved } from "../config/types.secrets.js";
 import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
@@ -104,10 +108,22 @@ export function resolveImageRequestEndpoint(
   if (!baseUrl) {
     return undefined;
   }
-  return {
-    baseUrl,
-    headers: { ...(baseUrl === imageBaseUrl ? config?.headers : undefined), ...entry?.headers },
-  };
+  const image = baseUrl === imageBaseUrl ? config : undefined;
+  const selected = mergeProviderRequestHeaders(
+    image?.headers,
+    image?.request?.headers,
+    entry?.headers,
+    entry?.request?.headers,
+  );
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(selected ?? {})) {
+    if (typeof value === "string") {
+      headers[name] = value;
+    } else {
+      assertSecretInputResolved({ value, path: `request.headers.${name}` });
+    }
+  }
+  return { baseUrl, headers };
 }
 
 function resolveMaxChars(params: MediaEntryRunParams): number | undefined {
