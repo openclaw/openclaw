@@ -494,16 +494,16 @@ describe("createImageGenerateTool", () => {
     expect(createImageGenerateTool({ config: {} })).toBeNull();
   });
 
-  it("tells agents how to request transparent OpenAI backgrounds", () => {
+  it("describes reference images and transparent OpenAI backgrounds", () => {
     vi.stubEnv("OPENAI_API_KEY", "openai-key");
     stubImageGenerationProviders();
 
     const tool = requireImageGenerateTool(createImageGenerateTool({ config: {} }));
 
-    expect(tool.description).toContain("outputFormat png|webp");
-    expect(tool.description).toContain('background="transparent"');
-    expect(tool.description).toContain("openai.background");
-    expect(tool.description).toContain("gpt-image-1.5");
+    expect(tool.description).toContain("Use image for one reference or images for multiple");
+    expect(tool.description).toContain(
+      'Transparent: outputFormat png|webp + background="transparent"; OpenAI also openai.background, default gpt-image-1.5.',
+    );
     expect(JSON.stringify(tool.parameters)).toContain("openai/gpt-image-1.5");
   });
 
