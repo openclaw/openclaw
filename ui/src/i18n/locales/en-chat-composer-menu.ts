@@ -35,7 +35,7 @@ const catalog = {
         serverStartFailed: "{name} couldn't start.",
         noServers: "No MCP servers yet. Add one to give the agent new tools.",
         pluginSettingsRestricted: "Plugin settings aren’t available for this account.",
-        pluginSettingsUnavailable: "Plugin settings are unavailable.",
+        pluginSettingsUnavailable: "The MCP server list isn’t available.",
         skills: "Skills",
         connectors: "Plugins",
         webSearch: "Web search",

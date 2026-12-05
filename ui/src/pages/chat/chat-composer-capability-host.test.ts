@@ -304,9 +304,9 @@ describe("ChatComposerCapabilityHost", () => {
     await expectMessage("Loading…");
 
     context.runtimeConfig.state.configLoading = false;
-    context.runtimeConfig.state.lastError = "Read failed";
+    context.runtimeConfig.state.configSnapshot = { config: {}, runtimeConfig: null };
     refresh();
-    await expectMessage("Plugin settings are unavailable.");
+    await expectMessage("The MCP server list isn’t available.");
 
     context.runtimeConfig.state.configSnapshot = { runtimeConfig: {} };
     refresh();
