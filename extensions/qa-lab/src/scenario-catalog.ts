@@ -97,6 +97,7 @@ const qaFlowScenarioExecutionSchema = z
         message: "scenario execution channel ids must be unique",
       })
       .optional(),
+    expectedUpdateOutcome: z.enum(["activation", "preparation", "rollback"]).optional(),
     suiteIsolation: z.literal("isolated").optional(),
     isolationReason: z.string().trim().min(1).optional(),
     transportPolicy: qaScenarioTransportPolicySchema.optional(),
