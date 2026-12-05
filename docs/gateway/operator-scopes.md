@@ -71,10 +71,9 @@ the connection must hold `operator.admin`. The deployment-level
 The **Owner** field under **Agent** shows the human responsible for an automation.
 Its current human owner or an administrator can select another existing profile.
 Transferring ownership pauses the automation, cancels any active occurrence, and
-retires captured credentials and operator authority; it does not lend the previous
-owner's account to the recipient.
-The recipient must select an available inference account or recapture runtime
-authority before resuming model execution.
+retires captured operator authority. Model execution uses the owning agent's
+normal credentials or the automation's explicit `model@profile` pin.
+The recipient must recapture runtime authority when required before resuming model execution.
 Existing jobs inherit a human owner from trusted creator provenance when available.
 Jobs without that provenance remain administrator-managed.
 
@@ -1002,8 +1001,8 @@ file tools, an unavailable sandbox backend or failed provisioning is an error,
 not a fallback to the Gateway or a node. `/elevated`, `exec` host overrides, and
 configured host targets do not bypass that exec-tool policy. Direct messages and
 side questions keep the session's requirement when their sandbox mode is
-classified under a per-sender key, the chat bash command (`!`, `/bash`) is
-refused, and automation scripts of a child of a required session do not run.
+classified under a per-sender key, the chat bash command (`!`, `/bash`) runs in
+the session's sandbox, and automation scripts of a child of a required session do not run.
 This is not a restriction on every execution path available to the role.
 
 By default, the agent's managed GitHub identity is not injected into sandboxed

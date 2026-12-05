@@ -125,6 +125,7 @@ export type ProjectedLifecycleCommitResult = {
   removedSessionKeys: string[];
   pendingArchives: boolean;
   progressCardResetKeys?: string[];
+  publicShareRevokedKeys?: string[];
   projectionReconcileSessionIds?: string[];
 };
 

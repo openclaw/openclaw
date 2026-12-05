@@ -128,7 +128,6 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
         callerScope,
         { client, context, signal, hasCurrentClientAuthority },
         cfg,
-        true,
       );
     } catch (err) {
       respondInvalidCronParams(respond, "cron.bind", formatErrorMessage(err));

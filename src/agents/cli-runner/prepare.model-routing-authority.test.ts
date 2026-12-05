@@ -6,6 +6,7 @@ import type { ExecutionDecisionWork } from "../../audit/execution-decision-work.
 import { configureExecutionIdentityAdmissionSink } from "../../audit/execution-identity-admission.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CliBackendPlugin } from "../../plugins/cli-backend.types.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
@@ -26,6 +27,7 @@ import {
 } from "../context-cache.js";
 import { resetContextWindowCacheForTest } from "../context.test-support.js";
 import { prepareOperatorModelPolicy } from "../operator-model-policy.js";
+import { resolveCliChildEnv } from "./execution-env.js";
 import { mockCliMcpPreparation } from "./prepare-mcp.test-support.js";
 import { prepareCliRunContext } from "./prepare.js";
 import {
@@ -117,8 +119,8 @@ describe("CLI model-routing receipt authority", () => {
     await fixture.cleanup();
   });
 
-  it.each(["native", "selected", "automatic"] as const)(
-    "keeps scheduled CLI credentials under their recorded owner (%s)",
+  it.each(["native", "session-reminder", "selected", "automatic"] as const)(
+    "keeps host provider credentials out of a scheduled run on the CLI's own login (%s)",
     async (kind) => {
       const agentDir = path.join(fixture.session.dir, "credential-owner");
       const profileId = "test-cli:current";
@@ -131,7 +133,6 @@ describe("CLI model-routing receipt authority", () => {
           },
         ],
       });
-      const prepareExecution = vi.fn(async () => undefined);
       cliBackendsTesting.setDepsForTest({
         resolvePluginSetupCliBackend: () => undefined,
         resolveRuntimeCliBackends: () => [
@@ -139,23 +140,35 @@ describe("CLI model-routing receipt authority", () => {
             ...buildDefaultTestCliBackend(),
             authEpochMode: "profile-only",
             autoSelectAuthProfile: kind === "automatic",
-            prepareExecution,
+            prepareExecution: vi.fn(async () => undefined),
           },
         ],
       });
-      const prepared = fixture.prepare({
-        agentDir,
-        trigger: "cron",
-        nativeAuthOnly: true,
-        ...(kind === "selected" ? { authProfileId: profileId } : {}),
+      await withEnvAsync({ ANTHROPIC_API_KEY: "synthetic-host-key" }, async () => {
+        const prepared = await fixture.prepare({
+          agentDir,
+          trigger: "cron",
+          ...(kind === "selected" ? { authProfileId: profileId } : {}),
+          ...(kind === "session-reminder" ? { followsSessionAccount: true } : {}),
+        });
+        const { env } = resolveCliChildEnv(prepared.preparedBackend, prepared.params);
+        if (kind === "native") {
+          // No stored profile: the CLI's own login, without the host's provider key.
+          expect(prepared.effectiveAuthProfileId).toBeUndefined();
+          expect(prepared.params.nativeAuthOnly).toBe(true);
+          expect(env).not.toHaveProperty("ANTHROPIC_API_KEY");
+        } else if (kind === "session-reminder") {
+          // A reminder that follows its session's own account keeps the host environment.
+          expect(prepared.effectiveAuthProfileId).toBeUndefined();
+          expect(prepared.params.nativeAuthOnly).toBeUndefined();
+          expect(env.ANTHROPIC_API_KEY).toBe("synthetic-host-key");
+        } else {
+          // A selected stored profile is forwarded like a chat turn.
+          expect(prepared.effectiveAuthProfileId).toBe(profileId);
+          expect(prepared.params.nativeAuthOnly).toBeUndefined();
+          expect(env.ANTHROPIC_API_KEY).toBe("synthetic-host-key");
+        }
       });
-      if (kind === "native") {
-        expect((await prepared).effectiveAuthProfileId).toBeUndefined();
-        expect(prepareExecution).toHaveBeenCalledOnce();
-      } else {
-        await expect(prepared).rejects.toThrow("Automation has no recorded inference account");
-        expect(prepareExecution).not.toHaveBeenCalled();
-      }
     },
   );
 

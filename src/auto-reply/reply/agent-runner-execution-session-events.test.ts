@@ -6,9 +6,8 @@ import {
 } from "../../../test/helpers/promise.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
-import * as cronInference from "../../cron/run-inference.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
-import type { CronAgentExecutionPhaseUpdate } from "../../cron/types.js";
+import type { CronAgentExecutionPhaseUpdate, CronStoredJob } from "../../cron/types.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
 import {
@@ -230,6 +229,48 @@ describe("ordinary session event execution", () => {
     },
   );
 
+  const reminder: Partial<CronStoredJob> = {
+    sessionTarget: "main",
+    systemEventAccount: "session",
+    payload: { kind: "systemEvent", text: "Remember the standup" },
+  };
+  it.each([
+    { label: "main-session reminder", job: reminder, follows: true },
+    { label: "session agent turn", job: {}, follows: false },
+    {
+      label: "reminder with an older explicit pin",
+      job: {
+        ...reminder,
+        inferenceBinding: { source: "user", provider: "anthropic", profileId: "anthropic:work" },
+      },
+      follows: false,
+    },
+    {
+      label: "reminder on native runtime authority",
+      job: { ...reminder, runtimeAuthorityRecoveryRequired: true as const },
+      follows: false,
+    },
+  ])(
+    "tells the CLI runner whether a scheduled turn follows its session's account ($label)",
+    async ({ job, follows }) => {
+      const followupRun = createFollowupRun();
+      const automation = createScheduledAutomation();
+      Object.assign(automation.job, job);
+      followupRun.run.scheduledAutomation = automation;
+      useCliFallback(followupRun);
+      const seen: RunCliAgentParams[] = [];
+      state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
+        seen.push(params);
+        return { payloads: [{ text: "done" }], meta: {} };
+      });
+
+      await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.followsSessionAccount).toBe(follows);
+    },
+  );
+
   it("captures a structured result and binds the scheduled grant to the policy session", async () => {
     const runId = "automation-result-capture";
     const policySessionKey = "agent:main:irc:default:direct:alice";
@@ -322,194 +363,6 @@ describe("ordinary session event execution", () => {
       ).toEqual(expected);
     },
   );
-
-  it.each([
-    { runtime: "embedded", revoke: false },
-    { runtime: "cli", revoke: false },
-    { runtime: "cli", revoke: true },
-  ] as const)(
-    "keeps scheduled credential authority through $runtime execution (revoked=$revoke)",
-    async ({ runtime, revoke }) => {
-      const automation = createScheduledAutomation();
-      const authRequirement = runtime === "cli" ? ("subscription" as const) : ("api-key" as const);
-      automation.job.inferenceBinding = {
-        version: 1,
-        provider: runtime === "cli" ? "claude-cli" : "anthropic",
-        profileId: "scheduled-profile",
-        authorizationId: "a".repeat(64),
-        authRequirement,
-        source: "auto",
-      };
-      const followupRun = createFollowupRun({
-        scheduledAutomation: automation,
-        authProfileId: "destination-profile",
-        authProfileIdSource: "user",
-      });
-      let retired = false;
-      const assertCurrent = vi.fn(() => {
-        if (retired) {
-          throw new Error("scheduled credential retired");
-        }
-      });
-      const dispose = vi.fn();
-      const assertCandidate = vi.fn();
-      const onSuccessfulAuthProfile = vi.fn();
-      const authProfileBinding = {
-        profileId: "scheduled-profile",
-        authRequirement,
-        assertCurrent,
-        revalidate: async () => {},
-      };
-      using acquire = vi.spyOn(cronInference, "prepareCronRunInference");
-      acquire.mockResolvedValue({
-        runParams: () => ({
-          authProfileId: "scheduled-profile",
-          authProfileIdSource: "auto",
-          authProfileBinding,
-          allowAuthProfileFallback: false,
-          onSuccessfulAuthProfile,
-        }),
-        runtimeSessionEntry: (entry) => entry,
-        assertCandidate,
-        assertCurrent: () => assertCurrent(),
-        resolveCliAuthProfile: vi.fn(async () => "scheduled-profile"),
-        dispose,
-      });
-      const settle = vi.fn(async () => {
-        expect(dispose).not.toHaveBeenCalled();
-      });
-      if (runtime === "cli") {
-        useCliFallback(followupRun);
-        state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
-          expect(params.authProfileId).toBe("scheduled-profile");
-          expect(params.assertCurrent).toBeTypeOf("function");
-          params.assertCurrent?.();
-          retired = revoke;
-          // The CLI owner rechecks after awaited preparation.
-          params.assertCurrent?.();
-          return { payloads: [{ text: "done" }], meta: {} };
-        });
-      } else {
-        state.runEmbeddedAgentMock.mockImplementationOnce(
-          async (params: RunEmbeddedAgentInternalParams) => {
-            expect(params.authProfileId).toBe("scheduled-profile");
-            expect(params.authProfileIdSource).toBe("auto");
-            expect(params.authProfileBinding).toBe(authProfileBinding);
-            expect(params.allowAuthProfileFallback).toBe(false);
-            params.onSuccessfulAuthProfile?.("scheduled-profile");
-            params.onDeferredLifecycleOwner?.({
-              complete: settle,
-              discard: vi.fn(),
-              beginRetryWait: vi.fn(),
-            });
-            expect(dispose).not.toHaveBeenCalled();
-            return { payloads: [{ text: "done" }], meta: {} };
-          },
-        );
-      }
-      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
-      expect(result.outcome).toMatchObject(
-        revoke ? { kind: "rejected" } : { kind: "settled", status: "ok" },
-      );
-      if (runtime === "cli") {
-        expect(assertCurrent).toHaveBeenCalledTimes(2);
-      } else {
-        expect(assertCandidate).toHaveBeenCalledWith("anthropic", false);
-        expect(onSuccessfulAuthProfile).toHaveBeenCalledExactlyOnceWith("scheduled-profile");
-        expect(settle).toHaveBeenCalledOnce();
-      }
-      expect(dispose).toHaveBeenCalledOnce();
-    },
-  );
-
-  it("lets a cross-provider CLI fallback select its own account, not the recorded one", async () => {
-    const automation = createScheduledAutomation();
-    automation.job.inferenceBinding = {
-      version: 1,
-      provider: "openai",
-      profileId: "openai:primary",
-      authorizationId: "a".repeat(64),
-      authRequirement: "api-key",
-      source: "user",
-    };
-    // Admission selects the recorded account for the run; the CLI fallback is on another provider.
-    const followupRun = createFollowupRun({
-      scheduledAutomation: automation,
-      authProfileId: "openai:primary",
-      authProfileIdSource: "user",
-    });
-    useCliFallback(followupRun);
-    using acquire = vi.spyOn(cronInference, "prepareCronRunInference");
-    acquire.mockResolvedValue({
-      runParams: () => ({
-        scheduledLiveProviderAuth: true,
-        authProfileId: undefined,
-        authProfileIdSource: undefined,
-      }),
-      runtimeSessionEntry: (entry) => entry,
-      assertCandidate: vi.fn(),
-      assertCurrent: vi.fn(),
-      resolveCliAuthProfile: async (provider, _recorded, live) => {
-        expect(provider).toBe("claude-cli");
-        return await live();
-      },
-      dispose: vi.fn(),
-    });
-    state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
-      // The recorded openai account never reaches the Claude CLI selection.
-      expect(params.authProfileId).not.toBe("openai:primary");
-      return { payloads: [{ text: "done" }], meta: {} };
-    });
-
-    const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
-
-    expect(result.outcome, JSON.stringify(result.outcome)).toMatchObject({
-      kind: "settled",
-      status: "ok",
-    });
-    expect(state.runCliAgentMock).toHaveBeenCalledOnce();
-  });
-
-  it("resolves a session job's candidates on its captured runtime, not the row's override", async () => {
-    const automation = createScheduledAutomation();
-    automation.job.inferenceBinding = {
-      version: 1,
-      provider: "anthropic",
-      profileId: "scheduled-profile",
-      authorizationId: "a".repeat(64),
-      authRequirement: "api-key",
-      source: "auto",
-      runtime: "openclaw",
-    };
-    const followupRun = createFollowupRun({ scheduledAutomation: automation });
-    const rowEntry = { sessionId: "row", updatedAt: 1, agentRuntimeOverride: "claude-cli" };
-    const runtimeSessionEntry = vi.fn(() => ({ agentRuntimeOverride: "openclaw" }));
-    const assertCandidate = vi.fn();
-    using acquire = vi.spyOn(cronInference, "prepareCronRunInference");
-    acquire.mockResolvedValue({
-      runParams: () => ({
-        authProfileId: "scheduled-profile",
-        authProfileIdSource: "auto",
-        allowAuthProfileFallback: false,
-      }),
-      runtimeSessionEntry,
-      assertCandidate,
-      assertCurrent: vi.fn(),
-      resolveCliAuthProfile: vi.fn(async () => "scheduled-profile"),
-      dispose: vi.fn(),
-    });
-    state.runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
-
-    const result = await executeAgentTurn({
-      ...createMinimalRunAgentTurnParams({ followupRun }),
-      getActiveSessionEntry: () => rowEntry,
-    });
-
-    expect(result.outcome).toMatchObject({ kind: "settled", status: "ok" });
-    expect(runtimeSessionEntry).toHaveBeenCalledWith(rowEntry, "anthropic");
-    expect(assertCandidate).toHaveBeenCalledWith("anthropic", false, "openclaw");
-    expect(state.runCliAgentMock).not.toHaveBeenCalled();
-  });
 
   it.for([
     { runtime: "embedded", outcome: "start" },

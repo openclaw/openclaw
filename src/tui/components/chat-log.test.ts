@@ -60,6 +60,13 @@ describe("ChatLog", () => {
     expect(output).not.toContain(rawText);
   });
 
+  it("retires finalized requester text while preserving unrelated replies", () => {
+    chatLog.finalizeAssistant("synthetic-private-code", "private-run");
+    chatLog.finalizeAssistant("Other reply.", "other-run");
+    chatLog.retireAssistantDisplay("private-run", "Setup code: [redacted]");
+    expectText(render(), ["Setup code: [redacted]", "Other reply."], ["synthetic-private-code"]);
+  });
+
   it("does not coalesce distinct raw system messages that sanitize identically", () => {
     chatLog.addSystem("\x1b[?7776h", { coalesceConsecutive: true });
     chatLog.addSystem("\u009b777;888H", { coalesceConsecutive: true });
