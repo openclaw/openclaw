@@ -11,7 +11,7 @@ import { captureSubagentControllerInputRetirement } from "./subagent-controller-
 import { resolveRequesterDeliveryOutcome } from "./subagent-delivery-state.js";
 import type { SubagentLifecycleWakeContext } from "./subagent-registry-lifecycle-context.js";
 import { assertSubagentRegistryWriteSourceCurrent } from "./subagent-registry-persistence.js";
-import { listSubagentRunsForRequester } from "./subagent-registry-read.js";
+import { hasRequesterWakeForRun, listSubagentRunsForRequester } from "./subagent-registry-read.js";
 import type { RequesterSettleWakeState, SubagentRunRecord } from "./subagent-registry.types.js";
 import { sameRequesterSettleRunIdentity } from "./subagent-requester-settle-identity.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -214,7 +214,7 @@ export function createRequesterWakeSettlement(params: {
           !listSubagentRunsForRequester(requester.requesterSessionKey, {
             requesterAgentId: requester.requesterAgentId,
             requesterStorePath: requester.requesterStorePath ?? null,
-          }).some((child) => child.requesterSettleWake?.requesterRunId === runId)
+          }).some((child) => hasRequesterWakeForRun(child, runId))
         ) {
           // A newer turn, reset, or Stop cannot inherit this batch's terminal.
           await persistGatewaySessionLifecycleEvent({
