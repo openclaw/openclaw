@@ -1117,6 +1117,8 @@ When a reply fails and its thread notice is unavailable, the card above the comp
   <Accordion title="Voice dictation">
     Once dictation starts, it keeps recording when you move the pointer away, switch browser tabs or applications, or minimize the browser. You can read reference material while speaking without splitting the recording. Use **Stop and keep text** to finish and keep the transcript in your draft, or **Escape** to discard it. Switching away does not send a message.
 
+    On mobile, the microphone button becomes **Stop and keep text** while you dictate. When a reply is running and the composer is empty, the same button shows **Stop generating** instead. If Talk is available, choose **Tap to talk** from the microphone menu beside it.
+
     The microphone stays active while the page is in the background. Closing or reloading the page, changing the conversation or draft, and microphone or connection failures can still end capture. Browsers and operating systems may suspend background capture, especially on mobile or when the device locks; OpenClaw does not keep the device awake or restart recording automatically.
 
   </Accordion>

@@ -1,6 +1,11 @@
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import { containsComposed, registryFor } from "../../../components/overlay-registry.ts";
-import { composerInputElement, focusComposerInput } from "../../../lib/composer-input.ts";
+import { isAndroidBrowserPlatform } from "../../../lib/browser-platform.ts";
+import {
+  composerInputElement,
+  focusComposerInput,
+  preserveComposerActionTarget,
+} from "../../../lib/composer-input.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { createMediaQuery } from "../../../lib/reactive/platform.ts";
 import { adjustTextareaHeight } from "./chat-composer-dom.ts";
@@ -202,6 +207,14 @@ export function createComposerMobileInteraction(
           }
           pointerOrigin = origin;
           setKeyboardNavigation(false);
+          // Android can dismiss the keyboard before the compatibility mousedown.
+          if (
+            event.pointerType === "touch" &&
+            isAndroidBrowserPlatform() &&
+            insideComposer(origin instanceof Node ? origin : null)
+          ) {
+            preserveComposerActionTarget(event);
+          }
           // Focus during the tap, before expansion moves the native hit target.
           // iOS needs this user gesture to open the software keyboard.
           if (

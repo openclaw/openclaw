@@ -64,6 +64,23 @@ export function focusComposerInput(
 export function composerInputHasFocus(input: HTMLTextAreaElement | null | undefined) {
   return Boolean(input && composerInputElement(input).contains(input.ownerDocument.activeElement));
 }
+export function preserveComposerActionTarget(event: MouseEvent) {
+  const footer =
+    event.target instanceof Element && event.target.closest(".agent-chat__composer-footer");
+  // The focused input row and its footer are siblings, as in the inset rule.
+  // Cancelling touch pointerdown can suppress the click in WebKit.
+  if (
+    event.button === 0 &&
+    event.target instanceof Element &&
+    event.target.closest(".chat-send-btn") &&
+    footer &&
+    footer.matches(
+      ":is(.agent-chat__input--chat, [data-ipad-browser]) :is(.agent-chat__composer-input-row, .cmd-palette__entry):focus-within ~ *",
+    )
+  ) {
+    event.preventDefault();
+  }
+}
 export function selectComposerInput(
   input: HTMLTextAreaElement | null | undefined,
   start: number,
