@@ -164,6 +164,9 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
       reduceSafePrefix(emitted, limit, limit, output);
       return;
     }
+    if (heldBacktickStart !== undefined && endedBlankBlock) {
+      holdStart ??= emitted;
+    }
     if (holdStart !== undefined || emitted >= limit) {
       return;
     }
@@ -177,7 +180,7 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
       let special = -1;
       for (let index = emitted; index < limit; index += 1) {
         const char = scanSource.charAt(index - scanOffset);
-        if (char === "<" || char === "`") {
+        if (char === "<" || (char === "`" && heldBacktickStart === undefined)) {
           special = index;
           break;
         }
@@ -185,6 +188,11 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
       const end = special === -1 ? limit : special;
       if (special !== -1 && source.charAt(special) === "`") {
         heldBacktickStart = special;
+        // Once the bounded ownership parse is spent, retain the delimiter for a
+        // future tag. Markdown cannot change the lane of intervening plain text.
+        if (nonFinalFullParses > 0 && !endedBlankBlock) {
+          continue;
+        }
         holdStart = emitted;
         return;
       }
@@ -210,6 +218,9 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
       holdStart = special;
       if (parsed.kind === "pending") {
         startPendingTagProbe(special, limit);
+        return;
+      }
+      if (heldBacktickStart !== undefined) {
         return;
       }
 
@@ -382,7 +393,9 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
     if (pendingTagProbe?.resolved && holdStart !== undefined) {
       pendingTagProbe = undefined;
       holdStart = undefined;
-      heldBacktickStart = undefined;
+      if (heldBacktickStart !== undefined && heldBacktickStart >= emitted) {
+        heldBacktickStart = undefined;
+      }
     }
     const output: ReasoningTagTextDelta[] = [];
     if (final) {
@@ -499,6 +512,8 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
               if (stableTagSuffix) {
                 fastPathCodeSafe = true;
                 fastPathCheckedThrough = processEnd;
+              }
+              if (stableTagSuffix || source.charAt(processEnd) === "`") {
                 emitSafePrefix(source.length, output);
               }
             }
