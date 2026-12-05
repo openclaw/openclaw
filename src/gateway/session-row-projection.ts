@@ -416,6 +416,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       context: metadata.current,
       subagentInputs: metadata.subagentInputs,
       gatewayContext: params.context,
+      physicalPaths: scope.physicalPaths,
       placementFactsReader: placementFacts,
       links,
       readSourceEntry: (key) => readSourceEntry(row, key, databaseFacts !== undefined),
@@ -564,7 +565,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     recents.dispose();
     archive.clear();
   }
-  const selectEntries = rowScope.createSessionRowEntrySelector({
+  const entrySelection = rowScope.createSessionRowEntrySelector({
     isActive: () => !disposed,
     runAsOwner: inOwnerContext,
     prepare: prepareRead,
@@ -572,6 +573,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       cfg,
       scope,
       byAgent,
+      byKey,
       byParent,
       rows,
       dirty,
@@ -704,7 +706,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       };
     },
     isCurrent,
-    selectEntries,
+    ...entrySelection,
     projectRecentCandidates: recents.candidates,
     listCreatedActors: (): ReturnType<typeof creators.list> =>
       creators.list(() => projection.state.scope({}).paths, matching),

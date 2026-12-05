@@ -28,7 +28,7 @@ This page lists every configuration knob for OpenClaw memory search. For concept
   </Card>
 </CardGroup>
 
-All shared memory settings live under top-level `memory` in `openclaw.json`. Search defaults use `memory.search`; per-agent search overrides use `agents.entries.*.memory.search`.
+In `openclaw.json`, `memory` holds shared settings. `agents.entries.*.memory.search` overrides `memory.search`; switching providers uses the new provider's model defaults.
 
 <Note>
 For the recommended personal-agent workflow, use
@@ -445,9 +445,9 @@ The error shows the server origin and `/api/tags`, not credentials or private pr
     }
     ```
 
-    OpenClaw checks every returned vector against the requested size. When an endpoint returns a different size, the request fails with `expected <requested> dimensions, got <returned>` instead of storing those vectors under the requested size. The failure is not retried or split into smaller batches. Some servers ignore `dimensions` and always return the model's native size; for those, remove `outputDimensionality` or use a runtime that honors it. The managed `local` and native `ollama` providers instead truncate the native vector to the requested size and L2-normalize it locally. Use a model that supports this projection; requesting more dimensions than the model returns fails.
+    These endpoints must return vectors of the requested size. Otherwise OpenClaw fails with `expected <requested> dimensions, got <returned>` without storing them, retrying, or splitting the batch. If the server ignores `dimensions`, omit the setting for native vectors or use a runtime that honors it. The `local` and `ollama` providers truncate and L2-normalize native vectors instead. Use a model that supports this projection; requests above its native size fail.
 
-    `outputDimensionality` is part of the index identity. After changing or removing it, rebuild with `openclaw memory index --force --agent <id>`. Also rebuild existing managed-local indexes if they were created with `outputDimensionality` but still contain native-size vectors.
+    The `lmstudio` provider warns at initialization and keeps native vectors; changing or removing the setting needs no rebuild. For providers that apply `outputDimensionality`, it changes index identity: rebuild with `openclaw memory index --force --agent <id>` after changing or removing it. Also rebuild managed-local indexes that kept native vectors despite this setting.
 
   </Accordion>
   <Accordion title="Bedrock">

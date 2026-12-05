@@ -1,7 +1,10 @@
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readUsageOverviewBatch } from "../../infra/session-cost-usage-overview-batch.js";
-import type { UsageOverviewSqlCreator } from "../../infra/session-cost-usage-overview-sql.worker.js";
+import type {
+  UsageOverviewSqlCreator,
+  UsageOverviewSqlPageOrder,
+} from "../../infra/session-cost-usage-overview-sql.worker.js";
 import type { UsageTotalsColumns } from "../../infra/session-cost-usage-rows.js";
 import {
   addCostUsageTotals,
@@ -55,7 +58,7 @@ export async function loadUsageOverviewSqlAgents(params: {
   endMs: number;
   includeUntimestamped?: boolean;
   dayBucket?: UsageDailyBucket;
-  pageSize: number;
+  page: UsageOverviewSqlPageOrder;
 }): Promise<AgentOverview[] | undefined> {
   return readWithSessionStoreTopology(async () => {
     const agentIds = params.agentId
@@ -148,9 +151,10 @@ export function summarizeUsageOverviewSql(params: {
   const channels: Array<{ latest: number; channel: string; totals: CostUsageTotals }> = [];
   const creatorGroups: Array<{ latest: number; creator: SessionUsageCreator; sessions: number }> =
     [];
-  const agents = params.agents.toSorted(
-    (left, right) => (right.page[0]?.updatedAt ?? 0) - (left.page[0]?.updatedAt ?? 0),
-  );
+  // An agent enters with its newest session, as rows sorted newest first add agents.
+  const newest = (agent: AgentOverview) =>
+    Math.max(0, ...agent.report.creators.map((creator) => creator.latest));
+  const agents = params.agents.toSorted((left, right) => newest(right) - newest(left));
   for (const agent of agents) {
     const { report } = agent;
     const usage = agent.aggregate && readUsageOverviewBatch(agent.aggregate)[0];
