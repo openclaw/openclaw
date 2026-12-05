@@ -637,10 +637,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             },
           } as T)
         : fallbackResult.result.result;
-    const winner = candidateResult.meta.agentMeta ?? fallbackResult;
-    const winnerRef = modelKey(winner.provider, winner.model);
-    candidateResult.meta.modelFallbackTranscriptToModel =
-      recordedFallbackTarget === winnerRef ? winnerRef : undefined;
+    candidateResult.meta.modelFallbackTranscriptToModel = recordedFallbackTarget;
     if (completedCandidates.length > 1 && candidateResult.meta.agentMeta) {
       const usage = createUsageAccumulator();
       const diagnosticUsage = createUsageAccumulator();
