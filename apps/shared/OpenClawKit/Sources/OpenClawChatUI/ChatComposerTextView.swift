@@ -17,13 +17,13 @@ struct ChatComposerKeyCommandContext: Equatable {
     let caretOnFirstLine: Bool
 
     static func resolve(text: String, selectedRange: NSRange) -> Self {
-        let utf16Length = (text as NSString).length
-        guard selectedRange.location != NSNotFound,
-              selectedRange.length == 0,
-              selectedRange.location <= utf16Length
+        let contents = text as NSString
+        guard selectedRange.length == 0,
+              selectedRange.location >= 0,
+              selectedRange.location <= contents.length
         else { return Self(caretOnFirstLine: false) }
-        let prefix = (text as NSString).substring(to: selectedRange.location)
-        return Self(caretOnFirstLine: !prefix.contains("\n") && !prefix.contains("\r"))
+        let line = contents.lineRange(for: selectedRange)
+        return Self(caretOnFirstLine: line.location == 0)
     }
 }
 
@@ -241,10 +241,12 @@ final class ChatComposerNSTextView: NSTextView {
             y: origin.y,
             width: max(0, self.bounds.width - origin.x * 2 - padding * 2),
             height: self.bounds.height - origin.y)
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
         (self.placeholder as NSString).draw(
             with: rect,
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font, .foregroundColor: NSColor.placeholderTextColor],
+            options: [.usesFontLeading],
+            attributes: [.font: font, .foregroundColor: NSColor.placeholderTextColor, .paragraphStyle: style],
             context: nil)
     }
 
@@ -423,7 +425,7 @@ enum ChatComposerPasteSupport {
     }
 
     private static func defaultFileName(index: Int, ext: String) -> String {
-        "pasted-image-\(index + 1).\(ext)"
+        "\(OpenClawChatGeneratedAttachmentName.pasted(index: index)).\(ext)"
     }
 }
 #endif

@@ -62,15 +62,20 @@ it("brakes when the Gateway's own async IO probe stalls", async () => {
 
 it("uses fresh and in-progress btrfs commits without retaining historical pressure", async () => {
   const fixture = await kernelFixture();
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
   await fixture.psi(0, 0);
   await fixture.stats(100, 20000, 8000);
   expect(await fixture.probe()).toBe(true);
   expect(await fixture.probe()).toBe(false);
+  // Even across a long gap, the two counters identify the earlier 3,998 ms commit.
+  clock.mockReturnValue(300_000);
   await fixture.stats(102, 24000, 2);
   expect(await fixture.probe()).toBe(true);
+  clock.mockReturnValue(301_000);
   await fixture.stats(103, 24002, 2);
   expect(await fixture.probe()).toBe(false);
-  // One 9,251 ms commit followed by nine 2 ms commits must not average away.
+  // One 9,251 ms commit followed by nine 2 ms commits dominates this 10 s window.
+  clock.mockReturnValue(311_000);
   await fixture.stats(113, 33271, 2);
   expect(await fixture.probe()).toBe(true);
   expect(await fixture.probe()).toBe(false);
@@ -78,6 +83,20 @@ it("uses fresh and in-progress btrfs commits without retaining historical pressu
   expect(await fixture.probe()).toBe(true);
   await fixture.stats(1, 2, 2);
   expect(await fixture.probe()).toBe(false);
+});
+
+it("admits cleanup after repeated backoffs with frequent short btrfs commits", async () => {
+  const fixture = await kernelFixture();
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  await fixture.psi(5, 0, 5);
+  await fixture.stats(100, 20_000, 1_500);
+  expect(await fixture.probe()).toBe(true);
+  // About nine sub-500 ms commits per minute occupy only 7% of each backoff.
+  for (const interval of [1, 2]) {
+    clock.mockReturnValue(interval * 300_000);
+    await fixture.stats(100 + interval * 45, 20_000 + interval * 21_000, 467);
+    expect(await fixture.probe()).toBe(false);
+  }
 });
 
 it("keeps paced cleanup available without Linux counters", async () => {

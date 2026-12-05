@@ -67,7 +67,7 @@ it("updates retained agent creation menu labels when the locale changes", async 
   const view = renderAgentMenu();
   flush();
   const menu = view.getByRole("menu", { hidden: true });
-  const row = view.getByRole("menuitem", { name: "Create new agent", hidden: true });
+  const row = view.getByRole("menuitem", { name: "New agent", hidden: true });
   expect(row.getAttribute("data-value")).toBe("command:new-agent");
 
   await i18n.setLocale("de");
@@ -182,7 +182,7 @@ function dropdown(overrides: Partial<SidebarDropdownProps>) {
       label="Sidebar actions"
       onSelect={vi.fn()}
       onClose={vi.fn()}
-      items={[{ id: "customize", label: "Customize" }]}
+      items={[{ id: "customize", label: "ClawHub" }]}
       {...overrides}
     />
   ));
@@ -223,11 +223,13 @@ it("uses current section actions while retaining the header", () => {
   const view = render(() => (
     <SectionHeader
       sectionId="work"
-      sectionHeaders={new Map()}
+      organizer={{
+        sectionHeaders: new Map(),
+        startSidebarSectionDrag: vi.fn(),
+        finishSidebarSectionDrag: vi.fn(),
+      }}
       content="Work"
       draggable={false}
-      onStartDrag={vi.fn()}
-      onFinishDrag={vi.fn()}
       onContextMenu={current() ? currentContext : initialContext}
       status={{
         content: "Expand",
@@ -297,7 +299,7 @@ it("keeps personal pinning and navigation usable in an offline session menu", as
   expect(action("copy-session-link").disabled).toBe(false);
   expect(action("toggle-pin").disabled).toBe(false);
   action("toggle-pin").click();
-  await waitForSolid(() => expect(pin).toHaveBeenCalledExactlyOnceWith(session.key, true));
+  await waitForSolid(() => expect(pin).toHaveBeenCalledExactlyOnceWith(session.key));
 });
 
 it("retires sidebar hover callbacks with the mounted menu", async () => {
@@ -322,7 +324,7 @@ it("returns to the durable trigger without consuming native Tab", async () => {
   onTestFinished(() => anchor.remove());
   const close = vi.fn();
   const view = dropdown({ anchor, onClose: close });
-  const item = view.getByRole("menuitem", { name: "Customize", hidden: true });
+  const item = view.getByRole("menuitem", { name: "ClawHub", hidden: true });
   await waitForSolid(() => expect(document.activeElement).toBe(item));
   const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
   item.dispatchEvent(tab);
@@ -350,7 +352,7 @@ describe("sidebar rail pin menu", () => {
           (element.hasAttribute("data-rail-more") ? "pages" : "separator"),
       );
     await sidebar.updateComplete;
-    // A new rail: Automations, Customize and Usage, then the "more" menu.
+    // A new rail: Automations, ClawHub and Usage, then the "more" menu.
     expect(order()).toEqual(["route:cron", "route:plugins", "route:usage", "pages"]);
     sidebar.sidebarEntries = ["person:ada", "route:usage", "route:cron"];
     await sidebar.updateComplete;

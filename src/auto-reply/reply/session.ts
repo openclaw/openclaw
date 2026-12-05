@@ -48,6 +48,7 @@ import {
   forgetActiveSessionForShutdown,
   noteActiveSessionForShutdown,
 } from "../../gateway/active-sessions-shutdown-tracker.js";
+import { admitOperatorSessionTarget } from "../../gateway/operator-admission.js";
 import {
   captureSessionMemoryTranscript,
   type SessionMemoryTranscript,
@@ -77,7 +78,6 @@ import {
 } from "../../sessions/model-overrides.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
-import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import { prepareChannelParticipantObservation } from "../../sessions/session-participant-input.js";
@@ -122,6 +122,7 @@ import type {
   SessionInitResult,
 } from "./session-init.types.js";
 import {
+  acknowledgeCommittedReplyInitialization,
   assertReplySessionInitializationAllowed,
   loadReplySessionInitializationForAttempt,
   prepareReplySessionInitialization,
@@ -378,10 +379,19 @@ async function initSessionStateAttemptLocked(
     inputDeliveryKey: attemptContext.inputDeliveryKey,
   });
   const entry = initializationSnapshot.currentEntry;
-  const parentSessionKey = normalizeOptionalString(ctx.ParentSessionKey);
-  assertReplySessionInitializationAllowed(sessionKey, entry, {
-    providerReviewAcknowledgment: params.providerReviewAcknowledgment,
+  // The creation owner installs the admitted isolation requirement only on a
+  // new row. A concurrent existing target keeps its own sandbox contract.
+  const creationSandbox =
+    !entry && params.operatorAuthority?.rolePolicy?.sandboxRequired ? "required" : undefined;
+  admitOperatorSessionTarget(params.operatorAuthority, {
+    agentId,
+    sessionKey,
+    entry,
+    sandbox: entry?.sandbox ?? creationSandbox,
+    creationSandbox: ctx.SessionCreation?.sandbox,
   });
+  const parentSessionKey = normalizeOptionalString(ctx.ParentSessionKey);
+  assertReplySessionInitializationAllowed(sessionKey, entry, params, resetTriggered);
   // Locked model selection is coupled to the current native session id. Reject before
   // lifecycle cleanup so a reset cannot detach the durable harness binding.
   const lockedModelSelection = isModelSelectionLocked(entry);
@@ -606,6 +616,7 @@ async function initSessionStateAttemptLocked(
     ...baseEntry,
     ...preservedState,
     ...creationStamp,
+    ...(creationSandbox ? { sandbox: creationSandbox } : {}),
     sessionId,
     lifecycleRevision: isNewSession ? crypto.randomUUID() : baseEntry?.lifecycleRevision,
     updatedAt: retainPendingResetMarker
@@ -645,9 +656,7 @@ async function initSessionStateAttemptLocked(
   if (metaPatch) {
     sessionEntry = { ...sessionEntry, ...metaPatch };
   }
-  if (!sessionEntry.chatType) {
-    sessionEntry.chatType = "direct";
-  }
+  sessionEntry.chatType ||= "direct";
   const threadLabel = normalizeOptionalString(ctx.ThreadLabel);
   // Derived labels initialize titles; channel renames and generated titles own later changes.
   if (threadLabel && !sessionEntry.displayName) {
@@ -820,16 +829,15 @@ async function initSessionStateAttemptLocked(
     // The outer retry owns conflicts; never retry while holding the writer lane.
     throw new ReplySessionInitConflictError(sessionKey);
   }
-  await acknowledgeReplySessionTransition(
-    params.replyOperation,
+  await acknowledgeCommittedReplyInitialization(
+    params,
+    sessionTarget,
     { previous: entry, current: committed.sessionEntry },
-    captureSessionTarget({ storeScope: storePath, sessionKey, agentId }),
+    !isSystemEvent && !isInterSession,
   );
   clearCommittedSessionResetRuntimeState({
+    ...sessionTarget,
     previousSessionEntry,
-    storePath,
-    agentId,
-    sessionKey,
     signal: params.signal,
     onError: (error) =>
       log.warn(`failed to clear reset runtime state for session ${sessionKey}: ${String(error)}`),
@@ -868,6 +876,11 @@ async function initSessionStateAttemptLocked(
     sessionKey,
     sessionStore,
   });
+  // Every reader of this turn uses this one runtime identity: a direct message in the
+  // main session gets its peer-scoped key, so policy and browser tabs do not leak across DMs.
+  const runtimePolicySessionKey =
+    resolveRuntimePolicySessionKey({ agentId, cfg, ctx: sessionCtxForState, sessionKey }) ??
+    sessionKey;
   if (previousSessionEntry?.sessionId) {
     emitSessionAutoResetHook({
       ...sessionTarget,
@@ -888,15 +901,6 @@ async function initSessionStateAttemptLocked(
         });
       },
     });
-    // Direct-message browser tabs use a peer-scoped runtime identity even when
-    // their transcript aliases main; cleanup must carry both exact keys.
-    const runtimePolicySessionKey =
-      resolveRuntimePolicySessionKey({
-        agentId,
-        cfg,
-        ctx: sessionCtxForState,
-        sessionKey,
-      }) ?? sessionKey;
     void runWithGatewayIndependentRootWorkContinuation(async () => {
       await cleanupBrowserSessionsForLifecycleEnd({
         cfg,
@@ -941,7 +945,7 @@ async function initSessionStateAttemptLocked(
     if (sessionId) {
       // Track the new session so the shutdown finalizer fires a typed
       // session_end with reason="shutdown"/"restart" if the gateway stops
-      // while this session is still active (see #57790).
+      // while this session is still active.
       noteActiveSessionForShutdown({
         ...sessionTarget,
         sessionId,
@@ -969,6 +973,7 @@ async function initSessionStateAttemptLocked(
       previousSessionMemory,
       previousSessionResetMessages,
       sessionKey,
+      runtimePolicySessionKey,
       sessionId,
       isNewSession: isFirstSessionTurn,
       resetTriggered,
@@ -983,4 +988,3 @@ async function initSessionStateAttemptLocked(
     },
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

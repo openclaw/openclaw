@@ -1,6 +1,9 @@
 // Control UI tests cover customizable sidebar navigation and persistence.
+import path from "node:path";
+import { withTimeout } from "@openclaw/fs-safe/advanced";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
+import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
 import {
   controlUiBundledGatewayUrl,
@@ -385,8 +388,32 @@ suite.define(() => {
       },
     });
 
+    const visitChat = async (visit: "initial" | "from-custodian" | "from-usage") => {
+      await context.tracing.start({ title: `Sidebar pinning: /chat (${visit})`, snapshots: true });
+      try {
+        await page.goto(`${suite.server.baseUrl}chat`);
+      } catch (error) {
+        console.error(`[sidebar-pinning] /chat navigation failed: ${visit}`);
+        try {
+          const dir = createControlUiE2eArtifactDir(
+            `failure-sidebar-pinning-${visit}`,
+            process.env.OPENCLAW_UI_E2E_DIAGNOSTIC_DIR,
+          );
+          await withTimeout(
+            context.tracing.stop({ path: path.join(dir, "sidebar-pinning.trace.zip") }),
+            5_000,
+            "sidebar pinning trace capture",
+          );
+        } catch (captureError) {
+          console.error("[sidebar-pinning] trace capture failed:", captureError);
+        }
+        throw error;
+      }
+      await context.tracing.stop();
+    };
+
     try {
-      await page.goto(`${suite.server.baseUrl}chat`);
+      await visitChat("initial");
 
       const sidebar = page.locator("openclaw-app-sidebar");
       const pinnedItems = sidebar.locator(
@@ -395,7 +422,7 @@ suite.define(() => {
       // A rail without saved shortcuts starts with the default pins; clear them to start empty.
       await expect
         .poll(() => trimmedTextContents(pinnedItems))
-        .toEqual(["Automations", "Customize", "Usage"]);
+        .toEqual(["Automations", "ClawHub", "Usage"]);
       for (const entry of ["route:cron", "route:plugins", "route:usage"]) {
         const menu = await openSidebarPinMenu(page, entry);
         await menu.getByRole("menuitem", { name: "Unpin", exact: true }).click();
@@ -492,7 +519,7 @@ suite.define(() => {
       await expect.poll(() => browserResult.isVisible()).toBe(true);
       await browserResult.click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/infrastructure");
-      // Browser is an advanced-tier section (#112538): search navigation
+      // Browser is an advanced-tier section: search navigation
       // carries the advanced=1 reveal intent.
       await expect.poll(() => new URL(page.url()).search).toBe("?section=browser&advanced=1");
       await expect.poll(() => new URL(page.url()).hash).toBe("#config-section-browser");
@@ -586,7 +613,7 @@ suite.define(() => {
       await expect
         .poll(() => page.getByRole("button", { name: "Exit setup" }).isVisible())
         .toBe(false);
-      await page.goto(`${suite.server.baseUrl}chat`);
+      await visitChat("from-custodian");
 
       const pagesButton = sidebar.getByRole("button", { name: "Pages", exact: true });
       let pages = await openSidebarPages(page);
@@ -620,7 +647,7 @@ suite.define(() => {
       const railUsage = pinnedItems.first();
       await railUsage.click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/usage");
-      await page.goto(`${suite.server.baseUrl}chat`);
+      await visitChat("from-usage");
       await page.reload();
       await expect.poll(() => trimmedTextContents(pinnedItems)).toEqual(["Usage"]);
       // The transient selected view resets, but saved personal pins do not.
@@ -732,7 +759,7 @@ suite.define(() => {
     }
   });
 
-  it("keeps Home activity and unsent attention stable while rail controls appear", async () => {
+  it("keeps Home activity centered without outbox badges while rail controls appear", async () => {
     await suite.withPage(
       {
         locale: "en-US",
@@ -789,7 +816,7 @@ suite.define(() => {
         await expect
           .poll(() => home.locator(".session-glyph--running .session-glyph__ring").count())
           .toBe(1);
-        await expect.poll(() => home.locator(".session-row-badge--attention").count()).toBe(1);
+        expect(await home.locator(".session-row-badges").count()).toBe(0);
 
         await page.mouse.move(900, 400);
         const restingActivity = await activity.boundingBox();

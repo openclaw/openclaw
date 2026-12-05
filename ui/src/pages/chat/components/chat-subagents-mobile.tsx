@@ -8,6 +8,7 @@ import { SubagentDesktopAvatar } from "./chat-subagent-avatar.tsx";
 import "./chat-subagents-mobile.css";
 import { SubagentListName } from "./chat-subagent-list-name.tsx";
 import { MobileStop, type ChatSubagentMobileStop } from "./chat-subagent-mobile-header.tsx";
+import { SubagentModel } from "./chat-subagent-model.tsx";
 import type { SubagentStopControl } from "./chat-subagents-presentation.ts";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
@@ -15,6 +16,9 @@ registerEnglishCatalog(registerChatSessionOptionalEnglish);
 export type ChatSubagentMobileItem = {
   key: string;
   title: string;
+  modelLabel?: string;
+  modelCompactLabel?: string;
+  modelProvider?: string;
   status: "running" | "waiting" | "queued" | "finished" | "failed" | "stopped";
   statusLabel: string;
   /** The native elapsed-time element or formatted duration; no presenter timer. */
@@ -90,12 +94,26 @@ function MobileRow(props: {
           <strong>
             <SubagentListName name={props.item.title} />
           </strong>
-          {!finished() && props.item.elapsed && (
+          {((!finished() && props.item.elapsed) || props.item.modelLabel) && (
             <span class="chat-subagents-mobile__stats">
-              {props.item.status === "running" && (
-                <span>{t("chat.subagentsPanel.workingFor")}</span>
+              {!finished() && props.item.elapsed && (
+                <span>
+                  {props.item.status === "running" &&
+                    !props.item.modelLabel &&
+                    `${t("chat.subagentsPanel.workingFor")} `}
+                  {props.item.elapsed}
+                </span>
               )}
-              {props.item.elapsed}
+              {props.item.modelLabel && (
+                <>
+                  {!finished() && props.item.elapsed && <span aria-hidden="true">·</span>}
+                  <SubagentModel
+                    label={props.item.modelLabel}
+                    compactLabel={props.item.modelCompactLabel}
+                    provider={props.item.modelProvider}
+                  />
+                </>
+              )}
             </span>
           )}
         </span>

@@ -1,7 +1,9 @@
 import { performance } from "node:perf_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import pLimit from "p-limit";
 import { getRuntimeConfig } from "../config/io.js";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
+import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
@@ -22,6 +24,8 @@ const publicationOwners = new WeakMap<
 >();
 
 function createPublicationOwner(projection: SessionRowProjection) {
+  // A lifecycle burst can fill exact-read admission before the first worker batch returns.
+  const limitLifecycle = pLimit(MAX_SESSION_ROW_FACTS_KEYS);
   const pending = new Set<Promise<unknown>>();
   const deferred = Symbol("publication-deferred");
   let started = 0;
@@ -99,6 +103,9 @@ function createPublicationOwner(projection: SessionRowProjection) {
     rows: {
       ...rows,
       track,
+      prepareLifecycle<T>(prepare: () => Promise<T>) {
+        return track(limitLifecycle(prepare));
+      },
       withReadyRows<T>(
         queries: (config: SessionRowReadView["state"]["cfg"]) => readonly Lookup[],
         consume: (read: SessionRowReadView) => T,

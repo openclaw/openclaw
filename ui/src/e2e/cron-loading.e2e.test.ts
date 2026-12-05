@@ -47,6 +47,32 @@ function run(ts: number, jobId: string, summary: string) {
 }
 
 suite.define(() => {
+  it("reopens the same automation link after a failed read and page reload", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      const job = cronJob("garden-inventory", "Weekly garden inventory");
+      const match = { id: job.id };
+      const gateway = await installCronGateway(page, {
+        "cron.get": {
+          __mockError: { code: "UNAVAILABLE", message: "Online store is unavailable" },
+        },
+      });
+      const url = `${suite.server.baseUrl}cron?job=${job.id}`;
+      await page.goto(url);
+      await gateway.waitForRequest("cron.get", { match });
+      const error = page.locator("openclaw-cron-page .callout.danger");
+      const message = (await error.textContent())?.trim();
+      expect(page.url()).toBe(url);
+      await gateway.setMethodResponse("cron.get", job);
+      await page.reload();
+      // The mock's request history is tied to the document, so this is a fresh exact read.
+      await gateway.waitForRequest("cron.get", { match });
+      await expect.poll(() => page.locator(".cron-detail-title").textContent()).toBe(job.name);
+      expect(page.url()).toBe(url);
+      expect(await error.count()).toBe(0);
+      expect(message).toBe("Couldn’t open this automation. Reload this page to try again.");
+    });
+  });
+
   it.each(
     (["saved", "conflict", "error"] as const).flatMap((outcome) => [
       { navigation: "same editor", goBack: false, outcome },
@@ -276,6 +302,27 @@ suite.define(() => {
           ? "This automation changed before your edits could be saved. Copy your edits before reloading the page, then review the latest settings in Edit before reapplying them."
           : "This automation changed before your edits could be saved. Review the latest settings shown here, then reapply your edits.",
       );
+    });
+  });
+
+  it("keeps a settled empty history visible during the next event refresh", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      const gateway = await installCronGateway(page);
+      await page.goto(`${suite.server.baseUrl}cron?activity`);
+      const history = page.locator(".cron-runs");
+      const empty = history.getByText("No activity yet.", { exact: true });
+      await empty.waitFor();
+      const after = await gateway.deferNext("cron.runs");
+      await gateway.emitGatewayEvent("cron", { jobId: "museum-inventory", action: "finished" });
+      await gateway.waitForRequest("cron.runs", { after });
+      await expect.poll(() => history.getAttribute("aria-busy")).toBe("true");
+      expect(await empty.isVisible()).toBe(true);
+      await gateway.resolveDeferred(
+        "cron.runs",
+        runsPage([run(1, "museum-inventory", "Counted the exhibits.")]),
+      );
+      await history.getByText("Counted the exhibits.", { exact: true }).waitFor();
+      expect(await empty.count()).toBe(0);
     });
   });
 

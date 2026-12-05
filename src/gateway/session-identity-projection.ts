@@ -358,6 +358,29 @@ export function projectSessionRelatedProfileIds(
   return related;
 }
 
+/**
+ * Profiles whose "Involving me" list shows this session: its related profiles, minus a
+ * personal "Hide from Involving me", plus a personal "Show in Involving me".
+ */
+export function projectSessionPersonalProfileIds(
+  related: ReadonlySet<string>,
+  states: ReadonlyMap<string, SessionProfileInvolvement>,
+): ReadonlySet<string> {
+  // Most rows have identical facets; copy only when a personal override changes membership.
+  let personal: Set<string> | undefined;
+  for (const [profileId, state] of states) {
+    if (state.hidden === (personal ?? related).has(profileId)) {
+      personal ??= new Set(related);
+      if (state.hidden) {
+        personal.delete(profileId);
+      } else {
+        personal.add(profileId);
+      }
+    }
+  }
+  return personal ?? related;
+}
+
 /** Participation, creation, and responsibility are associations, never access grants. */
 export function projectSessionPeople(
   entry: SessionEntry,

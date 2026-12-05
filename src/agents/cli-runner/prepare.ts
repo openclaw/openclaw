@@ -80,10 +80,13 @@ import {
   applyEmbeddedAttemptToolsAllow,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import { remapSkillReferencePaths } from "../embedded-agent-runner/sandbox-skills.js";
+import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import type { ResolvedProviderAuth } from "../model-auth-runtime-shared.js";
 import { recordAdmittedModelRoutingDecision } from "../model-routing-decision.js";
-import { resolveRuntimeChannelPromptContext } from "../runtime-capabilities.js";
+import {
+  resolveRuntimeChannelPromptContext,
+  resolveSessionPromptRoute,
+} from "../runtime-capabilities.js";
 import { createUnrecordedScheduledAccountRefusal } from "../scheduled-unrecorded-account.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
@@ -147,6 +150,7 @@ import {
   composeCliPromptContext,
   buildCliCurrentPrompt,
   prepareCliPromptSources,
+  prepareCliToolResolvedPrompt,
   prepareCliSystemPrompt,
   prepareCliTurnPromptContext,
 } from "./prompt-context.js";
@@ -426,14 +430,14 @@ async function prepareCliRunContextWithinReadFence(
   // preflight, refresh, or forward OpenClaw's snapshot; the installed Claude
   // process validates and refreshes its own current login.
   const usesNativeAuthProfile =
-    backendAuthPolicy?.nativeAuthProfileIds !== undefined &&
     effectiveAuthProfileId !== undefined &&
-    backendAuthPolicy.nativeAuthProfileIds.includes(effectiveAuthProfileId);
+    backendAuthPolicy?.nativeAuthProfileIds?.includes(effectiveAuthProfileId);
   if (usesNativeAuthProfile) {
     effectiveAuthProfileId = undefined;
     authCredential = undefined;
   } else if (params.nativeAuthOnly && effectiveAuthProfileId) {
     throw createUnrecordedScheduledAccountRefusal({
+      jobId: params.jobId,
       runtime: backendResolved.id,
       modelRef: `${params.modelProvider ?? params.provider}/${params.model ?? "default"}`,
       profileId: effectiveAuthProfileId,
@@ -536,6 +540,7 @@ async function prepareCliRunContextWithinReadFence(
     normalizeOptionalString(params.modelProvider) ??
     normalizeOptionalString(params.provider) ??
     params.provider;
+  const boundModel = { provider: modelProvider, model: modelId };
   const normalizedCatalogModel = normalizeCliModel(modelId, backendResolved.config);
   const normalizedModel =
     backendResolved.resolveModelId?.({
@@ -546,13 +551,12 @@ async function prepareCliRunContextWithinReadFence(
     fingerprint: questionFingerprint,
     bindQuestionAnswerAuthority,
     bindQuestionAnswerAuthorityForSession,
-  } = await callerToolAuthority.bindQuestions({ provider: modelProvider, model: modelId }, () =>
-    readRunOperatorAuthority(params),
-  );
+  } = await callerToolAuthority.bindQuestions(boundModel, () => readRunOperatorAuthority(params));
   if (callerToolAuthority.hasReplyOperation) {
     params = { ...params, toolAuthorityFingerprint: questionFingerprint };
   }
-  const modelDisplay = `${params.provider}/${modelId}`;
+  const selectedModel = params.requesterModel ?? boundModel;
+  const modelDisplay = `${selectedModel.provider}/${selectedModel.model}`;
   const isClaudeCli = isClaudeCliBackendId(params.provider);
   // A CLI-native alias (Claude Code's `fable`) sizes context from the model the
   // CLI's own menu resolves it to; OpenClaw keeps no alias table of its own.
@@ -937,6 +941,8 @@ async function prepareCliRunContextWithinReadFence(
                   token: activeToken,
                   runtimeOwnerToken: mcpLoopbackRuntime.ownerToken,
                   captureKey,
+                  userTurnEntryId:
+                    params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
                   assertCurrent,
                 });
                 if (!activated) {
@@ -1307,12 +1313,17 @@ async function prepareCliRunContextWithinReadFence(
       skipSkills: nodeClaudePlacement || claudeSkillsPlugin.args.length > 0,
       moduleUrl: import.meta.url,
     });
+    const promptRoute = resolveSessionPromptRoute(params.sessionEntry?.delivery, {
+      channel: params.messageChannel ?? params.messageProvider,
+      accountId: params.agentAccountId,
+      requester: params,
+      chatType: runtimeChatType,
+    });
     const { runtimeChannel, runtimeCapabilities, customInlineButtonHint, messageToolHints } =
       resolveRuntimeChannelPromptContext({
+        ...promptRoute,
         cfg: params.config,
-        channel: skipsTurnPrefix ? undefined : (params.messageChannel ?? params.messageProvider),
-        accountId: params.agentAccountId,
-        requester: params,
+        channel: skipsTurnPrefix ? undefined : promptRoute.channel,
       });
     const operatorAuthority = readRunOperatorAuthority(params);
     const builtSystemPrompt = isSideQuestion
@@ -1331,7 +1342,7 @@ async function prepareCliRunContextWithinReadFence(
             requireExplicitMessageTarget: bindingRequireExplicitMessageTarget,
             silentReplyPromptMode: params.silentReplyPromptMode,
             runtimeChannel,
-            runtimeChatType,
+            runtimeChatType: promptRoute.chatType,
             runtimeCapabilities,
             customInlineButtonHint,
             messageToolHints,
@@ -1348,7 +1359,7 @@ async function prepareCliRunContextWithinReadFence(
             sessionKey: params.sessionKey,
             sessionId: params.sessionId,
           });
-    const transformedSystemPrompt = !skipsTurnPrefix
+    let systemPrompt = !skipsTurnPrefix
       ? (backendResolved.transformSystemPrompt?.({
           config: params.config,
           workspaceDir,
@@ -1364,7 +1375,6 @@ async function prepareCliRunContextWithinReadFence(
               : [],
         }) ?? builtSystemPrompt)
       : builtSystemPrompt;
-    let systemPrompt = transformedSystemPrompt;
     const allowRawTranscriptReseed =
       backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true;
     const historyParams = (params = await admitCliRunParams(params, workspaceResolution.agentId));
@@ -1388,6 +1398,14 @@ async function prepareCliRunContextWithinReadFence(
             allowRawTranscriptReseed,
             rawTranscriptReseedReason,
             nativeSessionId: reusableCliSessionId,
+            forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
+            liveForkRequester: cliHistoryAdmission?.liveForkRequester,
+            forkImageInput:
+              (params.forkCliSessionOnResume ||
+                (!reusableCliSessionId && cliHistoryAdmission?.forkRequesterUserEntryId)) &&
+              executionTarget.kind === "plugin"
+                ? { workspaceDir, ...resolveImageSanitizationLimits(runConfig) }
+                : undefined,
             tools: promptTools,
           });
     // Fresh native sessions receive only account-owned history via stdin.
@@ -1430,15 +1448,7 @@ async function prepareCliRunContextWithinReadFence(
         : params.transcriptPrompt;
     let promptContext: CliBackendPromptContext | undefined;
     let promptForHooks: string | undefined;
-    let preparedPrompt = isControlOperation
-      ? params.prompt
-      : (params.finalizePromptForResolvedTools?.({
-          prompt: params.prompt,
-          messageToolAvailable,
-        }) ?? params.prompt);
-    if (!isControlOperation && params.skillsSnapshot?.librarySelections?.length) {
-      preparedPrompt = remapSkillReferencePaths(preparedPrompt, preparedSkills.usagePaths);
-    }
+    let preparedPrompt = prepareCliToolResolvedPrompt(params, messageToolAvailable, preparedSkills);
     let historyPromptCurrentTurn = preparedPrompt;
     if (!skipsTurnPreparation) {
       const current = buildCliCurrentPrompt(params, reusableCliSession, {
@@ -1544,6 +1554,10 @@ async function prepareCliRunContextWithinReadFence(
       cwd,
       backendResolved,
       hostOwnedTools,
+      // Materialized reads use the sandbox path map to credit the original installation.
+      mcpSkillReadContext: preparedSkills.usagePaths
+        ? { skillUsagePaths: preparedSkills.usagePaths }
+        : { skillsSnapshot: preparedSkills.skillsSnapshot ?? params.skillsSnapshot },
       ...(turnAudience.memoryAudience ? { memoryAudience: turnAudience.memoryAudience } : {}),
       preparedBackend: preparedBackendFinal,
       ...(loopbackServerConfig &&
@@ -1564,6 +1578,9 @@ async function prepareCliRunContextWithinReadFence(
       claudeSkillsPlugin,
       ...(cliHistoryAdmission ? { cliHistoryAdmission } : {}),
       resumeContext: sessionPromptContext?.resumeContext,
+      forkReplay: sessionPromptContext?.forkReplay,
+      forkImages: sessionPromptContext?.forkImages,
+      freshImageSources: sessionPromptContext?.freshImageSources,
       transcriptCursor: sessionPromptContext?.transcriptCursor,
       authEpoch,
       authBindingFingerprint,
@@ -1665,4 +1682,3 @@ async function prepareCliRunContextWithinReadFence(
     return await throwCliPreparationFailure(params, err, cleanupPreparedResources);
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

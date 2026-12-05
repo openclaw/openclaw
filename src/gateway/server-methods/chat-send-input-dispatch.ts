@@ -2,6 +2,7 @@ import { performance } from "node:perf_hooks";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation-return.js";
 import { lookupSessionGoalOperation } from "../../config/sessions/goals-operations-read.js";
 import type { SessionGoalOperationResult } from "../../config/sessions/goals-operations.js";
 import { resolveRestartResumeScope } from "../../config/sessions/session-restart-resume-scope.js";
@@ -19,6 +20,7 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -53,7 +55,6 @@ import {
   prepareChatSendSteerDocumentContext,
 } from "./chat-send-message-injection.js";
 import type { ChatSendInternalOptions } from "./chat-send-options.js";
-import { captureChatSendQuestionReplacement } from "./chat-send-question-replacement.js";
 import { readChatSendRetryComparison } from "./chat-send-retry-comparison.js";
 import { createChatSendSessionInitialization } from "./chat-send-session-binding.js";
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
@@ -94,7 +95,7 @@ export async function handleChatSendWithStorage(
   const setup = await prepareAndAdmitChatSend(
     handlerOptions,
     onAdmissionOwned,
-    options,
+    { ...options, sessionCreate: req.method === "sessions.create" },
     diagnostics,
     storage ? () => storage.release() : undefined,
   ).catch((error: unknown) => {
@@ -128,6 +129,7 @@ export async function handleChatSendWithStorage(
     interruptedActiveRun,
     lifecycleGeneration,
     messageInjectionTarget,
+    replaceQuestion,
   } = admission;
   diagnostics.setRunIdentity(admittedSessionId, clientRunId);
   const phase = diagnostics.scope("attachments");
@@ -171,6 +173,7 @@ export async function handleChatSendWithStorage(
     client,
     inputProvenance: systemInputProvenance,
     grant: admission.operatorAuthority?.grant,
+    operatorAuthority: admission.operatorAuthority,
     hasExplicitOrigin: request.explicitOrigin !== undefined,
     hasRestoredCronContinuation: entry?.cronRunContinuation !== undefined,
     isIncognitoEntry: entry?.incognito === true,
@@ -178,10 +181,23 @@ export async function handleChatSendWithStorage(
       request.suppressCommandInterpretation || request.systemProvenanceReceipt !== undefined,
     turnKind: request.turnKind,
   };
-  const cronCreatorAuthority = externalAuthorityAdmission?.resolve(externalAdmissionParams);
+  // Participation disables slash commands on human input. It is not a system message
+  // and must not erase that speaker’s personal edit grant. Keep dashboard read admission separate.
+  const plainParticipantInput =
+    request.participating &&
+    !request.p.suppressCommandInterpretation &&
+    !request.activeSteer &&
+    !request.systemProvenanceReceipt &&
+    !request.systemInputProvenance;
+  const cronCreatorAuthority = externalAuthorityAdmission?.resolve({
+    ...externalAdmissionParams,
+    isSystemGenerated:
+      (externalAdmissionParams.isSystemGenerated && !plainParticipantInput) ||
+      Boolean(request.activeSteer && externalAdmissionParams.hasRestoredCronContinuation),
+  });
 
   const admissionStartedAt = Date.now();
-  const commitInitialInput = req.method === "sessions.create";
+  const { commitInitialInput } = admission;
   let commitFreshInput = admission.localInputAdmission || commitInitialInput;
   let inputAdmissionAttempted = false;
   let committedInput: { sessionId: string; lifecycleRevision?: string } | undefined;
@@ -455,6 +471,10 @@ export async function handleChatSendWithStorage(
         if (!goalResult || !persistedUserTurn?.sessionEntry) {
           throw new Error("Goal and its input were not durably admitted.");
         }
+        if (goalOperation.action === "start") {
+          const starter = admission.sourceRef.adapter.initiatingPersonalOperator;
+          recordGoalStarter({ sessionKey, goalId: goalResult.goalId }, starter);
+        }
         if (admission.initialSessionEntry) {
           await recordSessionCreated(session.cfg, {
             sessionKey,
@@ -496,9 +516,12 @@ export async function handleChatSendWithStorage(
       authority: admission.operatorAuthority,
       log: context.logGateway,
     });
-    if (approvedInput) {
+    // Input the runtime commits later still resolves here, so its voice
+    // transcript reaches the prompt before dispatch builds it.
+    const agentInput = approvedInput ?? (await userTurnRecorder.resolveMessage());
+    if (agentInput) {
       preparedUserTurn.applyApprovedText(
-        extractTextFromChatContent(approvedInput.content, {
+        extractTextFromChatContent(agentInput.content, {
           joinWith: "\n",
           normalizeText: (value) => value,
         }) ?? "",
@@ -547,14 +570,7 @@ export async function handleChatSendWithStorage(
       imageOrder,
       documentContext: steerDocumentContext,
       userTurnTranscriptRecorder: userTurnRecorder,
-      replaceQuestion: captureChatSendQuestionReplacement(
-        handlerOptions,
-        request,
-        sessionKey,
-        messageInjectionTarget?.runId,
-        isInternalTextSlashCommandTurn,
-        admission.operatorAuthority?.grant,
-      ),
+      replaceQuestion,
       logGateway: context.logGateway,
       assertCurrent:
         req.expectedProfileId === undefined &&
@@ -618,7 +634,8 @@ export async function handleChatSendWithStorage(
     assertInputAdmissionCurrent();
     admission.setDiscardAbandonedPreparedMedia(undefined);
     phase?.mark("response");
-    admission.markInputAccepted();
+    admission.markInputAccepted(!stageInput && !commitFreshInput);
+    getUserTurnTranscriptAdmissionOwner(userTurnRecorder)?.markInputAccepted();
     assertAcceptedInputCurrent ??= pendingAdmission.assertAdmittedCurrent;
     if (requestAuthority.family === "worker") {
       acceptGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
@@ -641,6 +658,7 @@ export async function handleChatSendWithStorage(
       client,
       context,
       toolsAllow: options?.toolsAllow,
+      readCompletionError: options?.readCompletionError,
       deferWorkspaceBootstrap: options?.deferWorkspaceBootstrap,
       prepareAssistantTranscriptMessage: options?.prepareAssistantTranscriptMessage,
       skillLibrary: {

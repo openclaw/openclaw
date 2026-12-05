@@ -168,7 +168,12 @@ function createEnvironmentSummaryProperties() {
     platform: Type.Optional(NonEmptyString),
     sessionHost: Type.Optional(Type.Boolean()),
     workerSlots: Type.Optional(WorkerSlotSummarySchema),
-    workerHost: Type.Optional(closedObject({ deviceFolders: Type.Optional(Type.Literal(true)) })),
+    workerHost: Type.Optional(
+      closedObject({
+        deviceFolders: Type.Optional(Type.Literal(true)),
+        requesterProcessStop: Type.Optional(Type.Boolean()),
+      }),
+    ),
     workerBundle: Type.Optional(NodeWorkerBundleStatusSchema),
     lastConnectedAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
     lastDisconnectedAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -226,6 +231,7 @@ export const EnvironmentSummarySchema = closedObject({
 export const EnvironmentsListParamsSchema = closedObject({
   runtimeId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   projection: Type.Optional(Type.Literal("profiles")),
+  includeProfiles: Type.Optional(Type.Boolean()),
   includeDesktopSetup: Type.Optional(Type.Boolean()),
   includePreparedDetails: Type.Optional(Type.Boolean()),
 });

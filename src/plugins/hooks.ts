@@ -1110,4 +1110,3 @@ export type SubagentLifecycleHookRunner = Pick<
   HookRunner,
   "hasHooks" | "runSubagentSpawned" | "runSubagentProgress" | "runSubagentEnded"
 >;
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

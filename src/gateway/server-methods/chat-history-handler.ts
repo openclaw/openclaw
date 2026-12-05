@@ -1,7 +1,11 @@
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
+import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+  isControlUiClient,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   errorShape,
@@ -17,8 +21,12 @@ import {
   getSubagentSessionListReadSnapshotIdentity,
   prepareOptionalSubagentSessionListReadCache,
 } from "../../agents/subagents/registry/subagent-registry-state.js";
-import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/session-pending-input-receipts.js";
+import {
+  captureSessionEntryView,
+  pendingSessionFailure,
+} from "../../config/sessions/session-entry-view.js";
 import type { TranscriptPreambleSource } from "../../config/sessions/transcript-tool-preamble.js";
+import { isTerminalSessionStatus } from "../../config/sessions/types.js";
 import {
   measureDiagnosticsTimelineSpan,
   measureDiagnosticsTimelineSpanSync,
@@ -35,8 +43,7 @@ import {
   decodeChatHistoryPageCursor,
   resolveChatHistorySelectorError,
 } from "../chat-history-page-cursor.js";
-import { resolveInFlightRunSnapshot } from "../chat-inflight-snapshot.runtime.js";
-import { resolveClaudeCliBindingSessionId } from "../cli-session-history.claude.js";
+import { resolveClaudeCliHistoryBinding } from "../cli-session-history.claude.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
 import { readPreparedGatewayModelMetadata } from "../server-model-catalog-view.js";
@@ -51,10 +58,12 @@ import { resolveGatewayModelThinkingProfile } from "../session-utils-model.js";
 import { getSessionDefaults, resolveSessionModelRef } from "../session-utils.js";
 import { withPreparedSessionResolve } from "../sessions-resolve.js";
 import { readChatHistoryDelta } from "./chat-history-delta.js";
+import { readChatHistoryPendingInputs } from "./chat-history-pending-inputs.js";
 import {
-  resolveEmbeddedAgentRunRecoverySnapshot,
   respondChatHistoryUnavailable,
   respondChatHistoryReadError,
+  captureHistoryRunCut,
+  applyHistoryActiveRun,
   type ChatHistoryMethod,
 } from "./chat-history-recovery.js";
 import {
@@ -63,7 +72,6 @@ import {
   readChatHistoryRequestPage,
 } from "./chat-history-session-read.js";
 import { handleChatMetadataRequest } from "./chat-metadata-handler.js";
-import { captureQueuedChatInputRunIds, readChatPendingInputs } from "./chat-pending-inputs.js";
 import { withChatStartupDiagnostics } from "./chat-server-timing.js";
 import { resolveVisibleActiveSessionRunState } from "./session-active-runs.js";
 import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-policy.js";
@@ -107,7 +115,7 @@ export async function handleChatHistoryRequest({
     inputRunIds,
   } = params;
   const pageCursor = decodeChatHistoryPageCursor(cursor);
-  const includePluginSteering = client?.connect.client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI;
+  const controlUi = isControlUiClient(client?.connect.client);
   const messageId = pageCursor?.messageId ?? wireMessageId;
   const deltaCursor = pageCursor ? undefined : cursor;
   const retainedSessionId = retainedTranscript?.sessionId;
@@ -131,12 +139,14 @@ export async function handleChatHistoryRequest({
     sessionKey,
     agentIdOverride: normalizeOptionalString(params.agentId),
     requestedSessionId,
+    controlUiMessageAnchor:
+      controlUi && method === "chat.history" && Boolean(wireSessionId) && !retainedTranscript,
     retainedSessionId,
   });
   if (!selection) {
     return;
   }
-  try {
+  const readSelectedHistory = async () => {
     const {
       selectedSession,
       entry,
@@ -175,16 +185,17 @@ export async function handleChatHistoryRequest({
       physicalPaths: rowProjection.physicalPaths,
       resolveGatewayContext: context.resolveGatewayContext,
     };
-    const queuedRunIds = sessionId
-      ? captureQueuedChatInputRunIds({
-          ...runtimeScope,
-          sessionKey: canonicalKey,
-          sessionId,
-          agentId: sessionAgentId,
-        })
-      : undefined;
     const isCurrentSession = sessionId === entry?.sessionId;
     const historyEntry = isCurrentSession ? entry : undefined;
+    const currentFailure = () =>
+      pendingSessionFailure(selection.currentRecord?.facts?.pendingFailure(), sessionId);
+    const pendingFailure = currentFailure();
+    const failureView = captureSessionEntryView(selection.currentRecord?.entry, [
+      "lastRunId",
+      "lastRunError",
+    ]);
+    const failureChanged = () =>
+      currentFailure() !== pendingFailure || !failureView.matches(selection.currentRecord?.entry);
     const resolvedSessionModel = resolveSessionModelRef(cfg, entry, sessionAgentId, {
       allowPluginNormalization: false,
     });
@@ -193,46 +204,9 @@ export async function handleChatHistoryRequest({
     const maxHistoryBytes = Math.min(maxBytes ?? Infinity, getMaxChatHistoryMessagesBytes());
     const maxResponseBytes = Math.min(maxBytes ?? 512 * 1024, maxHistoryBytes);
     const effectiveMaxChars = resolveEffectiveChatHistoryMaxChars(maxChars);
-    const pendingInputs =
-      sessionId && isCurrentSession
-        ? await measureDiagnosticsTimelineSpan(`gateway.${method}.pending_inputs`, () =>
-            readChatPendingInputs(
-              { agentId: sessionAgentId, sessionKey: canonicalKey, sessionId, storePath },
-              {
-                before: pendingBefore,
-                audience: { profileId: client?.authenticatedUserProfile?.profileId ?? "" },
-                limit: max,
-                maxChars: effectiveMaxChars,
-                queuedRunIds,
-                cronStorePath: context.cronStorePath,
-                ...runtimeScope,
-              },
-            ),
-          )
-        : { items: [], total: 0 };
-    // Receipts belong to the currently selected physical session, never archived history.
-    const inputReceipts = inputRunIds
-      ? !messageId && sessionId && isCurrentSession
-        ? (
-            await readSessionPendingInputReceiptsInWorker(
-              { agentId: sessionAgentId, sessionKey: canonicalKey, sessionId, storePath },
-              { runIds: inputRunIds },
-            )
-          ).map((receipt) =>
-            receipt.state === "pending" && !receipt.cancelled && queuedRunIds?.has(receipt.runId)
-              ? { runId: receipt.runId, state: receipt.state, queued: true as const }
-              : receipt,
-          )
-        : []
-      : undefined;
-    const inputConsumptions = inputReceipts?.flatMap((receipt) =>
-      receipt.state === "consumed"
-        ? [{ runId: receipt.runId, consumedByEventId: receipt.consumedByEventId }]
-        : [],
-    );
     const projectMentions = createChannelMentionProjector(context, client, canonicalKey);
     // Internal adapters may inspect message objects before responding.
-    const encodeResponse = acceptsSerializedJson && method === req.method;
+    const encodeResponse = acceptsSerializedJson === true && method === req.method;
     // Model projection replaces serialized messages, so their compressed bytes go unused.
     const deflateResponse =
       encodeResponse &&
@@ -241,9 +215,13 @@ export async function handleChatHistoryRequest({
     const readPage = (responseHistoryBytes: number) =>
       readChatHistoryRequestPage(
         {
-          encodeResponse,
+          encodeResponse: encodeResponse && !pendingFailure,
           deflateResponse,
-          includePluginSteering,
+          includePluginSteering: controlUi,
+          includeCommentaryLineRanges: hasGatewayClientCap(
+            client?.connect.caps,
+            GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,
+          ),
           entry: historyEntry,
           provider: resolvedSessionModel?.provider,
           sessionId,
@@ -259,15 +237,40 @@ export async function handleChatHistoryRequest({
           messageId,
           ...(pageCursor ? { pageCursor } : {}),
         },
-        { cfg, method, respond, signal, deltaCursor, projectMentions },
+        { cfg, method, respond, signal, deltaCursor, projectMentions, pendingFailure },
       );
+    const compatibilityOwnerAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
+    const readInFlightRun = captureHistoryRunCut({
+      ...runtimeScope,
+      chatRunState: context.chatRunState,
+      captureEventSeq: (group) => context.captureChatHistoryEventSeq?.(client, group),
+      requestedSessionKey: sessionKey,
+      canonicalSessionKey: canonicalKey,
+      agentId: sessionAgentId,
+      defaultAgentId: compatibilityOwnerAgentId,
+    });
     const initialPage = await readPage(maxResponseBytes);
     if (!initialPage) {
       return;
     }
-    const compatibilityOwnerAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
     const startupProjection = await (startupProjectionPromise ?? readStartupProjection());
     const startupMetadata = method === "chat.startup" ? startupProjection?.metadata : undefined;
+    const { pendingInputs, inputReceipts, inputConsumptions, hasCompatibleQueue } =
+      await readChatHistoryPendingInputs(
+        { agentId: sessionAgentId, sessionKey: canonicalKey, sessionId, storePath },
+        {
+          ...runtimeScope,
+          before: pendingBefore,
+          limit: max,
+          maxChars: effectiveMaxChars,
+          cronStorePath: context.cronStorePath,
+          isCurrentSession,
+          inputRunIds,
+          messageId,
+          client,
+          method,
+        },
+      );
     const { sessionModelCatalog, defaultModelCatalog } = startupProjection ?? {};
     const modelReadScope = {
       context,
@@ -306,6 +309,18 @@ export async function handleChatHistoryRequest({
           : {}),
       };
     };
+    const readActiveRun = (read: SessionRowReadView) =>
+      resolveVisibleActiveSessionRunState({
+        ...runtimeScope,
+        physicalPaths: read.physicalPaths,
+        requestedKey: sessionKey,
+        canonicalKey,
+        sessionId,
+        ...(sessionAgentId ? { agentId: sessionAgentId } : {}),
+        defaultAgentId: compatibilityOwnerAgentId,
+        // History stays active until the terminal row is queryable or its write fails.
+        includeTerminalPersistence: true,
+      });
     const [unsavedAcpMeta] = entry
       ? []
       : await readAcpSessionMetaForEntries({
@@ -318,10 +333,12 @@ export async function handleChatHistoryRequest({
     const presentRead = (read: SessionRowReadView, { historyPage, responsePage }: PreparedPage) => {
       const { messages, messagesBytes, responseHistoryBytes, omission, ...responseFields } =
         responsePage;
-      const scopedRuntime = { ...runtimeScope, physicalPaths: read.physicalPaths };
       const currentSharing = readCurrentSharing(read);
       if (!currentSharing) {
         return undefined;
+      }
+      if (failureChanged()) {
+        return "run-changed" as const;
       }
       const sessionInfo = measureDiagnosticsTimelineSpanSync(
         `gateway.${method}.session_info`,
@@ -353,39 +370,11 @@ export async function handleChatHistoryRequest({
         );
         return undefined;
       }
-      const activeRunState = resolveVisibleActiveSessionRunState({
-        ...scopedRuntime,
-        requestedKey: sessionKey,
-        canonicalKey,
-        sessionId,
-        ...(sessionAgentId ? { agentId: sessionAgentId } : {}),
-        defaultAgentId: compatibilityOwnerAgentId,
-        // History stays active until the terminal row is queryable or its write fails.
-        includeTerminalPersistence: true,
-      });
+      const activeRunState = readActiveRun(read);
       if (sessionInfo) {
         Object.assign(sessionInfo, currentSharing);
-        sessionInfo.hasActiveRun = activeRunState.active;
-        if (activeRunState.runIds !== undefined) {
-          sessionInfo.activeRunIds = activeRunState.runIds;
-        }
-        if (activeRunState.active) {
-          sessionInfo.status = activeRunState.status ?? "running";
-        }
+        applyHistoryActiveRun(sessionInfo, activeRunState);
       }
-      // A native controller turn may have no visible chat RPC source. Omit
-      // activeRunIds to preserve the exact-chat-send identity contract (coordination
-      // gates such as suggestion send-now rely on it being a complete set); the
-      // scoped inFlightRun snapshot below drives UI adoption instead.
-      const embeddedRecovery = resolveEmbeddedAgentRunRecoverySnapshot({
-        ...scopedRuntime,
-        chatRunState: context.chatRunState,
-        requestedSessionKey: sessionKey,
-        canonicalSessionKey: canonicalKey,
-        sessionId,
-        agentId: sessionAgentId,
-        defaultAgentId: compatibilityOwnerAgentId,
-      });
       if (sessionInfo && Object.hasOwn(historyPage, "activeLeafEntryId")) {
         sessionInfo.activeLeafEntryId = historyPage.activeLeafEntryId ?? null;
       }
@@ -451,24 +440,15 @@ export async function handleChatHistoryRequest({
       if (sessionInfo) {
         sessionInfo.verboseLevel = verboseLevel;
       }
-      // Surface any run still streaming for this session+agent so a client that
-      // switched away (and stopped receiving the run's per-agent-delivered events)
-      // can restore the in-flight assistant text on switch-back.
-      const inFlightRun =
-        resolveInFlightRunSnapshot({
-          ...scopedRuntime,
-          chatRunState: context.chatRunState,
-          requestedSessionKey: sessionKey,
-          // The agent-scoped canonical key from session load: an unscoped re-resolve
-          // falls back to the default agent for alias keys, misses the abort entry's
-          // stored key, and drops the in-flight snapshot for non-default agents.
-          canonicalSessionKey: canonicalKey,
-          agentId: sessionAgentId,
-          defaultAgentId: compatibilityOwnerAgentId,
-        }) ?? embeddedRecovery;
+      const supportsDelta =
+        sessionInfo &&
+        sessionId &&
+        storePath &&
+        !pendingFailure &&
+        !resolveClaudeCliHistoryBinding(entry);
       if (deltaCursor !== undefined) {
         return async () => {
-          if (!sessionInfo || !sessionId || !storePath || resolveClaudeCliBindingSessionId(entry)) {
+          if (!supportsDelta) {
             respond(true, { kind: "reset" });
             return undefined;
           }
@@ -491,7 +471,7 @@ export async function handleChatHistoryRequest({
               {
                 maxChars: effectiveMaxChars,
                 toolResultMaxChars,
-                includePluginSteering,
+                includePluginSteering: controlUi,
                 agentId: sessionAgentId,
                 cursor: deltaCursor,
                 maxBytes: maxResponseBytes,
@@ -528,11 +508,34 @@ export async function handleChatHistoryRequest({
               respond(true, delta);
               return undefined;
             }
+            const inFlightRun = readInFlightRun(publicationRead.physicalPaths);
+            if (inFlightRun === "run-changed" || failureChanged()) {
+              return "run-changed" as const;
+            }
+            if (
+              inFlightRun ||
+              sessionInfo.hasActiveRun ||
+              (sessionInfo.lastRunId && isTerminalSessionStatus(sessionInfo.status))
+            ) {
+              const current = readActiveRun(publicationRead);
+              if (current.active) {
+                // The cursor read may have crossed a start or a queued successor.
+                sessionInfo.activeRunIds = current.runIds;
+                applyHistoryActiveRun(sessionInfo, current);
+              } else if (sessionInfo.hasActiveRun) {
+                // Read the settled row and its queue receipts together.
+                return "run-changed" as const;
+              }
+            }
+            if (!hasCompatibleQueue(sessionInfo)) {
+              return "run-changed" as const;
+            }
             sessionInfo.activeLeafEntryId = delta.activeLeafEntryId;
             const boundedInFlightRun = boundInFlightRunSnapshotForChatHistory({
               snapshot: inFlightRun,
               messages: delta.messages,
-              getMessagesBytes: () => delta.messagesBytes,
+              messagesBytes: delta.messagesBytes,
+              encodeSnapshot: encodeResponse,
               maxBytes: maxResponseBytes - delta.activityBytes,
             });
             const payload = {
@@ -551,10 +554,15 @@ export async function handleChatHistoryRequest({
           });
         };
       }
+      const inFlightRun = readInFlightRun(read.physicalPaths);
+      if (inFlightRun === "run-changed" || !hasCompatibleQueue(sessionInfo)) {
+        return "run-changed" as const;
+      }
       const boundedInFlightRun = boundInFlightRunSnapshotForChatHistory({
         snapshot: inFlightRun,
         messages,
-        getMessagesBytes: () => messagesBytes,
+        messagesBytes,
+        encodeSnapshot: encodeResponse,
         maxBytes: maxResponseBytes,
         preambleSource,
         onPreambleBudgetMiss: (bytes, source) => {
@@ -587,7 +595,9 @@ export async function handleChatHistoryRequest({
         ...responseFields,
         pendingInputs,
         ...(inputReceipts ? { inputReceipts, inputConsumptions } : {}),
-        ...(historyPage.deltaCursor ? { deltaCursor: historyPage.deltaCursor } : {}),
+        ...(supportsDelta && historyPage.deltaCursor
+          ? { deltaCursor: historyPage.deltaCursor }
+          : {}),
         ...(historyPage.windowReset ? { windowReset: true } : {}),
         ...(historyPage.responseOffset !== undefined ? { offset: historyPage.responseOffset } : {}),
         defaults,
@@ -595,7 +605,10 @@ export async function handleChatHistoryRequest({
         thinkingLevel,
         fastMode: prepareSessionFastModePresentation(client)(entry?.fastMode),
         // Internal adapters own mutable overrides; the selected entry stays an immutable snapshot.
-        toolOverrides: entry?.toolOverrides && structuredClone(entry.toolOverrides),
+        toolOverrides:
+          encodeResponse || !entry?.toolOverrides
+            ? entry?.toolOverrides
+            : structuredClone(entry.toolOverrides),
         verboseLevel,
         ...(boundedInFlightRun ? { inFlightRun: boundedInFlightRun } : {}),
         ...(startupMetadata ? { metadata: startupMetadata } : {}),
@@ -629,7 +642,21 @@ export async function handleChatHistoryRequest({
       preambleReserve = 0;
       publish = await presentPage(page);
     }
-    await publish?.();
+    return typeof publish === "function" ? publish() : publish;
+  };
+  try {
+    // Re-read the same selection once so its transcript, live tail and queue receipts agree.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      signal?.throwIfAborted();
+      if ((await readSelectedHistory()) !== "run-changed") {
+        return;
+      }
+    }
+    respondChatHistoryUnavailable(
+      method,
+      respond,
+      "session run changed while reading history; reload the conversation",
+    );
   } finally {
     selection.release();
   }

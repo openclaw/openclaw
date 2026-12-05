@@ -3,6 +3,7 @@ import path from "node:path";
 import { ROOT_VALUE_FLAGS } from "../../cli-root-options.mjs";
 import { GATEWAY_RUN_VALUE_FLAGS } from "../../gateway-run-argv.mjs";
 import { hasErrnoCode } from "../infra/errno.js";
+import { LAUNCHER_CONFIG_URL } from "./launcher-config.generated.js";
 import { LEGACY_ROLLBACK_SOURCE } from "./legacy-rollback-source.js";
 import { LINK_SOURCE } from "./link-source.js";
 import { MANIFEST_RESTORE_SOURCE } from "./rollback-source.js";
@@ -13,8 +14,8 @@ export const TRIAL_BUDGET_MS = 20 * 60 * 1000;
 // A reported healthy host needed 496 seconds for agent preparation before ready.
 const POST_UPGRADE_BUDGET_MS = 10 * 60 * 1000;
 
-// Frozen source: no release dependency can prevent recovery. The sole exception is the
-// best-effort Windows console binding, imported from the selected release with a timeout.
+// Frozen source: the config resolver is embedded so a failed release cannot block recovery.
+// Only the best-effort Windows console binding imports from the selected release.
 const LAUNCHER_SOURCE = String.raw`#!/usr/bin/env node
 // OpenClaw launcher format: ${LAUNCHER_FORMAT}
 import fs from "node:fs";
@@ -31,6 +32,10 @@ const budget = ${TRIAL_BUDGET_MS};
 const postUpgradeBudget = ${POST_UPGRADE_BUDGET_MS};
 const valueFlags = new Set(${JSON.stringify([...ROOT_VALUE_FLAGS, ...GATEWAY_RUN_VALUE_FLAGS, "--task-supervisor-child"])});
 const args = process.argv.slice(2);
+// Container routing belongs to the CLI, before any host Gateway start or retry.
+const containerOption = args.find(arg => arg === "--" || arg === "--container" || arg.startsWith("--container="));
+const containerTarget = process.env.OPENCLAW_CLI_CONTAINER_BYPASS !== "1" &&
+  (process.env.OPENCLAW_CONTAINER?.trim() || (containerOption && containerOption !== "--"));
 const childArgs = [];
 for (let i = 0; i < args.length; i++) {
   if (args[i] === "--task-supervisor") continue;
@@ -48,7 +53,7 @@ for (let i = 0; i < args.length; i++) {
   else if (valueFlags.has(arg)) i++;
   else if (["-h", "--help", "-V", "--version"].includes(arg)) informational = true;
 }
-const gatewayRun = !informational && positionals[0] === "gateway" &&
+const gatewayRun = !containerTarget && !informational && positionals[0] === "gateway" &&
   (positionals.length === 1 || (positionals.length === 2 && positionals[1] === "run"));
 globalThis[Symbol.for("openclaw.gitReleaseLauncher")] = fileURLToPath(import.meta.url);
 const linked = (target) => path.resolve(prefix, target);
@@ -105,9 +110,7 @@ function rollback(trial, reason) {
   console.error("openclaw: " + trial.outcome.reason + "; switched back to " + trial.previous);
   return trial;
 }
-function startRule() {
-  finishSwitch();
-  let trial = readTrial();
+function startRule(trial) {
   if (trial?.phase === "pending") {
     switchLink(trial.target);
     trial.phase = "trial";
@@ -137,6 +140,9 @@ if (!gatewayRun) {
   let restartTimer;
   let crashRestarts = 0;
   let consoleBound = false;
+  // Monotonic marks: wall clocks can jump between the old child's exit and the new one's ready.
+  let childExitedAt;
+  let trialStoppedAt;
   function forceKill() {
     if (!child?.pid) return;
     if (process.platform === "win32") {
@@ -160,8 +166,30 @@ if (!gatewayRun) {
   }
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, shutdown);
 
+  // Another Gateway can share this launcher. Only one that explicitly selects another config
+  // and state directory leaves the trial alone; defaults or a failed resolution keep it shared.
+  let selection;
+  const canonical = (file) => {
+    try { return fs.realpathSync.native(file); } catch { return path.resolve(file); }
+  };
+  function readOwnTrial() {
+    const trial = readTrial();
+    if (!trial?.config || !selection) return trial;
+    if (canonical(selection.config) === canonical(trial.config)) return trial;
+    return canonical(selection.stateDir) === canonical(path.dirname(prefix)) ? trial : null;
+  }
+
   async function start() {
-    const trial = startRule();
+    finishSwitch();
+    // Loaded lazily: only a Gateway run needs the embedded resolver.
+    selection ??= await import(${JSON.stringify(LAUNCHER_CONFIG_URL)})
+      .then(({ run }) => run() ?? false)
+      .catch(() => false);
+    const owned = readOwnTrial();
+    const switching = owned?.phase === "pending";
+    const trial = startRule(owned);
+    // The previous child stopped serving when it exited; this start switched to the candidate.
+    if (switching && trial?.phase === "trial") trialStoppedAt = childExitedAt;
     if (trial?.phase === "trial" && stderrTarget !== trial.target) {
       stderrTarget = trial.target;
       stderrTail = Buffer.alloc(0);
@@ -184,10 +212,19 @@ if (!gatewayRun) {
       }
     }
     if (stopping) return;
+    // A child that did not start this trial cannot settle it via later IPC or exit.
+    function readChildTrial() {
+      const current = readOwnTrial();
+      if (current?.phase === "trial" && (trial?.phase !== "trial" || current.target !== trial.target)) {
+        return null;
+      }
+      return current;
+    }
     const startedAt = Date.now();
     let deadline = trial?.phase === "trial" ? trial.createdAt + budget : 0;
     let budgetReason = "new build did not become ready in " + budget / 60000 + " min";
     let budgetExpired = false;
+    let usageExitCode;
     const expireBudget = () => { budgetExpired = true; stopChild(); };
     child = fork(path.join(slot, "dist", "index.js"), childArgs, {
       stdio: ["inherit", "inherit", "pipe", "ipc"],
@@ -202,8 +239,12 @@ if (!gatewayRun) {
     });
     child.on("message", (message) => {
       if (stopping || budgetExpired) return;
+      if (message?.type === "openclaw.usage-error") {
+        usageExitCode = message.exitCode;
+        return;
+      }
       if (message?.type !== "openclaw.ready" && message?.type !== "openclaw.trial") return;
-      const current = readTrial();
+      const current = readChildTrial();
       if (current?.phase === "trial" && Date.now() >= deadline) {
         expireBudget();
         return;
@@ -220,7 +261,8 @@ if (!gatewayRun) {
       }
       if (current?.phase === "trial" && linked(current.target) === linked(fs.readlinkSync(slot)) && (!current.buildId || message.buildId === current.buildId)) {
         current.phase = "committed";
-        current.outcome = { status: "succeeded", ...(message.buildId ? { buildId: message.buildId } : {}), at: Date.now() };
+        const downtimeMs = trialStoppedAt === undefined ? undefined : Math.round(performance.now() - trialStoppedAt);
+        current.outcome = { status: "succeeded", ...(message.buildId ? { buildId: message.buildId } : {}), ...(downtimeMs === undefined ? {} : { downtimeMs }), at: Date.now() };
         writeTrial(current);
         clearTimeout(budgetTimer);
       }
@@ -231,11 +273,17 @@ if (!gatewayRun) {
       clearTimeout(killTimer); killTimer = undefined;
       clearTimeout(budgetTimer);
       child = undefined;
+      childExitedAt = performance.now();
       const exitCode = code ?? (signal ? 1 : 0);
-      if (stopping) process.exit(exitCode);
-      const current = readTrial();
-      // 78 refuses the configuration: terminal for a serving release, a failed candidate in a trial.
-      if (exitCode === 78 && current?.phase !== "trial") process.exit(78);
+      if (stopping) {
+        if (signal && process.platform !== "win32") {
+          process.off(signal, shutdown);
+          return process.kill(process.pid, signal);
+        }
+        process.exit(exitCode);
+      }
+      const current = readChildTrial();
+      if (current?.phase !== "trial" && code !== null && code > 0 && code === usageExitCode) process.exit(code);
       if (exitCode === 78 && current?.phase === "trial") rollback(current, "new build refused the configuration (exit 78)");
       if (budgetExpired && current?.phase === "trial") rollback(current, budgetReason);
       let delay = 0;
@@ -264,7 +312,7 @@ export async function writeLauncher(prefix: string): Promise<string> {
     return null;
   });
   const format = current?.match(/^\/\/ OpenClaw launcher format: (\d+)$/m);
-  if (!current || !format || Number(format[1]) < LAUNCHER_FORMAT) {
+  if (current !== LAUNCHER_SOURCE && (!format || Number(format[1]) <= LAUNCHER_FORMAT)) {
     const temporary = `${launcher}.${process.pid}`;
     const handle = await fs.open(temporary, "w", 0o755);
     try {

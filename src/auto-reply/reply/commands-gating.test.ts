@@ -230,6 +230,7 @@ describe("command gating", () => {
       } as MsgContext,
       cfg: { commands: { bash } },
       sessionKey: "agent:main:main",
+      runtimePolicySessionKey: "agent:main:main",
       isGroup: false,
       elevated: {
         enabled: true,

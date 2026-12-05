@@ -1043,7 +1043,7 @@ describe("resolvePluginTools optional tools", () => {
 
     // No ensureStandalonePluginToolRegistryLoaded pre-call and no pinned channel registry —
     // resolvePluginTools must trigger standalone load itself when the registry is cold.
-    // This is the regression path from PR #76004 where path-based plugin tools disappeared.
+    // Without a standalone load, path-based plugin tools disappear.
     const tools = resolvePluginTools(
       createResolveToolsParams({
         context,
@@ -1980,12 +1980,9 @@ describe("resolvePluginTools optional tools", () => {
     expect(factory).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    { assembled: false, warm: true },
-    { assembled: true, warm: true },
-  ])(
-    "does not retain bundled authority after owner replacement (assembled: $assembled, warm: $warm)",
-    async ({ assembled, warm }) => {
+  it.each([false, true])(
+    "does not retain bundled authority after owner replacement (assembled: %s, warm: true)",
+    async (assembled) => {
       const context = createConfiguredFeishuToolContext("delegated");
       const bundledFactory = vi.fn(() => makeTool("feishu_chat"));
       const originalRegistry = setFeishuConversationToolRegistry({
@@ -1994,12 +1991,10 @@ describe("resolvePluginTools optional tools", () => {
         origin: "bundled",
         source: "/tmp/bundled-feishu.js",
       });
-      if (warm) {
-        resolvePluginTools(createResolveToolsParams({ context }));
-      }
+      resolvePluginTools(createResolveToolsParams({ context }));
       const [cachedTool] = resolvePluginTools(createResolveToolsParams({ context }));
       expect(cachedTool?.name).toBe("feishu_chat");
-      expect(bundledFactory).toHaveBeenCalledTimes(warm ? 2 : 1);
+      expect(bundledFactory).toHaveBeenCalledTimes(2);
       const retainedTool = assembled ? { ...cachedTool } : cachedTool;
 
       const externalFactory = vi.fn(() => makeTool("feishu_chat"));
@@ -2254,5 +2249,3 @@ describe("resolvePluginTools optional tools", () => {
     );
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

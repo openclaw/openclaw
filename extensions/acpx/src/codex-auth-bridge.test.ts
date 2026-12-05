@@ -117,12 +117,19 @@ describe("prepareAcpxCodexAuthConfig", () => {
     await fs.access(generatedClaude.wrapperPath);
   });
 
-  it("launches codex after its captured adapter is removed", async () => {
+  it("launches the installation's adapter before falling back to npm if it is removed", async () => {
     const packageName = "codex-acp";
     const { root, generated, prepare } = createWrapperFixture();
-    const capturedBin = path.join(root, "captured-adapter.cjs");
-    await fs.writeFile(capturedBin, "console.log('captured adapter');\n");
-    await prepare({}, capturedBin);
+    const pluginRoot = path.join(root, "installation");
+    const adapterDir = path.join(pluginRoot, "node_modules", CODEX_ACP_PACKAGE);
+    await fs.mkdir(adapterDir, { recursive: true });
+    await fs.writeFile(
+      path.join(adapterDir, "package.json"),
+      JSON.stringify({ name: CODEX_ACP_PACKAGE, bin: "index.cjs" }),
+    );
+    const installedBin = path.join(adapterDir, "index.cjs");
+    await fs.writeFile(installedBin, "console.log('installed adapter');\n");
+    await prepare({ runtimeSource: path.join(pluginRoot, "index.js") });
     const wrapperPath = generated.wrapperPath;
     const packageDir = path.join(root, "node_modules", "@agentclientprotocol", packageName);
     const binDir = path.join(root, "node_modules", ".bin");
@@ -157,8 +164,8 @@ describe("prepareAcpxCodexAuthConfig", () => {
       },
     };
     const present = await execFileAsync(process.execPath, [wrapperPath], options);
-    expect(present.stdout.trim()).toBe("captured adapter");
-    await fs.rm(capturedBin);
+    expect(present.stdout.trim()).toBe("installed adapter");
+    await fs.rm(installedBin);
     const reclaimed = await execFileAsync(process.execPath, [wrapperPath], options);
     expect(reclaimed.stdout.trim()).toBe("fallback adapter");
   });

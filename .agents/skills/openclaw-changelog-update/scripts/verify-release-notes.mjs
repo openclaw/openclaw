@@ -19,6 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import {
   authorsMatch,
   backportPullRequestOrigins,
@@ -264,7 +265,7 @@ function run(command, args, options = {}) {
   return execFileSync(command, args, {
     encoding: "utf8",
     env: { ...process.env, NO_COLOR: "1", ...options.env },
-    // Canonical main history exceeded 16 MiB during final-tag accounting (PR #199961).
+    // Final-tag accounting can read more than 16 MiB of main history.
     maxBuffer: 64 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -388,6 +389,7 @@ function fetchGithubApi(args) {
       const response = JSON.parse(error.stdout.replace(ansiEscapePattern, ""));
       // gh exits 1 for GraphQL NOT_FOUND as well as real command failures.
       // Only a structured GraphQL error response may reach call-specific admission.
+      // gh prefixes only the first line of a batch of GraphQL error messages.
       if (
         error.status === 1 &&
         !error.signal &&
@@ -403,7 +405,8 @@ function fetchGithubApi(args) {
               response.errors.some(
                 (entry) =>
                   line === "error: GraphQL request failed" ||
-                  (typeof entry.message === "string" && line === "gh: " + entry.message),
+                  (typeof entry.message === "string" &&
+                    (line === entry.message || line === "gh: " + entry.message)),
               ),
           )
       ) {
@@ -3362,8 +3365,17 @@ function main() {
       ),
     );
   }
+  let lastLookup;
   const resolveWithRecovery = (numbers) => {
-    const resolution = resolveReferences(numbers);
+    if (!lastLookup || !isDeepStrictEqual(lastLookup.numbers, numbers)) {
+      const live = resolveReferences(numbers);
+      // Missing nodes must be rechecked: a later live issue can invalidate historical evidence.
+      const complete = live.nodes.size === numbers.length && live.notFound.size === 0;
+      lastLookup = { numbers: complete ? [...numbers] : undefined, ...live };
+    }
+    // Recovery adds nodes using the current source evidence. Keep those additions
+    // separate from the live GitHub response, even when the lookup is unchanged.
+    const resolution = { nodes: new Map(lastLookup.nodes), notFound: lastLookup.notFound };
     recoverUnavailablePullRequests({
       numbers,
       nodes: resolution.nodes,

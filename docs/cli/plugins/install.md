@@ -41,6 +41,7 @@ live activation of that batch is separate from this single-plugin command.
 openclaw plugins search "calendar"                           # search ClawHub plugins
 openclaw plugins install @openclaw/<package>                 # official package from ClawHub
 openclaw plugins install discord                             # official plugin-id shortcut
+openclaw plugins install --bundled memory-core               # use the copy included with OpenClaw
 openclaw plugins install <package>                           # ClawHub by default
 openclaw plugins install @composio/composio                  # scoped ClawHub package
 openclaw plugins install clawhub:<package>                   # explicit ClawHub source
@@ -139,6 +140,10 @@ pin becomes the exact replacement version on the same registry.
 
 ### Sources and locators
 
+If a local file or directory has the same name as a bare plugin ID, `plugins install`
+chooses the local path. Use `openclaw plugins install --bundled <id>` to select
+the copy included with OpenClaw from any directory.
+
 ClawHub is the default for package specs, including scoped names and optional
 version or tag selectors:
 
@@ -196,7 +201,7 @@ If installation ownership ends during a backup copy, cleanup stops and preserves
 
 For recognized npm project corruption or incomplete install metadata, OpenClaw quarantines the affected `node_modules`, lockfile, and shrinkwrap files outside the staging directory and attempts one rebuild. The reported quarantine path remains available after failure; failed recovery leaves the previous project unchanged.
 
-Reinstalling preserves an authored `plugins.entries.<id>.enabled: false`. `--force` does not approve capabilities: when no valid prior acceptance can be reused, review and accept them before the install commits. Use `openclaw plugins enable <id>` to activate the plugin afterward. See [Capability consent](/plugins/manage-plugins#capability-consent).
+Installing a previously removed plugin replaces its uninstall marker and enables it by default. Reinstalling over an existing disabled installation preserves its `enabled: false`; `--no-enable` also preserves that choice. `--force` does not approve capabilities: when no valid prior acceptance can be reused, review and accept them before the install commits. Use `openclaw plugins enable <id>` to activate the plugin afterward. See [Capability consent](/plugins/manage-plugins#capability-consent).
 
 If you run `plugins install` for a plugin id that is already installed, OpenClaw stops and points you at `plugins update <id-or-npm-spec>` for a normal upgrade, or at `plugins install <package> --force` when you genuinely want to overwrite the current install from a different source. Arbitrary sources still show the interactive provenance warning; noninteractive installs must pass `--force` after review. Trusted ClawHub and OpenClaw-catalog sources do not need it. With `--link`, `--force` confirms the source but does not change the linked-path install mode.
 
@@ -242,6 +247,8 @@ for example `npm:@scope/diffs`.
 ### Git repositories
 
 Use `git:<repo>` to install directly from a git repository. Supported forms: `git:github.com/owner/repo`, `git:owner/repo`, full `https://`, `ssh://`, `git://`, `file://`, and `git@host:owner/repo.git` clone URLs. Add `@<ref>` or `#<ref>` to check out a branch, tag, or commit before install.
+
+For a local checkout, run `openclaw plugins install git:./my-plugin --force` from its parent directory. Use `git:../my-plugin` from a sibling directory.
 
 Git installs clone into a temporary directory, check out the requested ref when present, then use the normal plugin directory installer, so manifest validation, operator install policy, package-manager install work, and install records behave like npm installs. Recorded git installs include the source URL/ref plus the resolved commit so `openclaw plugins update` can re-resolve the source later.
 
@@ -307,6 +314,11 @@ listing and operations on uniquely named plugins remain available.
 </Tabs>
 
 ### Local paths and bundle formats
+
+The `clawhub:`, `npm:`, `npm-pack:`, and `git:` prefixes select their named
+source. To install a local directory or archive whose name starts with one of
+these prefixes, use an explicit path such as `./npm:my-plugin` or
+`file:./npm:my-plugin`.
 
 For local paths and archives, OpenClaw auto-detects:
 

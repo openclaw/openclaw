@@ -59,7 +59,9 @@ native resume fails, OpenClaw refuses the acknowledgment before creating or savi
 a replacement. Restore the original tools and runtime configuration and retry
 from the original conversation. The review remains pending until Codex accepts
 the continuation; acknowledgment does not bypass the review checks or repair a
-binding that was already replaced by an earlier failed attempt.
+binding that was already replaced by an earlier failed attempt. When the stored
+binding no longer points at the reviewed thread, the acknowledgment fails with
+that cause before any native request; reset the chat or start a new one.
 
 ## Shared output projection
 
@@ -114,7 +116,10 @@ so existing orphan registration and descendant cleanup still apply. Each retaine
 app-server has one transport worker; shared-client idle retirement closes both.
 
 The native session catalog keeps one resident index per Codex home, shared across
-agents, working-directory filters, searches, and pages. Lists normally filter and page
+agents, working-directory filters, searches, and pages. After a config reload,
+discovery can retain an index for the same home and connection without reopening
+its file watchers or re-listing native threads. Requests bound to the old
+configuration cannot use that index. Lists normally filter and page
 bounded display rows in memory. They do not expire or restart native discovery
 on the normal sidebar polling interval. Row publication maintains one sorted view
 of eligible display rows and prepares their case-folded title text. A row change
@@ -449,6 +454,18 @@ repaired by `openclaw doctor --fix`.
 
 ### Parent-local inference connection recovery
 
+When a managed turn exceeds the local inference relay's 32 MiB request limit,
+OpenClaw preserves the failed turn and retires only its native thread binding.
+Your next message starts a new native thread using bounded history from the
+same OpenClaw conversation; the original transcript and native thread remain
+available. OpenClaw does not automatically replay the failed turn or its tools.
+Native-owned and supervised sessions retain their original binding instead.
+A current message or attachment that exceeds the limit on its own still needs
+to be made smaller.
+Restored historical images also consume their encoded byte size when selecting
+the bounded seed. A context engine's selected attachments must fit its rendered
+allowance before they can be injected into a native thread.
+
 When an ordinary managed turn ends with the exact `Codex parent-local inference
 transport failed` error, OpenClaw settles its recorded output before retiring
 that connection from future acquisitions. Retirement is skipped while sibling
@@ -731,15 +748,24 @@ and connection. Native-parent thread rotation can preserve those assignments;
 resetting the requester or changing the connection does not adopt them. Missing
 assignment metadata is not reconstructed from retired Tasks history.
 
-For Codex V1 follow-ups, OpenClaw retains a successful submission receipt with
-the parent binding until it records the matching native turn as an assignment.
-This allows recovery when the parent yields or the Gateway restarts before observing
-the child turn. A receipt alone does not keep an idle native connection alive.
-Observation follows the existing warm-thread lifetime; an unmatched receipt
-remains available for later recovery. Resetting the parent or replacing its native connection
-invalidates these receipts. Before downgrading OpenClaw, let pending native work
-settle: older versions can read the binding but may discard its recovery receipts
-when updating it.
+In Codex V1, `resume_agent` can find a worker even when `send_input` reports
+“Cannot verify this worker belongs to the current parent.” Changing the
+app-server address or credentials can give the same chat a new native parent
+thread. Check the parent's history and confirm what the worker finished,
+including any file changes or remote writes. If the outcome is unclear, don't
+resend the task. If the earlier work is settled and a different worker is
+acceptable, use `spawn_agent` with `fork_context: false` for the next task.
+Pass only the confirmed results it needs.
+
+For Codex V1 follow-ups, the parent binding keeps a successful submission receipt until OpenClaw
+records the matching turn as an assignment. This allows recovery after a yield or restart.
+When a warm thread closes, observation stops but unmatched receipts remain available.
+A receipt alone won't keep an idle connection open. Resetting the parent or replacing its native connection invalidates these receipts.
+
+If the [Gateway logs](/cli/logs) show `Native assignment durability could not be updated`,
+check the parent's history and any actions it took before repeating work. A delivered result
+still marked pending can reach the parent again after restart, even if the drain reported ready.
+Before downgrading, let pending work finish. Older versions can read the binding but may discard receipts when updating it.
 
 Closing a native child applies to the assignment selected when the close starts.
 OpenClaw waits for Codex to confirm that the child's runtime is absent before
@@ -751,12 +777,17 @@ is still being recovered or repeated identical results make a receipt ambiguous,
 OpenClaw preserves the later pending delivery instead of risking a lost result;
 this can cause an additional continuation.
 
-Codex owns native subagent execution and controls. Follow up through the parent
-session, which can use Codex's native collaboration tools. For an admitted native
+Codex owns native subagent execution and controls. OpenClaw leaves Codex native
+multi-agent (`spawn_agent`, `send_input`, `resume_agent`, `wait_agent`,
+`close_agent` and the v2 tools) at Codex's default, which is on, unless your
+Codex config turns it off or the turn is restricted. Both subagent surfaces are
+available: native children run Codex-native tools only and cannot run OpenClaw
+tools yet; `sessions_spawn` children run OpenClaw tools and can use other agents,
+other models, ACP and visible sessions. Follow up through the parent session,
+which can use Codex's native collaboration tools. For an admitted native
 assignment, OpenClaw's harness observes the child and routes results after the
 parent yields. The native foreground parent already receives completion messages, so OpenClaw does not
-send another continuation for a result it has consumed. Explicit OpenClaw or ACP
-delegation continues to use `sessions_spawn`. Stored submission and result
+send another continuation for a result it has consumed. Stored submission and result
 receipts are recovery evidence, not permission to adopt a child or deliver to a
 replacement parent.
 
@@ -770,12 +801,35 @@ For native Codex V1 agents, a completed `wait` result also records delivery to
 the foreground parent. OpenClaw does not start another continuation for that
 same child result after the parent replies.
 
+## Choosing subagent tools
+
+Both subagent surfaces are available by default. Choose the tools your agents need:
+
+- **Codex-only:** deny `sessions_spawn` and `subagents` in the OpenClaw tool policy.
+  Codex's native `spawn_agent` stays available.
+- **OpenClaw-only:** turn off Codex native multi-agent in your Codex config with
+  the same three settings OpenClaw uses for restricted turns: `agents.enabled = false`,
+  `features.multi_agent = false` and `features.multi_agent_v2 = false` in
+  `config.toml`. `features.multi_agent` alone is not enough: a model can select
+  native multi-agent by itself, and `multi_agent_v2` keeps it on when enabled.
+  Keep `sessions_spawn` and `subagents` available in the OpenClaw tool policy.
+- **Both (default):** keep both surfaces enabled. OpenClaw's `sessions_spawn` is
+  needed to delegate to other providers, OpenClaw agents, or Agent Client Protocol
+  (ACP) harnesses. Native Codex children cannot run OpenClaw tools.
+
+Denying a session or conversation tool does not disable native delegation.
+If you used `tools.deny: ["sessions_spawn"]` to block all delegation, also set
+`agents.enabled=false`, `features.multi_agent=false` and `features.multi_agent_v2=false`
+in your Codex config.
+Hidden OpenClaw children at their configured depth cap still lose native
+delegation, regardless of these tool denies.
+
 ## Requirements
 
 - The official `@openclaw/codex` plugin installed. Include `codex` in
   `plugins.allow` if your config uses an allowlist.
 - Managed Codex app-server `0.160.0` or newer. The plugin ships
-  `@openai/codex` `0.172.0` and uses a newer stable `codex` from `PATH` only
+  `@openai/codex` `0.174.0` and uses a newer stable `codex` from `PATH` only
   after it passes a version check and an app-server handshake; see
   [Newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex).
   Explicit custom, remote, and macOS desktop-owned

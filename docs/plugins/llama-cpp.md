@@ -14,10 +14,70 @@ The `llama-cpp` plugin provides one `llama-cpp` model provider. OpenClaw can
 manage a local `llama-server` or connect to one that you operate. Both choices
 use `llama-cpp/<model>` references and the OpenAI-compatible transport.
 
+The plugin ships with OpenClaw. Choose llama.cpp in onboarding:
+
 ```bash
-openclaw plugins install @openclaw/llama-cpp-provider
 openclaw onboard
 ```
+
+## Llama.app catalog and inference
+
+The same plugin supplies the separate `llama-app` provider for
+[Llama](https://llama.app). A connection can use its default API endpoint:
+
+```json5
+{
+  models: {
+    providers: {
+      "llama-app": {
+        baseUrl: "http://127.0.0.1:9931/v1",
+        api: "openai-completions",
+        models: [],
+      },
+    },
+  },
+}
+```
+
+The running app supplies its model list. References use
+`llama-app/<server-model-id>`, preserving slashes and quantization suffixes.
+Keyless local servers need no placeholder key in saved configuration.
+`LLAMA_APP_API_KEY` or the provider's normal API-key and header SecretRefs
+support protected endpoints without reusing llama.cpp credentials.
+
+This connection does not replace `models.providers.llama-cpp`, adopt its
+managed process, or change an existing default. Catalog refresh is passive:
+it never downloads, loads, wakes, or unloads models. The app remains responsible
+for the server and inference-triggered model loading. Run it on the Gateway
+host or use an endpoint the Gateway can reach.
+
+### Set up the app connection
+
+Fresh automatic setup prefers a usable model served by the Llama desktop app
+on the Gateway host. A standalone llama-server on the same port keeps its
+llama.cpp identity. For remote, forwarded, or externally managed servers,
+choose **Llama** explicitly to use the app connection. Existing configured models, saved sign-ins and supported
+cloud credentials retain their earlier priority. This preference never installs
+Llama or replaces a configured default.
+
+Choose **Llama** in provider setup. On a fresh machine, first get the app from
+[llama.app](https://llama.app/), choose and download a model inside Llama, and
+keep the app open. OpenClaw's setup explains this handoff; it does not install
+the app, choose a download on your behalf, or adopt the app's cache or process.
+If the server is unavailable or has no usable models, setup stays incomplete
+and names what to do before retrying.
+
+Guided detection is passive and preparation rechecks the exact selected model.
+The app may load a cold model when the subsequent inference probe runs. A
+successful tool-free setup probe does not qualify tools or vision.
+Normal merge-mode setup saves connection facts, not a snapshot of discovered
+model rows; authored overrides survive. Explicit model-catalog replace mode
+continues to seed the catalog through the shared connection policy.
+
+The endpoint must be reachable **from the Gateway**, not just the desktop app.
+In particular, Windows-host loopback and a WSL Gateway's loopback are not the
+same network location. Use an authenticated, reachable endpoint where required;
+setup does not change firewall, proxy, or WSL networking settings.
 
 ## Choose server ownership
 
@@ -110,6 +170,15 @@ free space separately. Shared storage pools and volumes whose independence canno
 be established use a combined reserve.
 Custom embedding models may need more memory and disk space than these budgets.
 
+Before measuring free space, setup removes managed download and extraction
+leftovers that have not been modified for more than ten minutes. In the model cache,
+this preflight checks only partials for built-in chat, embedding, and media artifacts.
+A custom download checks partials for its own destination when it starts; a shared
+cache is not swept by a generic filename suffix. Recent files
+are left alone so another active download can continue. Interrupted downloads
+restart from the beginning; they are not resumed. Cleanup failures produce a
+warning without stopping setup.
+
 ### Execution backends
 
 | Gateway host                                         | Managed backend           |
@@ -133,9 +202,14 @@ or when reusing a runtime. Setup remains cancellable during validation.
 
 The verified macOS builds require macOS 13.3 or later, and setup stops before
 downloading on older releases. To keep managed chat and local embeddings there,
-build `llama-server` on that Mac and set
-`models.providers.llama-cpp.localService.command` to its absolute path; see
-[Local model services](/gateway/local-model-services).
+[configure a compatible build](/plugins/llama-cpp#use-your-own-llama-server-build) instead.
+
+Managed Linux builds require glibc 2.34 or later on x64 and 2.38 or later on
+arm64. They also load OpenMP (`libgomp1` on Debian/Ubuntu) and OpenSSL 3
+(`libssl3t64` or `libssl3` on Debian/Ubuntu) from the system. Minimal server
+installs may not include `libgomp1`; install it on the Gateway host with your
+system package manager before managed setup. On a fresh install, setup reports
+a missing library only after downloading the runtime.
 
 If no recommendation fits, setup explains whether to free memory, free disk
 space, or fix cache-directory permissions. Cancelling or failing guided
@@ -195,6 +269,59 @@ If the llama.cpp provider has any configured chat models, embedding-only setup
 leaves it unchanged. Move any chat routes to another provider and remove those
 model entries before retrying. An existing external llama.cpp server config
 must also be removed before OpenClaw can manage embeddings.
+
+### Use your own llama-server build
+
+Guided setup checks the verified installation, not the path in `localService.command`.
+To have OpenClaw start your own build on demand, configure the whole provider
+entry at once, not just the executable path.
+
+Use a build that supports router presets (`--models-preset`) and reloading them
+with `GET /models?reload=1`. Replace the paths with absolute paths on the Gateway
+host. Choose a free loopback port and a new, writable preset path. Set
+`contextTokens` to a context size your model and host can handle; OpenClaw uses
+it for both chat and the server preset.
+
+```json5
+{
+  models: {
+    providers: {
+      "llama-cpp": {
+        baseUrl: "http://127.0.0.1:19432/v1",
+        api: "openai-completions",
+        localService: {
+          command: "/path/to/llama-server",
+          args: [
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "19432",
+            "--models-preset",
+            "/path/to/models.ini",
+          ],
+          healthUrl: "http://127.0.0.1:19432/health",
+        },
+        models: [
+          {
+            id: "my-model",
+            name: "My model",
+            contextTokens: 32768,
+            maxTokens: 1024,
+            params: { modelPath: "/path/to/chat.gguf" },
+          },
+        ],
+      },
+    },
+  },
+}
+```
+
+Save the example as a JSON5 file and apply it with `openclaw config patch --file <file>`.
+Test chat with `openclaw infer model run --model llama-cpp/my-model --prompt "Hello"`.
+For local memory embeddings, set `memory.search.provider` to `local` and
+`memory.search.local.modelPath` to your embedding GGUF's absolute path, then run
+`openclaw memory status --deep`. Neither route needs another managed setup run.
+If you start the server yourself instead, choose [Existing llama-server](/plugins/llama-cpp#existing-llama-server) for chat.
 
 ### Use another managed GGUF
 
@@ -392,16 +519,28 @@ Setting it to `false` disables private-network and configured-origin trust
 for both discovery and inference. Discovery has no separate retry or redirect
 exception.
 
-For discovered models, OpenClaw advertises reasoning and effort controls only
-when `/props` sets `chat_template_caps.supports_reasoning_effort` to `true`.
-Missing or false values leave those capabilities unadvertised. Explicit
-configured context and tool values remain authoritative over discovery.
+Discovery offers scalar thinking levels only when the server reports effort
+support. Without it, a discovered template that directly switches a thinking
+marker with `enable_thinking` offers `off` (the default) and `low` (on).
+Configured model rows keep their existing controls and defaults.
 
-Setup saves context limits and tool support only when live `/props` verifies
-them. Unloaded router models remain in the configured inventory with those
-fields unset. Runtime discovery uses a 128,000-token context fallback and keeps
-tools disabled while those facts are unknown; it does not save these defaults
-as model overrides. After loading a model yourself, refresh its live facts:
+When both limits are reported, OpenClaw keeps the model's native capacity in
+`contextWindow` and the effective serving limit in `contextTokens`.
+Native capacity comes from the model row's `context_length` or
+`meta.n_ctx_train`; the serving limit comes from generation settings in
+`/props` or the loaded row's `meta.n_ctx`. For example, a model can advertise
+40,960 tokens while its server slot is configured for 4,096. A cold row reporting
+only native capacity does not establish an effective serving limit. Discovered
+output budgets respect an observed serving limit; authored context overrides
+remain authoritative.
+
+Normal merge-mode setup saves the connection and preserves authored model
+overrides; discovered rows stay in the provider-owned runtime catalog. Explicit
+replace mode seeds discovered rows through the shared connection policy,
+leaving unverified context and tool fields unset. Inference preparation can use
+a 128,000-token context fallback and keeps unknown tools disabled, but those
+fallbacks are not advertised as catalog facts or saved as model overrides.
+After loading a model yourself, refresh its live facts:
 
 ```bash
 openclaw models list --provider llama-cpp --refresh
@@ -521,7 +660,8 @@ embedding-only setup and preserves your chat model. It honors an enabled agent's
 configured embedding model; agents using local memory must agree on that model.
 An existing external server or managed chat route cannot be replaced by this
 embedding-only path. Without the consent flag, non-interactive managed setup fails
-before downloading anything.
+before downloading anything. Non-interactive managed setup is embedding-only;
+managed chat models require interactive setup.
 
 To choose the embedding model explicitly:
 
@@ -545,6 +685,42 @@ embeddings are not reused, and keyword search remains available during recovery.
 Run `openclaw memory status --index` after intentionally changing the embedding
 model.
 
+## Download access and offline hosts
+
+Local inference does not mean setup is offline. Managed setup downloads separate
+artifacts on the **Gateway host**:
+
+| Stage                                                                          | Source                                                                  | Existing offline alternative                                                       |
+| ------------------------------------------------------------------------------ | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Chat, embeddings, OCR models, and vision projectors                            | Hugging Face model repositories and their download redirects            | Provide local GGUF paths; image models also need their matching local projector    |
+| Pinned `llama-server` and CUDA libraries                                       | `ggml-org/llama.cpp` GitHub release assets and their download redirects | [Configure a compatible build](/plugins/llama-cpp#use-your-own-llama-server-build) |
+| Windows Visual C++ runtime, when the installed runtime cannot start the server | Microsoft download service                                              | Install the required runtime on the host or provide a working custom server        |
+
+Access to a repository page alone does not prove access to its redirected model
+or release download. Check each failing stage from the Gateway host, including
+redirect destinations. Regional availability varies; OpenClaw does not automatically
+select a regional mirror or disable TLS or checksum verification.
+
+For operator-managed routing, use the existing [Network Proxy](/security/network-proxy)
+controls and [proxy validation](/cli/proxy#validate). Configure them for the Gateway
+process, not only the browser or a separate terminal. The managed proxy's default
+loopback policy keeps the local server direct; for environment-only proxy routing,
+keep it in `NO_PROXY` as described above. A Hugging Face route does not replace
+GitHub or Microsoft access.
+
+For a host without download access, transfer models and a working `llama-server`
+from a trusted connected machine, then use the existing local paths or choose
+**Existing llama-server**. Verify the files against their publisher's checksums
+before configuring them. A cache-relative filename is an explicit local path;
+it is not a request to discover a remote model. Recommended model caches retain
+pinned checksums. Custom `hf:` sources still need their upstream integrity
+metadata after a process restart; use explicit local paths when preparing a
+fully offline host.
+
+ONNX model setup has its own artifacts and local export controls; see
+[ONNX](/plugins/onnx). A local GGUF or a working llama.cpp runtime does not satisfy
+an ONNX model download.
+
 ## Troubleshooting
 
 - Managed setup: run `openclaw doctor` and `openclaw memory status --deep`.
@@ -553,8 +729,8 @@ model.
   when a custom server omits `--metrics`; this does not make the runtime failed.
 - Existing server: inspect `/health`, `/models`, and `/props`. HTTP 503 means
   the model is still loading.
-- Missing tools: verify both tool capability flags in `/props` and use a
-  tool-capable Jinja chat template.
+- No tools: use a tool-capable Jinja template (`/props`:
+  `chat_template_caps.supports_tool_calls: true`).
 - Managed Linux builds require glibc 2.34 on x64 or 2.38 on arm64. Windows
   builds require the Microsoft Visual C++ 2015-2022 Redistributable.
 - If a Linux upgrade removes a shared library, setup and embedding diagnostics

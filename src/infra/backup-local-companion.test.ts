@@ -195,7 +195,6 @@ it("combines companion and template exclusions without exporting PostgreSQL rows
       file: result.archivePath,
       onentry: (entry) => {
         entries.push(entry.path);
-        entry.resume();
       },
     });
     expect(entries.some((entry) => entry.includes(".postgres/"))).toBe(false);

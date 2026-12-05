@@ -224,8 +224,12 @@ the worker checks the stored byte counts again without unpacking known-oversized
 events. An event whose encoded envelope and restore metadata cannot fit one chunk
 also stays in SQLite. Existing single-file archives remain readable unchanged.
 
-The worker writes, syncs, and verifies an immutable archive before a guarded
-transaction records its location. Readers then use the complete archive while
+The worker encodes and compresses chunks inside a read snapshot. It buffers up
+to 64 MiB of compressed chunks and closes the snapshot before verifying and
+publishing them. If a window exceeds that buffer, the worker publishes the
+buffered chunks and each remaining chunk in order inside the snapshot. A
+guarded writer transaction revalidates the session before recording its archive
+location. Readers then use the complete archive while
 background cleanup clears the retained navigation rows' payloads and search index.
 The archive preserves the original serialized events and their restore
 metadata. A failed or interrupted preparation leaves the SQLite transcript

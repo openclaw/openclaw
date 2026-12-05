@@ -16,10 +16,13 @@ import {
   restoreOperatorModelPolicySnapshot,
   type PreparedOperatorModelPolicy,
 } from "../agents/operator-model-policy.js";
+import { getCommandOwnerAuthority } from "../auto-reply/command-owner-authority.js";
 import {
   isConfiguredCommandOwner,
   prepareCommandOwnerAuthority,
-} from "../auto-reply/command-auth.js";
+} from "../auto-reply/command-owner-facts.js";
+import type { MsgContext } from "../auto-reply/templating.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import {
@@ -51,6 +54,7 @@ import type {
   PreparedUserProfileIdentity,
   UserChannelIdentity,
 } from "../state/user-profiles.types.js";
+import { isInternalMessageChannel } from "../utils/message-channel.js";
 import { resolveGatewayAuthPolicyGrant } from "./auth-policy.js";
 import { resolveGatewayAuthForConfig } from "./auth-resolve.js";
 import { gatewayPersonPrincipalAuthError, type ResolvedGatewayAuth } from "./auth.js";
@@ -77,6 +81,7 @@ import { getGatewayControlUiIngressHost } from "./remote-control-ui-ingress-host
 import { restoreIngressPrincipalRecovery } from "./remote-ingress-principal-recovery.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/shared-types.js";
 import type { GatewayAuthenticatedUserProfile } from "./server/client-identity-types.js";
+import { resolveParticipantRunTarget } from "./session-principal-run-authority.js";
 
 export type OperatorAdmissionContext = Pick<
   GatewayRequestContext,
@@ -85,6 +90,58 @@ export type OperatorAdmissionContext = Pick<
   | "resolveGatewayContext"
   | "sharedGatewaySessionGenerationState"
 >;
+
+/**
+ * Finish start admission against the selected row, using only the frozen requester facts. Work
+ * without an admitted operator (an automation) brings its owner's requirement in its creation stamp.
+ */
+export function admitOperatorSessionTarget(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  target: {
+    agentId: string;
+    sessionKey: string;
+    entry?: SessionEntry;
+    sandbox?: "required";
+    creationSandbox?: "required";
+  },
+): void {
+  const policy = authority?.rolePolicy;
+  const invited = Boolean(
+    resolveParticipantRunTarget(
+      { participantRunAuthority: authority, method: "chat.send", requestParams: {} },
+      target.entry
+        ? { agentId: target.agentId, canonicalKey: target.sessionKey, entry: target.entry }
+        : null,
+    ),
+  );
+  const agents = policy?.agents;
+  if (!invited && agents && agents !== "*" && !agents.includes(target.agentId)) {
+    throw new OperatorRefusalError("agent-not-in-role");
+  }
+  // Source admission already binds the invitation and any independently restricted child.
+  // A new row receives the creation stamp; an existing row must already carry it.
+  const sandboxRequired = authority
+    ? policy?.sandboxRequired && !invited
+    : target.entry && target.creationSandbox === "required";
+  if (sandboxRequired && target.sandbox !== "required") {
+    throw new OperatorRefusalError("sandbox-required");
+  }
+}
+
+/**
+ * The turn's model must be one its role allows: no permitted model, or a locked model the role
+ * denies, is a decision about the person, not a transient failure. Refuse the turn once so the
+ * channel settles it.
+ */
+export function admitOperatorTurnModel<Model extends { provider: string; model: string }>(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  selection: Model | undefined,
+): asserts selection is Model {
+  const policy = authority?.modelPolicy;
+  if (!selection || (policy && !policy.allows(selection))) {
+    throw new OperatorRefusalError("role-denies");
+  }
+}
 
 type Facts = (
   | Extract<QueuedOperatorRecoverySource, { kind: "gateway" }>
@@ -99,7 +156,7 @@ type Facts = (
   | { kind: "live"; authority: AdmittedRunOperatorAuthority }
   // A session's person with no recorded source: a background turn admits only their role.
   | { kind: "person"; snapshot: { profileId: string } }
-) & { agentId?: string };
+) & { agentId?: string; originStartGrant?: AdmittedRunOperatorAuthority["originStartGrant"] };
 type PreparedOperatorAdmission = {
   config: OpenClawConfig;
   context: OperatorAdmissionContext;
@@ -164,13 +221,14 @@ export async function prepareOperatorAdmission(
           })
         : undefined;
     const channelIdentity = native?.linked.identity;
-    const channel =
+    const link =
       native && channelIdentity
         ? await prepareChannelOperatorAuthority(readConfig(), {
             identity: channelIdentity,
             prepared: native,
           })
         : undefined;
+    const channel = link?.state === "linked" ? link : undefined;
     if (facts.kind !== "live" || facts.authority.canonicalIdentity) {
       if (readResidentUserProfileRevision(snapshot.profileId, profileCatalogPath({}))) {
         captureResidentUserProfileAccess(snapshot.profileId).assertCurrent();
@@ -251,6 +309,23 @@ export const readGatewayRequestAdmission = (client?: GatewayClient | null) => ({
   grant:
     client?.internal?.operatorRunAuthority?.grant ?? decideTurnGrant(client?.connect?.scopes ?? []),
 });
+
+/** A command sender's grant: the admitted turn's on the internal provider, an owner admitted at
+ * ingress or for a session event, or a configured owner principal for one of its identifiers. */
+export function readCommandSenderAdmission(
+  ctx: MsgContext,
+  owners: readonly string[],
+  senderIds: readonly string[],
+) {
+  const turn = isInternalMessageChannel(ctx.Provider)
+    ? (ctx.TurnGrant ?? decideTurnGrant(ctx.GatewayClientScopes ?? []))
+    : undefined;
+  const owner =
+    turn?.owner ||
+    getCommandOwnerAuthority(ctx)?.isCurrent() ||
+    senderIds.some((senderId) => owners.includes(senderId));
+  return { grant: decideTurnGrant(owner ? ["operator.admin"] : []) };
+}
 
 /** What channel ingress knows about a sender; admission decides what it may do. */
 export type ChannelSenderFacts = Readonly<
@@ -620,6 +695,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
           : undefined,
       channelOwner: live?.channelOwner,
       grant: decideTurnGrant(scopes),
+      originStartGrant: facts.originStartGrant,
       modelPolicy,
       rolePolicy: role
         ? {

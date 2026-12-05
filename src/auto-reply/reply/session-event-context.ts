@@ -36,7 +36,6 @@ import {
   readSessionEventTargetCommandOwner,
   readSessionEventTargetEnvironment,
   readSessionEventTargetOperatorAuthority,
-  readSessionEventTargetOwnerContinuation,
   readSessionEventTargetScheduledRequester,
   resolveSessionEventKey,
 } from "./session-event-target.js";
@@ -284,21 +283,28 @@ export function buildSessionEventContext(params: {
       ? `${occurrenceId}:readmission-${params.readmissionAttempt}`
       : occurrenceId,
   };
-  if (automation && !target.sessionId) {
-    // The ordinary session writer owns creation; preserve the job's captured facts.
+  const creatorSandbox =
+    automation &&
+    resolveCreatorSandbox(params.cfg, {
+      actor: automation.job.createdActor,
+      openclawIdPrincipal: readCronOperatorSnapshot(automation.job)?.openclawIdPrincipal,
+    });
+  // The ordinary session writer owns creation and the job's captured facts. An existing target
+  // still receives the owner's required sandbox, which session admission compares with its row.
+  if (automation && (!target.sessionId || creatorSandbox)) {
     ctx.SessionCreation = {
       via: "cron",
       actor: automation.job.createdActor ?? { type: "system" },
-      sandbox: resolveCreatorSandbox(params.cfg, {
-        actor: automation.job.createdActor,
-        openclawIdPrincipal: readCronOperatorSnapshot(automation.job)?.openclawIdPrincipal,
-      }),
-      skillLibrarySelections: automation.job.skillLibrarySelections,
+      sandbox: creatorSandbox,
+      ...(!target.sessionId
+        ? { skillLibrarySelections: automation.job.skillLibrarySelections }
+        : {}),
     };
   }
   const operatorAuthority = automation
     ? automation.operatorAuthority
     : options.source === "plugin" ||
+        options.source === "exec" ||
         options.source === "tool_handoff" ||
         options.source === "restart" ||
         // A scheduler turn about a job (not its run) acts for the job's restored operator source.
@@ -315,13 +321,9 @@ export function buildSessionEventContext(params: {
           senderId: scheduled.requester.requester.senderId,
         }
       : undefined;
-  if (
-    operatorAuthority?.grant.owner &&
-    (automation || options.source === "restart" || readSessionEventTargetOwnerContinuation(target))
-  ) {
-    // A tool handoff resumes the yielded turn: it continues that turn's own owner decision
-    // under the same live operator source, retaining internal provenance and the event
-    // text's existing command authorization. Non-owner and system turns never gain it.
+  if (operatorAuthority?.grant.owner) {
+    // The admitted grant is the turn's owner decision for every entry kind (restart, exec
+    // wake, tool handoff, scheduler turn); the internal event text stays unauthorized as a command.
     bindCommandOwnerAuthority(ctx, {
       operatorAuthority,
       isCurrent: () => {

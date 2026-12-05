@@ -1,11 +1,21 @@
-import { resolveConfiguredCommandOwners } from "../../auto-reply/command-auth.js";
+import { resolveConfiguredCommandOwners } from "../../auto-reply/command-owner-facts.js";
 import { resolveOwnerPromptNumbers } from "../owner-display.js";
+import { resolveSessionPromptRoute } from "../runtime-capabilities.js";
 import type { AgentAttemptParams } from "./attempt-execution.types.js";
 
 /** Project admitted command facts into embedded and CLI tool and prompt construction. */
 export function buildCommandAttemptToolContext(
-  params: Pick<AgentAttemptParams, "cfg" | "messageChannel" | "opts" | "runContext" | "spawnedBy">,
+  params: Pick<
+    AgentAttemptParams,
+    "cfg" | "messageChannel" | "opts" | "runContext" | "sessionEntry" | "spawnedBy"
+  >,
 ) {
+  // Owners are a config fact of the session's conversation: a session with a stored external
+  // route shows that route's owners on every turn source (completions, sessions_send).
+  const ownerRoute = resolveSessionPromptRoute(params.sessionEntry?.delivery, {
+    channel: params.messageChannel,
+    accountId: params.runContext.accountId,
+  });
   return {
     requesterOrigin: params.opts.requesterOrigin,
     operatorProfileId: params.opts.operatorAuthority?.profileId,
@@ -27,11 +37,10 @@ export function buildCommandAttemptToolContext(
     senderId: params.runContext.senderId,
     mcpRequesterProfileId: params.runContext.mcpRequesterProfileId,
     senderIsOwner: params.opts.senderIsOwner,
-    // Owners are a config fact, so completion turns render the user turn's prompt section.
     ownerNumbers: resolveOwnerPromptNumbers({
       ownerNumbers: resolveConfiguredCommandOwners(params.cfg, {
-        channel: params.messageChannel,
-        accountId: params.runContext.accountId,
+        channel: ownerRoute.channel,
+        accountId: ownerRoute.accountId ?? undefined,
       }),
     }),
     gitContributorProfileId: params.opts.gitContributorProfileId,

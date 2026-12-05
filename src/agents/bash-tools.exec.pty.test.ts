@@ -115,7 +115,7 @@ test("exec supports pty output, OPENCLAW_SHELL, send-keys, and submit", async ()
 });
 
 test.skipIf(process.platform === "win32")(
-  "process send-keys delivers Unicode, raw hex, and control bytes through a real PTY",
+  "process send-keys delivers Unicode, raw hex, cursor keys, and control bytes through a real PTY",
   async () => {
     const { processTool, sessionId, run } = await startPtySession(
       `
@@ -138,14 +138,16 @@ test.skipIf(process.platform === "win32")(
         sessionId,
         literal: "你好😀",
         hex: ["c3", "a9", "00", "ff"],
-        keys: ["C-c", "Enter"],
+        keys: ["Up", "Home", "End", "C-c", "Enter"],
       });
       const outcome = await run.promise;
       expect(outcome).toMatchObject({ status: "completed", exitCode: 0 });
-      expect(outcome.aggregated).toContain("RECEIVED=e4bda0e5a5bdf09f9880c3a900ff030d");
+      expect(outcome.aggregated).toContain(
+        "RECEIVED=e4bda0e5a5bdf09f9880c3a900ff1b5b411b5b481b5b46030d",
+      );
       expect(result.content).toContainEqual({
         type: "text",
-        text: `Sent 16 bytes to session ${sessionId}.`,
+        text: `Sent 25 bytes to session ${sessionId}.`,
       });
     } finally {
       await stopProcess(run);

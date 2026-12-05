@@ -1,2 +1,0 @@
-# Cover suspend-aware retained transport validation and transaction-loss refusal.
-56

@@ -48,7 +48,6 @@ export type AppSidebarProps = {
   storedOutboxes: SidebarOutboxSummary | undefined;
   terminalAvailable: boolean;
   catalogOpenTarget: CatalogOpenTarget;
-  canPairDevice: boolean;
   sessionKey: string;
   sidebarEntries: readonly string[];
   navigationVisible: boolean;
@@ -71,7 +70,6 @@ export type AppSidebarProps = {
   onExitSettings: (() => void) | undefined;
   onOpenNewSession: ((agentId: string, target?: NewSessionTarget) => void) | undefined;
   onUpdateSidebarEntries: ((entries: string[]) => void) | undefined;
-  onPairMobile: (() => void) | undefined;
   onNavigate: SidebarRouteView["onNavigate"];
 };
 
@@ -92,7 +90,6 @@ export const appSidebarProperties = {
   storedOutboxes: { default: undefined, attribute: false },
   terminalAvailable: { default: false, attribute: false },
   catalogOpenTarget: { default: "viewer", attribute: false },
-  canPairDevice: { default: false, attribute: false },
   sessionKey: { default: "", attribute: false },
   sidebarEntries: { default: DEFAULT_SIDEBAR_ENTRIES, attribute: false },
   navigationVisible: { default: true, attribute: false },
@@ -114,7 +111,6 @@ export const appSidebarProperties = {
   onExitSettings: { default: undefined, attribute: false },
   onOpenNewSession: { default: undefined, attribute: false },
   onUpdateSidebarEntries: { default: undefined, attribute: false },
-  onPairMobile: { default: undefined, attribute: false },
   onNavigate: { default: undefined, attribute: false },
 } satisfies {
   [Key in keyof AppSidebarProps]: {
@@ -142,7 +138,6 @@ export abstract class AppSidebarBase {
   declare storedOutboxes: AppSidebarProps["storedOutboxes"];
   declare terminalAvailable: AppSidebarProps["terminalAvailable"];
   declare catalogOpenTarget: AppSidebarProps["catalogOpenTarget"];
-  declare canPairDevice: AppSidebarProps["canPairDevice"];
   declare sessionKey: AppSidebarProps["sessionKey"];
   declare sidebarEntries: AppSidebarProps["sidebarEntries"];
   declare navigationVisible: AppSidebarProps["navigationVisible"];
@@ -164,7 +159,6 @@ export abstract class AppSidebarBase {
   declare onExitSettings: AppSidebarProps["onExitSettings"];
   declare onOpenNewSession: AppSidebarProps["onOpenNewSession"];
   declare onUpdateSidebarEntries: AppSidebarProps["onUpdateSidebarEntries"];
-  declare onPairMobile: AppSidebarProps["onPairMobile"];
   declare onNavigate: AppSidebarProps["onNavigate"];
   get ownerDocument(): Document {
     return this.hostElement.ownerDocument;
@@ -283,11 +277,24 @@ export abstract class AppSidebarBase {
 
   setSessionOwnerFilter = (ownerId: string | null, involvingMe = false) => {
     this.sessionOwnerFilter.set(ownerId, involvingMe);
-    if (this.sidebarSnapshot) {
+    const snapshot = this.sidebarSnapshot;
+    if (snapshot) {
       // Keep the cached rows, but let explicit intent select the replacement query.
       const selected = this.sessionOwnerFilter.read();
-      this.sidebarSnapshot.ownerId = selected.ownerId;
-      this.sidebarSnapshot.involvingMe = selected.involvingMe;
+      this.sidebarSnapshot = {
+        ...snapshot,
+        ownerId: selected.ownerId,
+        involvingMe: selected.involvingMe,
+        // An unfiltered boot pin can bridge navigation, not child membership.
+        pinnedSessions:
+          selected.involvingMe && !snapshot.involvingMe
+            ? snapshot.pinnedSessions.map((pin) => ({
+                ...pin,
+                children: [],
+                childLoadParentKeys: [],
+              }))
+            : snapshot.pinnedSessions,
+      };
     }
   };
 

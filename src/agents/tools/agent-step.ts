@@ -34,7 +34,7 @@ export async function runAgentStep(params: {
   agentId?: string;
   sessionKey: string;
   message: string;
-  extraSystemPrompt: string;
+  extraSystemPrompt?: string;
   timeoutMs: number;
   sourceAgentId?: string;
   sourceSessionKey?: string;
@@ -46,6 +46,7 @@ export async function runAgentStep(params: {
   expectedSession?: AgentStepSession;
   expectedSourceSession?: AgentStepSession;
   replyAdmission?: SessionSendReplyAdmission;
+  hideInput?: boolean;
 }): Promise<void> {
   const promptedAt = Date.now();
   const stepIdem = crypto.randomUUID();
@@ -113,6 +114,7 @@ export async function runAgentStep(params: {
       inputProvenance,
       allowApproval: false,
       acceptedReply: params.replyAdmission,
+      hideInput: params.hideInput,
       assertSourceCurrent,
       signal: operatorSource?.signal,
       callGateway: gatewayCall,
@@ -152,7 +154,9 @@ export async function runAgentStep(params: {
             sourceReplyDeliveryMode: "message_tool_only",
             channel: params.deliveryContext?.channel ?? INTERNAL_MESSAGE_CHANNEL,
             lane: resolveNestedAgentLaneForSession(params.sessionKey),
-            extraSystemPrompt: params.extraSystemPrompt,
+            ...(params.extraSystemPrompt !== undefined && {
+              extraSystemPrompt: params.extraSystemPrompt,
+            }),
             inputProvenance,
             idempotencyKey: stepIdem,
             expectedExistingSessionId: params.expectedSession?.sessionId,
