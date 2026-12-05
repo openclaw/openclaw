@@ -682,7 +682,11 @@ private final class ChatInlineWidgetNavigationDelegate: NSObject, WKNavigationDe
 
     #if os(iOS)
     fileprivate enum DocumentState { case provisional, committed, failed }
-    fileprivate var documentState = DocumentState.provisional
+    weak var pageRegistry: ChatInlineWidgetPageRegistry?
+    fileprivate var documentState = DocumentState.provisional {
+        // A detached navigation can finish after the reader has stopped scrolling.
+        didSet { self.pageRegistry?.retireIneligiblePages() }
+    }
 
     func webView(_: WKWebView, didCommit _: WKNavigation?) {
         self.documentState = .committed
@@ -885,7 +889,10 @@ final class ChatInlineWidgetPageRegistry {
 
     func readerMoved(to position: ChatWidgetReaderPosition) {
         self.reader = position
-        guard !self.entries.isEmpty else { return }
+        self.retireIneligiblePages()
+    }
+
+    fileprivate func retireIneligiblePages() {
         for index in self.entries.indices.reversed() where self.shouldRetire(self.entries[index]) {
             self.entries.remove(at: index).retireIfDetached()
         }
@@ -928,6 +935,7 @@ final class ChatInlineWidgetPageRegistry {
         }
         if self.entries.count == Self.capacity { self.entries.removeFirst().retireIfDetached() }
         let page = ChatInlineWidgetPage(widget)
+        page.delegate.pageRegistry = self
         page.mountedDistanceFromEnd = self.reader.distanceFromEnd
         self.entries.append(page)
         return page
