@@ -319,6 +319,28 @@ describe("statusAllCommand report data", () => {
     );
   });
 
+  it("omits skills readiness when the configured workspace does not exist", async () => {
+    // Node-only hosts keep a configured workspace path that was never created;
+    // bundled-skill dependency gaps must not surface as a missing-skills warning.
+    const workspaceDir = path.join(tempDirs.make("status-readiness-absent-"), "workspace");
+    const report = await runStatusAllReport({
+      overview: {
+        ...localOverview(),
+        cfg: {
+          plugins: { enabled: false },
+          agents: {
+            ownership: "explicit",
+            defaults: { systemAgent: { agentId: "beta" } },
+            entries: { beta: { workspace: workspaceDir, skills: [] } },
+          },
+        },
+      } as never,
+    });
+    expect(report.some((line) => line.includes("Skills:"))).toBe(false);
+    expect(mocks.resolveNodeExecEligibility).not.toHaveBeenCalled();
+    expect(mocks.buildWorkspaceSkillReadiness).not.toHaveBeenCalled();
+  });
+
   it("does not inspect the first workspace when an explicit fleet has no owner", async () => {
     await runStatusAllReport({
       overview: {

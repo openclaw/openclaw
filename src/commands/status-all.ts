@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -218,7 +219,10 @@ async function resolveStatusAllLocalDiagnosis(params: {
   });
   const defaultWorkspace = controlPlaneWorkspace.workspaceDir ?? null;
   let skillReadiness: ReturnType<typeof buildWorkspaceSkillReadiness> | null = null;
-  if (defaultWorkspace != null) {
+  // A configured workspace that was never created (e.g. a node-only host) has no
+  // local skill readiness to report; bundled-skill dependency gaps there would
+  // surface as a misleading "missing skills" warning. See issue #212906.
+  if (defaultWorkspace != null && existsSync(defaultWorkspace)) {
     try {
       // Skill eligibility depends on whether the default agent may request node exec.
       const nodeSkills = resolveNodeExecEligibility({
