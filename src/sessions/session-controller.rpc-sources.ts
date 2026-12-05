@@ -16,6 +16,7 @@ import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-e
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { monotonicNow, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { getSessionControllerSourceIdentity } from "./session-controller.identity.js";
+import { markSessionControllerInputRetiring } from "./session-controller.mailbox-source.js";
 import {
   isSessionControllerSourceQueued,
   retireSessionControllerInput,
@@ -230,7 +231,7 @@ export function retireRpcSource(runId: string, expected?: RpcSourceRef): boolean
     ref.adapter.projectSessionTerminalPending === true &&
     !ref.adapter.projectSessionTerminalPersistence
   ) {
-    ref.input.retirementRequested = true;
+    markSessionControllerInputRetiring(ref.input);
     return true;
   }
   retireSessionControllerInput(ref.input);

@@ -288,17 +288,22 @@ export function trackSessionControllerSourceWork(
   });
 }
 
-/** Cancellation is not settlement of a native write, source adoption, or selected turn. */
-export function retireSessionControllerInput(input: SessionControllerInput): void {
-  if (input.phase === "consumed") {
-    return;
-  }
+/** Publish the live-state change while the exact source still owns its retained cleanup. */
+export function markSessionControllerInputRetiring(input: SessionControllerInput): void {
   if (!input.retirementRequested) {
     input.retirementRequested = true;
     if (input.custody.rpcAccepted) {
       notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
     }
   }
+}
+
+/** Cancellation is not settlement of a native write, source adoption, or selected turn. */
+export function retireSessionControllerInput(input: SessionControllerInput): void {
+  if (input.phase === "consumed") {
+    return;
+  }
+  markSessionControllerInputRetiring(input);
   input.steerNow = undefined;
   if (
     input.cancelling ||
@@ -526,7 +531,7 @@ export function holdSessionControllerSourceWithdrawal(
     // The successful durable discard commits this captured capability. Source
     // or requester revocation during publication cannot veto its cleanup, and
     // an index replacement cannot redirect it to a same-ID successor.
-    input.retirementRequested = true;
+    markSessionControllerInputRetiring(input);
     input.cancelling = true;
     try {
       // A committed access loss can already have stopped this exact input. The

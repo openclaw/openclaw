@@ -25,6 +25,7 @@ import {
 import { createMainThreadStallMonitor, runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { markReplyOperationExecutionStarted } from "../sessions/session-controller.js";
+import { holdSessionControllerSourceWithdrawal } from "../sessions/session-controller.mailbox-source.js";
 import {
   registerRpcSource,
   requestRpcSourceCancellation,
@@ -236,6 +237,24 @@ it("bounds live projection over idle history through admission, progress, drain,
       await chat.entry.input.settlement.promise;
       runRegistry.releaseAgentRunContext("agent-run", claim!);
       claim = undefined;
+      await read(0, 0);
+
+      const cleanup = createDeferredCore();
+      const retractable = createRpcSourceForTest(
+        { onSettled: () => cleanup.promise },
+        { storeScope: storePath, runId: "withdrawn-turn", ...session("reply"), phase: "waiting" },
+      );
+      try {
+        registerRpcSource("withdrawn-turn", retractable);
+        await read(0, 1, { agentRuns: 0, chatRuns: 0, queuedTurns: 1 });
+        expect(holdSessionControllerSourceWithdrawal(retractable.input).commit()).toBe(true);
+        // A refresh during retained cleanup must observe the committed withdrawal.
+        sessionChanges.emit({ sessionKey: "agent:main:idle-0", scope: "runtime" });
+        await read(0, 0);
+      } finally {
+        cleanup.resolve();
+      }
+      await retractable.input.settlement.promise;
       await read(0, 0);
 
       const swarm = {
