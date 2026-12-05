@@ -2070,7 +2070,8 @@ const enSettings = {
         visibilityHint: "Adjust to preview. Esc to dismiss.",
 
         browserOnly: "Saved in this browser. Connect with a personal profile to upload an image.",
-        profileRequired: "Connect with a personal profile to save a custom image.",
+        profileRequired:
+          "Connect with a personal profile to add, replace, or remove a custom background image.",
         readOnly: "You need permission to edit your profile to upload images.",
         uploading: "Preparing your image…",
         removing: "Removing your image…",
