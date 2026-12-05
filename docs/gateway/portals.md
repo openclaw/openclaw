@@ -202,14 +202,16 @@ the Portals page.
 
 Select **Pin** in the header to add the portal to the rail, the same way pages
 are pinned from the rail's **More** menu, which also lists every open portal with
-its pin toggle. A pinned portal is a rail entry showing the first letter of its
-title; it opens the portal expanded and is highlighted while that portal is shown.
-Unpin and reorder it like any other rail entry: open its context menu (right-click,
-the context-menu key, or a long press) and choose **Unpin**, **Move up**, or
-**Move down**, drag it, or use the pin toggle in **More**. Rail pins are personal
-preferences and sync with your other preferences. A pin stays on the rail while
-its portal is closed; opening it then shows that the portal is no longer available.
-A permanent portal pins by its config name, so the pin survives a port change.
+its pin toggle. A pinned portal is a rail entry among the pinned pages, above
+**More**, showing the first letter of its title; a new pin goes last in that group,
+as a newly pinned page does. It opens the portal expanded and is highlighted while
+that portal is shown. Move and unpin it like any pinned page: drag it between other
+pins, or open its context menu (right-click, the context-menu key, or a long press)
+and choose **Move up**, **Move down**, or **Unpin**; the pin toggle in **More** also
+unpins it. Rail pins are personal preferences, kept in one saved order with the
+other pins, and sync with your other preferences. A pin stays in its place on the
+rail while its portal is closed; opening it then shows that the portal is no longer
+available. A permanent portal pins by its config name, so the pin survives a port change.
 
 The Portals page URL records the selection: `/portals?portal=<id>` selects a portal
 and `&view=expanded` expands it, so the link survives reloads and can be bookmarked.

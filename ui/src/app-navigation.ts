@@ -187,11 +187,12 @@ export function serializeSidebarEntry(entry: SidebarZoneEntry): string {
 }
 
 /**
- * Native section pins lead the rail, above the Pages control and its separator;
- * plugin, session and person pins always follow it, bundled plugins included.
+ * Page pins lead the rail, above the Pages control and its separator: native sections and
+ * portals, in one saved order. Plugin, session and person pins always follow it, bundled
+ * plugins included.
  */
 export function isRailSectionPin(entry: string): boolean {
-  return entry.startsWith("route:");
+  return entry.startsWith("route:") || entry.startsWith("portal:");
 }
 
 export { personalSessionPinKeys } from "../../packages/gateway-protocol/src/schema/ui-navigation-preferences.ts";

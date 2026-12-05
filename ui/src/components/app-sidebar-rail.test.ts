@@ -98,6 +98,13 @@ function tooltip() {
     ":scope > openclaw-tooltip",
   )!;
 }
+/** Rail pins and the Pages control in drawn order. */
+function railOrder(sidebar: Sidebar) {
+  return Array.from(
+    sidebar.querySelectorAll<HTMLElement>(".sidebar-rail__pin, .sidebar-rail [data-rail-more]"),
+    (element) => element.dataset.sidebarEntry ?? "more",
+  );
+}
 async function openAgentMenu(sidebar: Sidebar) {
   await click(sidebar, ".sidebar-agent-card__main");
   await vi.dynamicImportSettled();
@@ -400,12 +407,8 @@ describe("personal navigation rail", () => {
       expect(link(sidebar, "portal:notes").getAttribute("href")).toBe(
         "/portals?portal=notes&view=expanded",
       );
-      // Native section pins lead the rail; a portal pin follows them like other dynamic pins.
-      const order = Array.from(
-        sidebar.querySelectorAll(".sidebar-rail [data-sidebar-entry]"),
-        (entry) => entry.getAttribute("data-sidebar-entry"),
-      );
-      expect(order.indexOf("route:cron")).toBeLessThan(order.indexOf("portal:notes"));
+      // A portal pin sits with the page pins, before the Pages ("more") control.
+      expect(railOrder(sidebar)).toEqual(["route:cron", "portal:notes", "more"]);
       link(sidebar, "portal:notes").click();
       expect(navigate).toHaveBeenCalledWith("portals", { search: "?portal=notes&view=expanded" });
       window.history.replaceState(null, "", "/portals?portal=notes&view=expanded");
@@ -426,6 +429,91 @@ describe("personal navigation rail", () => {
       expect(rail(sidebar, "portal:notes")).toBeNull();
     },
   );
+
+  it("orders portal pins among page pins by menu and drag, keeps the order, and re-pins at the end", async () => {
+    const { sidebar, gateway } = await fixture({
+      sidebarEntries: ["route:cron", "route:plugins", "route:usage", "portal:notes"],
+    });
+    gateway.publishEvent("portal.changed", { portals: [notesPortal] });
+    await sidebar.updateComplete;
+    expect(railOrder(sidebar)).toEqual([
+      "route:cron",
+      "route:plugins",
+      "route:usage",
+      "portal:notes",
+      "more",
+    ]);
+    // The pin menu's Move up moves it between two built-in pins, like any page pin.
+    await sidebar.sidebarMenus.preloadMenuRenderer();
+    for (let step = 0; step < 2; step += 1) {
+      rail(sidebar, "portal:notes")!.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+      );
+      await sidebar.updateComplete;
+      await click(sidebar, '.sidebar-rail-pin-menu [data-value="before"]');
+    }
+    expect(sidebar.sidebarEntries).toEqual([
+      "route:cron",
+      "portal:notes",
+      "route:plugins",
+      "route:usage",
+    ]);
+    expect(railOrder(sidebar)).toEqual([
+      "route:cron",
+      "portal:notes",
+      "route:plugins",
+      "route:usage",
+      "more",
+    ]);
+    // A built-in pin dragged past the portal pin lands after it.
+    const transfer = createDataTransferStub();
+    drag(link(sidebar, "route:cron"), "dragstart", transfer);
+    const target = rail(sidebar, "route:plugins")!;
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 40, 40));
+    drag(target, "dragover", transfer, 30);
+    drag(target, "drop", transfer, 30);
+    await sidebar.updateComplete;
+    expect(sidebar.sidebarEntries).toEqual([
+      "portal:notes",
+      "route:plugins",
+      "route:cron",
+      "route:usage",
+    ]);
+    // The order is the saved preference: a fresh rail draws the same order.
+    const reloaded = await fixture({ sidebarEntries: [...sidebar.sidebarEntries] });
+    expect(railOrder(reloaded.sidebar)).toEqual([
+      "portal:notes",
+      "route:plugins",
+      "route:cron",
+      "route:usage",
+      "more",
+    ]);
+    // Unpinned and pinned again from More, it goes where a new page pin goes: last before "more".
+    rail(sidebar, "portal:notes")!.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+    );
+    await sidebar.updateComplete;
+    await removePin(sidebar);
+    await click(sidebar, "[data-rail-more]");
+    await vi.dynamicImportSettled();
+    await waitForSolid(() =>
+      expect(
+        sidebar.querySelector('.sidebar-pages-menu [data-sidebar-entry="portal:notes"]'),
+      ).not.toBeNull(),
+    );
+    sidebar
+      .querySelector('.sidebar-pages-menu [data-sidebar-entry="portal:notes"]')!
+      .parentElement!.querySelector<HTMLButtonElement>(".sidebar-pages__pin")!
+      .click();
+    await sidebar.updateComplete;
+    expect(railOrder(sidebar)).toEqual([
+      "route:plugins",
+      "route:cron",
+      "route:usage",
+      "portal:notes",
+      "more",
+    ]);
+  });
 
   it("keeps a pin whose portal is closed and pins open portals from More", async () => {
     const { sidebar, gateway, dom } = await fixture({ sidebarEntries: ["portal:gone"] });
