@@ -351,6 +351,7 @@ it("clears stale approvals while switching the selected global agent", async () 
     {
       agentId: "research",
       includeApprovals: true,
+      signal: expect.any(AbortSignal),
     },
     undefined,
   );

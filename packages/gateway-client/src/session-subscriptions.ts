@@ -33,6 +33,8 @@ export type GatewaySessionMessageSubscriptionOptions = {
   includeApprovals?: boolean;
   includeLiveToolOutput?: boolean;
   initialHistory?: SessionsMessagesSubscribeParams["initialHistory"];
+  /** A waiting view can leave before joining or upgrading the shared observer. */
+  signal?: AbortSignal;
 };
 
 type SessionMessageSubscriptionResponse = {
@@ -122,6 +124,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     }
     const agentId = options.agentId?.trim() || null;
     const scopeAgentId = normalizedAgentScope(agentId);
+    const signal = options.signal;
     const narration = options.mode === "narration";
     const includeApprovals = options.includeApprovals === true;
     const includeLiveToolOutput = options.includeLiveToolOutput === true;
@@ -129,6 +132,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     let entry: SessionMessageSubscriptionEntry;
     let created = false;
     while (true) {
+      signal?.throwIfAborted();
       if (this.#retired) {
         throw new Error("Session message subscription belongs to a replaced Gateway connection");
       }
@@ -177,6 +181,12 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         break;
       }
       if (!existing.release) {
+        if (signal && !existing.canonicalSettled && !existing.approvalRequest) {
+          // Recheck the view after the first plain subscribe. Approval replays have
+          // their own shared receipt and must stay coalesced.
+          await existing.ready;
+          continue;
+        }
         entry = existing;
         entry.requestedKeys.add(normalizedKey);
         break;
