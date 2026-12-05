@@ -28,6 +28,7 @@ import * as devSwitch from "./build-dev-switch.js";
 import { bin, node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { readTrial, readUpdateLock, resolvePrefix, switchLink, writeTrial } from "./store.js";
+import * as updateStore from "./store.js";
 
 const exec = promisify(execFile);
 const servingVersion = "2026.11.20";
@@ -84,9 +85,17 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
 });
 
-it.each([true, false])(
-  "retains only an admitted first dev worktree under the original run (admit=%s)",
-  async (admit) => {
+it.each(["admitted", "refused", "published-before-error"] as const)(
+  "retains only an admitted first dev worktree under the original run (%s)",
+  async (publication) => {
+    const admit = publication !== "refused";
+    if (publication === "published-before-error") {
+      const publish = updateStore.createTrialPending;
+      vi.spyOn(updateStore, "createTrialPending").mockImplementationOnce(async (...args) => {
+        await publish(...args);
+        throw Object.assign(new Error("fixture directory sync failed"), { code: "EIO" });
+      });
+    }
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     // This fixture runs the CLI without a registered service, regardless of the test host.
     const uninstalled = createMockGatewayService({ hasInstalledDefinition: async () => false });
