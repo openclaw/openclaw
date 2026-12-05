@@ -50,7 +50,8 @@ const enMcp = {
       "No tools from this server in this session. It may need sign-in, be failing, or have none.",
     tools: "Tools",
     fieldCommand: "Command",
-    commandRequired: "This MCP server needs a command to start. The previous command was kept.",
+    commandRequired:
+      "OpenClaw kept the previous command because this MCP server needs one to start. Enter a replacement command.",
     fieldArgs: "Arguments",
     fieldArgsHint: "One per line.",
     fieldCwd: "Working directory",

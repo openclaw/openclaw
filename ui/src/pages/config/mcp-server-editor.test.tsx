@@ -133,7 +133,7 @@ describe("McpServerEditor", () => {
     expect(command.value).toBe("npx");
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toBe(
-      "This MCP server needs a command to start. The previous command was kept.",
+      "OpenClaw kept the previous command because this MCP server needs one to start. Enter a replacement command.",
     );
     expect(command.getAttribute("aria-describedby")).toBe(alert?.id);
     change(command, "uvx");
