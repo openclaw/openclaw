@@ -45,13 +45,17 @@ function normalizeOpenAIResponsesIdPart(value: string, prefix: "call_" | "fc_"):
   return `${prefix}${tail}`;
 }
 
-/** Same shaping `normalizeOpenAIResponsesToolCallIds` applies to a replayed `call_id`/`call_id|fc_id` pair. */
+/**
+ * Same shaping `normalizeOpenAIResponsesToolCallIds` applies to a replayed `call_id`/`call_id|fc_id` pair.
+ *
+ * Each half is shaped on its own: a provider-issued `call_*` keeps its bytes even when the
+ * item id beside it is noncanonical, because the replayed `function_call_output` must name
+ * the call the provider actually issued. Folding the pair into the call id's hash would
+ * rewrite a valid call id and orphan the result.
+ */
 export function normalizeOpenAIResponsesFunctionCallId(id: string): string {
   const { callId, itemId } = splitOpenAIFunctionCallPairing(id);
-  const normalizedCallId = normalizeOpenAIResponsesIdPart(
-    itemId ? `${callId}|${itemId}` : callId,
-    "call_",
-  );
+  const normalizedCallId = normalizeOpenAIResponsesIdPart(callId, "call_");
 
   if (!itemId) {
     return normalizedCallId;
