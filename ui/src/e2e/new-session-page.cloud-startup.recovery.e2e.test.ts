@@ -162,7 +162,7 @@ suite.define(() => {
       const messageId = "late-active-first-turn";
       const message = "Continue the saved cloud task";
       const diagnostic =
-        "Device setup is still in progress. Retry to check the existing device. Your message hasn’t been sent.";
+        "Device setup was still in progress at the last check. Your message hasn’t been sent. Retry checks setup first.";
       const placement = activePlacement("late-active-retry", "/workspace/cloud-proof");
       const sessions = createdSessionListResult(sessionKey);
       const session = { ...sessions.sessions[0], sessionId, placement };
