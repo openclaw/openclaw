@@ -146,6 +146,11 @@ export type RunCliAgentParams = Pick<
   onSuccessfulAuthBinding?: (binding: AgentExecutionAuthBinding) => void;
   /** A scheduled run on the CLI's own login: no host provider credential reaches the child. */
   nativeAuthOnly?: true;
+  /**
+   * Host-set by the reply runner for a main-session reminder that follows the session's own
+   * account: the scheduled run keeps the CLI's host environment, like a chat turn in that session.
+   */
+  followsSessionAccount?: boolean;
   onBeforeFreshCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
   /** Effective turn-local exec policy resolved before entering the CLI runtime. */
   execOverrides?: ExecPolicyOverrides;

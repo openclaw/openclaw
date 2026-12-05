@@ -292,6 +292,8 @@ remove credentials. Older nodes retain their existing local environment behavior
 and receive no new invocation parameter. Update the node and approve its new
 capability to apply node-side filtering.
 A scheduled run with a selected stored profile receives that profile, as a chat turn does.
+A main-session reminder that follows its session's own account keeps the host environment,
+as a chat turn in that session does.
 
 Native runtime-owned jobs retain their runtime's existing authorization checks.
 An explicit update from an authorized native creator can adopt its runtime authority.

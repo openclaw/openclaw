@@ -19,7 +19,6 @@ import {
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.js";
-import { normalizeCronJobCreate, normalizeCronJobPatch } from "../../cron/normalize.js";
 import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
@@ -29,6 +28,8 @@ import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { createPluginRuntimeCapabilityLease } from "../../plugins/capability-lease.js";
+import { createPluginServiceCronGetter } from "../../plugins/service-cron.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -280,13 +281,18 @@ describe("Gateway automation policy", () => {
       expect(
         (await invoke("cron.add", { ...jobInput, name: "rpc add", inferenceBinding: authored }))[0],
       ).toBe(false);
-      // Plugin and declarative registration normalize through the input owner.
-      const plugin = await cron.add(
-        expectDefined(
-          normalizeCronJobCreate({ ...jobInput, name: "plugin add", inferenceBinding: authored }),
-          "plugin input",
-        ),
+      // Plugin and declarative registration: the plugin service cron normalizes its input.
+      const pluginCron = expectDefined(
+        createPluginServiceCronGetter({
+          getCron: () => cron,
+          lease: createPluginRuntimeCapabilityLease("fixture plugin"),
+          isStopping: () => false,
+          pluginId: "fixture-plugin",
+        })(),
+        "plugin service cron",
       );
+      const pluginInput = { ...jobInput, name: "plugin add", inferenceBinding: authored };
+      const plugin = await pluginCron.add(pluginInput);
       const ids = [plugin.id];
       // cron.update over RPC, and a released client's reminder account edit.
       const reminder = await cron.add({
@@ -304,13 +310,8 @@ describe("Gateway automation policy", () => {
           (await invoke("cron.update", { id, patch: { ...patch, inferenceBinding: authored } }))[0],
         ).toBe(false);
       }
-      await cron.update(
-        plugin.id,
-        expectDefined(
-          normalizeCronJobPatch({ description: "plugin edit", inferenceBinding: authored }),
-          "plugin patch",
-        ),
-      );
+      const pluginPatch = { description: "plugin edit", inferenceBinding: authored };
+      await pluginCron.update(plugin.id, pluginPatch);
       // The model-facing automations tool.
       setRuntimeConfigSnapshot(managed);
       await withModelTurn("operator", async (identity) => {

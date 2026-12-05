@@ -119,7 +119,7 @@ describe("CLI model-routing receipt authority", () => {
     await fixture.cleanup();
   });
 
-  it.each(["native", "selected", "automatic"] as const)(
+  it.each(["native", "session-reminder", "selected", "automatic"] as const)(
     "keeps host provider credentials out of a scheduled run on the CLI's own login (%s)",
     async (kind) => {
       const agentDir = path.join(fixture.session.dir, "credential-owner");
@@ -149,6 +149,7 @@ describe("CLI model-routing receipt authority", () => {
           agentDir,
           trigger: "cron",
           ...(kind === "selected" ? { authProfileId: profileId } : {}),
+          ...(kind === "session-reminder" ? { followsSessionAccount: true } : {}),
         });
         const { env } = resolveCliChildEnv(prepared.preparedBackend, prepared.params);
         if (kind === "native") {
@@ -156,6 +157,11 @@ describe("CLI model-routing receipt authority", () => {
           expect(prepared.effectiveAuthProfileId).toBeUndefined();
           expect(prepared.params.nativeAuthOnly).toBe(true);
           expect(env).not.toHaveProperty("ANTHROPIC_API_KEY");
+        } else if (kind === "session-reminder") {
+          // A reminder that follows its session's own account keeps the host environment.
+          expect(prepared.effectiveAuthProfileId).toBeUndefined();
+          expect(prepared.params.nativeAuthOnly).toBeUndefined();
+          expect(env.ANTHROPIC_API_KEY).toBe("synthetic-host-key");
         } else {
           // A selected stored profile is forwarded like a chat turn.
           expect(prepared.effectiveAuthProfileId).toBe(profileId);

@@ -495,8 +495,9 @@ async function prepareCliRunContextWithinReadFence(
     }
   }
   // A scheduled run on the CLI's own login gets no host provider credential, as in v2026.12.2.
-  // A selected stored profile is forwarded, as in a chat turn.
-  if (params.trigger === "cron" && !effectiveAuthProfileId) {
+  // A selected stored profile is forwarded, and a reminder that follows its session's own account
+  // keeps the host environment, both as in a chat turn.
+  if (params.trigger === "cron" && !params.followsSessionAccount && !effectiveAuthProfileId) {
     params = { ...params, nativeAuthOnly: true };
   }
   const extraSystemPrompt = params.extraSystemPrompt?.trim() ?? "";
