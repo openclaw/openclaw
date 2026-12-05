@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { Show, createSignal, createUniqueId, lazy, onSettled } from "solid-js";
+import { Show, createSignal, createUniqueId, lazy } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Kbd, KeyboardShortcut, ShortcutHint } from "../../../components/solid/kbd.tsx";
 import { Menu, type MenuEntry, type MenuHandle } from "../../../components/solid/menu.tsx";
@@ -16,6 +16,7 @@ import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
 import { ComposerContent } from "./chat-composer-content.tsx";
 import type { createChatComposerContext } from "./chat-composer-frame.ts";
+import type { MicrophoneMenuActions } from "./chat-composer-microphone-menu.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { MicrophoneActivity, voiceStatusLabel } from "./chat-voice-activity.tsx";
 
@@ -37,17 +38,14 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
   const menuId = createUniqueId();
   let handle: MenuHandle | undefined;
   let host!: HTMLDivElement;
-  let pointerDeviceSelection = false;
-  const label = () => t("chat.composer.microphoneInput");
-  const [readItems, setReadItems] = createSignal<() => MenuEntry[]>();
-  let focusOnReady = false;
-  let focusLastOnReady = false;
+  const [actions, setActions] = createSignal<MicrophoneMenuActions>();
+  let openingFocus: "first" | "last" | undefined;
   const items: MenuEntry[] = [
     {
       kind: "group",
       id: "microphone-menu-content",
       get items() {
-        return readItems()?.() ?? [];
+        return actions()?.items() ?? [];
       },
       render: (renderItems) => (
         <ChatLazyBoundary
@@ -58,27 +56,8 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
           <MicrophoneMenu
             picker={props}
             renderItems={renderItems}
-            onDevicePointer={(pointer) => {
-              pointerDeviceSelection = pointer;
-            }}
-            onReady={(next) => {
-              setReadItems(() => next);
-              if (next && focusOnReady) {
-                onSettled(() => {
-                  const active = host.ownerDocument.activeElement;
-                  if (
-                    handle?.overlay.open &&
-                    (active === handle.overlay.surface || host.contains(active))
-                  ) {
-                    if (focusLastOnReady) {
-                      handle.itemElements().at(-1)?.focus({ preventScroll: true });
-                    } else {
-                      handle.focusFirst();
-                    }
-                  }
-                });
-              }
-            }}
+            readTrigger={() => ({ host, handle, openingFocus })}
+            onReady={setActions}
           />
         </ChatLazyBoundary>
       ),
@@ -91,12 +70,10 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
       }}
       class="chat-talk-input-picker"
       onKeyDown={(event) => {
-        focusOnReady = true;
-        focusLastOnReady = event.key === "ArrowUp";
+        openingFocus = event.key === "ArrowUp" ? "last" : "first";
       }}
       onClick={(event) => {
-        focusOnReady = event.detail === 0;
-        focusLastOnReady = false;
+        openingFocus = event.detail === 0 ? "first" : undefined;
       }}
     >
       <Menu
@@ -105,7 +82,7 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
         panelClass="chat-talk-input-picker__menu"
         placement="top-end"
         pointerFocus="trigger"
-        label={label()}
+        label={t("chat.composer.microphoneInput")}
         open={props.open}
         triggerClass="chat-talk-input-picker__trigger"
         trigger={<Icon name="chevronDown" />}
@@ -121,27 +98,7 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
             props.onClose();
           }
         }}
-        onSelect={(item) => {
-          if (item.id === "start-talk") {
-            props.onStartTalk?.();
-          } else if (item.id.startsWith("device:")) {
-            const pointer = pointerDeviceSelection;
-            pointerDeviceSelection = false;
-            props.onSelect(item.id.slice("device:".length));
-            // Pointer selection should not leave the hover-revealed microphone expanded.
-            if (pointer) {
-              queueMicrotask(() => handle?.overlay.trigger?.blur());
-            }
-          } else if (item.id === "capability:realtime") {
-            props.onOpenTalkSettings?.();
-          } else if (item.id === "capability:dictation") {
-            props.onOpenDictationSettings?.();
-          } else if (item.id === "speech-api-key") {
-            props.onConfigureApiKey?.(undefined);
-          } else if (item.id.startsWith("api-key:")) {
-            props.onConfigureApiKey?.(item.id.slice("api-key:".length));
-          }
-        }}
+        onSelect={(item) => actions()?.select(item.id)}
       />
     </div>
   );
