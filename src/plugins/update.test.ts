@@ -2857,6 +2857,7 @@ describe("updateNpmInstalledPlugins", () => {
 
 describe("syncPluginsForUpdateChannel", () => {
   beforeEach(() => {
+    fetchClawHubPackageDetailMock.mockReset();
     installPluginFromNpmSpecMock.mockReset();
     installPluginFromClawHubMock.mockReset();
     installPluginFromGitSpecMock.mockReset();
@@ -3000,7 +3001,7 @@ describe("syncPluginsForUpdateChannel", () => {
         bridge: {
           bundledPluginId: pluginId,
           npmSpec: source === "clawhub" ? undefined : npmSpec,
-          clawhubSpec: source === "npm" ? undefined : clawhubSpec,
+          clawhubSpec,
           expectedIntegrity: "sha512-catalog-default",
           channelIds: [pluginId],
         },
@@ -3014,6 +3015,7 @@ describe("syncPluginsForUpdateChannel", () => {
           : [{ spec: `${npmSpec}@2026.8.0`, expectedIntegrity: undefined }]),
         ...(source === "npm" ? [] : [{ spec: clawhubBetaSpec }, { spec: clawhubSpec }]),
       ]);
+      expect(fetchClawHubPackageDetailMock).toHaveBeenCalledTimes(source === "npm" ? 0 : 1);
       expect(result.config.plugins?.installs?.[pluginId]).toMatchObject({
         source: source === "npm" ? "npm" : "clawhub",
         spec: source === "npm" ? npmSpec : clawhubSpec,

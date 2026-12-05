@@ -209,6 +209,7 @@ it.each([
 it.each([
   ["a newer latest", { beta: "2026.7.33-beta.3", latest: "2026.7.33" }, false],
   ["an older latest", { beta: "2026.8.1-beta.1", latest: "2026.7.33" }, true],
+  ["no beta release", { latest: "2026.7.33" }, false],
 ])("ClawHub beta channel with %s installs the newer release", async (_case, tags, beta) => {
   clawHubTags(tags);
   for (const spec of [clawSpec, clawSpec + "@latest"]) {

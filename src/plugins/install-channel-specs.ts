@@ -298,7 +298,7 @@ export async function resolveClawHubInstallSpecsForUpdateChannel(params: {
     });
     const latest = { version: resolveLatestVersionFromPackage(detail) };
     const beta = { version: detail.package?.tags?.beta ?? null };
-    if (beta.version && selectNpmChannelVersion(beta, latest) === latest) {
+    if (selectNpmChannelVersion(beta, latest) === latest) {
       return { installSpec: params.spec, recordSpec: params.spec };
     }
   } catch {

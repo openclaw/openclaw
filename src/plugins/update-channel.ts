@@ -260,21 +260,9 @@ async function syncPluginsForUpdateChannelWithLease(
         continue;
       }
       const effectiveNpmSpec = channelNpmSpecs?.installSpec ?? npmSpec;
-      const channelClawHubSpecs = clawhubSpec
-        ? await resolveClawHubInstallSpecsForUpdateChannel({
-            spec: clawhubSpec,
-            updateChannel: params.channel,
-            baseUrl: bridge.clawhubUrl,
-            timeoutMs: params.timeoutMs,
-            officialPackageName: trustedSourceLinkedOfficialInstall
-              ? parseClawHubPluginSpec(clawhubSpec)?.name
-              : undefined,
-            coreVersion: params.coreVersion,
-          })
-        : undefined;
       const sources = resolvePluginInstallSources({
         npmSpec: effectiveNpmSpec,
-        clawhubSpec: channelClawHubSpecs?.installSpec,
+        clawhubSpec,
       });
       if (sources.length === 0) {
         const message = `Failed to update ${targetPluginId}: no declared remote source.`;
@@ -348,22 +336,38 @@ async function syncPluginsForUpdateChannelWithLease(
         params.beforePersistentEffect?.();
         return { result, capabilityConsent, installSpec: spec };
       };
+      let channelClawHubSpecs:
+        | Awaited<ReturnType<typeof resolveClawHubInstallSpecsForUpdateChannel>>
+        | undefined;
       const {
         attempt: { result, capabilityConsent, installSpec },
         source: installedSource,
       } = await installWithSourceFallback({
         sources,
-        install: (source) =>
-          source.source === "npm"
-            ? install("npm", source.spec)
-            : installWithChannelFallback({
-                installSpec: source.spec,
-                fallbackSpec: channelClawHubSpecs?.fallbackSpec,
-                install: (spec) => install("clawhub", spec),
-                isRetryable: (attempt) =>
-                  !attempt.result.ok && isUnavailableClawHubTarget(attempt.result),
-                onFallback,
-              }),
+        install: async (source) => {
+          if (source.source === "npm") {
+            return await install("npm", source.spec);
+          }
+          // Reads ClawHub's release tags, so only when ClawHub is the source being tried.
+          channelClawHubSpecs = await resolveClawHubInstallSpecsForUpdateChannel({
+            spec: source.spec,
+            updateChannel: params.channel,
+            baseUrl: bridge.clawhubUrl,
+            timeoutMs: params.timeoutMs,
+            officialPackageName: trustedSourceLinkedOfficialInstall
+              ? parseClawHubPluginSpec(source.spec)?.name
+              : undefined,
+            coreVersion: params.coreVersion,
+          });
+          return await installWithChannelFallback({
+            installSpec: channelClawHubSpecs.installSpec,
+            fallbackSpec: channelClawHubSpecs.fallbackSpec,
+            install: (spec) => install("clawhub", spec),
+            isRetryable: (attempt) =>
+              !attempt.result.ok && isUnavailableClawHubTarget(attempt.result),
+            onFallback,
+          });
+        },
         result: (attempt) => attempt.result,
         onFallback,
       });
