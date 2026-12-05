@@ -107,6 +107,12 @@ OpenClaw version, is recounted from its stored transcript. Agent databases on
 PostgreSQL count the turns in the stored transcript instead, so a turn removed
 from the transcript no longer counts.
 
+On SQLite agent databases, the Usage overview keeps a session's counted usage while
+it is recounted and shows that totals are still updating. Deleting a session does
+not remove its spend or its attribution from the overview totals. Agents that also
+keep transcript files (archived or imported sessions) read usage per session, and
+there a deleted session's usage counts only through its archived transcript.
+
 A recorded zero-dollar cost is valid cost data. If the selected usage has no
 known price, the cost total and the cost per minute under **Throughput** show
 **Unpriced** instead of `$0.00`. Token throughput still appears when turn timing

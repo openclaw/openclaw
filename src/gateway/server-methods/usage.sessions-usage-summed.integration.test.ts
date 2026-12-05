@@ -2,10 +2,12 @@ import path from "node:path";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
 import {
+  deleteSessionEntryLifecycle,
   persistSessionTranscriptTurn,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { refreshCostUsageCacheForAgent as refreshUsage } from "../../infra/session-cost-usage-aggregation.js";
 import { USAGE_COST_ROLLUP_VERSION } from "../../infra/session-cost-usage-rollup-codec.js";
 import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runtime.js";
 import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
@@ -308,19 +310,99 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
       expect(stored.aggregates.tools.tools).toEqual(
         expect.arrayContaining([{ name: "wait", count: 4 }]),
       );
-      // Rows a build with older counting rules wrote: the reader refreshes them, never sums them.
+      // Rows a build with older counting rules wrote are never summed: the reply says usage is
+      // still being summarized, and the refresh rebuilds them.
       for (const agentId of ["main", "opus"]) {
         openOpenClawAgentDatabase({ agentId }).db.exec(`
           UPDATE session_usage_sources
-            SET rollup_facts = replace(rollup_facts, '"version":14,', '"version":12,');`);
+            SET rollup_facts = replace(rollup_facts, '"version":14,', '"version":12,');
+          UPDATE cache_entries
+            SET value_json = replace(value_json, '{"version":14,', '{"version":12,')
+            WHERE scope = 'session-cost-usage-rollup-v3';`);
       }
       const uncached = vi
         .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
         .mockImplementation((snapshot) => snapshot.load());
-      const older = await readUsage({ ...request, groupBy: "family" }).finally(() =>
-        uncached.mockRestore(),
-      );
-      expect(older.aggregates.tools.tools).toEqual(families.aggregates.tools.tools);
+      try {
+        const older = await readUsage({ ...request, groupBy: "family" });
+        expect(older.partial?.reason).toBe("summarizing");
+        expect(older.cacheStatus?.status).not.toBe("fresh");
+        expect(older.totals.totalTokens).toBe(0);
+        for (const agentId of ["main", "opus"]) {
+          await refreshUsage({ config: getRuntimeConfig(), agentId, waitForRefresh: true });
+        }
+        const rebuilt = await readUsage({ ...request, groupBy: "family" });
+        expect(rebuilt.partial).toBeUndefined();
+        expect(settled(rebuilt.totals)).toEqual(settled(families.totals));
+        expect(rebuilt.aggregates.tools.tools).toEqual(families.aggregates.tools.tools);
+      } finally {
+        uncached.mockRestore();
+      }
+    } finally {
+      await sessionRows.dispose();
+    }
+  });
+});
+
+it("keeps a deleted session's spend in the summed totals", async () => {
+  await withOpenClawTestState({ label: "usage-retained" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    await captureRuntimeConfigAsyncReader()();
+    try {
+      const agentId = "main";
+      const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
+      const now = Date.now() - 60_000;
+      const tokens = { kept: 100, gone: 20, archived: 3 };
+      for (const [sessionId, total] of Object.entries(tokens)) {
+        const scope = {
+          agentId,
+          sessionKey: `agent:main:dashboard:${sessionId}`,
+          sessionId,
+          storePath,
+        };
+        await upsertSessionEntryCore(scope, { sessionId, updatedAt: now });
+        await persistSessionTranscriptTurn(scope, {
+          cwd: state.workspaceDir,
+          updateMode: "none",
+          messages: [{ message: usageMessage(total, now, 0.01), now }],
+        });
+      }
+      const refresh = () =>
+        refreshUsage({ config: getRuntimeConfig(), agentId, waitForRefresh: true });
+      const remove = (sessionId: string, archive: boolean) =>
+        deleteSessionEntryLifecycle({
+          agentId,
+          storePath,
+          target: {
+            canonicalKey: `agent:main:dashboard:${sessionId}`,
+            storeKeys: [`agent:main:dashboard:${sessionId}`],
+          },
+          archiveTranscript: archive,
+          deleteTranscriptWithoutArchive: !archive,
+        });
+      const request = { projection: "overview", range: "7d", mode: "specific", groupBy: "family" };
+      const uncached = vi
+        .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
+        .mockImplementation((snapshot) => snapshot.load());
+      try {
+        await refresh();
+        const before = (await readUsage(request)).totals;
+        expect(before.totalTokens).toBe(123);
+        expect(before.totalCost).toBeCloseTo(0.03, 9);
+        // Deleted without an archive, then a full refresh prunes its rescan cache: the usage
+        // rows stay and still count.
+        await remove("gone", false);
+        await refresh();
+        const after = (await readUsage(request)).totals;
+        expect(after.totalTokens).toBe(123);
+        expect(after.totalCost).toBeCloseTo(0.03, 9);
+        // An archived transcript is a file source, read per session: never counted twice.
+        await remove("archived", true);
+        await refresh();
+        expect((await readUsage(request)).totals.totalTokens).toBeLessThanOrEqual(123);
+      } finally {
+        uncached.mockRestore();
+      }
     } finally {
       await sessionRows.dispose();
     }
