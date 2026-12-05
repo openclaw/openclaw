@@ -121,11 +121,9 @@ export async function captureVoiceProof(page: Page, artifactDir: string, name: s
   });
 }
 
-export const safariPhone = {
-  ...phone,
-  viewport: { width: 402, height: 874 },
-  deviceScaleFactor: 3,
-  userAgent: desktopSafari,
+export const safariDevices = {
+  iPhone: devices["iPhone 16 Pro"],
+  iPad: devices["iPad (gen 7)"],
 };
 
 export async function emulateDesktopSafariTouch(page: Page) {

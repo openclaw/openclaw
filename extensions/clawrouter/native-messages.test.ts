@@ -11,6 +11,7 @@ const auth = vi.hoisted(() => ({ resolveApiKeyForProvider: vi.fn() }));
 // mock-isolation: Use only synthetic Router keys; never read real auth stores or credentials.
 vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => auth);
 import plugin from "./index.js";
+import { ClawRouterCatalogRefusal } from "./provider-catalog.js";
 
 const providerId = "cloudflare-ai-gateway";
 const upstream = "claude-sonnet-4-6";
@@ -244,16 +245,16 @@ it("keeps the grant pool refusal for a retained but unavailable Messages offer",
     reasonCode: "upstream_grant_pool_unavailable",
   });
   await fixture(async ({ prepare, provider, seen }) => {
-    const error = await prepare().then(
-      () => undefined,
-      (err: Error & { code?: string }) => err,
-    );
-    expect(error?.code).toBe("upstream_grant_pool_unavailable");
+    const error: unknown = await prepare().catch((err: unknown) => err);
+    if (!(error instanceof ClawRouterCatalogRefusal)) {
+      throw new Error("Expected a catalog refusal", { cause: error });
+    }
+    expect(error.code).toBe("upstream_grant_pool_unavailable");
     expect(
       provider.classifyFailoverReason?.({
         provider: "clawrouter",
-        code: error?.code,
-        errorMessage: error?.message ?? "",
+        code: error.code,
+        errorMessage: error.message,
       }),
     ).toBe("route_unavailable");
     expect(seen.map(({ path }) => path)).toEqual(["/v1/catalog"]);

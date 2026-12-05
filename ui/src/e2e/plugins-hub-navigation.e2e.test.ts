@@ -167,7 +167,7 @@ async function expectHeaderCopy(page: Page, active: "plugins" | "skills" | "skil
     const title = page.locator(".topbar-page-title");
     await title.waitFor();
     // Plugins is the landing page for the Customize section.
-    expect(await title.textContent()).toBe(active === "plugins" ? "ClawHub" : expected.title);
+    expect(await title.textContent()).toBe(active === "plugins" ? "Customize" : expected.title);
   }
   const compactWorkshop =
     active === "skill-workshop" &&
@@ -254,7 +254,7 @@ function customizeSidebar(page: Page, mobile: boolean) {
       await page.locator("openclaw-app-sidebar [data-rail-more]").click();
       await page
         .locator(".sidebar-pages-menu")
-        .getByRole("link", { name: "ClawHub", exact: true })
+        .getByRole("link", { name: "Customize", exact: true })
         .click();
     },
     open: async (name: string) => {

@@ -595,6 +595,8 @@ export async function prepareSessionWorktreeCreation(params: {
   }
   const inheritedSource = parentSource;
   const withSource = inheritedSource?.withCurrent;
+  // The child keeps the project identity of the source it inherits.
+  const projectId = inheritedSource?.projectId;
   const withCommit: PreparedGatewaySessionLifecycle["withCommit"] = withSource
     ? async (run) =>
         await withWorktreeSourceWait(withSource, waitBudget, (current) => {
@@ -647,6 +649,7 @@ export async function prepareSessionWorktreeCreation(params: {
     return {
       ok: true,
       value: {
+        projectId,
         withCommit,
         pendingWorktree: {
           ...(params.projectGitUrl ? {} : { workspace }),
@@ -698,5 +701,7 @@ export async function prepareSessionWorktreeCreation(params: {
     waitBudget,
     withRollback: inheritedSource?.withRollback,
   });
-  return prepared.ok ? ok({ ...prepared.value, ...(withCommit ? { withCommit } : {}) }) : prepared;
+  return prepared.ok
+    ? ok({ ...prepared.value, projectId, ...(withCommit ? { withCommit } : {}) })
+    : prepared;
 }

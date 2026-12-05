@@ -46,6 +46,8 @@ export type GatewaySessionTitleModelSelection = Pick<
 >;
 
 export type PreparedGatewaySessionLifecycle = {
+  /** Project whose source the worktree came from, so the child's own children can inherit it. */
+  projectId?: string;
   spawnedCwd?: string;
   sessionRoot?: string;
   worktree?: NonNullable<InternalSessionEntry["worktree"]>;
