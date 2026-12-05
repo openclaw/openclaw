@@ -66,7 +66,10 @@ export function createMentionInputRecorder(params: {
         current.entry.visibility !== resolved.entry.visibility ||
         !isDeepStrictEqual(current.entry.createdActor, resolved.entry.createdActor) ||
         !isDeepStrictEqual(current.membership, resolved.membership) ||
-        !isDeepStrictEqual(current.memberAccess, resolved.memberAccess)
+        Array.from(resolved.membership ?? []).some(
+          (id) =>
+            (current.memberAccess?.[id] ?? "read") !== (resolved.memberAccess?.[id] ?? "read"),
+        )
       ) {
         throw new Error("Committed mention session changed before commit");
       }
