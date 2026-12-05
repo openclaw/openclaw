@@ -1859,7 +1859,7 @@ const startupEnglish = {
       browserUnavailableReason: {
         permission: "You need admin access to use Browser.",
         disconnected: "This Browser panel needs a Gateway connection to open.",
-        unavailable: "Browser unavailable.",
+        unavailable: "Browser isn’t available on this Gateway.",
       },
       files: "Files",
       filesEmpty: "Browse files, artifacts, and changes from this session.",
