@@ -18,7 +18,7 @@ const enBoard = {
       allow: "Allow",
       allowFailed: "OpenClaw couldn’t confirm this widget approval.",
       reject: "Reject",
-      rejectFailed: "Couldn’t reject widget access. Try again.",
+      rejectFailed: "OpenClaw couldn’t confirm this widget rejection.",
       rejected: "Access rejected",
       rejectedDetail: "This widget stays inactive until it is removed or replaced.",
       appLoading: "Loading app…",

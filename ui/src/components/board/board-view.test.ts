@@ -627,7 +627,7 @@ describe("openclaw-board-view", () => {
     await vi.waitFor(() => expect(allow?.disabled).toBe(false));
   });
 
-  it("toasts failed rejection while keeping controls and leaves successful decisions quiet", async () => {
+  it("toasts an unconfirmed rejection and leaves successful decisions quiet", async () => {
     const toastHost = document.createElement("openclaw-toast-host");
     document.body.append(toastHost);
     const grant = vi.fn(async (_name: string, decision: "granted" | "rejected") => {
@@ -651,12 +651,12 @@ describe("openclaw-board-view", () => {
     // Action settlement does not wait for the toast view's first lazy import.
     await toastHost.updateComplete;
     await vi.dynamicImportSettled();
-    await waitForSolid(() =>
-      expectText(
-        toastHost.querySelector(".app-toast__body"),
-        "Couldn’t reject widget access. Try again.",
-      ),
-    );
+    await waitForSolid(() => {
+      expect(toastHost.querySelector(".app-toast__message")?.textContent).toBe(
+        "OpenClaw couldn’t confirm this widget rejection.",
+      );
+      expect(toastHost.querySelector(".app-toast__description")).toBeNull();
+    });
     expect([allow?.disabled, reject?.disabled]).toEqual([false, false]);
 
     view.snapshot = structuredClone({ ...source, revision: source.revision + 1 });
