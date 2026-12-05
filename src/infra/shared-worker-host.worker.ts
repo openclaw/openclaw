@@ -39,6 +39,44 @@ serveWorkerMemorySamples(parentPort);
 // Endpoint results use their own ports; diagnostics must keep the Gateway's stdout clean.
 routeLogsToStderr();
 
+const activeWork =
+  workerData.activeWork instanceof Int32Array && workerData.activeWork.length >= 2
+    ? workerData.activeWork
+    : undefined;
+
+function trackActiveWork<T>(run: () => T): T {
+  if (!activeWork) {
+    return run();
+  }
+  Atomics.add(activeWork, 0, 1);
+  Atomics.add(activeWork, 1, 1);
+  let released = false;
+  const release = () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    Atomics.sub(activeWork, 0, 1);
+    Atomics.add(activeWork, 1, 1);
+  };
+  try {
+    const result = run();
+    if (
+      (typeof result === "object" || typeof result === "function") &&
+      result !== null &&
+      "then" in result &&
+      typeof (result as PromiseLike<unknown>).then === "function"
+    ) {
+      return Promise.resolve(result).finally(release) as T;
+    }
+    release();
+    return result;
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
 const endpoints = new Map<number, HostedWorkerEndpoint>();
 const reply = (message: SharedWorkerHostReply) => control.postMessage(message, []);
 
@@ -53,6 +91,7 @@ async function startEndpoint(request: Extract<SharedWorkerHostRequest, { type: "
     workerData: request.workerData,
     ready: request.ready,
     fail: (reason) => reply({ type: "failed", id: request.id, reason }),
+    trackActiveWork,
   };
   endpoints.set(request.id, endpoint);
   // SAFETY: Hosted modules export the HostedWorkerStart returned by their server owner.
