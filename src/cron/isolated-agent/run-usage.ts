@@ -7,7 +7,11 @@ import {
   mergeUsageIntoAccumulator,
   toNormalizedUsage,
 } from "../../agents/embedded-agent-runner/usage-accumulator.js";
-import { deriveContextPromptTokens, hasBillableUsage } from "../../agents/usage.js";
+import {
+  deriveContextPromptTokens,
+  hasBillableUsage,
+  resolveRunBillingUsage,
+} from "../../agents/usage.js";
 import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import {
   createChildDiagnosticTraceContext,
@@ -24,11 +28,11 @@ const cronContextRuntimeLoader = createLazyImportLoader(() => import("./run-cont
 
 export function resolveCronRunUsage(runs: readonly CronCompletedPromptRun[]) {
   if (runs.length === 1) {
-    return runs[0]?.runResult.meta?.agentMeta?.usage;
+    return resolveRunBillingUsage(runs[0]?.runResult.meta?.agentMeta);
   }
   const accumulated = createUsageAccumulator();
   for (const { runResult } of runs) {
-    const usage = runResult.meta?.agentMeta?.usage;
+    const usage = resolveRunBillingUsage(runResult.meta?.agentMeta);
     if (!usage) {
       continue;
     }
@@ -70,7 +74,12 @@ export async function recordCronRunUsage(params: {
   const { prepared, runs } = params;
   const billableRuns = runs.filter(({ runResult }) => {
     const meta = runResult.meta?.agentMeta;
-    return hasBillableUsage(meta?.usage) || hasBillableUsage(meta?.diagnosticUsage);
+    return (
+      meta?.usage?.costStatus !== undefined ||
+      meta?.diagnosticUsage?.costStatus !== undefined ||
+      hasBillableUsage(meta?.usage) ||
+      hasBillableUsage(meta?.diagnosticUsage)
+    );
   });
   if (billableRuns.length === 0) {
     return;
@@ -78,12 +87,13 @@ export async function recordCronRunUsage(params: {
   const { estimateAggregateUsageCostAsync } = await import("../../utils/usage-format.js");
   const { captureModelCostPricing } = await import("../../model-catalog/usage-pricing.js");
   let pricing: ReturnType<typeof captureModelCostPricing> | undefined;
-  let estimatedCostUsd: number | undefined = 0;
+  let measuredCost: number | undefined;
+  let incompleteCost = false;
   let hasSessionUsage = false;
   for (const run of billableRuns) {
     const result = run.runResult;
     const meta = result.meta?.agentMeta;
-    const usage = meta?.usage;
+    const usage = resolveRunBillingUsage(meta);
     const diagnosticUsage = meta?.diagnosticUsage ?? usage;
     const provider = meta?.provider ?? run.fallbackProvider;
     const model = meta?.model ?? run.fallbackModel;
@@ -94,13 +104,18 @@ export async function recordCronRunUsage(params: {
           prepared.agentDir,
         ))
       ).resolve(provider, model);
-    if (hasBillableUsage(usage)) {
+    if (usage?.costStatus || hasBillableUsage(usage)) {
       hasSessionUsage = true;
-      const cost = asNonNegativeFiniteNumber(
-        await estimateAggregateUsageCostAsync({ usage, prepareCost }),
-      );
-      estimatedCostUsd =
-        estimatedCostUsd !== undefined && cost !== undefined ? estimatedCostUsd + cost : undefined;
+      const cost =
+        usage.costStatus === "partial"
+          ? usage.cost?.total
+          : asNonNegativeFiniteNumber(
+              await estimateAggregateUsageCostAsync({ usage, prepareCost }),
+            );
+      incompleteCost ||= usage.costStatus === "partial" || cost === undefined;
+      if (cost !== undefined) {
+        measuredCost = (measuredCost ?? 0) + cost;
+      }
     }
     if (
       !isDiagnosticsEnabled(prepared.cfgWithAgentDefaults) ||
@@ -163,6 +178,9 @@ export async function recordCronRunUsage(params: {
   }
   if (hasSessionUsage) {
     // Missing prices stay unknown; repricing the sum with the final model would misbill earlier prompts.
-    prepared.cronSession.sessionEntry.estimatedCostUsd = estimatedCostUsd;
+    prepared.cronSession.sessionEntry.estimatedCostUsd = incompleteCost ? undefined : measuredCost;
+    prepared.cronSession.sessionEntry.costLowerBoundUsd = incompleteCost
+      ? (measuredCost ?? null)
+      : undefined;
   }
 }

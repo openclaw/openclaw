@@ -29,6 +29,11 @@ export function formatCost(...args: Parameters<typeof format.formatCost>) {
   return format.formatCost(...args);
 }
 
+export function formatPartialCost(...args: Parameters<typeof format.formatPartialCost>) {
+  getLocale();
+  return format.formatPartialCost(...args);
+}
+
 export function formatUsd(...args: Parameters<typeof format.formatUsd>) {
   getLocale();
   return format.formatUsd(...args);

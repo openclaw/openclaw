@@ -27,6 +27,7 @@ type UsageTokenFields = {
   cacheTelemetry?: Usage["cacheTelemetry"];
   contextUsage?: ContextUsage;
   usageReport?: Usage["usageReport"];
+  costStatus?: Usage["costStatus"];
   reasoningTokens?: number;
   total?: number;
 };
@@ -76,9 +77,15 @@ export type UsageLike = UsageTokenFields & {
 export type NormalizedUsage = UsageTokenFields & {
   cost?: Pick<Usage["cost"], "total" | "totalOrigin"> &
     Partial<Pick<Usage["cost"], "input" | "output" | "cacheRead" | "cacheWrite">>;
-  /** Aggregated candidate prices are authoritative, including zero and unavailable totals. */
-  costStatus?: "complete" | "unavailable";
 };
+
+/** Some CLI runtimes price the whole turn separately from their latest call's context. */
+export function resolveRunBillingUsage(meta?: {
+  usage?: NormalizedUsage;
+  diagnosticUsage?: NormalizedUsage;
+}) {
+  return meta?.diagnosticUsage?.costStatus ? meta.diagnosticUsage : meta?.usage;
+}
 
 export type OpenAiChatCompletionsUsage = ReturnType<typeof toOpenAiChatCompletionsUsage>;
 
@@ -133,7 +140,10 @@ export function hasRecordedUsageCost(value: unknown): boolean {
 /** Empty transport snapshots synthesize $0; recorded cost evidence can establish an observation. */
 export function hasObservedModelUsage(usage?: NormalizedUsage | null): usage is NormalizedUsage {
   return (
-    usage?.usageReport !== undefined || hasRecordedUsageCost(usage?.cost) || hasNonzeroUsage(usage)
+    usage?.usageReport !== undefined ||
+    usage?.costStatus !== undefined ||
+    hasRecordedUsageCost(usage?.cost) ||
+    hasNonzeroUsage(usage)
   );
 }
 
@@ -160,11 +170,44 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
   if (!raw) {
     return undefined;
   }
-  // Provisional stream counters are not completed-response accounting. Keep the
-  // observation so an interrupted call invalidates earlier session snapshots.
-  if (raw.usageReport?.state === "unavailable") {
-    return { usageReport: { state: "unavailable" }, contextUsage: { state: "unavailable" } };
+  const costTotal = raw.costStatus === "unavailable" ? undefined : asFiniteNumber(raw.cost?.total);
+  const cost: NormalizedUsage["cost"] =
+    costTotal !== undefined && costTotal >= 0
+      ? {
+          total: costTotal,
+          ...(raw.cost?.totalOrigin === "provider-billed"
+            ? { totalOrigin: "provider-billed" }
+            : {}),
+        }
+      : undefined;
+  if (cost?.total === 0) {
+    // Retain the component evidence that distinguishes a recorded zero from an adapter default.
+    for (const key of USAGE_COST_COMPONENTS) {
+      const component = asFiniteNumber(raw.cost?.[key]);
+      if (component !== undefined && component !== 0) {
+        cost[key] = component;
+      }
+    }
   }
+
+  let costStatus: Usage["costStatus"];
+  if (
+    raw.costStatus === "complete" ||
+    raw.costStatus === "partial" ||
+    raw.costStatus === "unavailable"
+  ) {
+    costStatus = cost ? raw.costStatus : "unavailable";
+  }
+  // Discard provisional stream counters and prices, not a separately settled turn cost.
+  if (raw.usageReport?.state === "unavailable") {
+    return {
+      usageReport: { state: "unavailable" },
+      contextUsage: { state: "unavailable" },
+      ...(costStatus ? { costStatus } : {}),
+      ...(costStatus && cost ? { cost } : {}),
+    };
+  }
+
   const cacheRead = normalizeTokenCount(
     raw.cacheRead ??
       raw.cache_read ??
@@ -244,25 +287,6 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       raw.output_tokens_details?.thinking_tokens,
   );
   const total = normalizeTokenCount(raw.total ?? raw.totalTokens ?? raw.total_tokens);
-  const costTotal = asFiniteNumber(raw.cost?.total);
-  const cost: NormalizedUsage["cost"] =
-    costTotal !== undefined && costTotal >= 0
-      ? {
-          total: costTotal,
-          ...(raw.cost?.totalOrigin === "provider-billed"
-            ? { totalOrigin: "provider-billed" }
-            : {}),
-        }
-      : undefined;
-  if (cost?.total === 0) {
-    // Retain the component evidence that distinguishes a recorded zero from an adapter default.
-    for (const key of USAGE_COST_COMPONENTS) {
-      const component = asFiniteNumber(raw.cost?.[key]);
-      if (component !== undefined && component !== 0) {
-        cost[key] = component;
-      }
-    }
-  }
 
   if (
     [
@@ -276,6 +300,7 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       reasoningTokens,
       total,
       cost,
+      costStatus,
     ].every((value) => value === undefined)
   ) {
     return undefined;
@@ -292,6 +317,7 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       ? { cacheTelemetry: { state: raw.cacheTelemetry.state } }
       : {}),
     ...(cost ? { cost } : {}),
+    ...(costStatus ? { costStatus } : {}),
     ...(contextUsage ? { contextUsage } : {}),
     ...(raw.usageReport?.state === "available"
       ? { usageReport: { state: "available" } as const }

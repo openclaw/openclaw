@@ -599,6 +599,7 @@ async function runPreparedCliAgentOwned(
           agentDir: context.agentDir,
           usage: output.usage,
           turnUsage: output.diagnosticUsage,
+          additionalModelUsage: output.additionalModelUsage,
         });
         const assistantTranscript = await persistCliAssistantTranscript({
           runParams: params,
@@ -620,9 +621,15 @@ async function runPreparedCliAgentOwned(
             ...resultContext.preparedContextAgentMeta,
             ...(pricedUsage.costUsd !== undefined ? { costUsd: pricedUsage.costUsd } : {}),
           },
-          output: assistantTranscript.committedCheckpointId
-            ? { ...output, resumeCheckpointId: assistantTranscript.committedCheckpointId }
-            : output,
+          output: {
+            ...output,
+            ...(pricedUsage.diagnosticUsage
+              ? { diagnosticUsage: pricedUsage.diagnosticUsage }
+              : {}),
+            ...(assistantTranscript.committedCheckpointId
+              ? { resumeCheckpointId: assistantTranscript.committedCheckpointId }
+              : {}),
+          },
           preparedReply,
           effectiveCliSessionId,
           bindingFlushOk,

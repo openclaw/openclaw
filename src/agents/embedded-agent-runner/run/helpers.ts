@@ -125,11 +125,13 @@ export function buildUsageAgentMetaFields(params: {
   const promptTokens = deriveContextPromptTokens({
     lastCallUsage,
   });
+  const costUsd =
+    !usage?.costStatus || usage.costStatus === "complete" ? usage?.cost?.total : undefined;
   return {
     usage,
     lastCallUsage,
     promptTokens,
-    ...(usage?.cost ? { costUsd: usage.cost.total } : {}),
+    ...(costUsd !== undefined ? { costUsd } : {}),
   };
 }
 

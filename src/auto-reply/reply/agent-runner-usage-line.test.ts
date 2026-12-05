@@ -59,6 +59,27 @@ it.each<
   ["input-only usage without a price", { input: 1_000_000 }, false, undefined, 0],
   ["output-only usage without a price", { output: 50 }, false, undefined, 0],
   ["priced partial usage", { input: 1000, cost: { total: 0.25 } }, true, "est $0.25", 0],
+  [
+    "partly measured cost",
+    { input: 7, costStatus: "partial", cost: { total: 0.0199999 } },
+    true,
+    "Usage: 7 in / ? out · at least $0.019999",
+    0,
+  ],
+  [
+    "measured zero with unpriced work",
+    { costStatus: "partial", cost: { total: 0 } },
+    true,
+    "Usage: ? in / ? out · at least $0.00",
+    0,
+  ],
+  [
+    "wholly unpriced work",
+    { costStatus: "unavailable" },
+    true,
+    "Usage: ? in / ? out · Cost unknown",
+    0,
+  ],
   ["cost-only zero total", { cost: { total: 0 } }, true, "Usage: ? in / ? out · est $0.0000", 0],
 ])(
   "formats %s for the selected agent in an explicit fleet",

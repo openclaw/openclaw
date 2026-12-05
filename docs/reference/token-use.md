@@ -178,6 +178,12 @@ them for the interrupted response. Usage cost summaries retain known amounts
 from completed responses and label the aggregate incomplete. A provider-reported
 terminal zero remains a measured zero; an initialized zero is not a measurement.
 
+When Claude Code runs an agent inside a turn, its verified model calls count
+once toward that turn’s estimated cost, at the rates for the models that served
+them. If some of those calls have no verifiable cost, **at least** shows the
+amount OpenClaw could account for. If no amount is known, the cost is unknown,
+not zero. Work done in a separate OpenClaw session counts in that session.
+
 OpenClaw keeps provider usage accounting separate from the current context
 snapshot. Provider `usage.total` can include cached input, output, and
 multiple tool-loop model calls, so it is useful for cost and telemetry but

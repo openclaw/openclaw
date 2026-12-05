@@ -213,6 +213,7 @@ export async function executeCliProcess(params: {
   const compactionValidator = hasJsonlOutput
     ? manualCompaction?.createJsonlValidator?.()
     : undefined;
+  const unmeteredAgents = new Set<string>();
   const streamingParser = hasJsonlOutput
     ? createCliJsonlStreamingParser({
         backend: params.backend,
@@ -236,6 +237,12 @@ export async function executeCliProcess(params: {
             : undefined,
         onSessionId: params.observeForkSuccessor,
         onNativeTools: context.preparedBackend.mcpClientGrantCapture?.captureNativeTools,
+        onNativeAgentStart: (id) => {
+          // A placement or CLI version may not supply the additional accounting callback.
+          if (params.events.isActiveAgentTool(id, true)) {
+            unmeteredAgents.add(id);
+          }
+        },
         onAssistantMessage: (message) => {
           params.toolTracking.onAssistantRecord();
           params.diagnostics?.observeAssistantMessage(message);
@@ -255,7 +262,7 @@ export async function executeCliProcess(params: {
         onUsage: params.diagnostics?.observeUsage,
         onContextTokens: contextPublisher?.observe,
         onAttributedSubagentProgress: (parentToolUseId) => {
-          if (!params.events.isActiveForegroundAgentTool(parentToolUseId)) {
+          if (!params.events.isActiveAgentTool(parentToolUseId)) {
             return;
           }
           // Raw stdout stays transport-only while a tool is active. Only a
@@ -337,6 +344,7 @@ export async function executeCliProcess(params: {
   let nodeRunTruncated = false;
   const pluginTimeout: { error?: FailoverError } = {};
   let terminalInterruption: CliTerminalInterruption | undefined;
+  let additionalModelUsage: CliOutput["additionalModelUsage"];
   let result: RunExit;
   params.diagnostics?.observeRequestPayload(params.stdin ?? params.argsPrompt ?? "");
   runParams.diagnosticOwner?.watchdogAttempt?.setExecutionDeadline(
@@ -370,7 +378,7 @@ export async function executeCliProcess(params: {
       nodeRunAbortSignal = nodeRun.nodeRunAbortSignal;
       nodeRunTruncated = nodeRun.nodeRunTruncated;
     } else if (context.executionTarget.kind === "plugin") {
-      result = await executePluginOwnedProcess({
+      const pluginResult = await executePluginOwnedProcess({
         context,
         execute: context.executionTarget.execute,
         executionCommand: params.executionCommand,
@@ -435,6 +443,11 @@ export async function executeCliProcess(params: {
         }
         throw resolveCliResumeAtError(error, { resumeAtArg }, failoverContext) ?? error;
       });
+      result = pluginResult;
+      additionalModelUsage = pluginResult.additionalModelUsage;
+      for (const id of pluginResult.accountedToolIds ?? []) {
+        unmeteredAgents.delete(id);
+      }
     } else {
       const supervisor = getProcessSupervisor();
       const scopeKey = buildCliSupervisorScopeKey({
@@ -721,6 +734,13 @@ export async function executeCliProcess(params: {
   );
   return {
     ...transformCliResultText(parsed, context.backendResolved.textTransforms?.output),
+    ...(additionalModelUsage || unmeteredAgents.size
+      ? {
+          additionalModelUsage: unmeteredAgents.size
+            ? [...(additionalModelUsage ?? []), { unavailable: true }]
+            : additionalModelUsage,
+        }
+      : {}),
     ...(terminalInterruption ? { terminalInterruption } : {}),
     diagnostics: { ...parsed.diagnostics, process: processDiagnostics },
     finalPromptText: params.prompt,

@@ -10,7 +10,7 @@ import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
 import { useProviderDisplayLabel } from "../../lib/reactive/provider-presentation.tsx";
 import "../../components/tooltip.ts";
 import { usageSessionKeyLabel, usageSessionName } from "./helpers.ts";
-import { formatAnalysisCost, formatUsageTokens } from "./metrics.ts";
+import { formatCostTotal, formatUsageTokens } from "./metrics.ts";
 import type { UsageProps, UsageSessionEntry } from "./types.ts";
 
 const SESSION_SORT_OPTIONS = [
@@ -215,9 +215,7 @@ function SessionRows(props: {
           if (!usage) {
             return t("usage.common.emptyValue");
           }
-          return props.isTokenMode
-            ? formatUsageTokens(usage.totalTokens)
-            : formatAnalysisCost(usage.totalCost);
+          return props.isTokenMode ? formatUsageTokens(usage.totalTokens) : formatCostTotal(usage);
         });
         const copyIdentity = createMemo(() => ({ label: label() }), {
           equals: (previous, next) => previous.label === next.label,

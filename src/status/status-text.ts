@@ -69,7 +69,8 @@ import {
   sessionDeliveryOrigin,
 } from "../utils/delivery-context.read.js";
 import { formatTokenCount } from "../utils/token-format.js";
-import { estimateAggregateUsageCostAsync, formatUsd } from "../utils/usage-format.js";
+import { formatAggregateCost } from "../utils/usage-cost-display.js";
+import { estimateAggregateUsageCostAsync } from "../utils/usage-format.js";
 import {
   buildCodexSyntheticUsageAuth,
   resolveUsageCredentialType,
@@ -440,12 +441,13 @@ export async function buildStatusReplyParts(
       );
       const summary = loaded.cacheStatus.status === "fresh" ? loaded.summaries[0] : null;
       if (summary) {
-        const cost =
+        const cost = formatAggregateCost(summary);
+        const missing =
           summary.missingCostEntries > 0
-            ? `missing cost: ${formatMissingCostEntries(summary)}`
-            : formatUsd(summary.totalCost);
+            ? ` · missing cost: ${formatMissingCostEntries(summary)}`
+            : "";
         const tokens = `${formatTokenCount(summary.totalTokens)} tok`;
-        const line = `💵 ${cost ? `${cost} · ` : ""}${tokens} (today)`;
+        const line = `💵 ${cost}${missing} · ${tokens} (today)`;
         usageLine = [usageLine, line].filter(Boolean).join("\n");
       }
     } catch {
@@ -771,9 +773,9 @@ export async function buildStatusReplyParts(
     transcriptUsage,
   } satisfies Parameters<typeof buildStatusMessageParts>[0];
   const preparedUsage = resolveStatusMessageUsage(statusArgs);
-  const estimatedCostUsd =
-    preparedUsage.estimatedCostUsd ??
-    (await estimateAggregateUsageCostAsync({
+  let estimatedCostUsd = preparedUsage.estimatedCostUsd;
+  if (estimatedCostUsd === undefined && preparedUsage.costLowerBoundUsd === undefined) {
+    estimatedCostUsd = await estimateAggregateUsageCostAsync({
       usage: {
         input: preparedUsage.inputTokens,
         output: preparedUsage.outputTokens,
@@ -788,7 +790,8 @@ export async function buildStatusReplyParts(
           config: cfg,
           allowPluginNormalization: false,
         }),
-    }));
+    });
+  }
   // Status keeps its established trimmed display identity. It uses the same pure
   // profile and owner lowering as requests without constructing a runtime plan.
   const verbosityProvider = preparedUsage.activeProvider?.trim();

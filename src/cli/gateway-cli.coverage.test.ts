@@ -211,6 +211,7 @@ describe("gateway-cli coverage", () => {
         ...createEmptyCostUsageTotals(),
         input: 12,
         totalTokens: 12,
+        totalCost: 0.0199999,
         missingCostEntries: 12,
         missingCostByModel: {
           "openai/gpt-5.6-sol": 10,
@@ -223,6 +224,7 @@ describe("gateway-cli coverage", () => {
     await runGatewayCommand(["usage-cost", "--agent", "alpha", "--days", "7"]);
 
     expectGatewayCall({ method: "usage.cost", params: { days: 7, agentId: "alpha" } });
+    expect(runtimeLogs.join("\n")).toContain("Total: at least $0.019999 · 12 tokens");
     expect(runtimeLogs.join("\n")).toContain(
       "Missing cost: 12 (openai/gpt-5.6-sol 10, openai-codex/gpt-5.5 2)",
     );

@@ -339,6 +339,19 @@ export interface Usage {
    * Omitted on older transcripts and adapters that do not report completeness.
    */
   usageReport?: { state: "available" | "unavailable" };
+  /** A settled turn cost. Partial totals include only measured work, even when that sum is zero. */
+  costStatus?: "complete" | "partial" | "unavailable";
+  /** Allocation of this turn's counters across serving models; never additional turn usage. */
+  modelUsage?: Array<
+    Pick<
+      Usage,
+      "input" | "output" | "cacheRead" | "cacheWrite" | "totalTokens" | "cost" | "costStatus"
+    > & {
+      model?: string;
+      /** Observed usage records; an unmeasured remainder does not establish another call. */
+      count: number;
+    }
+  >;
   /** Measured output generation rate for a local model call, excluding prompt processing. */
   generationTokensPerSecond?: number;
   /** Exact context snapshot for the final provider iteration. */

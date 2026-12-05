@@ -32,6 +32,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { projectSessionUsageSnapshot } from "../config/sessions/session-entry-usage.js";
 import {
   SessionTranscriptProjectionUnavailableError,
   SessionTranscriptStorageUnavailableError,
@@ -860,7 +861,7 @@ describe("prepared status", () => {
     [
       "fresh",
       12,
-      "💵 missing cost: 12 (openai/gpt-5.6-sol 10, openai-codex/gpt-5.5 2) · 456k tok (today)",
+      "💵 at least $1.23 · missing cost: 12 (openai/gpt-5.6-sol 10, openai-codex/gpt-5.5 2) · 456k tok (today)",
     ],
     ["stale", 0, undefined],
     ["failed", 0, undefined],
@@ -1087,6 +1088,28 @@ describe("prepared status", () => {
       }
     }
   }
+
+  it.each([
+    { source: "entry", costStatus: "partial", cost: { total: 0.125 }, expected: "at least $0.125" },
+    { source: "entry", costStatus: "unavailable", cost: undefined, expected: "unpriced" },
+    {
+      source: "transcript",
+      costStatus: "partial",
+      cost: { total: 0.25 },
+      expected: "at least $0.25",
+    },
+  ] as const)(
+    "reads the $costStatus price from the saved $source",
+    async ({ source, costStatus, cost, expected }) => {
+      const usage = { input: 500, costStatus, cost };
+      const result = await terminal(
+        source === "entry"
+          ? { entry: projectSessionUsageSnapshot(usage, undefined) }
+          : { message: { usage }, status: { includeTranscriptUsage: true } },
+      );
+      expect(result.text).toContain(`Cost: ${expected}`);
+    },
+  );
 
   it.each<[string, string, Partial<Entry>, string]>([
     [selected.provider, selected.model, {}, "deepseek/deepseek-v4-flash"],

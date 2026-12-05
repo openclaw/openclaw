@@ -39,6 +39,25 @@ function renderHistory(messages: unknown[]) {
 }
 
 it.each([
+  { status: "partial", total: 0.0199999, cost: "at least $0.019999" },
+  { status: "partial", total: 0, cost: "at least $0.00" },
+  { status: "complete", total: 0, cost: "$0.00" },
+  { status: "unavailable", total: undefined, cost: undefined },
+])("renders $status cost ($total) even when tokens are unavailable", ({ status, total, cost }) => {
+  const container = renderHistory([
+    historyMessage({
+      usageReport: { state: "unavailable" },
+      costStatus: status,
+      ...(total === undefined ? {} : { cost: { total } }),
+    }),
+  ]);
+  expect(container.querySelector(".msg-meta__tokens")?.textContent).toBe(
+    cost === undefined ? "Token usage and cost unavailable" : "Token usage unavailable",
+  );
+  expect(container.querySelector(".msg-meta__cost")?.textContent).toBe(cost);
+});
+
+it.each([
   { name: "unavailable context", contextUsage: { state: "unavailable" }, expected: null },
   {
     name: "available context",

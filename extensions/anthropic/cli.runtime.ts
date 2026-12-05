@@ -15,6 +15,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isFailedClaudeResult } from "./cli-output.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
 import { prepareClaudeCliTransportArgs } from "./cli-runtime-args.js";
+import { ClaudeChildUsage } from "./cli-runtime-child-usage.js";
 import * as promptHooks from "./cli-runtime-prompt-context.js";
 import { createClaudeTurnStatus } from "./cli-runtime-status.js";
 import * as tasks from "./cli-runtime-tasks.js";
@@ -29,6 +30,7 @@ export type ClaudeCliExecuteContext = CliBackendExecuteContext & {
 };
 type ClaudeCliTurn = {
   context: ClaudeCliExecuteContext;
+  childUsage?: ClaudeChildUsage;
   controller: AbortController;
   userInput: ReturnType<typeof createClaudeCliUserInputAuthorizer>;
   events: PassThrough;
@@ -182,12 +184,27 @@ async function handleRequest(
       return {};
     }
     turn.promptSubmitted = true;
+    if (
+      slot === 0 &&
+      turn.childUsage &&
+      ((typeof input.prompt_id === "string" && turn.submittedInputUuids.has(input.prompt_id)) ||
+        input.prompt === turn.context.prompt ||
+        [...turn.injectedInputs.values()].some((injected) => input.prompt === injected.text))
+    ) {
+      turn.childUsage.prompt(input);
+    }
     const promptContext = resolvePromptContext(turn, input.prompt);
     const additionalContext = promptHooks.promptContextHookValue(promptContext, slot);
     // Native can rewrite the prompt and rerun hooks; only its final pass is persisted.
     return additionalContext
       ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext } }
       : {};
+  }
+  if (request.callback_id === "SubagentStop" && input.hook_event_name === request.callback_id) {
+    if (!signal.aborted) {
+      turn?.childUsage?.stop(input);
+    }
+    return {};
   }
   if (request.callback_id === "PreToolUse" && input.hook_event_name === "PreToolUse") {
     if (
@@ -209,6 +226,9 @@ async function handleRequest(
       },
       signal,
     );
+    if (decision.behavior === "allow") {
+      turn?.childUsage?.launch(input, input.tool_use_id ?? request.tool_use_id);
+    }
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -388,6 +408,9 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     parentRuns = tasks.recordRunningDescendants(session.runningDescendants, message);
     const input = turn && (!session.hasInputLifecycle || turn.inputStarted) ? turn : undefined;
     const inputUuid = input?.inputUuid ?? "";
+    if (message.subtype === "task_started") {
+      input?.childUsage?.taskStarted(message);
+    }
     if (message.subtype === "background_tasks_changed") {
       const snapshot = Array.isArray(message.tasks) ? message.tasks.filter(isRecord) : [];
       for (const task of snapshot) {
@@ -630,6 +653,7 @@ export async function* executeClaudeCli(
   const inputUuid = randomUUID();
   const turn: ClaudeCliTurn = {
     context,
+    childUsage: context.reportAdditionalModelUsage ? new ClaudeChildUsage() : undefined,
     controller: new AbortController(),
     userInput: createClaudeCliUserInputAuthorizer(context),
     events: new PassThrough({ objectMode: true }),
@@ -674,6 +698,7 @@ export async function* executeClaudeCli(
             hooks: {
               UserPromptSubmit: [{ hookCallbackIds: promptHooks.PROMPT_CONTEXT_HOOK_IDS }],
               PreToolUse: [{ hookCallbackIds: ["PreToolUse"] }],
+              SubagentStop: [{ hookCallbackIds: ["SubagentStop"] }],
             },
           },
           onMessage: (message) => acceptMessage(session, message),
@@ -790,4 +815,6 @@ export async function* executeClaudeCli(
       await session.handle.waitForExit();
     }
   }
+  // Stop hooks can precede their transcript writes. Read only after native turn settlement.
+  await turn.childUsage?.report(context, session.nativeSessionId);
 }

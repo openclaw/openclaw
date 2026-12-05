@@ -3,14 +3,14 @@ import { asNullableObjectRecord as readCostRecord } from "@openclaw/normalizatio
 import { Errored, For, Loading, Repeat, Show, createMemo, lazy } from "solid-js";
 import {
   formatPromptCacheHitRate,
-  latestRunCacheHitRate,
+  latestRunUsageDisplay,
 } from "../../../../../src/shared/prompt-cache-hit-rate.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { normalizeBasePath } from "../../../app-route-paths.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
-import { formatCompactTokenCount, formatCost } from "../../../lib/format.ts";
+import { formatCompactTokenCount, formatCost, formatPartialCost } from "../../../lib/format.ts";
 import type { ProviderQuotaGroup } from "../../../lib/provider-quota-summary.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { SessionCostTotal } from "../../../lib/session-context-report.ts";
@@ -156,8 +156,8 @@ export function ChatComposerContextPanel(
     () => (props.open && props.model ? latestProviderCostStats(props.messages) : null),
     { lazy: true },
   );
-  const runCacheHitRate = createMemo(
-    () => (props.open && props.model ? latestRunCacheHitRate(props.messages) : null),
+  const latestRun = createMemo(
+    () => (props.open && props.model ? latestRunUsageDisplay(props.messages) : null),
     { lazy: true },
   );
   const costTitle = () => {
@@ -174,14 +174,24 @@ export function ChatComposerContextPanel(
    *  in each row label's tooltip. */
   const UsageTable = (table: { total: () => SessionCostTotal | null }) => {
     const context = () => props.model!;
+    const runCost = () => {
+      const run = latestRun();
+      if (run?.incompleteCost) {
+        return run.measured === undefined
+          ? t("chat.composer.contextUsage.unpriced")
+          : formatPartialCost(run.measured);
+      }
+      const cost = context().cost;
+      return cost === null ? null : formatContextCost(cost);
+    };
     const columns = (): ("input" | "output" | "cache" | "cost")[] => {
       const shown: ("cache" | "cost")[] = [];
       // Either scope's rate earns the column; the other shows a dash.
-      if (runCacheHitRate() !== null || (table.total()?.cacheHitRate ?? null) !== null) {
+      if (latestRun()?.cacheHitRate != null || (table.total()?.cacheHitRate ?? null) !== null) {
         shown.push("cache");
       }
       // A cost column of dashes says nothing; show it once either scope has a figure.
-      if (showCosts() && (context().cost !== null || table.total() !== null)) {
+      if (showCosts() && (runCost() !== null || table.total() !== null)) {
         shown.push("cost");
       }
       return shown.length > 0 ? shown : ["input", "output"];
@@ -218,16 +228,17 @@ export function ChatComposerContextPanel(
           </span>
           <For each={columns()}>
             {(column) => (
-              <b role="cell" title={column === "cost" ? costTitle() : undefined}>
+              <b
+                role="cell"
+                title={column === "cost" && !latestRun()?.incompleteCost ? costTitle() : undefined}
+              >
                 {column === "input"
                   ? formatStat(context().input)
                   : column === "output"
                     ? formatStat(context().output)
                     : column === "cache"
-                      ? formatPromptCacheHitRate(runCacheHitRate())
-                      : context().cost === null
-                        ? "—"
-                        : formatContextCost(context().cost!)}
+                      ? formatPromptCacheHitRate(latestRun()?.cacheHitRate ?? null)
+                      : (runCost() ?? "—")}
               </b>
             )}
           </For>
@@ -254,7 +265,9 @@ export function ChatComposerContextPanel(
                             ? formatPromptCacheHitRate(total().cacheHitRate)
                             : total().unpriced
                               ? t("chat.composer.contextUsage.unpriced")
-                              : bound(formatContextCost(total().usd))}
+                              : total().partial
+                                ? formatPartialCost(total().usd)
+                                : formatContextCost(total().usd)}
                     </b>
                   )}
                 </For>

@@ -201,6 +201,9 @@ export async function loadSessionUsageTimeSeries(
         timestamp,
         ...computeUsageTokenTotals(entry.usage),
         cost: entry.costTotal ?? 0,
+        ...(entry.usage.costStatus === "partial" || entry.costTotal === undefined
+          ? { missingCostEntries: 1 }
+          : {}),
       });
     }
 
@@ -231,6 +234,9 @@ export async function loadSessionUsageTimeSeries(
         bucket.cacheWrite += point.cacheWrite;
         bucket.totalTokens += point.totalTokens;
         bucket.cost += point.cost;
+        if (point.missingCostEntries) {
+          bucket.missingCostEntries = (bucket.missingCostEntries ?? 0) + point.missingCostEntries;
+        }
       }
       points = downsampled;
     }
@@ -366,8 +372,12 @@ export async function loadSessionLogs(
         timestamp: entry?.timestamp?.getTime() ?? 0,
         role,
         content,
-        tokens: usage ? computeUsageTokenTotals(usage).totalTokens : undefined,
+        tokens:
+          usage && usage.usageReport?.state !== "unavailable"
+            ? computeUsageTokenTotals(usage).totalTokens
+            : undefined,
         cost: usage ? entry?.costTotal : undefined,
+        ...(usage?.costStatus ? { costStatus: usage.costStatus } : {}),
       });
       // Timestamps can arrive out of order, so keep a bounded sorted window instead
       // of relying on transcript append order or retaining the whole file.

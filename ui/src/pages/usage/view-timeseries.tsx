@@ -6,7 +6,7 @@ import { createMsFormatter, formatTimeMs } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { prepareUsageDateRange } from "./helpers.ts";
-import { formatUsageCost, formatUsageTokens } from "./metrics.ts";
+import { formatCostTotal, formatUsageCost, formatUsageTokens } from "./metrics.ts";
 import { renderUsageRefreshStatus } from "./page-shell.tsx";
 import { createUsageRead, UsagePending, UsageReadStatus, type UsageRead } from "./read-status.tsx";
 import type { UsageProps, UsageSessionEntry } from "./types.ts";
@@ -70,12 +70,14 @@ export function deriveTimeSeries(
     cacheWrite: 0,
     totalTokens: 0,
     totalCost: 0,
+    missingCostEntries: 0,
   };
   for (const point of selectedPoints) {
     for (const key of ["input", "output", "cacheRead", "cacheWrite", "totalTokens"] as const) {
       filteredTokens[key] += point[key];
     }
     filteredTokens.totalCost += point.cost;
+    filteredTokens.missingCostEntries += point.missingCostEntries ?? 0;
   }
   const first = selectedPoints[0];
   const last = selectedPoints.at(-1);
@@ -584,7 +586,7 @@ function TimeSeriesChart(props: {
             {" · "}
             {formatUsageTokens(model().filteredTokens.totalTokens)}
             {" · "}
-            {formatUsageCost(model().filteredTokens.totalCost)}
+            {formatCostTotal(model().filteredTokens, formatUsageCost)}
           </>
         ) : (
           <>
@@ -593,7 +595,7 @@ function TimeSeriesChart(props: {
             {" · "}
             {formatUsageTokens(model().filteredTokens.totalTokens)}
             {" · "}
-            {formatUsageCost(model().filteredTokens.totalCost)}{" "}
+            {formatCostTotal(model().filteredTokens, formatUsageCost)}{" "}
           </>
         )}
       </div>

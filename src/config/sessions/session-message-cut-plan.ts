@@ -427,6 +427,7 @@ function buildMessageCutSessionEntry(
     cacheRead: undefined,
     cacheWrite: undefined,
     estimatedCostUsd: undefined,
+    costLowerBoundUsd: undefined,
     totalTokens: undefined,
     totalTokensFresh: undefined,
     totalTokensVersion: undefined,

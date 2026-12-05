@@ -6,6 +6,7 @@ import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext, requireRecord } from "./cli-runner.test-helpers.js";
+import { buildCliTranscriptCounters } from "./cli-transcript-usage.js";
 
 const { executePreparedCliRunMock } = vi.hoisted(() => ({
   executePreparedCliRunMock: vi.fn(),
@@ -18,7 +19,7 @@ vi.mock("./cli-runner/execute.runtime.js", () => ({
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-cli-turn-usage-");
 
-it("persists the terminal Claude turn usage for a multi-call turn", async () => {
+it("prices additional requests at their own model and tier without changing the latest parent context", async () => {
   const root = sessionDirs.make();
   const sessionTarget = {
     agentId: "main",
@@ -30,21 +31,57 @@ it("persists the terminal Claude turn usage for a multi-call turn", async () => 
     ...sessionTarget,
     entry: { sessionId: sessionTarget.sessionId, updatedAt: Date.now() },
   });
-  // The Claude stream parser keeps the latest model call apart from the terminal turn total.
+  const childModel = "tiered-usage-fixture";
+  const latestParent = { input: 2, output: 1, cacheRead: 27_376 };
   executePreparedCliRunMock.mockResolvedValue({
     text: "done",
     rawText: "done",
     sessionId: "native-session",
-    usage: { input: 2, output: 1, cacheRead: 27_376 },
+    usage: latestParent,
     diagnosticUsage: { input: 6, output: 77, cacheRead: 54_631 },
+    additionalModelUsage: [
+      {
+        model: childModel,
+        usage: { input: 60, output: 3, cacheRead: 10, cacheWrite: 20, cacheWrite1h: 10 },
+      },
+      {
+        model: childModel,
+        usage: { input: 50, output: 5, cacheRead: 30, cacheWrite: 30, cacheWrite1h: 20 },
+      },
+    ],
   });
+  const low = { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1.25 };
   const context = buildPreparedCliRunContext({
     sessionTarget,
     workspaceDir: root,
     runId: "run-claude-turn-usage",
+    config: {
+      models: {
+        providers: {
+          "claude-cli": {
+            baseUrl: "https://usage.invalid",
+            models: [
+              {
+                id: childModel,
+                name: childModel,
+                input: ["text"],
+                reasoning: false,
+                maxTokens: 128,
+                cost: {
+                  ...low,
+                  tieredPricing: [
+                    { ...low, range: [0, 100] },
+                    { input: 4, output: 8, cacheRead: 0.4, cacheWrite: 5, range: [100, 1_000] },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
   });
   Object.assign(context.params, {
-    config: {},
     storePath: sessionTarget.storePath,
     persistAssistantTranscript: true,
   });
@@ -52,27 +89,58 @@ it("persists the terminal Claude turn usage for a multi-call turn", async () => 
   const result = await runPreparedCliAgent(context);
 
   // Live context metadata stays on the latest model call.
-  expect(result.meta.agentMeta?.lastCallUsage).toMatchObject({ output: 1, cacheRead: 27_376 });
+  expect(result.meta.agentMeta?.usage).toEqual(latestParent);
+  expect(result.meta.agentMeta?.lastCallUsage).toEqual(latestParent);
   const messages = (await loadTranscriptEvents(sessionTarget)).flatMap((event) =>
     typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
   );
   expect(messages).toHaveLength(1);
   // Transcript counters account for the whole turn; the context marker keeps the last call.
-  expect(requireRecord(messages[0], "assistant message").usage).toEqual({
-    input: 6,
-    output: 77,
-    cacheRead: 54_631,
-    cacheWrite: 0,
-    totalTokens: 54_714,
-    // The whole turn is priced once at the Sonnet API rate ($2/$10/$0.10 per M), via priceAs.
+  const persisted = requireRecord(messages[0], "assistant message").usage;
+  expect(persisted).toEqual({
+    costStatus: "complete",
+    modelUsage: [
+      expect.objectContaining({
+        model: context.modelId,
+        count: 1,
+        totalTokens: 54_714,
+        cost: expect.objectContaining({ total: expect.closeTo(0.0062451, 12) }),
+      }),
+      expect.objectContaining({
+        model: childModel,
+        count: 2,
+        totalTokens: 208,
+        cost: {
+          input: expect.closeTo(0.00026, 12),
+          output: expect.closeTo(0.000046, 12),
+          cacheRead: expect.closeTo(0.000013, 12),
+          cacheWrite: expect.closeTo(0.0002425, 12),
+          total: expect.closeTo(0.0005615, 12),
+        },
+      }),
+    ],
+    input: 116,
+    output: 85,
+    cacheRead: 54_671,
+    cacheWrite: 50,
+    cacheWrite1h: 30,
+    totalTokens: 54_922,
+    // Parent: 6,245.1 microdollars via priceAs; 90- and 110-token child prompts: 99.5 and 462.
     cost: {
-      input: 0.000012,
-      output: 0.00077,
-      cacheRead: 0.0054631,
-      cacheWrite: 0,
-      total: expect.closeTo(0.0062451, 12),
+      input: expect.closeTo(0.000272, 12),
+      output: expect.closeTo(0.000816, 12),
+      cacheRead: expect.closeTo(0.0054761, 12),
+      cacheWrite: expect.closeTo(0.0002425, 12),
+      total: expect.closeTo(0.0068066, 12),
     },
     contextUsage: { state: "available", promptTokens: 27_378, totalTokens: 27_379 },
   });
-  expect(result.meta.agentMeta?.costUsd).toBeCloseTo(0.0062451, 12);
+  const diagnostic = result.meta.agentMeta?.diagnosticUsage;
+  expect(buildCliTranscriptCounters(diagnostic, diagnostic?.cost)).toEqual(persisted);
+  expect(result.meta.agentMeta?.costUsd).toBeCloseTo(0.0068066, 12);
+  expect(result.meta.agentMeta?.diagnosticUsage).toMatchObject({
+    total: 54_922,
+    costStatus: "complete",
+    cost: { total: result.meta.agentMeta?.costUsd },
+  });
 });

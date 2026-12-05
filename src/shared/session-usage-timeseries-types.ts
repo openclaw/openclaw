@@ -12,8 +12,10 @@ export type SessionUsageTimePoint = {
   cacheWrite: number;
   /** Total billable and cached tokens counted in this sample window. */
   totalTokens: number;
-  /** Estimated cost for this sample window. */
+  /** Known cost for this sample window. */
   cost: number;
+  /** Entries with incomplete or unavailable cost in this window; omitted when none. */
+  missingCostEntries?: number;
   /** Running token total through this sample. */
   cumulativeTokens: number;
   /** Running cost total through this sample. */

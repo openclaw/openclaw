@@ -72,6 +72,7 @@ type SessionUsageRollupContribution = {
   toolNames: string[];
   toolResultCounts: { total: number; errors: number };
   usageTotals?: CostUsageTotals;
+  modelUsage?: SessionModelUsage[];
   /** True when the scan resolved canonical navigation and owns the cursor. */
   navigated?: boolean;
   /** This row's own user turn on its canonical path, when navigation named one. */
@@ -228,17 +229,25 @@ export function appendSessionUsageRollupContribution(
   if (contribution.usageTotals) {
     addCostUsageTotals(bucket.totals, contribution.usageTotals);
     const { provider, model } = contribution;
-    if (provider || model) {
-      const modelRef = usageModelIdentity(provider, model);
+    const models =
+      contribution.modelUsage ??
+      (provider || model ? [{ provider, model, count: 1, totals: contribution.usageTotals }] : []);
+    for (const share of models) {
+      const modelRef = usageModelIdentity(share.provider, share.model);
       let existing = bucket.models.find(
         (entry) => usageModelIdentity(entry.provider, entry.model) === modelRef,
       );
       if (!existing) {
-        existing = { provider, model, count: 0, totals: createEmptyCostUsageTotals() };
+        existing = {
+          provider: share.provider,
+          model: share.model,
+          count: 0,
+          totals: createEmptyCostUsageTotals(),
+        };
         bucket.models.push(existing);
       }
-      existing.count += 1;
-      addCostUsageTotals(existing.totals, contribution.usageTotals);
+      existing.count += share.count;
+      addCostUsageTotals(existing.totals, share.totals);
     }
   }
   if (!timedBucket) {

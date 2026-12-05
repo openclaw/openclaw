@@ -207,6 +207,10 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
     cacheWrite,
     usageReport,
     totalTokens,
+    costLowerBoundUsd:
+      entry?.costLowerBoundUsd !== undefined || entry?.estimatedCostUsd !== undefined
+        ? entry?.costLowerBoundUsd
+        : args.transcriptUsage?.costLowerBoundUsd,
     estimatedCostUsd:
       usageReport?.state === "unavailable"
         ? undefined

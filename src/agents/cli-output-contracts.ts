@@ -1,4 +1,5 @@
 import type {
+  CliBackendAdditionalModelUsage,
   CliBackendConfig,
   CliBackendJsonlUsage,
   CliBackendParseJsonlEvent,
@@ -13,6 +14,7 @@ import type {
 } from "./embedded-agent-messaging.types.js";
 import type { ToolSummaryTrace } from "./embedded-agent-runner/types.js";
 import type { McpConnectAction } from "./mcp-connect-action.js";
+import type { NormalizedUsage } from "./usage.js";
 
 export type CliUsage = CliBackendJsonlUsage;
 
@@ -62,7 +64,9 @@ export type CliOutput = {
    * Terminal cumulative turn usage for persisted transcript accounting and turn diagnostics;
    * live reply and context accounting keep using `usage`.
    */
-  diagnosticUsage?: CliUsage;
+  diagnosticUsage?: NormalizedUsage;
+  /** Out-of-band accounting from the local plugin transport; never populated from stdout. */
+  additionalModelUsage?: CliBackendAdditionalModelUsage[];
   toolSummary?: ToolSummaryTrace;
   /** Completed native compactions this run observed, with the latest one's sizes. */
   nativeCompaction?: {
@@ -182,6 +186,7 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   onSessionId?: (sessionId: string) => void;
   /** Parent initialization fact; its authority owner validates the raw tool list. */
   onNativeTools?: (tools: unknown) => void;
+  onNativeAgentStart?: (toolUseId: string) => void;
   onAssistantMessage?: (message: unknown) => void;
   onUsage?: (usage: CliUsage, terminal: boolean) => void;
   onContextTokens?: (tokens: number) => void;

@@ -75,7 +75,7 @@ async function prepareSettledTurnFinalization(
   let pricing: ReturnType<typeof captureModelCostPricing> | undefined;
   const priceTerminalUsage = async (prepared: ReturnType<typeof prepareEmbeddedRunTerminal>) => {
     const meta = prepared.agentMeta;
-    if (meta.costUsd !== undefined) {
+    if (meta.costUsd !== undefined || meta.usage?.costStatus) {
       return;
     }
     const costUsd = await estimateAggregateUsageCostAsync({

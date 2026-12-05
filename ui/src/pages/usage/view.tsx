@@ -9,7 +9,8 @@ import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { isUsageCacheIncomplete } from "./cache-status.ts";
 import {
   buildPeakErrorHours,
-  formatHeadlineCost,
+  formatCostTotal,
+  formatUsageCost,
   formatUsageTokens,
   usageThroughputStats,
 } from "./metrics.ts";
@@ -127,7 +128,7 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
       [totals ? formatUsageTokens(totals.totalTokens) : empty, t("usage.metrics.tokens")],
       // Usage without a known price is excluded from the total, so say so beside it.
       [
-        totals ? formatHeadlineCost(totals) : empty,
+        totals ? formatCostTotal(totals, formatUsageCost) : empty,
         t("usage.metrics.cost"),
         (totals?.missingCostEntries ?? 0) > 0,
       ],

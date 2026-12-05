@@ -15,7 +15,7 @@ export type UsageAccumulator = {
   reasoningTokens: number;
   total: number;
   usageReport?: NormalizedUsage["usageReport"];
-  /** Undefined means unobserved; any missing call price makes the complete sum unavailable. */
+  /** Undefined until observed; unavailable when no usable price is recorded. */
   cost: NormalizedUsage["cost"] | "unavailable";
   costStatus?: NormalizedUsage["costStatus"];
   /** Counts every attempt, including retries. */
@@ -37,22 +37,64 @@ export const createUsageAccumulator = (): UsageAccumulator => ({
   assistantTurns: 0,
 });
 
+/** Settled prices keep a measured subtotal; unmarked same-model counters can still be repriced. */
+function mergeUsageCost(target: UsageAccumulator, usage: NormalizedUsage) {
+  const settled = target.costStatus ?? usage.costStatus;
+  let previous = target.cost === "unavailable" ? undefined : target.cost;
+  let next =
+    usage.usageReport?.state === "unavailable" && !usage.costStatus ? undefined : usage.cost;
+  if (settled) {
+    if (!target.costStatus && !hasRecordedUsageCost(previous)) {
+      previous = undefined;
+    }
+    if (usage.costStatus === "unavailable" || (!usage.costStatus && !hasRecordedUsageCost(next))) {
+      next = undefined;
+    }
+    const missing =
+      target.costStatus === "partial" ||
+      usage.costStatus === "partial" ||
+      (!previous && target.cost !== undefined) ||
+      !next;
+    target.costStatus = missing ? (previous || next ? "partial" : "unavailable") : "complete";
+  }
+  if (!next || (!settled && target.cost === "unavailable")) {
+    target.cost = settled && previous ? previous : "unavailable";
+    return;
+  }
+  const cost: NonNullable<NormalizedUsage["cost"]> = {
+    total: (previous?.total ?? 0) + next.total,
+  };
+  if (
+    next.totalOrigin === "provider-billed" &&
+    (!previous || previous.totalOrigin === "provider-billed")
+  ) {
+    cost.totalOrigin = "provider-billed";
+  }
+  if (
+    cost.total === 0 &&
+    hasRecordedUsageCost(next) &&
+    (!previous || hasRecordedUsageCost(previous))
+  ) {
+    for (const key of USAGE_COST_COMPONENTS) {
+      const component = (previous?.[key] ?? 0) + (next[key] ?? 0);
+      if (component !== 0) {
+        cost[key] = component;
+      }
+    }
+  }
+  target.cost = cost;
+}
+
 export const mergeUsageIntoAccumulator = (
   target: UsageAccumulator,
   usage: NormalizedUsage | undefined,
 ) => {
-  if (usage?.costStatus) {
-    target.costStatus = usage.costStatus;
-    if (usage.costStatus === "unavailable") {
-      target.cost = "unavailable";
-    }
-  }
-  if (usage?.usageReport?.state === "unavailable") {
-    target.usageReport = usage.usageReport;
-    target.cost = "unavailable";
+  if (!usage || !(usage.usageReport || usage.costStatus || hasBillableUsage(usage))) {
     return;
   }
-  if (!hasBillableUsage(usage)) {
+  mergeUsageCost(target, usage);
+  if (usage.usageReport?.state === "unavailable") {
+    target.usageReport = usage.usageReport;
     return;
   }
   target.usageReport ??= usage.usageReport;
@@ -74,32 +116,6 @@ export const mergeUsageIntoAccumulator = (
   }
   target.reasoningTokens += usage.reasoningTokens ?? 0;
   target.total += callTotal;
-  if (target.cost === "unavailable" || !usage.cost) {
-    target.cost = "unavailable";
-    return;
-  }
-  const cost: NonNullable<NormalizedUsage["cost"]> = {
-    total: (target.cost?.total ?? 0) + usage.cost.total,
-  };
-  if (
-    usage.cost.totalOrigin === "provider-billed" &&
-    (!target.cost || target.cost.totalOrigin === "provider-billed")
-  ) {
-    cost.totalOrigin = "provider-billed";
-  }
-  if (
-    cost.total === 0 &&
-    hasRecordedUsageCost(usage.cost) &&
-    (!target.cost || hasRecordedUsageCost(target.cost))
-  ) {
-    for (const key of USAGE_COST_COMPONENTS) {
-      const component = (target.cost?.[key] ?? 0) + (usage.cost[key] ?? 0);
-      if (component !== 0) {
-        cost[key] = component;
-      }
-    }
-  }
-  target.cost = cost;
 };
 
 /** Retains bridge counts before attempt cleanup clears its tool-search catalog. */
@@ -151,15 +167,23 @@ export const buildRunToolSummary = (
 };
 
 export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | undefined => {
+  const cost = usage.cost === "unavailable" ? undefined : usage.cost;
+  const price = {
+    ...(cost ? { cost: { ...cost } } : {}),
+    ...(usage.costStatus ? { costStatus: usage.costStatus } : {}),
+  };
   if (usage.usageReport?.state === "unavailable") {
-    return { usageReport: { state: "unavailable" }, contextUsage: { state: "unavailable" } };
+    return {
+      usageReport: { state: "unavailable" },
+      contextUsage: { state: "unavailable" },
+      ...price,
+    };
   }
   const hasUsage =
     USAGE_COST_COMPONENTS.some((key) => usage[key] > 0) ||
     usage.reasoningTokens > 0 ||
     usage.total > 0;
-  const cost = usage.cost === "unavailable" ? undefined : usage.cost;
-  if (!usage.usageReport && !hasUsage && !cost) {
+  if (!usage.usageReport && !hasUsage && !cost && !usage.costStatus) {
     return undefined;
   }
   const derivedTotal = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
@@ -173,9 +197,6 @@ export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | un
     ...(usage.cacheWrite5m !== undefined ? { cacheWrite5m: usage.cacheWrite5m } : {}),
     ...(usage.reasoningTokens > 0 ? { reasoningTokens: usage.reasoningTokens } : {}),
     total: usage.usageReport ? usage.total : usage.total || derivedTotal || undefined,
-    ...(cost ? { cost: { ...cost } } : {}),
-    ...(usage.costStatus
-      ? { costStatus: usage.cost === "unavailable" ? "unavailable" : "complete" }
-      : {}),
+    ...price,
   };
 };

@@ -30,6 +30,8 @@ export type ParsedTranscriptEntry = {
   usage?: NormalizedUsage;
   costTotal?: number;
   costBreakdown?: CostBreakdown;
+  /** Recorded allocation of one usage entry, not additional messages or session totals. */
+  modelUsage?: SessionModelUsage[];
   provider?: string;
   model?: string;
   stopReason?: string;
@@ -206,4 +208,5 @@ export type SessionLogEntry = {
   content: string;
   tokens?: number;
   cost?: number;
+  costStatus?: Usage["costStatus"];
 };

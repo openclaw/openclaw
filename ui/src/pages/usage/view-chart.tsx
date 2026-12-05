@@ -7,6 +7,7 @@ import { useProviderDisplayLabel } from "../../lib/reactive/provider-presentatio
 import "../../components/tooltip.ts";
 import {
   formatAnalysisCost,
+  formatCostTotal,
   formatUsageTokens,
   formatDayLabel,
   formatFullDate,
@@ -105,8 +106,8 @@ export function DailyChartCompact(props: {
   const isTokens = () => props.chartMode === "tokens";
   const dayTotal = (day: CostDailyEntry | undefined) =>
     (isTokens() ? day?.totalTokens : day?.totalCost) ?? 0;
-  const measure = (value: number) =>
-    isTokens() ? formatUsageTokens(value) : formatAnalysisCost(value);
+  const measure = (value: number, day: CostDailyEntry) =>
+    isTokens() ? formatUsageTokens(value) : formatCostTotal(day, undefined, value);
   const axisLabel = (value: number) =>
     isTokens() ? formatUsageTokens(value) : formatAxisCost(value, scale());
   const series = createMemo((): ChartSeries[] => {
@@ -189,7 +190,7 @@ export function DailyChartCompact(props: {
       return `${dateLabel}: ${t("usage.daily.pending")}`;
     }
     const tokens = `${formatUsageTokens(day?.totalTokens ?? 0)} ${t("usage.metrics.tokens").toLowerCase()}`;
-    return `${dateLabel}: ${tokens}, ${formatAnalysisCost(day?.totalCost ?? 0)}`;
+    return `${dateLabel}: ${tokens}, ${day ? formatCostTotal(day) : formatAnalysisCost(0)}`;
   };
   const tipPosition = (index: number) => {
     const share = (index + 0.5) / Math.max(1, dates().length);
@@ -295,7 +296,7 @@ export function DailyChartCompact(props: {
                     {formatFullDate(dates()[active().index] ?? "")} ·{" "}
                     {calendar().pending.has(dates()[active().index] ?? "")
                       ? t("usage.daily.pending")
-                      : measure(dayTotal(days()[active().index]))}
+                      : measure(dayTotal(days()[active().index]), days()[active().index]!)}
                   </strong>
                   <Show when={series().length > 1}>
                     <For each={series().filter((entry) => (entry.values[active().index] ?? 0) > 0)}>
@@ -303,7 +304,9 @@ export function DailyChartCompact(props: {
                         <span>
                           <i style={{ background: entry.color }} />
                           {entry.label}
-                          <b>{measure(entry.values[active().index] ?? 0)}</b>
+                          <b>
+                            {measure(entry.values[active().index] ?? 0, days()[active().index]!)}
+                          </b>
                         </span>
                       )}
                     </For>
@@ -345,7 +348,9 @@ export function CostBreakdownCompact(props: { totals: UsageTotals; mode: "tokens
         className,
         labelKey,
         percentage: total === 0 ? 0 : (value / total) * 100,
-        formatted: isTokenMode ? formatUsageTokens(value) : formatAnalysisCost(value),
+        formatted: isTokenMode
+          ? formatUsageTokens(value)
+          : formatCostTotal(totals, undefined, value),
       };
     });
 
@@ -381,7 +386,7 @@ export function CostBreakdownCompact(props: { totals: UsageTotals; mode: "tokens
         {t("usage.breakdown.total")}:{" "}
         {state().isTokenMode
           ? formatUsageTokens(state().totals.totalTokens)
-          : formatAnalysisCost(state().totals.totalCost)}
+          : formatCostTotal(state().totals)}
       </div>
     </div>
   );

@@ -7,6 +7,7 @@ import {
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { DurationPart } from "../../../src/infra/format-time/format-duration-internal.ts";
+import { lowerBoundUsdFormat } from "../../../src/shared/usage-cost-display.ts";
 import { i18n, t } from "../i18n/index.ts";
 import { formatUiError } from "./format-error.ts";
 
@@ -269,6 +270,10 @@ export function formatCost(cost: number | null | undefined): string {
   const value = cost != null && Number.isFinite(cost) && cost !== 0 ? cost : 0;
   const digits = value === 0 ? 2 : value < 0.01 ? 4 : value < 1 ? 3 : 2;
   return formatUsd(value, digits);
+}
+
+export function formatPartialCost(value: number): string {
+  return t("common.atLeast", { value: formatNumber(value, lowerBoundUsdFormat) });
 }
 
 export function formatUsd(value: number, digits = 2): string {

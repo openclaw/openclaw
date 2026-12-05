@@ -346,6 +346,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     if (parseErrorText) {
       return;
     }
+    if (
+      claudeStreamJson &&
+      parsed.type === "system" &&
+      parsed.subtype === "task_started" &&
+      parsed.task_type === "local_agent" &&
+      typeof parsed.tool_use_id === "string"
+    ) {
+      params.onNativeAgentStart?.(parsed.tool_use_id);
+    }
     const attributedParentToolUseId = readClaudeAttributedSubagentProgressId(parsed);
     if (attributedParentToolUseId) {
       params.onAttributedSubagentProgress?.(attributedParentToolUseId);

@@ -1,11 +1,12 @@
 import { asNullableRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show, useContext } from "solid-js";
+import { readDisplayCost } from "../../../../../src/shared/usage-cost-display.js";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { formatDurationCompact } from "../../../lib/format-duration.ts";
 import { formatCompactTokenCount, formatTimeAgo } from "../../../lib/format.ts";
-import { formatCost, formatNumber } from "../../../lib/reactive/format.ts";
+import { formatCost, formatNumber, formatPartialCost } from "../../../lib/reactive/format.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
@@ -154,7 +155,8 @@ type GroupMeta = {
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  cost: number;
+  cost?: number;
+  incompleteCost?: boolean;
   model: string | null;
   contextPercent: number | null;
 };
@@ -167,7 +169,9 @@ export function extractGroupMeta(
   let output = 0;
   let cacheRead = 0;
   let cacheWrite = 0;
-  let cost = 0;
+  let cost: number | undefined;
+  let incompleteCost = false;
+  let hasCostStatus = false;
   let model: string | null = null;
   let hasUsage = false;
   let maxPromptTokens = 0;
@@ -193,7 +197,16 @@ export function extractGroupMeta(
       group.isStreaming || m.stopReason === "error" || m.stopReason === "aborted"
         ? undefined
         : usage?.generationTokensPerSecond;
-    if (asNullableRecord(usageRecord?.usageReport)?.state === "unavailable") {
+    const observation = readDisplayCost(usageRecord, m.cost);
+    hasCostStatus ||= observation.status !== undefined;
+    incompleteCost ||=
+      observation.status === "partial" ||
+      observation.status === "unavailable" ||
+      (observation.tokensUnavailable && !observation.status);
+    if (observation.measured !== undefined) {
+      cost = (cost ?? 0) + observation.measured;
+    }
+    if (observation.tokensUnavailable) {
       usageUnavailable = true;
       continue;
     }
@@ -221,28 +234,17 @@ export function extractGroupMeta(
         );
       }
     }
-    // Producers write cost nested under usage.cost (the AssistantMessage
-    // shape); a bare message.cost never exists, so reading only it left the
-    // popover's $ line permanently dead.
-    const c =
-      // SAFETY: Assistant usage stores a structured cost separately from its numeric token fields.
-      (usage as { cost?: { total?: number } } | undefined)?.cost ??
-      // SAFETY: The fallback reads the same total-only cost shape as the usage metadata above.
-      (m.cost as Record<string, number> | undefined);
-    if (c?.total) {
-      cost += c.total;
-    }
   }
 
   if (usageUnavailable) {
     return {
       usageUnavailable: true,
+      ...(hasCostStatus && cost !== undefined ? { cost, incompleteCost } : {}),
       generationTokensPerSecond,
       input: 0,
       output: 0,
       cacheRead: 0,
       cacheWrite: 0,
-      cost: 0,
       model,
       contextPercent: null,
     };
@@ -264,6 +266,7 @@ export function extractGroupMeta(
     cacheRead,
     cacheWrite,
     cost,
+    incompleteCost,
     model,
     contextPercent,
     generationTokensPerSecond,
@@ -287,7 +290,13 @@ function MessageMetadata(props: { meta: GroupMeta | null; duration: string | und
         </span>
       </Show>
       <Show when={props.meta?.usageUnavailable}>
-        <span class="msg-meta__tokens">{t("chat.messages.usageUnavailable")}</span>
+        <span class="msg-meta__tokens">
+          {t(
+            props.meta?.cost === undefined
+              ? "chat.messages.usageUnavailable"
+              : "chat.messages.tokenUsageUnavailable",
+          )}
+        </span>
       </Show>
       <For each={TOKEN_FIELDS} keyed={(entry) => entry[0]}>
         {(entry) => (
@@ -304,8 +313,14 @@ function MessageMetadata(props: { meta: GroupMeta | null; duration: string | und
           </Show>
         )}
       </For>
-      <Show when={props.meta && props.meta.cost > 0}>
-        <span class="msg-meta__cost">{formatCost(props.meta?.cost ?? 0)}</span>
+      <Show when={props.meta && (props.meta.cost !== undefined || props.meta.incompleteCost)}>
+        <span class="msg-meta__cost">
+          {props.meta?.cost === undefined
+            ? t("chat.messages.costUnknown")
+            : props.meta.incompleteCost
+              ? formatPartialCost(props.meta.cost)
+              : formatCost(props.meta.cost)}
+        </span>
       </Show>
       <Show when={props.meta && props.meta.contextPercent !== null}>
         <span
@@ -345,7 +360,8 @@ export function MessageMeta(props: {
         props.meta.output ||
         props.meta.cacheRead ||
         props.meta.cacheWrite ||
-        props.meta.cost > 0 ||
+        props.meta.cost !== undefined ||
+        props.meta.incompleteCost ||
         props.meta.contextPercent !== null ||
         props.meta.model,
       ));

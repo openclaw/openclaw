@@ -1,10 +1,44 @@
 /** Projects CLI run usage onto the persisted assistant transcript record. */
+import type { Usage } from "../llm/types.js";
+import { buildUsageWithNoCost } from "./stream-message-shared.js";
 import type { NormalizedUsage } from "./usage.js";
 
 export type CliTranscriptUsage = Pick<
   NormalizedUsage,
-  "input" | "output" | "cacheRead" | "cacheWrite" | "cacheWrite1h" | "total" | "contextUsage"
->;
+  | "input"
+  | "output"
+  | "cacheRead"
+  | "cacheWrite"
+  | "cacheWrite1h"
+  | "total"
+  | "contextUsage"
+  | "costStatus"
+> &
+  Pick<Usage, "modelUsage">;
+
+/** Both transcript writers preserve the same recorded token buckets and request-time price. */
+export function buildCliTranscriptCounters(
+  usage?: CliTranscriptUsage,
+  settledCost?: NormalizedUsage["cost"],
+): Usage {
+  const counters = buildUsageWithNoCost({ ...usage, totalTokens: usage?.total });
+  if (usage?.cacheWrite1h) {
+    counters.cacheWrite1h = usage.cacheWrite1h;
+  }
+  if (usage?.contextUsage) {
+    counters.contextUsage = usage.contextUsage;
+  }
+  if (usage?.costStatus) {
+    counters.costStatus = usage.costStatus;
+  }
+  if (usage?.modelUsage) {
+    counters.modelUsage = usage.modelUsage;
+  }
+  if (settledCost) {
+    Object.assign(counters.cost, settledCost);
+  }
+  return counters;
+}
 
 const CLI_TRANSCRIPT_UNAVAILABLE_USAGE = {
   input: 0,

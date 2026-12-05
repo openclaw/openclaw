@@ -285,6 +285,11 @@ export type CliBackendExecuteContext = {
   registerTurnInterrupt?: (interrupt: CliBackendTurnInterrupt) => void;
   /** Optional read-only assessment outside the prompt queue; the host owns its time bound. */
   registerTurnStatus?: (status: CliBackendTurnStatus) => void;
+  /** Final additional request costs and the tool invocations they account for, once per turn. */
+  reportAdditionalModelUsage?: (
+    calls: CliBackendAdditionalModelUsage[],
+    toolCallIds: readonly string[],
+  ) => void;
   /** Closure-bound approval capability; retained copies fail after the run closes. */
   requestToolPermission: (
     request: CliBackendToolPermissionRequest,
@@ -327,6 +332,10 @@ export type CliBackendJsonlUsage = Pick<
   NormalizedUsage,
   "input" | "output" | "cacheRead" | "cacheWrite" | "cacheWrite1h" | "total"
 >;
+
+export type CliBackendAdditionalModelUsage =
+  | { model: string; usage: CliBackendJsonlUsage }
+  | { unavailable: true };
 
 export type CliBackendParsedJsonlEvent =
   | { kind: "text"; text: string }

@@ -22,6 +22,7 @@ function usageSegments() {
       text: "\u00A0| 📚[{context.pct_used|meter:5:braille}]{context.max_tokens|num}",
     },
     { when: "cost.turn_usd", text: "\u00A0💰{cost.turn_usd|fixed:4}" },
+    { when: "cost.notice", text: "\u00A0💰{cost.notice}" },
   ];
 }
 

@@ -52,7 +52,7 @@ suite.define(() => {
         const hintContent = tooltipHost.locator('[slot="content"]');
         const value = badge.locator("strong");
         const steps = [
-          { stage: "mixed", query: "", count: 3, value: "$0.20", missing: true },
+          { stage: "mixed", query: "", count: 3, value: "at least $0.20", missing: true },
           {
             stage: "known-zero",
             query: 'label:"Known zero"',
@@ -60,7 +60,7 @@ suite.define(() => {
             value: "$0.00",
             missing: false,
           },
-          { stage: "cleared", query: "", count: 3, value: "$0.20", missing: true },
+          { stage: "cleared", query: "", count: 3, value: "at least $0.20", missing: true },
           {
             stage: "positive",
             query: 'label:"Known positive"',

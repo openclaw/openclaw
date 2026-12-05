@@ -434,6 +434,7 @@ const startupEnglish = {
     na: "n/a",
     justNow: "just now",
     now: "now",
+    atLeast: "at least {value}",
     unknown: "Unknown",
     configured: "Configured",
     running: "Running",

@@ -6,6 +6,7 @@ import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { prepareLiveModelSwitchAfterRun } from "../../agents/live-model-switch.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import { resolvePersistedOverrideModelRef } from "../../agents/model-selection-persisted.js";
+import { resolveRunBillingUsage } from "../../agents/usage.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { SessionActorReducer } from "../../config/sessions/session-actor-contract.js";
 import { reduceSessionActorEntry } from "../../config/sessions/session-actor-reducers.js";
@@ -171,7 +172,8 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     });
   }
 
-  const usage = runResult.meta?.agentMeta?.usage;
+  const meta = runResult.meta?.agentMeta;
+  const usage = resolveRunBillingUsage(meta);
   const promptTokens = runResult.meta?.agentMeta?.promptTokens;
   const modelUsed = runResult.meta?.agentMeta?.model ?? fallbackModel ?? defaultModel;
   const providerUsed =
