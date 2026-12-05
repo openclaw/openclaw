@@ -261,7 +261,7 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     const proxy = await capture(false);
     expect(proxy.at(-1)).toEqual({
       role: "user",
-      content: fallback.content,
+      content: `OpenClaw runtime context:\n${fallback.content}\nEnd OpenClaw runtime context.`,
     });
     expect(await capture(true)).toEqual(native);
     const replay = await capture(false, [

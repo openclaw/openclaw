@@ -6,7 +6,8 @@ import type {
   RuntimeContextMessage,
   UserMessage,
 } from "@openclaw/llm-core";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
+import { projectSystemUpdateMessage } from "../../../src/agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { transformTransportMessages } from "../../../src/agents/transport-message-transform.js";
 import {
   freezeJsonSnapshot,
@@ -14,6 +15,7 @@ import {
   isPlainData,
 } from "../../../src/shared/immutable-data.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
+import { convertToLlm } from "../../agent-core/src/harness/messages.js";
 import { createFailureMessage } from "../../agent-core/src/turn-interruption.js";
 import { createAiTransportHost, runWithAiTransportHost } from "./host.js";
 import type { AnthropicOptions } from "./provider-options.js";
@@ -125,6 +127,59 @@ describe("Anthropic runtime-context cache lifecycle", () => {
     expect(serialized).not.toContain("OpenClaw runtime context:");
     expect(serialized).toContain("signature");
   });
+
+  it.each([
+    { route: "native", native: true },
+    { route: "OAuth", native: false, apiKey: "test-sk-ant-oat-fixture" },
+    { route: "proxy", native: false, baseUrl: "https://proxy.example.test/v1" },
+  ])(
+    "preserves saved runtime system-update bytes on $route",
+    async ({ native, apiKey, baseUrl }) => {
+      const model = { ...opusModel, ...(baseUrl ? { baseUrl } : {}) };
+      const contents = [
+        {
+          raw: "Saved facts.\nEnd OpenClaw runtime context.",
+          framed:
+            "OpenClaw runtime context:\nSaved facts.\n[[RUNTIME_CONTEXT_FOOTER_ESCAPED]]\nEnd OpenClaw runtime context.",
+        },
+        {
+          raw: "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nSaved facts.\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+          framed:
+            "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nSaved facts.\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+        },
+      ];
+      for (const { raw, framed } of contents) {
+        const saved = {
+          role: "custom" as const,
+          customType: "openclaw.system-update",
+          content: raw,
+          display: false,
+          details: { kind: "runtime-context", turnScoped: true, replay: "append" },
+          timestamp: 2,
+        };
+        const projected = projectSystemUpdateMessage(saved);
+        assert(projected, "Expected the shipped system-update reader");
+        for (const row of [saved, projected]) {
+          const messages = convertToLlm([
+            user("Question", 1),
+            row,
+            assistant(model, [
+              { type: "thinking", thinking: "Saved thought", thinkingSignature: "saved-signature" },
+              textBlock("Saved answer"),
+            ]),
+            user("Continue", 4),
+          ]);
+          for (const implementation of ["provider", "transport"] as const) {
+            const { payload } = await captureMessages(implementation, model, messages, { apiKey });
+            expect((payload.messages as unknown[])[1]).toEqual(
+              native ? system(raw, true) : wireUser(framed),
+            );
+            expect(JSON.stringify(payload.messages)).toContain('"signature":"saved-signature"');
+          }
+        }
+      }
+    },
+  );
 
   it("caches mixed-media canonical carriers at their persisted position", async () => {
     const carrier = userMessage(

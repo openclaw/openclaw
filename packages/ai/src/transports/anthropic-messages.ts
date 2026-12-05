@@ -6,12 +6,7 @@ import type {
   TextBlockParam,
   ToolResultBlockParam,
 } from "@anthropic-ai/sdk/resources/messages.js";
-import {
-  supportsClaudeInHistorySystemMessages,
-  type Context,
-  type Model,
-  type ToolResultMessage,
-} from "@openclaw/llm-core";
+import type { Context, Model, ToolResultMessage } from "@openclaw/llm-core";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { getAiTransportHost } from "../host.js";
 import {
@@ -54,6 +49,7 @@ import {
   extractToolResultText,
 } from "../providers/tool-result-text.js";
 import { STREAM_ERROR_FALLBACK_TEXT } from "../replay-turn-classification.js";
+import { projectLegacyRuntimeContextMessage } from "../transcript-transform.js";
 import {
   buildAnthropicReplayPlan,
   type AnthropicCompactionBlock,
@@ -65,6 +61,7 @@ import {
   isDirectAnthropicModel,
   resolveAnthropicCacheOptions,
   resolveAnthropicRequestBetaHeader,
+  supportsNativeAnthropicSystemMessages,
 } from "./anthropic-payload-policy.js";
 import { applyAnthropicPayloadHook } from "./anthropic-request-body.js";
 import { resolveAnthropicMessagesMaxTokens } from "./anthropic-transport-options.js";
@@ -248,8 +245,7 @@ export async function buildAnthropicRequest(
     }
     messages.push(message);
   };
-  const inHistorySystemUpdates =
-    !isOAuthToken && isDirectAnthropicModel(model) && supportsClaudeInHistorySystemMessages(model);
+  const inHistorySystemUpdates = supportsNativeAnthropicSystemMessages(model, isOAuthToken);
   const imageBudget = createAnthropicInlineImageBudget();
   const activeToolTurnAssistantIndex = replayThinkingEnabled
     ? -1
@@ -260,8 +256,9 @@ export async function buildAnthropicRequest(
     end: number,
   ): Promise<AnthropicWireMessage | undefined> => {
     if (msg.role === "user") {
-      const operatorMessage = inHistorySystemUpdates ? msg.operatorMessage : undefined;
-      const sourceContent = msg.content;
+      const projected = inHistorySystemUpdates ? msg : projectLegacyRuntimeContextMessage(msg);
+      const operatorMessage = inHistorySystemUpdates ? projected.operatorMessage : undefined;
+      const sourceContent = projected.content;
       let content: AnthropicWireMessage["content"];
       if (typeof sourceContent === "string") {
         if (sourceContent.trim().length === 0) {

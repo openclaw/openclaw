@@ -294,7 +294,7 @@ describe("google prompt cache", () => {
     // cachedContent option to avoid paying prompt tokens repeatedly.
     const now = 1_000_000;
     const expireTime = new Date(now + 3_600_000).toISOString();
-    const systemPromptDigest = crypto.createHash("sha256").update("Follow policy.").digest("hex");
+    const systemPromptDigest = crypto.createHash("sha256").update("Follow policy.\n").digest("hex");
     const entries: SessionCustomEntry[] = [];
     const sessionManager = makeSessionManager(entries);
     const fetchMock = createCacheFetchMock({
@@ -367,7 +367,7 @@ describe("google prompt cache", () => {
       model: "models/gemini-3.1-pro-preview",
       ttl: "3600s",
       systemInstruction: {
-        parts: [{ text: "Follow policy." }],
+        parts: [{ text: "Follow policy.\n" }],
       },
       tools: [
         {
@@ -601,7 +601,7 @@ describe("google prompt cache", () => {
   });
 
   it("does not bypass failed-cache backoff when the process clock is invalid", async () => {
-    const systemPromptDigest = crypto.createHash("sha256").update("Follow policy.").digest("hex");
+    const systemPromptDigest = crypto.createHash("sha256").update("Follow policy.\n").digest("hex");
     const sessionManager = makeSessionManager([
       {
         id: "entry-1",

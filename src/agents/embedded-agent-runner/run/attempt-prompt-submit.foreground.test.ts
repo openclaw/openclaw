@@ -48,7 +48,7 @@ registerAgentSessionLoopTestLifecycle();
 
 afterEach(() => clearEmbeddedSessionPromptStates([sessionId]));
 
-it("keeps the request prefix when bounded reload omits an existing compaction", async () => {
+it("keeps the request prefix when bounded reload truncates earlier history", async () => {
   const env = { OPENCLAW_STATE_DIR: "/synthetic/prompt-prefix-bounded-reload" };
   const scope = {
     agentId: "main",
@@ -98,6 +98,7 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
       maxEvents: 100,
     });
     expect(sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(true);
+    expect(JSON.stringify(sessionManager.getBranch())).toContain("Earlier turn");
     const { session } = await createTestSession({
       sessionManager,
       systemPrompt: refreshedPrompt,
@@ -137,7 +138,8 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
       reloaded = true;
       await sessionManager.reloadPersistedTranscriptAsync();
       expect(sessionManager.getBoundaryCount()).toBe(1);
-      expect(sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
+      expect(sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(true);
+      expect(JSON.stringify(sessionManager.getBranch())).not.toContain("Earlier turn");
     });
     const requests: string[] = [];
     streamMocks.streamSimple.mockImplementation((model, context) => {
@@ -167,7 +169,7 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
       promptActiveSession: (prompt, options) => session.prompt(prompt, options),
     });
     expect(reloaded).toBe(true);
-    expect(requests, JSON.stringify(session.messages)).toEqual([pinnedPrompt, pinnedPrompt]);
+    expect(requests).toEqual([pinnedPrompt, pinnedPrompt]);
   } finally {
     await binding.actor.release();
     memorySessionActorOwners.closeDatabase(binding);

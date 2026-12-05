@@ -589,11 +589,9 @@ describe("prompt-cache boundary regressions", () => {
     ]);
     const previousMessages = previous.messages as unknown[];
     const nextMessages = next.messages as unknown[];
-    expect(nextMessages.slice(0, previousMessages.length - 1)).toEqual(
-      previousMessages.slice(0, -1),
-    );
-    expect(JSON.stringify(previousMessages.at(-1))).toContain("sender=Bob");
-    expect(JSON.stringify(nextMessages)).not.toContain("sender=Bob");
+    expect(nextMessages.slice(0, previousMessages.length)).toEqual(previousMessages);
+    expect(JSON.stringify(previousMessages)).toContain("sender=Bob");
+    expect(JSON.stringify(nextMessages)).toContain("sender=Bob");
   });
 
   it("keeps batched steering context with its owning user through Responses conversion", async () => {
@@ -619,10 +617,10 @@ describe("prompt-cache boundary regressions", () => {
     const orderedText = [
       "original question",
       "I understand.",
-      "first steering user",
       "first steering context",
-      "second steering user",
+      "first steering user",
       "second steering context",
+      "second steering user",
     ];
     let previousIndex = -1;
     for (const text of orderedText) {

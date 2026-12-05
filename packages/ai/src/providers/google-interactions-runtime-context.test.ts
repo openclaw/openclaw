@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { convertToLlm } from "../../../agent-core/src/harness/messages.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
 import type { UserMessage } from "../types.js";
 import { buildGoogleInteractionsParams } from "./google-interactions-request.js";
@@ -25,6 +26,31 @@ const wireHistory = [
 ];
 
 describe("Google Interactions turn instructions", () => {
+  it("replays a saved runtime system-update row using its shipped framed user bytes", () => {
+    const messages = convertToLlm([
+      {
+        role: "custom",
+        customType: "openclaw.system-update",
+        content: "Saved project facts.",
+        display: false,
+        details: { kind: "runtime-context", turnScoped: true, replay: "append" },
+        timestamp: 1,
+      },
+    ]);
+    const body = buildGoogleInteractionsParams(model, { messages });
+    expect(body.input).toEqual([
+      {
+        type: "user_input",
+        content: [
+          {
+            type: "text",
+            text: "OpenClaw runtime context:\nSaved project facts.\nEnd OpenClaw runtime context.",
+          },
+        ],
+      },
+    ]);
+  });
+
   it("keeps runtime context in user-input order", () => {
     const body = buildGoogleInteractionsParams(model, {
       messages: [

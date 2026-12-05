@@ -213,6 +213,9 @@ export function projectSystemUpdateMessage(message: AgentMessage): AgentMessage 
     timestamp: message.timestamp,
   };
   projected.operatorMessage = { turnScoped };
+  if (kind === "runtime-context") {
+    projected.runtimeContext = {};
+  }
   if (kind === "runtime-context" && dataRanges?.length) {
     setRuntimeContextDataRanges(projected, dataRanges);
   }

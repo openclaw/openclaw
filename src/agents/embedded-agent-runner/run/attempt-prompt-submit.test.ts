@@ -741,7 +741,7 @@ describe("submitEmbeddedAttemptPrompt", () => {
   });
 
   it.each([true, false])(
-    "restores context and transforms after submission (runtime-only: %s)",
+    "restores stream and prompt transforms after submission (runtime-only: %s)",
     async (runtimeOnly) => {
       const { activeSession, baseStreamFn, originalTransformContext } = createSession();
       const input = createBaseInput();
@@ -764,7 +764,6 @@ describe("submitEmbeddedAttemptPrompt", () => {
           if (runtimeOnly) {
             expect(options).not.toHaveProperty("images");
           } else {
-            expect(activeSession.messages).toContain(runtimeContextMessage);
             expect(options?.images).toEqual([image]);
           }
           options?.preflightResult?.(true);
@@ -777,7 +776,6 @@ describe("submitEmbeddedAttemptPrompt", () => {
         await submitting;
       } else {
         await expect(submitting).rejects.toThrow("provider failed");
-        expect(activeSession.messages).not.toContain(runtimeContextMessage);
       }
       expect(activeSession.agent).toMatchObject({
         streamFn: baseStreamFn,
