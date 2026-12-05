@@ -16,7 +16,7 @@ import {
   buildAnthropicVerificationProbeRequest,
   buildEndpointIdFromUrl,
   buildOpenAiVerificationProbeRequest,
-  discoverCustomApiModels,
+  discoverCustomApiModelIds,
   normalizeEndpointId,
   normalizeOptionalProviderApiKey,
   resolveCustomModelAliasError,
@@ -206,9 +206,8 @@ export async function promptCustomApiConfig(params: {
 
   const selectModel = async (): Promise<string> => {
     if (compatibilityChoice !== "anthropic") {
-      const discovery = await discoverCustomApiModels({ baseUrl, apiKey: resolvedApiKey });
-      const modelIds = discovery.kind === "success" ? discovery.modelIds : [];
-      if (modelIds.length > 0) {
+      const modelIds = await discoverCustomApiModelIds({ baseUrl, apiKey: resolvedApiKey });
+      if (modelIds?.length) {
         const selected = await prompter.select({
           message: t("wizard.customProvider.modelId"),
           options: [

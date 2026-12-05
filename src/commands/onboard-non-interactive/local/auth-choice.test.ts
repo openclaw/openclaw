@@ -368,6 +368,14 @@ describe("applyNonInteractiveAuthChoice", () => {
     }
   });
 
+  it("explains when setup cannot reach the model server", async () => {
+    vi.spyOn(fetchGuard, "fetchWithSsrFGuard").mockRejectedValue(new Error("connection refused"));
+    expect(await applyCustom()).toBeNull();
+    expect(runtime.error).toHaveBeenCalledWith(
+      "Could not reach the model server; check that it is running and that --custom-base-url is correct.",
+    );
+  });
+
   it.each([Response.json({ data: [] }), new Response("unavailable", { status: 503 })])(
     "requires a manual model when discovery returns no usable ids (%#)",
     async (response) => {

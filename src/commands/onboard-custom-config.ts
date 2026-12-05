@@ -425,17 +425,12 @@ export function resolveCustomProviderNoAuth(params: {
   );
 }
 
-type CustomApiModelDiscovery =
-  | { kind: "success"; modelIds: string[] }
-  | { kind: "unavailable" }
-  | { kind: "unreachable" };
-
-/** Discovers custom endpoint ids without changing the runtime model catalog. */
-export async function discoverCustomApiModels(params: {
+/** Returns undefined when the server could not be reached, or an empty list for no usable IDs. */
+export async function discoverCustomApiModelIds(params: {
   baseUrl: string;
   apiKey?: string;
   headers?: Record<string, string>;
-}): Promise<CustomApiModelDiscovery> {
+}): Promise<string[] | undefined> {
   try {
     const { discoverOpenAICompatibleLocalModels } =
       await import("../plugins/provider-self-hosted-discovery.js");
@@ -457,22 +452,21 @@ export async function discoverCustomApiModels(params: {
       rawResult: true,
       discoverRuntimeContext: false,
     });
-    if (result.kind !== "success") {
-      return { kind: result.kind === "unreachable" ? "unreachable" : "unavailable" };
+    if (result.kind === "unreachable") {
+      return undefined;
     }
-    return {
-      kind: "success",
-      modelIds: [
-        ...new Set(
-          result.rows.flatMap(({ model }) => {
-            const id = normalizeOptionalString(model.id);
-            return id ? [id] : [];
-          }),
-        ),
-      ],
-    };
+    return result.kind === "success"
+      ? [
+          ...new Set(
+            result.rows.flatMap(({ model }) => {
+              const id = normalizeOptionalString(model.id);
+              return id ? [id] : [];
+            }),
+          ),
+        ]
+      : [];
   } catch {
-    return { kind: "unavailable" };
+    return [];
   }
 }
 
@@ -531,19 +525,14 @@ export async function resolveNonInteractiveCustomApiModelIds(params: {
             throw credentialError();
           },
         })));
-    const discovery = await discoverCustomApiModels({ ...params, apiKey });
-    if (discovery.kind === "unreachable") {
-      throw new CustomApiError(
-        "missing_required",
-        "Could not reach the custom provider to discover models. Check that the server is running and --custom-base-url is correct, then retry. To configure without discovery, pass --custom-model-id explicitly.",
-      );
-    }
-    modelIds = discovery.kind === "success" ? discovery.modelIds : [];
+    modelIds = await discoverCustomApiModelIds({ ...params, apiKey });
   }
-  if (!modelIds.length) {
+  if (!modelIds?.length) {
     throw new CustomApiError(
       "missing_required",
-      "No models could be discovered from the custom provider. Check the base URL and credentials, or pass --custom-model-id explicitly.",
+      modelIds === undefined
+        ? "Could not reach the model server; check that it is running and that --custom-base-url is correct."
+        : "No models could be discovered from the custom provider. Check the base URL and credentials, or pass --custom-model-id explicitly.",
     );
   }
   return modelIds;
