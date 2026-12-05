@@ -4,6 +4,7 @@ import {
   setReplyPayloadMetadata,
 } from "../../auto-reply/reply-payload.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
+import type { PluginHookMessageContext } from "../../plugins/hook-message.types.js";
 import { createHookRunner } from "../../plugins/hooks.js";
 import { addTestHook } from "../../plugins/hooks.test-helpers.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -15,6 +16,44 @@ const metadata = { precedingInputAnswer: true } as const;
 const voice = { text: " \n ", mediaUrl: "https://example.test/voice.ogg", audioAsVoice: true };
 
 describe("outbound preparation metadata", () => {
+  it("forwards the producing run id to message_sending hooks", async () => {
+    const observedContexts: unknown[] = [];
+    const plugin = createOutboundTestPlugin({
+      id: "run-context-test",
+      outbound: {
+        deliveryMode: "direct",
+        sendText: async () => ({ channel: "run-context-test", messageId: "unused" }),
+        sendMedia: async () => ({ channel: "run-context-test", messageId: "unused" }),
+      },
+    });
+    const registry = createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]);
+    addTestHook({
+      registry,
+      pluginId: plugin.id,
+      hookName: "message_sending",
+      handler: (_event: unknown, context: PluginHookMessageContext) => {
+        observedContexts.push(context);
+      },
+    });
+
+    await withPluginRuntimeRegistryScope(registry, () =>
+      prepareOutboundPayloadBatch(
+        {
+          cfg: {},
+          channel: plugin.id,
+          to: "test-recipient",
+          runId: "direct-run",
+          payloads: [{ text: "ready" }],
+        },
+        { hookRunner: createHookRunner(registry) },
+      ),
+    );
+
+    expect(observedContexts).toEqual([
+      expect.objectContaining({ channelId: plugin.id, runId: "direct-run" }),
+    ]);
+  });
+
   it.each([
     ["flattened details", "<details><summary>More</summary>Body</details>", "**More**\n\nBody"],
     ["changed sanitized text", "Before.", "After."],

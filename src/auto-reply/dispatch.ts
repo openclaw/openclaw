@@ -87,8 +87,8 @@ function prepareInboundReplyHooks(
       : composeReplyDispatchBeforeDeliver(
           replyPayloadBeforeDeliver,
           ownership.messageSending === "projected"
-            ? buildProjectedInboundMessageSendingBeforeDeliver(ctx)
-            : buildLegacyInboundMessageSendingBeforeDeliver(ctx),
+            ? buildProjectedInboundMessageSendingBeforeDeliver(ctx, replyPayloadRunState)
+            : buildLegacyInboundMessageSendingBeforeDeliver(ctx, replyPayloadRunState),
         );
   const beforeDeliver = dispatcherOptions.beforeDeliver
     ? composeReplyDispatchBeforeDeliver(

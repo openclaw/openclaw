@@ -203,6 +203,7 @@ export async function prepareStructuredOutboundPayloadBatch(
           replyToId: resolveCurrentReplyTo(payload).replyToId,
           threadId: params.threadId,
           sessionKey: sessionKeyForHooks,
+          runId: params.runId ?? params.replyPayloadSendingHook?.runId,
         }),
     },
   ] as const;
