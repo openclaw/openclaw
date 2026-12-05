@@ -24,6 +24,7 @@ import {
   openRawDatabase,
   rejectSnapshot,
 } from "./database-preflight-fixtures.test-support.js";
+import { persistAgentSchemaMetadata } from "./openclaw-agent-db-metadata-write.js";
 import { OpenClawAgentDatabaseMediaMigrationRequiredError } from "./openclaw-agent-db-migration-required.js";
 import {
   assertOpenClawDatabasesReady,
@@ -83,7 +84,11 @@ it("keeps restart discovery off the caller thread and observes changed retained-
   const { statePath, ready, agent: openAgent } = createState();
   const agent = openAgent("retained");
   closeDatabases();
-  execSql(agent.path, `PRAGMA user_version = ${supportedVersions.agent + 1};`);
+  {
+    using database = openRawDatabase(agent.path);
+    database.exec(`PRAGMA user_version = ${supportedVersions.agent + 1};`);
+    persistAgentSchemaMetadata(database, "retained", supportedVersions.agent + 1);
+  }
   {
     using database = openRawDatabase(statePath);
     database
@@ -158,8 +163,9 @@ it("refuses a configured legacy agent database without mutating its WAL or creat
   closeDatabases();
   using writer = openRawDatabase(agentPath);
   writer.exec(
-    "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; PRAGMA user_version = 15; UPDATE schema_meta SET schema_version = 15;",
+    "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; PRAGMA user_version = 15;",
   );
+  persistAgentSchemaMetadata(writer, "main", 15);
   const config = { session: { store: path.join(stateDir, "custom", "sessions.json") } };
   const before = snapshotPreflightSourceManifest(stateDir, agentPath);
   await expect(fixture.ready(config)).rejects.toBeInstanceOf(
@@ -663,7 +669,9 @@ it("checks fresh metadata without space for an agent snapshot", async () => {
   } finally {
     writer.exec("ROLLBACK;");
   }
-  writer.exec(`PRAGMA user_version=${supportedVersions.agent + 1};`);
+  // Raw stamp: persistAgentSchemaMetadata would replace the asserted writer app version.
+  writer.exec(`PRAGMA user_version=${supportedVersions.agent + 1};
+    UPDATE schema_meta SET schema_version=${supportedVersions.agent + 1}, min_reader=NULL;`);
   for (const verifyCurrentSchemaShape of [false, true]) {
     expect(
       await inspect(verifyCurrentSchemaShape),
@@ -678,7 +686,8 @@ it("checks fresh metadata without space for an agent snapshot", async () => {
       indeterminate: [],
     });
   }
-  writer.exec(`PRAGMA user_version=${supportedVersions.agent};`);
+  writer.exec(`PRAGMA user_version=${supportedVersions.agent};
+    UPDATE schema_meta SET schema_version=${supportedVersions.agent};`);
   writer.prepare("UPDATE schema_meta SET agent_id = ? WHERE meta_key = 'primary'").run("foreign");
   for (const verifyCurrentSchemaShape of [false, true]) {
     expect(

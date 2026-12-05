@@ -9,6 +9,7 @@ import {
   AGENT_MEDIA_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
 } from "./openclaw-agent-db-contract.js";
+import { persistAgentSchemaMetadata } from "./openclaw-agent-db-metadata-write.js";
 import { withOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly.js";
 import {
   closeOpenClawAgentDatabaseByPath,
@@ -112,10 +113,9 @@ describe("committed agent database reads", () => {
         fs.renameSync(`${databasePath}.replacement`, databasePath);
         const writer = new DatabaseSync(databasePath);
         try {
-          writer.exec(`BEGIN IMMEDIATE;
-            UPDATE schema_meta SET schema_version = ${version} WHERE meta_key = 'primary';
-            PRAGMA user_version = ${version};
-            COMMIT;`);
+          writer.exec("BEGIN IMMEDIATE;");
+          persistAgentSchemaMetadata(writer, "main", version);
+          writer.exec(`PRAGMA user_version = ${version}; COMMIT;`);
         } finally {
           writer.close();
         }

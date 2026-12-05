@@ -9,6 +9,7 @@ import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admis
 import { readAgentDeletionRecoveryHoldsInWorker } from "../state/agent-deletion-journal.read.js";
 import { completeDeletion } from "../state/agent-deletion-journal.test-support.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
+import { persistAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { assertOpenClawDatabasesReady } from "../state/openclaw-database-preflight.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
@@ -111,7 +112,8 @@ it.each(["recovery-hold", "retained-deletion"] as const)(
     if (kind === "recovery-hold") {
       {
         using database = openNodeSqliteDatabase(pathname);
-        database.exec("PRAGMA user_version=0; UPDATE schema_meta SET schema_version=0");
+        database.exec("PRAGMA user_version=0");
+        persistAgentSchemaMetadata(database, agentId, 0);
       }
       const unsupported = await fs.readFile(pathname);
       await expect(createAgent(params)).resolves.toMatchObject({ status: "error" });
@@ -129,8 +131,9 @@ it.each(["recovery-hold", "retained-deletion"] as const)(
     {
       using database = openNodeSqliteDatabase(pathname);
       database.exec(
-        "DROP TABLE agent_tool_usage; DROP TABLE session_pending_inputs; ALTER TABLE session_nodes DROP COLUMN archive_undo_marker; ALTER TABLE session_members DROP COLUMN access; PRAGMA user_version=41; UPDATE schema_meta SET schema_version=41",
+        "DROP TABLE agent_tool_usage; DROP TABLE session_pending_inputs; ALTER TABLE session_nodes DROP COLUMN archive_undo_marker; ALTER TABLE session_members DROP COLUMN access; PRAGMA user_version=41",
       );
+      persistAgentSchemaMetadata(database, agentId, 41);
     }
     const original = await fs.readFile(pathname);
     if (kind === "retained-deletion") {
