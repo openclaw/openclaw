@@ -12,13 +12,159 @@ import {
   catalogAgents,
   catalogSessionRpc,
   catalogDiscoverySource,
+  catalogModelDefaults,
   closeCatalogServer,
+  createCatalogAuthProfiles,
   createCatalogState,
   expectAssistantReply,
   listenCatalogServer,
   writeCatalogPlugin,
 } from "./models-catalog-fixture.test-support.js";
-import { startModelsGateway } from "./models-integration.test-support.js";
+import { serveModelsEndpoint, startModelsGateway } from "./models-integration.test-support.js";
+
+it("uses refreshed live offer limits on the next turn without interrupting the current turn", async () => {
+  await using state = await createCatalogState("live-offer-refresh");
+  const provider = "opencode";
+  const model = "fixture-chat";
+  const modelRef = provider + "/" + model;
+  const firstRequest = createDeferred();
+  const releaseFirst = createDeferred();
+  const requests: Array<{ model: string; limit: number }> = [];
+  let offeredLimit = 1536;
+  const endpoint = createServer(async (request, response) => {
+    if (request.headers.authorization !== "Bearer synthetic-offer-key") {
+      response.writeHead(401).end();
+      return;
+    }
+    if (request.method === "GET" && request.url === "/v1/catalog") {
+      response.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          data: [{ id: model, name: "Fixture offer " + offeredLimit, maxTokens: offeredLimit }],
+        }),
+      );
+      return;
+    }
+    if (request.method !== "POST" || request.url !== "/v1/chat/completions") {
+      response.writeHead(404).end();
+      return;
+    }
+    try {
+      const body = JSON.parse(await readText(request));
+      requests.push({ model: body.model, limit: body.max_tokens ?? body.max_completion_tokens });
+      if (requests.length === 1) {
+        firstRequest.resolve();
+        await releaseFirst.promise;
+      }
+      response
+        .writeHead(200, { "content-type": "text/event-stream" })
+        .end(catalogReply("chatcmpl-" + requests.length, model, "SYNTHETIC_OFFER_REPLY"));
+    } catch (error) {
+      firstRequest.reject(error);
+      response.destroy();
+    }
+  });
+  await using endpointFixture = await serveModelsEndpoint(endpoint, true);
+  const baseUrl = endpointFixture.baseUrl + "/v1";
+  // As in ClawRouter, worker discovery and turn preparation share one SDK cache identity.
+  const pluginPath = await writeCatalogPlugin(
+    state,
+    provider,
+    `const id = ${JSON.stringify(provider)};
+const baseUrl = ${JSON.stringify(baseUrl)};
+const api = "openai-completions";
+async function readOffers(discoveryApiKey) {
+  const { getCachedLiveProviderModelRows } = await import("openclaw/plugin-sdk/provider-catalog-live-runtime");
+  const rows = await getCachedLiveProviderModelRows({
+    providerId: id, endpoint: baseUrl + "/catalog", discoveryApiKey, ttlMs: 3_600_000,
+  });
+  return rows.map(row => ({
+    ...${JSON.stringify(catalogModelDefaults())}, ...row, api, baseUrl,
+    compat: { maxTokensField: "max_tokens" },
+  }));
+}
+module.exports = { id, register(plugin) {
+  plugin.registerProvider({ id, label: "Offer refresh fixture", auth: [],
+    catalog: { order: "profile", async run(ctx) {
+      const { discoveryApiKey } = ctx.resolveProviderAuth(id);
+      return discoveryApiKey ? { provider: { api, baseUrl, models: await readOffers(discoveryApiKey) } } : null;
+    } },
+    preferRuntimeResolvedModel: () => true,
+    async prepareDynamicModel(ctx) {
+      const { resolveApiKeyForProvider } = await import("openclaw/plugin-sdk/provider-auth-runtime");
+      const { apiKey } = await resolveApiKeyForProvider({
+        provider: id, cfg: ctx.config, agentDir: ctx.agentDir, workspaceDir: ctx.workspaceDir,
+      });
+      if (!apiKey) return;
+      const model = (await readOffers(apiKey)).find(row => row.id === ctx.modelId);
+      if (model) return { ...model, provider: id };
+    },
+  });
+} };`,
+    {
+      modelCatalog: { discovery: { [provider]: "refreshable" } },
+    },
+  );
+  const token = "offer-refresh-test-token";
+  const cfg = {
+    agents: catalogAgents(state, {
+      modelPolicy: { allow: [modelRef] },
+      model: { primary: modelRef, fallbacks: [] },
+      skipBootstrap: true,
+    }),
+    models: {
+      providers: {
+        [provider]: { baseUrl, models: [], request: { allowPrivateNetwork: true } },
+      },
+    },
+    plugins: { allow: [provider], load: { paths: [pluginPath] }, slots: { memory: "none" } },
+    tools: { profile: "minimal" },
+    update: { checkOnStart: false },
+    gateway: { mode: "local", auth: { mode: "token", token } },
+  } satisfies OpenClawConfig;
+  await state.writeConfig(cfg);
+  await state.writeAuthProfiles(createCatalogAuthProfiles({ [provider]: "synthetic-offer-key" }));
+  await using gateway = await startModelsGateway(state, cfg, token);
+  using _ = { [Symbol.dispose]: () => releaseFirst.resolve() };
+  await gateway.server.startupSettled;
+  const { client } = gateway;
+  const rpc = catalogSessionRpc(client);
+  const refresh = () =>
+    client.request<ModelsListResult>("models.list", {
+      agentId: "main",
+      provider,
+      view: "all",
+      refresh: true,
+    });
+  expect((await refresh()).models).toContainEqual(
+    expect.objectContaining({ provider, id: model, available: true }),
+  );
+  const session = await rpc.create(modelRef, "agent:main:live-offer-refresh");
+  const first = await rpc.send(session.key, "Reply to the first turn.", "offer-before-refresh");
+  await withTestTimeout(
+    firstRequest.promise,
+    30_000,
+    "First turn did not reach synthetic provider",
+  );
+  expect(requests).toEqual([{ model, limit: 1536 }]);
+
+  offeredLimit = 3072;
+  const refreshed = await refresh();
+  expect(refreshed.refreshFailed).not.toBe(true);
+  expect(refreshed.models).toContainEqual(
+    expect.objectContaining({ provider, id: model, name: "Fixture offer 3072" }),
+  );
+  expect(requests).toEqual([{ model, limit: 1536 }]);
+  releaseFirst.resolve();
+  expect(await rpc.wait(first.runId)).toMatchObject({ status: "ok" });
+  expectAssistantReply((await rpc.history(session.key)).messages, "SYNTHETIC_OFFER_REPLY");
+
+  const second = await rpc.send(session.key, "Reply to the second turn.", "offer-after-refresh");
+  expect(await rpc.wait(second.runId)).toMatchObject({ status: "ok" });
+  expect(requests).toEqual([
+    { model, limit: 1536 },
+    { model, limit: 3072 },
+  ]);
+}, 120_000);
 
 it("dispatches a discovered model outside the agent workspace and preserves it after withdrawal", async () => {
   await using state = await createCatalogState("models-dispatch-catalog");

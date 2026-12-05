@@ -17,6 +17,7 @@ import {
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { overlayPluginNativeAdmissions } from "../plugins/plugin-native-admission-state.js";
 import type { NativeReferenceProgress } from "../plugins/plugin-native-reference.js";
+import { invalidateLiveCatalogResponses } from "../plugins/provider-live-catalog-cache.js";
 import { captureProviderSyntheticAuthFacts } from "../plugins/provider-runtime.js";
 import type { PreparedSyntheticAuthFacts } from "../plugins/provider-synthetic-auth.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
@@ -628,6 +629,9 @@ export function createPreparedModelCatalogWorker(
       if (saveCatalogs) {
         await saveCatalogs(message.pluginCatalogs);
         assertCurrent();
+      }
+      if (message.refreshedResponseKeys?.size) {
+        invalidateLiveCatalogResponses(message.refreshedResponseKeys);
       }
       const modelCatalog = markPreparedModelCatalogFull(message.snapshot);
       setPreparedModelFullCatalogAuth(modelCatalog, {

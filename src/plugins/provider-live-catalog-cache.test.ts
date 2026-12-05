@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
+import { captureProviderCatalogExpiries } from "./provider-catalog-expiry.js";
 import {
   clearLiveCatalogCacheForTests,
   getCachedLiveCatalogValue,
   getLiveCatalogRetainedData,
+  invalidateLiveCatalogResponses,
 } from "./provider-live-catalog-cache.js";
 
 beforeEach(clearLiveCatalogCacheForTests);
@@ -25,7 +27,6 @@ describe("live catalog cache lifecycle", () => {
     await read("idle", 100);
     await read("active", 200);
     await vi.advanceTimersByTimeAsync(50);
-    const { captureProviderCatalogExpiries } = await import("./provider-catalog-expiry.js");
     await captureProviderCatalogExpiries(() => read("active", 300), { refresh: true });
     await vi.advanceTimersByTimeAsync(150);
     expect(getLiveCatalogRetainedData()[0]?.entries).toBe(1);
@@ -56,6 +57,33 @@ describe("live catalog cache lifecycle", () => {
     await drainGlobalSingletonLifecycleState("close");
     await read();
     expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it("retires only refreshed credentials without cancelling an admitted load", async () => {
+    const read = (credential: string, load: () => Promise<string>) =>
+      getCachedLiveCatalogValue({ keyParts: ["fixture-endpoint", credential], load });
+    const siblingLoad = vi.fn(async () => "sibling-offer");
+    await read("sibling", siblingLoad);
+    const { refreshedResponseKeys } = await captureProviderCatalogExpiries(
+      () => read("selected", async () => "worker-offer"),
+      { refresh: true },
+    );
+    const completion = createDeferred<string>();
+    const admitted = captureProviderCatalogExpiries(
+      () => read("selected", () => completion.promise),
+      {
+        refresh: true,
+      },
+    );
+
+    invalidateLiveCatalogResponses(refreshedResponseKeys!);
+    const next = read("selected", async () => "next-offer");
+    completion.resolve("old-offer");
+    await expect(admitted).resolves.toMatchObject({ value: "old-offer" });
+    await expect(next).resolves.toBe("next-offer");
+    await expect(read("selected", async () => "unexpected-load")).resolves.toBe("next-offer");
+    await expect(read("sibling", siblingLoad)).resolves.toBe("sibling-offer");
+    expect(siblingLoad).toHaveBeenCalledOnce();
   });
 
   it("lets an admitted load finish without repopulating a closed cache", async () => {
