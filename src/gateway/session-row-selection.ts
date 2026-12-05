@@ -22,6 +22,7 @@ import { matchesSessionArchiveFilter } from "./session-utils-core.js";
 
 const sentinel = (key: string) => key === "global" || key === "unknown";
 type SelectionScope = {
+  path: string;
   paths: ReadonlyMap<string, number>;
   agentId?: string;
   configuredAgentIds?: ReadonlySet<string>;
