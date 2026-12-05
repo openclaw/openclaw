@@ -174,6 +174,25 @@ export function resolveOpenAIThinkingApi(api: unknown): string | undefined {
   return OPENAI_THINKING_APIS.has(sourceApi) ? sourceApi : undefined;
 }
 
+// Wire-model defaults also serve custom providers that use these adapters without a catalog row.
+const NONDEFAULT_TEMPERATURE_EFFORTS: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
+  [
+    "gpt-5.5",
+    new Map([
+      ["openai-completions", "none"],
+      ["openai-responses", "none"],
+    ]),
+  ],
+]);
+
+/** Required wire effort for a non-default temperature on this canonical model ID and API. */
+export function resolveNonDefaultTemperatureEffort(
+  modelId: string,
+  api: unknown,
+): string | undefined {
+  return NONDEFAULT_TEMPERATURE_EFFORTS.get(modelId)?.get(resolveOpenAIThinkingApi(api) ?? "");
+}
+
 /** Map keys describe logical choices; provider-native values retain their spelling. */
 /** A row owns its thinking profile when it states a default level or an offered ladder. */
 export function ownsThinkingProfile(
