@@ -47,6 +47,15 @@ it("selects only the invoking plugin’s entry and detaches parser inputs and re
   expect(readAlpha()).toEqual({ count: 5 });
 });
 
+it("does not grant a legacy alias the canonical plugin's settings", () => {
+  const alias = createOwnedTestInstance("google-gemini-cli", "global");
+  const google = createOwnedTestInstance("google", "global");
+  const config = configFor({ google: { enabled: true, config: { marker: "google-only" } } });
+  const reader = createPluginConfigReader((value) => value);
+  expect(google.run(() => reader.entry(config))).toEqual({ marker: "google-only" });
+  expect(alias.run(() => reader.entry(config))).toBeUndefined();
+});
+
 it("does not cache caller-owned opaque input or lend an opaque published entry", () => {
   const value = { date: new Date(0) };
   const parser = vi.fn(() => value.date.getTime());

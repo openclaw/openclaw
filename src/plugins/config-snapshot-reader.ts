@@ -8,11 +8,11 @@ import {
 } from "../shared/immutable-data.js";
 import {
   getPublishedPluginConfigRevision,
-  normalizePluginId,
   normalizePluginsConfig,
   resolveEffectiveEnableState,
 } from "./config-state.js";
 import { captureCurrentPluginInstanceAuthority } from "./plugin-instance-scope.js";
+import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 
 function memoizePluginParser<T>(
   parse: (value: unknown, hostInput: boolean) => T,
@@ -77,7 +77,7 @@ export function createPluginConfigReader<T>(parser: (value: unknown) => T) {
       }
       authority.assertCurrent();
       const { origin, enabled, channelIds } = authority.record;
-      const id = normalizePluginId(authority.pluginId);
+      const id = normalizePluginPolicyId(authority.pluginId);
       const plugins = normalizePluginsConfig(config.plugins);
       const raw = asOptionalRecord(plugins.entries[id]?.config);
       if (
