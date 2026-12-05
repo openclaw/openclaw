@@ -26,7 +26,7 @@ import type { StorageTables } from "./storage-tables.js";
 import { canonical, scopeKey, blocked, type Row, type PublicationHook } from "./storage-types.js";
 import { Manifest, checkpointKey } from "./store-manifest.js";
 import type { SampleVault } from "./vault.js";
-import { digest } from "./vault.js";
+import { digest, type ScanCache } from "./vault.js";
 /** Storage state, identity fencing, Git checkpointing and external-change observation shared by every storage layer. */
 export class StorageBase {
   protected readonly real: RealVault;
@@ -47,8 +47,8 @@ export class StorageBase {
     git?: GitHistory,
   ) {
     this.git = git ?? new GitHistory(config.root);
-    this.real = new RealVault(config, store, (records, access, evidence, manifest) =>
-      this.observe(records, access, evidence, manifest),
+    this.real = new RealVault(config, store, (records, access, evidence, manifest, files) =>
+      this.observe(records, access, evidence, manifest, files),
     );
   }
   async run<T>(access: VaultAccess, operation: (vault: SampleVault) => Promise<T>): Promise<T> {
@@ -384,6 +384,7 @@ export class StorageBase {
     access: VaultAccess,
     evidence: EvidenceInspector,
     manifest: Manifest,
+    parsed: ScanCache["files"],
   ) {
     const scope = access.scope;
     access.assertCurrent();
@@ -408,6 +409,11 @@ export class StorageBase {
         // SAFETY: the snapshot is the JSON [path, stamp] list this class serialized.
         for (const [relative, stamp] of JSON.parse(snapshot) as [string, string][]) {
           if (stamp === "directory") {
+            continue;
+          }
+          const scanned = parsed?.get(relative.slice(key.length + 1));
+          if (scanned?.record && scanned.stamp === stamp) {
+            current.set(relative, scanned.record.hash);
             continue;
           }
           const known = this.observedHashes.get(relative);
