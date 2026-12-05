@@ -159,6 +159,13 @@ export function refreshSessionControllerEntryAliases(entry: SessionControllerEnt
   for (const alias of entry.aliases) {
     addSessionControllerEntryAlias(entry, alias);
   }
+  if (
+    (entry.active || entry.mailbox?.entries.some((input) => input.custody.rpcAccepted)) &&
+    (entry.aliases.size !== previousAliases.size ||
+      [...entry.aliases].some((alias) => !previousAliases.has(alias)))
+  ) {
+    notifyGatewayWorkMetricsChanged(new Set([...previousAliases, ...entry.aliases]));
+  }
 }
 function unindexSessionControllerAliases(entry: SessionControllerEntry, aliases: Set<string>) {
   for (const alias of aliases) {
@@ -387,7 +394,10 @@ export function markReplyOperationExecutionStarted(operation: ReplyOperation): v
     return;
   }
   controllerStorage.executionStartedOperations.add(operation);
-  notifyGatewayWorkMetricsChanged();
+  const entry = controllerStorage.controllerEntryByOperation.get(operation);
+  if (entry) {
+    notifyGatewayWorkMetricsChanged(entry.aliases);
+  }
   // Roster liveness must not wait for transcript preparation or first model activity.
   emitSessionLifecycleEvent({
     sessionKey: operation.key,
@@ -561,7 +571,7 @@ export function clearReplyRunState(params: {
     reason: "reply_operation_ended",
     consumeQueuedTurn: false,
   });
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(entry.aliases);
   notifyReplyRunEnded(entry);
 }
 

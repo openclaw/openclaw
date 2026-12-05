@@ -426,7 +426,10 @@ export class CodexToolTranscriptProjection {
 
   // Preparation can outlive finalization; the projector owns recording after its close guard.
   async prepareNativeToolResultDetails(item: CodexThreadItem | undefined): Promise<unknown> {
-    const preparedDetails = await this.prepareNativeMcpAppResultDetails(item);
+    const preparedDetails =
+      item?.type === "commandExecution" && typeof item.exitCode === "number"
+        ? { exitCode: item.exitCode }
+        : await this.prepareNativeMcpAppResultDetails(item);
     const approvalReviewState = item ? this.approvalReviewsByCallId.get(item.id) : undefined;
     // The terminal tool result is the durable owner for its reviews. Live
     // review events disappear with the run snapshot; details survive history.

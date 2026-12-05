@@ -39,6 +39,7 @@ import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
+  setRpcSourceTerminalProjection,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
 import {
@@ -390,7 +391,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             !lifecycleGeneration ||
             lifecycleGeneration === eventLifecycleGeneration)
         ) {
-          entry.adapter.projectSessionTerminalPending = terminal;
+          setRpcSourceTerminalProjection(entry, terminal);
           entry.adapter.projectSessionTerminalObservedAt = observedAt;
           if (
             definitiveTerminal &&

@@ -1,3 +1,5 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
@@ -78,7 +80,20 @@ export function schedulePluginMaintenance(): void {
             throw new Error("The serving Gateway was not found for plugin reload");
           }
           // The child released its lease; the batch owner verifies its published install hashes.
-          const application = await reload(targets);
+          const application = await reload(targets).catch((error: unknown) => {
+            if (
+              !isGatewayProtocolResponseError(error) ||
+              error.gatewayCode !== "UNAVAILABLE" ||
+              !isRecord(error.details) ||
+              error.details.retryActivation !== true
+            ) {
+              throw error;
+            }
+            // The Gateway only authorizes activation replay after an uncommitted drain timeout
+            // with runtime restoration intact. Retry once with the same install preconditions.
+            getAsyncWorkSignal()?.throwIfAborted();
+            return reload(targets);
+          });
           if (application.restartRequired) {
             throw new Error(
               application.warnings?.join("\n") || "Gateway restart required to load edited code.",

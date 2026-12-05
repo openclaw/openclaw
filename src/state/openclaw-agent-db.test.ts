@@ -84,13 +84,13 @@ import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import {
   createCacheExpiryIndexPhysicalDrift,
   createCanonicalAgentIndexDrift,
+  createCurrentAgentSqliteSchemaShape,
   createTranscriptIdempotencyIndexDrift,
   createUnsafeIndexDrift,
   expectCanonicalAgentIndexRepair,
 } from "./sqlite-index-drift.test-support.js";
 import {
   collectSqliteSchemaShape,
-  createSqliteSchemaShapeFromSql,
   normalizeSqliteSchemaShapeSql,
 } from "./sqlite-schema-shape.test-support.js";
 
@@ -1946,9 +1946,7 @@ it("repairs every missing or drifted canonical agent-state named index", () => {
 
 it("repairs schema-19 additive session-key surfaces before upgrading schema validation", async () => {
   const { options, dbPath } = createDatabaseFixture(materializeV21WorkerAgentDatabase);
-  const expectedShape = createSqliteSchemaShapeFromSql(
-    new URL("./openclaw-agent-schema.sql", import.meta.url),
-  );
+  const expectedShape = createCurrentAgentSqliteSchemaShape();
   const shippedSchema = openRawDatabase(dbPath);
   // Agent migration retains this optional historical index until memory initialization.
   const historicalChunks = collectSqliteSchemaShape(shippedSchema).memory_index_chunks;
