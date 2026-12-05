@@ -166,6 +166,11 @@ export function finalizeUpdatedJob(params: {
       ? resolveForcePreservedOneShotAtMs(job)
       : undefined;
     if (isJobEnabled(nextJob)) {
+      // An ended occurrence releases a fresh attempt on enable; a paused one keeps its deadline.
+      const retained = nextJob.state.forcePreservedNextRunAtMs;
+      if (job.state.oneShotEnded && retained !== undefined) {
+        nextJob.state.forcePreservedNextRunAtMs = Math.max(now, retained);
+      }
       nextJob.state.nextRunAtMs =
         nextJob.state.forcePreservedNextRunAtMs ?? computeJobNextRunAtMs(nextJob, now);
     } else {
