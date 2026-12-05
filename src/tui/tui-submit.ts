@@ -210,5 +210,5 @@ export function createSubmitBurstCoalescer(params: {
     clearFlushTimer();
   };
 
-  return Object.assign(submitBurst, { dispose });
+  return Object.assign(submitBurst, { dispose, flush: flushPending });
 }

@@ -73,6 +73,7 @@ openclaw tui --local
 - When started without `--session`, gateway-mode TUI resumes the last selected session. The gateway, agent, and session scope must match, and that session must still exist. Passing `--session`, `/session`, `/new`, or `/reset` remains explicit.
 - Session details and remembered-session restoration keep the selected agent and exact conversation, even when another agent has the same session name. After reconnecting, metadata from the previous connection is discarded.
 - Bare `global` selects the agent's Home: `agent:<id>:main` in per-sender scope, or `global` in global scope. An explicit `agent:<id>:global` selects that stored conversation when it exists. If an exact history read confirms it is absent, the legacy alias selects the same agent's Home. History errors never select a fallback conversation.
+- Unsent drafts stay with their chat while the TUI is open. Switch back to continue a draft; typing after a picker selection goes to the selected chat.
 - Messages submitted while a new session selection is loading stay in the editor. Press Enter again after it is ready. If history fails to load, retry `/session <key>` or select another session; session-dependent commands also remain unavailable until the selection is ready.
 
 ## Sending + delivery

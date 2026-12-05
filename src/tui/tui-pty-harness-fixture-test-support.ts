@@ -560,7 +560,7 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
             defaultId: "main",
             mainKey: "main",
             scope: "per-sender",
-            agents: [{ id: "main", name: enablePickerFixture ? pickerSessionDisplayName : "Main" }],
+            agents: [{ id: "main", name: enablePickerFixture ? pickerSessionDisplayName : "Main" }, ...(process.env.OPENCLAW_TUI_PTY_DRAFT_AGENT_FIXTURE === "1" ? [{ id: "other", name: "Other agent" }] : [])],
           };
         }
 

@@ -25,12 +25,21 @@ export async function exerciseTuiCommandSurface(
       OPENCLAW_TUI_PTY_COLS: "100",
       OPENCLAW_TUI_PTY_ROWS: "24",
       ...(surface === "slash-commands" ? { OPENCLAW_TUI_PTY_SAFE_THINKING_LABEL: "max" } : {}),
-      ...(surface === "pickers" ? { OPENCLAW_TUI_PTY_PICKER_FIXTURE: "1" } : {}),
+      ...(surface === "pickers"
+        ? {
+            OPENCLAW_TUI_PTY_PICKER_FIXTURE: "1",
+            OPENCLAW_TUI_PTY_SESSION: "agent:main:main",
+            OPENCLAW_TUI_PTY_MAIN_SESSION_KEY: "agent:main:main",
+            OPENCLAW_TUI_PTY_DRAFT_AGENT_FIXTURE: "1",
+          }
+        : {}),
     },
   });
   try {
-    const waitForRows = (predicate: Parameters<typeof waitForSynchronizedFrameRows>[1]) =>
-      waitForSynchronizedFrameRows(fixture.run, predicate, startupTimeoutMs);
+    const waitForRows = (
+      predicate: Parameters<typeof waitForSynchronizedFrameRows>[1],
+      timeoutMs = startupTimeoutMs,
+    ) => waitForSynchronizedFrameRows(fixture.run, predicate, timeoutMs);
     await fixture.run.waitForOutput("local ready", startupTimeoutMs);
     if (surface === "slash-commands") {
       await fixture.run.write("/help\r", { delay: false });
@@ -50,6 +59,7 @@ export async function exerciseTuiCommandSurface(
       return;
     }
     if (surface === "pickers") {
+      await waitForRows((rows) => rows.some((row) => row.trim() === "session agent:main:main"));
       await fixture.run.write("/models\r", { delay: false });
       await fixture.waitForLogEntry((entry) => entry.method === "listModels", signal);
       const pickerRows = await waitForRows((rows) => rows.some((row) => row.includes("Fixture 2")));
@@ -67,7 +77,10 @@ export async function exerciseTuiCommandSurface(
           objectFieldEquals(entry, "model", "fixture-provider/fixture-model-2"),
         signal,
       );
-      await fixture.run.write("/sessions\r", { delay: false });
+      const draft = "only for the original chat";
+      await fixture.run.write(draft, { delay: false });
+      await waitForRows((rows) => rowsInclude(rows, draft));
+      await fixture.run.write("\x10", { delay: false });
       await fixture.waitForLogEntry(
         (entry) => entry.method === "listSessions" && objectFieldEquals(entry, "purpose", "picker"),
         signal,
@@ -80,6 +93,10 @@ export async function exerciseTuiCommandSurface(
           objectFieldEquals(entry, "sessionKey", "agent:main:picker-target"),
         signal,
       );
+      const targetRows = await waitForRows((rows) =>
+        rows.some((row) => row.trim() === "session agent:main:picker-target"),
+      );
+      expect(targetRows.join("\n")).not.toContain(draft);
       await fixture.run.write("picker selection proof\r", { delay: false });
       const sent = await fixture.waitForLogEntry(
         (entry) =>
@@ -89,6 +106,34 @@ export async function exerciseTuiCommandSurface(
       );
       expect(sent.payload).toMatchObject({ sessionKey: "agent:main:picker-target" });
       await waitForRows((rows) => rowsInclude(rows, "PTY_RESPONSE: picker selection proof"));
+      await fixture.run.write("/session main\r", { delay: false });
+      await waitForRows(
+        (rows) =>
+          rows.some((row) => row.trim() === "session agent:main:main") && rowsInclude(rows, draft),
+        4_000,
+      );
+      await fixture.run.write("\x07", { delay: false });
+      await waitForRows((rows) => rowsInclude(rows, "other (Other agent)"), 4_000);
+      await fixture.run.write("\x1b[B\r", { delay: false });
+      const otherRows = await waitForRows(
+        (rows) => rows.some((row) => row.trim() === "session agent:other:main"),
+        4_000,
+      );
+      expect(otherRows.join("\n")).not.toContain(draft);
+      await fixture.run.write("\x07", { delay: false });
+      await waitForRows((rows) => rowsInclude(rows, "main (Picker target)"), 4_000);
+      await fixture.run.write("\r", { delay: false });
+      await waitForRows(
+        (rows) =>
+          rows.some((row) => row.trim() === "session agent:main:main") && rowsInclude(rows, draft),
+        4_000,
+      );
+      await fixture.run.write("\r", { delay: false });
+      const restored = await fixture.waitForLogEntry(
+        (entry) => entry.method === "sendChat" && objectFieldEquals(entry, "message", draft),
+        signal,
+      );
+      expect(restored.payload).toMatchObject({ sessionKey: "agent:main:main" });
       return;
     }
     const initialHistoryLoads = await countHistoryLoads(fixture.logPath);
