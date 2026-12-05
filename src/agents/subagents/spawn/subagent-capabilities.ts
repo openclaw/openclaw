@@ -23,6 +23,7 @@ import {
   normalizeInheritedToolAllowlist,
   normalizeInheritedToolDenylist,
 } from "../../inherited-tool-deny.js";
+import { matchesSubagentChildSessionIdentity } from "../registry/subagent-child-owner-match.js";
 import { getSubagentDepthFromSessionStore } from "./subagent-depth.js";
 import {
   asSessionCapabilityLookup,
@@ -353,9 +354,18 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
       ) ||
       receipt?.sourceSessionKey !== normalizedSessionKey ||
       !receipt.sourceSessionId ||
-      receipt.sourceSessionId !== entry.sessionId ||
       !receipt.oneShotSourceRevision ||
-      receipt.oneShotSourceRevision !== entry.lifecycleRevision ||
+      typeof entry.sessionId !== "string" ||
+      typeof entry.lifecycleRevision !== "string" ||
+      !matchesSubagentChildSessionIdentity(
+        {
+          childSessionIdentity: {
+            sessionId: receipt.sourceSessionId,
+            lifecycleRevision: receipt.oneShotSourceRevision,
+          },
+        },
+        { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision },
+      ) ||
       receipt.targetSessionKey !== spawnedBy ||
       completionOwnerSessionKey !== spawnedBy
     ) {
