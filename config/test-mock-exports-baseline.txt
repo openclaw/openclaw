@@ -227,7 +227,6 @@
 ["extensions/codex/src/app-server/shared-client.test.ts","./auth-bridge.js","f50145ffc491b2948bc2db966db30309ccb18408bb48bdd09cbb66d357ab0eab",1]
 ["extensions/codex/src/app-server/shared-client.test.ts","./auth-profile.js","85b0f6014a037828035e9b1627054bfac9c81252b39fd0f9a9a3a9729cfc7653",1]
 ["extensions/codex/src/app-server/side-question.test-support.ts","./approval-bridge.js","60f465d40ac7a46981c6bb330a387bee912e672faf555b781935ebe0405d8f45",1]
-["extensions/codex/src/app-server/side-question.test-support.ts","./provider-capabilities.js","5a4cab7c87dd7ac3e42b31cf8f902ca72341107a5b9cb5bdcb8d1e13d6121c27",1]
 ["extensions/codex/src/app-server/transport-process-registration.lifecycle.test.ts","./transport-process-containment.js","e75c1c7a80e9952240f6fadb973355bee143537da107bc42390b154540cfdd9a",1]
 ["extensions/codex/src/app-server/transport-process-registration.lifecycle.test.ts","openclaw/plugin-sdk/plugin-state-store-runtime","7610eb319ea9538f66a1d484ed4ad0455b48eaf15ba29b3185fd28f4d0f1dda3",1]
 ["extensions/codex/src/app-server/transport-stdio.test.ts","./transport-process-registration.js","5afee5b5c13e9f2c170805d484094fbc077d172ef983ed0e483773e6a279170a",1]

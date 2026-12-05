@@ -21,16 +21,10 @@ export async function withSettledLocalWorkspaceProjectionPath<T>(
     { context, current: true },
   );
   params.assertCurrent?.();
-  if (!reply) {
-    if (params.requireProjection) {
-      throw new Error("Managed sandbox projection is missing; preserve its stopped custody.");
-    }
-    return await operation();
-  }
-  if (!reply.ok || reply.type !== "localWorkspace.byProjectionPath") {
+  if (reply && (!reply.ok || reply.type !== "localWorkspace.byProjectionPath")) {
     throw new Error("Unexpected local workspace projection lookup.");
   }
-  if (!reply.projection) {
+  if (!reply?.projection) {
     if (params.requireProjection) {
       throw new Error("Managed sandbox projection is missing; preserve its stopped custody.");
     }
