@@ -350,15 +350,15 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     const filename = `${"x".repeat(235)}/${"y".repeat(235)}/server.py`;
     const tail = Array<string>(60).fill("go");
     await append("log", "log-hit", `${polls}${"🚀".repeat(18)} ${filename} ${tail.join(" ")}`);
-    for (const [query, match, expected] of [
-      [filename, "exact", filename],
-      ["server.p", "prefix", "server.py"],
-      [tail.join("."), "exact", "go go"],
+    for (const [query, options, expected] of [
+      [filename, {}, filename],
+      ["server.p", { match: "prefix" }, "server.py"],
+      [tail.join("."), {}, "go go"],
     ] as const) {
       const { hits } = await search(query, {
         sessionId: "log",
         includeMatchLines: true,
-        match,
+        ...options,
       });
       expect(hits).toMatchObject([
         {
