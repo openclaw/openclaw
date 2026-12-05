@@ -28,7 +28,7 @@ export function createChatPageDropIndicator(
   },
 ) {
   const [indicator, setIndicator] = createSignal<DropIndicator | null>(null);
-  let dragDepth = 0;
+  let entered: EventTarget | null = null;
 
   // Admit the composer in capture before a native/rich field inserts text/plain;
   // pane splitting stays in bubble so nested widgets can claim their own drops.
@@ -41,7 +41,7 @@ export function createChatPageDropIndicator(
     const target = event.target instanceof Element ? event.target : null;
     const pane = target?.closest<ChatPaneElement>("openclaw-chat-pane, [data-unbound-pane-id]");
     const composer = capture ? target?.closest(".agent-chat__input--chat") : undefined;
-    const input = capture ? pane?.composerElement : undefined;
+    const input = composer ? pane?.composerElement : undefined;
     if (capture) {
       if (!input || !composer?.contains(input)) {
         return;
@@ -58,13 +58,13 @@ export function createChatPageDropIndicator(
     if (over || capture) {
       transfer.dropEffect = editable ? "copy" : "none";
     }
+    const paneId = pane?.paneId ?? pane?.dataset.unboundPaneId;
+    const { clientX: x, clientY: y } = event;
     if (pane && host.contains(pane) && editable) {
-      const paneId = pane.paneId ?? pane.dataset.unboundPaneId;
       if (over && paneId) {
-        preview({ pane, paneId, x: event.clientX, y: event.clientY, composer });
+        preview({ pane, paneId, x, y, composer });
         return;
       }
-      clear();
       const key = !over && readSessionDragData(transfer);
       if (key && input) {
         appendReference(input, key, transfer);
@@ -72,12 +72,11 @@ export function createChatPageDropIndicator(
         options.applySessionDrop(
           key,
           paneId,
-          resolveSplitDropZone(pane.getBoundingClientRect(), event.clientX, event.clientY),
+          resolveSplitDropZone(pane.getBoundingClientRect(), x, y),
         );
       }
-    } else {
-      clear();
     }
+    clear();
   }
 
   function appendReference(input: HTMLTextAreaElement, key: string, transfer: DataTransfer) {
@@ -110,18 +109,8 @@ export function createChatPageDropIndicator(
     });
   }
 
-  const depth = (event: DragEvent) => {
-    if (!sessionDragActive(event.dataTransfer)) {
-      return;
-    }
-    dragDepth += event.type === "dragenter" ? 1 : -1;
-    if (dragDepth <= 0) {
-      clear();
-    }
-  };
-
   const clear = () => {
-    dragDepth = 0;
+    entered = null;
     cancelLayout(setIndicator);
     setIndicator(null);
   };
@@ -131,9 +120,27 @@ export function createChatPageDropIndicator(
     const stop = [
       listen(host, "dragover", composerDrag, true),
       listen(host, "drop", composerDrag, true),
-      listen(host, "dragenter", depth),
       listen(host, "dragover", drag),
-      listen(host, "dragleave", depth),
+      // Native dragging enters the next child before leaving the old one. Safari 26.2
+      // omits relatedTarget, so only a leave from the last entered target ends the preview.
+      listen(
+        host,
+        "dragenter",
+        (event) => {
+          entered = event.target;
+        },
+        true,
+      ),
+      listen(
+        host,
+        "dragleave",
+        (event) => {
+          if (event.target === entered) {
+            clear();
+          }
+        },
+        true,
+      ),
       listen(host, "drop", drag),
       listen(window, "dragend", clear),
     ];

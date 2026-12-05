@@ -27,7 +27,7 @@ export function mountReferenceComposerEditor(
     !forTransfer &&
     !people.length &&
     !readComposerSkillReferences(input.value, editingAt).length &&
-    !sessionLinkDecorations(input.value, application?.basePath ?? "").size
+    !sessionLinkDecorations(input.value, application?.basePath ?? "")?.size
   ) {
     return undefined;
   }

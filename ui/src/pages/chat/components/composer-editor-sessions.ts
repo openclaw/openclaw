@@ -9,6 +9,8 @@ import { composerAtomicEditing } from "./composer-editor-atomic.ts";
 // Escaped punctuation in a sidebar title is literal, never a second link.
 const namedLink = /\[((?:\\[^\r\n]|[^[\]\\\r\n])+)\]\((\/[^()<\s?]*\?session=[^()<>\s&#]+)\)/gu;
 
+const sessionMarker = "/chat?session=";
+
 class SessionChip extends WidgetType {
   constructor(readonly title: string) {
     super();
@@ -30,8 +32,8 @@ class SessionChip extends WidgetType {
 }
 
 export function sessionLinkDecorations(text: string, basePath: string) {
-  if (!text.includes("/chat?session=")) {
-    return Decoration.none;
+  if (!text.includes(sessionMarker)) {
+    return null;
   }
   const prefix = pathForRoute("chat", basePath) + "?session=";
   const code = findMarkdownCodeRegions(text);
@@ -63,17 +65,33 @@ export function composerSessionExtension(input: HTMLTextAreaElement, basePath: s
       if (!tr.docChanged) {
         return previous;
       }
+      // No marker means only a changed span (including its boundaries) can introduce one.
+      // A marker inside a fence still needs a full parse when another line changes.
+      if (previous === null) {
+        let found = false;
+        tr.changes.iterChangedRanges((_from, _to, start, end) => {
+          found ||= tr.newDoc
+            .sliceString(
+              Math.max(0, start - sessionMarker.length + 1),
+              end + sessionMarker.length - 1,
+            )
+            .includes(sessionMarker);
+        });
+        if (!found) {
+          return null;
+        }
+      }
       return sessionLinkDecorations(tr.newDoc.toString(), basePath);
     },
     provide: (field) => [
-      EditorView.decorations.from(field),
-      EditorView.atomicRanges.of((view) => view.state.field(field)),
+      EditorView.decorations.from(field, (value) => value ?? Decoration.none),
+      EditorView.atomicRanges.of((view) => view.state.field(field) ?? Decoration.none),
     ],
   });
   return [
     ranges,
     composerAtomicEditing(
-      (state) => state.field(ranges),
+      (state) => state.field(ranges) ?? Decoration.none,
       undefined,
       undefined,
       () => !input.disabled && !input.readOnly,

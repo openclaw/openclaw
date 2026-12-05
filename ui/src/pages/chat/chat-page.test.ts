@@ -700,9 +700,21 @@ describe("chat page split layout host", () => {
       frame = callback;
       return 1;
     });
+    dispatchSessionDrag(bound, "dragenter", 300);
     dispatchSessionDrag(bound, "dragover", 300);
     frame?.(0);
+    const overlay = () => page.querySelector(".chat-split-view__drop-indicator");
+    await vi.waitFor(() => expect(overlay()).not.toBeNull());
     const target = unbound;
+    // Safari 26.2 reports no relatedTarget when the drag crosses pane children.
+    dispatchSessionDrag(target, "dragenter", 100);
+    dispatchSessionDrag(bound, "dragleave", 100);
+    await settleChatPage(page);
+    expect(overlay()).not.toBeNull();
+    dispatchSessionDrag(target, "dragleave", 100);
+    await settleChatPage(page);
+    expect(overlay()).toBeNull();
+    dispatchSessionDrag(target, "dragenter", 100);
     dispatchSessionDrag(target, "dragover", 100);
     frame?.(0);
     dispatchSessionDrag(target, "drop", 100);
