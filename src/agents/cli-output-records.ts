@@ -570,24 +570,31 @@ export function parseClaudeCliJsonlResult(params: {
     // Tool-only turns may have an empty result and still carry continuity and usage.
     text = unwrapNestedCliResultText(params.parsed.result).trim();
   }
+  const childReceipt = isClaudeStreamJsonDialect(params)
+    ? params.parsed.openclaw_child_runs
+    : undefined;
   return {
     text,
     sessionId: params.sessionId,
     usage: params.usage,
-    ...(Array.isArray(params.parsed.openclaw_child_runs) && isClaudeStreamJsonDialect(params)
+    ...(isRecord(childReceipt) && Array.isArray(childReceipt.runs)
       ? {
-          childRuns: params.parsed.openclaw_child_runs
-            .slice(0, 129)
-            .map((run: unknown): [string, string] | null =>
-              Array.isArray(run) &&
-              run.length === 2 &&
-              typeof run[0] === "string" &&
-              typeof run[1] === "string" &&
-              /^[a-zA-Z0-9_-]{1,128}$/.test(run[0]) &&
-              /^[a-zA-Z0-9_-]{1,128}$/.test(run[1])
-                ? [run[0], run[1]]
-                : null,
-            ),
+          childRuns: {
+            nativeSessionId:
+              typeof childReceipt.session_id === "string" ? childReceipt.session_id : undefined,
+            runs: childReceipt.runs
+              .slice(0, 129)
+              .map((run: unknown): [string, string] | null =>
+                Array.isArray(run) &&
+                run.length === 2 &&
+                typeof run[0] === "string" &&
+                typeof run[1] === "string" &&
+                /^[a-zA-Z0-9_-]{1,128}$/.test(run[0]) &&
+                /^[a-zA-Z0-9_-]{1,128}$/.test(run[1])
+                  ? [run[0], run[1]]
+                  : null,
+              ),
+          },
         }
       : {}),
     ...(errorText ? { errorText, ...(terminalFailure ? { terminalFailure } : {}) } : {}),

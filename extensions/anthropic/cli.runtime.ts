@@ -44,7 +44,7 @@ type ClaudeCliTurn = {
   // These receipts belong to one host turn, not to the warm process.
   promptIds: Set<string>;
   childLaunches: Map<string, string>;
-  childRuns: Array<{ agentId: string; promptId?: string; runId?: string; completed?: boolean }>;
+  childRuns: Map<string, { agentId: string; promptId?: string; completed?: boolean }>;
   foregroundTaskIds: Set<string>;
   foregroundBashToolUseIds: Set<string>;
   pendingBackgroundTaskIds: Set<string>;
@@ -384,6 +384,12 @@ async function emitHeldInterimResult(turn: ClaudeCliTurn) {
   }
 }
 
+function childRunKey(message: Record<string, unknown>, taskId: string) {
+  return typeof message.run_id === "string" && message.run_id
+    ? `run:${message.run_id}`
+    : `task:${taskId}`;
+}
+
 async function acceptMessage(session: ClaudeCliSession, message: Record<string, unknown>) {
   if (message.type === "system" && message.subtype === "init") {
     const openClawServer = Array.isArray(message.mcp_servers)
@@ -491,16 +497,17 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     message.subtype === "task_started" &&
     message.task_type === "local_agent" &&
     taskId &&
-    turn.childRuns.length <= 128
+    turn.childRuns.size <= 128
   ) {
     const toolId = message.tool_use_id;
     const promptId = typeof toolId === "string" ? turn.childLaunches.get(toolId) : undefined;
     // A current approved launch can resume a task whose notification owner is an earlier input.
     if (promptId || session.taskOwners.get(taskId) === turn.inputUuid) {
-      turn.childRuns.push({
+      // A task may be resumed. Only its native run (not its latest notification) owns this receipt.
+      const key = childRunKey(message, taskId);
+      turn.childRuns.set(key, {
         agentId: taskId,
-        promptId,
-        runId: typeof message.run_id === "string" ? message.run_id : undefined,
+        promptId: turn.childRuns.has(key) ? undefined : promptId,
       });
     }
     if (typeof toolId === "string") {
@@ -539,10 +546,8 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     turn.taskNotifications.set(replayedTaskId, "replayed");
   }
   if (message.type === "system" && message.subtype === "task_notification" && taskId) {
-    const run = turn.childRuns.find(
-      (r) => !r.completed && r.agentId === taskId && r.runId === message.run_id,
-    );
-    if (run && message.status === "completed") {
+    const run = turn.childRuns.get(childRunKey(message, taskId));
+    if (run?.agentId === taskId && message.status === "completed") {
       run.completed = true;
     }
     if (message.status === "stopped" || parentRuns) {
@@ -695,7 +700,7 @@ export async function* executeClaudeCli(
     interrupted: false,
     promptIds: new Set(),
     childLaunches: new Map(),
-    childRuns: [],
+    childRuns: new Map(),
     foregroundTaskIds: new Set(),
     foregroundBashToolUseIds: new Set(),
     pendingBackgroundTaskIds: new Set(),
@@ -828,17 +833,19 @@ export async function* executeClaudeCli(
       }
       // Replace a similarly named native field. An approved launch without a matching start
       // cannot silently turn the other children's subtotal into an exact price.
-      const runs = turn.childRuns.map((r) =>
-        r.completed && r.promptId && record.session_id === session.nativeSessionId
-          ? [r.agentId, r.promptId]
-          : null,
+      const runs = Array.from(turn.childRuns.values(), (r) =>
+        r.completed && r.promptId ? [r.agentId, r.promptId] : null,
       );
       if (turn.childLaunches.size) {
         runs.push(null);
       }
       yield {
         ...record,
-        openclaw_child_runs: !record.openclaw_interim_result && runs.length ? runs : undefined,
+        // Only init identifies the actual project transcript (the input may identify a fork parent).
+        openclaw_child_runs:
+          !record.openclaw_interim_result && runs.length
+            ? { session_id: session.nativeSessionId, runs }
+            : undefined,
       };
     }
     await startup;

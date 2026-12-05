@@ -2,6 +2,7 @@ import path from "node:path";
 import { assertNoSymlinkParents } from "@openclaw/fs-safe/advanced";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { z } from "zod";
 import { root } from "../../infra/fs-safe.js";
 import type { CliOutput } from "../cli-output-contracts.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "../command/claude-cli-project-dir.js";
@@ -9,8 +10,7 @@ import { normalizeUsage, type NormalizedUsage } from "../usage.js";
 
 /** Only a local, provider-owned terminal receipt can select a child file. Never follow a path from a hook. */
 export async function readClaudeChildUsage(
-  runs: NonNullable<CliOutput["childRuns"]>,
-  sessionId: string | undefined,
+  { nativeSessionId: sessionId, runs }: NonNullable<CliOutput["childRuns"]>,
   project: Parameters<typeof resolveClaudeCliProjectDirForWorkspace>[0],
 ) {
   const calls: { model: string; usage: NormalizedUsage }[] = [];
@@ -49,6 +49,18 @@ export async function readClaudeChildUsage(
         continue;
       }
       budget -= file.buffer.length;
+      // Validate the native file envelope before following links or interpreting usage.
+      const row = z.object({
+        sessionId: z.literal(sessionId),
+        agentId: z.literal(agent),
+        isSidechain: z.literal(true),
+        uuid: z.string(),
+        type: z.string(),
+        parentUuid: z.string().nullish(),
+        promptId: z.string().optional(),
+        requestId: z.unknown().optional(),
+        message: z.unknown().optional(),
+      });
       const ancestry = new Map<string, string>();
       for (let start = 0, lines = 0; start < file.buffer.length; lines++) {
         if (lines >= 50000) {
@@ -61,19 +73,16 @@ export async function readClaudeChildUsage(
         if (!line) {
           continue;
         }
-        const r = safeParseJsonRecord(line);
-        if (!r) {
+        const raw = safeParseJsonRecord(line);
+        if (!raw) {
           incomplete = true;
           continue;
         }
-        if (
-          r.agentId !== agent ||
-          r.sessionId !== sessionId ||
-          r.isSidechain !== true ||
-          typeof r.uuid !== "string"
-        ) {
+        const decoded = row.safeParse(raw);
+        if (!decoded.success) {
           continue;
         }
+        const r = decoded.data;
         // A resumed file contains older invocations. Follow only descendants of this turn's prompt.
         const prompt =
           r.type === "user" && typeof r.promptId === "string"

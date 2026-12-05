@@ -104,12 +104,14 @@ it("prices only the current child invocation and retains the subtotal if another
     { type: "user", uuid: "now", promptId: "current" },
     call("new-call", "now"),
     call("new-call", "now"),
+    // Even a matching parent UUID, prompt and agent cannot authorize another native transcript.
+    { ...call("foreign-call", "now"), sessionId: "other", promptId: "current" },
   ];
   writeFileSync(
     path.join(dir, "agent-worker.jsonl"),
     rows
       .map((row) =>
-        JSON.stringify({ ...row, agentId: "worker", sessionId: "native", isSidechain: true }),
+        JSON.stringify({ agentId: "worker", sessionId: "native", isSidechain: true, ...row }),
       )
       .join("\n"),
   );
@@ -130,8 +132,7 @@ it("prices only the current child invocation and retains the subtotal if another
   };
   for (const missing of [false, true]) {
     const childUsage = await readClaudeChildUsage(
-      [["worker", "current"], ...(missing ? [null] : [])],
-      "native",
+      { nativeSessionId: "native", runs: [["worker", "current"], ...(missing ? [null] : [])] },
       project,
     );
     const { usage, costUsd } = await buildCliAssistantTranscriptUsage({

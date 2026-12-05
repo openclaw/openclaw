@@ -598,13 +598,13 @@ async function runPreparedCliAgentOwned(
             );
         let childUsage: Awaited<ReturnType<typeof readClaudeChildUsage>> | undefined;
         if (
-          output.childRuns?.length &&
+          output.childRuns?.runs.length &&
           context.executionTarget.kind === "plugin" &&
           context.backendResolved.pluginId === "anthropic" &&
           context.backendResolved.id === "claude-cli"
         ) {
           const { env } = resolveCliChildEnv(context.preparedBackend, params);
-          childUsage = await readClaudeChildUsage(output.childRuns, output.sessionId, {
+          childUsage = await readClaudeChildUsage(output.childRuns, {
             workspaceDir: context.cwd ?? context.workspaceDir,
             homeDir: env.HOME,
             configDir: env.CLAUDE_CONFIG_DIR,

@@ -64,7 +64,7 @@ export type CliOutput = {
    */
   diagnosticUsage?: CliUsage;
   /** Native child and prompt IDs; a null receipt means the child could not be measured. */
-  childRuns?: Array<[string, string] | null>;
+  childRuns?: { nativeSessionId?: string; runs: Array<[string, string] | null> };
   toolSummary?: ToolSummaryTrace;
   /** Completed native compactions this run observed, with the latest one's sizes. */
   nativeCompaction?: {
