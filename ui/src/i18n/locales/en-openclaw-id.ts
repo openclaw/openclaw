@@ -61,7 +61,8 @@ const enOpenClawId = {
     error_signIn: "Sign-in with OpenClaw ID didn’t finish. You can start sign-in again.",
     error_linkCode:
       "Could not prepare setup automatically. Get a link code from Add a claw and paste it below.",
-    error_devices: "Could not load your devices. Close this dialog and try again.",
+    error_devices:
+      "OpenClaw couldn’t load your signed-in devices. Close and reopen Signed-in devices to try again.",
     error_remove:
       "Could not confirm that access was removed. Check Signed-in devices before trying again.",
     error_approval:
