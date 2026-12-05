@@ -193,8 +193,11 @@ function resolveYieldWaitingChild(
         ? owesRequesterCompletion(child)
           ? resolveSubagentYieldWaitSource(child, visited)
           : undefined
-        : owesRequesterCompletion(child) &&
-            (isSubagentRunLive(child) || child.execution.status === "terminal")
+        : // A row kept running across a graceful restart settles itself and wakes this requester.
+          owesRequesterCompletion(child) &&
+            (isSubagentRunLive(child) ||
+              child.execution.status === "running" ||
+              child.execution.status === "terminal")
           ? "waiting"
           : "resume";
     // Stopped descendants need root reconciliation, even beside a surviving wait.
