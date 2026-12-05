@@ -189,7 +189,7 @@ describe("qa cli registration", () => {
     runQaProfileCommand.mockRejectedValueOnce(new Error(message));
 
     await expectQaFailure(
-      ["run", "--qa-profile", "smoke-ci", "--output-dir", "/tmp/qa-out", "--scenario"],
+      ["run", "--qa-profile", "smoke-ci", "--output-dir", "/tmp/qa-out"],
       message,
     );
   });
