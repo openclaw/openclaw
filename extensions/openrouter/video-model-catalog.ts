@@ -39,8 +39,13 @@ type OpenRouterVideoModelCatalogCapabilities = VideoGenerationProviderCapabiliti
 type OpenRouterVideoRequestConfig = Parameters<typeof sanitizeConfiguredModelProviderRequest>[0];
 
 function normalizeNumberArray(value: unknown): number[] {
+  // OpenRouter reports "any duration" as -1 for some models; the runtime resolver drops
+  // non-positive values, so the catalog must not carry them either.
   return Array.isArray(value)
-    ? value.filter((entry): entry is number => typeof entry === "number" && Number.isFinite(entry))
+    ? value.filter(
+        (entry): entry is number =>
+          typeof entry === "number" && Number.isFinite(entry) && entry > 0,
+      )
     : [];
 }
 
