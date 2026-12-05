@@ -49,6 +49,7 @@ import type {
   ChannelIngressQueueClaim,
   ChannelIngressQueueRecord,
 } from "./ingress-queue.types.js";
+import { bindIngressReplyHandoff } from "./ingress-reply-handoff.js";
 import {
   createIngressRetryPolicy,
   type IngressNonRetryableFailure,
@@ -467,6 +468,21 @@ export function createChannelIngressDrainOwner<
     activeByClaim.set(activeClaimKey(claim), state);
     laneOwnerByKey.set(laneKey, state);
     const lifecycle = createLifecycle(state);
+    bindIngressReplyHandoff(claim, lifecycle.abortSignal, {
+      assertPending: () => {
+        lifecycle.abortSignal.throwIfAborted();
+        if (!isPreAdoptionState(state) || state.settlement) {
+          throw new IngressAdoptionLostError("reclaimed");
+        }
+      },
+      transferred: () => {
+        // Native COMMIT retired the claim. Later channel adoption still settles
+        // its own dedupe/participants but must not issue a second tombstone.
+        state.phase = "settled";
+        retry.clear(claim.id);
+        removeActive(state);
+      },
+    });
     if (!ready) {
       armStallWatchdog(state);
     }

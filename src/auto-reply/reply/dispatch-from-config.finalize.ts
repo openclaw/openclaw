@@ -187,14 +187,24 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       if (getReplyPayloadMetadata(reply)?.pendingFinalDeliveryCompletion) {
         setReplyPayloadMetadata(reply, { pendingFinalDeliveryCleanup: {} });
       }
-      const adopt = state.params.replyOptions?.turnAdoptionLifecycle?.onAdopted;
+      const lifecycle = state.params.replyOptions?.turnAdoptionLifecycle;
       if (
-        adopt &&
+        lifecycle?.singleReplyIngress &&
+        ctx.OriginatingTo &&
         state.resolvedCommandReply &&
+        !queueAdmission &&
+        !isPolicyDrop() &&
         replies.length === 1 &&
         !state.turnAdoptionState?.adopted
       ) {
-        setReplyPayloadMetadata(reply, { onCommandReplyQueued: adopt });
+        setReplyPayloadMetadata(reply, {
+          commandReplyIngress: {
+            ...lifecycle.singleReplyIngress,
+            to: ctx.OriginatingTo,
+            abortSignal: lifecycle.abortSignal,
+            onAdopted: lifecycle.onAdopted,
+          },
+        });
       }
       const shouldAttachDeferredText = deferFinalTtsText && isReplyPayloadTerminalContent(reply);
       const finalReply = await state.sendFinalPayload(reply, {

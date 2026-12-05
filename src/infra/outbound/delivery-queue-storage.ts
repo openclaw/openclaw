@@ -1,3 +1,5 @@
+import { invalidateChannelIngressHealth } from "../../channels/message/ingress-queue-health-cache.js";
+import type { IngressReplyHandoff } from "../../channels/message/ingress-reply-handoff.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 // Delivery queue storage persists replayable outbound send intents and tracks
 // platform-send recovery state in the shared SQLite queue.
@@ -24,6 +26,7 @@ import {
   observeSqliteWorkerCommittedFacts,
 } from "../sqlite-worker-operation-admission.js";
 import type { SqliteWorkerOperationSettlement } from "../sqlite-worker-operation-settlement.js";
+import { createSqliteWorkerWriteAdmission } from "../sqlite-worker-store.js";
 import { OutboundDeliveryError, PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import { failPendingDelivery } from "./delivery-queue-ack.js";
 import { collectEntrySpoolPaths } from "./delivery-queue-media-spool.js";
@@ -134,6 +137,7 @@ function createQueuedDelivery(
 async function enqueueQueuedDelivery(
   input: DeliveryQueueWorkerOperations["deliveryQueue.enqueue"]["input"],
   context: DeliveryQueueStateContext,
+  ingress?: IngressReplyHandoff,
 ) {
   let settlement: Promise<SqliteWorkerOperationSettlement> | undefined;
   let result: DeliveryQueueWorkerOperations["deliveryQueue.enqueue"]["output"];
@@ -148,14 +152,25 @@ async function enqueueQueuedDelivery(
       {
         createAdmission: (retained) => {
           settlement = retained.settled;
-          // This operation observes native settlement; it grants no additional authority.
-          const admission = createSqliteWorkerOperationAdmission(() => {
-            throw new Error("Delivery enqueue does not request host transaction admission");
+          // A paired write honors ingress cancellation through its normal commit grant.
+          const owner = ingress
+            ? createSqliteWorkerWriteAdmission(ingress.assertCurrent, [
+                context.workerContext.admission.databasePath,
+              ])(retained)
+            : {
+                nativeLocations: [],
+                admission: createSqliteWorkerOperationAdmission(() => {
+                  throw new Error("Delivery enqueue does not request host transaction admission");
+                }),
+              };
+          observeSqliteWorkerCommittedFacts(owner.admission, () => {
+            if (ingress) {
+              invalidateChannelIngressHealth(context.workerContext);
+              ingress.transferred();
+            }
+            notifyOutboundDeliveryEnqueued(context.stateDir);
           });
-          observeSqliteWorkerCommittedFacts(admission, () =>
-            notifyOutboundDeliveryEnqueued(context.stateDir),
-          );
-          return { nativeLocations: [], admission };
+          return owner;
         },
       },
     );
@@ -198,6 +213,7 @@ export async function enqueueDelivery(
   stateDir?: string,
   mediaStageId?: string,
   context?: DeliveryQueueStateContext,
+  ingress?: IngressReplyHandoff,
 ): Promise<string> {
   const captured = context ?? captureDeliveryQueueStateContext(stateDir);
   const id = generateSecureUuid();
@@ -207,8 +223,14 @@ export async function enqueueDelivery(
     params.deliveryCompletion !== undefined || params.completionRetention !== undefined,
   );
   const result = await enqueueQueuedDelivery(
-    { kind: "random", entryJson: JSON.stringify(entry), mediaStageId },
+    {
+      entryJson: JSON.stringify(entry),
+      ...(ingress
+        ? { kind: "command-reply" as const, ingress: ingress.claim }
+        : { kind: "random" as const, mediaStageId }),
+    },
     captured,
+    ingress,
   );
   if (result === "existing") {
     throw new Error(`Delivery queue entry already exists: ${OUTBOUND_DELIVERY_QUEUE_NAME}/${id}`);

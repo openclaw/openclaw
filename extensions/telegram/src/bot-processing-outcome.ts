@@ -25,6 +25,7 @@ type TelegramSpooledReplayLifecycle = Omit<
 };
 
 type TelegramSpooledReplayFrame = {
+  update: object;
   deferredWork?: TelegramSpooledReplayDeferredParticipant;
   lifecycle?: TelegramSpooledReplayLifecycle;
 };
@@ -254,7 +255,7 @@ export async function runWithTelegramSpooledReplayUpdate<T>(
   fn: () => Promise<T>,
   lifecycle?: TelegramSpooledReplayLifecycle,
 ): Promise<{ value: T; deferredWork?: TelegramSpooledReplayDeferredParticipant }> {
-  const frame: TelegramSpooledReplayFrame = lifecycle ? { lifecycle } : {};
+  const frame: TelegramSpooledReplayFrame = { update, lifecycle };
   telegramSpooledReplayUpdates.add(update);
   try {
     const value = await telegramSpooledReplayFrames.run(frame, fn);
@@ -265,8 +266,11 @@ export async function runWithTelegramSpooledReplayUpdate<T>(
 }
 
 /** Drain lifecycle for the active spooled-replay ALS frame, if any. */
-export function getTelegramSpooledReplayLifecycle(): TelegramSpooledReplayLifecycle | undefined {
-  return telegramSpooledReplayFrames.getStore()?.lifecycle;
+export function getTelegramSpooledReplayLifecycle(
+  update?: object,
+): TelegramSpooledReplayLifecycle | undefined {
+  const frame = telegramSpooledReplayFrames.getStore();
+  return !update || frame?.update === update ? frame?.lifecycle : undefined;
 }
 
 export function isTelegramSpooledReplayUpdate(update: unknown): boolean {

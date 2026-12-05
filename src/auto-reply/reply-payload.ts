@@ -8,6 +8,7 @@ import type { FailoverReason } from "../agents/failover/signal.js";
 import type { ProgressContinuationCapability } from "../channels/progress-continuation.js";
 import type { ReplyToMode } from "../config/types.base.js";
 import type { AgentAssistantSourceReceipt } from "../infra/agent-events.types.js";
+import type { OutboundDeliveryFormattingOptions } from "../infra/outbound/formatting.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
 import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -244,6 +245,11 @@ export type SessionWriterDeliveryAuthority = {
   storePath?: string;
 };
 
+export type SingleReplyIngress = {
+  signal: AbortSignal;
+  isSinglePage: (text: string, formatting?: OutboundDeliveryFormattingOptions) => boolean;
+};
+
 export type ReplyPayloadMetadata = {
   /** The notice owner has replaced raw classified failure text with its presentation. */
   providerNoticeRendered?: true;
@@ -295,7 +301,11 @@ export type ReplyPayloadMetadata = {
   /** The command owner produced this terminal reply without starting an agent run. */
   commandReply?: true;
   /** Retire the command input only once recovery owns its complete text reply. */
-  onCommandReplyQueued?: () => void | Promise<void>;
+  commandReplyIngress?: SingleReplyIngress & {
+    to: string;
+    abortSignal?: AbortSignal;
+    onAdopted: () => void | Promise<void>;
+  };
   /** Inline acknowledgements accompany a model turn and do not own another command input. */
   inlineCommandReply?: true;
   /** A status or fast approval exchange belongs in history, not model context. */

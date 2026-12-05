@@ -2,6 +2,7 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createChannelIngressQueue } from "../../channels/message/ingress-queue.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -12,10 +13,13 @@ import {
   getDeliveryQueueEntryStatus,
   seedDeliveryQueueEntry,
 } from "../delivery-queue-sqlite.test-support.js";
+import { executeDeliveryQueueOperation } from "../delivery-queue-worker-store.js";
+import { createSqliteWorkerWriteAdmission } from "../sqlite-worker-store.js";
 import { createDeliveryQueueMediaRetention } from "./delivery-queue-media-staging.js";
 import {
   DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME as MEDIA_STAGE_QUEUE,
   LEGACY_OUTBOUND_DELIVERY_QUEUE_NAME as LEGACY_QUEUE,
+  OUTBOUND_DELIVERY_QUEUE_NAME,
   OUTBOUND_DELIVERY_PREPARATION_QUEUE_NAME as PREPARATION_QUEUE,
 } from "./delivery-queue-namespaces.js";
 import {
@@ -26,6 +30,7 @@ import {
 import type { StableDeliveryPreparation } from "./delivery-queue-storage.types.js";
 import { holdEnqueueReply } from "./delivery-queue-worker-reply.test-support.js";
 import { installDeliveryQueueTmpDirHooks, readQueuedEntry } from "./delivery-queue.test-helpers.js";
+import { createUnmodifiedPreparedOutboundBatch } from "./prepared-batch.js";
 
 const payload = { channel: "matrix", to: "!synthetic:example", payloads: [{ text: "original" }] };
 
@@ -110,6 +115,73 @@ describe("outbound enqueue worker", () => {
       await enqueue;
       reply.restore();
     }
+  });
+
+  it("publishes the prepared reply and completes only its current input claim in one commit", async () => {
+    const stateDir = fixtures.tmpDir();
+    const channel = "telegram",
+      accountId = "bot",
+      id = "command";
+    const queue = createChannelIngressQueue({ channelId: channel, accountId, stateDir });
+    await queue.enqueue(id, { text: "/model next" });
+    const original = (await queue.claim(id))!;
+    await queue.release(original, { recordAttempt: false });
+    const current = (await queue.claim(id))!;
+    const entry = {
+      id: "answer",
+      channel,
+      accountId,
+      to: "123",
+      retryAmbiguousFinalText: true,
+      preparedBatch: createUnmodifiedPreparedOutboundBatch([{ text: "Model set." }]),
+      enqueuedAt: 1,
+      retryCount: 0,
+      attemptCount: 0,
+    };
+    const context = captureDeliveryQueueStateContext(stateDir);
+    const rejectedCommit = vi.fn();
+    const publish = (token: string, cancelBeforeCommit = false) =>
+      executeDeliveryQueueOperation(
+        context,
+        stateDir,
+        {
+          type: "deliveryQueue.enqueue",
+          input: {
+            kind: "command-reply",
+            entryJson: JSON.stringify(entry),
+            ingress: { id, token },
+          },
+        },
+        {
+          createAdmission: createSqliteWorkerWriteAdmission(
+            ({ stage }) => {
+              if (stage === "commit" && cancelBeforeCommit) {
+                rejectedCommit();
+                throw new Error("Ingress cancelled before commit");
+              }
+            },
+            [context.workerContext.admission.databasePath],
+          ),
+        },
+      );
+
+    // The insert runs before claim completion. A lost token must roll it back,
+    // leaving exactly the newer owner able to replay the command.
+    expect(await publish(original.claim.token)).toMatchObject({ status: "not-published" });
+    expect(status(OUTBOUND_DELIVERY_QUEUE_NAME, entry.id)).toBeUndefined();
+    // Cancellation at the commit grant rolls back *both* staged writes.
+    expect(await publish(current.claim.token, true)).toMatchObject({ status: "not-published" });
+    expect(rejectedCommit).toHaveBeenCalledOnce();
+    expect(status(OUTBOUND_DELIVERY_QUEUE_NAME, entry.id)).toBeUndefined();
+    expect(await queue.listClaims()).toMatchObject([{ id, claim: { token: current.claim.token } }]);
+
+    expect(await publish(current.claim.token)).toBe("created");
+    expect(await queue.enqueue(id, {})).toMatchObject({ kind: "completed" });
+    const stored = readQueuedEntry(stateDir, entry.id);
+    expect(JSON.stringify(stored)).not.toContain(current.claim.token);
+    expect(stored.preparedBatch).toMatchObject({
+      entries: [{ payload: { text: "Model set." } }],
+    });
   });
 
   it("admits a cold enqueue without host data SQL", async () => {

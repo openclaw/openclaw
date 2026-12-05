@@ -2,6 +2,7 @@ import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error
 // Owns durable queue admission and hands stable custody to the execution loop.
 import { getReplyPayloadMetadata, readAskUserQuestionId } from "../../auto-reply/reply-payload.js";
 import { deriveDurableFinalDeliveryRequirementsForBatch } from "../../channels/message/capabilities.js";
+import { resolveIngressReplyHandoff } from "../../channels/message/ingress-reply-handoff.js";
 import { createRenderedMessageBatchPlan } from "../../channels/message/rendered-batch.js";
 import type { ChannelMessageDeferredDeliveryAdmissionResult } from "../../channels/message/types.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
@@ -469,11 +470,33 @@ async function runOutboundDeliveryWithQueue(
   const shouldPersistSuppressedIntent = Boolean(
     params.deliveryIntentId || params.deliveryCompletion || params.completionRetention,
   );
+  const command =
+    payloads.length === 1 && payloads[0]
+      ? getReplyPayloadMetadata(payloads[0])?.commandReplyIngress
+      : undefined;
+  const source =
+    command?.to === to &&
+    !params.skipQueue &&
+    !shouldPersistSuppressedIntent &&
+    deliveryParams.retryAmbiguousFinalText &&
+    preparedBatch.entries.length === 1
+      ? resolveIngressReplyHandoff(
+          command.signal,
+          channel,
+          params.accountId,
+          params.deliveryQueueStateContext?.workerContext,
+          command.abortSignal,
+        )
+      : undefined;
+  const text = preparedPayloads[0]?.text;
+  const ingress =
+    source && text && command?.isSinglePage(text, params.formatting) ? source : undefined;
   const queued =
     params.skipQueue || (preparedPayloads.length === 0 && !shouldPersistSuppressedIntent)
       ? null
       : await stageAndEnqueueOutboundDelivery(deliveryParams, preparedBatch, {
           claimForLiveDelivery: true,
+          ingress,
           ...(stablePreparationOwner
             ? { getStablePreparation: stablePreparationOwner.current }
             : {}),
@@ -482,6 +505,7 @@ async function runOutboundDeliveryWithQueue(
             throw err;
           }
           if (
+            ingress ||
             queuePolicy === "required" ||
             collectNestedErrorCandidates(err).some(
               (candidate) => candidate instanceof StableDeliveryPreparationLostError,
@@ -530,9 +554,8 @@ async function runOutboundDeliveryWithQueue(
       }
     }
     if (queueId) {
-      const singleReply = payloads.length === 1 ? payloads[0] : undefined;
-      if (deliveryParams.retryAmbiguousFinalText && singleReply) {
-        await getReplyPayloadMetadata(singleReply)?.onCommandReplyQueued?.();
+      if (ingress) {
+        await command?.onAdopted();
       }
       emitOutboundAuditLifecycle({
         context: deliveryParams,

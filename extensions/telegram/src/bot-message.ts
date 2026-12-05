@@ -33,6 +33,7 @@ import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./outbound-adapter.js";
 import { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
 import { resolveTelegramRichMessages } from "./rich-messages-config.js";
 import { resolveSpooledUpdatePersistenceRetryDelayMs } from "./telegram-ingress-spool.js";
+import { planTelegramTextDeliveryPages } from "./telegram-text-delivery.js";
 
 function abortedProcessingResult(
   signal: AbortSignal,
@@ -330,9 +331,33 @@ export const createTelegramMessageProcessor = (
           turnAbortSignals.length === 1
             ? participant.abortSignal
             : AbortSignal.any(turnAbortSignals);
+        const singleInput =
+          options?.directUserMessage && !options.spooledReplay && primaryCtx.update
+            ? getTelegramSpooledReplayLifecycle(primaryCtx.update)?.abortSignal
+            : undefined;
         const result = await runTelegramDispatch({
           admission: "exclusive",
           abortSignal: turnAbortSignal,
+          // Buffered turns may represent several update_ids. Only the original,
+          // unbuffered message can attach this drain's single-event identity.
+          singleReplyIngress: singleInput
+            ? {
+                signal: singleInput,
+                isSinglePage: (text, formatting) =>
+                  planTelegramTextDeliveryPages({
+                    text,
+                    maxChars: formatting?.textLimit ?? turnSettings.textLimit,
+                    tableMode: formatting?.tableMode,
+                    chunkMode: formatting?.chunkMode,
+                    textMode: formatting?.parseMode === "HTML" ? "html" : undefined,
+                    richMessages: resolveTelegramRichMessages({
+                      cfg: turnCfg,
+                      accountId: account.accountId,
+                      accountConfig: turnTelegramCfg,
+                    }),
+                  }).length === 1,
+              }
+            : undefined,
           onAdopted: async () => {
             if (adopted) {
               return;

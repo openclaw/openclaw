@@ -18,7 +18,7 @@ import type { ImageContent } from "../llm/types.js";
 import type { MediaFact } from "../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
-import type { ReplyPayload } from "./reply-payload.js";
+import type { ReplyPayload, SingleReplyIngress } from "./reply-payload.js";
 import type { ReplyMessageInjectionOutcome } from "./reply/message-injection-authority.js";
 import type { FollowupQueueDisposition } from "./reply/queue-policy.js";
 import type { TypingController } from "./reply/typing.js";
@@ -149,6 +149,8 @@ type TurnAdoptionAdmission = "exclusive" | "cancel-only";
  * Single surface for durable ingress, gateway cancel identity, and reply-lane transfer.
  */
 export type TurnAdoptionLifecycle = {
+  /** Opaque identity of one unbuffered native input; not a claim or queue selector. */
+  singleReplyIngress?: SingleReplyIngress;
   /**
    * Admission isolation mode (closed). Exclusive isolates collect identity per
    * lifecycle; cancel-only shares via ownerKey. Never inferred from onAbandoned.

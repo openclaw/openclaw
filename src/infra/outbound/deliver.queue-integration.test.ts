@@ -4,7 +4,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
-import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -66,26 +65,6 @@ describe("durable outbound queue delivery", () => {
   afterEach(() => {
     resetPluginRuntimeStateForTest();
     setActivePluginRegistry(createEmptyPluginRegistry());
-  });
-
-  it("takes custody of a command reply before releasing its input and sending it", async () => {
-    const text = "Model set.";
-    let savedText: string | undefined;
-    const onCommandReplyQueued = async () => {
-      const [row] = await loadPendingDeliveries(tmpDir);
-      savedText = row && acceptedPreparedOutboundEntries(row.preparedBatch)[0]?.payload.text;
-    };
-    const matrix = vi.fn(async () => {
-      expect(savedText).toBe(text);
-      return { messageId: "command-confirmation" };
-    });
-    await expect(
-      deliverMatrix({
-        payloads: [setReplyPayloadMetadata({ text }, { onCommandReplyQueued })],
-        retryAmbiguousFinalText: true,
-        deps: { matrix },
-      }),
-    ).resolves.toMatchObject([{ messageId: "command-confirmation" }]);
   });
 
   it("never lets startup or reconnect impersonate a permanent live producer", async () => {

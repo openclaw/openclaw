@@ -26,6 +26,7 @@ import type {
   CreateChannelIngressQueueOptions,
 } from "./ingress-queue.types.js";
 import type { ChannelIngressWorkerOperations } from "./ingress-queue.worker-contract.js";
+import { bindNativeIngressClaim } from "./ingress-reply-handoff.js";
 
 export type {
   ChannelIngressQueue,
@@ -109,6 +110,10 @@ export function createChannelIngressQueue<
     assertCurrent?.();
     return captureOpenClawStateWorkerContext({ env });
   };
+  const issuedClaim = (row: ChannelIngressRow | null, context: OpenClawStateWorkerContext) =>
+    row
+      ? bindNativeIngressClaim(claimedRecord<TPayload, TMetadata>(row), context, assertQueueCurrent)
+      : null;
   const execute = async <Key extends keyof ChannelIngressWorkerOperations>(
     type: Key,
     input: ChannelIngressWorkerOperations[Key]["input"],
@@ -330,7 +335,7 @@ export function createChannelIngressQueue<
         if (result.kind === "conflict") {
           continue;
         }
-        return result.row ? claimedRecord<TPayload, TMetadata>(result.row) : null;
+        return issuedClaim(result.row, context);
       } catch (error) {
         // Only our refused grant plus native rollback settlement permits another claim.
         if (
@@ -428,19 +433,28 @@ export function createChannelIngressQueue<
       return enqueueBatch(events, authorizedOptions.assertCurrent);
     },
     async enqueueAndClaim(id, payload, enqueueOptions) {
-      const [entry] = await execute("channelIngress.enqueueAndClaim", {
-        ...scope,
-        events: [serializeEvent({ id, payload, ...enqueueOptions })],
-        now: now(),
-        idleClaimOwnerId: enqueueOptions.ownerId,
-        customClock: clock ? true : undefined,
-      });
+      const context = capture();
+      const [entry] = await execute(
+        "channelIngress.enqueueAndClaim",
+        {
+          ...scope,
+          events: [serializeEvent({ id, payload, ...enqueueOptions })],
+          now: now(),
+          idleClaimOwnerId: enqueueOptions.ownerId,
+          customClock: clock ? true : undefined,
+        },
+        context,
+      );
       const result = enqueueResult(entry!);
       return {
         result,
         freshClaim:
           result.kind === "accepted" && entry!.freshClaim
-            ? { ...result.record, claim: entry!.freshClaim }
+            ? bindNativeIngressClaim(
+                { ...result.record, claim: entry!.freshClaim },
+                context,
+                assertQueueCurrent,
+              )
             : undefined,
       };
     },
@@ -489,14 +503,19 @@ export function createChannelIngressQueue<
     },
     claimNext,
     async claim(id, claimOptions) {
-      const row = await execute("channelIngress.claim", {
-        queueName,
-        id: idFrom(id),
-        ownerId: normalizePart(claimOptions?.ownerId, `${process.pid}`),
-        laneKey: claimOptions?.laneKey,
-        customClock: clock ? true : undefined,
-      });
-      return row ? claimedRecord<TPayload, TMetadata>(row) : null;
+      const context = capture();
+      const row = await execute(
+        "channelIngress.claim",
+        {
+          queueName,
+          id: idFrom(id),
+          ownerId: normalizePart(claimOptions?.ownerId, `${process.pid}`),
+          laneKey: claimOptions?.laneKey,
+          customClock: clock ? true : undefined,
+        },
+        context,
+      );
+      return issuedClaim(row, context);
     },
     refreshClaim: async (claim, refreshOptions) =>
       await execute(

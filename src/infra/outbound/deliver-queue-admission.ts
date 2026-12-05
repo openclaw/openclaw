@@ -1,3 +1,4 @@
+import type { IngressReplyHandoff } from "../../channels/message/ingress-reply-handoff.js";
 // Owns durable outbound admission, immutable payload custody, and media staging.
 import { createRenderedMessageBatchPlan } from "../../channels/message/rendered-batch.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
@@ -84,6 +85,7 @@ export async function stageAndEnqueueOutboundDelivery(
   options?: {
     getStablePreparation?: () => Promise<StableDeliveryPreparation>;
     claimForLiveDelivery?: boolean;
+    ingress?: IngressReplyHandoff;
   },
 ): Promise<{ id: string; created: boolean; producerClaimId?: string } | null> {
   const { channel, to } = params;
@@ -209,6 +211,7 @@ export async function stageAndEnqueueOutboundDelivery(
       stateDir,
       staged.mediaStageId,
       params.deliveryQueueStateContext,
+      options?.ingress,
     );
     return {
       id,

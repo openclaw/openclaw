@@ -1,3 +1,4 @@
+import { completeChannelIngressInDatabase } from "../../channels/message/ingress-queue.kernel.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { encodeOpenClawStateWorkerError } from "../../state/openclaw-state-worker-error.js";
@@ -9,7 +10,10 @@ import {
 import { upsertDeliveryQueueEntryInDatabase } from "../delivery-queue-sqlite.kernel.js";
 import type { DeliveryQueueEntryState } from "../delivery-queue-sqlite.types.js";
 import { stageSqliteTransactionState } from "../sqlite-post-commit.js";
-import { deferSqliteWorkerCommitReceipt } from "../sqlite-worker-operation-admission.js";
+import {
+  deferSqliteWorkerCommitReceipt,
+  requestSqliteWorkerOperationAdmission,
+} from "../sqlite-worker-operation-admission.js";
 import {
   DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME,
   LEGACY_OUTBOUND_DELIVERY_QUEUE_NAME,
@@ -24,6 +28,7 @@ import type { QueuedDelivery } from "./delivery-queue-types.js";
 export function executeDeliveryQueueEnqueue(
   input: { entryJson: string; mediaStageId?: string } & (
     | { kind: "random" | "stable" }
+    | { kind: "command-reply"; ingress: { id: string; token: string }; mediaStageId?: never }
     | { kind: "prepared"; preparationJson: string }
   ),
   writeOptions: { database: OpenClawStateDatabase; env: NodeJS.ProcessEnv },
@@ -54,6 +59,32 @@ export function executeDeliveryQueueEnqueue(
             rolledBack = true;
           },
         });
+        if (input.kind === "command-reply") {
+          requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
+          const saved = upsertDeliveryQueueEntryInDatabase(
+            { queueName, entry, insertOnly: true },
+            database,
+          );
+          if (!saved) {
+            throw new Error("Command reply already exists");
+          }
+          const { channel: channelId, accountId } = entry;
+          if (
+            !accountId ||
+            !completeChannelIngressInDatabase(database.db, {
+              channelId,
+              accountId,
+              queueName: JSON.stringify([channelId, accountId]),
+              ...input.ingress,
+              now: Date.now(),
+              metadataJson: null,
+            })
+          ) {
+            throw new Error("Command reply no longer owns the ingress claim");
+          }
+          requestSqliteWorkerOperationAdmission({ stage: "commit", facts: undefined });
+          return "created" as const;
+        }
         // Random inserts need the same rollback evidence as staged enqueues.
         if (input.kind === "random" && !input.mediaStageId) {
           upsertDeliveryQueueEntryInDatabase({ queueName, entry }, database);
