@@ -21,6 +21,7 @@ function runPluginNpmReleaseCheck(argv: string[]) {
         })
       : undefined;
   const publishable = collectPublishablePluginPackages(".", {
+    requireLicense: true,
     extensionIds:
       selectionMode === "all-publishable" ||
       !gitRangeSelection ||

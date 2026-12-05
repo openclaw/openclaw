@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { collectPublishablePluginPackages } from "../../../../scripts/lib/plugin-npm-release.ts";
 import { cleanupTempDirs, makeTempDir as makeTempRepoRoot } from "../../../helpers/temp-dir.js";
 import { writeJsonFile } from "../../../helpers/temp-repo.js";
 
@@ -16,6 +17,7 @@ const tempDirs: string[] = [];
 
 type FixtureOptions = {
   includeBuildVersion?: boolean;
+  includeLicense?: boolean;
   includePluginApi?: boolean;
   repositoryUrl?: string;
   version?: string;
@@ -37,6 +39,7 @@ function packageManifest(options: FixtureOptions = {}) {
   return {
     name: PACKAGE_NAME,
     version,
+    ...(options.includeLicense === false ? {} : { license: "MIT" }),
     type: "module",
     repository: { type: "git", url: options.repositoryUrl ?? REPOSITORY_URL },
     openclaw: {
@@ -121,6 +124,14 @@ function commitSourceChange(repoDir: string) {
 
 it("validates package identity, version, and extension metadata through both release checks", () => {
   expectValidChecks(createPluginRepo(), INITIAL_VERSION);
+});
+
+it("can inventory an unlicensed package but rejects it for npm publication", () => {
+  const repoDir = createPluginRepo({ includeLicense: false });
+  expect(collectPublishablePluginPackages(repoDir)).toMatchObject([{ packageName: PACKAGE_NAME }]);
+  const result = runCheck(NPM_CHECK, repoDir);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("demo-plugin: package.json license must be a non-empty string");
 });
 
 it("requires the canonical repository provenance for ClawHub and npm publishing", () => {

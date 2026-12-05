@@ -82,7 +82,7 @@ For LiteLLM, the small source stroke widths are unified at 1.35 source units bef
 
 ## Additional service marks
 
-[Simple Icons](https://github.com/simple-icons/simple-icons) assets are copied from the pinned npm packages below and distributed under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). The original single-path geometry is unchanged except for iMessage: its rounded-square app plate is removed, leaving the original speech-bubble contour. Slack, Microsoft Teams, and Zalo use the most recent pinned package in this table that contains the required mark.
+[Simple Icons](https://github.com/simple-icons/simple-icons) assets are copied from the pinned npm packages below. The collection carries a [CC0 1.0 dedication](https://creativecommons.org/publicdomain/zero/1.0/), not a blanket license for the underlying logos. Check the [per-icon license and brand information](https://github.com/simple-icons/simple-icons/blob/16.31.0/DISCLAIMER.md); for example, the OpenTelemetry entry specifies CC BY 4.0 and the Microsoft Teams entry specifies the Microsoft Fabric Assets License Agreement. The original single-path geometry is unchanged except for iMessage: its rounded-square app plate is removed, leaving the original speech-bubble contour. Slack, Microsoft Teams, and Zalo use the most recent pinned package in this table that contains the required mark.
 
 | Plugin                   | Source package                                                                 | Icon                 |
 | ------------------------ | ------------------------------------------------------------------------------ | -------------------- |
@@ -106,7 +106,6 @@ For LiteLLM, the small source stroke widths are unified at 1.35 source units bef
 | `searxng`                | [`simple-icons@16.31.0`](https://www.npmjs.com/package/simple-icons/v/16.31.0) | `searxng.svg`        |
 | `signal`                 | [`simple-icons@16.31.0`](https://www.npmjs.com/package/simple-icons/v/16.31.0) | `signal.svg`         |
 | `slack`                  | [`simple-icons@13.21.0`](https://www.npmjs.com/package/simple-icons/v/13.21.0) | `slack.svg`          |
-| `teams-meetings`         | [`simple-icons@11.15.0`](https://www.npmjs.com/package/simple-icons/v/11.15.0) | `microsoftteams.svg` |
 | `telegram`               | [`simple-icons@16.31.0`](https://www.npmjs.com/package/simple-icons/v/16.31.0) | `telegram.svg`       |
 | `twitch`                 | [`simple-icons@16.31.0`](https://www.npmjs.com/package/simple-icons/v/16.31.0) | `twitch.svg`         |
 | `vault`                  | [`simple-icons@16.31.0`](https://www.npmjs.com/package/simple-icons/v/16.31.0) | `vault.svg`          |
@@ -127,7 +126,7 @@ Browser, Canvas, Diffs, and the memory family preserve the approved shapes from 
 
 FaceTime reuses the existing [Voice Call phone glyph](voice-call/assets/activity.svg) byte-for-byte for its realtime voice carrier.
 
-Kie reuses the existing [Vydra video glyph](vydra/assets/activity.svg) byte-for-byte for video generation.
+Teams Meetings and Slack Huddles use the same video-camera glyph, not the Microsoft Teams or Slack logos. Kie uses a monochrome trace of the [official Kie header mark](https://kie.ai/logo-icon.webp).
 
 OpenClaw ID remote access reuses the existing [Visitor Access people glyph](visitor-access/assets/activity.svg) byte-for-byte for access management.
 
@@ -148,7 +147,7 @@ Other defaults are OpenClaw functional glyphs drawn for the 24-unit activity gri
 
 ## License notices
 
-Imported SVGs carry their source references and applicable license notices in XML comments, so the notices remain present when a plugin is packaged independently. Existing provider assets carry their source-specific CodexBar, Lobe Icons, llama.cpp, or official-brand notices; Simple Icons assets carry CC0 1.0. These comments do not add SVG elements or alter the rendered geometry. The following MIT notice also applies to the additional Lobe Icons copies.
+Imported SVGs carry their source references and applicable license notices in XML comments, so the notices remain present when a plugin is packaged independently. Existing provider assets carry their source-specific CodexBar, Lobe Icons, llama.cpp, or official-brand notices; Simple Icons assets carry the collection’s CC0 1.0 notice; individual marks may have additional or different terms. These comments do not add SVG elements or alter the rendered geometry. The following MIT notice also applies to the additional Lobe Icons copies.
 
 MIT License
 

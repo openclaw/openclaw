@@ -9,6 +9,11 @@ import type {
 // selectors and workflow triggers must keep this closure in sync.
 export const PLUGIN_PUBLICATION_SHARED_AUTHORITY_PATHS = [
   "scripts/lib/bounded-response.mjs",
+  "LICENSE",
+  "extensions/ICON_SOURCES.md",
+  "scripts/lib/plugin-npm-artwork-notices.mts",
+  "scripts/lib/plugin-npm-package-manifest.mjs",
+  "scripts/lib/plugin-npm-package-manifest.mts",
   "package.json",
   "pnpm-lock.yaml",
   "packages/normalization-core/src",
@@ -30,8 +35,6 @@ export const PLUGIN_NPM_RELEASE_AUTHORITY_PATHS = [
   "scripts/lib/actions-artifact-archive.mjs",
   "scripts/lib/local-check-runtime.mts",
   "scripts/lib/npm-json-output.mts",
-  "scripts/lib/plugin-npm-package-manifest.mjs",
-  "scripts/lib/plugin-npm-package-manifest.mts",
   "scripts/lib/plugin-npm-release.ts",
   "scripts/lib/tsx-cli-shim.mjs",
   "scripts/tsx.mjs",
