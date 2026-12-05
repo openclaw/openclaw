@@ -280,14 +280,14 @@ one trust record per file with the file hash, origin class, time, and session
 of the latest tracked write. Tracked writes are the agent `write`, `edit`, and
 `apply_patch` tools, dreaming promotion, and `memory forget` rewrites.
 
-| Source                                                         | When a tracked agent write records `untrusted`                                                                       |
-| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| Sender                                                         | From the start of a non-owner turn. In groups, OpenClaw checks who started the turn.                                 |
-| `web_search`, `web_fetch`, `browser`, or `decision_evaluate`   | After a tool result, even in an owner turn.                                                                          |
-| [Bundle MCP tools](/plugins/bundles#mcp-for-embedded-openclaw) | After any tool result, unless the server sets `mcp.servers.<name>.trusted` to `true`.                                |
-| Tool Search                                                    | After a call to a network-marked tool, or when `tool_search` or `tool_describe` returns an untrusted external entry. |
-| [Code Mode](/tools/code-mode)                                  | After OpenClaw receives a cell result marked as network-sourced.                                                     |
-| [Plugin tools](/plugins/tool-plugins#network-sourced-results)  | After a tool returns content marked as network-sourced.                                                              |
+| Source                                                         | When a tracked agent write records `untrusted`                                                                                                     |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sender                                                         | From the start of a non-owner turn. In groups, OpenClaw checks who started the turn.                                                               |
+| `web_search`, `web_fetch`, `browser`, or `decision_evaluate`   | After a tool result, even in an owner turn.                                                                                                        |
+| [Bundle MCP tools](/plugins/bundles#mcp-for-embedded-openclaw) | After any tool result, unless the server sets `mcp.servers.<name>.trusted` to `true`, or a stdio server annotates the tool `openWorldHint: false`. |
+| Tool Search                                                    | After a call to a network-marked tool, or when `tool_search` or `tool_describe` returns an untrusted external entry.                               |
+| [Code Mode](/tools/code-mode)                                  | After OpenClaw receives a cell result marked as network-sourced.                                                                                   |
+| [Plugin tools](/plugins/tool-plugins#network-sourced-results)  | After a tool returns content marked as network-sourced.                                                                                            |
 
 A Code Mode cell marks its result when it reads an external tool description
 or returns an external tool handle. Reading an MCP declaration with `API.read`
