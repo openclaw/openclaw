@@ -139,6 +139,15 @@ export function defineSelfHostedOpenAICompatibleProvider(
                 const models = await discovery.discoverOpenAICompatibleLocalModels({
                   baseUrl,
                   apiKey: params?.apiKey,
+                  configuredProvider: params.configuredEntry
+                    ? {
+                        config: ctx.config,
+                        id: params.configuredEntry.providerKey,
+                        catalogDeclaration: params.configuredEntry.providerConfig,
+                      }
+                    : undefined,
+                  env: ctx.env,
+                  signal: ctx.signal,
                   label: options.label,
                   discoverRuntimeContext: false,
                 });
@@ -377,7 +386,7 @@ type BuildProviderReplayFamilyHooksOptions =
   | {
       /** Family that switches between Anthropic and OpenAI-compatible replay by request context. */
       family: "hybrid-anthropic-openai";
-      /** Whether Anthropic-model replay should drop thinking blocks in hybrid mode. */
+      /** Ignored: Anthropic-model replay keeps stored thinking; the API strips what a model does not read. */
       anthropicModelDropThinkingBlocks?: boolean;
     };
 

@@ -1,11 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import {
+  resolveRuntimeProcessEntrypointUrl,
+  useAutoCleanupTempDirTracker,
+} from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { resolveAcpxPluginConfig, resolveAcpxPluginRoot } from "./config.js";
 
-const TSX_IMPORT = import.meta.resolve("tsx");
 const runtimeArgs = process.versions.bun ? ["--no-install"] : [];
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const workspaceDir = path.resolve("/tmp/openclaw-acpx");
@@ -85,7 +87,9 @@ it("injects the built-in plugin-tools MCP server only when explicitly enabled", 
       ? [...runtimeArgs, distEntry]
       : [
           ...runtimeArgs,
-          ...(process.versions.bun ? [] : ["--import", TSX_IMPORT]),
+          ...(process.versions.bun
+            ? []
+            : ["--import", resolveRuntimeProcessEntrypointUrl("workerThreadLoader").href]),
           path.resolve("src/mcp/plugin-tools-serve.ts"),
         ],
   });

@@ -292,7 +292,7 @@ export function createRetiredModelRefRepairResolver(params: {
     let rule = owner.suppression()({ provider, id, unconditionalOnly: true });
     let retirementScope: ModelRetirementScope = rule?.retirement ? "provider" : "route";
     // Route context that proved the source retirement. A successor must be
-    // validated against this same owner context before migration (#156155).
+    // validated against this same owner context before migration.
     let successorSuppressionConfig: OpenClawConfig | undefined;
     let successorBaseUrl: string | undefined;
     if (!rule?.retirement) {

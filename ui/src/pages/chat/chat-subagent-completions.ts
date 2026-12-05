@@ -3,16 +3,23 @@ import {
   unwrapToolCallForDisplay,
   unwrapToolResultTextForDisplay,
 } from "../../../../src/agents/tool-display-call.js";
+import { groupToolCalls } from "../../../../src/chat/tool-call-grouping.js";
 import { isToolResultContentType } from "../../../../src/chat/tool-content.js";
 import {
   messageSubagentCompletions,
   readSubagentCompletions,
   readCollectedSubagentCompletions,
   subagentCompletionMessage,
+  type SubagentCompletion,
 } from "../../../../src/shared/subagent-completion.js";
-import type { ChatItem } from "../../lib/chat/chat-types.ts";
+import type { ChatItem, ToolCard } from "../../lib/chat/chat-types.ts";
 import { getMessageDerivations } from "../../lib/chat/message-derivations.ts";
-import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
+import {
+  extractToolCardsCached,
+  resolveToolCardOutcome,
+  withProjectedStopName,
+} from "../../lib/chat/tool-cards.ts";
+import { readSubagentCancellation } from "./chat-spawned-subagent.ts";
 import {
   insertChatItemsByTimestamp,
   rawMessageTimestamp,
@@ -21,7 +28,109 @@ import {
   type ChatProjection,
 } from "./chat-thread-items.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
-import { chatItemStartsUserTurn } from "./chat-turn-boundary.ts";
+import { chatItemStartsUserTurn, readProjectedContinuation } from "./chat-turn-boundary.ts";
+import { projectActivityOperations } from "./components/chat-activity-operations.ts";
+
+function rebuildProjectedCompletion(source: unknown, completions: readonly SubagentCompletion[]) {
+  const receipt = subagentCompletionMessage(source, completions);
+  const continuation = readProjectedContinuation(source);
+  return continuation
+    ? {
+        ...receipt,
+        __openclaw: { ...receipt["__openclaw"], continuation: { source: continuation } },
+      }
+    : receipt;
+}
+
+/** Fold a repeated outcome into the confirmed stop operation in the same display turn. */
+export function omitRepeatedSubagentStops(items: ChatItem[]): ChatItem[] {
+  if (
+    !items.some(
+      (item) =>
+        item.kind === "message" &&
+        messageSubagentCompletions(item.message).some(({ outcome }) => outcome === "killed"),
+    )
+  ) {
+    return items;
+  }
+
+  // Resolve transport wrappers and hidden operations the same way the activity rows do.
+  const sources = new Map<ToolCard, number>();
+  const prepared = new Map<ToolCard, NonNullable<ToolCard["activity"]>>();
+  const suppressed = new Set<ToolCard>();
+  for (const [index, item] of items.entries()) {
+    const message = item.kind === "message" ? asOptionalRecord(item.message) : undefined;
+    if (!message || asOptionalRecord(message["__openclaw"])?.catalogSource === true) {
+      continue;
+    }
+    for (const card of extractToolCardsCached(message)) {
+      sources.set(card, index);
+      if (card.activity) {
+        prepared.set(card, card.activity);
+      } else if (Array.isArray(message.activity)) {
+        suppressed.add(card);
+      }
+    }
+  }
+  const { groups } = projectActivityOperations(
+    groupToolCalls([...sources.keys()]),
+    prepared,
+    suppressed,
+  );
+  const stops = new Map<string, { index: number; callId: string }>();
+  for (const { card } of groups) {
+    const stop = readSubagentCancellation(card);
+    if (
+      stop?.stopped &&
+      stop.sessionKey &&
+      stop.runId &&
+      card.runId &&
+      card.callId &&
+      (!card.live || card.completed) &&
+      resolveToolCardOutcome(card, false) === "succeeded"
+    ) {
+      const key = JSON.stringify([card.runId, stop.sessionKey, stop.runId]);
+      if (!stops.has(key)) {
+        stops.set(key, { index: sources.get(card)!, callId: card.callId });
+      }
+    }
+  }
+  if (!stops.size) {
+    return items;
+  }
+
+  const projected: Array<ChatItem | undefined> = [...items];
+  for (const [index, item] of items.entries()) {
+    // A wake also places the resumed run in the transcript.
+    if (item.kind !== "message" || readProjectedContinuation(item.message)) {
+      continue;
+    }
+    const parentRun = transcriptRunId(item.message);
+    const completions = messageSubagentCompletions(item.message);
+    const remaining = completions.filter(({ outcome, sessionKey, runId, label }) => {
+      const stop =
+        outcome === "killed" && stops.get(JSON.stringify([parentRun, sessionKey, runId]));
+      if (!stop || stop.index >= index) {
+        return true;
+      }
+      const source = projected[stop.index];
+      const message = source?.kind === "message" ? asOptionalRecord(source.message) : undefined;
+      if (label && source?.kind === "message" && message) {
+        projected[stop.index] = {
+          ...source,
+          message: withProjectedStopName(message, stop.callId, label),
+        };
+      }
+      return false;
+    });
+    if (remaining.length !== completions.length) {
+      projected[index] = remaining.length
+        ? { ...item, message: rebuildProjectedCompletion(item.message, remaining) }
+        : undefined;
+    }
+  }
+  return projected.filter((item) => item !== undefined);
+}
 
 /** Read the result before call/result coalescing moves it to the invocation's start. */
 export function projectSubagentCompletions(
@@ -199,7 +308,15 @@ export function projectSubagentCompletions(
         cached.completionsKey === completionsKey &&
         cached.sources.every((candidate, index) => candidate === sources[index])
           ? cached.message
-          : subagentCompletionMessage(previous.message, [...earlier, ...fresh]);
+          : rebuildProjectedCompletion(previous.message, [
+              // An agent that settles again is named once, with its latest outcome.
+              ...earlier.map(
+                (entry) => fresh.find((next) => next.sessionKey === entry.sessionKey) ?? entry,
+              ),
+              ...fresh.filter(
+                (next) => !earlier.some((entry) => entry.sessionKey === next.sessionKey),
+              ),
+            ]);
       derivations.completedSubagentGroup = { sources, completionsKey, message };
       projected[projected.length - 1] = { ...previous, message };
     } else {
@@ -208,7 +325,7 @@ export function projectSubagentCompletions(
           ? item
           : {
               ...item,
-              message: subagentCompletionMessage(item.message, fresh),
+              message: rebuildProjectedCompletion(item.message, fresh),
             },
       );
     }

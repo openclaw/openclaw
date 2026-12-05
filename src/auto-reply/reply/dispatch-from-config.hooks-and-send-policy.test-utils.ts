@@ -1240,7 +1240,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   it("delivers routed fallback when a suppressed contentful final settles invisible", async () => {
     setNoAbort();
     // A contentful routed final that reports ok+suppressed was never visible;
-    // admission-based gating used to end this turn silently (#114768 corner 1).
+    // admission-based gating used to end this turn silently.
     mocks.routeReply.mockImplementation(async (paramsUnknown: unknown) => {
       const params = paramsUnknown as { payload?: { text?: string } };
       return params.payload?.text === NO_VISIBLE_REPLY_FALLBACK_TEXT
@@ -1270,8 +1270,8 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   it("delivers fallback when a queued streamed block is cancelled before delivery", async () => {
     setNoAbort();
     // A generated block only proves visibility once its delivery settles; a
-    // pre-transport cancellation used to suppress the fallback silently
-    // (#114768 corner 2). Started-then-failed sends stay conservative: they may
+    // pre-transport cancellation used to suppress the fallback silently.
+    // Started-then-failed sends stay conservative: they may
     // have shown partial content, so they do not trigger the fallback.
     const deliver = vi.fn(async (_payload: ReplyPayload) => {});
     const dispatcher = createReplyDispatcher({
@@ -1302,7 +1302,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     setNoAbort();
     // The fallback's own admission can still be cancelled by a beforeDeliver
     // hook; the delivered flag must follow settlement so channel recovery stays
-    // eligible (#114768 corner 3).
+    // eligible.
     const deliver = vi.fn(async () => {});
     const dispatcher = createReplyDispatcher({
       deliver,
@@ -1483,7 +1483,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   it("suppresses the fast-abort reply under sendPolicy deny", async () => {
     // Fast-abort runs before sendPolicy in the old code, so the abort reply
     // leaked. Under the guard, the abort is still recorded but no reply is
-    // dispatched. See #53328.
+    // dispatched.
     mocks.tryFastAbortFromMessage.mockResolvedValue({
       handled: true,
       aborted: true,
@@ -1691,7 +1691,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   it("skips plugin-bound claim hook under deny and falls through to suppressed agent dispatch", async () => {
     // Plugin-bound inbound handlers can emit outbound replies we cannot
     // rewind. Under deny, skip the plugin claim entirely and let the agent
-    // process the message with delivery suppressed. See #53328.
+    // process the message with delivery suppressed.
     setNoAbort();
     mockPluginBindingClaim();
     mockPluginBoundDiscordBinding({
@@ -2553,4 +2553,3 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

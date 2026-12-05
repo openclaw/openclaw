@@ -61,22 +61,20 @@ type CdpTransportOptions = {
   timeout: number;
   headers: Record<string, string>;
   lookup?: CdpSocketLookup;
-  resolveWebSocketUrl?: () => Promise<string | undefined>;
   preparedTransport?: ConnectOverCDPTransport;
   engine?: BrowserEngineId;
+  /** Leave a user's own browser alone: no default color-scheme or focus emulation. */
+  noDefaults?: boolean;
 };
 
 async function openCdpTransportSocket(
   connectionUrl: string,
   opts: CdpTransportOptions,
 ): Promise<ConnectOverCDPTransport> {
-  const resolvedConnectionUrl = isWebSocketUrl(connectionUrl)
-    ? connectionUrl
-    : await opts.resolveWebSocketUrl?.();
-  if (!resolvedConnectionUrl) {
+  if (!isWebSocketUrl(connectionUrl)) {
     throw new Error("CDP endpoint did not expose a usable WebSocket URL.");
   }
-  const ws = openCdpWebSocket(resolvedConnectionUrl, {
+  const ws = openCdpWebSocket(connectionUrl, {
     headers: opts.headers,
     handshakeTimeoutMs: opts.timeout,
     lookup: opts.lookup,
@@ -360,6 +358,7 @@ export async function connectOverCdpTransport(
     });
     const browser = await getPlaywrightCore().chromium.connectOverCDP(transport, {
       timeout: opts.timeout,
+      noDefaults: opts.noDefaults,
     });
     // Target-command state diagnoses only the cold attach. Stop retaining
     // traffic once Playwright owns a usable browser for the cached session.

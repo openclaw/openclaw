@@ -39,20 +39,23 @@ it.each([
   },
 );
 
-it("uses the saved description for the detail instead of unsaved edits", async () => {
+it("shows the saved description and creator’s permissions on a paused script copy", async () => {
   const job = createCronViewJob("described-job", {
     description: "  Summarize overnight deployment activity  ",
+    enabled: false,
+    payload: { kind: "script", script: "return {};" },
+    payloadSource: { kind: "scriptCopy", runAsProfileId: "alex" },
   });
   const detail = await renderCronView({
     editingJob: job,
     detailTab: "history",
+    ownerOptions: [{ value: "alex", label: "Alex" }],
     form: { ...DEFAULT_CRON_FORM, description: "Unsaved description edit" },
   });
-  const saved = getElement(detail, '[data-test-id="cron-detail-description"]', HTMLDivElement);
-  expect(saved.textContent?.replace(/\s+/g, " ").trim()).toBe(
-    "Summarize overnight deployment activity",
-  );
-  expect(saved.textContent).not.toContain("Unsaved description edit");
+  const saved = text(detail, '[data-test-id="cron-detail-description"]');
+  expect(saved?.trim()).toBe("Summarize overnight deployment activity");
+  expect(text(detail, ".cron-prompt__note")).toContain("Alex’s permissions");
+  expect(detail.querySelector('[data-test-id="cron-run-now"]')).toBeNull();
 });
 
 it("renders saved descriptions as escaped text", async () => {

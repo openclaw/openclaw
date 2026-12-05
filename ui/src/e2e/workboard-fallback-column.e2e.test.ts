@@ -5,9 +5,9 @@ import { installWorkboardPage } from "./workboard-page.test-support.ts";
 const suite = createControlUiE2eSuite({ name: "Workboard fallback column" });
 
 suite.define(() => {
-  it("keeps the fallback choice beside its label in the phone editor", async () => {
+  it("discards a fallback column change when the phone editor is canceled", async () => {
     await suite.withPage(
-      { viewport: { width: 390, height: 844 }, reducedMotion: "reduce" },
+      { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
       async ({ page }) => {
         const columns = [
           {
@@ -25,37 +25,16 @@ suite.define(() => {
           "workboard.sessionsBoard.read": { board, columns, sessions: [], people: [] },
         });
         await page.goto(suite.server.baseUrl + "workboard/ops");
-        await page.locator(".workboard-page-title").hover();
-        await page.getByRole("button", { name: "Edit board", exact: true }).click();
+        const editBoard = page.getByRole("button", { name: "Edit board", exact: true });
+        await editBoard.tap();
         const editor = page.getByRole("dialog", { name: "Edit board" });
-        const choices = editor.getByRole("radio", { name: "Fallback column", exact: true });
-        await choices.first().waitFor();
-        for (const radio of await choices.all()) {
-          const { gap, centerOffset, targetHeight } = await radio.evaluate(
-            (input: HTMLInputElement) => {
-              const label = input.labels![0]!;
-              const text = document.createRange();
-              text.setStartAfter(input);
-              text.setEnd(label, label.childNodes.length);
-              const caption = text.getBoundingClientRect();
-              const control = input.getBoundingClientRect();
-              return {
-                gap: caption.left - control.right,
-                centerOffset: (caption.top + caption.bottom - control.top - control.bottom) / 2,
-                targetHeight: label.getBoundingClientRect().height,
-              };
-            },
-          );
-          expect(gap).toBeGreaterThan(0);
-          expect(gap).toBeLessThanOrEqual(9);
-          expect(Math.abs(centerOffset)).toBeLessThanOrEqual(1);
-          expect(targetHeight).toBeGreaterThanOrEqual(44);
-        }
-        await editor.getByText("Fallback column", { exact: true }).first().click();
-        expect(await choices.first().isChecked()).toBe(true);
-        await choices.first().press("ArrowDown");
-        expect(await choices.last().isChecked()).toBe(true);
-        await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+        const fallback = editor.getByRole("combobox", { name: /Unmatched sessions/ });
+        expect(await fallback.inputValue()).toBe("done");
+        await fallback.selectOption({ label: "Working" });
+        expect(await fallback.inputValue()).toBe("working");
+        await editor.getByRole("button", { name: "Cancel", exact: true }).tap();
+        await editBoard.tap();
+        expect(await fallback.inputValue()).toBe("done");
         expect(await gateway.getRequests("workboard.sessionsBoard.update")).toHaveLength(0);
       },
     );

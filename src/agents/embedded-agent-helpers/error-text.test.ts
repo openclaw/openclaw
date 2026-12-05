@@ -33,7 +33,7 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
     [
       "HTTP 503 temporary failure",
       "openclaw_repetitive_output",
-      "Repetitive output stopped. Try a larger model or shorten your request before retrying.",
+      "Repetitive output stopped. Shorten or rephrase your request before retrying.",
     ],
     ["request timed out", undefined, "LLM request timed out."],
     ["LLM request timed out.", undefined, "LLM request timed out."],
@@ -52,6 +52,19 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
     ],
   ])("preserves non-streaming syntax diagnostics for %s", (errorMessage, expected) => {
     expect(formatAssistantErrorText(makeAssistantMessageFixture({ errorMessage }))).toBe(expected);
+  });
+
+  it("names the next step when the provider rejected earlier history", () => {
+    const errorMessage =
+      '{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0.tool_result: all content must be type `text` if `is_error` is true"}}';
+    const message = makeAssistantMessageFixture({ errorMessage });
+    const plain = formatUserFacingAssistantErrorText(message);
+    expect(
+      formatUserFacingAssistantErrorText({ ...message, rejectedEarlierItem: "messages.1" }),
+    ).toBe(
+      `${plain}\n\nThe provider rejected an earlier message in this conversation. Run /compact to summarize it, or /reset to start fresh.`,
+    );
+    expect(plain).toMatch(/tool\\?_result/u);
   });
 
   it.each([

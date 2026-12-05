@@ -129,11 +129,53 @@ describe("explicit model visibility policy", () => {
     );
   });
 
+  it.each([
+    { name: "default empty chain", agentId: undefined, agentModel: undefined, fallbacks: [] },
+    {
+      name: "agent empty chain overrides global fallbacks",
+      agentId: "fastbot",
+      agentModel: { primary: "external/sensitive", fallbacks: [] },
+      fallbacks: ["openai/gpt-5.5"],
+    },
+    {
+      name: "native agent primary is strict without its own fallbacks",
+      agentId: "fastbot",
+      agentModel: "external/sensitive",
+      fallbacks: ["openai/gpt-5.5"],
+    },
+  ])("rejects catalog substitution for $name", ({ agentId, agentModel, fallbacks }) => {
+    const policy = createPolicy(
+      {
+        agents: {
+          defaults: {
+            model: { primary: "external/sensitive", fallbacks },
+            modelPolicy: { allow: ["openai/*"] },
+          },
+          ...(agentModel ? { entries: { fastbot: { model: agentModel } } } : {}),
+        },
+      },
+      agentId,
+    );
+
+    expect(() => policy.resolveSelection({ provider: "external", model: "sensitive" })).toThrow(
+      'Configured model "external/sensitive" is not allowed by agents.defaults.modelPolicy.allow and model fallback is disabled.',
+    );
+    expect(policy.resolveSelection({ provider: "openai", model: "gpt-5.5" })).toEqual({
+      provider: "openai",
+      model: "gpt-5.5",
+    });
+  });
+
   it("warns when a wildcard policy substitutes the configured default", async () => {
     const capture = createWarnLogCapture("model-policy-fallback");
     try {
       const policy = createPolicy({
-        agents: { defaults: { model: "external/sensitive", modelPolicy: { allow: ["openai/*"] } } },
+        agents: {
+          defaults: {
+            model: { primary: "external/sensitive", fallbacks: ["openai/gpt-5.5"] },
+            modelPolicy: { allow: ["openai/*"] },
+          },
+        },
       });
       const requested = { provider: "external", model: "sensitive" };
       expect(policy.resolveSelection(requested)).toEqual({ provider: "openai", model: "gpt-5.5" });
@@ -206,7 +248,11 @@ describe("explicit model visibility policy", () => {
     ["custom/team", "Reader", "custom/*"],
     ["custom", "custom/team/Reader", "custom/team/*"],
   ])("keeps %s/%s outside the literal wildcard %s", (provider, model, allow) => {
-    const cfg = { agents: { defaults: { modelPolicy: { allow: [allow] } } } };
+    const cfg = {
+      agents: {
+        defaults: { model: { fallbacks: ["custom/team/Reader"] }, modelPolicy: { allow: [allow] } },
+      },
+    };
     const allowed = { provider: "custom", model: "team/Reader" };
     const candidate = { provider, model };
     const policy = createModelVisibilityPolicy({
@@ -238,36 +284,70 @@ describe("explicit model visibility policy", () => {
       .toBe(false);
   });
 
-  it("matches nested prefix wildcards on canonical model-key segment boundaries", () => {
-    const policy = createPolicy({
-      agents: {
-        defaults: {
-          modelPolicy: { allow: ["clawrouter/anthropic/*", "openai/gpt-5.5"] },
+  it.each(
+    [0, 1, 2, 3].flatMap((depth) =>
+      [false, true].flatMap((padded) =>
+        [false, true].map((reversed) => ({ depth, padded, reversed })),
+      ),
+    ),
+  )(
+    "keeps wildcard membership at depth $depth (padded=$padded, reversed=$reversed)",
+    ({ depth, padded, reversed }) => {
+      const segments = ["team", "department", "project"].slice(0, depth);
+      const prefix = segments.length ? `${segments.join("/")}/` : "";
+      const wildcardParts = ["fixture", ...segments, "*"];
+      const wildcard = padded ? ` ${wildcardParts.join(" / ")} ` : wildcardParts.join("/");
+      // Membership is declared by fixture role, independently of the production matcher.
+      const candidates = [
+        { provider: "fixture", id: `${prefix}Reader`, wildcard: true, allowed: true },
+        { provider: "fixture", id: `${prefix}nested/Reader`, wildcard: true, allowed: true },
+        { provider: "other", id: `${prefix}Reader`, wildcard: false, allowed: false },
+        {
+          provider: "fixture",
+          id: segments.join("/") || "Root",
+          wildcard: depth === 0,
+          allowed: depth === 0,
         },
-      },
-    });
+        {
+          provider: "fixture",
+          id: segments.length ? `${segments.join("/")}X/Reader` : "Sibling/Reader",
+          wildcard: depth === 0,
+          allowed: depth === 0,
+        },
+        { provider: "other", id: "Exact", wildcard: false, allowed: true },
+        { provider: "other", id: "ExactExtra", wildcard: false, allowed: false },
+      ];
+      const ordered = reversed ? candidates.toReversed() : candidates;
+      const catalog = ordered.map(({ provider, id }) => ({ provider, id, name: id }));
+      const policy = createModelVisibilityPolicy({
+        cfg: {
+          agents: {
+            defaults: {
+              modelPolicy: { allow: [wildcard, padded ? " other / Exact " : "other/Exact"] },
+            },
+          },
+        },
+        catalog,
+        defaultProvider: "fixture",
+        manifestPlugins: [],
+        allowManifestNormalization: false,
+        allowPluginNormalization: false,
+      });
 
-    expect(policy.allows({ provider: "clawrouter", model: "anthropic/claude-haiku-4-5" })).toBe(
-      true,
-    );
-    expect(
-      policy.allowsByWildcard({
-        provider: "clawrouter",
-        model: "anthropic/claude-haiku-4-5",
-      }),
-    ).toBe(true);
-    expect(policy.allows({ provider: "clawrouter", model: "anthropicX/claude-haiku-4-5" })).toBe(
-      false,
-    );
-    expect(policy.allows({ provider: "clawrouter", model: "google/gemini-3.5-flash" })).toBe(false);
-    expect(policy.allows({ provider: "openai", model: "gpt-5.5" })).toBe(true);
-    expect(policy.allowsByWildcard({ provider: "openai", model: "gpt-5.5" })).toBe(false);
-    expect(policy.allows({ provider: "openai", model: "gpt-5.6-sol" })).toBe(false);
-    expect(policy.allowedCatalog.map((entry) => `${entry.provider}/${entry.id}`)).toEqual([
-      "clawrouter/anthropic/claude-haiku-4-5",
-      "openai/gpt-5.5",
-    ]);
-  });
+      expect(policy.allowAny).toBe(false);
+      for (const { provider, id, allowed, wildcard: covered } of candidates) {
+        const ref = { provider, model: id };
+        expect(policy.allows(ref), `${provider}/${id}`).toBe(allowed);
+        expect(policy.allowsByWildcard(ref), `${provider}/${id}`).toBe(covered);
+      }
+      expect(policy.allows({ provider: "fixture", model: `${prefix}uncataloged/New` })).toBe(true);
+      expect(policy.allowedCatalog).toEqual(
+        ordered
+          .filter(({ allowed }) => allowed)
+          .map(({ provider, id }) => ({ provider, id, name: id })),
+      );
+    },
+  );
 
   it("accepts the role model-name prefix grammar in agent policies", () => {
     const policy = createPolicy({
@@ -279,29 +359,6 @@ describe("explicit model visibility policy", () => {
     expect(policy.allows({ provider: "openai", model: "gpt-5.5" })).toBe(false);
     expect(policy.allowedCatalog.map((entry) => `${entry.provider}/${entry.id}`)).toEqual([
       "openai/gpt-5.6-sol",
-    ]);
-  });
-
-  it("keeps nested prefix wildcards scoped when segments carry boundary whitespace", () => {
-    const policy = createPolicy({
-      agents: {
-        defaults: {
-          modelPolicy: { allow: [" clawrouter / anthropic / * ", " openai / gpt-5.5 "] },
-        },
-      },
-    });
-
-    // The padded nested wildcard must keep its namespace rather than widening to
-    // every clawrouter model.
-    expect(policy.allows({ provider: "clawrouter", model: "anthropic/claude-haiku-4-5" })).toBe(
-      true,
-    );
-    expect(policy.allows({ provider: "clawrouter", model: "google/gemini-3.5-flash" })).toBe(false);
-    expect(policy.allows({ provider: "openai", model: "gpt-5.5" })).toBe(true);
-    expect(policy.allows({ provider: "openai", model: "gpt-5.6-sol" })).toBe(false);
-    expect(policy.allowedCatalog.map((entry) => `${entry.provider}/${entry.id}`)).toEqual([
-      "clawrouter/anthropic/claude-haiku-4-5",
-      "openai/gpt-5.5",
     ]);
   });
 

@@ -91,14 +91,7 @@ export function registerAbortHandoffCases({
             ? await tryFastAbortFromMessage(state)
             : await handleStopCommand(state.params, true);
         const text =
-          result && "handled" in result
-            ? formatAbortReplyText(
-                result.stoppedSubagents,
-                result.rejectionReason,
-                result.failedSubagents,
-                result.localModelMayStillBeFinishing,
-              )
-            : result?.reply?.text;
+          result && "handled" in result ? formatAbortReplyText(result) : result?.reply?.text;
         expect(text).toBe(
           abortable
             ? `⚙️ Agent was aborted.${waiting ? " Cancellation requested; the local model may still be finishing." : ""}`

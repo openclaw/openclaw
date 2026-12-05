@@ -40,6 +40,83 @@ async function expectRadiosDisabled(page: Page) {
 }
 
 suite.define(() => {
+  it("keeps app-managed automatic policy read-only while release channel stays editable", async () => {
+    await suite.withPage(
+      { ...pageOptions, viewport: { width: 1280, height: 1000 } },
+      async ({ page }) => {
+        const config = {
+          update: { channel: "stable", auto: { enabled: true, schedule: "0 3 * * *" } },
+        };
+        const gateway = await installMockGateway(page, {
+          featureMethods: ["config.get", "config.set", "update.status"],
+          operatorScopes: ["operator.read", "operator.admin"],
+          methodResponses: {
+            "config.get": configResponse(config, "app-managed-updates"),
+            "update.status": {
+              sentinel: null,
+              updateAvailable: null,
+              schedule: { channel: "stable", autoEnabled: false },
+            },
+          },
+        });
+        expect((await page.goto(`${suite.server.baseUrl}settings/updates`))?.status()).toBe(200);
+        await gateway.waitForRequest("update.status");
+        const section = page.locator(".settings-section").filter({
+          has: page.getByRole("heading", { name: "Update status", exact: true }),
+        });
+        const policy = page.locator(".settings-section").filter({
+          has: page.getByRole("heading", { name: "Update policy", exact: true }),
+        });
+        const frame = await takeControlUiScreenshotFrame(
+          page,
+          policy,
+          [
+            policy.getByText("Automatic updates", { exact: true }),
+            section.getByText("Status", { exact: true }),
+          ],
+          { animations: "disabled", elements: [policy, section], scrollTo: policy },
+        );
+        await writeFile(path.join(suite.artifactDir, "app-managed-gateway.png"), frame.png);
+        await writeFile(
+          path.join(suite.artifactDir, "app-managed-gateway-section.png"),
+          frame.elements[1]!.png,
+        );
+        expect
+          .soft(
+            await policy.getByRole("switch", { name: "Automatic updates", exact: true }).count(),
+          )
+          .toBe(0);
+        expect.soft(await policy.getByText("Update schedule", { exact: true }).count()).toBe(0);
+        expect
+          .soft(
+            await policy.getByRole("radiogroup", { name: "Update schedule", exact: true }).count(),
+          )
+          .toBe(0);
+        expect.soft(await page.getByLabel("Time of day", { exact: true }).count()).toBe(0);
+        expect(
+          await policy
+            .getByRole("radiogroup", { name: "Release channel", exact: true })
+            .getByRole("radio")
+            .evaluateAll(
+              (radios) => radios.length > 0 && radios.every((radio) => !radio.matches(":disabled")),
+            ),
+        ).toBe(true);
+        expect(
+          await page.getByRole("button", { name: "Update Gateway…", exact: true }).count(),
+        ).toBe(0);
+        expect(await policy.textContent()).toContain(
+          "Updates are managed by the app or host that runs this Gateway.",
+        );
+        expect(await gateway.getRequests("update.run")).toHaveLength(0);
+        const troubleshoot = page.getByRole("link", { name: "Troubleshoot updates", exact: true });
+        expect(await troubleshoot.isVisible()).toBe(true);
+        expect(await troubleshoot.getAttribute("href")).toBe(
+          "https://docs.openclaw.ai/install/update-troubleshooting",
+        );
+      },
+    );
+  });
+
   it("saves hourly daily weekly and custom automatic update schedules", async () => {
     await suite.withPage(
       { ...pageOptions, viewport: { width: 1280, height: 1000 } },
@@ -285,6 +362,14 @@ suite.define(() => {
       expect(await page.getByRole("switch", { name: "Automatic updates" }).isDisabled()).toBe(true);
       expect(await page.getByRole("switch", { name: "Check for updates" }).isDisabled()).toBe(true);
       expect(await page.getByRole("button", { name: "Update Gateway…" }).isDisabled()).toBe(true);
+      expect(await page.getByText("Update schedule", { exact: true }).count()).toBe(1);
+      expect(
+        await page
+          .getByText("Updates are managed by the app or host that runs this Gateway.", {
+            exact: true,
+          })
+          .count(),
+      ).toBe(0);
       expect(await gateway.getRequests("config.schema")).toHaveLength(0);
     });
   });

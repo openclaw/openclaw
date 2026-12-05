@@ -12,6 +12,8 @@ export type GatewayCloseOptions = {
   retainSharedState?: boolean;
   reason?: string;
   restartExpectedMs?: number | null;
+  /** Identity of the admitted update that owns this restart, when known. */
+  updateRunId?: string;
   drainTimeoutMs?: number | null;
   /** Process-owning host only: the process exits after close, releasing native watchers. */
   exitAfterClose?: boolean;
@@ -59,6 +61,10 @@ export type GatewayServer = {
 };
 
 export type GatewayServerOptions = {
+  /** Internal to this startup; supplies a code-warm, unused state-schema inspector. */
+  stateSchemaReader?: ReturnType<
+    typeof import("../state/openclaw-agent-schema-inspection-worker.js").prestartGatewayStateSchemaReader
+  >;
   /** Retained run-loop ownership; direct servers acquire and release their own owner. */
   gatewayStateOwner?: Pick<
     import("../infra/gateway-lock.js").GatewayLockHandle,

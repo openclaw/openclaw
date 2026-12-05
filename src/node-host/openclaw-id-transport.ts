@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { formatUnixGatewayUrl } from "../../packages/gateway-client/src/unix-target.js";
 import { WebSocket, WebSocketServer } from "../../packages/gateway-client/src/websocket.js";
 import {
   CLIENT_KEEP_ALIVE_MS,
@@ -372,7 +373,7 @@ export async function startNodeTunnelTransport(options: {
     await fs.rm(dir, { recursive: true, force: true });
     throw error;
   }
-  const url = `ws+unix:${socketPath}:/`;
+  const url = formatUnixGatewayUrl(socketPath);
   return {
     url,
     formatDiagnostic(message: string): string {

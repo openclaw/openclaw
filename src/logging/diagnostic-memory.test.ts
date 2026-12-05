@@ -1,6 +1,8 @@
 // Diagnostic memory tests cover pressure events and diagnostic log output.
 import { channel } from "node:diagnostics_channel";
+import * as fsSync from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   onInternalDiagnosticEvent,
@@ -9,6 +11,7 @@ import {
   resetDiagnosticEventsForTest,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import { readProcessMemory } from "../infra/host-memory.js";
 import * as workerMemory from "../infra/worker-cpu.js";
 import * as workerMessages from "../infra/worker-message-metrics.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -29,6 +32,11 @@ import {
   stopDiagnosticStabilityRecorder,
 } from "./diagnostic-stability.js";
 import { resetLogger, setLoggerOverride } from "./logger.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
+});
 
 function flushDiagnosticEvents() {
   return vi.runAllTimersAsync();
@@ -131,7 +139,7 @@ describe("diagnostic memory", () => {
     const readFile = vi
       .spyOn(fs, "readFile")
       .mockResolvedValue("Name:\topenclaw\nVmRSS:\t9000 kB\nRssAnon:\t1234 kB\nVmSwap:\t0 kB\n");
-    const sampleMemory = createDiagnosticMemorySampler(() => true);
+    const { sampleMemory } = createDiagnosticMemorySampler(() => true);
     sampleMemory(true);
     await flushDiagnosticEvents();
     expect(events[0]).toMatchObject({
@@ -212,7 +220,7 @@ describe("diagnostic memory", () => {
       const pending = Promise.withResolvers<string>();
       vi.spyOn(fs, "readFile").mockReturnValue(pending.promise);
       startDiagnosticStabilityRecorder();
-      createDiagnosticMemorySampler(() => true)(true);
+      createDiagnosticMemorySampler(() => true).sampleMemory(true);
       expect(events).toEqual([]);
       clock.mockReturnValue(1750);
       vi.setSystemTime(new Date("2026-04-22T11:00:00.000Z"));
@@ -238,7 +246,7 @@ describe("diagnostic memory", () => {
     vi.spyOn(process, "uptime").mockReturnValue(0.123);
     const readFile = vi.spyOn(fs, "readFile").mockResolvedValue("RssAnon:\t1234 kB\n");
     let current = true;
-    const sampleMemory = createDiagnosticMemorySampler(() => current);
+    const { sampleMemory } = createDiagnosticMemorySampler(() => current);
     vi.stubGlobal("process", Object.create(process, { platform: { value: "darwin" } }));
     sampleMemory(true);
     expect(readFile).not.toHaveBeenCalled();
@@ -403,6 +411,93 @@ describe("diagnostic memory", () => {
           ]
         : [],
     );
+  });
+
+  it("publishes retirement from the delegated leaf even when native availability describes a decoy", () => {
+    mockProcessPlatform("linux");
+    const native = vi.spyOn(process, "availableMemory").mockReturnValue(10);
+    const retire = vi.fn();
+    const pressure = channel("openclaw.memory.critical");
+    pressure.subscribe(retire);
+    try {
+      const options = {
+        isBunRuntime: false,
+        physicalMemoryBytes: 4000,
+        processMemoryLimitBytes: 1000,
+        heapSizeLimitBytes: 8000,
+        memoryUsage: memoryUsage({}),
+      };
+      const mapped = (usedBytes: number) => () => ({
+        limitBytes: 1000,
+        availableBytes: 1000 - usedBytes,
+      });
+      emitDiagnosticMemorySample(options, false, mapped(10));
+      expect(retire).not.toHaveBeenCalled();
+      native.mockReturnValue(990);
+      emitDiagnosticMemorySample(options, false, mapped(800));
+      emitDiagnosticMemorySample(options, false, mapped(950));
+      expect(retire.mock.calls.map(([critical]) => critical)).toEqual([false, true]);
+      expect(native).not.toHaveBeenCalled();
+    } finally {
+      pressure.unsubscribe(retire);
+    }
+  });
+
+  it("keeps reclaimable cgroup file cache out of process pressure and retirement", () => {
+    mockProcessPlatform("linux");
+    // The reader under test is Node's; a Bun test runner would select the native reading.
+    const bun = Object.getOwnPropertyDescriptor(process.versions, "bun");
+    delete (process.versions as { bun?: string }).bun;
+    vi.spyOn(os, "totalmem").mockReturnValue(4000);
+    vi.spyOn(process, "constrainedMemory").mockReturnValue(1000);
+    // libuv's raw reading: the limit minus a charge that is mostly page cache.
+    vi.spyOn(process, "availableMemory").mockReturnValue(50);
+    const leaf = "/sys/fs/cgroup/service";
+    const files = new Map([
+      ["/proc/self/cgroup", "0::/service"],
+      ["/proc/self/mountinfo", "30 1 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup rw"],
+      [`${leaf}/memory.max`, "1000"],
+      [`${leaf}/memory.high`, "max"],
+      [`${leaf}/memory.current`, "950"],
+      [`${leaf}/memory.stat`, "anon 5\nfile 945\ninactive_file 945\n"],
+    ]);
+    const actualRead = fsSync.readFileSync;
+    vi.spyOn(fsSync, "readFileSync").mockImplementation(
+      (file, options) => files.get(String(file)) ?? actualRead(file, options),
+    );
+    const options = {
+      emitSample: false,
+      isBunRuntime: false,
+      physicalMemoryBytes: 4000,
+      heapSizeLimitBytes: 8000,
+      memoryUsage: memoryUsage({}),
+    };
+    const retire = vi.fn();
+    const pressure = channel("openclaw.memory.critical");
+    pressure.subscribe(retire);
+    try {
+      emitDiagnosticMemorySample(options, true, readProcessMemory);
+      expect(events).toEqual([]);
+      expect(retire).not.toHaveBeenCalled();
+
+      // Anonymous memory holds the same charge.
+      files.set(`${leaf}/memory.stat`, "anon 900\nfile 50\ninactive_file 50\n");
+      emitDiagnosticMemorySample(options, true, readProcessMemory);
+      expect(events).toEqual([
+        expect.objectContaining({
+          level: "critical",
+          reason: "process_memory_threshold",
+          limitBytes: 1000,
+          usedBytes: 900,
+        }),
+      ]);
+      expect(retire.mock.calls.map(([critical]) => critical)).toEqual([true]);
+    } finally {
+      pressure.unsubscribe(retire);
+      if (bun) {
+        Object.defineProperty(process.versions, "bun", bun);
+      }
+    }
   });
 
   it.each([

@@ -18,6 +18,9 @@ type LatencyAccumulator = {
   min: number;
   max: number;
   p95Max: number;
+  timedMs: number;
+  timedTokens: number;
+  timedCost: number;
 };
 
 type CreatorUsage = NonNullable<SessionsUsageAggregates["byCreator"]>[number];
@@ -70,13 +73,25 @@ function sessionActivityDates(usage: NonNullable<SessionUsageEntry["usage"]>): s
 }
 
 function createLatencyAccumulator(): LatencyAccumulator {
-  return { count: 0, sum: 0, min: Number.POSITIVE_INFINITY, max: 0, p95Max: 0 };
+  return {
+    count: 0,
+    sum: 0,
+    min: Number.POSITIVE_INFINITY,
+    max: 0,
+    p95Max: 0,
+    timedMs: 0,
+    timedTokens: 0,
+    timedCost: 0,
+  };
 }
 
 // Session summaries carry no raw samples: weight averages by count and retain the largest p95.
 function mergeLatency(target: LatencyAccumulator, source: SessionLatencyStats): void {
   target.count += source.count;
   target.sum += source.avgMs * source.count;
+  target.timedMs += source.timedMs ?? 0;
+  target.timedTokens += source.timedTokens ?? 0;
+  target.timedCost += source.timedCost ?? 0;
   target.min = Math.min(target.min, source.minMs);
   target.max = Math.max(target.max, source.maxMs);
   target.p95Max = Math.max(target.p95Max, source.p95Ms);
@@ -90,6 +105,9 @@ function summarizeLatency(value: LatencyAccumulator): SessionLatencyStats {
     minMs: value.min === Number.POSITIVE_INFINITY ? 0 : value.min,
     maxMs: value.max,
     p95Ms: value.p95Max,
+    timedMs: value.timedMs || undefined,
+    timedTokens: value.timedTokens || undefined,
+    timedCost: value.timedCost || undefined,
   };
 }
 
@@ -194,24 +212,19 @@ export function createUsageAggregateAccumulator() {
     return selected;
   }
 
-  function add({
-    usage,
-    agentId,
-    channel,
-    createdActor,
-    creatorKey = UNKNOWN_USAGE_CREATOR_KEY,
-  }: Pick<SessionUsageEntry, "usage" | "agentId" | "channel" | "createdActor" | "creatorKey">) {
-    if (!usage) {
+  function add(
+    row: Pick<SessionUsageEntry, "usage" | "agentId" | "channel" | "createdActor" | "creatorKey">,
+  ) {
+    if (!row.usage) {
       return;
     }
+    addUsage(row.usage);
+    addAttribution(row);
+  }
+
+  /** Usage sums only: totals, messages, tools, models, days, and latency. */
+  function addUsage(usage: NonNullable<SessionUsageEntry["usage"]>) {
     addCostUsageTotals(totals, usage);
-    longestSessionDurationMs = Math.max(longestSessionDurationMs, usage.durationMs ?? 0);
-    // Discovery can include recently modified transcripts with no activity in the requested range.
-    const countedSession =
-      usage.firstActivity !== undefined || (usage.messageCounts?.total ?? 0) > 0;
-    if (countedSession) {
-      sessionCount += 1;
-    }
     if (usage.messageCounts) {
       messages.total += usage.messageCounts.total;
       messages.user += usage.messageCounts.user;
@@ -226,6 +239,47 @@ export function createUsageAggregateAccumulator() {
     for (const entry of usage.modelUsage ?? []) {
       mergeModelUsage(models, usageModelIdentity(entry.provider, entry.model), entry, entry.model);
       mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);
+    }
+    if (usage.latency && usage.latency.count > 0) {
+      mergeLatency(latency, usage.latency);
+    }
+    for (const day of usage.dailyLatency ?? []) {
+      const existing = dailyLatency.get(day.date) ?? createLatencyAccumulator();
+      mergeLatency(existing, day);
+      dailyLatency.set(day.date, existing);
+    }
+    for (const day of usage.dailyBreakdown ?? []) {
+      const existing = getDay(day.date);
+      existing.tokens += day.tokens;
+      existing.cost += day.cost;
+      mergeGroupedTotals(costDays, day.date, day);
+    }
+    for (const day of usage.dailyMessageCounts ?? []) {
+      const existing = getDay(day.date);
+      existing.messages += day.total;
+      existing.toolCalls += day.toolCalls;
+      existing.errors += day.errors;
+    }
+    addModelDays(usage);
+  }
+
+  /** One session's count, duration, and agent, channel, and creator attribution. */
+  function addAttribution({
+    usage,
+    agentId,
+    channel,
+    createdActor,
+    creatorKey = UNKNOWN_USAGE_CREATOR_KEY,
+  }: Pick<SessionUsageEntry, "usage" | "agentId" | "channel" | "createdActor" | "creatorKey">) {
+    if (!usage) {
+      return;
+    }
+    longestSessionDurationMs = Math.max(longestSessionDurationMs, usage.durationMs ?? 0);
+    // Discovery can include recently modified transcripts with no activity in the requested range.
+    const countedSession =
+      usage.firstActivity !== undefined || (usage.messageCounts?.total ?? 0) > 0;
+    if (countedSession) {
+      sessionCount += 1;
     }
     mergeGroupedTotals(agents, agentId, usage);
     mergeGroupedTotals(channels, channel, usage);
@@ -247,28 +301,9 @@ export function createUsageAggregateAccumulator() {
       creator.sessionActivity.set(key, activity);
     }
     creators.set(creatorKey, creator);
-    if (usage.latency && usage.latency.count > 0) {
-      mergeLatency(latency, usage.latency);
-    }
-    for (const day of usage.dailyLatency ?? []) {
-      const existing = dailyLatency.get(day.date) ?? createLatencyAccumulator();
-      mergeLatency(existing, day);
-      dailyLatency.set(day.date, existing);
-    }
     for (const day of usage.dailyBreakdown ?? []) {
-      const existing = getDay(day.date);
-      existing.tokens += day.tokens;
-      existing.cost += day.cost;
-      mergeGroupedTotals(costDays, day.date, day);
       mergeGroupedTotals(creator.daily, day.date, day);
     }
-    for (const day of usage.dailyMessageCounts ?? []) {
-      const existing = getDay(day.date);
-      existing.messages += day.total;
-      existing.toolCalls += day.toolCalls;
-      existing.errors += day.errors;
-    }
-    addModelDays(usage);
   }
 
   /** Merge disjoint populations without revisiting their session rows. */
@@ -407,5 +442,5 @@ export function createUsageAggregateAccumulator() {
   }
   /* oxlint-enable unicorn/no-array-sort */
 
-  return { totals, totalsForDays, add, addCalendar, merge, finish };
+  return { totals, totalsForDays, add, addUsage, addCalendar, merge, finish };
 }

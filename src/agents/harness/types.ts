@@ -325,9 +325,32 @@ export type AgentHarnessSideQuestionParams = {
   authProfileId?: string;
   authProfileIdSource?: "auto" | "user";
 };
+type AgentHarnessSideQuestionRequest = {
+  prompt: string;
+  prependContext?: string;
+  appendContext?: string;
+  images?: Array<import("../../llm/types.js").ImageContent & { displayName?: string }>;
+};
+
 /** Current side-question contract for hosts that always provide closure-bound authority. */
 export type AgentHarnessSideQuestionParamsV2 = AgentHarnessSideQuestionParams & {
   hostCapabilities: AgentHarnessHostCapabilities;
+  /** Prepare sanitized context and exact auth for a fresh tool-free side completion.
+   * The host retains transcript/fork ownership; new calls fail after this side execution closes.
+   */
+  prepareIsolatedSideQuestion?: () => Promise<
+    | { kind: "handled"; result: AgentHarnessSideQuestionResult }
+    | {
+        kind: "completion";
+        params: AgentHarnessIsolatedCompletionParamsV2;
+        messages: import("../../llm/types.js").Message[];
+        images: import("../../llm/types.js").ImageContent[];
+        /** Apply the host's final request policy inside the completion deadline. */
+        prepareRequest: (
+          request: AgentHarnessSideQuestionRequest,
+        ) => Promise<AgentHarnessSideQuestionRequest>;
+      }
+  >;
   /** Non-authorizing native ownership captured before model and auth preparation. */
   expectedSessionRuntimeOwnership?: InternalEmbeddedRunAttemptParams["expectedSessionRuntimeOwnership"];
   /** Core-prepared search policy, bound to the side question's model and requester facts. */
@@ -493,6 +516,8 @@ export type AgentHarnessModelCatalogParams = {
   agentDir: string;
   workspaceDir: string;
   configuredModelRefs?: readonly ModelRef[];
+  /** Requested discovery scope; omitted for unscoped picker enumeration. */
+  providerIds?: readonly string[];
 };
 
 export type AgentHarnessModelCatalogResult =
@@ -523,6 +548,16 @@ type AgentHarnessSetupVerificationContext = {
   workspaceDir: string;
   signal: AbortSignal;
   /** Revalidate the setup owner after awaits and before native I/O. */
+  assertCurrent: () => void;
+};
+
+type AgentHarnessSignInContext = {
+  /** Shows a sign-in page link to the person in the setup dialog; never to a model. */
+  openUrl: (url: string) => Promise<void>;
+  /** Asks the person for text, such as the code or address shown after sign-in; `signal` retires the question. */
+  prompt: (message: string, signal?: AbortSignal) => Promise<string>;
+  /** Aborts when the dialog closes, the setup expires or the Gateway stops. */
+  signal: AbortSignal;
   assertCurrent: () => void;
 };
 
@@ -565,6 +600,13 @@ type AgentHarnessContract<
   /** Certifies binding the actual native model through the host before every inference dispatch. */
   nativeModelPolicySupport?: "exact";
   /**
+   * Who builds the model-facing user prompt. `captures`: the harness freezes the prompt
+   * projection before every provider dispatch, so a later fallback may never re-capture.
+   * `external` (default): a native runtime builds its own prompt; a later fallback keeps
+   * the stored transcript text for a turn it sent without a projection.
+   */
+  promptProjection?: "captures" | "external";
+  /**
    * Canonical OpenClaw tool names whose exact denies the harness can also enforce
    * against native equivalents. Every other deny remains fail-closed.
    */
@@ -579,6 +621,12 @@ type AgentHarnessContract<
    * before activation. Other inference checks still execute a bounded turn.
    */
   verifySetup?(ctx: AgentHarnessSetupVerificationContext): Promise<void>;
+  /**
+   * Sign the native runtime in to its own account during native runtime setup, after
+   * permission consent and before enablement is saved. Return at once when it is already
+   * signed in. OpenClaw stores nothing from this step.
+   */
+  signIn?(ctx: AgentHarnessSignInContext): Promise<void>;
   /**
    * Synchronous private ownership read; no discovery, auth loading, or native connection setup.
    * @deprecated Implement resolveSessionRuntimeOwnershipAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release.
@@ -737,6 +785,8 @@ type AgentHarnessContract<
     },
   ): Promise<import("../agent-bundle-mcp-types.js").SessionMcpRuntimeLease | undefined>;
 
+  /** Providers listed by this catalog, independent of configured execution routes. */
+  modelCatalogProviderIds?: readonly string[];
   /** Lists account-scoped models owned by this native runtime. */
   loadModelCatalog?(
     params: AgentHarnessModelCatalogParams,

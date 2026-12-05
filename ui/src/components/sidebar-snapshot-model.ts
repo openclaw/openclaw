@@ -2,13 +2,15 @@ import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession, SidebarSessionAttention } from "./app-sidebar-session-types.ts";
 import type { SidebarInboxEntry } from "./sidebar-attention-entries.ts";
-import type { SidebarSnapshotSession } from "./sidebar-snapshot-data.ts";
+import type { SidebarSnapshotSession, SidebarSnapshotModel } from "./sidebar-snapshot-data.ts";
 
 export {
   parseSidebarSnapshot,
   type SidebarSnapshotModel,
   type SidebarSnapshotSession,
 } from "./sidebar-snapshot-data.ts";
+
+export type SidebarPluginTab = Omit<SidebarSnapshotModel["plugins"][number], "key">;
 
 export function snapshotIssuesCount(entries: readonly SidebarInboxEntry[]): number {
   return entries.filter((entry) => {

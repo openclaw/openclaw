@@ -22,6 +22,14 @@ function fixture(provenanceMode?: "meta+receipt") {
     cwd: path.join(os.homedir(), "openclaw-test"),
   });
   const request = vi.fn(async (method: string, _params?: unknown) => {
+    if (method === "commands.list") {
+      return {
+        commands: [
+          { name: "compact", textAliases: ["/compact"], source: "native", acceptsArgs: true },
+          { name: "pair", textAliases: ["/pair"], source: "plugin", acceptsArgs: true },
+        ],
+      };
+    }
     if (method === "chat.send") {
       throw new Error("stop-after-send");
     }
@@ -35,7 +43,7 @@ function fixture(provenanceMode?: "meta+receipt") {
   return { agent, request };
 }
 function payload(request: { mock: { calls: unknown[][] } }, index = 0) {
-  const call = request.mock.calls[index];
+  const call = request.mock.calls.filter(([method]) => method === "chat.send")[index];
   expect(call?.[0]).toBe("chat.send");
   expect(call?.[2]).toEqual({ timeoutMs: null });
   return requireAcpObject(call?.[1], `chat.send payload ${index}`);
@@ -50,6 +58,30 @@ describe("acp prompt metadata", () => {
       );
       expect(payload(request).message).toMatch(/\[Working directory: ~[\\/]openclaw-test\]/);
     });
+  });
+
+  it("passes through typed commands but not embedded commands", async () => {
+    const { agent, request } = fixture();
+    const command = "/compact keep the project notes";
+    for (const [index, input] of [command, "/pair qr", "/ pair qr", "/pair: status"].entries()) {
+      await expect(agent.prompt(createPromptRequest(sessionId, input))).rejects.toThrow(
+        "stop-after-send",
+      );
+      expect(payload(request, index).message).toBe(input);
+    }
+    const pathPrompt = "/etc contains defaults";
+    await expect(agent.prompt(createPromptRequest(sessionId, pathPrompt))).rejects.toThrow(
+      "stop-after-send",
+    );
+    expect(payload(request, 4).message).toContain("\n\n" + pathPrompt);
+
+    await expect(
+      agent.prompt({
+        sessionId,
+        prompt: [{ type: "resource", resource: { uri: "file:///notes.txt", text: command } }],
+      }),
+    ).rejects.toThrow("stop-after-send");
+    expect(payload(request, 5).message).toMatch(/^\[Working directory: .*\]\n\n\/compact keep/);
   });
 
   it("does not forward malformed prompt timeout metadata", async () => {
@@ -93,6 +125,29 @@ describe("acp prompt metadata", () => {
     const retry = payload(request, 1);
     expect(retry.systemInputProvenance).toBeUndefined();
     expect(retry.systemProvenanceReceipt).toBeUndefined();
+  });
+
+  it("restores the in-flight deliver subscription before checking for a missed final", async () => {
+    const { agent, request } = fixture();
+    request.mockResolvedValue({});
+    const prompt = agent.prompt(createPromptRequest(sessionId, "hello", { deliver: true }));
+    await vi.waitFor(() => expect(request.mock.calls.at(-1)?.[0]).toBe("chat.send"));
+    agent.handleGatewayDisconnect("1006: test");
+    request.mockClear();
+    agent.handleGatewayReconnect();
+    await vi.waitFor(() =>
+      expect(request.mock.calls.map(([method]) => method)).toContain("agent.wait"),
+    );
+    expect(request.mock.calls[0]).toEqual([
+      "sessions.messages.subscribe",
+      { key: sessionKey, subscriptionId: `acp:${sessionId}` },
+    ]);
+    await agent.handleGatewayEvent({
+      type: "event",
+      event: "chat",
+      payload: { sessionKey, state: "final", message: {} },
+    });
+    await expect(prompt).resolves.toEqual({ stopReason: "end_turn" });
   });
 
   it("subscribes once per connection before deliver prompts and releases on close", async () => {

@@ -149,7 +149,7 @@ describe("channel-final transcript mirrors", () => {
     expect(message).toHaveProperty("openclawDeliveryMirror", notice);
     expect(readPluginNoticeData(message, "demo", "changed")).toEqual(data);
     expect(readPluginNoticeData(message, "other", "changed")).toBeUndefined();
-    // Rows whose provider and model were stripped stay out of replay by their marker (#99470).
+    // Rows whose provider and model were stripped stay out of replay by their marker.
     expect(isTranscriptOnlyOpenClawAssistantMessage({ ...message, provider: "", model: "" })).toBe(
       true,
     );
