@@ -103,6 +103,7 @@ function firstFetchCall(): [string, { headers?: unknown; redirect?: unknown; sig
 }
 
 describe("custom theme import helpers", () => {
+  const tooLarge = "This theme file exceeds the 200 KB limit. Try a different theme.";
   it("keeps imported theme labels on a UTF-16 boundary", () => {
     const parsed = parseImportedCustomTheme({
       ...createImportedTheme(),
@@ -160,9 +161,35 @@ describe("custom theme import helpers", () => {
     });
     vi.mocked(fetch).mockResolvedValue(response);
 
-    await expect(
-      importCustomThemeFromUrl("https://tweakcn.com/themes/cmlhfpjhw000004l4f4ax3m7z"),
-    ).rejects.toThrow("too large");
+    await expect(importCustomThemeFromUrl("test-theme")).rejects.toHaveProperty(
+      "message",
+      tooLarge,
+    );
+  });
+
+  it("accepts 200,000 streamed bytes but rejects one more without Content-Length", async () => {
+    const theme = new TextEncoder().encode(JSON.stringify(createTweakcnPayload()).padEnd(200_000));
+    expect(theme).toHaveLength(200_000);
+    const stream = (overflow: boolean) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(theme.subarray(0, 100_000));
+            controller.enqueue(theme.subarray(100_000));
+            if (overflow) controller.enqueue(Uint8Array.of(32));
+            controller.close();
+          },
+        }),
+      );
+    vi.mocked(fetch).mockResolvedValueOnce(stream(false)).mockResolvedValueOnce(stream(true));
+
+    await expect(importCustomThemeFromUrl("test-theme")).resolves.toMatchObject({
+      label: "Light Green",
+    });
+    await expect(importCustomThemeFromUrl("test-theme")).rejects.toHaveProperty(
+      "message",
+      tooLarge,
+    );
   });
 
   it("rejects unsafe tweakcn content-length values before acquiring the body reader", async () => {
@@ -181,7 +208,7 @@ describe("custom theme import helpers", () => {
 
     await expect(
       importCustomThemeFromUrl("https://tweakcn.com/themes/cmlhfpjhw000004l4f4ax3m7z"),
-    ).rejects.toThrow("too large");
+    ).rejects.toHaveProperty("message", tooLarge);
     expect(getReader).not.toHaveBeenCalled();
     expect(cancel).toHaveBeenCalledOnce();
   });
