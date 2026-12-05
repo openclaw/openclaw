@@ -55,6 +55,8 @@ describe("configured Zalo outbound target delivery", () => {
           });
           expect(route?.recipientSessionExact).toBe(true);
           expect(route?.peer).toEqual({ id: peer, kind: peerKind });
+          // The route's address is stored for later deliveries; it must keep the chat kind.
+          expect(route?.to).toBe(peerKind === "group" ? `zalo:group:${peer}` : `zalo:${peer}`);
           const mediaUrl = "https://93.184.216.34/proof.png";
           const method = kind === "text" ? "sendMessage" : "sendPhoto";
           const { sendText, sendMedia } = zaloPlugin.outbound ?? {};
