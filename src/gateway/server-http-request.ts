@@ -485,7 +485,10 @@ export function createGatewayHttpRequestHandler(
         (await getEmbeddingsHttpModule()).handleOpenAiEmbeddingsHttpRequest(req, res, routeAuth),
       );
       addAdmittedStage(scopedRequestPath === "/tools/invoke", async () =>
-        (await getToolsInvokeHttpModule()).handleToolsInvokeHttpRequest(req, res, operatorAuth()),
+        (await getToolsInvokeHttpModule()).handleToolsInvokeHttpRequest(req, res, {
+          ...operatorAuth(),
+          isStartupPluginRuntimeReady: opts.isStartupPluginRuntimeReady,
+        }),
       );
       addAdmittedStage(/^\/sessions\/[^/]+\/kill$/.test(scopedRequestPath), async () =>
         (await getSessionKillHttpModule()).handleSessionKillHttpRequest(req, res, routeAuth),
