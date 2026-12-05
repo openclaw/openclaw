@@ -119,3 +119,47 @@ it("logs nothing for key saves that leave a plan model on the plan", async () =>
   // A key save adds its profile to auth.profiles; with no explicit order the plan stays first.
   expect(billingWarnings()).toEqual([]);
 });
+
+it.each([false, true])(
+  "warns when saving a key activates an existing key-first order (profile declared: %s)",
+  async (declared) => {
+    const order = ["plan:manual", "plan:account"];
+    writeConfig({
+      plugins: { allow: [] },
+      auth: {
+        order: { plan: order },
+        profiles: {
+          "plan:account": { provider: "plan", mode: "token" },
+          ...(declared ? { "plan:manual": { provider: "plan", mode: "api_key" } } : {}),
+        },
+      },
+      agents: { entries: { main: { model: "plan/model-a" } } },
+    });
+    await upsertAuthProfileWithLockOrThrow({
+      profileId: "plan:account",
+      credential: { type: "token", provider: "plan", token: "synthetic-plan-token" },
+    });
+    const saveKey = () =>
+      saveModelProviderApiKey({
+        provider: "plan",
+        apiKey: "synthetic-new-key",
+        agentId: "main",
+        agentDir: path.join(stateDir, "agents", "main", "agent"),
+      });
+
+    const saved = await saveKey();
+    const route =
+      "plan/model-a via subscription/OAuth profile plan:account -> plan/model-a via metered API-key profile plan:manual";
+    expect(saved.warning).toContain(route);
+    expect(billingWarnings()).toEqual([
+      expect.stringContaining(`agents.entries.main.model.primary (agent main): ${route}`),
+      expect.stringContaining(`agents.entries.main.subagents.model (agent main): ${route}`),
+    ]);
+    const persisted = JSON.parse(fs.readFileSync(path.join(stateDir, "openclaw.json"), "utf8"));
+    expect(persisted.auth.order.plan).toEqual(order);
+
+    billingLog.warn.mockClear();
+    expect((await saveKey()).warning).toBeUndefined();
+    expect(billingWarnings()).toEqual([]);
+  },
+);

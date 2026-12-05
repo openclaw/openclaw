@@ -20,6 +20,10 @@ import {
   resolveProviderEntryApiKeyProfileReference,
 } from "../../agents/model-auth-provider-config.js";
 import {
+  captureBillingRoutesBeforeCredentialWrite,
+  reportCommittedBillingRouteChanges,
+} from "../../config/mutate.billing-route.js";
+import {
   attachRuntimeConfigWriteApplication,
   createRuntimeConfigWriteApplication,
 } from "../../config/runtime-write-application.js";
@@ -163,6 +167,10 @@ export async function saveModelProviderApiKey(params: {
       }
     }
   };
+  const previousRoutes = store.profiles[profileId]
+    ? undefined
+    : await captureBillingRoutesBeforeCredentialWrite(config);
+  let addedKey = false;
   await withCurrentCredentials(async () => {
     validateReplacement(store.profiles[profileId]);
     await upsertAuthProfileWithLockOrThrow({
@@ -171,10 +179,22 @@ export async function saveModelProviderApiKey(params: {
       agentDir,
       preserveApiKeyMetadata: true,
       resetFailureState: true,
-      validateCurrentCredential: validateReplacement,
+      validateCurrentCredential: (existing) => {
+        validateReplacement(existing);
+        addedKey = existing === undefined;
+      },
       assertCurrent: params.assertCurrent,
     });
   });
+  // A key can activate an existing explicit order before any config write.
+  const warnings =
+    addedKey && previousRoutes
+      ? await reportCommittedBillingRouteChanges({
+          before: config,
+          after: config,
+          credentialChange: { before: previousRoutes, profileId },
+        })
+      : [];
   const application = createRuntimeConfigWriteApplication(
     captureGatewayRootWorkAdmissionContinuationScope()?.run,
   );
@@ -231,12 +251,13 @@ export async function saveModelProviderApiKey(params: {
     );
   });
   if (configChanged && !(application.claimed && (await application.result) === "applied")) {
-    return {
-      profileId,
-      warning:
-        "API key saved, but the Gateway has not confirmed applying the provider settings. Run `openclaw gateway restart` to apply them.",
-      ...(modelAccess ? { modelAccess } : {}),
-    };
+    warnings.push(
+      "API key saved, but the Gateway has not confirmed applying the provider settings. Run `openclaw gateway restart` to apply them.",
+    );
   }
-  return { profileId, ...(modelAccess ? { modelAccess } : {}) };
+  return {
+    profileId,
+    ...(warnings.length > 0 ? { warning: warnings.join(" ") } : {}),
+    ...(modelAccess ? { modelAccess } : {}),
+  };
 }
