@@ -57,3 +57,21 @@ it("starts the scoped tab read when Browser opens", async () => {
   });
   expect(open).toHaveBeenCalledExactlyOnceWith("browser");
 });
+
+it("explains why the Browser panel cannot open while disconnected", () => {
+  preserveDocumentStyle();
+  const { state } = createTestChatPane();
+  state.connected = false;
+  state.browserPanelAvailable = false;
+  state.browserPanelUnavailableReason = "disconnected";
+  const definitions = sidebarPanelDefinitions(sidebarPanelFixtureParams(state));
+  const open = vi.fn();
+  const view = mountSolid(() => <SidebarPanelLauncher definitions={definitions} onOpen={open} />);
+  const option = view.getByRole("button", { name: /Browser/ });
+  expect(option.getAttribute("aria-disabled")).toBe("true");
+  expect(option.closest("openclaw-tooltip")?.content).toBe(
+    "This Browser panel needs a Gateway connection to open.",
+  );
+  option.click();
+  expect(open).not.toHaveBeenCalled();
+});

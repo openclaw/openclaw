@@ -1858,7 +1858,7 @@ const startupEnglish = {
       browserEmpty: "A shared browser for you and the agent.",
       browserUnavailableReason: {
         permission: "You need admin access to use Browser.",
-        disconnected: "Disconnected.",
+        disconnected: "This Browser panel needs a Gateway connection to open.",
         unavailable: "Browser unavailable.",
       },
       files: "Files",
