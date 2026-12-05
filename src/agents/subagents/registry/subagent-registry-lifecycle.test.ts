@@ -671,8 +671,8 @@ describe("subagent registry lifecycle hardening", () => {
       runSubagentAnnounceFlow,
     });
 
-    await completeRun(controller, entry, { triggerCleanup: true });
-    await waitForLifecycleState(() => expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce());
+    await completeAndJoinCleanup(controller, entry, { triggerCleanup: true });
+    expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
 
     expect(runSubagentAnnounceFlow.mock.calls[0]?.[0]?.requesterAgentId).toBe("beta");
   });
@@ -902,7 +902,7 @@ describe("subagent registry lifecycle hardening", () => {
   );
 
   it("hands a failed cleanup retry to descendant settlement after a late empty final", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const entry = createRunEntry({
       endedAt: Date.now() - 1_000,
       expectsCompletionMessage: true,
@@ -940,9 +940,13 @@ describe("subagent registry lifecycle hardening", () => {
       },
     });
 
+    const joinCleanup = observeRootWork();
     try {
       controller.startSubagentAnnounceCleanupFlow(entry);
-      await waitForLifecycleState(() => expect(readLifecycleRun(entry).cleanupHandled).toBe(false));
+      // The failed attempt must publish its reset and schedule the retry before
+      // the late reply updates the run or the test advances the retry clock.
+      await joinCleanup(true);
+      expect(readLifecycleRun(entry).cleanupHandled).toBe(false);
       expect(completionDeliveryMocks.settleSubagentCompletionInHistory).toHaveBeenCalledOnce();
       await completeRun(controller, entry, {
         endedAt: Date.now(),
@@ -954,19 +958,16 @@ describe("subagent registry lifecycle hardening", () => {
       expect(readLifecycleRun(entry).wakeOnDescendantSettle).toBe(true);
 
       await vi.advanceTimersByTimeAsync(1_000);
+      await joinCleanup(true);
       expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
       pendingDescendants = 0;
-      await controller.completeCleanupBookkeeping({
-        runId: child.runId,
-        entry: child,
-        cleanup: "keep",
+      await finishCleanup(controller, child, {
         completedAt: Date.now(),
         preserveTranscript: true,
         skipRequesterSettleWake: true,
       });
-      await waitForLifecycleState(() =>
-        expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number"),
-      );
+      await joinCleanup();
+      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
     } finally {
       controller.clearRuntimeState();
       vi.useRealTimers();
