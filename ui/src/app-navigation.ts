@@ -118,7 +118,8 @@ export type SidebarZoneEntry =
   | { type: "route"; route: PersistedSidebarRoute }
   | { type: "plugin"; key: string }
   | { type: "session"; key: string; rail?: true }
-  | { type: "person"; profileId: string };
+  | { type: "person"; profileId: string }
+  | { type: "portal"; key: string };
 
 // Below the fixed Users item, the rail starts with Automations, ClawHub and
 // Usage; every other page waits in the "more" menu until it is pinned.
@@ -149,6 +150,11 @@ export function parseSidebarEntry(value: unknown): SidebarZoneEntry | null {
       }
     }
     return { type: "person", profileId };
+  }
+  if (value.startsWith("portal:")) {
+    // A portal ID or a permanent portal's config name; the Gateway decides whether it is open.
+    const key = value.slice("portal:".length);
+    return /^[\w.-]{1,128}$/u.test(key) ? { type: "portal", key } : null;
   }
   if (value.startsWith("workboard:")) {
     const boardId = value.slice("workboard:".length).trim();

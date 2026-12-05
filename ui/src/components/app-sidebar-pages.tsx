@@ -7,13 +7,21 @@ import {
   titleForRoute,
   type SidebarZoneEntry,
 } from "../app-navigation.ts";
+import {
+  portalDirectory,
+  portalPinKey,
+  portalSidebarEntry,
+} from "../lib/portals/portal-directory.ts";
+import { useApplication } from "../lib/reactive/context.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { projectOwner } from "../lib/reactive/projection.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
 import {
   type NavigationDestination,
   navigationSectionChildren,
   navigationSectionForPage,
 } from "../plugins/navigation-sections.ts";
+import { renderSidebarPortalEntry, usePortalTitle } from "./app-sidebar-portal-entry.tsx";
 import { renderAppSidebarPluginEntry, type AppSidebarRenderHost } from "./app-sidebar-render.tsx";
 import type { SidebarPluginTab } from "./sidebar-snapshot-model.ts";
 import { Icon } from "./solid/icon.tsx";
@@ -42,8 +50,8 @@ function PinToggle(props: { host: AppSidebarRenderHost; entry: string }) {
 }
 
 /**
- * The rail's "more" menu: every native page, a separator, then every plugin page,
- * each with its pin toggle. Sessions, people and agents have their own sections.
+ * The rail's "more" menu: every native page, a separator, then every plugin page, then every
+ * open portal, each with its pin toggle. Sessions, people and agents have their own sections.
  */
 export function SidebarPagesMenu(props: {
   host: AppSidebarRenderHost;
@@ -75,6 +83,15 @@ export function SidebarPagesMenu(props: {
       .filter((key) => !hidden.has(key))
       .map((key) => serializeSidebarEntry({ type: "plugin", key }));
   });
+  const openPortals = projectOwner(portalDirectory(useApplication().gateway), (directory) =>
+    directory.portals.slice(),
+  );
+  const portals = createMemo(() =>
+    openPortals
+      .read()
+      .toSorted((left, right) => left.title.localeCompare(right.title))
+      .map((portal) => portalSidebarEntry(portalPinKey(portal))),
+  );
   // The list owns each keyed row; its link reads the current section reactively.
   const renderEntry = (key: string) =>
     renderAppSidebarPageEntry(
@@ -95,6 +112,10 @@ export function SidebarPagesMenu(props: {
       <Show when={plugins().length > 0}>
         <span class="sidebar-pages-menu__separator" aria-hidden="true" />
         <For each={plugins()}>{renderEntry}</For>
+      </Show>
+      <Show when={portals().length > 0}>
+        <span class="sidebar-pages-menu__separator" aria-hidden="true" />
+        <For each={portals()}>{renderEntry}</For>
       </Show>
     </nav>
   );
@@ -134,19 +155,23 @@ function renderAppSidebarPageEntry(
   current: (key: string, section: boolean) => boolean = () => false,
 ): JSX.Element {
   const entry = parseSidebarEntry(serialized);
-  if (!entry || (entry.type !== "route" && entry.type !== "plugin")) {
+  if (!entry || (entry.type !== "route" && entry.type !== "plugin" && entry.type !== "portal")) {
     return undefined;
   }
   const content =
     entry.type === "route"
       ? host.sidebarMenus.renderRoute(entry.route, host)
-      : renderAppSidebarPluginEntry(
-          host,
-          entry.key,
-          () => pluginTabs().get(entry.key),
-          representsSection,
-          current,
-        );
+      : entry.type === "portal"
+        ? renderSidebarPortalEntry(host, entry.key, usePortalTitle(entry.key), () =>
+            current(serialized, false),
+          )
+        : renderAppSidebarPluginEntry(
+            host,
+            entry.key,
+            () => pluginTabs().get(entry.key),
+            representsSection,
+            current,
+          );
   return (
     <div class="sidebar-pages__entry">
       <div

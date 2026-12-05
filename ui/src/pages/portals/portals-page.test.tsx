@@ -53,10 +53,24 @@ function createContext(methods: string[] | null, request: Request, scopes = ["op
   gateway.connection.gatewayUrl = "wss://gateway.example.test:18789/control";
   const navigate = vi.fn();
   const replace = vi.fn();
+  // The rail preference store: pins are written through it and published back.
+  const navigationListeners = new Set<(snapshot: { sidebarEntries: string[] }) => void>();
+  const navigation = {
+    snapshot: { sidebarEntries: [] as string[] },
+    update: vi.fn((patch: { sidebarEntries: string[] }) => {
+      navigation.snapshot = { ...navigation.snapshot, ...patch };
+      navigationListeners.forEach((listener) => listener(navigation.snapshot));
+    }),
+    subscribe: (listener: (snapshot: { sidebarEntries: string[] }) => void) => {
+      navigationListeners.add(listener);
+      return () => navigationListeners.delete(listener);
+    },
+  };
   return {
-    context: { gateway, navigate, replace } as unknown as ApplicationContext,
+    context: { gateway, navigate, replace, navigation } as unknown as ApplicationContext,
     navigate,
     replace,
+    navigation,
     updateSnapshot,
     emitPortals(portals: Protocol.PortalSummary[]) {
       publishEvent({ type: "event", event: "portal.changed", payload: { portals } });
@@ -111,9 +125,9 @@ async function mountPage(
   context: ApplicationContext,
   portalId?: string,
   environmentId?: string,
-  route: Pick<PortalsPageProps, "routePortalId" | "fullScreen"> = {
+  route: Pick<PortalsPageProps, "routePortalId" | "expanded"> = {
     routePortalId: null,
-    fullScreen: false,
+    expanded: false,
   },
 ) {
   const page = Object.assign(document.createElement("openclaw-portals-page"), {
@@ -687,56 +701,46 @@ it.each([
   await waitForSolid(() => expectReceipt(source, "request-one", status, reason));
   expect(callsTo(source, "ui.command.result")).toHaveLength(1);
 });
-describe("full screen", () => {
+describe("expanded view", () => {
   const other = { ...portal, id: "p4000", title: "Other app", port: 4000, createdAtMs: 2_000 };
-  const shown = vi.fn();
-  const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "showPopover");
-  beforeEach(() => {
-    shown.mockReset();
-    // jsdom has no popover API; the browser suite owns top-layer geometry.
-    Object.defineProperty(HTMLElement.prototype, "showPopover", {
-      configurable: true,
-      value(this: HTMLElement) {
-        shown(this);
-      },
-    });
-  });
-  afterEach(() => restorePropertyDescriptor(HTMLElement.prototype, "showPopover", descriptor));
-  const fullScreenSource = (portals = [portal, other]) =>
+  const expandedSource = (portals = [portal, other]) =>
     createContext(["portal.list", "portal.close"], async () => ({ portals }));
   const section = (page: Page) => page.querySelector<HTMLElement>(".portals-preview");
 
-  it("opens the routed portal full screen and leaves by button or Escape", async () => {
-    const source = fullScreenSource();
+  it("fills the content area with the routed portal and restores by button or Escape", async () => {
+    const source = expandedSource();
     const { page } = await mountPage(source.context, undefined, undefined, {
       routePortalId: other.id,
-      fullScreen: true,
+      expanded: true,
     });
     await waitForTitle(page, other.title);
-    expect(section(page)?.getAttribute("popover")).toBe("manual");
-    expect(shown).toHaveBeenCalledWith(section(page));
-    const exit = buttonOf(page, "Exit full screen");
+    const frame = frameOf(page);
+    expect(section(page)?.hasAttribute("data-expanded")).toBe(true);
+    // The page header and the portal list step aside; nothing covers the shell around the page.
+    expect(page.querySelector(".hub-page-header")).toBeNull();
+    expect(page.querySelector(".portals-rail")).toBeNull();
+    expect(section(page)?.hasAttribute("popover")).toBe(false);
     expect(page.querySelector(".portals-preview__title")?.textContent).toBe(other.title);
-    exit?.click();
+    buttonOf(page, "Show all portals")?.click();
     expect(source.replace).toHaveBeenLastCalledWith("portals", { search: "?portal=p4000" });
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     expect(source.replace).toHaveBeenCalledTimes(2);
-    await updatePage(page, { fullScreen: false });
-    await waitForSolid(() => expect(section(page)?.hasAttribute("popover")).toBe(false));
-    // The same frame stays mounted, so leaving full screen never reloads the app.
-    expect(frameOf(page)?.title).toBe(`${other.title} portal preview`);
+    await updatePage(page, { expanded: false });
+    await waitForSolid(() => expect(page.querySelector(".portals-rail")).not.toBeNull());
+    // The same frame stays mounted, so restoring the list never reloads the app.
+    expect(frameOf(page)).toBe(frame);
+    expect(page.querySelector(".hub-page-header")).not.toBeNull();
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     expect(source.replace).toHaveBeenCalledTimes(2);
   });
 
-  it("enters full screen with a history entry and routes rail selection", async () => {
-    const source = fullScreenSource();
+  it("expands with a history entry and routes list selection", async () => {
+    const source = expandedSource();
     const { page } = await mountPage(source.context);
     await waitForTitle(page, portal.title);
-    expect(shown).not.toHaveBeenCalled();
-    buttonOf(page, "Full screen")?.click();
+    buttonOf(page, `Expand ${portal.title}`)?.click();
     expect(source.navigate).toHaveBeenCalledWith("portals", {
-      search: "?portal=p3000&view=full",
+      search: "?portal=p3000&view=expanded",
     });
     const rail = [...page.querySelectorAll<HTMLButtonElement>(".portals-rail__item")];
     rail[1]?.click();
@@ -744,55 +748,72 @@ describe("full screen", () => {
     await waitForTitle(page, other.title);
   });
 
-  it("keeps the new-tab decision when full screen cannot embed", async () => {
+  it("pins and unpins through the rail preference", async () => {
+    const source = expandedSource();
+    const { page } = await mountPage(source.context);
+    await waitForTitle(page, portal.title);
+    buttonOf(page, "Pin")?.click();
+    expect(source.navigation.update).toHaveBeenLastCalledWith({ sidebarEntries: ["portal:p3000"] });
+    await waitForSolid(() => expect(buttonOf(page, "Unpin")).not.toBeNull());
+    buttonOf(page, "Unpin")?.click();
+    expect(source.navigation.update).toHaveBeenLastCalledWith({ sidebarEntries: [] });
+    await waitForSolid(() => expect(buttonOf(page, "Pin")).not.toBeNull());
+  });
+
+  it("keeps the new-tab decision when expanded", async () => {
     const http = {
       ...portal,
       url: "http://preview.example.test:43123/?openclaw_portal=synthetic",
       publicUrl: "http://preview.example.test:43123/",
     };
-    const source = fullScreenSource([http]);
+    const source = expandedSource([http]);
     const { page } = await mountPage(source.context, undefined, undefined, {
       routePortalId: http.id,
-      fullScreen: true,
+      expanded: true,
     });
     await waitForText(page, "Open this HTTP portal in a new tab");
-    expect(section(page)?.getAttribute("popover")).toBe("manual");
+    expect(section(page)?.hasAttribute("data-expanded")).toBe(true);
     expect(frameOf(page)).toBeNull();
   });
 
-  it("marks pinned portals and opens them full screen by config name", async () => {
-    const pinned = { ...other, pinned: { name: "notes" } };
-    const source = fullScreenSource([portal, pinned]);
+  it("marks permanent portals and addresses them by config name", async () => {
+    const permanent = { ...other, permanent: { name: "notes" } };
+    const source = expandedSource([portal, permanent]);
     const { page } = await mountPage(source.context, undefined, undefined, {
       routePortalId: "notes",
-      fullScreen: true,
+      expanded: true,
     });
     await waitForTitle(page, other.title);
-    expect(shown).toHaveBeenCalledWith(section(page));
-    expect(page.querySelector(".portals-rail__pinned")?.getAttribute("title")).toBe(
-      "Kept open by Gateway config. Closing it lasts until the Gateway restarts.",
-    );
-    expect(page.querySelectorAll(".portals-rail__pinned")).toHaveLength(1);
+    expect(section(page)?.hasAttribute("data-expanded")).toBe(true);
+    buttonOf(page, "Pin")?.click();
+    // The pin uses the config name, which survives a port change.
+    expect(source.navigation.update).toHaveBeenLastCalledWith({ sidebarEntries: ["portal:notes"] });
     buttonOf(page, "Close Other app until the Gateway restarts")?.click();
-    await waitForRequest(source, "portal.close", { id: pinned.id });
-    buttonOf(page, "Exit full screen")?.click();
-    // Leaving keeps the stable config name in the URL rather than the port-derived id.
+    await waitForRequest(source, "portal.close", { id: permanent.id });
+    buttonOf(page, "Show all portals")?.click();
     expect(source.replace).toHaveBeenLastCalledWith("portals", { search: "?portal=notes" });
+    await updatePage(page, { expanded: false });
+    await waitForSolid(() =>
+      expect(page.querySelector(".portals-rail__permanent")?.getAttribute("title")).toBe(
+        "Kept open by Gateway config. Closing it lasts until the Gateway restarts.",
+      ),
+    );
+    expect(page.querySelectorAll(".portals-rail__permanent")).toHaveLength(1);
   });
 
   it("reads deep links", () => {
-    expect(readPortalsRoute({ search: "?portal=%20p3000%20&view=full" })).toEqual({
+    expect(readPortalsRoute({ search: "?portal=%20p3000%20&view=expanded" })).toEqual({
       portalId: "p3000",
-      fullScreen: true,
+      expanded: true,
     });
-    expect(readPortalsRoute({ search: "?view=full" })).toEqual({
+    expect(readPortalsRoute({ search: "?view=expanded" })).toEqual({
       portalId: null,
-      fullScreen: false,
+      expanded: false,
     });
-    expect(portalsRouteSearch({ portalId: "a b", fullScreen: false })).toBe("?portal=a+b");
+    expect(portalsRouteSearch({ portalId: "a b", expanded: false })).toBe("?portal=a+b");
   });
 });
-it("opens the Portals page full screen from the desktop side panel", async () => {
+it("opens the Portals page expanded from the desktop side panel", async () => {
   const source = createContext(["portal.list"], async () => portalResponse());
   const { page } = await mountPage(source.context, portal.id);
   await waitForTitle(page, portal.title);
@@ -800,8 +821,8 @@ it("opens the Portals page full screen from the desktop side panel", async () =>
   await waitForSolid(() =>
     expect(page.querySelector('[role="menu"]')?.getAttribute("data-state")).toBe("open"),
   );
-  menuItem(page, "Full screen")?.click();
+  menuItem(page, `Expand ${portal.title}`)?.click();
   expect(source.navigate).toHaveBeenCalledWith("portals", {
-    search: "?portal=p3000&view=full",
+    search: "?portal=p3000&view=expanded",
   });
 });

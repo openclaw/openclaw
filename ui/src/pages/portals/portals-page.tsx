@@ -22,6 +22,11 @@ import { PanelEmptyState } from "../../components/solid/panel-empty-state.tsx";
 import { registerPortalsEnglish } from "../../i18n/locales/en-portals.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import {
+  findPortal,
+  portalPinKey,
+  portalSidebarEntry,
+} from "../../lib/portals/portal-directory.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
@@ -29,12 +34,7 @@ import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-brid
 import { showToast } from "../../lib/toast.ts";
 import { PendingEnvironment, PortalProbeLoading } from "./portals-read-states.tsx";
 import { portalsRouteSearch, type PortalsRouteData } from "./portals-route-search.ts";
-import {
-  createPortals,
-  findRoutePortal,
-  type PortalsModel,
-  type PortalsPresentation,
-} from "./portals-state.ts";
+import { createPortals, type PortalsModel, type PortalsPresentation } from "./portals-state.ts";
 import sessionPanelRailStyles from "../../styles/session-panel-rail.css?inline";
 import portalStyles from "./portals.css?inline";
 
@@ -136,23 +136,17 @@ function EmptyState(props: { model: PortalsModel; mobile?: boolean }) {
   );
 }
 
-/** Mounted only while full screen: the same section enters the top layer, so the frame never reloads. */
-function FullScreenLayer(props: {
-  section: () => HTMLElement | undefined;
-  focus: () => HTMLElement | undefined;
-  onExit: () => void;
-}) {
-  onSettled(() => {
-    props.section()?.showPopover();
-    props.focus()?.focus({ preventScroll: true });
-    // Escape inside the cross-origin frame stays with the app; the exit button stays reachable.
-    return listen(document, "keydown", (event: KeyboardEvent) => {
+/** Mounted only while expanded: Escape restores the list unless the focused app or a menu claims it. */
+function ExpandedKeys(props: { onRestore: () => void }) {
+  onSettled(() =>
+    // A key typed inside the cross-origin frame stays with the app; the restore button stays reachable.
+    listen(document, "keydown", (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.defaultPrevented) {
         event.preventDefault();
-        props.onExit();
+        props.onRestore();
       }
-    });
-  });
+    }),
+  );
   return null;
 }
 
@@ -160,15 +154,15 @@ function PortalPreview(props: {
   model: PortalsModel;
   portal: PortalSummary;
   mobile?: boolean;
-  fullScreen?: boolean;
-  onFullScreen?: (next: boolean) => void;
+  expanded?: boolean;
+  onExpand?: (next: boolean) => void;
+  pinned?: boolean;
+  onTogglePin?: () => void;
 }) {
   const state = () => props.model.state();
   const embedded = () => props.model.presentation().embedded;
   const desktop = () => embedded() && !props.mobile;
   const menuId = createUniqueId();
-  let section: HTMLElement | undefined;
-  let fullScreenButton: HTMLButtonElement | undefined;
   let originLabel: HTMLSpanElement | undefined;
   onSettled(() => {
     const label = originLabel;
@@ -226,17 +220,11 @@ function PortalPreview(props: {
   return (
     <section
       class="portals-preview"
-      ref={(node) => (section = node)}
-      popover={props.fullScreen ? "manual" : undefined}
-      aria-label={props.fullScreen ? props.portal.title : undefined}
-      data-full-screen={props.fullScreen ? "" : undefined}
+      aria-label={props.expanded ? props.portal.title : undefined}
+      data-expanded={props.expanded ? "" : undefined}
     >
-      <Show when={props.fullScreen}>
-        <FullScreenLayer
-          section={() => section}
-          focus={() => fullScreenButton}
-          onExit={() => props.onFullScreen?.(false)}
-        />
+      <Show when={props.expanded}>
+        <ExpandedKeys onRestore={() => props.onExpand?.(false)} />
       </Show>
       <Show when={embedded()}>
         <header
@@ -286,12 +274,14 @@ function PortalPreview(props: {
                       },
                     ]
                   : []),
-                ...(props.onFullScreen
+                ...(props.onExpand
                   ? [
                       {
-                        id: "full-screen",
-                        label: t("portalsPage.enterFullScreen"),
-                        icon: <Icon name="maximize" class="portals-embedded__menu-icon" />,
+                        id: "expand",
+                        label: t("portalsPage.expand", { title: props.portal.title }),
+                        icon: (
+                          <Icon name="sessionPanelExpand" class="portals-embedded__menu-icon" />
+                        ),
                         disabled: !canLaunch(),
                       },
                     ]
@@ -309,8 +299,8 @@ function PortalPreview(props: {
                 {
                   id: "close",
                   label: t(
-                    props.portal.pinned
-                      ? "portalsPage.embeddedClosePinned"
+                    props.portal.permanent
+                      ? "portalsPage.embeddedClosePermanent"
                       : "portalsPage.embeddedClose",
                   ),
                   icon: <Icon name="x" class="portals-embedded__menu-icon" />,
@@ -321,8 +311,8 @@ function PortalPreview(props: {
                 if (item.id === "close") {
                   void props.model.closePortal(props.portal);
                 }
-                if (item.id === "full-screen") {
-                  props.onFullScreen?.(true);
+                if (item.id === "expand") {
+                  props.onExpand?.(true);
                 }
                 if (item.id === "copy") {
                   void copyToClipboard(props.portal.publicUrl).then((copied) =>
@@ -364,7 +354,7 @@ function PortalPreview(props: {
       >
         <Show when={!embedded()}>
           <header class="portals-preview__header">
-            <Show when={props.fullScreen}>
+            <Show when={props.expanded}>
               <span class="portals-preview__title" title={props.portal.title}>
                 <bdi>{props.portal.title}</bdi>
               </span>
@@ -380,22 +370,31 @@ function PortalPreview(props: {
               <Icon name="externalLink" />
               <span class="sr-only">{t("portalsPage.openNewTab")}</span>
             </a>
-            <Show when={props.onFullScreen}>
+            <Show when={props.onTogglePin}>
               <IconButton
-                ref={(node: HTMLButtonElement) => (fullScreenButton = node)}
-                class="portals-preview__full-screen"
-                icon={props.fullScreen ? "minimize" : "maximize"}
-                label={t(
-                  props.fullScreen ? "portalsPage.exitFullScreen" : "portalsPage.enterFullScreen",
-                )}
-                onClick={() => props.onFullScreen?.(!props.fullScreen)}
+                class={["portals-preview__pin", { "portals-preview__pin--pinned": props.pinned }]}
+                icon="pin"
+                label={t(props.pinned ? "nav.unpin" : "nav.pin")}
+                onClick={() => props.onTogglePin?.()}
+              />
+            </Show>
+            <Show when={props.onExpand}>
+              <IconButton
+                class="portals-preview__expand"
+                icon={props.expanded ? "sessionPanelRestore" : "sessionPanelExpand"}
+                label={t(props.expanded ? "portalsPage.restore" : "portalsPage.expand", {
+                  title: props.portal.title,
+                })}
+                onClick={() => props.onExpand?.(!props.expanded)}
               />
             </Show>
             <IconButton
               class="portals-preview__close"
               icon="x"
               label={t(
-                props.portal.pinned ? "portalsPage.closePinnedPortal" : "portalsPage.closePortal",
+                props.portal.permanent
+                  ? "portalsPage.closePermanentPortal"
+                  : "portalsPage.closePortal",
                 { title: props.portal.title },
               )}
               tooltip={false}
@@ -573,20 +572,21 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
     ),
   );
   const application = useApplication();
-  // The Portals page URL owns its selection and full-screen state, so links and Back restore them.
-  const showPortal = (portalId: string, fullScreen: boolean, push = false) =>
+  // The Portals page URL owns its selection and expanded state, so rail pins, links and Back
+  // restore them. A permanent portal is addressed by its config name, as its rail pin is.
+  const showPortal = (portal: PortalSummary, expanded: boolean, push = false) =>
     (push ? application.navigate : application.replace)("portals", {
-      search: portalsRouteSearch({ portalId, fullScreen }),
+      search: portalsRouteSearch({ portalId: portalPinKey(portal), expanded }),
     });
-  const fullScreen = createMemo(() => {
+  const expanded = createMemo(() => {
     const presentation = props.model.presentation();
     const portal = selectedPortal();
     return Boolean(
-      presentation.fullScreen &&
-      portal &&
-      findRoutePortal([portal], presentation.routePortalId) === portal,
+      presentation.expanded && portal && findPortal([portal], presentation.routePortalId),
     );
   });
+  const pinned = (portal: PortalSummary) =>
+    state().sidebarEntries.includes(portalSidebarEntry(portalPinKey(portal)));
   return (
     <Show
       when={state().pendingEnvironmentId && (!state().connected || state().canReadPortalState)}
@@ -594,61 +594,67 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
         <Show
           when={props.model.presentation().embedded}
           fallback={
-            <ShellLayoutBoundary traits={{ portalsPage: true }}>
-              <HubPageHeader active="portals" docsUrl="https://docs.openclaw.ai/gateway/portals" />
+            <ShellLayoutBoundary traits={{ portalsPage: true, portalExpanded: expanded() }}>
+              {/* Expanded keeps the preview mounted and drops the page around it, so the app never reloads. */}
+              <Show when={!expanded()}>
+                <HubPageHeader
+                  active="portals"
+                  docsUrl="https://docs.openclaw.ai/gateway/portals"
+                />
+              </Show>
               <PortalReadiness model={props.model} readReady={readReady}>
                 <Show when={selectedPortal()} fallback={<EmptyState model={props.model} />}>
-                  <section class="portals-layout">
-                    <aside class="portals-rail" aria-label={t("portalsPage.listLabel")}>
-                      <For each={state().portals} keyed={(portal) => portal.id}>
-                        {(portal) => (
-                          <button
-                            class={[
-                              "portals-rail__item",
-                              { active: portal().id === selectedPortal()!.id },
-                            ]}
-                            type="button"
-                            aria-current={portal().id === selectedPortal()!.id ? "true" : undefined}
-                            onClick={() => {
-                              props.model.selectPortal(portal());
-                              showPortal(portal().id, false);
-                            }}
-                          >
-                            <span class="portals-rail__title" title={portal().title}>
-                              <bdi>{portal().title}</bdi>
-                            </span>
-                            <span class="portals-rail__port">
-                              {t("portalsPage.portLabel", { port: String(portal().port) })}
-                              <Show when={portal().pinned}>
-                                <span
-                                  class="portals-rail__pinned"
-                                  title={t("portalsPage.pinnedHint")}
-                                >
-                                  <Icon name="lock" />
-                                  {t("portalsPage.pinnedLabel")}
+                  <section class={["portals-layout", { "portals-layout--expanded": expanded() }]}>
+                    <Show when={!expanded()}>
+                      <aside class="portals-rail" aria-label={t("portalsPage.listLabel")}>
+                        <For each={state().portals} keyed={(portal) => portal.id}>
+                          {(portal) => (
+                            <button
+                              class={[
+                                "portals-rail__item",
+                                { active: portal().id === selectedPortal()!.id },
+                              ]}
+                              type="button"
+                              aria-current={
+                                portal().id === selectedPortal()!.id ? "true" : undefined
+                              }
+                              onClick={() => {
+                                props.model.selectPortal(portal());
+                                showPortal(portal(), false);
+                              }}
+                            >
+                              <span class="portals-rail__title" title={portal().title}>
+                                <bdi>{portal().title}</bdi>
+                              </span>
+                              <span class="portals-rail__port">
+                                {t("portalsPage.portLabel", { port: String(portal().port) })}
+                                <Show when={portal().permanent}>
+                                  <span
+                                    class="portals-rail__permanent"
+                                    title={t("portalsPage.permanentHint")}
+                                  >
+                                    <Icon name="lock" />
+                                    {t("portalsPage.permanentLabel")}
+                                  </span>
+                                </Show>
+                              </span>
+                              <Show when={portal().description}>
+                                <span class="portals-rail__description">
+                                  {portal().description}
                                 </span>
                               </Show>
-                            </span>
-                            <Show when={portal().description}>
-                              <span class="portals-rail__description">{portal().description}</span>
-                            </Show>
-                          </button>
-                        )}
-                      </For>
-                    </aside>
+                            </button>
+                          )}
+                        </For>
+                      </aside>
+                    </Show>
                     <PortalPreview
                       model={props.model}
                       portal={selectedPortal()!}
-                      fullScreen={fullScreen()}
-                      onFullScreen={(next) =>
-                        showPortal(
-                          next
-                            ? selectedPortal()!.id
-                            : (props.model.presentation().routePortalId ?? selectedPortal()!.id),
-                          next,
-                          next,
-                        )
-                      }
+                      expanded={expanded()}
+                      onExpand={(next) => showPortal(selectedPortal()!, next, next)}
+                      pinned={pinned(selectedPortal()!)}
+                      onTogglePin={() => props.model.togglePin(selectedPortal()!)}
                     />
                   </section>
                 </Show>
@@ -669,8 +675,8 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
                   model={props.model}
                   portal={selectedPortal()!}
                   mobile={props.mobile}
-                  onFullScreen={
-                    props.mobile ? undefined : () => showPortal(selectedPortal()!.id, true, true)
+                  onExpand={
+                    props.mobile ? undefined : () => showPortal(selectedPortal()!, true, true)
                   }
                 />
               </Show>
@@ -711,7 +717,7 @@ export const PortalsPage = defineSolidBridge<PortalsPageProps, PortalsPageMethod
       requestedPortalId: { default: null, attribute: false },
       requestedEnvironmentId: { default: null, attribute: false },
       routePortalId: { default: null, attribute: false },
-      fullScreen: { default: false, attribute: false },
+      expanded: { default: false, attribute: false },
     },
     propertyChanged: (host) => owners.get(host)?.presentationChanged(),
     methods: {
@@ -750,7 +756,7 @@ export function PortalsRoutePage(props: { routeData: PortalsRouteData | undefine
   return (
     <PortalsPage
       routePortalId={props.routeData?.portalId ?? null}
-      fullScreen={props.routeData?.fullScreen ?? false}
+      expanded={props.routeData?.expanded ?? false}
     />
   );
 }

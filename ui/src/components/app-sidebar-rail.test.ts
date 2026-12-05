@@ -371,6 +371,81 @@ describe("personal navigation rail", () => {
     expect(sidebar.sidebarEntries).toEqual(retained);
   });
 
+  const notesPortal = {
+    id: "p8080",
+    title: "Notes app",
+    port: 8080,
+    listenPort: 41_000,
+    publicUrl: "http://127.0.0.1:41000/",
+    permanent: { name: "notes" },
+    createdAtMs: 1,
+  };
+
+  it.each([false, true])(
+    "opens a pinned portal expanded, marks it current, and unpins it like any rail pin (mobile: %s)",
+    async (mobile) => {
+      mockMobile((query) => query.includes("max-width") && mobile);
+      const originalLocation = window.location.href;
+      onTestFinished(() => window.history.replaceState(null, "", originalLocation));
+      const { sidebar, gateway } = await fixture({
+        sidebarEntries: ["route:cron", "portal:notes"],
+      });
+      const navigate = vi.fn();
+      sidebar.onNavigate = navigate;
+      gateway.publishEvent("portal.changed", { portals: [notesPortal] });
+      await sidebar.updateComplete;
+      await waitForSolid(() =>
+        expect(link(sidebar, "portal:notes").textContent).toContain("Notes app"),
+      );
+      expect(link(sidebar, "portal:notes").getAttribute("href")).toBe(
+        "/portals?portal=notes&view=expanded",
+      );
+      // Native section pins lead the rail; a portal pin follows them like other dynamic pins.
+      const order = Array.from(
+        sidebar.querySelectorAll(".sidebar-rail [data-sidebar-entry]"),
+        (entry) => entry.getAttribute("data-sidebar-entry"),
+      );
+      expect(order.indexOf("route:cron")).toBeLessThan(order.indexOf("portal:notes"));
+      link(sidebar, "portal:notes").click();
+      expect(navigate).toHaveBeenCalledWith("portals", { search: "?portal=notes&view=expanded" });
+      window.history.replaceState(null, "", "/portals?portal=notes&view=expanded");
+      await update(sidebar, { activeRouteId: "portals" });
+      await waitForSolid(() =>
+        expect(link(sidebar, "portal:notes").getAttribute("aria-current")).toBe("page"),
+      );
+      expect(sidebar.querySelector("[data-rail-more]")?.getAttribute("aria-pressed")).not.toBe(
+        "true",
+      );
+      await sidebar.sidebarMenus.preloadMenuRenderer();
+      rail(sidebar, "portal:notes")!.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+      );
+      await sidebar.updateComplete;
+      await removePin(sidebar);
+      expect(sidebar.sidebarEntries).toEqual(["route:cron"]);
+      expect(rail(sidebar, "portal:notes")).toBeNull();
+    },
+  );
+
+  it("keeps a pin whose portal is closed and pins open portals from More", async () => {
+    const { sidebar, gateway, dom } = await fixture({ sidebarEntries: ["portal:gone"] });
+    // A closed portal's pin stays reachable for unpinning and names its key.
+    expect(link(sidebar, "portal:gone").textContent).toContain("gone");
+    gateway.publishEvent("portal.changed", {
+      portals: [{ ...notesPortal, id: "p3000", title: "Scratch app", permanent: undefined }],
+    });
+    await click(sidebar, "[data-rail-more]");
+    await vi.dynamicImportSettled();
+    const row = () => dom.query('.sidebar-pages-menu [data-sidebar-entry="portal:p3000"]');
+    await waitForSolid(() => expect(row()?.textContent).toContain("Scratch app"));
+    row()!.parentElement!.querySelector<HTMLButtonElement>(".sidebar-pages__pin")!.click();
+    await sidebar.updateComplete;
+    expect(sidebar.sidebarEntries).toEqual(["portal:gone", "portal:p3000"]);
+    expect(
+      row()!.parentElement!.querySelector(".sidebar-pages__pin")?.getAttribute("aria-label"),
+    ).toBe("Unpin");
+  });
+
   it("retires pending pin hints while a context menu owns keyboard focus", async () => {
     const { sidebar, dom } = await fixture({
       sidebarEntries: ["session-rail:agent:main:mine", "session-rail:agent:main:other"],

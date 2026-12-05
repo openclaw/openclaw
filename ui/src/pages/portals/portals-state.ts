@@ -13,6 +13,11 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { isLocalPortalHostname } from "../../lib/gateway-locality.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import {
+  findPortal,
+  portalPinKey,
+  portalSidebarEntry,
+} from "../../lib/portals/portal-directory.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { probePortalReachable, type PortalReachability } from "./portal-reachability.ts";
@@ -24,24 +29,14 @@ export type PortalsPresentation = {
   requestedEnvironmentId: string | null;
   /** Portals page route selection (`?portal=`); the side panel uses `requestedPortalId`. */
   routePortalId: string | null;
-  /** Portals page route asks to show `routePortalId` full screen (`&view=full`). */
-  fullScreen: boolean;
+  /** Portals page route asks to fill the content area with `routePortalId` (`&view=expanded`). */
+  expanded: boolean;
 };
 type PortalProbeState = {
   key: string;
   status: "probing" | "ingress-required" | "new-tab-required" | PortalReachability;
   result: Promise<void>;
 };
-
-export function findRoutePortal(
-  portals: readonly PortalSummary[],
-  routePortalId: string | null,
-): PortalSummary | undefined {
-  // Pinned names stay stable when config moves an app to another port.
-  return routePortalId
-    ? portals.find((portal) => portal.id === routePortalId || portal.pinned?.name === routePortalId)
-    : undefined;
-}
 
 export function createPortals(
   context: ApplicationContext,
@@ -63,7 +58,7 @@ export function createPortals(
       requestedPortalId: current.requestedPortalId,
       requestedEnvironmentId: current.requestedEnvironmentId,
       routePortalId: current.routePortalId,
-      fullScreen: current.fullScreen,
+      expanded: current.expanded,
     };
   };
   let previousPresentation = snapshotPresentation();
@@ -88,6 +83,8 @@ export function createPortals(
     portalListSupported: boolean;
     canReadPortalState: boolean;
     canClosePortal: boolean;
+    /** The rail's pins; a portal pin is one of these entries. */
+    sidebarEntries: readonly string[];
   } = {
     portals: [],
     selectedPortalId: null,
@@ -103,6 +100,7 @@ export function createPortals(
     pendingEnvironment: null,
     environmentRead: { result: Promise.resolve() },
     environmentFailure: null,
+    sidebarEntries: context.navigation.snapshot.sidebarEntries,
     get connected() {
       return context.gateway.snapshot.phase === "connected";
     },
@@ -157,6 +155,10 @@ export function createPortals(
     }
     notify();
   });
+  const stopNavigation = context.navigation.subscribe((snapshot) => {
+    state.sidebarEntries = snapshot.sidebarEntries;
+    notify();
+  });
   const stopEvents = context.gateway.subscribeEvents((event) => {
     if (state.connected && event.event === "portal.changed") {
       void loadPresentation();
@@ -166,6 +168,7 @@ export function createPortals(
     active = false;
     stopGateway();
     stopEvents();
+    stopNavigation();
     lifecycle.dispose();
     resetGatewayState();
   });
@@ -348,7 +351,7 @@ export function createPortals(
     const selectedPortalId = state.pendingEnvironmentId
       ? null
       : (presentation().requestedPortalId ??
-        findRoutePortal(portals, presentation().routePortalId)?.id ??
+        findPortal(portals, presentation().routePortalId)?.id ??
         (portals.some((portal) => portal.id === previousPortalId)
           ? state.selectedPortalId
           : (portals[0]?.id ?? null)));
@@ -565,6 +568,16 @@ export function createPortals(
         }
         notify();
       }
+    },
+    /** Pins and unpins through the same rail preference as every other page. */
+    togglePin(portal: PortalSummary) {
+      const entry = portalSidebarEntry(portalPinKey(portal));
+      const entries = context.navigation.snapshot.sidebarEntries;
+      context.navigation.update({
+        sidebarEntries: entries.includes(entry)
+          ? entries.filter((value) => value !== entry)
+          : [...entries, entry],
+      });
     },
     loadPresentation,
     loadPendingEnvironment,
