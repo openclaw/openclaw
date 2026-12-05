@@ -75,10 +75,12 @@ find_owned_pids() {
 const SANDBOX_REMOTE_TERMINATE_SCRIPT = String.raw`
 ${SANDBOX_REMOTE_FIND_OWNED_PIDS}
 owned="$(find_owned_pids "$1")"
-[ -z "$owned" ] || kill -TERM $owned 2>/dev/null || true
+[ -n "$owned" ] || exit 0
+kill -TERM $owned 2>/dev/null || true
 sleep 1
 owned="$(find_owned_pids "$1")"
-[ -z "$owned" ] || kill -KILL $owned 2>/dev/null || true
+[ -n "$owned" ] || exit 0
+kill -KILL $owned 2>/dev/null || true
 sleep 1
 owned="$(find_owned_pids "$1")"
 [ -z "$owned" ] || { echo "Sandbox process IDs survived SIGKILL: $owned" >&2; exit 1; }
