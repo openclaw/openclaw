@@ -104,7 +104,7 @@ const enModelSetup = {
       repair: "Recheck & repair",
     },
     failure: {
-      rateLimit: "Rate limited",
+      rateLimit: "Rate or capacity limit",
       billing: "Billing problem",
       timeout: "Timed out",
       format: "OpenClaw couldn’t complete the model check",
