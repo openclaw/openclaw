@@ -129,10 +129,17 @@ it.each([
   ).toBe(copy);
 });
 
-it("renders unsupported identity evidence without inferring expiry", () => {
-  expect(
-    renderState(ready(unavailableResult("identity_context_unavailable"))).textContent,
-  ).toContain("Identity evidence unsupported");
+it("describes unavailable identity evidence without inferring expiry", () => {
+  const notice = renderState(
+    ready(unavailableResult("identity_context_unavailable")),
+  ).querySelector(".run-inspector__result-state");
+  expect({
+    title: notice?.querySelector("h3")?.textContent,
+    description: notice?.querySelector("p")?.textContent,
+  }).toEqual({
+    title: "Identity evidence unavailable",
+    description: "The Gateway found the run but can’t show identity evidence for it.",
+  });
 });
 
 it.each([

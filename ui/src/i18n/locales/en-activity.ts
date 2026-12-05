@@ -199,9 +199,8 @@ const enActivity = {
             "A run reference can correlate more than one execution. The inspector will not guess which execution you meant.",
         },
         unsupported: {
-          title: "Identity evidence unsupported",
-          description:
-            "The run is known, but this execution path did not retain a supported identity context.",
+          title: "Identity evidence unavailable",
+          description: "The Gateway found the run but can’t show identity evidence for it.",
         },
         unknown: {
           title: "Identity evidence unknown",
