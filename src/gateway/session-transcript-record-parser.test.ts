@@ -128,8 +128,35 @@ test("ignores a root-level __openclaw lookalike when recovering correlation", ()
     }),
   );
 
+  // Assert the lookalike pair is absent, not merely that the placeholder shape matches.
   expect(parsed?.record.message).toMatchObject({
     __openclaw: { truncated: true, reason: "oversized" },
+  });
+  const metadata = (parsed?.record.message as { __openclaw?: Record<string, unknown> } | undefined)
+    ?.__openclaw;
+  expect(metadata).not.toHaveProperty("transport");
+});
+
+test("recovers correlation after a payload-sized string", () => {
+  // A 1 MiB content part precedes the metadata: the token scan must pass over it and still
+  // reach the metadata. The scan bounds what it decodes, so this also covers that skip path.
+  const parsed = parseTranscriptRecord(
+    JSON.stringify({
+      type: "message",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "x".repeat(1024 * 1024) }],
+        __openclaw: { transport: { channel: "slack", messageId: "1793736900.000001" } },
+      },
+    }),
+  );
+
+  expect(parsed?.record.message).toMatchObject({
+    __openclaw: {
+      truncated: true,
+      reason: "oversized",
+      transport: { channel: "slack", messageId: "1793736900.000001" },
+    },
   });
 });
 

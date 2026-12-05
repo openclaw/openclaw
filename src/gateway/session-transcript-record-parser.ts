@@ -103,13 +103,11 @@ type TranscriptScanFrame = {
 };
 
 /**
- * Read a JSON string token starting at `start` (the opening quote). Returns the decoded value
- * and the index just past the closing quote, so braces inside a string stay string content.
+ * Find the end of a JSON string token starting at `start` (the opening quote) and return the
+ * index just past the closing quote, so braces inside a string stay string content. The body is
+ * only scanned, never decoded: a payload-sized string is skipped without paying for its value.
  */
-function readJsonStringToken(
-  source: string,
-  start: number,
-): { value: string; end: number } | undefined {
+function scanJsonStringToken(source: string, start: number): number | undefined {
   let index = start + 1;
   while (index < source.length) {
     const char = source.charAt(index);
@@ -118,14 +116,22 @@ function readJsonStringToken(
       continue;
     }
     if (char === '"') {
-      // Decode without a blank check: an empty `text` field must not abort the scan.
-      const value = safeParseJson(source.slice(start, index + 1));
-      return typeof value === "string" ? { value, end: index + 1 } : undefined;
+      return index + 1;
     }
     index++;
   }
   return undefined;
 }
+
+/** Decode one string token whose bounds `scanJsonStringToken` already found. */
+function decodeJsonStringToken(source: string, start: number, end: number): string | undefined {
+  // Decode without a blank check: an empty `text` field must not abort the scan.
+  const value = safeParseJson(source.slice(start, end));
+  return typeof value === "string" ? value : undefined;
+}
+
+/** A raw token longer than this cannot decode to a bounded correlation id. */
+const MAX_TRANSCRIPT_SCAN_TOKEN_BYTES = TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES * 6 + 2;
 
 /** Skip whitespace and the object's `:`; returns the index of the value's first character. */
 function findValueToken(source: string, start: number): number | undefined {
@@ -158,40 +164,56 @@ function recoverOversizedTranscriptTransport(source: string): Record<string, str
     const char = source.charAt(index);
     if (char === '"') {
       const frame = stack.at(-1);
-      const token = readJsonStringToken(source, index);
-      if (!token) {
+      const tokenEnd = scanJsonStringToken(source, index);
+      if (tokenEnd === undefined) {
         return undefined;
       }
-      index = token.end;
+      const tokenStart = index;
+      index = tokenEnd;
       // A string inside an array is a value; inside an object it may be a field name.
       if (!frame || frame.kind !== "object") {
         continue;
       }
-      const valueToken = findValueToken(source, token.end);
+      const valueToken = findValueToken(source, tokenEnd);
       if (valueToken === undefined) {
         continue;
       }
       const valueChar = source.charAt(valueToken);
       if (valueChar === "{" || valueChar === "[") {
-        frame.pendingKey = token.value;
+        const key = decodeJsonStringToken(source, tokenStart, tokenEnd);
+        if (key === undefined) {
+          return undefined;
+        }
+        frame.pendingKey = key;
         index = valueToken;
         continue;
       }
       // Only direct fields of the `transport` object carry correlation ids.
       if (frame.transport && valueChar === '"') {
-        const field = token.value;
-        if ((TRANSCRIPT_TRANSPORT_FIELD_NAMES as readonly string[]).includes(field)) {
-          const idToken = readJsonStringToken(source, valueToken);
-          if (
-            idToken &&
-            idToken.value &&
-            jsonStringByteLengthUpToLimit(idToken.value, TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES) <=
-              TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES
-          ) {
-            // Charge the encoded form: escapes and surrogate pairs grow the written string.
-            frame.transport[field] = idToken.value;
-            index = idToken.end;
-          }
+        // Skip a payload-sized token before decoding: only a bounded raw body can carry an id.
+        if (tokenEnd - tokenStart > MAX_TRANSCRIPT_SCAN_TOKEN_BYTES) {
+          continue;
+        }
+        const field = decodeJsonStringToken(source, tokenStart, tokenEnd);
+        if (
+          field === undefined ||
+          !(TRANSCRIPT_TRANSPORT_FIELD_NAMES as readonly string[]).includes(field)
+        ) {
+          continue;
+        }
+        const idEnd = scanJsonStringToken(source, valueToken);
+        if (idEnd === undefined || idEnd - valueToken > MAX_TRANSCRIPT_SCAN_TOKEN_BYTES) {
+          continue;
+        }
+        const id = decodeJsonStringToken(source, valueToken, idEnd);
+        if (
+          id &&
+          jsonStringByteLengthUpToLimit(id, TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES) <=
+            TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES
+        ) {
+          // Charge the encoded form: escapes and surrogate pairs grow the written string.
+          frame.transport[field] = id;
+          index = idEnd;
         }
       }
       continue;
