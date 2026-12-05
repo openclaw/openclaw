@@ -24,7 +24,7 @@ const enNewSessionSetup = {
     deviceFolderPathRequired:
       "Enter an absolute path to an existing folder on the selected device.",
     deviceFolderAttachmentsUnsupported:
-      "Existing device folders can’t receive attachments. Remove them, or choose another workspace.",
+      "OpenClaw can’t send file attachments to an existing folder on a device. Remove the file attachments or choose another workspace.",
     requiredWorkerHint: "Say what you’d like to work on.",
     requiredWorker: "Device",
     requiredWorkerUnavailable: runtime.requiredWorkerUnavailable,
