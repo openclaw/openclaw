@@ -591,6 +591,8 @@ const repositoryScriptEntries = [
   "scripts/pr-lib/review-transition-state.mjs!",
   // worktree.sh invokes explicit, supervised checkout-file salvage by path.
   "scripts/pr-lib/review-transition-recovery.mjs!",
+  // worktree.sh owns interrupted-cleanup planning and confirmed publication.
+  "scripts/pr-lib/worktree-recovery.mjs!",
   "scripts/pr-lib/process-group-runner.mjs!",
   "scripts/pr-lib/dependency-hold-release.mjs!",
   // worktree.sh launches the locked cold-worktree adapter by path.

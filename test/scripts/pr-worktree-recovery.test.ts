@@ -1,0 +1,542 @@
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { createIndependentPrFixtureEnv } from "./pr-wrapper.test-support.js";
+
+const temps = useAutoCleanupTempDirTracker(afterEach);
+const bash = process.platform === "darwin" ? "/bin/bash" : "bash";
+const helper = path.resolve("scripts/pr-lib/worktree-recovery.mjs");
+const common = path.resolve("scripts/pr-lib/common.sh");
+const operation = path.resolve("scripts/pr-lib/operation-lock.sh");
+const wrapper = readFileSync("scripts/pr", "utf8");
+const workflow = wrapper.split("<<'EOF_WRAPPER_GIT'\n")[1]?.split("\nEOF_WRAPPER_GIT")[0];
+const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+async function fixture(
+  options: { relocated?: boolean; profile?: "present" | "missing"; bulk?: boolean } = {},
+) {
+  const directory = realpathSync(temps.make("pr-worktree-recovery-"));
+  const root = path.join(directory, "repo");
+  mkdirSync(root);
+  const env = {
+    ...createIndependentPrFixtureEnv(),
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+  };
+  const git = (args: string[], cwd = root) =>
+    execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
+  git(["init", "-qb", "main"]);
+  git(["config", "user.name", "Recovery Fixture"]);
+  git(["config", "user.email", "recovery@example.invalid"]);
+  git(["config", "commit.gpgsign", "false"]);
+  git(["config", "core.hooksPath", "/dev/null"]);
+  git(["remote", "add", "origin", root]);
+  writeFileSync(path.join(root, ".gitignore"), ".local/\n");
+  writeFileSync(path.join(root, ".gitattributes"), "*.txt text eol=crlf\n");
+  writeFileSync(path.join(root, "survivor.txt"), "keep me\n");
+  mkdirSync(path.join(root, "removed"));
+  writeFileSync(path.join(root, "removed", "text.txt"), "restored text\n");
+  writeFileSync(path.join(root, "removed", "execute.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  symlinkSync("text.txt", path.join(root, "removed", "link"));
+  if (options.profile) {
+    mkdirSync(path.join(root, ".openclaw/worktree-profiles"), { recursive: true });
+    writeFileSync(path.join(root, ".openclaw/worktree-profiles/gateway"), "[profile]\n");
+  }
+  if (options.bulk)
+    writeFileSync(path.join(root, "removed/bulk.bin"), Buffer.alloc(2 * 1024 * 1024));
+  git(["add", "."]);
+  git(["commit", "-qm", "recovery source"]);
+  const head = git(["rev-parse", "HEAD"]);
+  git(["update-ref", "refs/remotes/origin/main", head]);
+  const admitted = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-", "git", "workflow-admit", root, "42", head, ""],
+    { cwd: root, env, input: workflow, encoding: "utf8" },
+  );
+  expect(admitted.status, admitted.stderr).toBe(0);
+  const binding = admitted.stdout.trim();
+  const worktreeParent = options.relocated
+    ? path.join(directory, "native-workspaces")
+    : path.join(root, ".worktrees");
+  mkdirSync(worktreeParent);
+  if (options.relocated) symlinkSync(worktreeParent, path.join(root, ".worktrees"));
+  const worktree = path.join(worktreeParent, "pr-42");
+  git(["worktree", "add", "-qb", "pr-42-prep", worktree, head]);
+  const admin = git(["-C", worktree, "rev-parse", "--absolute-git-dir"]);
+  const index = path.join(admin, "index");
+  const plan = path.join(directory, "plan.json");
+  const record = {
+    version: 1,
+    repo: {
+      id: "R_fixture",
+      nameWithOwner: "fixture/repo",
+      url: "https://github.com/fixture/repo",
+    },
+    pr: 42,
+    prId: "PR_fixture",
+    base: "main",
+    head,
+    localHead: head,
+    main: head,
+    method: "squash",
+    route: "immediate",
+    transport: "graphql",
+    attempt: "00000000-0000-4000-8000-000000000042",
+    phase: "merged",
+    accepted: true,
+    landed: head,
+  };
+  // The real retained-outcome producer owns the fixture receipt and its parents.
+  const produced = spawnSync(
+    bash,
+    [
+      "-c",
+      [
+        "set -eu",
+        'source "$1"',
+        'source "$2"',
+        'fixture_root="$3"',
+        'repo_root() { printf "%s\\n" "$fixture_root"; }',
+        'pr_git() { command git "$@"; }',
+        'cd "$fixture_root"',
+        "acquire_pr_operation_lock 42",
+        "trap release_pr_operation_lock EXIT",
+        "MERGE_OUTCOME_REF=refs/openclaw/pr-merge-outcomes/42",
+        'MERGE_OUTCOME_OID=""',
+        'MERGE_OUTCOME_RECORD=""',
+        'merge_outcome_write "$4"',
+      ].join("\n"),
+      "outcome-fixture",
+      operation,
+      common,
+      root,
+      JSON.stringify(record),
+    ],
+    { env, encoding: "utf8" },
+  );
+  expect(produced.status, produced.stdout + produced.stderr).toBe(0);
+  const outcome = git(["rev-parse", "refs/openclaw/pr-merge-outcomes/42"]);
+  const preserved = () => ({
+    head: git(["rev-parse", "HEAD"], worktree),
+    branch: git(["symbolic-ref", "HEAD"], worktree),
+    index: sha(readFileSync(index)),
+    binding: git(["rev-parse", "refs/openclaw/pr-workflow-bindings/42"]),
+    outcome: git(["rev-parse", "refs/openclaw/pr-merge-outcomes/42"]),
+    survivor: readFileSync(path.join(worktree, "survivor.txt")),
+    survivorInode: lstatSync(path.join(worktree, "survivor.txt")).ino,
+  });
+  const run = async (
+    mode: "plan" | "apply",
+    selectedSeal = "",
+    preload = "",
+    releaseLock = false,
+  ) => {
+    const child = spawn(
+      bash,
+      [
+        "-c",
+        [
+          "set -eu",
+          'source "$1"',
+          'source "${10}"',
+          'fixture_root="$2"',
+          'repo_root() { printf "%s\\n" "$fixture_root"; }',
+          'pr_git() { command git "$@"; }',
+          'cd "$fixture_root"',
+          "acquire_pr_operation_lock 42",
+          "trap release_pr_operation_lock EXIT",
+          'lock_ref="$PR_OPERATION_LOCK_REF"',
+          'lock_oid="$PR_OPERATION_LOCK_OWNER_OID"',
+          'native_state=$(pr_worktree_state "$fixture_root/.worktrees/pr-42" "" entry)',
+          ...(releaseLock ? ["release_pr_operation_lock"] : []),
+          'node "$3" "$4" 42 "$5" "$6" "$fixture_root" "$lock_ref" "$lock_oid" "$7" "$8" "$9" "$native_state"',
+        ].join("\n"),
+        "recovery-fixture",
+        operation,
+        root,
+        helper,
+        mode,
+        plan,
+        selectedSeal,
+        head,
+        binding,
+        outcome,
+        common,
+      ],
+      {
+        cwd: root,
+        env: preload
+          ? {
+              ...env,
+              NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --require=${JSON.stringify(preload)}`,
+            }
+          : env,
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let stdout = "",
+      stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    await once(child, "close");
+    return { status: child.exitCode, stdout, stderr };
+  };
+  const cleanup = () =>
+    spawnSync(
+      bash,
+      [
+        "-c",
+        [
+          "set -eu",
+          'source "$1"',
+          'source "$2"',
+          'fixture_root="$3"',
+          'repo_root() { printf "%s\\n" "$fixture_root"; }',
+          'pr_git() { command git "$@"; }',
+          'cd "$fixture_root"',
+          "acquire_pr_operation_lock 42",
+          "trap release_pr_operation_lock EXIT",
+          'cleanup_pr_worktree "$4"',
+        ].join("\n"),
+        "cleanup-fixture",
+        operation,
+        common,
+        root,
+        worktree,
+      ],
+      { env, encoding: "utf8" },
+    );
+  // A real registered checkout loses only this subtree. Its original index,
+  // surviving file, gitfile and administrative directory remain in place.
+  rmSync(path.join(worktree, "removed"), { recursive: true });
+  if (options.profile === "missing")
+    rmSync(path.join(worktree, ".openclaw/worktree-profiles/gateway"));
+  const selectCurrent = () =>
+    spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-",
+        "git",
+        "workflow-admission-select",
+        root,
+        "42",
+        "",
+        "",
+        "refs/remotes/origin/main",
+        "",
+        "merge",
+        "worktree-recovery",
+      ],
+      { cwd: root, env, input: workflow, encoding: "utf8" },
+    );
+  return {
+    directory,
+    root,
+    worktree,
+    admin,
+    plan,
+    git,
+    run,
+    cleanup,
+    preserved,
+    selectCurrent,
+    binding,
+    head,
+  };
+}
+
+describe.skipIf(process.platform === "win32")("interrupted PR cleanup recovery", () => {
+  it("selects authenticated current recovery without replacing the retained binding", async () => {
+    const f = await fixture();
+    f.git([
+      "config",
+      "--add",
+      `url.file://${f.root}.insteadOf`,
+      "https://github.com/openclaw/openclaw",
+    ]);
+    f.git(["remote", "set-url", "origin", "https://github.com/openclaw/openclaw"]);
+    f.git(["commit", "--allow-empty", "-qm", "current recovery tooling"]);
+    const current = f.git(["rev-parse", "HEAD"]);
+    f.git(["update-ref", "refs/remotes/origin/main", current]);
+    const selected = f.selectCurrent();
+    expect(selected.status, selected.stderr).toBe(0);
+    expect(selected.stdout.trim()).toBe(`${f.binding}\t${current}`);
+    expect(f.git(["rev-parse", "refs/openclaw/pr-workflow-bindings/42"])).toBe(f.binding);
+    f.git(["update-ref", "refs/openclaw/pr-merge-outcomes/42", f.head]);
+    expect(f.selectCurrent().status).not.toBe(0);
+  });
+
+  it("restores only missing tracked entries, then permits ordinary native cleanup", async () => {
+    const f = await fixture();
+    const before = f.preserved();
+    const refused = f.cleanup();
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain("local changes");
+    expect(existsSync(f.admin)).toBe(true);
+    const planned = await f.run("plan");
+    expect(planned.status, planned.stderr).toBe(0);
+    const seal = sha(readFileSync(f.plan));
+    expect(f.preserved()).toEqual(before);
+    const restored = await f.run("apply", seal);
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(f.preserved()).toEqual(before);
+    expect(readFileSync(path.join(f.worktree, "removed/text.txt"), "utf8")).toBe(
+      "restored text\r\n",
+    );
+    expect(statSync(path.join(f.worktree, "removed/text.txt")).mode & 0o777).toBe(0o644);
+    expect(statSync(path.join(f.worktree, "removed/execute.sh")).mode & 0o100).toBe(0o100);
+    expect(readlinkSync(path.join(f.worktree, "removed/link"))).toBe("text.txt");
+    const receipts = readFileSync(
+      path.join(f.worktree, `.local/worktree-recovery.${seal}/published.jsonl`),
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    for (const receipt of receipts) {
+      const actual = lstatSync(path.join(f.worktree, receipt.path), { bigint: true });
+      expect(receipt.identity.mode).toBe(String(actual.mode));
+      expect(receipt.identity.ctime).toBe(String(actual.ctimeNs));
+    }
+    expect(f.git(["status", "--porcelain", "--untracked-files=no"], f.worktree)).toBe("");
+    const cleaned = f.cleanup();
+    expect(cleaned.status, cleaned.stdout + cleaned.stderr).toBe(0);
+    expect(existsSync(f.worktree)).toBe(false);
+    expect(existsSync(f.admin)).toBe(false);
+  });
+
+  it.each(["present", "missing"] as const)(
+    "preserves accepted tracked source configuration (%s)",
+    async (profile) => {
+      const f = await fixture({ profile });
+      const source = path.join(f.worktree, ".openclaw/worktree-profiles/gateway");
+      const original = profile === "present" ? lstatSync(source).ino : undefined;
+      const planned = await f.run("plan");
+      expect(planned.status, planned.stderr).toBe(0);
+      const applied = await f.run("apply", sha(readFileSync(f.plan)));
+      expect(applied.status, applied.stderr).toBe(0);
+      expect(readFileSync(source, "utf8")).toBe("[profile]\n");
+      if (original !== undefined) expect(lstatSync(source).ino).toBe(original);
+    },
+  );
+
+  it("uses native physical placement through a symlinked worktree parent", async () => {
+    const f = await fixture({ relocated: true });
+    const before = f.preserved();
+    const planned = await f.run("plan");
+    expect(planned.status, planned.stderr).toBe(0);
+    const applied = await f.run("apply", sha(readFileSync(f.plan)));
+    expect(applied.status, applied.stderr).toBe(0);
+    expect(f.preserved()).toEqual(before);
+    expect(f.git(["status", "--porcelain", "--untracked-files=no"], f.worktree)).toBe("");
+  });
+
+  it.each([
+    "survivor",
+    "index",
+    "head",
+    "binding",
+    "outcome",
+    "collision",
+    "ancestor",
+    "stage",
+    "seal",
+  ])("refuses changed %s without overwriting surviving contents", async (fault) => {
+    const f = await fixture();
+    const planned = await f.run("plan");
+    expect(planned.status, planned.stderr).toBe(0);
+    const seal = sha(readFileSync(f.plan));
+    if (fault === "survivor")
+      writeFileSync(path.join(f.worktree, "survivor.txt"), "new operator work\n");
+    if (fault === "index")
+      f.git(["update-index", "--assume-unchanged", "survivor.txt"], f.worktree);
+    if (fault === "head") f.git(["checkout", "--detach"], f.worktree);
+    if (fault === "binding")
+      f.git([
+        "update-ref",
+        "refs/openclaw/pr-workflow-bindings/42",
+        f.git(["rev-parse", "HEAD"], f.worktree),
+      ]);
+    if (fault === "outcome")
+      f.git([
+        "update-ref",
+        "refs/openclaw/pr-merge-outcomes/42",
+        f.git(["rev-parse", "HEAD"], f.worktree),
+      ]);
+    if (fault === "collision") {
+      mkdirSync(path.join(f.worktree, "removed"));
+      writeFileSync(path.join(f.worktree, "removed/text.txt"), "foreign\n");
+    }
+    if (fault === "ancestor") symlinkSync(f.directory, path.join(f.worktree, "removed"));
+    if (fault === "stage")
+      writeFileSync(path.join(f.plan + ".files", "files/removed/text.txt"), "changed stage\n");
+    const before = f.preserved();
+    const result = await f.run("apply", fault === "seal" ? "0".repeat(64) : seal);
+    expect(result.status, result.stderr).not.toBe(0);
+    expect(f.preserved()).toEqual(before);
+    expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
+  });
+
+  it("refuses selected filters before creating a plan or staging files", async () => {
+    const f = await fixture();
+    writeFileSync(path.join(f.root, ".git/info/attributes"), "removed/** filter=private\n");
+    const before = f.preserved();
+    const result = await f.run("plan");
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("selected external filters");
+    expect(existsSync(f.plan)).toBe(false);
+    expect(existsSync(f.plan + ".files")).toBe(false);
+    expect(f.preserved()).toEqual(before);
+  });
+
+  it("requires resident objects without fetching them", async () => {
+    const f = await fixture();
+    const blob = f.git(["rev-parse", "HEAD:removed/text.txt"]);
+    rmSync(path.join(f.root, ".git/objects", blob.slice(0, 2), blob.slice(2)));
+    const result = await f.run("plan");
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("not resident");
+    expect(existsSync(f.plan)).toBe(false);
+    expect(existsSync(f.plan + ".files")).toBe(false);
+  });
+
+  it("requires the live native operation owner before restoration", async () => {
+    const f = await fixture();
+    expect((await f.run("plan")).status).toBe(0);
+    const before = f.preserved();
+    const result = await f.run("apply", sha(readFileSync(f.plan)), "", true);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("native PR operation lock");
+    expect(f.preserved()).toEqual(before);
+    expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
+  });
+
+  it("refuses insufficient space before creating staging or target files", async () => {
+    const f = await fixture();
+    const preload = path.join(f.directory, "capacity.cjs");
+    writeFileSync(preload, "require('node:fs').statfsSync=()=>({bavail:0n,bsize:4096n});\n");
+    const before = f.preserved();
+    const result = await f.run("plan", "", preload);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("Insufficient capacity");
+    expect(existsSync(f.plan + ".files")).toBe(false);
+    expect(f.preserved()).toEqual(before);
+  });
+
+  it("checks the selected staging filesystem before creating staging", async () => {
+    const f = await fixture();
+    const preload = path.join(f.directory, "stage-capacity.cjs");
+    writeFileSync(
+      preload,
+      `const fs=require('node:fs'); const inspect=fs.statfsSync;
+fs.statfsSync=(target,options)=>{const value=inspect(target,options); return String(target)===${JSON.stringify(f.directory)} ? {...value,bavail:0n} : value;};`,
+    );
+    const result = await f.run("plan", "", preload);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("Insufficient capacity for recovery staging");
+    expect(existsSync(f.plan + ".files")).toBe(false);
+    expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
+  });
+
+  it("charges the destination for actual remaining bytes after external staging", async () => {
+    const f = await fixture({ bulk: true });
+    const preload = path.join(f.directory, "separate-capacity.cjs");
+    writeFileSync(
+      preload,
+      `const fs=require('node:fs'); const inspect=fs.statfsSync;
+fs.statfsSync=(target,options)=>{const value=inspect(target,options); if(!options?.bigint) return value;
+const bytes=String(target)===${JSON.stringify(f.worktree)} ? 70n*1024n*1024n : 128n*1024n*1024n;
+return {...value,bavail:bytes/value.bsize};};`,
+    );
+    const planned = await f.run("plan", "", preload);
+    expect(planned.status, planned.stderr).toBe(0);
+    const applied = await f.run("apply", sha(readFileSync(f.plan)), preload);
+    expect(applied.status, applied.stderr).toBe(0);
+    expect(statSync(path.join(f.worktree, "removed/bulk.bin")).size).toBe(2 * 1024 * 1024);
+  });
+
+  it("preserves a checkout held by another process", async () => {
+    const f = await fixture();
+    const holder = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+      cwd: f.worktree,
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    await once(holder, "spawn");
+    try {
+      const result = await f.run("plan");
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("holder PID");
+      expect(existsSync(f.plan)).toBe(false);
+    } finally {
+      holder.stdin.end();
+      await once(holder, "close");
+    }
+  });
+
+  it("does not adopt an unreceipted publication after interruption", async () => {
+    const f = await fixture();
+    expect((await f.run("plan")).status).toBe(0);
+    const seal = sha(readFileSync(f.plan));
+    const preload = path.join(f.directory, "before-receipt.cjs");
+    writeFileSync(
+      preload,
+      `const fs=require('node:fs'); const write=fs.writeFileSync;
+fs.writeFileSync=(fd,data,...args)=>{if(typeof fd==='number' && String(data).includes('"identity"') && String(data).includes('"path"')) throw new Error('fixture unreceipted publication'); return write(fd,data,...args);};`,
+    );
+    const interrupted = await f.run("apply", seal, preload);
+    expect(interrupted.status).not.toBe(0);
+    expect(interrupted.stderr).toContain("fixture unreceipted publication");
+    const published = path.join(f.worktree, "removed/execute.sh");
+    const before = { bytes: readFileSync(published), inode: statSync(published).ino };
+    const resumed = await f.run("apply", seal);
+    expect(resumed.status).not.toBe(0);
+    expect(resumed.stderr).toContain("Unreceipted recovery destination appeared");
+    expect({ bytes: readFileSync(published), inode: statSync(published).ino }).toEqual(before);
+  });
+
+  it("resumes only durably receipted publications and rejects a torn receipt", async () => {
+    const f = await fixture();
+    expect((await f.run("plan")).status).toBe(0);
+    const seal = sha(readFileSync(f.plan));
+    const preload = path.join(f.directory, "interrupt.cjs");
+    writeFileSync(
+      preload,
+      `const fs=require('node:fs'); const sync=fs.fsyncSync; let written=false;
+const write=fs.writeFileSync; fs.writeFileSync=(fd,data,...args)=>{const result=write(fd,data,...args); if(typeof fd==='number' && String(data).includes('"identity"') && String(data).includes('"path"')) written=true; return result;};
+fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture post-receipt interruption');};`,
+    );
+    const interrupted = await f.run("apply", seal, preload);
+    expect(interrupted.status).not.toBe(0);
+    expect(interrupted.stderr).toContain("fixture post-receipt interruption");
+    const journal = path.join(f.worktree, `.local/worktree-recovery.${seal}/published.jsonl`);
+    expect(readFileSync(journal, "utf8").trim().split("\n")).toHaveLength(1);
+    const resumed = await f.run("apply", seal);
+    expect(resumed.status, resumed.stderr).toBe(0);
+    writeFileSync(journal, readFileSync(journal, "utf8") + "{");
+    const refused = await f.run("apply", seal);
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain("Torn recovery publication receipt");
+  });
+});
