@@ -248,6 +248,7 @@ const elements = {
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 let agents = [];
 let activeIdentity;
+let draftAgentId;
 let selectingAgent = false;
 let identityRequestSequence = 0;
 let sending = false;
@@ -959,6 +960,7 @@ function handleChatEvent(payload) {
 function renderIdentity(identity) {
   const name = identity?.name?.trim() || "Agent";
   activeIdentity = identity;
+  if (elements.input.value.trim()) draftAgentId ??= identity?.id;
   renderAvatar(elements.agentAvatar, identity === null ? { name: "?" } : identity);
   elements.agentChip.title = identity === null ? "Choose agent" : name;
   elements.input.placeholder = identity === null ? "Choose an agent to send" : `Message ${name}`;
@@ -1035,6 +1037,7 @@ async function selectAgent(agentId) {
     if (gatewayGeneration !== owner) return;
     identityRequestSequence += 1;
     if (activeIdentity?.id !== identity.id) clearReply();
+    draftAgentId = undefined;
     renderIdentity(identity);
     closePopover();
   } catch (error) {
@@ -1300,9 +1303,12 @@ async function send(openDashboard) {
       // The first typed stop is session-wide; replay may only stop the original run.
       draftStopTarget = { ...expectedReply, retryRunId: activeReply.runId };
     }
+    // A passive chip refresh does not confirm a new recipient for an existing draft.
+    const displayedAgentId = activeIdentity?.id;
+    const recipientChanged = draftAgentId !== undefined && draftAgentId !== displayedAgentId;
     const result = await invoke("quickchat_send", {
       message,
-      displayedAgentId: activeIdentity?.id,
+      displayedAgentId: recipientChanged ? undefined : displayedAgentId,
       expectedReply,
     });
     if (!result || typeof result.sessionKey !== "string") {
@@ -1321,6 +1327,7 @@ async function send(openDashboard) {
     sending = false;
     sendError = "";
     elements.input.value = "";
+    draftAgentId = undefined;
     draftStopTarget = null;
     if (visibilitySequence !== sendVisibilitySequence || hiding) {
       clearPendingChat();
@@ -1362,6 +1369,7 @@ async function send(openDashboard) {
     updateSendButton();
     elements.input.focus();
     // A strict send failure can mean the pinned agent vanished; re-sync the chip.
+    draftAgentId = undefined;
     void refreshAgents();
   }
 }
@@ -1377,6 +1385,7 @@ async function showDashboard() {
 
 window.addEventListener("resize", scheduleWidgetSync);
 elements.input.addEventListener("input", () => {
+  draftAgentId = elements.input.value.trim() ? draftAgentId ?? activeIdentity?.id : undefined;
   draftStopTarget = null;
   sendError = "";
   renderStatus();
