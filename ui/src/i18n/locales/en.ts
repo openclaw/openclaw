@@ -621,8 +621,7 @@ const startupEnglish = {
         "Run the update from an OpenClaw checkout or use the CLI global reinstall path.",
       depsInstallFailed: "Couldn’t install dependencies. Fix the install error and retry.",
       buildFailed: "Couldn’t build the update. Fix the build error and retry.",
-      buildDirty:
-        "The selected revision's build changed checkout files. Retry with a revision that includes its generated artifacts.",
+      buildDirty: "Git reported changes after the build.",
       uiBuildFailed: "Couldn’t rebuild the web app. Fix the build error and retry.",
       globalInstallFailed:
         "The global package install did not verify on disk. Retry or reinstall from the CLI.",

@@ -257,6 +257,11 @@ describe("update status localization", () => {
   it.each([
     { reason: "dirty", key: "dirty", guidance: "Commit or stash changes, then retry." },
     {
+      reason: "build-dirty",
+      key: "buildDirty",
+      guidance: "Git reported changes after the build.",
+    },
+    {
       reason: "managed-service-handoff-unavailable",
       key: "managedServiceHandoffUnavailable",
       guidance:
