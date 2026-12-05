@@ -10,7 +10,6 @@ import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-st
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
 import { scriptEvidenceDefinition } from "../script-offer.js";
-import { applyJobPatch } from "../service/jobs.js";
 import { claimCronRecoveryReceipt } from "../service/run-recovery.test-support.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { mutateCronJobsInWorker } from "./guarded-mutation.worker.js";
@@ -556,7 +555,7 @@ it("gives freed run slots to fired conditions and queued runs in due order", asy
   });
 });
 
-it("records a script offer once held-out runs agree, and keeps it while paused, and drops it after a switch or when the script could not run", async () => {
+it("records a script offer once held-out runs agree, drops it while the script could not run, keeps it while paused, and clears it when a parent is bound", async () => {
   await withOpenClawTestState({ label: "cron-script-offer" }, async (fixture) => {
     const start = Date.now();
     const storePath = fixture.statePath("cron", "jobs.json");
@@ -564,6 +563,8 @@ it("records a script offer once held-out runs agree, and keeps it while paused, 
     const message = "Run `cat disk.txt`. If usage is at or above 85, say so.";
     job.schedule = { kind: "every", everyMs: 60_000, anchorMs: start };
     job.payload = { kind: "agentTurn", message };
+    const parentSessionKey = "agent:main:telegram:direct:owner";
+    job.sessionKey = parentSessionKey;
     await saveCronStore(storePath, { version: 1, jobs: [job] });
     const database = openOpenClawStateDatabase();
     const run = (index: number, value: number, hostExecutionDisabled?: boolean) =>
@@ -602,13 +603,35 @@ it("records a script offer once held-out runs agree, and keeps it while paused, 
     expect(await offer()).toBeUndefined();
     run(5, 93);
     expect(await offer()).toEqual({ tokensPerRun: 15_000 });
-    const paused = (await loadCronStore(storePath)).jobs[0]!;
-    applyJobPatch(paused, { enabled: false });
-    expect(paused.state.scriptOffer).toEqual({ tokensPerRun: 15_000 });
-    const switched = (await loadCronStore(storePath)).jobs[0]!;
-    applyJobPatch(switched, { payload: { kind: "script", script: "return {};" } });
-    expect(switched.state.scriptOffer).toBeUndefined();
     run(6, 67, true);
+    expect(await offer()).toBeUndefined();
+    run(7, 64);
+    expect(await offer()).toEqual({ tokensPerRun: 15_000 });
+    const update = (patch: object, options: object = {}) =>
+      withWorkerState({ environment: { OPENCLAW_STATE_DIR: fixture.stateDir } }, () =>
+        mutateCronJobsInWorker(database, {
+          storeKey: cronStoreKey(storePath),
+          jobMutation: {
+            kind: "update",
+            id: job.id,
+            patch,
+            options: { captured: false, ...options },
+          },
+          snapshot: { nowMs: start + 9 * 60_000 },
+        }),
+      );
+    update({ enabled: false });
+    expect(await offer()).toEqual({ tokensPerRun: 15_000 });
+    update(
+      {},
+      {
+        bindSourceConversation: {
+          sessionKey: parentSessionKey,
+          sessionId: "parent-session",
+          lifecycleRevision: "parent-revision",
+        },
+      },
+    );
     expect(await offer()).toBeUndefined();
   });
 });

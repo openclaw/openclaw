@@ -4,7 +4,6 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
-import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { resolveScheduledPrincipal } from "../execution-context.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
@@ -319,11 +318,6 @@ export function createJob(
   return job;
 }
 
-/** The version an offer describes: pausing or resuming the job keeps it. */
-function scriptOfferRevision(job: CronStoredJob): string {
-  return resolveCronJobConfigRevision({ ...job, enabled: true });
-}
-
 /** Applies a public cron patch in-place, preserving omitted nested fields and validating the result. */
 export function applyJobPatch(
   job: CronStoredJob,
@@ -343,7 +337,6 @@ export function applyJobPatch(
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
-  const previousRevision = job.state?.scriptOffer && scriptOfferRevision(job);
   if (patch.ownerProfileId !== undefined) {
     job.ownerProfileId = patch.ownerProfileId;
   }
@@ -539,9 +532,6 @@ export function applyJobPatch(
     },
     opts?.configuredChannels,
   );
-  if (previousRevision && previousRevision !== scriptOfferRevision(job)) {
-    delete job.state.scriptOffer;
-  }
 }
 
 /** Whether an offered `script` would save and run as the job's payload: the patch and checks cron.update applies, on a copy. */
@@ -588,7 +578,6 @@ export function applyDeclarativeJobSpec(
   }
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyDeclaresToolsAllow = input.payload.toolsAllow !== undefined;
-  const previousRevision = job.state?.scriptOffer && scriptOfferRevision(job);
   const previousToolsAllow = job.payload.toolsAllow;
   const previousToolsAllowIsDefault = job.payload.toolsAllowIsDefault;
   // Name, session routing, owner, and retention remain outside declaration
@@ -685,7 +674,4 @@ export function applyDeclarativeJobSpec(
     },
     opts.configuredChannels,
   );
-  if (previousRevision && previousRevision !== scriptOfferRevision(job)) {
-    delete job.state.scriptOffer;
-  }
 }
