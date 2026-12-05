@@ -50,8 +50,7 @@ const enNewSessionSetup = {
     hostedHint: "Runs in the provider’s workspace. Files aren’t copied to this computer.",
     hostedUnavailable:
       "This hosted workspace isn’t available. Check its setup or choose another workspace.",
-    hostModelRequired:
-      "Choose a model with an available local runtime before selecting a device or cloud worker.",
+    hostModelRequired: "Choose a model that can run outside a hosted workspace to use this option.",
     hostedSetup: "Agents API setup",
     hostedSetupHint:
       "Requires the enabled Agents API plugin, a compatible API-key model, and a hosted environment. ChatGPT subscriptions are not supported.",
