@@ -1347,8 +1347,8 @@ const enSettings = {
       latency: "Request round-trip: {ms} ms",
       status: {
         ok: "Access verified",
-        auth: "Authentication failed",
-        rate_limit: "Rate limited",
+        auth: "Authentication not verified",
+        rate_limit: "Rate or capacity limit",
         billing: "Billing problem",
         timeout: "Timed out",
         format: "Model, request, or response issue",
