@@ -1846,6 +1846,9 @@ describe("chat slash menu accessibility", () => {
     };
     renderSession("replay-a");
     inputDraft(container, "submitted message");
+    getComposerTextarea(container).dispatchEvent(
+      new InputEvent("beforeinput", { bubbles: true, inputType: "deleteContentForward" }),
+    );
     keydownComposer(container, "Enter");
     expect(getComposerTextarea(container).value).toBe("");
     const submittedTextarea = getComposerTextarea(container);

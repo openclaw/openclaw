@@ -283,7 +283,9 @@ export async function runPreparedEmbeddedLoop(
       params.onAttemptStart?.();
       const runtimeAuthRetry: boolean = authRetryPending;
       authRetryPending = false;
-      attemptedThinking.add(thinkLevel);
+      if (thinkLevel !== undefined) {
+        attemptedThinking.add(thinkLevel);
+      }
       const codexAppServerRecoveryRetryAvailable = hasCodexAppServerRecoveryRetryBudget({
         alreadyRetried: codexAppServerRecoveryRetries > 0,
         runLoopIterations: runRetryBudget.attemptsCounted,

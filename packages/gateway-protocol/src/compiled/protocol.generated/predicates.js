@@ -700,7 +700,7 @@ var External = [
     /(^command$|^execCommand$|^cwd$|^environment$|^pty$)/u,
     /^\S(?:.*\S)?$/u,
     /^\S(?:.*\S)?$/u,
-    /(^argv$|^resolvedPath$|^envKeys$|^reason$|^analysis$)/u,
+    /(^argv$|^resolvedPath$|^envKeys$|^hostAddedEnvKeys$|^reason$|^analysis$)/u,
     /(^parsed$|^allowlistMatched$|^safeBinMatched$|^durableApprovalMatched$|^inlineEval$|^heredoc$|^shellWrapper$)/u,
     /(^binding$|^toolCallId$|^operation$|^id$|^warningText$)/u,
     /^\S(?:.*\S)?$/u,
@@ -1829,7 +1829,7 @@ var External = [
     /(^name$|^path$|^hidden$)/u,
     /(^requestId$|^agentId$)/u,
     /(^type$|^id$|^ok$|^payload$)/u,
-    /(^type$|^environmentId$|^sessionId$|^ownerEpoch$|^rpcSetVersion$|^protocolFeatures$|^credentialExpiresAtMs$|^toolSurface$|^reportModelCalls$|^observeToolAttempts$|^policy$)/u,
+    /(^type$|^environmentId$|^sessionId$|^ownerEpoch$|^rpcSetVersion$|^protocolFeatures$|^credentialExpiresAtMs$|^toolSurface$|^reportModelCalls$|^observeToolAttempts$|^reportExecReviewEnvOrigin$|^policy$)/u,
     /(^generation$|^presentation$|^tools$|^policy$)/u,
     /(^codeMode$|^toolSearch$|^toolSearchDirectoryLean$|^forceDirectMessageTool$|^skills$)/u,
     /(^enabled$|^executor$|^mode$|^timeoutMs$|^memoryLimitBytes$|^maxOutputBytes$|^maxSnapshotBytes$|^maxPendingToolCalls$|^snapshotTtlSeconds$|^searchDefaultLimit$|^maxSearchLimit$)/u,
@@ -3365,6 +3365,9 @@ var External = [
       !("resolvedPath" in value) ||
       check_297(value.resolvedPath)) &&
     (value.envKeys === void 0 || !("envKeys" in value) || check_296(value.envKeys)) &&
+    (value.hostAddedEnvKeys === void 0 ||
+      !("hostAddedEnvKeys" in value) ||
+      check_296(value.hostAddedEnvKeys)) &&
     check_298(value.reason) &&
     check_299(value.analysis),
   check_296 = (value) =>
@@ -22995,6 +22998,9 @@ var External = [
     (value.observeToolAttempts === void 0 ||
       !("observeToolAttempts" in value) ||
       check_332(value.observeToolAttempts)) &&
+    (value.reportExecReviewEnvOrigin === void 0 ||
+      !("reportExecReviewEnvOrigin" in value) ||
+      check_332(value.reportExecReviewEnvOrigin)) &&
     check_3472(value.policy),
   check_3441 = (value) => typeof value == "string" && value === "worker-hello-ok",
   check_3442 = (value) =>

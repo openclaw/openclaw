@@ -87,7 +87,7 @@ if (!values.sample) {
       parents: new Set(parent ? [parent] : []),
       entry: { sessionId: key, updatedAt: now, spawnedBy: parent },
       selection: {
-        agentId: "synthetic",
+        parsedKey: { agentId: "synthetic", rest: key.slice("agent:synthetic:".length) },
         isCronRun: false,
         isCron: false,
         isDock: false,
