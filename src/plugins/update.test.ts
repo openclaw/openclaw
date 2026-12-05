@@ -12,13 +12,17 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { npmCommandArgs } from "../test-utils/npm-command.js";
 import { resolvePluginArtifactDeclaredSurface } from "./capability-artifact.js";
 import { computeDeclaredSurfaceHash } from "./capability-summary.js";
+import { resolvePluginInstallRoots, withPluginInstallRoots } from "./install-root-context.js";
 import { resolvePluginInstallOwnerMigrations } from "./install-transaction.js";
 import {
   clearLoadInstalledPluginIndexInstallRecordsCache,
   loadInstalledPluginIndexInstallRecords,
 } from "./installed-plugin-index-records.js";
 import { makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
-import { createInstalledPackageDirFactory } from "./test-helpers/install-fixtures.js";
+import {
+  createCapabilityConsentPackageFactory,
+  createInstalledPackageDirFactory,
+} from "./test-helpers/install-fixtures.js";
 import { seedInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 
 const APP_ROOT = "/app";
@@ -322,36 +326,8 @@ const createInstalledPackageDir = createInstalledPackageDirFactory(() =>
   makeTrackedTempDir("openclaw-plugin-update-test", tempDirs),
 );
 
-function createCapabilityConsentPackage(params: {
-  pluginId: string;
-  version: string;
-  childProviders: string[];
-}): string {
-  const packageName = `@acme/${params.pluginId}`;
-  const rootDir = createInstalledPackageDir(packageName, params.version);
-  const childDir = path.join(rootDir, "children", "addon");
-  fs.mkdirSync(childDir, { recursive: true });
-  writeJson(path.join(rootDir, "package.json"), {
-    name: packageName,
-    version: params.version,
-    openclaw: { extensions: ["./index.js", "./children/addon/addon.js"] },
-  });
-  fs.writeFileSync(path.join(rootDir, "index.js"), "export default () => {};\n");
-  fs.writeFileSync(path.join(childDir, "addon.js"), "export default () => {};\n");
-  writeJson(path.join(rootDir, "openclaw.plugin.json"), {
-    id: params.pluginId,
-    name: "Consent fixture",
-    version: params.version,
-    providers: ["root-provider"],
-    configSchema: { type: "object" },
-  });
-  writeJson(path.join(childDir, "openclaw.plugin.json"), {
-    id: `${params.pluginId}-addon`,
-    providers: params.childProviders,
-    configSchema: { type: "object" },
-  });
-  return rootDir;
-}
+const createCapabilityConsentPackage =
+  createCapabilityConsentPackageFactory(createInstalledPackageDir);
 
 function createOpenClawPeerLinkFixtures(plugins: Array<{ pluginId: string; packageName: string }>) {
   const stateDir = makeTrackedTempDir("openclaw-plugin-update-owner", tempDirs);
@@ -600,8 +576,7 @@ describe("updateNpmInstalledPlugins", () => {
     installPluginFromClawHubMock.mockReset();
     fetchClawHubPackageDetailMock.mockReset();
     installPluginFromGitSpecMock.mockReset();
-    resolveBundledPluginSourcesMock.mockReset();
-    resolveBundledPluginSourcesMock.mockReturnValue(new Map());
+    resolveBundledPluginSourcesMock.mockReset().mockReturnValue(new Map());
     runCommandWithTimeoutMock.mockReset();
     validatePackageExtensionEntriesForInstallMock.mockReset();
   });
@@ -612,17 +587,22 @@ describe("updateNpmInstalledPlugins", () => {
     const { installPluginDirectoryIntoExtensions } = await import("./install-shared.js");
     const pluginId = "consent-fixture";
     const packageName = `@acme/${pluginId}`;
+    const stateDir = makeTrackedTempDir("openclaw-plugin-update-ownership", tempDirs);
+    const roots = resolvePluginInstallRoots({ ...process.env, OPENCLAW_STATE_DIR: stateDir });
     const installedDir = createCapabilityConsentPackage({
       pluginId,
       version: "1.0.0",
       childProviders: ["existing-child-provider"],
+      installPath: path.join(roots.extensionsDir, pluginId),
     });
     const sourceDir = createCapabilityConsentPackage({
       pluginId,
       version: "2.0.0",
       childProviders: ["existing-child-provider", "new-child-provider"],
     });
-    const laterDir = createInstalledPackageDir("@acme/later", "1.0.0");
+    const laterDir = createInstalledPackageDir("@acme/later", "1.0.0", {
+      installPath: path.join(roots.extensionsDir, "later"),
+    });
     const record: PluginInstallRecord = {
       source: "npm",
       spec: packageName,
@@ -677,13 +657,15 @@ describe("updateNpmInstalledPlugins", () => {
     );
 
     await expect(
-      updateNpmInstalledPlugins({
-        config,
-        pluginIds: [pluginId, "later"],
-        onCapabilityConsent,
-        beforePersistentEffect,
-        logger: { warn },
-      }),
+      withPluginInstallRoots(roots, () =>
+        updateNpmInstalledPlugins({
+          config,
+          pluginIds: [pluginId, "later"],
+          onCapabilityConsent,
+          beforePersistentEffect,
+          logger: { warn },
+        }),
+      ),
     ).rejects.toMatchObject({
       name: "ManagedPluginLifecycleError",
       kind: "invalid-request",
@@ -1796,11 +1778,14 @@ describe("updateNpmInstalledPlugins", () => {
             : "@martian-engineering/lossless-claw";
       const version = demo ? "1.0.0" : "0.9.0";
       const spec = `${packageName}${scenario === "fallback" || scenario === "beta" ? "" : `@^${version}`}`;
+      const stateDir = makeTrackedTempDir("openclaw-plugin-update-metadata", tempDirs);
+      const roots = resolvePluginInstallRoots({ ...process.env, OPENCLAW_STATE_DIR: stateDir });
       const installPath =
         scenario === "beta"
           ? "/missing/demo"
           : createInstalledPackageDir(packageName, version, {
               runnable: scenario === "healthy" || scenario === "unreadable",
+              installPath: path.join(roots.extensionsDir, pluginId),
             });
       const config = createNpmInstallConfig(
         pluginId,
@@ -1844,13 +1829,15 @@ describe("updateNpmInstalledPlugins", () => {
       }
       const warn = vi.fn();
       const info = vi.fn();
-      const result = await updateNpmInstalledPlugins({
-        config,
-        pluginIds: scenario === "unreadable" ? [pluginId, "local"] : [pluginId],
-        ...(scenario === "beta" ? { updateChannel: "beta" } : {}),
-        ...(scenario === "unreadable" ? { retainOnUnavailable: true } : {}),
-        logger: { warn, ...(scenario === "fallback" || scenario === "range" ? { info } : {}) },
-      });
+      const result = await withPluginInstallRoots(roots, () =>
+        updateNpmInstalledPlugins({
+          config,
+          pluginIds: scenario === "unreadable" ? [pluginId, "local"] : [pluginId],
+          ...(scenario === "beta" ? { updateChannel: "beta" } : {}),
+          ...(scenario === "unreadable" ? { retainOnUnavailable: true } : {}),
+          logger: { warn, ...(scenario === "fallback" || scenario === "range" ? { info } : {}) },
+        }),
+      );
       if (scenario === "unreadable") {
         expect(result.config).toBe(config);
         expect(result.changed).toBe(false);
@@ -2238,12 +2225,16 @@ describe("updateNpmInstalledPlugins", () => {
 
   it("preserves activation and explicit policy after a failed plugin update", async () => {
     const warn = vi.fn();
+    const stateDir = makeTrackedTempDir("openclaw-plugin-update-policy", tempDirs);
+    const roots = resolvePluginInstallRoots({ ...process.env, OPENCLAW_STATE_DIR: stateDir });
+    const installPath = path.join(roots.extensionsDir, "demo");
+    fs.mkdirSync(installPath, { recursive: true });
     installPluginFromNpmSpecMock.mockResolvedValue({ ok: false, error: "registry timeout" });
     const config = {
       plugins: {
         entries: { demo: { enabled: true, config: { preserved: true } } },
         installs: {
-          demo: { source: "npm" as const, spec: "@acme/demo", installPath: "/tmp/demo" },
+          demo: { source: "npm" as const, spec: "@acme/demo", installPath },
         },
         allow: ["demo", "other"],
         deny: ["blocked"],
@@ -2251,11 +2242,13 @@ describe("updateNpmInstalledPlugins", () => {
       },
     } satisfies OpenClawConfig;
 
-    const result = await updateNpmInstalledPlugins({
-      config,
-      skipDisabledPlugins: true,
-      logger: { warn },
-    });
+    const result = await withPluginInstallRoots(roots, () =>
+      updateNpmInstalledPlugins({
+        config,
+        skipDisabledPlugins: true,
+        logger: { warn },
+      }),
+    );
 
     expect(npmInstallCall()?.spec).toBe("@acme/demo");
     expect(npmInstallCall()?.expectedPluginId).toBe("demo");
@@ -2846,6 +2839,7 @@ describe("updateNpmInstalledPlugins", () => {
 
 describe("syncPluginsForUpdateChannel", () => {
   beforeEach(() => {
+    fetchClawHubPackageDetailMock.mockReset();
     installPluginFromNpmSpecMock.mockReset();
     installPluginFromClawHubMock.mockReset();
     installPluginFromGitSpecMock.mockReset();
@@ -2952,7 +2946,6 @@ describe("syncPluginsForUpdateChannel", () => {
       const pluginId = "diagnostics-otel";
       const npmSpec = "@openclaw/diagnostics-otel";
       const clawhubSpec = `clawhub:${npmSpec}`;
-      const coreVersion = "2026.8.1-beta.3";
       const clawhubBetaSpec = `${clawhubSpec}@beta`;
       if (source !== "clawhub") {
         mockNpmViewMetadata({ name: npmSpec, version: "2026.7.1-beta.1" });
@@ -2985,11 +2978,11 @@ describe("syncPluginsForUpdateChannel", () => {
 
       const result = await syncExternalizedPlugin({
         channel: "beta",
-        coreVersion,
+        coreVersion: "2026.8.1-beta.3",
         bridge: {
           bundledPluginId: pluginId,
           npmSpec: source === "clawhub" ? undefined : npmSpec,
-          clawhubSpec: source === "npm" ? undefined : clawhubSpec,
+          clawhubSpec,
           expectedIntegrity: "sha512-catalog-default",
           channelIds: [pluginId],
         },
@@ -3003,6 +2996,7 @@ describe("syncPluginsForUpdateChannel", () => {
           : [{ spec: `${npmSpec}@2026.8.0`, expectedIntegrity: undefined }]),
         ...(source === "npm" ? [] : [{ spec: clawhubBetaSpec }, { spec: clawhubSpec }]),
       ]);
+      expect(fetchClawHubPackageDetailMock).toHaveBeenCalledTimes(source === "npm" ? 0 : 1);
       expect(result.config.plugins?.installs?.[pluginId]).toMatchObject({
         source: source === "npm" ? "npm" : "clawhub",
         spec: source === "npm" ? npmSpec : clawhubSpec,
@@ -3176,4 +3170,3 @@ describe("syncPluginsForUpdateChannel", () => {
     expectRecordFields(result.config.plugins?.installs?.["legacy-chat"], expectedInstall);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

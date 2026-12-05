@@ -379,11 +379,14 @@ Slack-only:
   when available.
 - `block` uses append-style draft previews.
 - In reply threads, `progress` streams Slack's native agent card by default: one message carries
-  narration, the live plan card (authored milestones, or one work-summary row
-  until `streaming.progress.toolProgress: true` gives each tool call a row),
-  and the final answer. Routine progress updates coalesce at one-second
-  intervals; attention and completion flush immediately. The card appears only
-  for turns that do real work, so plain questions are answered without one.
+  the live plan card and the final answer. The card's rows are the model's
+  commentary between tool calls (newest in progress), plus authored
+  milestones; before the first commentary, one work-summary row names the
+  current activity. Tool calls get rows only with
+  `streaming.progress.toolProgress: true`; that card streams enabled
+  commentary as text instead. Routine progress updates coalesce at one-second intervals; attention
+  and completion flush immediately. The card appears only for turns that do
+  real work, so plain questions are answered without one.
   `streaming.progress.nativeTaskCards: false` falls back to the Block Kit
   session card. By default, it shows commentary and text, including italic
   narration and reasoning, actionable approval requests, and a plain title only

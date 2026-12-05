@@ -1,10 +1,10 @@
+import type { AuthProfileAuthorization } from "../agents/auth-profiles/authorization-contract.js";
 import { CliExecutionAuthProfileError } from "../agents/cli-execution-auth.js";
 import type { RunEmbeddedAgentInternalParams } from "../agents/embedded-agent-runner/run/internal-params.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   type CronInferenceBinding,
   describeCronInferenceBinding,
-  markCronAccountRefusalBypassed,
   resolveCronRuntimeSessionEntry,
 } from "./inference-binding.js";
 
@@ -25,8 +25,9 @@ type CronLiveRunParams = Pick<RunEmbeddedAgentInternalParams, "scheduledLiveProv
 
 /**
  * A job records the account for its own provider only. Candidates on that provider run on
- * exactly that account; candidates on any other provider (configured fallbacks) select their
- * credentials live, the way an interactive run does.
+ * exactly that account while it exists, also after it was signed in again. Once it was removed
+ * or signed out, they select live like candidates on any other provider (configured
+ * fallbacks), the way an interactive run does.
  */
 export type CronRunInference = {
   runParams: (provider: string) => CronPinnedRunParams | CronLiveRunParams;
@@ -95,20 +96,22 @@ export async function prepareCronRunInference(params: {
     return undefined;
   }
   const { acquireCronInferenceAuthorization } = await import("./inference-binding.runtime.js");
-  // A replaced or removed account refuses only the candidates on its provider, when the chain
+  // A refusal that can pass refuses only the candidates on its provider, when the chain
   // reaches them; configured fallbacks on other providers still run.
-  let authorization: Awaited<ReturnType<typeof acquireCronInferenceAuthorization>> | undefined;
+  let authorization: AuthProfileAuthorization | undefined;
   let unavailable: unknown;
   try {
     authorization = await acquireCronInferenceAuthorization({
       binding,
-      job,
       cfg: params.cfg,
       agentDir: params.agentDir,
     });
   } catch (error) {
     unavailable = error;
   }
+  // No authorization and no refusal: the recorded account is gone, and this run's provider
+  // selects live. Decided once, here, for the whole run.
+  const pinnedProvider = authorization || unavailable ? binding.provider : undefined;
   const current = () => {
     if (!authorization) {
       throw unavailable;
@@ -139,19 +142,12 @@ export async function prepareCronRunInference(params: {
   // The last admitted candidate's runtime, named when its CLI backend refuses the account.
   let candidateRuntime: string | undefined;
   return {
-    runParams: (provider) => {
-      if (provider === binding.provider) {
-        return pinned;
-      }
-      // A fallback on another provider runs on its own credentials, so a refused recorded
-      // account no longer decides whether this job can ever run.
-      markCronAccountRefusalBypassed(unavailable);
-      return live;
-    },
+    runParams: (provider) => (provider === pinnedProvider ? pinned : live),
+    // The captured runtime stays the job's runtime even when its account is selected live.
     runtimeSessionEntry: (entry, provider) =>
       resolveCronRuntimeSessionEntry(binding, entry, provider),
     assertCandidate(provider, cliExecution, runtime) {
-      if (provider !== binding.provider) {
+      if (provider !== pinnedProvider) {
         return;
       }
       // A binding without a captured runtime keeps the runtime its run derives.
@@ -163,12 +159,12 @@ export async function prepareCronRunInference(params: {
       current().assertCurrent();
     },
     assertCurrent(provider) {
-      if (provider === binding.provider) {
+      if (provider === pinnedProvider) {
         current().assertCurrent();
       }
     },
     async resolveCliAuthProfile(provider, resolve, liveSelection) {
-      if (provider !== binding.provider) {
+      if (provider !== pinnedProvider) {
         return await liveSelection();
       }
       let profileId: string | undefined;

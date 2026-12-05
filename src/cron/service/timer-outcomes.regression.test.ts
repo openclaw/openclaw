@@ -7,12 +7,10 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import { AuthProfileAuthorizationError } from "../../agents/auth-profiles/authorization-contract.js";
 import { createUnrecordedScheduledAccountRefusal } from "../../agents/scheduled-unrecorded-account.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { resolveCronConfigurationRefusal } from "../configuration-refusal.js";
-import { CRON_INFERENCE_ACCOUNT_RETIRED_CODE } from "../inference-binding.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import * as schedule from "../schedule.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
@@ -310,6 +308,43 @@ it.each([
   }
   // A days-long wait does not hold the failure alert for a quick retry.
   expect(deferredNotifications.map((notice) => notice.kind)).toContain("failure-alert");
+});
+
+// Production: an every-minute job stayed three days out after a forced run succeeded.
+it.each([
+  ["every", { kind: "every", everyMs: 60 * 60_000, anchorMs: startedAt }],
+  ["cron", { kind: "cron", expr: "0 6,10,14,18 * * 1-5", tz: "UTC" }],
+] as const)("a forced success returns a parked %s job to its cadence", (_, jobSchedule) => {
+  const resetAt = startedAt + 6 * 24 * 60 * 60 * 1000 + 30 * 60_000;
+  const { job, apply, deferredNotifications } = outcomeFixture(
+    startedAt,
+    { schedule: jobSchedule, failureAlert: { after: 1, cooldownMs: 0 } },
+    { resolveUserTimezone: () => "UTC" },
+  );
+  apply({
+    status: "error",
+    error: "429 rate limited",
+    provider: "openai",
+    rateLimitResetAt: resetAt,
+  });
+  const parkedAtMs = job.state.nextRunAtMs;
+  expect(parkedAtMs).toBeGreaterThan(resetAt);
+  const alert = deferredNotifications.find((notice) => notice.kind === "failure-alert");
+  expect(alert?.kind === "failure-alert" && alert.payload.text).toContain(
+    jobSchedule.kind === "every" ? "Next run: 2026-10-11 01:00 UTC" : "Next run: 2026-10-12 ",
+  );
+
+  const forcedAt = startedAt + 65 * 60_000;
+  apply(
+    { status: "ok", startedAt: forcedAt, endedAt: forcedAt + 10 },
+    { scheduleMode: "preserve" },
+  );
+  const nextRunAtMs = computeJobNextRunAtMs(job, forcedAt + 10, { preserveEveryAnchor: true });
+  expect(nextRunAtMs).toBeLessThan(startedAt + 24 * 60 * 60 * 1000);
+  expect(job.state.nextRunAtMs).toBe(nextRunAtMs);
+  expect(job.state.forcePreservedNextRunAtMs).toBeUndefined();
+  expect(needsCronTimerMaintenance(job, forcedAt + 20)).toBe(false);
+  expect(isRunnableJob({ job, nowMs: nextRunAtMs! })).toBe(true);
 });
 
 it.each([
@@ -838,28 +873,53 @@ it("leaves a newer operator edit alone when a pause result is stale", () => {
   expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toEqual([]);
 });
 
-it("keeps a job running when only the authorization owner changed, not the account", () => {
-  const { job, apply, deferredNotifications } = outcomeFixture(startedAt);
-  // A state database lifecycle change retires the capture, but the account is still there,
-  // so the producer's refusal carries no retired-account code.
-  const refusal = new Error("Automation outcome runs on account openai:work, which was removed", {
-    cause: new AuthProfileAuthorizationError("retired"),
-  });
-  apply({ status: "error", error: refusal.message, ...resolveCronConfigurationRefusal(refusal) });
+it("tells an unrouted job's agent session once per sign-in outage and keeps it scheduled", async () => {
+  const enqueueSessionEvent = vi.fn();
+  const { state, job, apply, deferredNotifications } = outcomeFixture(
+    startedAt,
+    { delivery: { mode: "none" } },
+    { enqueueSessionEvent },
+  );
+  const fail = (at: number, reason: "timeout" | "auth") =>
+    apply({
+      status: "error",
+      error: reason === "auth" ? "No account is signed in." : "Timed out.",
+      errorClassification: { kind: "reason", reason },
+      startedAt: startedAt + at,
+      endedAt: startedAt + at + 10,
+    });
+  // Another failure before the sign-out does not hide the outage.
+  fail(0, "timeout");
+  for (const at of [60_000, 120_000, 180_000]) {
+    fail(at, "auth");
+  }
   expect(job.enabled).toBe(true);
-  expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt);
-  expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toEqual([]);
+  expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt + 120_000);
+  await runPostPersistCronNotifications(state, structuredClone(deferredNotifications));
+  expect(enqueueSessionEvent).toHaveBeenCalledOnce();
+  expect(enqueueSessionEvent.mock.calls[0]?.[0]).toContain(
+    "It stays scheduled and runs again by itself once an account is signed in.",
+  );
+  // A new outage after a successful run is news again.
+  apply({ status: "ok", startedAt: startedAt + 240_000, endedAt: startedAt + 240_010 });
+  fail(300_000, "auth");
+  expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toHaveLength(2);
 });
 
-it("records why a due one-shot ended when its recorded account is gone", () => {
+it("tells an unrouted one-shot's agent session that its run ended without an account", () => {
   const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    delivery: { mode: "none" },
     schedule: { kind: "at", at: new Date(startedAt).toISOString() },
   });
-  const refusal = Object.assign(new Error("Automation outcome runs on account openai:work"), {
-    code: CRON_INFERENCE_ACCOUNT_RETIRED_CODE,
+  apply({
+    status: "error",
+    error: "No account is signed in.",
+    errorClassification: { kind: "reason", reason: "auth" },
   });
-  apply({ status: "error", error: refusal.message, ...resolveCronConfigurationRefusal(refusal) });
   expect(job.enabled).toBe(false);
-  expect(job.state.autoDisabled?.reason).toBe("account-unavailable");
-  expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toHaveLength(1);
+  const notices = deferredNotifications.filter((notice) => notice.kind === "auto-disabled");
+  expect(notices).toHaveLength(1);
+  expect(notices[0]?.kind === "auto-disabled" ? notices[0].text : "").toContain(
+    "This one-time run has ended; sign in, then run it again.",
+  );
 });

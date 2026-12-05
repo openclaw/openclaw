@@ -14,6 +14,7 @@ import {
   extractToolResultMediaArtifact,
   filterToolResultMediaUrls,
 } from "../embedded-agent-tool-media.js";
+import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
 import { resolveToolResultFailureKind, type ToolResultFailureKind } from "../tool-result-error.js";
 
 export function recordAgentHarnessToolResultTelemetry(params: {
@@ -39,6 +40,11 @@ export function recordAgentHarnessToolResultTelemetry(params: {
 }): MessagingToolSend | MessagingToolSourceReplyPayload | undefined {
   if (!params.isError && params.toolName === "cron" && isCronAddAction(params.args)) {
     params.telemetry.successfulCronAdds = (params.telemetry.successfulCronAdds ?? 0) + 1;
+  }
+  // The reply's sign-in button; the address never enters model text.
+  const connectAction = readMcpConnectAction(params.result);
+  if (connectAction) {
+    params.telemetry.latestMcpConnectAction = connectAction;
   }
   // Only a live invocation may accept new media; committed effects remain evidence.
   if (!params.isError && params.result && !params.signal.aborted) {
@@ -265,6 +271,7 @@ export type AgentHarnessToolResultTelemetry = AgentHarnessMessagingDeliveryFacts
       )
     >;
     successfulCronAdds?: number;
+    latestMcpConnectAction?: McpConnectAction;
   };
 
 function readFirstString(record: Record<string, unknown>, keys: string[]): string | undefined {

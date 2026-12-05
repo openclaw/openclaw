@@ -121,6 +121,12 @@ describe("parseTtsDirectives provider-aware routing", () => {
     expect(result.warnings).toEqual(warnings);
   });
 
+  it("warns when no provider accepts a reply's model override", () => {
+    const result = parse("[[tts:model=gpt-4o-mini-tts-2025-03-20]]");
+    expect(result.warnings).toHaveLength(1);
+    expect(result.overrides).toEqual({});
+  });
+
   it("warns once and drops non-provider tokens when the explicit provider is unknown", () => {
     const result = parse("[[tts:provider=missing speed=1.2 style=0.4]]");
 

@@ -41,6 +41,7 @@ live activation of that batch is separate from this single-plugin command.
 openclaw plugins search "calendar"                           # search ClawHub plugins
 openclaw plugins install @openclaw/<package>                 # official package from ClawHub
 openclaw plugins install discord                             # official plugin-id shortcut
+openclaw plugins install --bundled memory-core               # use the copy included with OpenClaw
 openclaw plugins install <package>                           # ClawHub by default
 openclaw plugins install @composio/composio                  # scoped ClawHub package
 openclaw plugins install clawhub:<package>                   # explicit ClawHub source
@@ -123,7 +124,8 @@ plugin API or OpenClaw version and asks you to upgrade or choose an explicit
 compatible plugin version.
 Fresh beta-channel installs with bare/default or `@latest` intent target the
 installed core's exact beta version for eligible official npm and trusted
-official ClawHub plugins. If the core is not a beta release, they target `@beta`.
+official ClawHub plugins. If the core is not a beta release, they target the newer
+of the package's `beta` and `latest` releases.
 The selected release must exist in a declared source; pass an explicit version
 to choose another release. Doctor, onboarding, and plugin-update recovery paths
 can fall back to the recorded or default selector with a visible warning.
@@ -138,6 +140,10 @@ pin becomes the exact replacement version on the same registry.
 </Note>
 
 ### Sources and locators
+
+If a local file or directory has the same name as a bare plugin ID, `plugins install`
+chooses the local path. Use `openclaw plugins install --bundled <id>` to select
+the copy included with OpenClaw from any directory.
 
 ClawHub is the default for package specs, including scoped names and optional
 version or tag selectors:
@@ -243,6 +249,8 @@ for example `npm:@scope/diffs`.
 
 Use `git:<repo>` to install directly from a git repository. Supported forms: `git:github.com/owner/repo`, `git:owner/repo`, full `https://`, `ssh://`, `git://`, `file://`, and `git@host:owner/repo.git` clone URLs. Add `@<ref>` or `#<ref>` to check out a branch, tag, or commit before install.
 
+For a local checkout, run `openclaw plugins install git:./my-plugin --force` from its parent directory. Use `git:../my-plugin` from a sibling directory.
+
 Git installs clone into a temporary directory, check out the requested ref when present, then use the normal plugin directory installer, so manifest validation, operator install policy, package-manager install work, and install records behave like npm installs. Recorded git installs include the source URL/ref plus the resolved commit so `openclaw plugins update` can re-resolve the source later.
 
 A Git install with consistent recorded provenance is reported as `third-party-git`, not `provenance-invalid`. Pinning a commit identifies the selected revision; it does not grant official-plugin authority or permit hook agent turns.
@@ -307,6 +315,11 @@ listing and operations on uniquely named plugins remain available.
 </Tabs>
 
 ### Local paths and bundle formats
+
+The `clawhub:`, `npm:`, `npm-pack:`, and `git:` prefixes select their named
+source. To install a local directory or archive whose name starts with one of
+these prefixes, use an explicit path such as `./npm:my-plugin` or
+`file:./npm:my-plugin`.
 
 For local paths and archives, OpenClaw auto-detects:
 

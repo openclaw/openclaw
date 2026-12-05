@@ -157,6 +157,7 @@ struct GatewayHostingChangeTests {
         (
             #"{"status":"error","failureFacts":[{"check":"openclaw doctor","code":"doctor-processes-unsettled","message":"Keep the Gateway stopped"}]}"#,
             true),
+        (#"{"status":"error","failureFacts":[{"check":"doctor","code":"doctor-processes-unsettled"}]}"#, true),
         ("invalid classified result", true),
         (#"{"status":"ok","maintenanceRefusal":{"kind":"deferred","reason":"agent-database-in-use"}}"#, false),
     ])

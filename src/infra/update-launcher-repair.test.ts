@@ -62,7 +62,8 @@ async function pnpmHome(base: string, globalName = "global", homeName = "pnpm-ho
   );
   const launcher = path.join(home, "bin", "openclaw");
   const recorded = path.join(packageRoot, "openclaw.mjs");
-  await fs.writeFile(launcher, publishedShim(home, recorded), { mode: 0o755 });
+  await fs.writeFile(launcher, publishedShim(home, recorded));
+  await fs.chmod(launcher, 0o755);
   return { home, packageRoot, launcher };
 }
 

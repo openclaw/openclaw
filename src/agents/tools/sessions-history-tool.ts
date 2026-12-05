@@ -424,7 +424,7 @@ export function createSessionsHistoryTool(opts?: {
       });
       // An agent-qualified key already names its owner; repeating the same id
       // only re-gates the read against the native roster and rejects configured
-      // ACP store owners (#164847).
+      // ACP store owners.
       const resolvedKeyAgentId = parseAgentSessionKey(resolvedKey)?.agentId;
       const historyAgentId =
         resolvedKeyAgentId &&

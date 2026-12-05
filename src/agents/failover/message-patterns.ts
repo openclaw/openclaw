@@ -1,6 +1,33 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 type ErrorPattern = RegExp | string;
 
+// These backend signatures identify model memory exhaustion, not an arbitrary
+// hosted 500 or OpenClaw's storage-worker memory failure. Allocation failures
+// need model loading/inference context; oMLX prefill guards remain separate.
+const MODEL_MEMORY_SIGNATURE_RE =
+  /\bmodel requires more system memory\b|\bCUDA(?: error:)? out of memory\b/i;
+const MODEL_EXECUTION_CONTEXT_RE =
+  /\b(?:(?:load(?:ing)?|run(?:ning)?) (?:the |a )?model|model (?:load(?:ing)?|loader|inference)|llama(?:\.cpp|-server|_[a-z_]+)|ggml_[a-z0-9_]+)\b/gi;
+const MODEL_MEMORY_FAILURE_RE =
+  /\bout[ -]of[ -]memory\b|\b(?:insufficient|not enough) (?:(?:system|GPU|device|host) )?memory\b|\b(?:failed|unable) to allocate\b[^\r\n]{0,80}\b(?:memory|buffers?|graph)\b/i;
+
+export function isModelLoadMemoryErrorMessage(raw: string): boolean {
+  if (MODEL_MEMORY_SIGNATURE_RE.test(raw)) {
+    return true;
+  }
+  // A loader banner may match before the model context next to the failure.
+  for (const context of raw.matchAll(MODEL_EXECUTION_CONTEXT_RE)) {
+    const nearby = raw.slice(
+      Math.max(0, context.index - 160),
+      context.index + context[0].length + 160,
+    );
+    if (MODEL_MEMORY_FAILURE_RE.test(nearby)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const EXECUTION_APPROVAL_FAILURE_MESSAGES = new Set([
   "Codex node execution approval expired before a decision. Retry the action and approve the new request.",
   "Codex node execution was denied. Retry the action and choose Allow once or Allow always to continue.",
@@ -238,7 +265,7 @@ const ERROR_PATTERNS = {
     /without sending (?:any )?chunks?/i,
     // Completed `error` reasons are server errors; these reasons describe transport failure.
     /\breason:\s*(?:abort|malformed_response|network_error)\b/i,
-    // `\breason:` does not match provider payloads like `finish_reason: network_error` (#61281).
+    // `\breason:` does not match provider payloads like `finish_reason: network_error`.
     /\bfinish_reason:\s*(?:abort|malformed_response|network_error)\b/i,
     /\boperation was aborted\b/i,
     /\bstream (?:was )?(?:closed|aborted)\b/i,
@@ -284,7 +311,7 @@ const ERROR_PATTERNS = {
     // HTTP 400 + InvalidSubscription means the plan is missing or expired.
     VOLCENGINE_INVALID_SUBSCRIPTION_RE,
     /\bdoes not have a valid coding\s*plan subscription\b/i,
-    // Z.ai: error 1311 = model not included in current subscription plan (#48988)
+    // Z.ai: error 1311 = model not included in current subscription plan
     ZAI_BILLING_CODE_1311_RE,
     /\bcurrent\s+subscription\s+plan\b.*\b(?:does\s+not|doesn't|not)\b.*\binclude\s+access\b/i,
     /\bmodel\b.*\bnot\s+available\b.*\bcurrent\s+plan\b/i,
@@ -304,14 +331,13 @@ const ERROR_PATTERNS = {
     /tool call id was.*must be/i,
     // Prefill-strict models (e.g. claude-opus-4-7) reject requests that end
     // with an assistant turn. The lane must not re-queue these — the same
-    // payload will fail identically on every retry, causing an infinite loop
-    // (#79688).
+    // payload will fail identically on every retry, causing an infinite loop.
     "does not support assistant message prefill",
     "conversation must end with a user message",
     // Agent harness provider mismatch: the harness rejects the model because
     // the provider id is not in its supported set. Retrying the same model
     // will fail identically — classify so the fallback notice is informative
-    // instead of "unknown" (#91710).
+    // instead of "unknown".
     /agent harness .* does not support .*provider is not one of/i,
   ],
 } as const;

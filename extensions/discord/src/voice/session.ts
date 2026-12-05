@@ -99,7 +99,7 @@ export type VoiceSessionEntry = {
   voiceSessionKey: string;
   route: ReturnType<typeof resolveAgentRoute>;
   audio: import("./audio-transport.js").DiscordAudioTransport;
-  playbackQueue: Promise<void>;
+  playbackQueue?: Promise<void>;
   // Conversation-only segments may retain their WAV after this recording frontier settles.
   processingQueue: Promise<void>;
   conversations: import("./voice-conversation-input.js").DiscordVoiceConversationQueue;

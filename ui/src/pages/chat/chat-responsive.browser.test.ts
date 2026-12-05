@@ -53,7 +53,7 @@ function iconSvg() {
 function chatFooterActionsHtml() {
   return `
     <div class="chat-group-footer-actions">
-      <button class="chat-copy-btn" type="button" aria-label="Copy as markdown">
+      <button class="chat-copy-btn chat-footer-btn" type="button" aria-label="Copy as markdown">
         <span class="chat-copy-btn__icon" aria-hidden="true">${iconSvg()}</span>
       </button>
     </div>
@@ -1490,4 +1490,3 @@ for (const engine of [chromium, webkit]) {
     },
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

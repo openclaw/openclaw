@@ -145,6 +145,7 @@ data class ChatTranscriptMarker(
   val id: String? = null,
   val tokensBefore: Double? = null,
   val tokensAfter: Double? = null,
+  val projectName: String? = null,
 )
 
 /** One selectable transcript branch returned by sessions.branches.list. */

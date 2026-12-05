@@ -518,6 +518,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                     })
                   }
                   onInstall={(id) => void page().installCatalogEntry(id)}
+                  onRetryInstall={(id) => void page().consent.retryInstall(`install:${id}`)}
                   busy={page().state.busy}
                   messages={page().state.messages}
                   onContinueInstall={(id, request) =>
@@ -557,6 +558,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
       />
       <WizardLogin
         controller={props.page.mcpLogin.dialog}
+        browserSignIn
         signInIcon={
           <Show when={detailPluginId()}>
             {(pluginId) => (

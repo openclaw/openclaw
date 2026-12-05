@@ -287,6 +287,7 @@ function prepareActivityGroup(
     activityBodyId,
     activityExpanded,
     activeGroup,
+    nestedOnly: cardGroups.length > 0 && cardGroups.every(({ card }) => card.parentToolCallId),
     soleStep,
   };
 }
@@ -330,6 +331,7 @@ function ActivityGroupBody(props: {
         "chat-activity-group",
         {
           "chat-activity-group--step": soleStep(),
+          "chat-activity-group--nested": state().nestedOnly && !soleStep(),
           "chat-activity-group--inline": props.inline,
           "chat-activity-group--bubble": compact(),
           "chat-activity-group--working": liveBubble(),

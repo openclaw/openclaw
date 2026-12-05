@@ -236,6 +236,7 @@ it("settles a Code Mode automation from its committed tool result while the turn
     toolMessages: [declared("plan-call")],
   });
   await waitForSolid(() => expect(load).toHaveBeenCalledOnce());
+  await vi.dynamicImportSettled();
   expect(container.querySelector(".chat-created-automations")).toBeNull();
   const publish = (index: number, input: object, isError: boolean, details?: object) => {
     const toolCallId = "add-" + index;
@@ -276,6 +277,7 @@ it("settles a Code Mode automation from its committed tool result while the turn
   expect(state.chatMessages).toHaveLength(2);
   const saved = { ...created, slotId: "a" };
   publish(4, input, false, { automationCreation: saved });
+  await import("./chat-created-automations.tsx");
   const card = await waitForSolid(() => requireElement(container, ".chat-created-automations"));
   const row = requireElement(card, '[data-slot-id="a"]');
   expect(row.getAttribute("data-job-id")).toBe(saved.jobId);

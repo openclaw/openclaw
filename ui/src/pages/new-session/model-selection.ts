@@ -7,6 +7,7 @@ import type {
 } from "../../api/types.ts";
 import type { DurableDraftModelSelection } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { resolveDaybreakModelSwitch } from "../../lib/chat/daybreak-access-program.ts";
+import { buildQualifiedChatModelValue } from "../../lib/chat/model-ref.ts";
 import {
   normalizeChatFastModeInput,
   type ChatFastModeSelectValue,
@@ -37,6 +38,29 @@ export type ModelSelectionChange = (
     "model" | "agentRuntime" | "thinkingLevel" | "fastMode" | "cyberAccessProgram"
   >,
 ) => void;
+
+function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): string {
+  const separator = model.indexOf("/");
+  if (separator <= 0) {
+    return model;
+  }
+  // Older pickers saved the raw ID when it already began with its provider.
+  const provider = model.slice(0, separator).toLowerCase();
+  const legacy = catalog.find(
+    (entry) => entry.id.trim() === model && entry.provider.trim().toLowerCase() === provider,
+  );
+  // A valid current reference wins: the saved string cannot disambiguate a collision.
+  const folded = model.toLowerCase();
+  if (
+    !legacy ||
+    catalog.some(
+      (entry) => buildQualifiedChatModelValue(entry.id, entry.provider).toLowerCase() === folded,
+    )
+  ) {
+    return model;
+  }
+  return buildQualifiedChatModelValue(legacy.id, legacy.provider);
+}
 
 /** Mutable intent belongs to this draft, separate from remembered defaults and catalog metadata. */
 export abstract class NewSessionModelSelection {
@@ -279,7 +303,7 @@ export abstract class NewSessionModelSelection {
       return false;
     }
     const selection = reconcileDraftModelSelection({
-      model: preference.model ?? "",
+      model: restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
       agentRuntime: preference.agentRuntime,
       thinkingLevel: preference.thinkingLevel ?? "",
       fastMode: preference.fastMode,

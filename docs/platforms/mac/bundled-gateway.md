@@ -19,21 +19,21 @@ another one. Independently managed Gateways keep their existing lifecycle.
 For first-time setup, start with [Onboarding (macOS app)](/start/onboarding).
 This page covers local hosting, updates, recovery, and runtime details.
 
-## Automatic setup
+## First-run setup
 
-On a fresh local setup with no configuration or saved connections, opening the
-app shows **Setting up OpenClaw on this Mac**. The app prepares its runtime,
-starts the Gateway, and opens automatic setup in the dashboard.
+<a id="automatic-setup" />
 
-- Choose **Set up manually** to use native setup. Its **Getting things ready**
-  page prepares the same runtime when needed.
+On a fresh setup, choose **Use this Mac** on the welcome screen. The app
+prepares its runtime, starts the Gateway, and continues to AI setup.
+
+- **Getting things ready** shows each step. If a step fails, the error stays on
+  that page so you can choose **Try again**.
 - Existing configurations keep their connection.
 - Setup needs no runtime download, Terminal, Homebrew, or administrator access.
   Connecting an AI provider may still need internet access.
-- Setup waits while Gateway startup retries. If startup fails, the relevant
-  native setup step opens. Failure or cancellation leaves onboarding unfinished.
+- Closing setup early leaves it unfinished; reopen it from the app menu.
 
-See [Onboarding (macOS app)](/start/onboarding) for eligibility and fallbacks.
+See [Onboarding (macOS app)](/start/onboarding) for the full flow.
 
 ### Terminal commands
 
@@ -258,6 +258,10 @@ run npm self-update. Rebuilds with the same public version also replace the
 runtime.
 
 ### Startup and crash recovery
+
+Missing launch history alone does not restart a healthy Gateway that already
+uses this app’s bundled runtime. A recorded update or unfinished repair still
+runs even if the Gateway is reachable.
 
 After a child process crashes, the app retries after 1, 2, 4, and 8 seconds.
 The failure count resets after 60 healthy seconds. A fifth rapid failure stops
@@ -484,6 +488,13 @@ Local connections prefer configured `gateway.auth.token` or
 matching Gateway startup. Environment credentials are fallbacks when no
 configured credential resolves. Remote connections keep environment overrides.
 
+If your token comes from a file, a command, or the secret store, the Mac app
+may say it can’t read the token even though the Gateway is running. To reconnect,
+make the same token available to both the app and the Gateway in an environment
+variable, such as `LOCAL_GATEWAY_TOKEN`. Change `gateway.auth.token` to refer to
+that variable (`"${LOCAL_GATEWAY_TOKEN}"`), then reopen the app. Setting the
+variable alone won’t override the old source.
+
 If token authentication is selected or implicit and no credentials exist in
 config or the child environment, the app saves a token before starting its
 Gateway. Failure to save stops setup with a retryable error. Existing credentials,
@@ -497,8 +508,16 @@ Credential and local runtime-pin migrations run before the app selects its
 Gateway runtime. Existing private keys and explicit pins are preserved;
 a migration conflict stops startup and shows recovery guidance.
 
-After an in-place app update, the app stops a previous build's app-managed
-Gateway before preparing credentials and installing the updated service.
+After an in-place app update, the app hands its new runtime to the
+[release launcher](/install/updating) instead of stopping and reinstalling the
+Gateway itself. The new build checks the saved configuration without opening
+state, then the service restarts once into a trial. The new Gateway migrates its
+databases at boot; if it cannot start, the launcher restores the previous build
+and its pre-migration databases and the app reports the failure. Credentials are
+prepared only after the trial settles. Releases run on the stable
+`runtime/service/bun`, which follows the newest app, and keep the SQLite library
+the service was converted with; the app retains that build's library while the
+service uses it.
 If the app’s separate identity directory contains an older OpenClaw shared SQLite
 database, the bundled Doctor verifies and migrates that database before the app
 opens its control socket. Native credential-only databases keep their read-only

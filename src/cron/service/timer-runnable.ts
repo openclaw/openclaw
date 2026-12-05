@@ -67,7 +67,7 @@ export function hasMissedCronSlotSinceLastRun(job: CronJob, nowMs: number): bool
   }
   // Slots computed from freshly edited scheduling inputs never existed before
   // those inputs took effect, so they are not missed runs. lastRunAtMs belongs
-  // to the retired schedule and would otherwise stay stale forever (#91944).
+  // to the retired schedule and would otherwise stay stale forever.
   const activatedAtMs = job.state.scheduleActivatedAtMs;
   if (typeof activatedAtMs !== "number" || !Number.isFinite(activatedAtMs)) {
     return true;

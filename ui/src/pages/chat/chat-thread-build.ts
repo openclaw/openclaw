@@ -60,6 +60,7 @@ import { placeChatInputs, type ChatInputOrderState } from "./chat-thread-inputs.
 import {
   appendCanvasBlockToAssistantMessage,
   appendActiveRunItem,
+  buildActivityBoundary,
   buildMessageItems,
   canvasPreviewBaseIdentity,
   createCanvasAssistantMessage,
@@ -69,7 +70,6 @@ import {
   hasRenderableNormalizedMessage,
   insertionIndexesForBounds,
   type ChatProjection,
-  createChatSearchMatcher,
   rawMessageTimestamp,
   insertChatItemsByTimestamp,
   sanitizeStreamText,
@@ -135,6 +135,7 @@ export function buildChatItems(
       queuedSends,
       handedOff ? segments.filter((segment) => segment.runId !== handedOff) : segments,
       handedOff ? tools.filter((message) => message.runId !== handedOff) : tools,
+      props.initialTurnId ?? null,
     );
     return progress;
   };
@@ -147,22 +148,18 @@ export function buildChatItems(
   if (facts) {
     facts.history = history;
   }
-  const searchFiltering = props.searchOpen === true && Boolean(props.searchQuery?.trim());
-  const matchSource = createChatSearchMatcher(
-    searchFiltering ? (props.searchQuery ?? "") : "",
-    props.messageRecovery,
-    props.skillCommands,
-  );
+  const matchSource = props.searchOpen ? props.searchQuery?.matches : undefined;
+  const searchFiltering = Boolean(matchSource);
   // Canvas lookahead and row filtering share one result per source in this build.
   // Derived inline/canvas messages have their own identity and search text.
   const searchMatches = searchFiltering ? new Map<unknown, boolean>() : undefined;
   const matchesSearch = (message: unknown) => {
-    if (!searchMatches) {
+    if (!searchMatches || !matchSource) {
       return true;
     }
     let matches = searchMatches.get(message);
     if (matches === undefined) {
-      matches = matchSource(message);
+      matches = matchSource(message, props.messageRecovery, props.skillCommands);
       searchMatches.set(message, matches);
     }
     return matches;
@@ -191,10 +188,10 @@ export function buildChatItems(
   const compactionRunIdentity = createCompactionRunLookup(history, props.runId);
   let hasPersistedCompaction = false;
   let latestResetAt: number | undefined;
+  let lastModelTransition: string | undefined;
   const projectSubmittedModel = createSubmittedModelNoticeProjector();
   for (const [i, item] of historyItems.entries()) {
-    const msg = item.message;
-    const itemKey = item.key;
+    const { message: msg, key: itemKey } = item;
     for (const card of automation?.cards.get(msg) ?? []) {
       hideSearchMiss(card.message, card.key);
       items.push(card);
@@ -206,26 +203,35 @@ export function buildChatItems(
       !props.revealedMessageKeys?.has(itemKey) &&
       isHiddenChatCommentary(props, msg, activeCommentaryRunId)
     ) {
-      items.push({
-        kind: "notice",
-        key: `activity-boundary:${itemKey}`,
-        text: "",
-        timestamp: rawMessageTimestamp(msg) ?? 0,
-        activityBoundary: true,
-      });
+      items.push(buildActivityBoundary(item));
       continue;
     }
     const raw = asRecord(msg) ?? {};
     const marker = asRecord(raw["__openclaw"]);
     if (facts && msg === facts.probe) {
       facts.modelBefore = projectSubmittedModel.state();
+      facts.fallbackBefore = lastModelTransition;
     }
     const modelNotice = projectSubmittedModel(item);
     if (modelNotice) {
       items.push(modelNotice);
     }
+    if (
+      modelNotice ||
+      marker?.kind === "reset" ||
+      (raw.role === "custom" && raw.customType === "session-model-change")
+    ) {
+      lastModelTransition = undefined;
+    }
     const fallback = readModelFallbackNotice(msg);
     if (fallback) {
+      const transition = `${fallback.phase ?? "fallback"}:${fallback.toModel}`;
+      if (transition === lastModelTransition) {
+        // Preserve separate command rows without repeating their intervening status.
+        items.push(buildActivityBoundary(item));
+        continue;
+      }
+      lastModelTransition = transition;
       items.push({
         kind: "divider",
         key: `divider:model-fallback:${itemKey}`,

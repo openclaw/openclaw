@@ -110,7 +110,10 @@ export class RelayState {
   readonly #store: PluginStateKeyedStore<unknown, 2>;
   readonly #relayOrigin: string;
   readonly #assertCurrent: () => void;
-  readonly #grants = new Map<string, { grant: RelayGrant; lifetime: AbortController }>();
+  readonly #grants = new Map<
+    string,
+    { grant: RelayGrant; lifetime: AbortController; lastUsedQueued?: boolean }
+  >();
   #updates: Promise<void> = Promise.resolve();
 
   constructor(runtime: Pick<PluginRuntime, "state">, relayUrl: string, assertCurrent: () => void) {
@@ -172,7 +175,7 @@ export class RelayState {
   }
 
   async #update<T>(action: () => Promise<T>): Promise<T> {
-    // Grant writes and revocations share an order so writes cannot restore a deleted row.
+    // Grant row writes and deletions share an order so a write cannot restore a deleted row.
     const update = this.#updates.then(action);
     this.#updates = update.then(
       () => {},
@@ -185,9 +188,15 @@ export class RelayState {
     this.getGrantSignal(grantId);
   }
 
-  getGrantSignal(grantId: string): AbortSignal {
+  // A revoked grant stays listed until its row is deleted, so a failed deletion can be retried.
+  #liveGrant(grantId: string) {
     this.#assertCurrent();
     const active = this.#grants.get(grantId);
+    return active?.lifetime.signal.aborted ? undefined : active;
+  }
+
+  getGrantSignal(grantId: string): AbortSignal {
+    const active = this.#liveGrant(grantId);
     if (!active) {
       throw new RelayError(
         "grant_revoked",
@@ -198,8 +207,7 @@ export class RelayState {
   }
 
   getGrant(grantId: string): Readonly<RelayGrant> | undefined {
-    this.#assertCurrent();
-    return this.#grants.get(grantId)?.grant;
+    return this.#liveGrant(grantId)?.grant;
   }
 
   #installGrant(grant: RelayGrant): void {
@@ -269,25 +277,33 @@ export class RelayState {
     });
   }
 
-  async authorize(grantId: string, now: number): Promise<Readonly<RelayGrant> | undefined> {
-    return this.#update(async () => {
-      this.#assertCurrent();
-      const active = this.#grants.get(grantId);
-      if (!active) {
-        return undefined;
-      }
-      const updated = { ...active.grant, lastUsedAt: now };
-      await this.#store.register(`grant:${grantId}`, updated);
-      active.grant = updated;
-      return updated;
-    });
+  // lastUsedAt is best-effort display data: requests never wait for it, and a grant has at most
+  // one queued write however many requests it sends.
+  authorize(grantId: string, now: number): Readonly<RelayGrant> | undefined {
+    const active = this.#liveGrant(grantId);
+    if (!active) {
+      return undefined;
+    }
+    active.grant = { ...active.grant, lastUsedAt: now };
+    if (!active.lastUsedQueued) {
+      active.lastUsedQueued = true;
+      void this.#update(async () => {
+        active.lastUsedQueued = false;
+        if (this.#liveGrant(grantId) === active) {
+          await this.#store.register(`grant:${grantId}`, active.grant);
+        }
+      }).catch(() => {
+        // A lost write only leaves an older lastUsedAt on display.
+      });
+    }
+    return active.grant;
   }
 
-  async revoke(grantId: string, assertCommandCurrent?: () => void): Promise<boolean> {
+  async revoke(grantId: string): Promise<boolean> {
+    // The grant ends now. Only its row deletion waits for grant writes already queued.
+    this.#grants.get(grantId)?.lifetime.abort();
     return this.#update(async () => {
-      const removed = await this.#store.delete(`grant:${grantId}`, {
-        assertCurrent: assertCommandCurrent,
-      });
+      const removed = await this.#store.delete(`grant:${grantId}`);
       const active = this.#grants.get(grantId);
       this.#grants.delete(grantId);
       active?.lifetime.abort();

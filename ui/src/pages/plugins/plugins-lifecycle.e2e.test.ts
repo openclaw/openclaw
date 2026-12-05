@@ -50,6 +50,10 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
       });
       await expect.poll(() => toggle.getAttribute("aria-disabled")).toBe("true");
       await captureScreenshot(page, `lifecycle-${enabled ? "enable" : "disable"}-pending.png`);
+      const status = page.locator(".plugin-catalog-detail__enabled").getByRole("status");
+      expect(await toggle.isChecked()).toBe(!enabled);
+      expect(await status.textContent()).toBe(enabled ? "Enabling" : "Disabling");
+      expect(await status.locator(".btn__spinner").isVisible()).toBe(true);
       const snapshot = inventory([plugin], index + 1);
       const descriptors = {
         ...enabledWorkboardCapabilities(),
@@ -65,6 +69,7 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
       await gateway.waitForRequest("plugins.list", { after: inventoryReads });
       expect(await toggle.getAttribute("aria-disabled")).toBe("true");
       expect(await toggle.isEnabled()).toBe(false);
+      expect(await toggle.isChecked()).toBe(!enabled);
       expect(await gateway.getRequests("plugins.setEnabled")).toHaveLength(writes + 1);
       const listReads = (await gateway.getRequests("plugins.list")).length;
       await gateway.deferNext("config.get");
@@ -86,6 +91,8 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
       await gateway.resolveDeferred("plugins.list", snapshot);
       await expect.poll(() => toggle.isChecked()).toBe(enabled);
       await expect.poll(() => toggle.isEnabled()).toBe(true);
+      expect(await status.textContent()).toBe(enabled ? "Enabled" : "Disabled");
+      expect(await status.locator(".btn__spinner").count()).toBe(0);
       expect(await page.locator(".plugins-row-message--success").count()).toBe(0);
     }
     await page.locator(".settings-sidebar").getByRole("button", { name: "Back to app" }).click();

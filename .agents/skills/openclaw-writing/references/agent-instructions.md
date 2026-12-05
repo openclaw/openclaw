@@ -6,7 +6,7 @@ Reference for `AGENTS.md` files, skills, and review prompts. The reader is a mod
 
 These are the repository's rules for adding a rule.
 
-- A new rule cites an incident: a PR, issue or commit. No incident, no rule.
+- Cite the PR, issue or commit that motivated a new rule in the PR body, not in the instructions. Keep the rule and any failure rationale that helps the reader act. No incident, no rule.
 - A new rule passes the deletion test: without it, a senior engineer does the wrong thing.
 - A rule has no "unless security, data or money" exception. Name the exact failure.
 - A proof or test demand names the real input and the wrong result. For a speculative race, ask only for the failure mode and its likelihood.

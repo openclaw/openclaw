@@ -207,7 +207,10 @@ custom endpoints and request-header overrides do not inherit these grants.
 
 This discovery uses read-only requests, not billable Responses probes. Successful
 Platform and ChatGPT HTTP observations are cached for up to 60 seconds by
-credential and endpoint; explicit catalog refresh bypasses that cache. This HTTP
+credential and endpoint; explicit catalog refresh bypasses that cache. If the
+OpenClaw runtime cannot confirm the requested Daybreak program from its catalog,
+it refreshes once before rejecting the request. It still checks the selected
+account's access immediately before sending. This HTTP
 TTL does not periodically refresh an already published account catalog; its
 normal refresh and credential-change lifecycle still applies. A replaced
 credential, missing or empty program metadata, or a failed capability refresh

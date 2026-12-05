@@ -106,7 +106,7 @@ When a channel supplies history, it wraps it with:
 - `[Chat messages since your last reply - for context]`
 - `[Current message - respond to this]`
 
-Thread starter and thread history notes use the same current-message marker after their context, keeping the request separate from earlier messages. Queued turns insert newly active goals before this marker. The marker is runtime context and does not change the saved user message. Ambient room events omit it and keep their optional-response policy.
+After structured history or thread notes, OpenClaw labels the current message according to its reply expectation. Required replies use `[Current message - respond to this]`. Optional replies use `[Current message - only respond if you have something useful to add]`, including implicit Slack thread follow-ups when group silence is allowed. A channel’s inline current-message header already separates its message from structured history. Queued turns insert newly active goals before the marker. These labels affect the model input only. The saved user message keeps its original text. Ambient room events retain their existing participation guidance.
 
 For non-direct chats (groups/channels/rooms), the current message body is prefixed with the sender label, matching the style used for history entries. Directive stripping only applies to the current-message section, so history stays intact. Channels that wrap history should set `BodyForCommands` (or the legacy `CommandBody` / `RawBody`) to the original message text and keep `Body` as the combined prompt.
 
@@ -150,7 +150,7 @@ Once a turn is durably accepted, an unexpected failure before its answer produce
 
 A final source reply completes only the input it answers. When another input steers the same running agent, its answer or failure remains visible even if an earlier input already received a final reply through the message tool.
 
-Successful local message-tool sends retain the delivered answer in the source session transcript, including sends prepared by channel plugins for core delivery. When the send belongs to an admitted source turn, `final=true` (or omitted `final` under the normal default) makes the answer available to accepted-turn context capture and prevents unchanged answered requests from being injected again as recent channel history. Progress replies (`final=false`, or omitted `final` when the run disables final-by-default), failed or partial sends, dry runs, and deliveries to other conversations do not mark that source turn answered.
+Successful local message-tool sends, including plugin-prepared sends, stay in the source transcript. A final send marks its admitted turn answered for context capture and deduplication. Omitted `final` follows the run default, except that a direct embedded send alongside a non-message tool is progress. Explicit `final=true` or `false` wins. Progress, failures, partial sends, dry runs, and delivery elsewhere do not mark the turn answered.
 
 Images delivered to the current conversation through a local message-tool send or a plugin's `toolContext.delivery.send()` are retained as managed attachments for Control UI history and reload. Attachment preparation uses the send's authorized media reader and does not resend the image. Existing filename-only history is not backfilled.
 

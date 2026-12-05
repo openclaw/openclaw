@@ -263,7 +263,6 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
           buildZalouserGroupCandidates({
             groupId: chatId,
             groupName,
-            includeGroupIdAlias: true,
             allowNameMatching,
           }),
         );
@@ -894,5 +893,3 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
 
   return { stop };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

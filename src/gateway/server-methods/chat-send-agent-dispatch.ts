@@ -7,7 +7,10 @@ import type {
   GetReplyOptions,
   ReplyDispatchRun,
 } from "../../auto-reply/get-reply-options.types.js";
-import { isReplyPayloadStatusNotice } from "../../auto-reply/reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  isReplyPayloadStatusNotice,
+} from "../../auto-reply/reply-payload.js";
 import type { DispatchFromConfigResult } from "../../auto-reply/reply/dispatch-from-config.types.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import { REPLY_OPERATION_RUN_STATE } from "../../auto-reply/reply/reply-operation-run-state.js";
@@ -16,21 +19,25 @@ import {
   bindReplySourcePreparationRetry,
 } from "../../auto-reply/reply/reply-source-binding.js";
 import { isInternalSourceReplyChannel } from "../../auto-reply/reply/source-reply-delivery-mode.js";
+import { amendSessionFailureNotice } from "../../config/sessions/session-run-failure-notice.js";
 import {
   measureDiagnosticsTimelineSpan,
   withDiagnosticsTimelineObserver,
 } from "../../infra/diagnostics-timeline.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
+import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
 import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
 import {
+  getRpcSourceForGateway,
   getRpcSourceIdentity,
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
+import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
 import { updateChatRunProvider } from "../chat-abort.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
 import { recordSessionOperatorSource } from "../session-operator-sources.js";
@@ -218,6 +225,47 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     dispatchStartedAtMs,
   } = createOperatorChatSendServerTiming(params);
   emitServerTiming("dispatch-started");
+  async function settleFailurePresentation() {
+    const presentation = activeRunAbort.entry.adapter.chatFailurePresentation;
+    if (!presentation?.event) {
+      return;
+    }
+    let notice: string | undefined;
+    try {
+      // Join the native write, never the other way around. If dispatch dies before
+      // the hook settles, the original receipt and its diagnostic are already durable.
+      await waitForChatAbortTerminalPersistence(activeRunAbort.entry);
+      delete activeRunAbort.entry.adapter.chatErrorDispatchOwned;
+      const input = userTurnRecorder.getAdmissionReceipt();
+      if (input && isRunCurrent()) {
+        for (const { kind, input: delivered } of replyDispatch.deliveredReplies) {
+          const payload = readChatSendReplyPayload(delivered);
+          const rewrite = getReplyPayloadMetadata(payload)?.rewrittenFailure;
+          if (
+            kind !== "final" ||
+            !rewrite ||
+            !payload.text?.trim() ||
+            payload.text === rewrite.originalText
+          ) {
+            continue;
+          }
+          notice = await amendSessionFailureNotice(
+            input,
+            presentation.event,
+            { runId: rewrite.runId, notice: payload.text.trim() },
+            admission.assertWorkAdmissionCurrent,
+            session.readSource,
+          );
+          break;
+        }
+      }
+    } catch (error) {
+      context.logGateway.warn(`webchat failure correction failed: ${formatForLog(error)}`);
+    } finally {
+      delete activeRunAbort.entry.adapter.chatFailurePresentation;
+      presentation.resolve(isRunCurrent() ? notice : null);
+    }
+  }
   const dispatchAdmission = {
     run: async <T>(operation: () => Promise<T>) => {
       using admissionWait = diagnostics.scope("detail.dispatch.admission_wait");
@@ -239,9 +287,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         acceptedMessageInjection = await settleChatSendMessageInjection(messageInjectionAttempt);
         messageInjectionAttempt = await injectionDisposition.observe(messageInjectionAttempt);
         injectionPhase?.finish();
-        return await (acceptedMessageInjection
-          ? operation()
-          : withCurrentUserTurnInput(userTurnRecorder, operation));
+        try {
+          return await (acceptedMessageInjection
+            ? operation()
+            : withCurrentUserTurnInput(userTurnRecorder, operation));
+        } finally {
+          await settleFailurePresentation();
+        }
       });
     },
   };
@@ -344,6 +396,18 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             // A bound runtime can start on a different transcript than the source chat.
             agentRunStarted = true;
             replyDispatch.captureAgentTranscriptStart(runId, transcriptStart);
+            if (
+              !options &&
+              getRpcSourceForGateway(runId, context.resolveGatewayContext) ===
+                admission.sourceRef &&
+              activeRunAbort.entry.adapter.controlUiVisible !== false &&
+              isInternalSourceReplyChannel(ctx) &&
+              getGlobalHookRunner()?.hasHooks("reply_payload_sending")
+            ) {
+              activeRunAbort.entry.adapter.chatFailurePresentation = createDeferredCore<
+                string | null | undefined
+              >();
+            }
             emitServerTiming(
               "agent-run-started",
               runId !== clientRunId ? { agentRunId: runId } : undefined,

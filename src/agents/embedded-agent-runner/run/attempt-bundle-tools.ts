@@ -194,7 +194,6 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
               metadata: bundleMetadataSnapshot,
               senderIsOwner: params.attempt.senderIsOwner,
               chatType: params.attempt.chatType,
-              isTurnTainted: params.attempt.isTurnTainted,
               toolOverrides: params.attempt.toolOverrides,
               toolDenylist: runtimeCapabilityProfile.policy.explicitToolDenylist,
             }

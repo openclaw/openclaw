@@ -9,6 +9,7 @@ import {
   type AgentMessage,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { withToolResultContentSource } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -171,7 +172,7 @@ export class CodexToolTranscriptProjection {
       contentItems: CodexDynamicToolCallOutputContentItem[];
       details?: unknown;
     },
-    resultContentSource?: "network",
+    resultContentSource?: ToolTranscriptResultInput["resultContentSource"],
   ): void {
     this.recordToolResult({
       id: params.callId,
@@ -657,9 +658,12 @@ export class CodexToolTranscriptProjection {
     }
     this.resultIds.add(params.id);
     this.progress.recordTranscriptResult(params);
-    const message = attachCodexMirrorIdentity(
-      this.createToolResultMessage(params),
-      `${this.turnId}:tool:${params.id}:result`,
+    const message = withToolResultContentSource(
+      attachCodexMirrorIdentity(
+        this.createToolResultMessage(params),
+        `${this.turnId}:tool:${params.id}:result`,
+      ),
+      params.resultContentSource,
     );
     this.messages.push(message);
     this.options.checkpointMessage?.({
@@ -711,7 +715,6 @@ export class CodexToolTranscriptProjection {
     return {
       ...message,
       __openclaw: {
-        ...(params.resultContentSource ? { resultContentSource: params.resultContentSource } : {}),
         // rawResponseItem precedes Codex history normalization/truncation. It is
         // better evidence than stdout, but not an exact model-request receipt.
         toolOutput: {

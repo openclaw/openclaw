@@ -13,6 +13,7 @@ import {
   ControlUiLinkReaderMetadataSchema,
   ControlUiLinkReaderDescriptorSchema,
 } from "./control-ui-link-reader.js";
+import { McpAuthStatusResultSchema } from "./mcp-auth-status.js";
 import { PluginCatalogInstallActionSchema } from "./plugin-catalog-install.js";
 import { PluginSdkDeprecationNoticeSchema } from "./plugin-compatibility.js";
 import { PluginCredentialDescriptorSchema } from "./plugin-credentials.js";
@@ -31,7 +32,7 @@ import {
 } from "./plugin-inspection.js";
 import { PluginJsonValueSchema } from "./plugin-json-value.js";
 import { PluginInspectRuntimeRetentionSchema } from "./plugin-retention.js";
-import { NonEmptyString } from "./primitives.js";
+import { ChatSendSessionKeyString, NonEmptyString } from "./primitives.js";
 import { RecommendedPromptsSchema } from "./recommended-prompts.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
@@ -567,19 +568,7 @@ export const PluginsInspectResultSchema = closedObject({
     ),
   ),
   /** Stored shared OAuth state for matching plugin-owned, operator-configured HTTP servers. */
-  mcpAuth: Type.Optional(
-    Type.Array(
-      closedObject({
-        serverName: NonEmptyString,
-        state: stringLiteralUnion([
-          "authorized",
-          "requires-authorization",
-          "pending-authorization",
-          "unauthenticated",
-        ]),
-      }),
-    ),
-  ),
+  mcpAuth: Type.Optional(McpAuthStatusResultSchema.properties.servers),
   /** Live cross-session acquisition facts; emitted only for current administrators. */
   runtimeRetention: Type.Optional(Type.Union([PluginInspectRuntimeRetentionSchema, Type.Null()])),
   decisions: Type.Optional(Type.Array(PluginDecisionProviderStatusSchema)),
@@ -605,6 +594,9 @@ export const PluginsInspectResultSchema = closedObject({
 });
 
 const PluginInstallOptions = {
+  /** Chat card that requested the install; resume its conversation after activation. */
+  sessionKey: Type.Optional(ChatSendSessionKeyString),
+  agentId: Type.Optional(NonEmptyString),
   /** False preserves existing enablement policy while installing the source. */
   enable: Type.Optional(Type.Boolean()),
   mode: Type.Optional(stringLiteralUnion(["install", "update"])),

@@ -141,6 +141,9 @@ async function resolveFreshRun(
   const job = await reloadJob(storePath);
   const binding = job.inferenceBinding!;
   const authority = await acquireCronInferenceAuthorization({ binding, cfg, agentDir });
+  if (!authority) {
+    throw new Error("Expected the recorded account to be current");
+  }
   try {
     const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
     const prepared = prepareAgentRuntimeAuth({
@@ -219,14 +222,14 @@ describe("durable cron inference authorization", () => {
             if (result.status === "rejected") {
               throw result.reason;
             }
-            expect(result.value.authorizationId).toBe(binding.authorizationId);
-            await result.value.revalidate();
-            expect(result.value.assertCurrent).not.toThrow();
+            expect(result.value?.authorizationId).toBe(binding.authorizationId);
+            await result.value?.revalidate();
+            expect(result.value?.assertCurrent).not.toThrow();
           }
         } finally {
           for (const result of results) {
             if (result.status === "fulfilled") {
-              result.value.dispose();
+              result.value?.dispose();
             }
           }
         }
@@ -244,8 +247,8 @@ describe("durable cron inference authorization", () => {
         cfg,
         agentDir: root.agentDir,
       });
-      expect(expired.authorizationId).toBe(binding.authorizationId);
-      expired.dispose();
+      expect(expired?.authorizationId).toBe(binding.authorizationId);
+      expired?.dispose();
       const refreshCredential = vi.fn(async () => ({
         access: "synthetic-refreshed-access",
         refresh: "synthetic-refreshed-refresh",

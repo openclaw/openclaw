@@ -23,6 +23,7 @@ import {
   sendHttpRequestRejection,
 } from "../api.js";
 import type { OpenClawPluginApi } from "../api.js";
+import { readCallSessionCreation } from "./call-session-creation.js";
 import {
   resolveVoiceCallEffectiveConfig,
   resolveVoiceCallNumberRouteKeyForCall,
@@ -902,6 +903,7 @@ export class VoiceCallWebhookServer {
         from: call.from,
         senderIsOwner: call.direction === "inbound" ? false : undefined,
         agentId: resolveCallAgentId(call),
+        sessionCreation: readCallSessionCreation(call),
         transcript: call.transcript,
         userMessage,
         onEarlyText: speakResponse,
@@ -924,4 +926,3 @@ export class VoiceCallWebhookServer {
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

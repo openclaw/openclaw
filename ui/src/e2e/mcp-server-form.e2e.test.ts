@@ -17,10 +17,14 @@ suite.define(() => {
         configSnapshot(
           { mcp: { servers: { docs: { ...server, enabled } } } },
           enabled ? "on" : "off",
+          true,
         );
       const gateway = await installMockGateway(page, {
-        featureMethods: [...defaultControlUiFeatureMethods, "mcp.authLogin"],
-        methodResponses: { "config.get": saved(false) },
+        featureMethods: [...defaultControlUiFeatureMethods, "mcp.authLogin", "mcp.authStatus"],
+        methodResponses: {
+          "config.get": saved(false),
+          "mcp.authStatus": { servers: [{ serverName: "docs", state: "unauthenticated" }] },
+        },
       });
       await page.goto(suite.server.baseUrl + "settings/mcp");
       const card = page.locator("openclaw-mcp-servers-card");

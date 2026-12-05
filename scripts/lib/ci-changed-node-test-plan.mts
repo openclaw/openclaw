@@ -182,6 +182,12 @@ export function hasUiE2eAffectingChange(
   ) {
     return true;
   }
+  // Native Swift sources do not enter the browser graph; shared data and mixed changes still do.
+  if (
+    changedPaths.every((file) => getChangedPathFacts(file).isNativeOnly && file.endsWith(".swift"))
+  ) {
+    return false;
+  }
   const relevantPaths = changedPaths.filter(
     (file) =>
       !isDocumentationPath(file) &&
@@ -468,8 +474,8 @@ function isIndependentMarkdownCompanion(file: string, cwd: string): boolean {
   return config !== undefined && config !== "test/vitest/vitest.markdown.config.ts";
 }
 
-// Agent, compaction, prompt and transport behavior tests sit 3-10 imports from these owners
-// (#204252), past the two-import walk; their full importer closure is nearly the whole suite.
+// Agent, compaction, prompt and transport behavior tests sit 3-10 imports from these owners,
+// past the two-import walk; their full importer closure is nearly the whole suite.
 // A change here selects every importer in its own directory plus this declared behavior set.
 const TRANSITIVE_IMPORTER_OWNERS =
   /^(?:src\/agents\/|src\/auto-reply\/reply\/agent-runner|packages\/agent-core\/src\/harness\/compaction\/|packages\/ai\/src\/transports\/)/u;
@@ -482,9 +488,8 @@ const DECLARED_BEHAVIOR_TESTS = [
   "src/auto-reply/reply/agent-runner-required-maintenance.pending-input.test.ts",
   "src/cron/session-context-accounting.gateway.integration.test.ts",
 ];
-// Owed results are delivered by background exec completion in src/agents, past the two-import
-// walk: #204265 changed src/sessions/owed.ts with green PR CI while these tests went red on main.
-// A change here selects only this declared set, not its directory's importers.
+// Owed results are delivered by background exec completion in src/agents, past the
+// two-import walk. A change here selects only this declared set, not its directory's importers.
 const OWED_RESULT_OWNERS = /^src\/sessions\/owed\.ts$/u;
 const OWED_RESULT_BEHAVIOR_TESTS = [
   "src/agents/bash-process-durable.test.ts",

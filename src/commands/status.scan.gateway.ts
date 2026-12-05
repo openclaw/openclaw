@@ -193,7 +193,9 @@ export async function scanStatusJsonGateway(
                   "agents.agents.*.name",
                   "updateChannel",
                 ],
-                reason: "This Gateway does not expose the CLI configuration projection.",
+                reason: status
+                  ? "This Gateway does not expose the CLI configuration projection."
+                  : projectionError,
               },
             ]
           : []),

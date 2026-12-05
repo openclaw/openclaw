@@ -549,16 +549,19 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
         __mockError: {
           code: "UNAVAILABLE",
           message: "ClawHub package download failed; check the network and retry.",
+          details: {
+            pluginInstallRejected: true,
+            pluginInstallCode: "artifact_download_unavailable",
+          },
         },
       },
     });
     await page.goto(`${server.baseUrl}plugins`);
     const card = page.locator(`[data-plugin-id="${matrixDiscoveryPlugin.id}"]`).first();
     await role(card, "button", "Install Matrix").click();
-    const failure = card.locator('.plugins-row-message[role="alert"]');
-    await failure
-      .getByText("ClawHub package download failed; check the network and retry.")
-      .waitFor();
+    const retry = role(card, "button", "Retry");
+    await retry.hover();
+    await card.getByText("ClawHub package download failed; check the network and retry.").waitFor();
     await gateway.setMethodResponse("plugins.install", {
       __mockError: {
         code: "UNAVAILABLE",
@@ -569,7 +572,7 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     const browseRequests = (await gateway.getRequests("plugins.catalog.browse")).length;
     await gateway.deferNext("plugins.list");
     await gateway.deferNext("plugins.catalog.browse");
-    await role(card, "button", "Retry install of Matrix").click();
+    await retry.click();
     const status = role(card, "button", "View status of Matrix installation");
     await status.click();
     await page.mouse.move(1400, 800);
