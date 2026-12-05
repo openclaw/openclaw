@@ -1,3 +1,4 @@
+import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import type { CronServiceState } from "./state.js";
 
 const pendingQueues = new Map<CronServiceState, () => Promise<void>>();
@@ -40,19 +41,26 @@ export function wakeCronRunQueues(state: CronServiceState): void {
     if (owner.deps.storeKey === storeKey) {
       refresh();
       if (handedOverWaiting && !pendingQueues.has(owner)) {
-        void drain().catch((error: unknown) =>
-          owner.deps.log.warn({ err: String(error) }, "cron: queue drain delayed"),
-        );
+        startDrain(owner, drain);
       }
     }
   }
   for (const [owner, drain] of pendingQueues) {
     if (owner.deps.storeKey === storeKey) {
-      void drain().catch((error: unknown) =>
-        owner.deps.log.warn({ err: String(error) }, "cron: queue drain delayed"),
-      );
+      startDrain(owner, drain);
     }
   }
+}
+
+/**
+ * A drain launches queued runs, so it must not inherit the waker's async context: a run that
+ * ends, or a job removed from inside an agent turn, would otherwise hand that turn's request
+ * scope to whichever unrelated job takes the freed slot.
+ */
+function startDrain(owner: CronServiceState, drain: () => Promise<void>): void {
+  void runInDetachedAsyncContext(drain).catch((error: unknown) =>
+    owner.deps.log.warn({ err: String(error) }, "cron: queue drain delayed"),
+  );
 }
 
 /**
