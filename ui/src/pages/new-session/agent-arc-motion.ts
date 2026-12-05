@@ -1,6 +1,9 @@
 // Motion for the agents arc around the new-session avatar. Every face is a small
 // spring-driven mass; nothing here is a timed CSS transition.
 
+import type { PickerInteractionHandle } from "../../components/select-picker-types.ts";
+import { listen } from "../../lib/reactive/listener.ts";
+
 type Pose = { x: number; y: number; s: number; o: number };
 type Mode = "open" | "close" | "turn" | "exit" | "live";
 type Spring = { k: number; c: number };
@@ -36,8 +39,8 @@ const zero = (): Pose => ({ x: 0, y: 0, s: 0, o: 0 });
 export type AgentArcMotionOptions = {
   root: HTMLElement;
   tip: HTMLElement;
-  /** The identity block holding the agent name control. */
-  identity: () => HTMLElement | null;
+  picker: () => PickerInteractionHandle | undefined;
+  nameElement: () => HTMLElement | undefined;
   touch: boolean;
   reducedMotion: boolean;
   disabled: () => boolean;
@@ -49,6 +52,8 @@ export type AgentArcMotionOptions = {
 export type AgentArcMotion = {
   setFaces: (elements: readonly HTMLElement[], current: number) => void;
   setCurrent: (current: number) => void;
+  setWidth: (width: number) => void;
+  setMenuOpen: (open: boolean) => void;
   relabel: () => void;
   dispose: () => void;
 };
@@ -112,14 +117,8 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     const [x, y, s, o] = SEATS[ab as 1 | 2];
     return { x: sg * x * unit, y: y * unit, s, o };
   };
-  const trigger = () =>
-    options
-      .identity()
-      ?.querySelector<HTMLElement>(".agent-chat__welcome-name .agent-select__trigger") ?? null;
-  const menu = () => {
-    const list = trigger()?.getAttribute("aria-controls");
-    return list ? doc.getElementById(`${list}-content`) : null;
-  };
+  const trigger = () => options.picker()?.trigger;
+  const menu = () => options.picker()?.surface;
   const later = (run: () => void, ms: number) => {
     timers.push(view.setTimeout(run, ms));
   };
@@ -311,7 +310,7 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
 
   /** The name under the avatar swaps in place with the turn. */
   function turnName() {
-    const name = options.identity()?.querySelector<HTMLElement>(".agent-chat__welcome-name");
+    const name = options.nameElement();
     if (!name) {
       return;
     }
@@ -600,7 +599,7 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     if (i === cur) {
       // The avatar opens the Agents menu, like the name. A press that already dismissed it stays closed.
       if (!(menuOpenAtPress && !menuOpen && !keyboard)) {
-        trigger()?.click();
+        options.picker()?.toggle();
       }
       menuOpenAtPress = false;
       return;
@@ -609,9 +608,8 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     options.pick(i);
   }
   /* ---------- the Agents menu, opened from the name or the avatar ---------- */
-  function readMenuOpen() {
-    const next = trigger()?.getAttribute("aria-expanded") === "true";
-    if (next === menuOpen) {
+  function setMenuOpen(next: boolean) {
+    if (touch || next === menuOpen) {
       return;
     }
     menuOpen = next;
@@ -639,48 +637,26 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
     }
   }
 
-  const stops: (() => void)[] = [];
-  const listen = <K extends keyof HTMLElementEventMap>(
-    target: EventTarget,
-    type: K,
-    handler: (event: HTMLElementEventMap[K]) => void,
-    capture = false,
-  ) => {
-    const listener = handler as EventListener;
-    target.addEventListener(type, listener, capture);
-    stops.push(() => target.removeEventListener(type, listener, capture));
-  };
-  listen(root, "click", onClick);
+  const stops = [listen(root, "click", onClick)];
   if (!touch) {
-    listen(doc, "pointermove", onMove);
-    listen(doc.documentElement, "pointerleave", onLeave);
-    listen(view, "pointerdown", onPress, true);
-    listen(root, "focusin", onFocusIn);
-    listen(doc, "pointerover", onMenuOver);
-    listen(doc, "pointerout", onMenuOut);
-    const observer = new MutationObserver(readMenuOpen);
-    const identity = options.identity();
-    if (identity) {
-      observer.observe(identity, {
-        attributes: true,
-        attributeFilter: ["aria-expanded"],
-        subtree: true,
-      });
-    }
-    stops.push(() => observer.disconnect());
+    stops.push(
+      listen(doc, "pointermove", onMove),
+      listen(doc.documentElement, "pointerleave", onLeave),
+      listen(view, "pointerdown", onPress, true),
+      listen(root, "focusin", onFocusIn),
+      listen(doc, "pointerover", onMenuOver),
+      listen(doc, "pointerout", onMenuOut),
+    );
   }
-  const resize = new ResizeObserver(() => {
-    const next = root.offsetWidth / (touch ? TOUCH_AVATAR : HOVER_AVATAR) || 1;
-    if (Math.abs(next - unit) > 0.001) {
-      unit = next;
-      rest();
-    }
-  });
-  resize.observe(root);
-  stops.push(() => resize.disconnect());
-  unit = root.offsetWidth / (touch ? TOUCH_AVATAR : HOVER_AVATAR) || 1;
-
   return {
+    setWidth(width) {
+      const next = width / (touch ? TOUCH_AVATAR : HOVER_AVATAR) || 1;
+      if (Math.abs(next - unit) > 0.001) {
+        unit = next;
+        rest();
+      }
+    },
+    setMenuOpen,
     setFaces(elements, current) {
       count = elements.length;
       cur = Math.max(0, current);

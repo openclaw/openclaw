@@ -38,6 +38,7 @@ export type ChatWelcomeIdentityProps = {
 export type ChatWelcomeProps = {
   /** Existing agent picker, shown in the new-session welcome heading. */
   assistantNameControl?: JSX.Element;
+  assistantNameRef?: (name: HTMLDivElement) => void;
   /** Replaces the plain welcome avatar when the new-session draft can switch agents from it. */
   assistantAvatarControl?: JSX.Element;
   /** Hint owned by the new-session draft flow. */
@@ -95,7 +96,12 @@ export function ChatWelcome(
               {props.assistantName || t("chat.messages.agentName")}
             </h2>
             <Show when={props.assistantNameControl}>
-              <div class="agent-chat__welcome-name">{props.assistantNameControl}</div>
+              <div
+                ref={(element) => props.assistantNameRef?.(element)}
+                class="agent-chat__welcome-name"
+              >
+                {props.assistantNameControl}
+              </div>
             </Show>
             <Show when={props.description}>
               {(description) => <p class="agent-chat__description muted">{description()}</p>}
