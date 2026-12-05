@@ -49,6 +49,21 @@ it.skipIf(process.platform === "win32").each([
     baselineVersion: "2026.12.2",
   },
   {
+    label: "exact 2026.12.3 warning pair",
+    findings: [browserWarning, dreamingWarning],
+    code: 1,
+    accepted: true,
+    baselineVersion: "2026.12.3",
+  },
+  {
+    label: "new Dreaming job on 2026.12.3",
+    findings: [browserWarning, dreamingWarning],
+    code: 1,
+    accepted: false,
+    baselineVersion: "2026.12.3",
+    baselineJobs: [],
+  },
+  {
     label: "unrelated warning",
     findings: [browserWarning, { ...dreamingWarning, message: "different" }],
     code: 1,
@@ -97,7 +112,7 @@ it.skipIf(process.platform === "win32").each([
   ({ findings, code, accepted, baselineJobs, effectiveAgentId, baselineVersion = "2026.12.1" }) => {
     const root = tempDirs.make("legacy-doctor-lint-");
     writeJson(join(root, "fixture-report.json"), { ok: code === 0, checksRun: 15, findings });
-    writeJson(join(root, "status.json"), { gateway: { version: "2026.12.3" } });
+    writeJson(join(root, "status.json"), { gateway: { version: "2026.12.4" } });
     const dreamingJob = {
       id: dreamingId,
       name: "Memory Dreaming Promotion",
@@ -123,7 +138,7 @@ ARTIFACT_ROOT="$1"
 STATUS_JSON="$ARTIFACT_ROOT/status.json"
 COMMAND_TIMEOUT=1
 baseline_version="$3"
-candidate_version=2026.12.3
+candidate_version=2026.12.4
 doctor_exit="$2"
 openclaw_e2e_maybe_timeout() { cat "$ARTIFACT_ROOT/fixture-report.json"; return "$doctor_exit"; }
 ${doctorGate}
