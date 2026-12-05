@@ -11,7 +11,11 @@ import {
   RUNTIME_CONTEXT_END_MARKER,
   type ImageContent,
 } from "../../../llm/types.js";
-import { INTER_SESSION_PROMPT_PREFIX_BASE } from "../../../sessions/input-provenance.js";
+import {
+  annotateInterSessionPromptText,
+  INTER_SESSION_PROMPT_PREFIX_BASE,
+  type InputProvenance,
+} from "../../../sessions/input-provenance.js";
 import { hasPersistedMedia, MEDIA_ONLY_USER_TEXT } from "../../../sessions/user-turn-media.js";
 import { buildLateMediaAttachedProjection } from "../../../sessions/user-turn-transcript.js";
 import {
@@ -455,6 +459,7 @@ export function installModelPromptProjection(params: {
   };
   transcriptPrompt: string;
   modelPrompt?: string;
+  modelPromptProvenance?: InputProvenance;
   prependContext?: string;
   appendContext?: string;
   shouldCapturePrompt: () => boolean;
@@ -467,6 +472,7 @@ export function installModelPromptProjection(params: {
   if (
     !params.recorder?.captureModelPromptProjection &&
     !params.getUserTranscriptContexts &&
+    !params.modelPromptProvenance &&
     (!params.modelPrompt?.trim() || params.modelPrompt === params.transcriptPrompt) &&
     !params.prependContext?.trim() &&
     !params.appendContext?.trim()
@@ -535,14 +541,17 @@ export function installModelPromptProjection(params: {
         : context
           ? firstText
           : resolveModelPromptText({ ...params, text: firstText }));
-    // Inter-session input keeps its stored source-provenance envelope in current and replayed text.
-    if (
-      frozen === undefined &&
-      text !== undefined &&
-      firstText?.startsWith(INTER_SESSION_PROMPT_PREFIX_BASE) === true &&
-      !text.includes(firstText)
-    ) {
-      text = firstText;
+    if (frozen === undefined && text !== undefined) {
+      // Queued users have their own canonical messages and never inherit the active prompt's provenance.
+      if (!context && params.modelPromptProvenance?.kind === "inter_session") {
+        text = annotateInterSessionPromptText(text, params.modelPromptProvenance);
+      } else if (
+        firstText?.startsWith(INTER_SESSION_PROMPT_PREFIX_BASE) === true &&
+        !text.includes(firstText)
+      ) {
+        // Unprepared replacements cannot discard the stored source envelope.
+        text = firstText;
+      }
     }
     if (
       text === undefined ||
