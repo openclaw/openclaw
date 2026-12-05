@@ -95,6 +95,10 @@ async function makePackage(files: string[] = []) {
 async function copyPostinstallFixture(packageRoot: string) {
   for (const relativePath of [
     "scripts/postinstall-bundled-plugins.mjs",
+    "scripts/lib/bundled-plugin-sdk-alias.mjs",
+    "scripts/lib/output-root-guard.mjs",
+    "scripts/lib/record-shared.mjs",
+    "scripts/runtime-postbuild-shared.mjs",
     "scripts/lib/package-lifecycle-marker.mjs",
     "scripts/lib/fs-safe-prebuild.mjs",
     "scripts/lib/fs-safe-npm-cli-preload.generated.mjs",
@@ -124,6 +128,38 @@ async function expectPathMissing(...paths: string[]) {
 }
 
 describe("bundled plugin postinstall", () => {
+  it("keeps native SDK imports working when an installed package moves", async () => {
+    const base = await createTempDirAsync("postinstall-move-");
+    const root = path.join(base, "node_modules/openclaw");
+    await writeFiles(root, {
+      "package.json": JSON.stringify({
+        name: "openclaw",
+        type: "module",
+        exports: { "./plugin-sdk/demo": "./dist/plugin-sdk/demo.js" },
+      }),
+    });
+    await seedDist(root, {
+      "plugin-sdk/demo.js": "export const value = 42;",
+      "extensions/demo/package.json": '{"name":"demo","type":"module"}',
+      "extensions/demo/setup-entry.js": 'export { value } from "openclaw/plugin-sdk/demo";',
+    });
+    await copyPostinstallFixture(root);
+    expect(runPostinstall(root).status).toBe(0);
+    const build = path.join(base, "releases/build");
+    await fs.mkdir(build, { recursive: true });
+    await fs.rename(root, path.join(build, "openclaw"));
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        'import { value } from "./openclaw/dist/extensions/demo/setup-entry.js"; console.log(value);',
+      ],
+      { cwd: build, encoding: "utf8" },
+    );
+    expect(result.stdout.trim(), result.stderr).toBe("42");
+  });
+
   it("compiles source without consuming an installed runtime artifact", async () => {
     const { packageRoot, at } = await makePackage();
     await copyPostinstallFixture(packageRoot);
