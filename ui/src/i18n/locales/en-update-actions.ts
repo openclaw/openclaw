@@ -7,7 +7,7 @@ const enUpdateActions = {
   updates: {
     adminRequired: "You need admin access to change update settings or start an update.",
     adminRequiredTooltip: "Admin access required.",
-    refreshUnreachable: "Couldn't reach the server",
+    refreshUnreachable: "Couldn’t reload this page",
     refreshBlocked: "Finish pending work first",
     campaign: en.updates.campaign,
     // A campaign without a target restarts the Gateway to finish an earlier update's plugins.
