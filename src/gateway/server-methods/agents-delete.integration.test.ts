@@ -200,9 +200,11 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
 
       await reach(purgeCaptured.promise, "deletion did not capture its purge executor");
       expect(readAgentDeletionJournal(agentId)?.phase).toBe("retiring");
+      expect(getRuntimeConfig().agents?.entries).toHaveProperty(agentId);
       await refuseLatePatch("during-purge");
       releasePurge.resolve();
       expectDeletionResult(await withinTest(deleting, signal), workspace);
+      expect(getRuntimeConfig().agents?.entries).not.toHaveProperty(agentId);
       expect(readAgentDeletionJournal(agentId)?.cleanupCompleted).toBe(true);
       await expectDeletedStorage(state, agentId, workspace, databasePath);
     } finally {

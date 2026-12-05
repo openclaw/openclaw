@@ -66,6 +66,7 @@ import {
   isSqliteWorkerError,
 } from "../../infra/sqlite-worker-error.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
+import { withPluginLifecycleLeaseAsync } from "../../plugins/plugin-lifecycle-lease.js";
 import { AgentDeletionPendingError } from "../../sessions/session-agent-work-admission.js";
 import { closeAgentWorkAdmissions } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -93,6 +94,14 @@ type AgentDeleteRemovedPath = NonNullable<AgentsDeleteResult["removed"]>[number]
 type AgentDeleteFailedPath = NonNullable<AgentsDeleteResult["failed"]>[number];
 
 export class AgentSharedAuthStoreOwnerError extends Error {}
+
+function withAgentDeletionCommit<T>(run: (config: OpenClawConfig) => Promise<T>): Promise<T> {
+  // Removing the last agent that selects a plugin can reload it. Keep its deletion
+  // hooks live through cleanup, taking the locks in the same order as plugin management.
+  return withPluginLifecycleLeaseAsync({ processBound: true }, () =>
+    withConfigMutationExclusive(run),
+  );
+}
 
 async function agentOwnsSharedAuthStore(cfg: OpenClawConfig, agentId: string): Promise<boolean> {
   await prepareSharedAuthStoreOwnership();
@@ -256,7 +265,7 @@ async function deleteGatewayAgentAttempt(
         await drainAgentDeleteDatabaseWork(deletion);
         await deletion.retire();
       }
-      return await withConfigMutationExclusive(async (lockedConfig) => {
+      return await withAgentDeletionCommit(async (lockedConfig) => {
         const configured = isConfiguredAgent(lockedConfig, agentId);
         const deleteFiles = journal.deleteFiles;
         let rosterCommitted = !configured;
