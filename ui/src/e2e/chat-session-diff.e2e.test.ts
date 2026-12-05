@@ -431,6 +431,30 @@ suite.define(() => {
     expect(await reviewReads(gateway)).toEqual([allChanges]);
   });
 
+  it("explains when a changed file has no preview", async () => {
+    const { page, gateway } = await openDiff({
+      "sessions.diff": diffResponse([
+        APP_FILE,
+        {
+          path: "large-report.txt",
+          status: "modified",
+          additions: 1,
+          deletions: 1,
+          truncated: true,
+        },
+      ]),
+    });
+    await activateChatHeaderPanelAction(page, "Show session changes");
+    const file = page.locator(".session-diff__file").filter({
+      has: page.getByText("large-report.txt", { exact: true }),
+    });
+    await file.locator(".session-diff__file-toggle").click();
+    await text(file, ".session-diff__file-body .session-diff__note").toBe(
+      "There’s no change preview for this file.",
+    );
+    expect(await reviewReads(gateway)).toEqual([allChanges]);
+  });
+
   it("opens the diff sidebar with per-file patches and gap markers", async () => {
     const metadata = {
       aheadCount: 2,

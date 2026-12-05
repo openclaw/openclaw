@@ -307,7 +307,7 @@ const catalog = {
       expandAllLines: "Show all {count} unmodified lines",
       binaryFile: "Binary file",
       untracked: "untracked",
-      previewUnavailable: "Diff preview is unavailable.",
+      previewUnavailable: "There’s no change preview for this file.",
       truncatedFile: "Diff truncated.",
       truncatedResult: "Some changes could not be displayed.",
       statusAdded: "Added",
