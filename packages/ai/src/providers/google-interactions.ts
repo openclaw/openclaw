@@ -381,6 +381,7 @@ export const streamGoogleInteractions: StreamFunction<
       };
 
       let sawCompletion = false;
+      let completedSteps: unknown;
       for await (const { frame, terminated } of iterateSseFrames(reader.read.bind(reader))) {
         // Preserve the existing newline-terminated final event at EOF.
         if (!terminated && !/[\r\n]$/.test(frame)) {
@@ -561,6 +562,7 @@ export const streamGoogleInteractions: StreamFunction<
           }
 
           const status = typeof interaction.status === "string" ? interaction.status : "completed";
+          completedSteps = status === "completed" ? interaction.steps : undefined;
           if (status === "incomplete") {
             output.stopReason = "length";
           } else if (status === "completed" || status === "requires_action") {
@@ -592,6 +594,23 @@ export const streamGoogleInteractions: StreamFunction<
 
       if (output.stopReason === "aborted" || output.stopReason === "error") {
         throw new Error("An unknown error occurred");
+      }
+
+      // An error can follow the completion event. Recover its text only after the stream settles.
+      if (
+        Array.isArray(completedSteps) &&
+        !output.content.some((block) => block.type === "text" && block.text.trim().length > 0)
+      ) {
+        for (const entry of completedSteps) {
+          const step = asOptionalRecord(entry);
+          if (step?.type === "model_output") {
+            const text = joinTextParts(step.content);
+            if (text.trim()) {
+              currentBlock = startTextBlock("text", text);
+            }
+          }
+        }
+        endCurrentBlock();
       }
 
       stream.push({

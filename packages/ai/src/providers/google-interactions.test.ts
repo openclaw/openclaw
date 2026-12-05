@@ -17,12 +17,14 @@ import { makeStallingStream } from "./provider-stream.test-support.js";
 
 const completedSse = (params?: {
   status?: string;
+  steps?: Record<string, unknown>[];
   usage?: Record<string, number> | null;
 }): string =>
   `data: ${JSON.stringify({
     event_type: "interaction.completed",
     interaction: {
       status: params?.status ?? "completed",
+      steps: params?.steps,
       ...(params?.usage === null
         ? {}
         : {
@@ -406,6 +408,65 @@ describe("google-interactions provider", () => {
       { type: "toolCall", id: "progress", name: "write", arguments: { content: "line end" } },
     ]);
   });
+
+  it.each([
+    { streamedText: "" },
+    { streamedText: " \n" },
+    { streamedText: "The marker is in place." },
+  ])("keeps the completion text once (streamed text: $streamedText)", async ({ streamedText }) => {
+    const text = "The marker is in place.";
+    const delta = streamedText
+      ? `data: ${JSON.stringify({ event_type: "step.delta", delta: { type: "text", text: streamedText } })}\n\n`
+      : "";
+    mockSse(
+      delta +
+        completedSse({
+          steps: [
+            { type: "thought", summary: [{ type: "text", text: "Check the marker." }] },
+            { type: "model_output", content: [{ type: "text", text }] },
+          ],
+        }) +
+        "data: [DONE]\n\n",
+    );
+
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "test-key",
+    }).result();
+    expect(result.stopReason).toBe("stop");
+    expect(result.content.filter((block) => block.type !== "text" || block.text.trim())).toEqual([
+      { type: "text", text },
+    ]);
+  });
+
+  it.each([false, true])(
+    "keeps only streamed text if an error follows completion (streamed=%s)",
+    async (streamed) => {
+      const text = "The marker is in place.";
+      const delta = `data: ${JSON.stringify({ event_type: "step.delta", delta: { type: "text", text } })}\n\n`;
+      mockSse(
+        (streamed ? delta : "") +
+          completedSse({ steps: [{ type: "model_output", content: [{ type: "text", text }] }] }) +
+          'data: {"event_type":"error","error":{"code":"malformed_response","message":"Synthetic stream error"}}\n\n' +
+          "data: [DONE]\n\n",
+      );
+
+      const stream = streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "test-key",
+      });
+      const emittedText: string[] = [];
+      for await (const event of stream) {
+        if (event.type === "text_delta") {
+          emittedText.push(event.delta);
+        }
+      }
+      expect(await stream.result()).toMatchObject({
+        stopReason: "error",
+        errorCode: "malformed_response",
+        content: streamed ? [{ type: "text", text }] : [],
+      });
+      expect(emittedText).toEqual(streamed ? [text] : []);
+    },
+  );
 
   it("terminates outer stream loop immediately and cancels reader upon receiving data: [DONE]", async () => {
     let cancelCalled = false;
