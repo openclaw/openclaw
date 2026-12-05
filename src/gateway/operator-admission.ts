@@ -91,10 +91,19 @@ export type OperatorAdmissionContext = Pick<
   | "sharedGatewaySessionGenerationState"
 >;
 
-/** Finish start admission against the selected row, using only the frozen requester facts. */
+/**
+ * Finish start admission against the selected row, using only the frozen requester facts. Work
+ * without an admitted operator (an automation) brings its owner's requirement in its creation stamp.
+ */
 export function admitOperatorSessionTarget(
   authority: AdmittedRunOperatorAuthority | undefined,
-  target: { agentId: string; sessionKey: string; entry?: SessionEntry; sandbox?: "required" },
+  target: {
+    agentId: string;
+    sessionKey: string;
+    entry?: SessionEntry;
+    sandbox?: "required";
+    creationSandbox?: "required";
+  },
 ): void {
   const policy = authority?.rolePolicy;
   const invited = Boolean(
@@ -110,7 +119,11 @@ export function admitOperatorSessionTarget(
     throw new OperatorRefusalError("agent-not-in-role");
   }
   // Source admission already binds the invitation and any independently restricted child.
-  if (policy?.sandboxRequired && !invited && target.sandbox !== "required") {
+  // A new row receives the creation stamp; an existing row must already carry it.
+  const sandboxRequired = authority
+    ? policy?.sandboxRequired && !invited
+    : target.entry && target.creationSandbox === "required";
+  if (sandboxRequired && target.sandbox !== "required") {
     throw new OperatorRefusalError("sandbox-required");
   }
 }

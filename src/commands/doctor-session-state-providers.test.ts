@@ -10,6 +10,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { DoctorSessionRouteStateOwner } from "../plugins/doctor-session-route-state-owner-types.js";
 import type * as PluginLoader from "../plugins/loader.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
@@ -35,7 +36,7 @@ const routeOwners = owners.map(([id, label, providerIds, runtimeIds, cliSessionK
 }));
 const codexOwner = routeOwners[0]!;
 const anthropicOwner = routeOwners[2]!;
-const ownerState = vi.hoisted(() => ({ owners: [] as Array<Record<string, unknown>> }));
+const ownerState = vi.hoisted(() => ({ owners: [] as DoctorSessionRouteStateOwner[] }));
 const runtimeState = vi.hoisted(() => ({
   registered: true,
   supported: true,
@@ -78,13 +79,6 @@ vi.mock("../plugins/loader.js", async () => ({
   },
 }));
 
-vi.mock("../plugins/doctor-contract-registry.js", async () => ({
-  ...(await vi.importActual<typeof import("../plugins/doctor-contract-registry.js")>(
-    "../plugins/doctor-contract-registry.js",
-  )),
-  listPluginDoctorSessionRouteStateOwners: vi.fn(() => ownerState.owners),
-}));
-
 async function runDoctor(params: {
   agentId?: string;
   cfg?: OpenClawConfig;
@@ -115,6 +109,7 @@ async function runDoctor(params: {
     agentId: params.agentId,
     cfg: params.cfg ?? {},
     env: {},
+    owners: ownerState.owners,
   });
   Object.entries(params.store).forEach(([key, row]) => scanner.scanEntry(key, row));
   await runPluginSessionStateDoctorRepairs({

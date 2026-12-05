@@ -8,12 +8,15 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { classifyOAuthRefreshFailure } from "../../agents/auth-profiles/oauth-refresh-failure.js";
+import { resolveUserTimezone } from "../../agents/date-time.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
 import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-recovery.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { findChatChannelLabel } from "../../channels/ids.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
+import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { normalizeTargetForProvider } from "../../infra/outbound/target-normalization.js";
 import {
@@ -25,6 +28,7 @@ import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type {
   CronCompletionStatus,
+  CronDeliveryTrace,
   CronFailureNotificationDelivery,
   CronFailureNotificationDetail,
   CronJob,
@@ -281,15 +285,49 @@ function isSignInFailure(reason: FailoverReason | undefined): boolean {
   return reason === "auth" || reason === "auth_permanent";
 }
 
+function deliveryOutcomeLine(state: CronJob["state"], delivery?: CronDeliveryTrace): string[] {
+  // A primary send receipt or resolved route identifies the channel that got a message.
+  // An intended route alone can name a missed destination, but cannot prove a send.
+  const resolved = delivery?.resolved;
+  const channel = findChatChannelLabel(
+    state.lastDeliveryStatus === "delivered"
+      ? (delivery?.receipts?.[0]?.channel ?? (resolved?.ok ? resolved.channel : undefined))
+      : (resolved?.channel ?? delivery?.intended?.channel),
+  );
+  switch (state.lastDeliveryStatus) {
+    case "delivered":
+      return [channel ? `This run sent a message to ${channel}.` : "This run sent a message."];
+    case "not-delivered":
+      if (state.deliverySuppressionReason === "silent") {
+        return ["The run chose to send no reply."];
+      }
+      return [
+        channel
+          ? `No message from this run reached ${channel}.`
+          : "The scheduled message wasn't delivered.",
+      ];
+    case "unknown":
+      return [
+        channel
+          ? `OpenClaw couldn't confirm whether a message reached ${channel}.`
+          : "OpenClaw couldn't confirm whether a message was delivered.",
+      ];
+    default:
+      return [];
+  }
+}
+
 function buildFailureAlertPayload(params: {
   job: CronJob;
   error?: string;
   errorReason?: FailoverReason;
   failureNotificationDetail?: CronFailureNotificationDetail;
   consecutiveErrors: number;
+  delivery?: CronDeliveryTrace;
   route: ResolvedFailureAlert;
   status: "error" | "skipped";
   localProviderUnavailable?: boolean;
+  userTimezone?: string;
 }) {
   const safeJobName = params.job.name || params.job.id;
   const errorReason = params.status === "error" ? params.errorReason : undefined;
@@ -312,11 +350,23 @@ function buildFailureAlertPayload(params: {
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
         : cronFailureDetailLines(errorReason, params.failureNotificationDetail);
+  // A provider's rate limit can hold the next run for days; say when it is.
+  const nextRunAtMs = params.job.state.nextRunAtMs;
+  const nextRunTimestamp =
+    errorReason === "rate_limit" && isJobEnabled(params.job) && nextRunAtMs !== undefined
+      ? formatZonedTimestamp(new Date(nextRunAtMs), {
+          timeZone: resolveUserTimezone(params.userTimezone),
+        })
+      : undefined;
   const text = [
     params.consecutiveErrors > 1
       ? `Automation "${safeJobName}" ${statusVerb} ${params.consecutiveErrors} times in a row`
       : `Automation "${safeJobName}" ${statusVerb}`,
     ...detailLines,
+    ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
+    ...(params.status === "error" && params.route.mode !== "webhook"
+      ? deliveryOutcomeLine(params.job.state, params.delivery)
+      : []),
   ].join("\n");
   const signInFailure = params.status === "error" && isSignInFailure(errorReason);
   const oauthRefreshFailure = params.error ? classifyOAuthRefreshFailure(params.error) : null;
@@ -441,6 +491,7 @@ function maybeEmitFailureAlert(
     failureNotificationDetail?: CronFailureNotificationDetail;
     runAtMs: number;
     consecutiveCount: number;
+    delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     deferredNotifications: DeferredCronNotifications;
   },
@@ -525,9 +576,11 @@ function maybeEmitFailureAlert(
       errorReason: params.errorReason,
       failureNotificationDetail: params.failureNotificationDetail,
       consecutiveErrors: params.consecutiveCount,
+      delivery: params.delivery,
       route: alertConfig,
       status: params.status,
       localProviderUnavailable,
+      userTimezone: state.deps.resolveUserTimezone?.(),
     }),
     runAtMs: params.runAtMs,
     route: alertConfig,
@@ -607,6 +660,7 @@ export function finalizeCronFailureNotifications(
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
+      delivery?: CronDeliveryTrace;
       startedAt: number;
     };
     completionStatus: CronCompletionStatus;
@@ -641,6 +695,7 @@ export function finalizeCronFailureNotifications(
       errorReason: params.job.state.lastErrorReason,
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
+      delivery: params.result.delivery,
       consecutiveCount:
         (params.result.status === "skipped"
           ? params.job.state.consecutiveSkipped

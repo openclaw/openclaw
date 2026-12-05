@@ -91,7 +91,8 @@ export async function runWithLocalStateOwner<T>(params: {
   databaseAccess?: "none";
   requiredCapabilities?: readonly string[];
   scopes?: readonly OperatorScope[];
-  timeoutMs?: number;
+  /** Null keeps the connection deadline without limiting the entire admitted operation. */
+  timeoutMs?: number | null;
   expectFinal?: boolean;
   requireLocalBackendSharedAuth?: boolean;
   onGatewayResponse?: (request: GatewayRequestFunction, signal: AbortSignal) => Promise<void>;
@@ -118,7 +119,7 @@ export async function runWithLocalStateOwner<T>(params: {
     OPENCLAW_STATE_DIR: stateDir,
     OPENCLAW_CONFIG_PATH: resolveConfigPath(selectedEnv, selectedStateDir),
   };
-  const input = params.params;
+  const { params: input, timeoutMs = 600_000 } = params;
   const scopes: OperatorScope[] = [...(params.scopes ?? ["operator.admin"])];
   const [
     {
@@ -258,7 +259,7 @@ export async function runWithLocalStateOwner<T>(params: {
             GATEWAY_SERVER_CAPS.LOCAL_STATE_OWNER_ROUTING,
             ...(params.requiredCapabilities ?? []),
           ],
-          timeoutMs: params.timeoutMs ?? 600_000,
+          timeoutMs,
           expectFinal: requestOptions?.expectFinal ?? (primary ? params.expectFinal : undefined),
           caps:
             params.method === "infer model run" && gatewayMethod === "agent"

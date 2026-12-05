@@ -743,14 +743,6 @@ public struct OpenClawChatModelCatalogSnapshot: Sendable, Equatable {
     public let refreshFailed: Bool
     public let modelSelectionPolicy: OpenClawChatModelSelectionPolicy?
 
-    public var message: String? {
-        if !self.availabilityIsSessionScoped {
-            return String(
-                localized: "Update your Gateway to use session model choices. Slash commands are still available.")
-        }
-        return nil
-    }
-
     public init(
         choices: [OpenClawChatModelChoice],
         availabilityIsSessionScoped: Bool,

@@ -272,10 +272,9 @@ const enPluginManagement = {
       unresolved:
         "This reference is currently unresolved. The configured source must provide the secret before the plugin can use it.",
       invalidStored:
-        "This credential has an invalid stored value. Replace it or edit its reference.",
+        "OpenClaw can’t use the saved value. Enter a new value or use a secret reference.",
       stale: "Configuration changed. Reload this reference before editing it.",
-      saveFailed:
-        "The credential could not be saved. Your draft is still available; try saving again.",
+      saveFailed: "OpenClaw couldn’t confirm the save. Your draft is still here.",
     },
     detailCapabilities: "Capabilities",
     detailExtensions: "Extensions",
@@ -386,8 +385,10 @@ const enPluginManagement = {
       requestFailed: "Sign-in did not finish. Try signing in again.",
       sessionExpired: "This sign-in session expired. Try signing in again.",
     },
-    schemaUnavailable: "Plugin settings schema is unavailable.",
-    pluginNotFound: "This installed plugin could not be found.",
+    schemaUnavailable:
+      "OpenClaw can’t show advanced plugin settings because it doesn’t know which fields to display.",
+    pluginNotFound:
+      "OpenClaw couldn’t find this plugin. Check the installed list in Settings → Plugins.",
     promptContextAccess: "Modify prompts",
     promptContextAccessDescription:
       "Allows this plugin to add or change the context and instructions sent to the model, which can influence its responses. Only allow this for plugins you trust.",
@@ -461,7 +462,7 @@ const enPluginManagement = {
     },
     installed: en.pluginsPage.installed,
     pluginSettings: "Plugin settings",
-    setupRequiredNotice: "Additional configuration required before this plugin can be enabled.",
+    setupRequiredNotice: "Fill in the plugin’s required settings before turning it on.",
     viewAllInstalledPlugins: "View all",
     tryAgain: "Try again",
     loading: "Loading plugins…",

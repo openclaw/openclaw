@@ -227,6 +227,17 @@ function buildStoreBySessionIdentity(
   return { storeByIdentity, familyOwners };
 }
 
+/** Whether private sessions of `agentId` (or any agent) live in process memory. */
+export function hasIncognitoUsageSessions(agentId?: string): boolean {
+  return listMemorySessionStoreTargets().some(
+    (target) =>
+      (!agentId || target.agentId === agentId) &&
+      (captureMemoryExactSessionReader(target)?.entries("list") ?? []).some(
+        ({ sessionKey, entry }) => isIncognitoSessionKey(sessionKey) && entry.incognito === true,
+      ),
+  );
+}
+
 export async function selectUsageSessions(params: {
   config: OpenClawConfig;
   projection: SessionRowProjection;
@@ -236,6 +247,15 @@ export async function selectUsageSessions(params: {
   startMs: number;
   endMs: number;
   visibilityFilter?: UsageSessionVisibility;
+  /**
+   * SQLite sessions to select instead of the agents' whole discovery, with their owner
+   * keys: selection then reads only those keys and no private sessions, and skips sessions
+   * without an owner.
+   */
+  page?: {
+    sessions: Array<{ agentId: string; sessionId: string; mtime: number; sessionFile?: undefined }>;
+    keys: ReadonlySet<string>;
+  };
 }): Promise<UsageSessionSelection[]> {
   const {
     config,
@@ -254,7 +274,7 @@ export async function selectUsageSessions(params: {
   const selection = prepareSessionRowSelection(
     projection,
     effectiveAgentId ? { agentId: effectiveAgentId } : {},
-    { metadataPrepared: true },
+    { metadataPrepared: true, ...(params.page ? { candidateKeys: params.page.keys } : {}) },
   );
   const store: Record<string, SessionEntry> = {};
   const targetsBySessionKey = new Map<string, UsageSessionTarget>();
@@ -263,7 +283,7 @@ export async function selectUsageSessions(params: {
     targetsBySessionKey.set(key, selection.getTarget(key)!);
   }
   // Private sessions remain with their process-local owner, outside the resident roster.
-  for (const target of listMemorySessionStoreTargets()) {
+  for (const target of params.page ? [] : listMemorySessionStoreTargets()) {
     if (effectiveAgentId && target.agentId !== effectiveAgentId) {
       continue;
     }
@@ -289,14 +309,15 @@ export async function selectUsageSessions(params: {
   // Only an individual instance can skip discovery. Families need the actual
   // historical sources, including retained JSONL artifacts beside SQLite windows.
   const discoveredSessions =
-    !specificKey || groupingMode === "family"
+    params.page?.sessions ??
+    (!specificKey || groupingMode === "family"
       ? await discoverAllSessionsForUsage({
           config,
           ...(effectiveAgentId ? { agentId: effectiveAgentId } : {}),
           startMs,
           endMs,
         })
-      : [];
+      : []);
   const discoveredByIdentity = new Map(
     discoveredSessions.map((session) => [
       usageSessionIdentity(session.agentId, session.sessionId),
@@ -335,7 +356,7 @@ export async function selectUsageSessions(params: {
           id === base.sessionId
             ? currentInstance
             : discoveredByIdentity.get(usageSessionIdentity(base.agentId, id));
-        return instance ? [instance] : [];
+        return instance?.sessionFile !== undefined ? [instance] : [];
       }),
       scope: "family",
       sessionFamilyKey: base.storeEntry?.usageFamilyKey ?? base.key,
@@ -446,7 +467,7 @@ export async function selectUsageSessions(params: {
         identity,
       );
       if (!owner) {
-        if (!visibilityFilter) {
+        if (!visibilityFilter && discovered.sessionFile !== undefined) {
           mergedEntries.push({
             key: `agent:${discovered.agentId}:${discovered.sessionId}`,
             agentId: discovered.agentId,

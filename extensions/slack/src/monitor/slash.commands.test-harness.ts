@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { ChatCommandDefinition } from "openclaw/plugin-sdk/command-auth-native";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { NativeCommandSpec } from "openclaw/plugin-sdk/native-command-registry";
@@ -284,6 +285,7 @@ export function createArgMenusHarness(
 
   const ctx = {
     cfg,
+    buildContext: buildChannelInboundEventContext,
     runtime: {},
     botToken: "bot-token",
     botUserId: "bot",

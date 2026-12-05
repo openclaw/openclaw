@@ -150,7 +150,7 @@ Once a turn is durably accepted, an unexpected failure before its answer produce
 
 A final source reply completes only the input it answers. When another input steers the same running agent, its answer or failure remains visible even if an earlier input already received a final reply through the message tool.
 
-Successful local message-tool sends retain the delivered answer in the source session transcript, including sends prepared by channel plugins for core delivery. When the send belongs to an admitted source turn, `final=true` (or omitted `final` under the normal default) makes the answer available to accepted-turn context capture and prevents unchanged answered requests from being injected again as recent channel history. Progress replies (`final=false`, or omitted `final` when the run disables final-by-default), failed or partial sends, dry runs, and deliveries to other conversations do not mark that source turn answered.
+Successful local message-tool sends, including plugin-prepared sends, stay in the source transcript. A final send marks its admitted turn answered for context capture and deduplication. Omitted `final` follows the run default, except that a direct embedded send alongside a non-message tool is progress. Explicit `final=true` or `false` wins. Progress, failures, partial sends, dry runs, and delivery elsewhere do not mark the turn answered.
 
 Images delivered to the current conversation through a local message-tool send or a plugin's `toolContext.delivery.send()` are retained as managed attachments for Control UI history and reload. Attachment preparation uses the send's authorized media reader and does not resend the image. Existing filename-only history is not backfilled.
 

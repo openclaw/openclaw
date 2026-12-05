@@ -198,7 +198,7 @@ afterAll(() => {
 });
 
 describe("session event target custody", () => {
-  it("retains scheduled creation restrictions and private skill pins only for absent targets", async ({
+  it("retains scheduled sandbox restrictions for every target and private skill pins only for absent ones", async ({
     state: _state,
   }) => {
     const profile = ensureProfileForEmail("scheduled-creator@example.test");
@@ -244,11 +244,13 @@ describe("session event target custody", () => {
         target: { sessionId: targetSessionId, generation: "captured-generation" },
         assertCurrent: () => {},
       });
-      expect(ctx.SessionCreation).toEqual(
-        targetSessionId
-          ? undefined
-          : { via: "cron", actor, sandbox: "required", skillLibrarySelections: skills },
-      );
+      // Session admission compares an existing target's stamp with the owner's required sandbox.
+      expect(ctx.SessionCreation).toEqual({
+        via: "cron",
+        actor,
+        sandbox: "required",
+        ...(targetSessionId ? {} : { skillLibrarySelections: skills }),
+      });
     }
   });
 

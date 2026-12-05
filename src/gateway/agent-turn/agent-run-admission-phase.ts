@@ -626,6 +626,7 @@ export async function prepareAgentRunDispatch(
         spawnedBy: params.sessionEntry?.spawnedBy,
         inputProvenance: userTurn.inputProvenance,
         grant: capturedOperator.authority?.grant,
+        operatorAuthority: capturedOperator.authority,
       },
       activeRunAbort.controller.signal,
     );

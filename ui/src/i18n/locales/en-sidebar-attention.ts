@@ -1,7 +1,7 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Inbox diagnostics follow their lazy presenters; the loader label stays eager.
+// Notification diagnostics follow their lazy presenters; the loader label stays eager.
 const enSidebarAttention = {
   connection: {
     scopeUpgrade: {
@@ -23,11 +23,11 @@ const enSidebarAttention = {
     dismissItem: "Dismiss {item}",
     dismissShown: "Dismiss shown",
     emptyTitle: "No requests or alerts yet.",
-    issues: "Inbox",
-    issueCount: "{count} inbox item",
-    issueCountPlural: "{count} inbox items",
+    issues: "Notifications",
+    issueCount: "{count} notification",
+    issueCountPlural: "{count} notifications",
     tabs: {
-      label: "Inbox categories",
+      label: "Notification categories",
       all: "All",
       approvals: "Approvals",
       mentions: "Mentions",

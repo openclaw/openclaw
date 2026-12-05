@@ -329,7 +329,7 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     await append(
       "filename",
       "filename-hit",
-      `Opening notes for the deploy review. ${"Routine context keeps going here. ".repeat(80)}The fix to server.py landed after review.`,
+      `Opening notes for the deploy review. ${`server ${"a".repeat(64)}\n`.repeat(60)}The fix to server.py landed after review.`,
     );
     const { hits } = await search("server.py", { sessionId: "filename" });
     expect(hits.map((hit) => hit.messageId)).toEqual(["filename-hit"]);
@@ -343,6 +343,47 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(await hitIds("deploy status=degraded")).toEqual(["late-hit"]);
     expect(await hitIds("deploy status=degra", { match: "prefix" })).toEqual(["late-hit"]);
   });
+
+  it("shows the matching line after long digest tokens", async () => {
+    const digests = `${"a".repeat(64)}\n`.repeat(9);
+    await append("digests", "digest-hit", `${digests}status=degraded final answer`);
+    const { hits } = await search("degraded", { sessionId: "digests", includeMatchLines: true });
+    expect(hits).toMatchObject([
+      { snippet: expect.stringContaining("status=degraded"), matchLines: [9] },
+    ]);
+  });
+
+  it("shows the matching source line when the headline omits a long token", async () => {
+    await append(
+      "metadata",
+      "metadata-hit",
+      `Build metadata ${"a9".repeat(1024)}\nDeployment status degraded`,
+    );
+    const { hits } = await search("degra", {
+      sessionId: "metadata",
+      match: "prefix",
+      includeMatchLines: true,
+    });
+    expect(hits).toMatchObject([
+      { snippet: expect.stringContaining("Deployment status degraded"), matchLines: [1] },
+    ]);
+  });
+
+  it.each([false, true])(
+    "keeps the exact word on its source line (identifier on decoy line: %s)",
+    async (decoyHasId) => {
+      const reportHeader = `${"routine ".repeat(60)}Build metadata `;
+      const id = "a9".repeat(1024);
+      const decoy = `${reportHeader}${decoyHasId ? id : ""} degradedness`;
+      const exact = `${reportHeader}${id} degraded`;
+      await append("exact", "exact-hit", [decoy, "ordinary ".repeat(100), exact].join("\n"));
+      const { hits } = await search("degraded", { sessionId: "exact", includeMatchLines: true });
+      expect(hits).toMatchObject([
+        { snippet: expect.stringMatching(/ degraded$/), matchLines: [2] },
+      ]);
+      expect(exact).toContain(hits[0]!.snippet);
+    },
+  );
 
   it("locates complete native clauses across the source lines of a selected hit", async () => {
     const target = scope("inspection");
