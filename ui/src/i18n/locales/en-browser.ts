@@ -60,7 +60,7 @@ const enBrowser = {
       screenshotFetchFailed: "The screenshot request failed (HTTP {status}).",
       screenshotReadFailed: "Your browser couldn’t read the screenshot it received.",
       screenshotDecodeFailed: "Your browser couldn’t display the screenshot it received.",
-      canvasUnavailable: "Couldn’t annotate the page. Canvas 2D is unavailable. Try again.",
+      canvasUnavailable: "Your browser couldn’t create the annotated image.",
     },
     annotatePrompt: {
       browserTarget: "Browser target: {target}",
