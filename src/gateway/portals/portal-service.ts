@@ -22,6 +22,7 @@ import type {
 } from "../../config/types.gateway.js";
 import { resolveAdvertisedLanHostCore } from "../../infra/advertised-lan-host.js";
 import { sha256HexPrefixCore } from "../../infra/crypto-digest.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { closeHttpServers } from "../../infra/http-server-lifecycle.js";
 import { claimTailscaleServePort, type TailscaleRouteClaim } from "../../infra/tailscale.js";
 import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
@@ -455,9 +456,7 @@ export function createGatewayPortalService(params: {
     }
     // Ingress can start after the Gateway listener (managed Serve); retry without blocking startup.
     if (!pinnedRetry.failing) {
-      pinnedRetry.warn(
-        `pinned portal unavailable, retrying: ${failure instanceof Error ? failure.message : String(failure)}`,
-      );
+      pinnedRetry.warn(`pinned portal unavailable, retrying: ${formatErrorMessage(failure)}`);
     }
     pinnedRetry.failing = true;
     pinnedRetry.delayMs = Math.min(Math.max(pinnedRetry.delayMs * 2, 1_000), 30_000);
