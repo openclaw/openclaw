@@ -45,6 +45,7 @@ import {
   type FollowupRun,
 } from "./queue.js";
 import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
+import { isFollowupRunAborted } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { refreshReplyOperationTyping } from "./reply-run-typing.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority.js";
@@ -502,9 +503,12 @@ export async function runActiveReplySteer(
           parked.consume("consumed");
         } else {
           parked.fallback();
-          // Exceptional pre-handoff cleanup retained the queued input, so record
-          // the same follow-up admission as the normal fallback path.
-          recordFollowupAdmission();
+          // Exceptional pre-handoff cleanup retains the queued input only when the
+          // controller did not retire it; cancelled input keeps its terminal outcome.
+          const source = followupRun.controllerInput;
+          if (source && !source.retirementRequested && !isFollowupRunAborted(followupRun)) {
+            recordFollowupAdmission();
+          }
         }
       }
     } finally {

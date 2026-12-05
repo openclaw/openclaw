@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { inputCancellation } from "../../sessions/session-controller.contracts.js";
 import * as controllerState from "../../sessions/session-controller.state.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -51,11 +52,6 @@ it("records accepted follow-up admission when exceptional pre-handoff cleanup re
         }
         expect(getExistingFollowupQueue(key, target)?.items).toContain(run);
         expect(followup).not.toHaveBeenCalled();
-        console.info("SC830 observed admission", {
-          exceptional,
-          queued: true,
-          admission: state.admission ?? null,
-        });
         expect(state.admission).toEqual({
           status: "accepted",
           mode: "followup",
@@ -66,6 +62,50 @@ it("records accepted follow-up admission when exceptional pre-handoff cleanup re
         clearSessionQueues([key], "reset", target);
         operation.complete();
       }
+    }
+  });
+});
+
+it("does not record follow-up admission when cancellation retires the input during backend readiness", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const key = "agent:main:exceptional-admission-cancelled";
+    const run = createQueueTestRun({
+      prompt: "cancel this incoming requirement",
+      messageId: "owner-input-cancelled",
+      originatingChannel: "webchat",
+    });
+    Object.assign(run.run, { agentId: "main", sessionKey: key, senderIsOwner: true });
+    const operation = createTestReplyOperation({ sessionKey: key, sessionId: run.run.sessionId });
+    const target = controllerState.getSessionControllerEntryForOperation(operation).target;
+    const state: ReplyOperationRunState = {};
+    const followup = vi.fn(async () => {});
+    const cancellation = new Error("request cancelled during backend readiness");
+    const actualReadiness = controllerState.waitForReplyOperationBackend;
+    // Cancellation lands after admission succeeds, while readiness is still pending;
+    // the composed abort signal then rejects the wait inside the real implementation.
+    const readiness = vi
+      .spyOn(controllerState, "waitForReplyOperationBackend")
+      .mockImplementationOnce(async (pendingOperation, signal) => {
+        run.controllerInput?.[inputCancellation].abort(cancellation);
+        return actualReadiness(pendingOperation, signal);
+      });
+    try {
+      const result = runActiveReplySteer(
+        createSteerParams(key, run, operation, {
+          opts: { runId: run.messageId },
+          replyOperationRunState: state,
+          runFollowup: followup,
+        }),
+      );
+      await expect(result).rejects.toBe(cancellation);
+      expect(readiness).toHaveBeenCalledOnce();
+      expect(run.controllerInput?.retirementRequested).toBe(true);
+      expect(followup).not.toHaveBeenCalled();
+      expect(state.admission).toBeUndefined();
+    } finally {
+      readiness.mockRestore();
+      clearSessionQueues([key], "reset", target);
+      operation.complete();
     }
   });
 });
