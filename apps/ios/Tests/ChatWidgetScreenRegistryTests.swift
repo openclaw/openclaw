@@ -43,6 +43,24 @@ struct ChatWidgetScreenRegistryTests {
         #expect(screen.documentResponses == 2)
     }
 
+    @Test func `detached page that commits after a distant scroll is released without another scroll`() async throws {
+        let screen = try await WidgetScreen()
+        defer { screen.close() }
+        let registry = try await screen.activeRegistry()
+        registry.readerMoved(to: ChatWidgetReaderPosition(distanceFromEnd: 0, viewportHeight: 600))
+        let page = try await screen.mount(UUID())
+        try await screen.waitForRequest(1)
+        try await screen.unmount(page)
+        registry.readerMoved(to: ChatWidgetReaderPosition(distanceFromEnd: 3000, viewportHeight: 600))
+        try #require(page.view != nil, "The distant provisional page still owns its in-flight request")
+
+        screen.responses.open()
+        try await TestWait.state("distant response delivered while the reader stayed still") {
+            screen.documentResponses == 1 && (page.view == nil || page.view?.title == "Widget fixture")
+        }
+        try await TestWait.state("detached document retired on commit without another scroll") { page.view == nil }
+    }
+
     @Test func `third provisional row evicts oldest and leaving chat releases remaining pages`() async throws {
         let screen = try await WidgetScreen()
         defer { screen.close() }
