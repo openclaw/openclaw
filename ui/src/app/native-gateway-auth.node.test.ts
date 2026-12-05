@@ -490,13 +490,16 @@ describe("native authenticated Control UI", () => {
       );
       const first = connect();
       if (failure.startsWith("silent bridge")) {
+        await vi.waitFor(() => expect(bridge.postMessage).toHaveBeenCalledOnce());
         // Stop at the authorization deadline, before the local close's retry fires.
         await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS / 2);
       }
       await expectRejected(first);
       expect(gateway!.snapshot.lastError).toBeTruthy();
       if (failure.startsWith("silent bridge")) {
-        expect(gateway!.snapshot.lastError).toContain("did not authorize");
+        expect(gateway!.snapshot.lastError).toBe(
+          "The app didn’t authorize this window in time. If it keeps happening, reconnect in the app.",
+        );
       }
       if (failure === "silent bridge stopped") {
         expect(wsInstances).toHaveLength(1);

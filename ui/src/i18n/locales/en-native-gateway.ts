@@ -12,7 +12,8 @@ const enNativeGateway = {
     nativeUnavailable:
       "Native Gateway authorization is unavailable. Reopen this window in the app.",
     nativeChallenge: "OpenClaw couldn’t use the Gateway’s request to verify this connection.",
-    nativeTimeout: "The app did not authorize this window in time. Reconnect in the app.",
+    nativeTimeout:
+      "The app didn’t authorize this window in time. If it keeps happening, reconnect in the app.",
     nativeClosed: "Native dashboard document closed",
   },
 } satisfies TranslationMap;
