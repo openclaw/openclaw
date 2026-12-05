@@ -269,6 +269,12 @@ struct ChatContextUsageTests {
         #expect(vm.contextUsage?.contextWindowTokens == 10000)
     }
 
+    @Test func overBudgetLabelAndRing() {
+        let usage = OpenClawChatContextUsage(usedTokens: 718_852, contextWindowTokens: 600_000, totalCost: nil)
+        #expect(usage.percentUsed == 120)
+        #expect(usage.fractionUsed == 1)
+    }
+
     @Test @MainActor func olderChatUsesItsOwnWindow() throws {
         let key = "agent:main:older-chat"
         let vm = OpenClawChatViewModel(sessionKey: key, transport: ContextUsageTestTransport())

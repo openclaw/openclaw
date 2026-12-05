@@ -7,13 +7,17 @@ public struct OpenClawChatContextUsage: Equatable, Sendable {
     public let contextWindowTokens: Int?
     public let totalCost: Double?
 
-    public var fractionUsed: Double? {
+    private var usageRatio: Double? {
         guard let contextWindowTokens, contextWindowTokens > 0 else { return nil }
-        return min(1, max(0, Double(self.usedTokens) / Double(contextWindowTokens)))
+        return Double(max(0, self.usedTokens)) / Double(contextWindowTokens)
+    }
+
+    public var fractionUsed: Double? {
+        self.usageRatio.map { min(1, $0) }
     }
 
     public var percentUsed: Int? {
-        self.fractionUsed.map { Int(($0 * 100).rounded()) }
+        self.usageRatio.flatMap { Int(exactly: ($0 * 100).rounded()) }
     }
 }
 
