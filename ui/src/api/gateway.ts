@@ -45,6 +45,7 @@ import {
   type GatewayHelloOk,
 } from "./gateway-connect-plan.ts";
 import { resolveMaxInboundSilenceMs } from "./gateway-heartbeat-policy.ts";
+import { recordGatewayRecovery } from "./gateway-recovery-trace.ts";
 import { requestTalkCatalog } from "./gateway-talk-catalog.ts";
 export type { EventFrame as GatewayEventFrame } from "@openclaw/gateway-client/browser";
 export { GatewayRequestError, resolveGatewayErrorDetailCode };
@@ -115,6 +116,7 @@ export class GatewayBrowserClient {
     }
     this.client = new GatewayProtocolClient<ConnectPlan>({
       createSocket: (handlers) => {
+        recordGatewayRecovery("attempt");
         this.openingStartedAtMs = Date.now();
         this.socketStartedAtMs = this.openingStartedAtMs;
         this.startupRetryPending = false;
@@ -170,6 +172,7 @@ export class GatewayBrowserClient {
           this.pendingDeviceTokenRetry,
         ),
       onClose: (context, decision) => {
+        recordGatewayRecovery("close", context.code);
         if (context.code === 4000) {
           const now = Date.now();
           const safeReason =
@@ -263,6 +266,9 @@ export class GatewayBrowserClient {
       },
       onRequestTiming: (timing) => this.opts.onRequestTiming?.(timing),
       onTiming: ({ phase }) => {
+        if (phase === "socket-open") {
+          recordGatewayRecovery("upgrade");
+        }
         if (phase === "request-sent") {
           this.connectDispatch.resolve(true);
         }
