@@ -335,6 +335,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
         capabilities: [
           GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
           GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
+          GATEWAY_SERVER_CAPS.MODEL_CATALOG_RELEASE,
         ],
       },
     });

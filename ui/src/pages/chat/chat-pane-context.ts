@@ -60,6 +60,7 @@ import {
   refreshChatModelAuthStatus,
   readChatRequiredWorkerInferenceProfileId,
   refreshPageChat,
+  releaseChatStartupModelCatalog,
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
@@ -648,6 +649,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
           },
         );
         prioritizeChatWork(state.client, refresh);
+        releaseChatStartupModelCatalog(state);
       }
     }
     this.reconcileWaitingApprovalSnapshot();

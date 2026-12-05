@@ -42,6 +42,9 @@ export class EarlyGateway {
       get knownModelCatalogRevision() {
         return currentOptions().knownModelCatalogRevision;
       },
+      get deferModelCatalog() {
+        return currentOptions().deferModelCatalog;
+      },
       get modelCatalog() {
         return currentOptions().modelCatalog;
       },

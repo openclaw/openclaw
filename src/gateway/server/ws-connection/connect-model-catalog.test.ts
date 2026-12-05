@@ -1,8 +1,18 @@
 import { expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../../../packages/gateway-protocol/src/client-info.js";
 import type { ModelsSnapshotEvent } from "../../../../packages/gateway-protocol/src/index.js";
+import {
+  STARTUP_UNAVAILABLE_GATEWAY_METHODS,
+  resolveCoreOperatorGatewayMethodScope,
+} from "../../methods/core-method-policy.js";
+import { modelsSnapshotReleaseHandlers } from "../../server-methods/models-snapshot-release.js";
+import type { GatewayRequestContext } from "../../server-methods/types.js";
 import { gatewayConnect } from "../client-fixtures.test-support.js";
 import type { GatewayWsClient } from "../ws-types.js";
+import {
+  deferConnectModelCatalog,
+  takeConnectModelCatalogRelease,
+} from "./connect-model-catalog-release.js";
 import { publishConnectModelCatalog } from "./connect-model-catalog.js";
 
 const target = { agentId: "main", sessionKey: "agent:main:example" };
@@ -17,6 +27,7 @@ it("makes conditional publication a consequence of the current authorized wire r
     denied = false,
     suppressed = false,
     legacy = false,
+    deferred = false,
     stablePrincipal = true,
   }: {
     known?: string;
@@ -26,6 +37,7 @@ it("makes conditional publication a consequence of the current authorized wire r
     denied?: boolean;
     suppressed?: boolean;
     legacy?: boolean;
+    deferred?: boolean;
     stablePrincipal?: boolean;
   } = {}) => {
     const client: GatewayWsClient = {
@@ -48,6 +60,7 @@ it("makes conditional publication a consequence of the current authorized wire r
         ...gatewayConnect(scopes),
         caps: [
           GATEWAY_CLIENT_CAPS.MODEL_CATALOG_SNAPSHOT,
+          ...(deferred ? [GATEWAY_CLIENT_CAPS.MODEL_CATALOG_RELEASE] : []),
           ...(!legacy ? [GATEWAY_CLIENT_CAPS.MODEL_CATALOG_REVISION] : []),
         ],
         modelCatalog: target,
@@ -68,10 +81,49 @@ it("makes conditional publication a consequence of the current authorized wire r
         });
       }
     });
-    await publishConnectModelCatalog(
-      { getClient: () => client, connId: client.connId, send, buildRequestContext: vi.fn() },
-      { dispatch },
-    );
+    let publication: Promise<void> | undefined;
+    const schedule = vi.fn(() => {
+      publication = publishConnectModelCatalog(
+        { getClient: () => client, connId: client.connId, send, buildRequestContext: vi.fn() },
+        { dispatch },
+      );
+    });
+    const held = deferConnectModelCatalog(client, schedule);
+    expect(held).toBe(deferred);
+    if (held) {
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect(takeConnectModelCatalogRelease({ ...client })).toBeUndefined();
+      const method = "models.snapshot.release";
+      const request = { type: "req" as const, method, id: "release" };
+      const respond = vi.fn();
+      const handler = modelsSnapshotReleaseHandlers[method]!;
+      const options = {
+        client,
+        isWebchatConnect: () => true,
+        context: {} as GatewayRequestContext,
+        params: {},
+        respond,
+      };
+      await handler({ ...options, req: { ...request, params: { sessionKey: "other" } } });
+      expect(respond).toHaveBeenLastCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: "INVALID_REQUEST" }),
+      );
+      expect(schedule).not.toHaveBeenCalled();
+      await handler({ ...options, req: request });
+      expect(respond).toHaveBeenLastCalledWith(true, { released: true });
+      await handler({ ...options, req: request });
+      expect(respond).toHaveBeenLastCalledWith(true, { released: false });
+      expect(STARTUP_UNAVAILABLE_GATEWAY_METHODS).not.toContain(method);
+      expect(resolveCoreOperatorGatewayMethodScope(method)).toBe("operator.read");
+      expect(takeConnectModelCatalogRelease(client)).toBeUndefined();
+    } else {
+      schedule();
+    }
+    expect(schedule).toHaveBeenCalledOnce();
+    await publication;
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       {
         type: "req",
@@ -98,7 +150,7 @@ it("makes conditional publication a consequence of the current authorized wire r
   if (!known) {
     throw new Error("expected a full snapshot revision");
   }
-  const ack = await run({ known });
+  const ack = await run({ known, deferred: true });
   expect(ack).toEqual({
     type: "event",
     event: "models.snapshot",

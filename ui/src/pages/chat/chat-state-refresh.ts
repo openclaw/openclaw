@@ -14,10 +14,14 @@ import {
 import {
   prioritizeChatWork,
   scheduleChatOptionalRead,
+  waitForChatCriticalWork,
 } from "../../lib/chat/chat-read-scheduling.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { loadModelAuthStatus } from "../../lib/model-auth.ts";
-import { hasUnrestrictedModelCatalogSnapshot } from "../../lib/model-catalog-cache.ts";
+import {
+  hasUnrestrictedModelCatalogSnapshot,
+  startDeferredModelCatalogSnapshot,
+} from "../../lib/model-catalog-cache.ts";
 import {
   loadModelCatalog,
   peekModelCatalog,
@@ -27,6 +31,7 @@ import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { reconcileSessionHistory } from "../../lib/sessions/reconcile.ts";
 import {
   isUiSelectedGlobalSessionKey,
+  resolveUiConversationIdentity,
   parseAgentSessionKey,
   createUiSessionRowMatcher,
 } from "../../lib/sessions/session-key.ts";
@@ -568,6 +573,28 @@ export async function refreshChatModelCatalogOnDemand(host: ChatPageHost): Promi
   }
 }
 
+export function releaseChatStartupModelCatalog(host: ChatPageHost): void {
+  const { client, hello, sessionKey } = host;
+  if (!client?.defersModelCatalog || !client.recoveryScopeReady) {
+    return;
+  }
+  const isCurrent = captureChatConnectionOwner(host);
+  const agentId = resolveAgentIdForSession(host);
+  void waitForChatCriticalWork(client).then(() => {
+    if (
+      isCurrent() &&
+      host.hello === hello &&
+      host.sessionKey === sessionKey &&
+      resolveAgentIdForSession(host) === agentId
+    ) {
+      startDeferredModelCatalogSnapshot(
+        client,
+        resolveUiConversationIdentity(host, sessionKey, agentId),
+      );
+    }
+  });
+}
+
 export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOptions) {
   const binding = opts?.startup ? bindChatMetadata(host) : undefined;
   const publication = binding
@@ -723,6 +750,9 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
     }
   });
   void critical.then(releaseChatFirst, releaseChatFirst);
+  if (refreshOptions.startup) {
+    releaseChatStartupModelCatalog(host);
+  }
   const publishStartupMetadata = (history?: ObservedChatHistoryResult) => {
     if (!publication?.isCurrent()) {
       return;

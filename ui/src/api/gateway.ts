@@ -13,6 +13,7 @@ import type {
   GatewayScopeUpgrade,
   ScopeUpgradeBinding,
 } from "@openclaw/gateway-client/scope-upgrade";
+import { GATEWAY_CLIENT_CAPS } from "@openclaw/gateway-protocol/client-info";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { CONTROL_UI_OPERATOR_SCOPES } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { reportBrowserAccessDenied } from "../app/browser-http.ts";
@@ -74,6 +75,7 @@ export class GatewayBrowserClient {
   private readonly chatEvents = new GatewayChatEvents((reason) => this.forceReconnect(reason));
   private scopeUpgradeRuntime: Promise<GatewayScopeUpgrade> | null = null;
   private socketStartedAtMs: number | null = null;
+  private modelCatalogReleaseNegotiated = false;
   private connectionHello: GatewayHelloOk | null = null;
   private lastInboundActivityAtMs: number | null = null;
   private firstUnansweredRequestAtMs: number | null = null;
@@ -355,6 +357,10 @@ export class GatewayBrowserClient {
     return this.connectionHello?.auth ?? null;
   }
 
+  get defersModelCatalog() {
+    return this.connectionHello !== null && this.modelCatalogReleaseNegotiated;
+  }
+
   get hello() {
     return this.connectionHello;
   }
@@ -454,6 +460,8 @@ export class GatewayBrowserClient {
 
   private handleConnectHello(hello: GatewayHelloOk, plan: ConnectPlan) {
     this.connectionHello = hello;
+    this.modelCatalogReleaseNegotiated =
+      plan.params.caps?.includes(GATEWAY_CLIENT_CAPS.MODEL_CATALOG_RELEASE) === true;
     // Publish this connection's identity before listeners can capture recovery intent.
     // A legacy hello must not retain its predecessor while its digest is pending.
     this.recovery.value = hello.auth?.recoveryScope ?? "";

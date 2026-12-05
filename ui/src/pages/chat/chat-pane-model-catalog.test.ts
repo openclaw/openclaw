@@ -18,6 +18,8 @@ import {
 import { resolveChatModelSelectState } from "../../lib/chat/model-select-state.ts";
 import {
   beginModelCatalogRead,
+  beginModelCatalogSnapshot,
+  releaseModelCatalogSnapshot,
   invalidateModelCatalogCache,
   modelCatalogEventInvalidation,
   publishModelCatalogResult,
@@ -479,6 +481,44 @@ describe("chat pane composer controls", () => {
       await vi.waitFor(() => expect(state.sessionsResult?.sessions[0]?.contextTokens).toBe(262144));
     },
   );
+
+  it("releases a deferred pushed catalog only after current history and queued sends", async () => {
+    const startup = createDeferred<unknown>();
+    const resumed = createDeferred<void>();
+    const request = makeRequestMock({
+      "chat.startup": () => startup.promise,
+    });
+    const client = createTestGatewayClient(request);
+    Object.defineProperty(client, "defersModelCatalog", { value: true });
+    const { state: host } = createRefreshChatPane(client);
+    host.sessionKey = "agent:main:fixture";
+    host.hello = gatewayHelloForMethods(["chat.metadata", "chat.startup"], []);
+    const scope = { agentId: "main", sessionKey: host.sessionKey };
+    const release = vi.fn(() => releaseModelCatalogSnapshot(snapshot));
+    const snapshot = beginModelCatalogSnapshot(client, scope, false, release);
+    const resumeOutboxes = vi.fn(() => resumed.promise);
+    const htmlStyle = document.documentElement.style.cssText;
+    onTestFinished(() => {
+      resumed.resolve();
+      releaseModelCatalogSnapshot(snapshot);
+      retireChatMetadataRequests(host);
+      host.sessions.dispose();
+      document.documentElement.style.cssText = htmlStyle;
+    });
+    const refresh = refreshPageChat(host, {
+      startup: true,
+      awaitHistory: true,
+      scheduleScroll: false,
+      resumeOutboxes,
+    });
+    expect(release).not.toHaveBeenCalled();
+    startup.resolve({ messages: [], metadata: { commands: [] } });
+    await refresh;
+    await waitForFast(() => expect(resumeOutboxes).toHaveBeenCalledOnce());
+    expect(release).not.toHaveBeenCalled();
+    resumed.resolve();
+    await waitForFast(() => expect(release).toHaveBeenCalledOnce());
+  });
 
   it("keeps the retained catalog and prioritizes startup history and queued sends over its replacement", async () => {
     const startup = createDeferred<unknown>();

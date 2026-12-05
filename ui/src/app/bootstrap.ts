@@ -40,6 +40,7 @@ import {
   isResolvedDefaultLanding,
   navigateApplicationLink,
   normalizeInitialApplicationLocation,
+  isCanonicalCatalogChatRoute,
   resolveBootstrapModelCatalogTarget,
   resolveInitialApplicationLocation,
   subscribeForegroundChatBootstrap,
@@ -121,6 +122,7 @@ export function bootstrapApplication(
       persistDefaultConnectionSettings: documentMode === null,
       ownsWarmBoot,
       resourceBasePath,
+      deferModelCatalog: () => isCanonicalCatalogChatRoute(history.location(), basePath),
       getModelCatalogTarget: (gatewayUrl) =>
         resolveBootstrapModelCatalogTarget(history.location(), basePath, gatewayUrl),
       ...(!hasPendingGateway && startup.pendingBootstrapProfile

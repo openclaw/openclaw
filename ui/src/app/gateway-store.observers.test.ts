@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -10,7 +11,10 @@ import { readCronInventory } from "../lib/cron/inventory.ts";
 import { isGatewayConnectionAttemptPending } from "../lib/gateway-status.ts";
 import { setAvatarGatewayOrigin } from "../lib/identity-avatar-context.ts";
 import { resolveAvatar } from "../lib/identity-avatar.ts";
-import { invalidateModelCatalogCache } from "../lib/model-catalog-cache.ts";
+import {
+  invalidateModelCatalogCache,
+  startDeferredModelCatalogSnapshot,
+} from "../lib/model-catalog-cache.ts";
 import { loadModelCatalog } from "../lib/model-catalog-store.ts";
 import { requestSessionList } from "../lib/sessions/session-requests.ts";
 import { cronJobsListResponse } from "../test-helpers/cron.ts";
@@ -146,6 +150,68 @@ describe("createApplicationGateway connection ownership", () => {
         );
       }
       expect(await read).toEqual(catalog);
+    },
+  );
+
+  it.each([false, true])(
+    "releases the negotiated catalog on the current hello only: %s",
+    async (retired) => {
+      vi.useFakeTimers();
+      const scope = { agentId: "main", sessionKey: "agent:main:catalog" };
+      const catalog = { models: [{ id: "current", provider: "fixture", name: "Current" }] };
+      ({ gateway, current } = createStore({
+        getModelCatalogTarget: () => scope,
+        deferModelCatalog: () => true,
+      }));
+      gateway.start();
+      vi.stubGlobal("crypto", undefined);
+      const client = current();
+      const plan = (serverCapabilities: string[]) =>
+        buildBrowserGatewayConnectPlan({
+          opts: client.testOptions,
+          connectNonce: "catalog-challenge",
+          connectChallengeTs: 1_800_000_000_000,
+          generation: 1,
+          serverCapabilities,
+          nativeSignal: new AbortController().signal,
+          selectAuth: () => ({}),
+        });
+      const snapshotFeature = GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT;
+      const releaseFeature = GATEWAY_SERVER_CAPS.MODEL_CATALOG_RELEASE;
+      expect((await plan([snapshotFeature])).params.caps).not.toContain(
+        GATEWAY_CLIENT_CAPS.MODEL_CATALOG_RELEASE,
+      );
+      expect((await plan([snapshotFeature, releaseFeature])).params.caps).toContain(
+        GATEWAY_CLIENT_CAPS.MODEL_CATALOG_RELEASE,
+      );
+      let hello = HELLO;
+      Object.defineProperties(client, {
+        defersModelCatalog: { value: true },
+        hello: { get: () => hello },
+      });
+      client.testOptions.onHello?.(hello);
+      client.request.mockImplementation(async (method) =>
+        method === "models.snapshot.release" ? { released: true } : catalog,
+      );
+      const read = loadModelCatalog(client, scope);
+      await vi.advanceTimersByTimeAsync(5_000);
+      const calls = () =>
+        client.request.mock.calls.filter(([method]) => method.startsWith("models."));
+      expect(calls()).toEqual([]);
+      if (retired) {
+        hello = { ...HELLO };
+      }
+      startDeferredModelCatalogSnapshot(client, scope);
+      if (retired) {
+        expect(await read).toEqual(catalog);
+        expect(calls()).toEqual([["models.list", { ...scope, view: "configured" }]]);
+      } else {
+        expect(calls()).toEqual([["models.snapshot.release"]]);
+        client.testOptions.onEvent?.(
+          createGatewayEvent("models.snapshot", { target: scope, scope, catalog }),
+        );
+        expect(await read).toEqual(catalog);
+      }
     },
   );
 

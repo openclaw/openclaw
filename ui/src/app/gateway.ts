@@ -77,6 +77,7 @@ export type ApplicationGatewayOptions = {
   ownsWarmBoot?: boolean;
   resourceBasePath?: string;
   bootstrapProfile?: ControlUiBootstrapProfileHint;
+  deferModelCatalog?: () => boolean;
   getModelCatalogTarget?: (gatewayUrl: string) => ModelCatalogTarget | undefined;
   clientOptions?: Pick<
     GatewayBrowserClientOptions,

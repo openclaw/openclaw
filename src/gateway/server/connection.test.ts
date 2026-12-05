@@ -85,6 +85,7 @@ it("publishes capabilities and retires a non-WebSocket transport before session 
         capabilities: [
           GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
           GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
+          GATEWAY_SERVER_CAPS.MODEL_CATALOG_RELEASE,
         ],
       },
     });

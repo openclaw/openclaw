@@ -80,6 +80,7 @@ export type GatewayBrowserConnectOptions = {
   mode?: GatewayClientMode;
   instanceId?: string;
   scopes?: string[];
+  deferModelCatalog?: boolean;
   modelCatalog?: ConnectParams["modelCatalog"];
   knownModelCatalogRevision?: ConnectParams["knownModelCatalogRevision"];
 };
@@ -283,6 +284,13 @@ export async function buildBrowserGatewayConnectPlan({
         // Reading the target reserves its bootstrap wait, so negotiate support first.
         get modelCatalog() {
           return opts.modelCatalog;
+        },
+        get deferModelCatalog() {
+          return (
+            (client.mode === GATEWAY_CLIENT_MODES.WEBCHAT ||
+              client.id === GATEWAY_CLIENT_NAMES.WEBCHAT_UI) &&
+            opts.deferModelCatalog
+          );
         },
         get knownModelCatalogRevision() {
           return opts.knownModelCatalogRevision;

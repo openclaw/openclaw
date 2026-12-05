@@ -235,7 +235,27 @@ export function createGatewayMetadataObserver(
             : {}
           : undefined;
       read = target
-        ? beginModelCatalogSnapshot(client, scope, offeredRevision !== undefined)
+        ? beginModelCatalogSnapshot(
+            client,
+            scope,
+            offeredRevision !== undefined,
+            client.defersModelCatalog && scope?.sessionKey
+              ? (releasingRead) => {
+                  if (client.hello !== hello) {
+                    releaseModelCatalogSnapshot(releasingRead);
+                    return;
+                  }
+                  void client.request<{ released: boolean }>("models.snapshot.release").then(
+                    ({ released }) => {
+                      if (!released) {
+                        releaseModelCatalogSnapshot(releasingRead);
+                      }
+                    },
+                    () => releaseModelCatalogSnapshot(releasingRead),
+                  );
+                }
+              : undefined,
+          )
         : undefined;
       return true;
     },

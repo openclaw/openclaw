@@ -413,6 +413,9 @@ export function createApplicationGateway(
       get includeSessionMessageBodies() {
         return messageBodies.connectPreference;
       },
+      get deferModelCatalog() {
+        return client === nextClient && options.deferModelCatalog?.() === true;
+      },
       get modelCatalog() {
         return client === nextClient
           ? metadataObserver.captureTarget(

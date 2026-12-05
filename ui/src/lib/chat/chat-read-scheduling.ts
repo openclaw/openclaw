@@ -27,6 +27,13 @@ export function prioritizeChatWork(client: GatewayBrowserClient, work: Promise<u
   void settled.then(() => critical.delete(settled));
 }
 
+export async function waitForChatCriticalWork(client: GatewayBrowserClient): Promise<void> {
+  const { critical } = laneFor(client);
+  while (critical.size > 0) {
+    await Promise.all(critical);
+  }
+}
+
 export function scheduleChatOptionalRead<T>(
   client: GatewayBrowserClient,
   read: () => Promise<T>,
