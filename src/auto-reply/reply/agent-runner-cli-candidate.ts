@@ -23,10 +23,8 @@ import {
 import { resolveCyberAccessProgramForProvider } from "../../agents/model-catalog-access-programs.js";
 import { findModelByNativeAlias, findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import { assertParticipationRuntime } from "../../agents/participation-ceiling.js";
-import { createUnrecordedScheduledAccountRefusal } from "../../agents/scheduled-unrecorded-account.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
-import { followsSessionInferenceAccount } from "../../cron/inference-binding.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
@@ -52,7 +50,7 @@ import {
   deliverCompactionNoticePayload,
   shouldNotifyUserAboutCompaction,
 } from "./compaction-notice.js";
-import { shouldBridgeCliPreambleEvents } from "./get-reply.types.js";
+import { shouldBridgePreambleEvents } from "./get-reply.types.js";
 import { hasInboundAudio } from "./inbound-media.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
@@ -76,7 +74,6 @@ export async function runCliFallbackCandidate(
     );
   }
   const turn = params.turn;
-  params.scheduledInference?.assertCandidate(params.provider, true);
   const onPreparedBlockReply = turn.opts?.onPreparedBlockReply;
   const onNativeBlockReply: NonNullable<typeof turn.opts>["onBlockReply"] =
     turn.opts?.onBlockReply ??
@@ -190,7 +187,7 @@ export async function runCliFallbackCandidate(
     }
   };
   const bridgeCliPreambleProgress =
-    Boolean(turn.opts?.onItemEvent) && shouldBridgeCliPreambleEvents(turn.opts);
+    Boolean(turn.opts?.onItemEvent) && shouldBridgePreambleEvents(turn.opts);
   const bridgeCliDurableCommentary =
     Boolean(params.presentation.blockReplyHandler) &&
     (turn.blockStreamingEnabled || turn.opts?.commentaryPayloadsEnabled === true);
@@ -243,73 +240,27 @@ export async function runCliFallbackCandidate(
             storePath: turn.storePath,
             activeSessionEntry: sessionEntry,
           });
-        const scheduledInference = params.scheduledInference;
         // Only a session pin follows the conversation into another provider's CLI, where the
         // CLI owner rejects it. A configured model account stays with that model's provider.
         const sessionPinned =
           params.candidateRun.authProfileId?.trim() === sessionEntry?.authProfileOverride?.trim() &&
           resolveCollapsedSessionAuthPinSource(sessionEntry) === "user";
-        const resolveLiveProfile = async () =>
-          allowCliAuthProfileForwarding
-            ? await resolveCliExecutionAuthProfileId({
-                cliExecutionProvider: params.cliExecutionProvider,
-                authProfileProvider: params.provider,
-                config: params.runtimeConfig,
-                agentDir: params.candidateRun.agentDir,
-                selected: sessionPinned
-                  ? params.candidateRun
-                  : resolveRunAuthProfile(params.candidateRun, params.provider, {
-                      config: params.runtimeConfig,
-                    }),
-                sessionBinding: cliSessionBinding,
-              })
-            : resolveRunAuthProfile(params.candidateRun, params.cliExecutionProvider, {
-                config: params.runtimeConfig,
-              }).authProfileId;
-        // The CLI owner must see explicit pins before provider scoping can discard them.
-        // The recorded provider runs only when this backend forwards exactly its account;
-        // other providers select their account live.
-        const authProfileId = scheduledInference
-          ? await scheduledInference.resolveCliAuthProfile(
-              params.provider,
-              async (selected) =>
-                allowCliAuthProfileForwarding
-                  ? await resolveCliExecutionAuthProfileId({
-                      cliExecutionProvider: params.cliExecutionProvider,
-                      authProfileProvider: params.provider,
-                      config: params.runtimeConfig,
-                      agentDir: params.candidateRun.agentDir,
-                      selected,
-                      sessionBinding: cliSessionBinding,
-                    })
-                  : undefined,
-              // The run's selected profile is the recorded account on its own provider; another
-              // provider's CLI backend selects its account without it.
-              async () =>
-                allowCliAuthProfileForwarding
-                  ? await resolveCliExecutionAuthProfileId({
-                      cliExecutionProvider: params.cliExecutionProvider,
-                      authProfileProvider: params.provider,
-                      config: params.runtimeConfig,
-                      agentDir: params.candidateRun.agentDir,
-                      selected: undefined,
-                      sessionBinding: cliSessionBinding,
-                    })
-                  : undefined,
-            )
-          : await resolveLiveProfile();
-        const needsRecordedAccount =
-          turn.followupRun.run.scheduledAutomation &&
-          !scheduledInference &&
-          !followsSessionInferenceAccount(turn.followupRun.run.scheduledAutomation.job);
-        if (needsRecordedAccount && authProfileId) {
-          throw createUnrecordedScheduledAccountRefusal({
-            jobId: turn.followupRun.run.scheduledAutomation?.job.id,
-            runtime: params.cliExecutionProvider,
-            modelRef: `${params.provider}/${params.model}`,
-            profileId: authProfileId,
-          });
-        }
+        const authProfileId = allowCliAuthProfileForwarding
+          ? await resolveCliExecutionAuthProfileId({
+              cliExecutionProvider: params.cliExecutionProvider,
+              authProfileProvider: params.provider,
+              config: params.runtimeConfig,
+              agentDir: params.candidateRun.agentDir,
+              selected: sessionPinned
+                ? params.candidateRun
+                : resolveRunAuthProfile(params.candidateRun, params.provider, {
+                    config: params.runtimeConfig,
+                  }),
+              sessionBinding: cliSessionBinding,
+            })
+          : resolveRunAuthProfile(params.candidateRun, params.cliExecutionProvider, {
+              config: params.runtimeConfig,
+            }).authProfileId;
         const diagnosticOwner = params.deferredLifecycle.handoffToCli();
         // A forked child carries the parent's binding with a one-shot fork marker;
         // honor it here or the child resumes inside the parent's native thread.
@@ -337,6 +288,7 @@ export async function runCliFallbackCandidate(
           turn.followupRun.run.agentId,
         );
         let droppedCliSessionReplacement = false;
+        const scheduledJob = turn.followupRun.run.scheduledAutomation?.job;
         await params.prepareAgentRunStart();
         assertSettlementCurrent();
         const candidateResult = await runCliAgentWithLifecycle({
@@ -480,6 +432,14 @@ export async function runCliFallbackCandidate(
               turn.followupRun.run.runtimePolicySessionKey ?? turn.runtimePolicySessionKey,
             agentId: turn.followupRun.run.agentId,
             jobId: turn.followupRun.run.scheduledAutomation?.job.id,
+            // As in v2026.12.2: a main-session reminder runs on that session's own account.
+            followsSessionAccount:
+              scheduledJob?.systemEventAccount === "session" &&
+              scheduledJob.payload.kind === "systemEvent" &&
+              scheduledJob.sessionTarget === "main" &&
+              !scheduledJob.inferenceBinding &&
+              !scheduledJob.runtimeAuthority &&
+              !scheduledJob.runtimeAuthorityRecoveryRequired,
             onExecutionStarted: turn.followupRun.run.scheduledAutomation
               ? () => params.notifyScheduledExecutionStarted(lifecycleBackstop, () => sessionKey)
               : undefined,
@@ -537,14 +497,6 @@ export async function runCliFallbackCandidate(
                     }),
                 }),
             authProfileId,
-            // The CLI owner rechecks this after awaits and before credential/transport effects.
-            assertCurrent: scheduledInference
-              ? () => {
-                  assertSettlementCurrent();
-                  scheduledInference.assertCurrent(params.provider);
-                }
-              : undefined,
-            nativeAuthOnly: needsRecordedAccount ? true : undefined,
             mediaImageLayout: params.currentTurnImages.mediaImageLayout,
             messageChannel: turn.followupRun.originatingChannel,
             messageProvider: hookMessageProvider,
