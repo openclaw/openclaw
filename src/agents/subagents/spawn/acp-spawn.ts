@@ -52,6 +52,7 @@ import {
   mintSpawnSessionKey,
   prepareSpawnThreadBinding,
   createSpawnAdmission,
+  resolveChildSessionPatch,
   resolveSpawnMode,
   type PreparedSpawnThreadBinding,
 } from "../../spawn-plan.js";
@@ -495,13 +496,17 @@ export async function spawnAcpDirect(
         assertActive: ctx.assertActive,
       });
       const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId: ownerAgentId });
-      const childSessionPatch = admission.childSessionPatch
+      // A hidden helper of an unrestricted chat skips the admission caps but records its
+      // place in the tree like any hidden helper, so its completion can be verified.
+      // Thread-bound sessions stay unmarked: the user talks to them directly.
+      const placement =
+        admission.childSessionPatch ??
+        (requestThreadBinding ? undefined : resolveChildSessionPatch(cfg, callerDepth));
+      const childSessionPatch = placement
         ? {
-            spawnDepth: admission.childSessionPatch.spawnDepth,
-            ...(admission.childSessionPatch.subagentRole
-              ? { subagentRole: admission.childSessionPatch.subagentRole }
-              : {}),
-            subagentControlScope: admission.childSessionPatch.subagentControlScope,
+            spawnDepth: placement.spawnDepth,
+            ...(placement.subagentRole ? { subagentRole: placement.subagentRole } : {}),
+            subagentControlScope: placement.subagentControlScope,
           }
         : {};
       ctx.assertActive?.();

@@ -883,6 +883,22 @@ describe("spawnAcpDirect", () => {
     );
   });
 
+  it("leaves a thread-bound ACP session of an unrestricted chat outside the helper tree", async () => {
+    configureChannelBindings("custom", "work", "work");
+    registerBindingAdapter("custom", "work", ["child"]);
+    mockConversationBinding("custom");
+
+    const result = await spawn(
+      { mode: "session", thread: true },
+      channelContext("custom", "channel:123456", { agentSessionKey: "agent:main:custom:channel:123456" }),
+    );
+
+    expect(result.status).toBe("accepted");
+    const created = hoisted.upsertSessionEntryMock.mock.calls[0]?.[1] as Partial<SessionEntry>;
+    expect(created).toMatchObject({ spawnedBy: "agent:main:custom:channel:123456" });
+    expect(created.spawnDepth).toBeUndefined();
+  });
+
   it.each(["bot-alpha", undefined])(
     "uses the owner's bound account for ACP thread spawn (%s)",
     async (agentId) => {
