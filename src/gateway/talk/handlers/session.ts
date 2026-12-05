@@ -22,6 +22,7 @@ import {
   resolveInternalRealtimeVoiceGatewayRelayLaunchError,
 } from "../../../talk/provider-internal.js";
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "../../../talk/provider-resolver.js";
+import { admitOperatorTurnModel } from "../../operator-admission.js";
 import { prepareGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "../../operator-scopes.js";
 import { resolveSandboxedSessionCreation } from "../../operator-session-run.js";
@@ -359,6 +360,13 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           hasCurrentClientAuthority,
         }).then((runAuthority) => {
           try {
+            // The realtime model runs on the Gateway's provider credential under the caller's role.
+            if (runAuthority.operatorAuthority?.modelPolicy) {
+              admitOperatorTurnModel(
+                runAuthority.operatorAuthority,
+                model ? { provider: resolution.provider.id, model } : undefined,
+              );
+            }
             assertEnsuredTargetCurrent();
             runAuthority.accept();
             return createTalkRealtimeRelaySession({
