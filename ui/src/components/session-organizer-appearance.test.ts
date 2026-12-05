@@ -12,14 +12,14 @@ it("names the blocked session actions for a read-only connection", () => {
   expect(sessionMenuReasons({ snapshot: h.scope.gateway.snapshot, session: row })).toMatchObject({
     rename: "You need write access to rename this session.",
     "set-icon": "You need write access to change this session’s appearance.",
-    "toggle-archived": "You don’t have permission to archive this session.",
+    "toggle-archived": "You need write access to archive this session.",
     delete: "You don’t have permission to delete this session.",
   });
   expect(
     sessionMenuReasons({ snapshot: h.scope.gateway.snapshot, session: { ...row, archived: true } })[
       "toggle-archived"
     ],
-  ).toBe("You don’t have permission to restore this session.");
+  ).toBe("You need write access to restore this session.");
 });
 
 it("names the blocked paired-device stop action without calling it a cloud device", () => {
