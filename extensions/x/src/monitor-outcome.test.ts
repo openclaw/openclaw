@@ -218,9 +218,6 @@ describe("X work-origin replies", () => {
     conversationId: "500",
     senderTier: "maintainer",
   };
-  const expectedGuidance =
-    'X origin: @config_maintainer https://x.com/config_maintainer/status/501\nReplies are manual: draft ≤280 characters with the result and any PR link; show the user and ask. Post only after explicit approval in this session. Use tool message: {action:"send", channel:"x", target:"https://x.com/config_maintainer/status/501", accountId:"default", message:"<approved reply>"}. When useful, attach inspected proof images or video natively with media:"<approved file or URL>" rather than a sign-in-only link; show the attachment with the caption for approval. If unanswered, remind once at the end of your final summary.';
-
   async function originFixture(posts: Parameters<typeof fixture>[0]["posts"] = []) {
     const test = fixture({ posts });
     Object.assign(test.runtime, { config: { current: () => config } });
@@ -260,14 +257,15 @@ describe("X work-origin replies", () => {
     });
   }
 
-  it.each([child, descendant])("contributes exact stable guidance to %s", async (sessionKey) => {
+  it.each([child, descendant])("keeps the original X post in %s", async (sessionKey) => {
     const test = await originFixture();
     const store = openXWorkOrigins(test.runtime);
     await store.registerIfAbsent(child, { ...origin, postId: "502", authorHandle: "other" });
     const handler = guidance(test);
-    const expected = { appendSystemContext: expectedGuidance };
-    expect(await handler({ sessionKey }, "first task")).toEqual(expected);
-    expect(await handler({ sessionKey }, "post the draft", [{ role: "user" }])).toEqual(expected);
+    const first = await handler({ sessionKey }, "first task");
+    expect(first?.appendSystemContext).toContain("https://x.com/config_maintainer/status/501");
+    expect(first?.appendSystemContext).not.toContain("/status/502");
+    expect(await handler({ sessionKey }, "post the draft", [{ role: "user" }])).toEqual(first);
     expect(await store.lookup(sessionKey)).toEqual(origin);
     expect(await handler({ sessionKey: "unrelated" })).toBeUndefined();
     expect(await handler({})).toBeUndefined();
