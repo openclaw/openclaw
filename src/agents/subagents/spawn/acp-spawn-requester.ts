@@ -109,6 +109,7 @@ export async function resolveAcpSpawnRequesterState(params: {
       requesterAccountId: params.ctx.agentAccountId,
       requesterTo: requesterConversation.to,
       requesterThreadId: requesterConversation.threadId,
+      requesterChatType: params.ctx.currentChatType,
       requesterGroupSpace: params.ctx.agentGroupSpace,
       requesterMemberRoleIds: params.ctx.agentMemberRoleIds,
     }),

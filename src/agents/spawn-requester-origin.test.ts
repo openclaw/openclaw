@@ -35,6 +35,7 @@ function expectOrigin(params: Parameters<typeof resolve>[0], accountId: string) 
   expect(origin?.channel).toBe(params.requesterChannel);
   expect(origin?.accountId).toBe(accountId);
   expect(origin?.to).toBe(params.requesterTo);
+  expect(origin?.threadId).toBe(params.requesterThreadId);
 }
 
 describe("resolveRequesterOriginForChild", () => {
@@ -89,6 +90,24 @@ describe("resolveRequesterOriginForChild", () => {
         binding("matrix", "bot-alpha-wrong-kind", peer("@other-user:example.org")),
         binding("matrix", "bot-alpha-dm", peer("@other-user:example.org", "direct")),
       ],
+    },
+    {
+      name: "keeps the requester account with its direct-chat thread (Telegram private topic)",
+      requesterChannel: "telegram",
+      requesterTo: "123456789",
+      requesterThreadId: 42,
+      requesterChatType: "direct" as const,
+      expected: "bot-beta",
+      bindings: [binding("telegram", "bot-alpha-default")],
+    },
+    {
+      name: "rebinds a group thread to the target account",
+      requesterChannel: "telegram",
+      requesterTo: "-1001234567890",
+      requesterThreadId: 42,
+      requesterChatType: "group" as const,
+      expected: "bot-alpha-default",
+      bindings: [binding("telegram", "bot-alpha-default")],
     },
     {
       name: "preserves the caller account for same-agent subagent spawns",

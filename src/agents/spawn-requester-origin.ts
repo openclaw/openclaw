@@ -89,6 +89,7 @@ export function resolveRequesterOriginForChild(params: {
   requesterAccountId?: string;
   requesterTo?: string;
   requesterThreadId?: string | number;
+  requesterChatType?: ChatType;
   requesterGroupSpace?: string | null;
   requesterMemberRoleIds?: string[];
 }) {
@@ -97,11 +98,18 @@ export function resolveRequesterOriginForChild(params: {
     params.requesterTo,
   );
   const rawPeerIdAlias = params.requesterTo?.trim();
+  // A direct chat's thread (a Telegram private-chat topic) exists only for the
+  // account that holds the chat, so another account cannot address it: keep the
+  // requester's account paired with its thread.
+  const threadBoundToRequesterAccount =
+    params.requesterThreadId != null && params.requesterChatType === "direct";
   // Same-agent spawns must keep the caller's active inbound account, not
   // re-resolve via bindings that may select a different account for the same
   // agent/channel.
   const boundAccountId =
-    params.requesterChannel && params.targetAgentId !== params.requesterAgentId
+    params.requesterChannel &&
+    params.targetAgentId !== params.requesterAgentId &&
+    !threadBoundToRequesterAccount
       ? resolveFirstBoundAccountId({
           cfg: params.cfg,
           channelId: params.requesterChannel,
@@ -128,6 +136,7 @@ export type SpawnRequesterConversationSource = {
   currentMessagingTarget?: string;
   currentChannelId?: string;
   currentThreadTs?: string | number;
+  currentChatType?: ChatType;
   currentConversationOrigin?: McpCurrentConversationOrigin;
 };
 
