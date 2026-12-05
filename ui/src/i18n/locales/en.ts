@@ -36,6 +36,7 @@ type EnglishCatalog = TranslationMap & {
   mcpApp: TranslationMap;
   linkReader: TranslationMap;
   openclawId: TranslationMap;
+  accessPage: TranslationMap;
   agentTools: TranslationMap;
   githubPublication: TranslationMap & Record<"newAction" | "capacity", string>;
   githubConnections: TranslationMap & Record<"title" | "mine" | "system", string>;
@@ -1015,6 +1016,7 @@ const startupEnglish = {
     portals: "Portals",
     approvals: "Approvals",
     roles: "Roles",
+    access: "Remote access",
     workboard: "Workboard",
     worktrees: "Worktrees",
     projects: "Projects",
@@ -1026,7 +1028,7 @@ const startupEnglish = {
     cron: "Automations",
     skills: "Skills",
     plugins: "Plugins",
-    customize: "Customize",
+    clawhub: "ClawHub",
     skillWorkshop: "Skill workshop",
     devices: "Devices",
     templates: "Templates",
@@ -1386,9 +1388,9 @@ const startupEnglish = {
       copyCommandAria: "Copy command: {command}",
     },
   },
-  // The Inbox loader renders before its diagnostics catalog loads.
+  // The Notifications loader renders before its diagnostics catalog loads.
   attention: {
-    issues: "Inbox",
+    issues: "Notifications",
   },
   standingGrants: {},
   approvalHistory: {},
@@ -1723,6 +1725,7 @@ const startupEnglish = {
       panePosition: "Column {column}, row {row} ({pane})",
       dropSplit: "Split",
       dropOpenHere: "Open here",
+      dropReference: "Add to message",
     },
     sidebar: {
       mySessions: "My sessions",
@@ -1946,6 +1949,8 @@ const startupEnglish = {
   },
 
   openclawId: {},
+
+  accessPage: {},
 } satisfies TranslationMap;
 
 export const en: typeof startupEnglish & EnglishCatalog = startupEnglish;

@@ -29,9 +29,13 @@ function approvalInboxPanel(page: Page) {
 }
 const inlineApproval = (page: Page, id: string) =>
   page.locator(`.chat-inline-approval [data-approval-id="${id}"]`);
-async function openChat(options: Parameters<typeof installMockGateway>[1] = {}, mobile = false) {
+async function openChat(
+  options: Parameters<typeof installMockGateway>[1] = {},
+  mobile = false,
+  viewport = { height: 800, width: mobile ? 390 : 1200 },
+) {
   const context = await suite.newBrowserContext({
-    viewport: { height: 800, width: mobile ? 390 : 1200 },
+    viewport,
     hasTouch: mobile,
   });
   const page = await context.newPage();
@@ -194,6 +198,50 @@ suite.define(() => {
     await expect.poll(() => modal.getAttribute("data-approval-id")).toBe("approval-inline");
     await expect.poll(() => modal.getByRole("button", { name: /echo other/ }).count()).toBe(0);
     expect(await modal.locator(".exec-approval-source").count()).toBe(0);
+  });
+
+  it("keeps the selected command and decisions available while scrolling a dense phone queue", async () => {
+    const { page, gateway, request } = await openChat({}, true, { width: 390, height: 844 });
+    const command = "preview selected report";
+    await request("dense-active", command, 1_000);
+    for (let index = 1; index <= 22; index++) {
+      await request("dense-" + index, "preview queued report " + index, 1_000 + index);
+    }
+    await page
+      .locator('.agent-chat__mobile-approval [data-approval-id="dense-active"]')
+      .getByRole("button", { name: "22 more pending", exact: true })
+      .tap();
+    const card = page.locator("openclaw-exec-approval .exec-approval-card");
+    const selected = card.locator(".exec-approval-command");
+    const insideScrollViewport = await selected.evaluate((element) => {
+      const scrollRegion = element.closest(".exec-approval-modal-content")!;
+      const commandBounds = element.getBoundingClientRect();
+      const scrollBounds = scrollRegion.getBoundingClientRect();
+      return commandBounds.top >= scrollBounds.top && commandBounds.bottom <= scrollBounds.bottom;
+    });
+    expect(insideScrollViewport, "the selected command must not be vertically clipped").toBe(true);
+
+    const list = card.locator(".exec-approval-list");
+    const first = list.getByRole("button", { name: /preview queued report 1$/ });
+    const last = list.getByRole("button", { name: /preview queued report 22$/ });
+    await first.hover();
+    await page.mouse.wheel(0, 2_000);
+    const receivesPointer = (target: typeof first) =>
+      target.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return hit !== null && element.contains(hit);
+      });
+    await expect.poll(() => receivesPointer(last)).toBe(true);
+    expect(await list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    for (const label of ["Deny", "Always allow", "Allow once"]) {
+      expect(await receivesPointer(card.getByRole("button", { name: label, exact: true }))).toBe(
+        true,
+      );
+    }
+    await last.tap();
+    await expect.poll(() => selected.textContent()).toBe("preview queued report 22");
+    expect(await gateway.getRequests("approval.resolve")).toHaveLength(0);
   });
 
   it("distinguishes identically named requesters without deciding a sibling request", async () => {

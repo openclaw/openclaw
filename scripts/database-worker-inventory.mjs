@@ -3174,7 +3174,7 @@ const reviewedOperations = new Map([
         tier: "T3",
         operations: ["createUpdateRun"],
         evidence:
-          "Gateway server-methods/update.ts and update-startup-auto-run.ts use createUpdateRunAsync; update-run-mutation.worker.ts executes creation. Remaining native callers are update-command-run.ts and update-repair-command.ts. Legacy supersession remains an explicit CLI-only option.",
+          "Gateway server-methods/update-run.ts and update-startup-auto-run.ts use createUpdateRunAsync; update-run-mutation.worker.ts executes creation. Remaining native callers are update-command-run.ts and update-repair-command.ts. Legacy supersession remains an explicit CLI-only option.",
       },
       {
         tier: "T3",
@@ -3524,7 +3524,7 @@ const reviewedOperations = new Map([
         tier: "W",
         operations: ["mergeUserProfiles"],
         evidence:
-          "Only src/state/user-profile-writes.worker.ts:375,425,482 executes mergeUserProfiles.",
+          "Only src/state/user-profile-writes.worker.ts:453,505,562 and the OpenClaw ID placeholder fold in user-profile-openclaw-id.worker.ts:linkOpenClawIdUserProfile execute mergeUserProfiles.",
       },
     ],
   ],
@@ -3598,6 +3598,7 @@ const reviewedOperations = new Map([
   ],
 ]);
 const workerModules = new Set([
+  "src/state/user-profile-invite-placeholder.ts", // Runs only inside write transactions of user-profile-writes.worker.ts, worker-only user-profiles-merge.ts:mergeUserProfiles, and user-channel-identities.ts:linkUserChannelIdentity, which only user-channel-identities.worker.ts executes.
   "src/config/sessions/session-message-cut-in-place.kernel.ts", // session-message-cut.worker.ts owns both callers: commitSessionMessageCut installs the cut inside its write transaction, and preflightSessionMessageCut reads through session.messageCut.preflight. The remaining native caller in session-accessor.sqlite-message-cut.ts runs only when agent-database execution is unavailable (worker thread or unserved store) and passes its own handle.
   "src/config/sessions/session-transcript-active-path-repoint.ts", // Only session-message-cut-in-place.kernel.ts plans and applies the repoint, inside the message-cut write transaction; the full-rebuild owner shares its projection fact columns by type.
   "src/config/sessions/session-transcript-replay.kernel.ts", // Only session-history-read-operation.worker.ts and openclaw-agent-execution-transcript.worker.ts import and call this reader.

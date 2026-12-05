@@ -158,12 +158,14 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/e2e/qa-lab/runtime/system-agent-first-run-docker-client.ts!",
   // QA scenario YAML dispatches these scripts/tests by path rather than import.
   ...QA_SCENARIO_EXECUTION_ENTRIES,
+  // The channel video transcript test loads this plugin by directory.
+  "test/e2e/qa-lab/runtime/fixtures/channel-video-ingress/index.ts!",
   // The Voice Call QA scenario loads this fixture through a generated plugin directory.
   "test/e2e/qa-lab/runtime/fixtures/voice-call-runtime-plugin/index.js!",
   // The topology analyzer owns these as an intentionally self-contained graph.
   "test/fixtures/ts-topology/basic/**/*.{js,mjs,cjs,ts,tsx,mts,cts}!",
   // The focused Oxlint test invokes these deliberate violations by path.
-  "test/fixtures/oxlint-boundary-guards/*.ts!",
+  "test/fixtures/oxlint-boundary-guards/**/*.ts!",
   // The boundary test passes these files to Oxlint by path; remove with those cases.
   "test/fixtures/forced-process-exit.test-support.cjs!",
   "test/fixtures/oxlint-boundary-guards/forced-process-exit-violation.cjs!",

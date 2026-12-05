@@ -88,6 +88,8 @@ type WebMediaOptions = {
   localRoots?: readonly string[] | "any";
   /** Channel inbound attachment root patterns checked with inbound path policy semantics. */
   inboundRoots?: readonly string[];
+  /** Additional native-read confinement selected by the source owner. */
+  sourceRoot?: string;
   /** Caller already validated the local path (sandbox/other guards); requires readFile override. */
   sandboxValidated?: boolean;
   readFile?: OutboundMediaReadFile;
@@ -545,6 +547,7 @@ async function loadWebMediaInternal(
     workspaceDir,
     localRoots,
     inboundRoots,
+    sourceRoot,
     sandboxValidated = false,
     readFile: readFileOverride,
     hostReadCapability = false,
@@ -683,6 +686,7 @@ async function loadWebMediaInternal(
     try {
       data = await readLocalMediaFile(mediaUrl, localRoots, {
         ...(inboundRoots ? { inboundRoots } : {}),
+        ...(sourceRoot ? { sourceRoot } : {}),
         maxBytes: sourceReadCap,
       });
     } catch (err) {
@@ -812,4 +816,3 @@ export async function optimizeImageToJpeg(
 }
 
 export { optimizeImageToPng } from "./media-services.js";
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

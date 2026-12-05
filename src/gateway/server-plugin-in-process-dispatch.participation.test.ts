@@ -51,6 +51,9 @@ it("retains participant identity for delegated reads but refuses authority mutat
           },
         );
       await expect(call("config.get")).resolves.toEqual({ source: profileId });
+      for (const method of ["cron.list", "cron.add", "wake"]) {
+        await expect(call(method)).rejects.toThrow(/tool policy does not allow/i);
+      }
       for (const method of [
         "config.set",
         "config.apply",

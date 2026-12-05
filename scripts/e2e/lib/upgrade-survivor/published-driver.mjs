@@ -38,6 +38,7 @@ import {
   seedPublishedDriverSessionSources,
 } from "./published-driver-sqlite.mjs";
 import {
+  assertPublishedDriverResidentVerification,
   publishedDriverFixtureVersion,
   readPublishedDriverConfigBackup,
   withPublishedDriverUpdate,
@@ -642,6 +643,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     servingPackageRoot = reportsRun ? output("recorded-run").update.root : packageRoot;
     assert.deepEqual(readJson(path.join(servingPackageRoot, "dist/build-info.json")), build);
     if (reportsRun) {
+      assertPublishedDriverResidentVerification(recorded.verification, build);
       assert.equal(selectedPackageRelease?.leased, true, "Selected release is not serving");
       assert.deepEqual(readJson(path.join(packageRoot, "dist/build-info.json")), driverBuild);
     }
@@ -652,7 +654,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "Update status selected a different serving package root",
       );
     }
-    // d3942b513282: candidate compatibility for 2026.9.3-9.8 updaters, not this driver's cap.
+    // Candidate compatibility for 2026.9.3-9.8 updaters, not this driver's cap.
     const installedTree = await measureInstalledPackageTree(fs.realpathSync(servingPackageRoot));
     writeJson("installed-tree", {
       entries: installedTree.entries,

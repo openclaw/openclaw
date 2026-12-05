@@ -17,7 +17,7 @@ describe("withZalouserIngressTestQueue", () => {
       await withZalouserIngressTestQueue(async () => {
         // A processed inbound message opens the per-agent DB under the child state
         // dir; releasing its lease after env restoration would open a shared-state
-        // write transaction against this parent dir instead (PR #119809 review).
+        // write transaction against this parent dir instead.
         openOpenClawAgentDatabase({ agentId: "main" });
       });
       // With the correct close-before-restore order the parent state dir stays

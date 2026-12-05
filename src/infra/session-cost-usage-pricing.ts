@@ -5,6 +5,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { NormalizedUsage, UsageLike } from "../agents/usage.js";
 import { hasRecordedUsageCost, normalizeUsage } from "../agents/usage.js";
 import { isToolCallContentType } from "../chat/tool-content.js";
+import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activity.js";
 import type { CostBreakdown, ParsedTranscriptEntry } from "./session-cost-usage.types.js";
 
 const extractCostBreakdown = (usageRaw?: UsageLike): CostBreakdown | undefined => {
@@ -26,6 +27,15 @@ const extractCostBreakdown = (usageRaw?: UsageLike): CostBreakdown | undefined =
     cacheWrite: asFiniteNumber(cost.cacheWrite),
     totalOrigin: cost.totalOrigin === "provider-billed" ? cost.totalOrigin : undefined,
   };
+};
+
+/** Code Mode control calls run other tools; each inner call is counted as itself instead. */
+const isCodeModeControlCall = (name: string, args: unknown): boolean => {
+  const record = asOptionalObjectRecord(args);
+  return (
+    (name === "exec" && typeof record?.code === "string") ||
+    (name === "wait" && typeof record?.runId === "string")
+  );
 };
 
 const parseTimestamp = (entry: Record<string, unknown>): Date | undefined => {
@@ -56,6 +66,16 @@ export const parseUsageCostTranscriptRecord = (
   }
 
   const roleRaw = message.role;
+  if (roleRaw === "custom" && message.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE) {
+    const toolName = normalizeOptionalString(asOptionalObjectRecord(message.details)?.toolName);
+    return toolName
+      ? {
+          timestamp: parseTimestamp(entry),
+          toolNames: [toolName],
+          toolResultCounts: { total: 0, errors: 0 },
+        }
+      : null;
+  }
   const role = roleRaw === "user" || roleRaw === "assistant" ? roleRaw : undefined;
   const isStandaloneToolResult = roleRaw === "tool" || roleRaw === "toolResult";
   if (!role && !isStandaloneToolResult) {
@@ -100,7 +120,7 @@ export const parseUsageCostTranscriptRecord = (
         // Suppress only the first legacy mirror; repeated calls still count.
         if (name && name === unmatchedTopLevelName) {
           unmatchedTopLevelName = undefined;
-        } else if (name) {
+        } else if (name && !isCodeModeControlCall(name, block.arguments)) {
           toolNames.push(name);
         }
       } else if (type === "tool_result" || type === "tool_result_error") {

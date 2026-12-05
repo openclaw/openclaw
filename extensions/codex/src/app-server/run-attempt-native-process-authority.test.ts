@@ -343,7 +343,7 @@ async function fixture(options: { failSettlement?: boolean } = {}) {
         }),
       );
     }
-    const server = await sandboxExecServerRegistry.servers.get(sandbox.runtimeId);
+    const server = await sandboxExecServerRegistry.servers.get(sandbox);
     if (!server || "node" in server || !socket) {
       throw new Error("Expected the real local sandbox exec-server owner");
     }
@@ -362,7 +362,7 @@ async function fixture(options: { failSettlement?: boolean } = {}) {
         session_id: threadId,
         ...(nativeChild ? { agent_id: nativeChild.threadId } : {}),
         turn_id: commandTurnId,
-        tool_name: "exec_command",
+        tool_name: "Bash",
         tool_use_id: itemId,
         tool_input: { command: "qualification-task-owned-process" },
       },
@@ -625,12 +625,13 @@ describe("native background process source authority", () => {
     );
   });
 
-  it("sole sandbox lease normal completion settles its task-owned process", async () => {
+  it("normal completion retains its confirmed background process until settlement", async () => {
     await using f = await fixture();
     const staff = await f.begin("maintainer");
     expect(staff.terminal.alive).toBe(true);
     expect(readAttemptTerminal(await staff.complete()).aborted).toBe(false);
-    await staff.terminal.settled;
+    expect(staff.terminal.alive).toBe(true);
+    await f.settleBackgroundProcess(staff.terminal);
     expect(staff.terminal.alive).toBe(false);
     expect(f.terminated).toEqual([]);
   });

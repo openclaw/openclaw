@@ -1,5 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { For, Show, createMemo } from "solid-js";
+import { For, Show, createMemo, onSettled } from "solid-js";
 import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import { AgentIdentityAvatar } from "../../../components/solid/identity-avatar.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
@@ -98,6 +98,15 @@ export type PositionRailViewParams = {
 
 /** Presentation only; the rail owner manages windowing, interaction, and DOM lifetime. */
 export function ChatPositionRailView(props: PositionRailViewParams) {
+  let scroller!: HTMLDivElement;
+  onSettled(() => {
+    // The first rail model can still be staged when the DOM ref runs.
+    props.bindScroller(scroller);
+    const stopInput = ["wheel", "touchstart", "touchmove"].map((type) =>
+      listen(scroller, type, props.stopScrollInput, { passive: true }),
+    );
+    return () => stopInput.forEach((stop) => stop());
+  });
   const assistantLabel = createMemo(
     () => props.assistant?.name.trim() || t("chat.thread.positionAssistantMessage"),
   );
@@ -218,16 +227,7 @@ export function ChatPositionRailView(props: PositionRailViewParams) {
     >
       <div class="chat-position-rail__track">
         <div
-          ref={[
-            elementRef((element: HTMLDivElement) => {
-              props.bindScroller(element);
-              // Stop touch input here, before the transcript's native history listeners.
-              const stopInput = ["wheel", "touchstart", "touchmove"].map((type) =>
-                listen(element, type, props.stopScrollInput, { passive: true }),
-              );
-              return () => stopInput.forEach((stop) => stop());
-            }),
-          ]}
+          ref={(element) => (scroller = element)}
           class="chat-position-rail__marks"
           role="list"
           aria-label={t("chat.thread.positionRail")}

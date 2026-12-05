@@ -1434,4 +1434,3 @@ async function runModelsStatusCommand(
 export async function modelsStatusCommand(opts: ModelsStatusOptions, runtime: RuntimeEnv) {
   await runModelCatalogReadCommand((signal) => runModelsStatusCommand(opts, runtime, signal));
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

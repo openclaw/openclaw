@@ -263,9 +263,9 @@ export function observeTranscriptOffset(
   const publishReaderIntent = (towardEnd?: boolean) => {
     owner.endAnchor.clear();
     owner.onReaderScroll(towardEnd);
-    // Downward input at the physical end need not emit another offset event.
+    // Native movement may precede wheel delivery; capture the return even without another offset.
     if (towardEnd && owner.canFollowEnd()) {
-      owner.endAnchor.capture(element);
+      owner.endAnchor.capture(element, CHAT_TRANSCRIPT_END_THRESHOLD_PX);
     }
   };
   const settleMessageReveal = () => {
@@ -370,9 +370,10 @@ export function observeTranscriptOffset(
     const programmatic = owner.isProgrammaticScroll();
     // The follow threshold releases pane policy before a command's last pixels settle.
     const readerDelta = programmatic || owner.state.scrollCommand !== null ? 0 : delta;
-    const reachedRecordedEnd = owner.endAnchor.isRecordedEnd(offset);
+    const tolerance = inputGesture && delta > 0 ? CHAT_TRANSCRIPT_END_THRESHOLD_PX : 1;
+    const reachedRecordedEnd = owner.endAnchor.isRecordedEnd(offset, tolerance);
     // Capture arrival before the new window can grow the native extent.
-    const atEnd = owner.endAnchor.recordViewport(element);
+    const atEnd = owner.endAnchor.recordViewport(element, tolerance);
     if (delta !== 0 && !programmatic) {
       if (inputGesture) {
         owner.state.nativeInputActive = true;
@@ -382,7 +383,7 @@ export function observeTranscriptOffset(
         owner.onReaderScroll(true);
       }
       if (delta > 0 && owner.canFollowEnd()) {
-        owner.endAnchor.capture(element);
+        owner.endAnchor.captureRecordedOffset(atEnd);
       } else {
         owner.endAnchor.clear();
       }

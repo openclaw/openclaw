@@ -53,8 +53,7 @@ type RunwayUploadContext = {
 
 const VEO_MODELS = new Set(["veo3.1", "veo3.1_fast", "veo3"]);
 const VEO_31_DURATION_SECONDS = new Set([4, 6, 8]);
-const TEXT_ONLY_MODELS = new Set(["gen4.5", ...VEO_MODELS]);
-const IMAGE_MODELS = new Set(["gen4.5", "gen4_turbo", ...VEO_MODELS]);
+const IMAGE_MODELS = ["gen4.5", "gen4_turbo", ...VEO_MODELS];
 const VIDEO_EDIT_MODEL = "aleph2";
 const VEO_IMAGE_SIZES = new Set(["1280:720", "720:1280", "1080:1920", "1920:1080"]);
 const RUNWAY_EDIT_ASPECT_RATIOS = ["1:1", "16:9", "9:16", "3:4", "4:3", "21:9"] as const;
@@ -238,13 +237,6 @@ async function buildCreateBody(
     throw new Error("Runway text-to-video currently supports only 16:9 or 9:16 output ratios.");
   }
   const imageToVideo = endpoint === "/v1/image_to_video";
-  const models = imageToVideo ? IMAGE_MODELS : TEXT_ONLY_MODELS;
-  const mode = imageToVideo ? "image-to-video" : "text-to-video";
-  if (!models.has(model)) {
-    throw new Error(
-      `Runway ${mode} does not support model ${model}. Use one of: ${[...models].join(", ")}.`,
-    );
-  }
   if (imageToVideo && VEO_MODELS.has(model) && !VEO_IMAGE_SIZES.has(ratio)) {
     throw new Error(`Runway ${model} image-to-video supports only 16:9 or 9:16 output ratios.`);
   }

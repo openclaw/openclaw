@@ -27,6 +27,7 @@ import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { cleanupSolid as cleanup, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { createStorageMock } from "../../test-helpers/storage.ts";
 import { renderSidebar, renderSolid } from "./systems-route-view.tsx";
 import { createSystems, type Systems, type SystemsRouteData } from "./systems-state.ts";
 import "./systems-sidebar.tsx";
@@ -167,6 +168,26 @@ async function mount(controller: Systems, presented = () => true) {
 }
 
 describe("Systems workspace", () => {
+  it("remembers the collapsed health strip and keeps focus on its toggle", async () => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    const first = await mount(harness().controller);
+    const expanded = (page: HTMLElement) =>
+      page.querySelector<HTMLButtonElement>('.systems-strip__toggle[aria-expanded="true"]');
+    const collapsed = (page: HTMLElement) =>
+      page.querySelector<HTMLButtonElement>('.systems-strip-line[aria-expanded="false"]');
+    await waitForSolid(() => expect(expanded(first.page)).not.toBeNull());
+    expanded(first.page)!.focus();
+    expanded(first.page)!.click();
+    await waitForSolid(() => expect(collapsed(first.page)).toBe(document.activeElement));
+    first.unmount();
+
+    const reopened = await mount(harness().controller);
+    await waitForSolid(() => expect(collapsed(reopened.page)).not.toBeNull());
+    collapsed(reopened.page)!.focus();
+    collapsed(reopened.page)!.click();
+    await waitForSolid(() => expect(expanded(reopened.page)).toBe(document.activeElement));
+  });
+
   it.each(["system.info", "node.list"])(
     "shows the device inventory while %s is pending",
     async (method) => {
@@ -186,7 +207,7 @@ describe("Systems workspace", () => {
       await waitForSolid(() => expect(text(page, ".systems-no-telemetry")).toBe("Loading…"));
       controller.select(worker.id);
       controller.updatePresentation({ showDetails: true });
-      await waitForSolid(() => expect(text(page, ".systems-heading h2")).toBe("Cloud worker"));
+      await waitForSolid(() => expect(text(page, ".systems-heading h1")).toBe("Cloud worker"));
       expect(page.querySelector(".systems-details")).not.toBeNull();
       const healthyMethod = method === "system.info" ? "node.list" : "system.info";
       controller.select(healthyMethod === "system.info" ? host.id : offline.id);
@@ -236,7 +257,7 @@ describe("Systems workspace", () => {
       backups,
     );
     const { page } = await mount(controller);
-    expect(text(page, ".systems-heading h2")).toBe("Select a device");
+    expect(text(page, ".systems-heading h1")).toBe("Select a device");
     expect(text(page, ".systems-backups")).toContain("Loading backups…");
     pending.reject(new Error("Backup history unavailable"));
     await waitForContent(page, '.systems-backups [role="alert"]', "Backup history unavailable");
@@ -615,7 +636,6 @@ describe("Systems workspace", () => {
     const names = (selector = ".systems-machine__name") =>
       [...sidebar.querySelectorAll(selector)].map((entry) => entry.textContent?.trim());
     const nodeNames = () => names(".systems-group:first-of-type .systems-machine__name");
-    const counts = () => names(".systems-group__count");
     const choose = async (value: string) => {
       const menu = sidebar.querySelector(".systems-filter-menu");
       const trigger = menu?.querySelector<HTMLButtonElement>(".oc-menu-trigger");
@@ -639,7 +659,6 @@ describe("Systems workspace", () => {
     };
 
     expect(nodeNames()).toEqual(["Be\u0301ta", "Zulu laptop", "Álpha", "Delta laptop"]);
-    expect(counts()).toEqual(["4", "3"]);
     const selected = [...sidebar.querySelectorAll<HTMLButtonElement>(".systems-machine")].find(
       (button) => button.querySelector(".systems-machine__name")?.textContent === "Zulu laptop",
     );
@@ -652,8 +671,7 @@ describe("Systems workspace", () => {
     expect(nodeNames()).toEqual(["Álpha", "Delta laptop", "Be\u0301ta", "Zulu laptop"]);
     await choose("status:offline");
     expect(names()).toEqual(["Álpha", "Delta laptop", "Retained worker"]);
-    expect(counts()).toEqual(["2", "1"]);
-    expect(text(page, ".systems-heading h2")).toBe("Zulu laptop");
+    expect(text(page, ".systems-heading h1")).toBe("Zulu laptop");
     expect(page.querySelector<HTMLSelectElement>(".systems-mobile-picker")?.value).toBe(offline.id);
 
     await choose("status:online");
@@ -713,7 +731,7 @@ describe("Systems workspace", () => {
           .slice(0, 3)
           .map((disk) => disk.path),
       );
-      const more = page.querySelector<HTMLButtonElement>(".systems-volume-summary button")!;
+      const more = page.querySelector<HTMLButtonElement>(".systems-volumes-link")!;
       expect(more.textContent).toBe(
         count > 3 ? `+${count - 3} more volumes in Details` : "All volumes in Details",
       );

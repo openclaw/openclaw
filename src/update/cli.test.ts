@@ -3,7 +3,9 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { validateUpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
+import * as terminal from "../cli/terminal-interactivity.js";
 import type * as UpdateCliShared from "../cli/update-cli/shared.js";
+import * as prompts from "../commands/configure.shared.js";
 import type * as ConfigMutate from "../config/mutate.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
@@ -630,6 +632,23 @@ it.each([true, false])(
   },
 );
 
+it("offers recovery before exiting a failed interactive tagged update", async () => {
+  const reason = "database-schema-preflight";
+  prepareReply.mockResolvedValueOnce({
+    status: "failed",
+    reason,
+    message: reason,
+    record: createUpdateRunRecordFixture(gatewayRunId, { status: "failed", reason }),
+  });
+  vi.spyOn(terminal, "isTerminalInteractive").mockReturnValue(true);
+  vi.spyOn(prompts, "select").mockResolvedValueOnce("report").mockResolvedValue("dismiss");
+  vi.spyOn(prompts, "confirm").mockResolvedValue(false);
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  await runReleaseUpdateCli({ json: false, restart: true, runningRoot: root, tag: VERSION });
+  expect(log).toHaveBeenCalledWith(expect.stringContaining(`Reason code: ${reason}`));
+  expect(process.exitCode).toBe(1);
+});
+
 it.each([undefined, "beta"] as const)(
   "preserves a one-off package tag with saved channel %s",
   async (storedChannel) => {
@@ -702,6 +721,16 @@ it("does not claim consent was applied when the replacement Gateway still lacks 
   );
   expect(sent).toEqual([{}]);
   expect(prepared).toEqual([]);
+});
+
+it("keeps a global package inside a Git prefix on the package update path", async () => {
+  const pkg = path.join(root, "lib", "node_modules", "openclaw");
+  await fs.mkdir(pkg, { recursive: true });
+  await fs.writeFile(path.join(pkg, "package.json"), '{"name":"openclaw"}');
+  expect(await installationIdentity.detectUpdateInstall(pkg)).toEqual({ kind: "package" });
+  expect(await installationIdentity.resolveUpdateInstallationIdentity(pkg)).toEqual({
+    packageRoot: await fs.realpath(pkg),
+  });
 });
 
 it("refuses --no-restart from another checkout before preparation or creating a trial", async () => {

@@ -189,7 +189,7 @@ export function collectAllLiveTestFiles(repoRoot = process.cwd()) {
       .filter((file) => file.endsWith(LIVE_TEST_SUFFIX));
   return (
     files
-      // This operator-selected catalog probe explicitly refuses CI (#187509).
+      // This operator-selected catalog probe explicitly refuses CI.
       .filter((file) => file !== "src/gateway/gateway-thinking-probe.live.test.ts")
       .toSorted((a, b) => a.localeCompare(b))
   );

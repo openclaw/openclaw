@@ -308,9 +308,6 @@ pre-commit run zizmor --all-files
 
 ## Surface ratchets
 
-Release branches keep line limits non-blocking and skip line-count ratchets, except explicit pruning.
-Oxlint emits line-limit warnings rather than disabling the rules, so existing
-size suppressions remain valid while unused non-size suppressions still fail.
 Size, length, count, and measured performance limits are errors locally and
 warnings in GitHub Actions. `scripts/lib/check-limits.mts` owns this decision
 using GitHub's `GITHUB_ACTIONS=true` signal. `CI=1` alone does not soften checks:
@@ -318,33 +315,12 @@ local test runners and delegated local checks also set it. Each CI violation
 emits a file-associated GitHub warning at column zero and a job-summary entry.
 Docker proof wrappers carry the signal and relay their summaries to the runner.
 
-Oxlint keeps configured line caps and exclusions: 700 counted lines for ordinary
-TypeScript, 800 for JavaScript modules, and 1,000 for tests, with the existing
-explicit overrides. Standalone local lint reports errors. In `check:changed`,
-lint reports `max-lines` errors for selected changed files and warnings for
-untouched files included by a broader lint lane. The broad scan still reports
-semantic errors everywhere it runs. Empty or oversized change scopes, changes to
-lint configuration or dependencies, and configurations with inherited limits
-keep strict local enforcement. CI uses a temporary configuration that changes
-only enabled size-rule severity to warning. SwiftLint likewise
-reports native length, nesting, complexity, and count limits as CI warnings;
-semantic lint errors remain blocking.
-
-`pnpm check`, `pnpm check:changed`, and `pnpm check:line-cap-ratchet --base <commit>`
-reject new over-cap files and growth above inherited over-cap debt locally. The
-PR `checks-fast-baseline-ratchets` job reports this growth as warnings. Renames
-compare against the old path; unchanged or shrinking over-cap files pass the
-ratchet. Measurement uses oxlint's actual caps and comment/blank-line exclusions
-and neutralizes suppression directives only in temporary measurement copies.
-Current files are measured first; historical source and rename detection are
-needed only for files that still exceed their cap, avoiding unused blob downloads
-in partial clones.
-Main-push CI does not run the PR growth comparison; ordinary lint still reports
-all unsuppressed over-cap files.
+SwiftLint reports native character-length, nesting, complexity, and count limits
+as CI warnings; semantic lint errors remain blocking.
 
 `pnpm check:baseline-ratchets --base <commit> --no-merge-base` runs the CI
 ratchets in two managed child slots, retaining all results after ordinary
-failures. `RATCHET_PR_HEAD_SHA` adds the existing PR-only line-cap comparison.
+failures.
 One slot runs the database-worker inventory, the database-dialect ratchet and
 the Plugin SDK surface budget in sequence, so their large TypeScript snapshots
 never overlap. The other slot runs smaller checks, including the Plugin SDK
@@ -369,40 +345,12 @@ branches keyed on a provider id, model id, API name or URL in `src/agents`,
 behavior as model compat in the owning plugin instead. Its per-file allowlist
 may only shrink; after removing branches, run the checker with `--prune`.
 
-<a id="test-line-budget" />
-
-`pnpm check:test-lines-ratchet` measures this change's net test-line delta
-between its comparison base and head. Other changes' growth never counts. A
-change may add up to 400 net test lines without a record. Above that, add a
-`config/test-lines-allocations/<change>.txt` record that covers the excess and
-explain its necessity in the PR. Each record contains one non-negative integer,
-with optional `#` comments. Only records that this change adds or raises give
-credit; merged records have no further effect and can be deleted at any time.
-On failure, the checker prints the net count, the allowance, the credit and the
-lines to remove or allocate.
-
-The checker counts literal newline bytes, like `wc -l`, in
-`*.test.{ts,tsx,mts,mjs,js,cjs}`, `*.test-support.ts`,
-`*test-helpers*`, and `**/test-support/**`. Locally it compares against the
-merge base with `origin/main`; `--staged` compares the index with `HEAD`. Pull
-request CI compares the merge tree with its first parent; a `main` push compares
-with the previous tip, so one push of several squash commits counts their sum.
-Release branches skip the check.
-
-The max-lines suppression inventory and the environment-variable count budget
-must describe the tree, and that check blocks in GitHub Actions as well as
-locally: an unlisted suppression, a stale inventory entry, or an `OPENCLAW_*`
-count that differs from the budget fails everywhere. Warning-only drift on
-`main` would otherwise fail every later local check for unrelated branches.
-Growth of either inventory relative to the merge base follows the severity
-policy above. A renamed suppressed file moves its inventory entry. After removing
-a suppression, remove its stale entry from `config/max-lines-baseline.txt`, or
-run `pnpm check:max-lines-ratchet --prune`. Keep the inventory shrinking;
-warning status does not authorize new suppressions or higher caps. The
-environment budget counts distinct `OPENCLAW_*` names in production `src/`,
-`packages/`, and `extensions/` source, excluding tests and QA Lab. Update
-`config/env-var-count-budget.txt` in the change that adds or removes a name;
-raising it needs owner approval.
+The environment-variable budget counts distinct `OPENCLAW_*` names in authored
+production source under `src/`, `packages/`, and `extensions/`, excluding tests
+and QA Lab. If the count differs from `config/env-var-count-budget.txt`, the
+check fails both locally and in GitHub Actions. Update the budget in the same
+change that adds or removes a name. A repository maintainer can approve an
+increase; growth relative to the comparison base follows the severity policy above.
 
 The policy also covers numeric bundle, declaration, package, startup memory,
 CPU, timing, and test-root budgets. Measurements and thresholds are unchanged.
@@ -549,9 +497,9 @@ deadline override.
 Sanitized AWS runs set `CRABBOX_ENV_ALLOW=CI`, pass
 `--no-hydrate`, and use a fresh temporary remote `HOME`; this prevents the repo
 `OPENCLAW_*` allowlist and existing auth profiles from reaching untrusted code.
-They use a newly warmed lease dedicated to that untrusted source, never a
-trusted or previously hydrated lease. Launch an installed trusted Crabbox
-binary from a clean trusted `main` checkout and fetch only the remote PR with
+Follow the [untrusted AWS build warmup](/reference/test/remote-proof#untrusted-aws-builds)
+for a lease dedicated to that source, never a trusted or previously hydrated lease.
+Run the installed trusted Crabbox binary from clean `main` to fetch the remote PR with
 `--fresh-pr`; never execute the untrusted checkout's wrapper or config locally.
 Unset `CRABBOX_AWS_INSTANCE_PROFILE` and stop unless resolved
 `aws.instanceProfile` is empty. Before any install/test, use trusted
@@ -784,8 +732,8 @@ mismatched tree, or silently switch providers.
 Untrusted contributor/fork code must use
 `CRABBOX_ENV_ALLOW=CI`, `--provider aws --no-hydrate`, and a fresh
 temporary remote `HOME` for every command; install dependencies inside that
-sanitized command before testing. Reuse only a newly warmed lease dedicated to
-the same untrusted source; never a trusted or previously hydrated lease. Never
+sanitized command before testing. Follow the [AWS build warmup](/reference/test/remote-proof#untrusted-aws-builds);
+reuse only its dedicated lease for the same untrusted source. Never
 execute the untrusted checkout's wrapper or config locally: launch the installed
 trusted Crabbox binary from clean trusted `main` and pass `--fresh-pr` on every
 run. Keep `CRABBOX_AWS_INSTANCE_PROFILE` unset, reject a non-empty resolved

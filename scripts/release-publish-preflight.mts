@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { checkFinalReleaseNotes } from "./check-release-notes-range.mts";
 import { normalizePublicationIntent } from "./full-release-publication-contract.mjs";
 import {
   fetchNpmRegistryPackumentWithRetry,
@@ -53,6 +54,7 @@ import { validateRetiredLineReason } from "./lib/release-version.mjs";
 import { verifyReleasePreflightToolingIdentity } from "./npm-preflight-tooling-identity.mjs";
 import { validateNpmPublishBoundary } from "./openclaw-npm-extended-stable-release.mjs";
 import { verifyOpenClawNpmResumeRun } from "./openclaw-npm-resume-run.mts";
+import { findPickFollowUps, formatPickFollowUps } from "./release-backport-companions.mjs";
 import { authenticateFullReleaseValidationEvidence } from "./validate-full-release-validation-evidence.mjs";
 
 type PreflightContext = {
@@ -270,7 +272,54 @@ export async function runReleasePublishPreflight(
       }),
     );
   }
+  const notesToolingRoot = fileURLToPath(new URL("../", import.meta.url));
+  const pinnedNotesRoot =
+    toolingSha &&
+    execFileSync("git", ["-C", notesToolingRoot, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim() === toolingSha
+      ? notesToolingRoot
+      : undefined;
   if (sourceSha) {
+    try {
+      const main = requirePreflightRecord(api("git/ref/heads/main"), "main");
+      const tip = requirePreflightRecord(main.object, "main commit").sha;
+      if (typeof tip !== "string" || !SHA.test(tip)) {
+        throw new Error("Could not pin main for the release pick check.");
+      }
+      const report = findPickFollowUps({ candidate: sourceSha, scanEnd: tip });
+      rows.push({
+        id: "release.pick-follow-ups",
+        status: report.blocked ? (options.tag.includes("-beta.") ? "WARN" : "FAIL") : "PASS",
+        message: formatPickFollowUps(report),
+        remediation: report.blocked
+          ? "Carry the correction or reassess it against the candidate and record the decision on the release line."
+          : "",
+      });
+    } catch (error) {
+      rows.push({
+        id: "release.pick-follow-ups",
+        status: "FAIL",
+        message: error instanceof Error ? error.message : String(error),
+        remediation:
+          "Fetch the candidate and current main with their history, then repeat preflight.",
+      });
+    }
+    if (options.publishOpenclawNpm !== false) {
+      await check(
+        "release.notes-range",
+        "Release notes cover the final code.",
+        "Refresh the notes and contribution record at the final code SHA.",
+        () =>
+          checkFinalReleaseNotes({
+            rootDir: process.cwd(),
+            repository: options.repo,
+            tag: options.tag,
+            targetSha: sourceSha,
+            toolingRoot: pinnedNotesRoot,
+          }),
+      );
+    }
     await check(
       "release.source-lineage",
       "Release source is reachable from a trusted release branch.",
@@ -539,6 +588,18 @@ export async function runReleasePublishPreflight(
             if (typeof version !== "string") {
               throw new Error(`openclaw@${options.npmDistTag} is missing.`);
             }
+            if (options.publishOpenclawNpm !== false && options.npmDistTag === "latest") {
+              const { checkPublishedStableCarry } =
+                await import("./check-release-stable-carry.mts");
+              checkPublishedStableCarry(
+                manifest,
+                options.tag,
+                sourceSha,
+                `v${version}`,
+                process.cwd(),
+                pinnedNotesRoot,
+              );
+            }
             return validatePublishPreflightNpm(
               {
                 repo: options.repo,
@@ -574,6 +635,7 @@ export async function runReleasePublishPreflight(
             tag: options.tag,
             sourceSha,
             toolingSha,
+            toolingRoot: pinnedNotesRoot,
             retiredLineReason: options.retiredLinePublicationReason,
             // Only successful full-evidence npm admission can report build-only.
             dependencyEvidenceRequired: npmEvidence?.buildOnly !== true,
@@ -650,6 +712,7 @@ export async function runReleasePublishPreflight(
           tag: options.tag,
           sourceSha,
           attempt,
+          toolingRoot: pinnedNotesRoot,
           runId: options.fullReleaseValidationRunId,
           runGh,
         }),

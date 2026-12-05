@@ -85,6 +85,7 @@ let missing = 0;
       join(consumerRoot, "index.ts"),
       `import { buildChannelConfigSchema, DmPolicySchema } from "openclaw/plugin-sdk/channel-config-schema";
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/core";
+import { resolveThinkingDefault } from "openclaw/plugin-sdk/agent-runtime";
 import type { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import type {
   EmbeddingBatchChunk,
@@ -92,6 +93,11 @@ import type {
   EmbeddingProviderBatchRuntime,
 } from "openclaw/plugin-sdk/embedding-provider-runtime-contract";
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
+import type {
+  ProviderPlugin,
+  ProviderModelProfileClassesContext,
+  ProviderModelProfileExtraParamsContext,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { identityEntryAuthenticationClassifier, meetsIdentifierAuthentication } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import type {
   ChannelIngressIdentitySubjectInput,
@@ -110,6 +116,16 @@ import type { ClientOptions as PublishedClientOptions, WebSocket as PublishedWeb
 import { WebSocket, type ClientOptions } from "openclaw/plugin-sdk/websocket-runtime";
 import { z } from "zod";
 ${privateRuntimeConsumers}
+
+// Installed declarations must expose both optional hooks with their public contexts.
+type ProfilePolicy = Pick<ProviderPlugin, "resolveModelProfileClasses" | "prepareModelProfileExtraParams">;
+const noProfilePolicy: ProfilePolicy = {};
+const profilePolicy: ProfilePolicy = {
+  resolveModelProfileClasses: (ctx: ProviderModelProfileClassesContext) => ctx.classes,
+  prepareModelProfileExtraParams: (ctx: ProviderModelProfileExtraParamsContext) => ({ ...ctx.extraParams }),
+};
+void noProfilePolicy;
+void profilePolicy;
 
 type RequireNever<T extends never> = T;
 type RequireTrue<T extends true> = T;
@@ -183,6 +199,31 @@ type AckOptionsUnchanged = RequireTrue<Equal<NonNullable<Parameters<QueueOwner["
   suppressCompletionReceipt?: boolean;
   expectedPlatformSendAttemptId?: string | null;
 }>>;
+
+// The shipped thinking resolver accepts named catalog rows and public resolver options.
+type ThinkingDefaultParams = Parameters<typeof resolveThinkingDefault>[0];
+type ThinkingDefaultCatalogNameUnchanged = RequireTrue<
+  Equal<NonNullable<ThinkingDefaultParams["catalog"]>[number]["name"], string>
+>;
+type PreparedThinkingProfileIsPrivate = RequireNever<
+  Extract<keyof ThinkingDefaultParams, "preparedModelProfile">
+>;
+resolveThinkingDefault({
+  cfg: {},
+  provider: "fixture-provider",
+  model: "fixture-model",
+  catalog: [{
+    provider: "fixture-provider",
+    id: "fixture-model",
+    name: "Fixture Model",
+    reasoning: true,
+  }],
+  agentId: "fixture-agent",
+  agentRuntime: "openclaw",
+  withoutAgentThinkingDefault: true,
+  providerPolicySource: "active",
+  catalogResolver: ({ provider, model }) => provider && model ? { provider, id: model } : undefined,
+});
 
 // Compile-only consumers retain the WebSocket contract shipped in v2026.9.6.
 type WebSocketOptionsUnchanged = RequireTrue<Equal<ClientOptions, PublishedClientOptions>>;

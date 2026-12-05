@@ -291,8 +291,11 @@ The lifecycle owner closes its read scope and drains accepted writes before
 retiring the store.
 
 Session-entry and transcript readers resolve read scopes without loading synchronous
-writer admission. A passive process-local borrower owner shares already admitted
-handles, failure visibility, pins, and idle activity with the writable lifecycle.
+writer admission. For ordinary reads inside an active matching read scope, the reader
+owns its scoped read-only connection (including source checks, validation, and cleanup)
+and does not borrow a process-held writable handle. Outside a matching scope, a passive
+process-local borrower owner shares already admitted handles, failure visibility, pins,
+and idle activity with the writable lifecycle.
 The writable lifecycle alone opens and publishes those handles and owns leases,
 migrations, timers, and closure. Borrowers prevent idle eviction; explicit disposal
 can still close the connection and invalidate its claims immediately. Maintenance

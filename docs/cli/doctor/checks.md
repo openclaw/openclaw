@@ -90,6 +90,8 @@ An enabled install policy is informational. Static policy configuration errors o
 
 ## Session state and cron
 
+- When moving a session between stores, `doctor --fix` leaves both copies in place if it cannot read a saved input result it needs to compare. It repairs unrelated sessions before reporting that the repair is incomplete.
+
 - `doctor --fix` removes obsolete usage-cost cache rows under its database maintenance ownership. Current usage caches, refresh locks, and session history are preserved; clean stores do not produce native-owner warnings.
 - State integrity checks detect orphan transcript files in the sessions directory. Archiving them as `.deleted.<timestamp>` requires interactive confirmation; `--fix`, `--yes`, and headless runs leave them in place.
 - Doctor scans historical `~/.openclaw/cron/jobs.json` stores and previously configured legacy store locations for old cron job shapes, imports jobs and quarantine records into SQLite, and archives the migrated JSON files.

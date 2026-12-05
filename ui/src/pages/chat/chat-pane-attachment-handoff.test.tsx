@@ -242,12 +242,6 @@ describe("cross-region Home composer ownership", () => {
     const caret = {
       selectionStart: 0,
       selectionEnd: 0,
-      altKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      shiftKey: false,
-      isComposing: false,
-      keyCode: 0,
     };
     handleChatInputHistoryKey(dock.current, { ...caret, key: "ArrowUp" });
     dock.view.presented = false;

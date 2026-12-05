@@ -5,6 +5,7 @@ import {
   isCodexAppServerLiveThreadClaimed,
   protectCodexAppServerLiveThread,
 } from "./client-runtime.js";
+import { resolveCodexNativeExecutionPolicy } from "./native-execution-policy.js";
 import { isJsonObject } from "./protocol.js";
 import { sessionBindingIdentity, type CodexAppServerThreadBinding } from "./session-binding.js";
 import {
@@ -31,7 +32,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const safeDeny = { pluginHarnessToolPolicySafeDeniedTools: ["image_generate"] };
 const resumed = (threadId: string) => ({ threadId, lifecycle: { action: "resumed" } });
 
-async function createFixture(rejectStartNumber?: number) {
+async function createFixture(rejectStartNumber?: number, initialParams: Partial<Attempt> = {}) {
   const tempDir = tempDirs.make("openclaw-codex-restricted-continuation-");
   resetCodexTestBindingStore();
   const workspaceDir = path.join(tempDir, "workspace");
@@ -39,6 +40,7 @@ async function createFixture(rejectStartNumber?: number) {
   attempt.disableTools = false;
   attempt.pluginHarnessToolPolicyRestricted = true;
   attempt.pluginHarnessToolPolicyScope = "conversation";
+  Object.assign(attempt, initialParams);
   let starts = 0;
   const fixture = await createLeasedCodexLifecycleHarness({
     agentDir: path.join(tempDir, "agent"),
@@ -121,6 +123,51 @@ async function createFixture(rejectStartNumber?: number) {
 afterEach(() => {
   resetThreadLifecycleTestFixtures();
   vi.restoreAllMocks();
+});
+
+it.each(["warm", "cold"] as const)("persists and reuses a %s hidden leaf thread", async (mode) => {
+  const sessionKey = "agent:main:subagent:leaf";
+  const config = { agents: { defaults: { subagents: { maxSpawnDepth: 1 } } } };
+  const { read, idle, start, calls } = await createFixture(undefined, {
+    sessionKey,
+    config,
+    delegationCapability: "full",
+    pluginHarnessToolPolicyRestricted: false,
+    pluginHarnessToolPolicySafeDeniedTools: ["sessions_spawn", "subagents"],
+  });
+  const nativeExecutionPolicy = resolveCodexNativeExecutionPolicy({
+    sessionKey,
+    config,
+    sessionEntry: { sessionId: "session-1", updatedAt: 1, spawnDepth: 1 },
+    sandboxAvailable: false,
+  });
+  const options = { nativeCodeModeEnabled: true, nativeExecutionPolicy };
+  const first = await start({}, options);
+  expect(first.lifecycle.preserveExistingBinding).toBeUndefined();
+  expect(read()?.threadId).toBe(first.threadId);
+  expect(calls("thread/start")[0]?.[1]).toMatchObject({
+    config: {
+      "agents.enabled": false,
+      "features.multi_agent": false,
+      "features.multi_agent_v2": false,
+    },
+  });
+  await idle(first, mode);
+  const next = await start({ runId: "leaf-followup" }, options);
+  expect(next).toMatchObject(resumed(first.threadId));
+  expect(next.lifecycle.preserveExistingBinding).toBeUndefined();
+  expect(read()?.threadId).toBe(first.threadId);
+  expect(calls("thread/start")).toHaveLength(1);
+  if (mode === "cold") {
+    expect(calls("thread/resume")[0]?.[1]).toMatchObject({
+      config: {
+        "agents.enabled": false,
+        "features.multi_agent": false,
+        "features.multi_agent_v2": false,
+      },
+    });
+  }
+  await next.liveThreadOwnership?.release(next.threadId);
 });
 
 it.each([

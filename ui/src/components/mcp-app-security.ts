@@ -14,13 +14,10 @@ import {
 export {
   MCP_APP_CONTEXT_EVENT,
   MCP_APP_FILE_OPEN_EVENT,
-  MCP_APP_MESSAGE_EVENT,
-  WIDGET_PROMPT_EVENT,
   type McpAppContextEventDetail,
   type McpAppContextState,
   type McpAppFileOpenEventDetail,
   type McpAppMessageEventDetail,
-  type WidgetPromptEventDetail,
 } from "./mcp-app-pane-events.ts";
 
 type McpAppHostCapabilities = ConstructorParameters<typeof AppBridge>[2];
@@ -37,6 +34,31 @@ const WIDGET_PROMPT_RATE_WINDOW_MS = 60_000;
 const WIDGET_PROMPT_RATE_MAX = 10;
 const WIDGET_PROMPT_RATE_KEYS_MAX = 100;
 const widgetPromptTimestampsByKey = new Map<string, number[]>();
+
+// Mirrors the Gateway's chat-input sanitizer (src/gateway/chat-input-sanitize.ts):
+// the same C0 controls it strips server-side (NUL is rejected outright there).
+// Stripping them here before the command heuristic keeps client and server in
+// agreement about what the first character is, and cannot remove meaningful
+// content the server would preserve. Tab/LF/CR survive, as on the server.
+// Built at runtime for the same reason as the server's copy: the source stays
+// free of literal control characters and the no-control-regex rule, which
+// guards against accidental control matching, cannot statically detect them.
+const WIDGET_DISALLOWED_CONTROL_RANGE = `${String.fromCharCode(0x00)}-${String.fromCharCode(0x08)}${String.fromCharCode(0x0b)}${String.fromCharCode(0x0c)}${String.fromCharCode(0x0e)}-${String.fromCharCode(0x1f)}${String.fromCharCode(0x7f)}`;
+const WIDGET_DISALLOWED_CONTROL_RE = new RegExp(`[${WIDGET_DISALLOWED_CONTROL_RANGE}]`, "gu");
+
+/** Normalize agent-authored prompt text with the server's control-character rules. */
+function normalizeWidgetPromptText(raw: string): string {
+  return raw.replace(WIDGET_DISALLOWED_CONTROL_RE, "").trim();
+}
+
+// Conversational text only: neither a leading slash or bang, nor any line that
+// starts with one, may pass. Checking every line (not only the first character)
+// matches how the server parses directives out of multi-line command input.
+function hasWidgetCommandHeuristic(text: string): boolean {
+  return text
+    .split("\n")
+    .some((line) => line.trimStart().startsWith("/") || line.trimStart().startsWith("!"));
+}
 
 export function allowWidgetPrompt(key: string, nowMs: number): boolean {
   const cutoff = nowMs - WIDGET_PROMPT_RATE_WINDOW_MS;
@@ -82,12 +104,11 @@ export async function dispatchWidgetPrompt(
   confirmPrompt?: (text: string) => boolean | Promise<boolean>,
   isCurrent?: () => boolean,
 ): Promise<boolean> {
-  const text = typeof raw === "string" ? raw.trim() : "";
+  const text = typeof raw === "string" ? normalizeWidgetPromptText(raw) : "";
   if (
     !text ||
     text.length > WIDGET_PROMPT_MAX_CHARS ||
-    text.startsWith("/") ||
-    text.startsWith("!") ||
+    hasWidgetCommandHeuristic(text) ||
     !isWidgetFrameInteractable(frame) ||
     !allowWidgetPrompt(rateKey, Date.now())
   ) {
@@ -104,7 +125,7 @@ export async function dispatchWidgetPrompt(
     new CustomEvent<WidgetPromptEventDetail>(WIDGET_PROMPT_EVENT, {
       bubbles: true,
       composed: true,
-      detail: { text },
+      detail: { text, widgetPrompt: true },
     }),
   );
   return true;
@@ -192,7 +213,9 @@ export async function dispatchMcpAppMessage(
     return false;
   }
   // Commands are host actions, never an untrusted App's conversational shortcut.
-  if (/^[!/]/u.test(mcpAppMessageText(params.content).trimStart())) {
+  // Normalize with the server's control rules first: an invisible control character
+  // must not hide a directive from this check (or from the confirmation preview).
+  if (hasWidgetCommandHeuristic(normalizeWidgetPromptText(mcpAppMessageText(params.content)))) {
     return false;
   }
   const preview = params.content

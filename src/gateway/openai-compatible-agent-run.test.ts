@@ -610,6 +610,15 @@ describe("OpenAI-compatible agent error envelopes", () => {
       "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
       "CERT_REVOKED",
     ],
+    [
+      new FailoverError("The svc server stopped during startup (exit code 1).", {
+        reason: "route_unavailable",
+        code: "local_service_failed",
+      }),
+      503,
+      "The svc server stopped during startup (exit code 1).",
+      "local_service_failed",
+    ],
     [AbortSignal.abort().reason, 500, "agent run was cancelled", undefined],
     [
       new FailoverError("This operation was aborted", { reason: "timeout" }),

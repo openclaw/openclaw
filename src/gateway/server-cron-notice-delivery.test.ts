@@ -29,16 +29,17 @@ installRequesterCronAuthorityTestHooks();
 const NOTICE = '⚠️ Automation "Health check" was auto-disabled: proof notice.';
 
 async function shownNoticeRoles(
+  sessionKey: string = SESSION,
   noticeTail = "was auto-disabled: proof notice.",
 ): Promise<unknown[]> {
   const generation = await captureSessionGeneration({
     config: getRuntimeConfigSnapshot()!,
     agentId: "main",
-    sessionKey: SESSION,
+    sessionKey,
   });
   const entries = await readVisibleSessionTranscriptMessageEntries({
     agentId: "main",
-    sessionKey: SESSION,
+    sessionKey,
     sessionId: generation?.sessionId ?? SESSION_ID,
     ...(generation ? { storePath: generation.storePath } : {}),
   });
@@ -114,7 +115,7 @@ it.each(["session replaced", "job removed"] as const)(
       }
       const notice = `Cron stale-target proof: ${change}.`;
       const outcome = await enqueueNotice(notice);
-      expect(await shownNoticeRoles(notice)).toEqual([]);
+      expect(await shownNoticeRoles(SESSION, notice)).toEqual([]);
       expect(outcome).toMatchObject({ ok: false });
       expect(peekSystemEvents(SESSION)).not.toContain(notice);
     } finally {
@@ -122,3 +123,32 @@ it.each(["session replaced", "job removed"] as const)(
     }
   },
 );
+
+it("declines the private notice and repair turn when the recorded conversation now resolves elsewhere", async () => {
+  setRuntimeConfigSnapshot({ session: { scope: "global" } });
+  const sessionKey = "agent:main:main";
+  for (const key of [sessionKey, "global"]) {
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey: key },
+      { sessionId: key === sessionKey ? "recorded" : "rebound", updatedAt: 1 },
+    );
+  }
+  const resolver = createGatewayCronTargetResolver(process.env, { warn: vi.fn() });
+  const handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
+  try {
+    expect(
+      await resolver.enqueueSessionEvent(NOTICE, {
+        jobId: "watcher",
+        agentId: "main",
+        sessionKey,
+        deliver: false,
+        requireExactSessionKey: true,
+      }),
+    ).toMatchObject({ ok: false });
+    expect(await shownNoticeRoles(sessionKey)).toEqual([]);
+    expect(await shownNoticeRoles("global")).toEqual([]);
+    expect(handoff).not.toHaveBeenCalled();
+  } finally {
+    handoff.mockRestore();
+  }
+});

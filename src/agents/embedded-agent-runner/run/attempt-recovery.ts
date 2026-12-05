@@ -47,7 +47,10 @@ import type { prepareAndDispatchEmbeddedRunAttempt } from "./run-attempt-dispatc
 import type { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import { isEmbeddedRunTerminalInterrupted, isEmbeddedRunTimeoutFinal } from "./terminal-outcome.js";
-import { recoverEmbeddedRunTimeout } from "./timeout-context-recovery.js";
+import {
+  MAX_TIMEOUT_COMPACTION_ATTEMPTS,
+  recoverEmbeddedRunTimeout,
+} from "./timeout-context-recovery.js";
 
 type PreparedRuntime = Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
 type Dispatch = Awaited<ReturnType<typeof prepareAndDispatchEmbeddedRunAttempt>>;
@@ -392,9 +395,8 @@ export async function recoverEmbeddedRunAttempt(input: {
       provider: preparedRuntime.provider,
       model: preparedRuntime.modelId,
       authProfileId: runtime.lastProfileId,
-      authProfileIdSource: params.authProfileBinding
-        ? (params.authProfileIdSource ?? "auto")
-        : runtime.lastProfileId && runtime.lastProfileId === preparedRuntime.lockedProfileId
+      authProfileIdSource:
+        runtime.lastProfileId && runtime.lastProfileId === preparedRuntime.lockedProfileId
           ? "user"
           : "auto",
     },
@@ -428,21 +430,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     prepareCompactedTranscriptRetry: sessionPromptState.prepareCompactedTranscriptRetry,
     usageAccumulator: input.usageAccumulator,
   };
-  if (
-    (currentAttemptReplaySafe || canContinueSettledMidTurnOverflow) &&
-    (await recoverEmbeddedRunTimeout({
-      ...commonRecoveryInput,
-      timedOut,
-      signalOwnedInterruption,
-      timedOutDuringCompaction,
-      timedOutDuringToolExecution,
-      timedOutByRunBudget,
-      lastRunPromptUsage: input.lastRunPromptUsage,
-    }))
-  ) {
-    recordRecoveryDecision("accepted", "timeout_recovery");
-    return retry();
-  }
   const emitRetryStatus = async ({
     attempt: retryAttempt,
     maxRetries,
@@ -476,6 +463,27 @@ export async function recoverEmbeddedRunAttempt(input: {
     emitAgentEvent({ runId: params.runId, sessionKey: params.sessionKey, ...event });
     await params.onAgentEvent?.(event);
   };
+  if (
+    (currentAttemptReplaySafe || canContinueSettledMidTurnOverflow) &&
+    (await recoverEmbeddedRunTimeout({
+      ...commonRecoveryInput,
+      timedOut,
+      signalOwnedInterruption,
+      timedOutDuringCompaction,
+      timedOutDuringToolExecution,
+      timedOutByRunBudget,
+      lastRunPromptUsage: input.lastRunPromptUsage,
+    }))
+  ) {
+    recordRecoveryDecision("accepted", "timeout_recovery");
+    await emitRetryStatus({
+      attempt: input.contextRecoveryState.timeoutCompactionAttempts,
+      maxRetries: MAX_TIMEOUT_COMPACTION_ATTEMPTS,
+      delayMs: 0,
+      reason: "timeout",
+    });
+    return retry();
+  }
   // The failed call never ran. Resume from the settled batch, not the original
   // prompt, so a new model response can finish the task without repeating tools.
   if (
@@ -607,6 +615,7 @@ export async function recoverEmbeddedRunAttempt(input: {
 
   const overflowRecovery = await recoverEmbeddedRunOverflow({
     ...commonRecoveryInput,
+    requestModel: preparedRuntime.model,
     aborted,
     signalOwnedInterruption,
     promptError,

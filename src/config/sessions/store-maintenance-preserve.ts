@@ -86,6 +86,7 @@ export function collectActiveSessionWorkAdmissionKeys(params: {
 export async function prepareSessionMaintenancePreservation(
   storePath: string,
   options: { native?: boolean; env?: NodeJS.ProcessEnv } = {},
+  storePaths: Iterable<string> = [storePath],
 ): Promise<PreparedSessionMaintenancePreservation> {
   const target = resolveExplicitIncognitoAgentSqliteTarget(storePath, { env: options.env });
   const env = target?.env ?? options.env;
@@ -144,12 +145,20 @@ export async function prepareSessionMaintenancePreservation(
         addSessionMaintenancePreserveKeys(keys, values);
       }
       assertProvidersCurrent();
+      const work = new Set<string>();
+      const lifecycle = new Set<string>();
+      for (const scope of storePaths) {
+        for (const id of collectSessionControllerTargets(undefined, scope).get(scope) ?? []) {
+          work.add(id);
+        }
+        for (const id of collectSessionMutationIdentities(scope)) {
+          lifecycle.add(id);
+        }
+      }
       return {
         providerKeys: [...keys].toSorted(),
-        workIdentities: [
-          ...(collectSessionControllerTargets(undefined, storePath).get(storePath) ?? []),
-        ].toSorted(),
-        lifecycleIdentities: collectSessionMutationIdentities(storePath),
+        workIdentities: [...work].toSorted(),
+        lifecycleIdentities: [...lifecycle].toSorted(),
         ...(archivingDeferred ? { archivingDeferred: true as const } : {}),
       };
     };

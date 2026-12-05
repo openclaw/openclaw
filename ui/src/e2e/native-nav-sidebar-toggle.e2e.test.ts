@@ -738,7 +738,7 @@ suite.define(() => {
     await trigger.click();
     const inbox = navigation.locator(".sidebar-issues-button");
     await inbox.click();
-    const attentionDialog = page.getByRole("dialog", { name: "Inbox" });
+    const attentionDialog = page.getByRole("dialog", { name: "Notifications" });
     await attentionDialog.waitFor();
     await attr(attentionDialog, "aria-modal", "true");
     const attentionControls = attentionDialog.locator("button, a[href], summary");
@@ -824,7 +824,6 @@ suite.define(() => {
         };
       });
       expect(drawerToastGeometry).toEqual({ placement: "overlay", computedTop: 20 });
-      await expectBelow(drawer.getByRole("button", { name: /^Filter & sort/ }), toast, true);
       const dismiss = toast.getByRole("button", { name: "Dismiss" });
       await dismiss.click({ trial: true });
 

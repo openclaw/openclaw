@@ -60,9 +60,6 @@ fixture or emulator limitation. Add another comparison only for a materially
 different effect. Videos and larger galleries are optional supplements, not
 extra work required by this standard.
 
-The annotated-only presentation in [#199217](https://github.com/openclaw/openclaw/pull/199217)
-illustrates why explanation and clean inspection should both remain available.
-
 ## Upload and delivery
 
 - Read only for authorized, inspected, sanitized capture publication.
@@ -106,9 +103,7 @@ cannot show whether the failure, empty result, or wait is understandable.
 
 The human-readable-errors workshop found a loading message presented as an empty
 state and status examples teaching ellipses rather than showing the actual wait.
-The source example was [the progress-wait message at a564030](https://github.com/openclaw/openclaw/blob/a564030a2b6ea08a2198a16d6865f1d9928dd496/ui/src/i18n/locales/en-session-progress.ts#L19).
 Text that says an agent may still be working is not proof of an empty result.
-The screenshot-only review gap is also illustrated by [#199217](https://github.com/openclaw/openclaw/pull/199217).
 
 ## Screenshot completion gate
 

@@ -274,6 +274,9 @@ export function planCronJobMutation(
         throw new Error("plugin command jobs can only be disabled or removed, not edited");
       }
       nextJob = cloneCronJobForMutation(previousJob);
+      if (options.adoptPersonalOwner) {
+        nextJob.owner = options.adoptPersonalOwner;
+      }
       applyJobPatch(nextJob, mutation.patch, { ...validation, scheduleValidationNowMs: now });
       if (options.bindSourceConversation) {
         assertCronBindApplies(previousJob, options.bindSourceConversation);
@@ -302,6 +305,7 @@ export function planCronJobMutation(
           "trigger" in mutation.patch ||
           "pacing" in mutation.patch,
         scheduleChanged: mutation.patch.schedule !== undefined,
+        disableRequested: mutation.patch.enabled === false,
         explicitTriggerState: mutation.patch.state,
         streamRestartExhaustedRequested: mutation.patch.state?.streamRestartExhausted === true,
         isJobActive: () => previousJob?.state.runningAtMs !== undefined,
@@ -318,10 +322,13 @@ export function planCronJobMutation(
       next.jobs = next.jobs.map((job) => (job.id === nextJob.id ? nextJob : job));
       return plan;
     }
-    // Declarative re-registration is not a fresh authorization of an existing account.
-    if (options.inferenceBinding && (!previousJob || mutation.kind === "update")) {
-      nextJob.inferenceBinding = options.inferenceBinding;
-    } else if (mutation.kind === "update" && options.inferenceBinding === null) {
+    // An explicit model or agent choice, or a cleared reminder account, replaces an older pin.
+    if (
+      mutation.kind === "update" &&
+      (options.inferenceBinding === null ||
+        Object.hasOwn(mutation.patch, "agentId") ||
+        (mutation.patch.payload && Object.hasOwn(mutation.patch.payload, "model")))
+    ) {
       delete nextJob.inferenceBinding;
     }
     const explicitlyMutatesToolsAllow =
@@ -335,11 +342,12 @@ export function planCronJobMutation(
       runtimeAuthority: options.runtimeAuthority,
       explicitlyMutatesToolsAllow,
     });
-    // Neither an ordinary edit nor an app-only recovery flag proves fresh inference consent.
-    // Capture is admitted and rechecked by the caller's existing mutation commit guard.
+    // A transferred job stays held until this request captures a fresh operator source (an
+    // owner or admin reauthorization) or native runtime authority. An ordinary edit, or one
+    // that keeps or retains the job's stored source, does not clear it.
     if (
       mutation.kind === "update" &&
-      (options.runtimeAuthority || options.inferenceBinding !== undefined)
+      (options.runtimeAuthority || (options.operatorSource && options.operatorSourceCaptured))
     ) {
       delete nextJob.ownerTransferPending;
     }
@@ -349,7 +357,6 @@ export function planCronJobMutation(
     }
     if (
       nextJob.payload.kind !== "systemEvent" ||
-      nextJob.inferenceBinding ||
       nextJob.runtimeAuthority ||
       nextJob.runtimeAuthorityRecoveryRequired
     ) {
@@ -368,18 +375,23 @@ export function planCronJobMutation(
       reauthorizeCallerOrigin: mutation.kind === "update" && explicitlyMutatesToolsAllow,
     });
     resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
-    reconcileCronOperatorSource({
-      job: nextJob,
-      previousJob,
-      captured: options.operatorSource,
-      requestedExecutionRevision,
-      capturedExecutionRevision:
-        mutation.kind === "add"
-          ? resolveCronOperatorExecutionRevision(nextJob)
-          : options.operatorSourceExecutionRevision,
-      defaultAgentId,
-    });
-    if (previousJob && nextJob.ownerProfileId !== previousJob.ownerProfileId) {
+    if (!options.requireOwnerReauthorization) {
+      reconcileCronOperatorSource({
+        job: nextJob,
+        previousJob,
+        captured: options.operatorSource,
+        requestedExecutionRevision,
+        capturedExecutionRevision:
+          mutation.kind === "add"
+            ? resolveCronOperatorExecutionRevision(nextJob)
+            : options.operatorSourceExecutionRevision,
+        defaultAgentId,
+      });
+    }
+    if (
+      options.requireOwnerReauthorization ||
+      (previousJob && nextJob.ownerProfileId !== previousJob.ownerProfileId)
+    ) {
       retireTransferredCronAuthority(nextJob);
     }
     // An incomplete old OCID row must not lose its last source marker through a payload edit.

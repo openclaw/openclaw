@@ -3,14 +3,11 @@ import {
   executeExistingOpenClawStateRead,
   isArtifactPreservingStateRead,
   withArtifactPreservingStateReads,
-  withExistingOpenClawStateDatabaseReadOnly,
 } from "../state/openclaw-state-db-readonly.js";
-import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
-import {
-  readRemoteModelCatalogInDatabase,
-  type RemoteModelCatalogSnapshot,
-  type RemoteModelCatalogStoreRow,
+import type {
+  RemoteModelCatalogSnapshot,
+  RemoteModelCatalogStoreRow,
 } from "./remote-store.read.worker.js";
 
 export type { RemoteModelCatalogSnapshot } from "./remote-store.read.worker.js";
@@ -26,16 +23,6 @@ const snapshots = new WeakMap<
     { row: RemoteModelCatalogStoreRow | undefined }
   >
 >();
-
-/** Synchronous boot snapshot capture and offline inspection only; refreshes use the worker. */
-export function readRemoteModelCatalog(
-  options: OpenClawStateDatabaseOptions = {},
-): RemoteModelCatalogStoreRow | undefined {
-  return withExistingOpenClawStateDatabaseReadOnly(
-    ({ db }) => readRemoteModelCatalogInDatabase(db),
-    options,
-  );
-}
 
 /** Read through the existing shared-state owner, retaining the originally selected store. */
 export async function readRemoteModelCatalogAsync(
