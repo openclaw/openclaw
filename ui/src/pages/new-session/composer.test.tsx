@@ -246,14 +246,12 @@ describe("new-session composer keyboard submission", () => {
       const textarea = getComposerTextarea(composer);
       textarea.setSelectionRange(1, 1);
       textarea.dispatchEvent(new Event("select", { bubbles: true }));
-      await waitForFast(() =>
-        expect(request).toHaveBeenCalledWith("commands.list", {
-          agentId: "writer",
-          ...(commandProjectId ? { projectId: commandProjectId } : {}),
-          includeArgs: true,
-          scope: "text",
-        }),
-      );
+      expect(request).toHaveBeenCalledWith("commands.list", {
+        agentId: "writer",
+        ...(commandProjectId ? { projectId: commandProjectId } : {}),
+        includeArgs: true,
+        scope: "text",
+      });
       if (owner === "agent") {
         view.rerenderForAgent("reviewer");
       } else if (owner === "project") {
@@ -291,15 +289,13 @@ describe("new-session composer keyboard submission", () => {
     });
     const textarea = getComposerTextarea(composer);
     typeDraft(textarea, "/");
-    await waitForFast(() =>
-      expect(request).toHaveBeenLastCalledWith(
-        "commands.list",
-        expect.objectContaining({ projectId: "project-alpha" }),
-      ),
+    expect(request).toHaveBeenLastCalledWith(
+      "commands.list",
+      expect.objectContaining({ projectId: "project-alpha" }),
     );
     rerenderForProject("project-beta");
     typeDraft(textarea, "/");
-    await waitForFast(() => expect(request).toHaveBeenCalledTimes(2));
+    expect(request).toHaveBeenCalledTimes(2);
     expect(request).toHaveBeenLastCalledWith(
       "commands.list",
       expect.objectContaining({ projectId: "project-beta" }),
