@@ -45,7 +45,7 @@ const enMcpApp = {
       gatewayUnavailable: "Couldn’t connect this app. Reconnect and try again.",
       mountUnavailable: "Couldn’t load this app. Relaunch it and try again.",
       sandboxTimedOut: "This app took too long to load. Try again.",
-      sandboxUnavailable: "Couldn’t load this app. Relaunch it and try again.",
+      sandboxUnavailable: "The app’s display frame wasn’t available.",
       initializationTimedOut: "This app took too long to load. Try again.",
       requestFailed: "Couldn’t complete this app request. Try again.",
       unsupportedResources: "This app returned a resource list OpenClaw can’t read.",
