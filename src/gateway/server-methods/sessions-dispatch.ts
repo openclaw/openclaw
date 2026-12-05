@@ -436,6 +436,11 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
           respondWorkerDispatchError(error, respond);
           return;
         }
+        // The repository's default profile can be a paired device too.
+        if (entry.sandbox === "required" && isPairedDeviceProfile(cfg, dispatchTarget?.profileId)) {
+          respondInvalidWorkerSession(respond, REQUIRED_SANDBOX_DEVICE_ERROR);
+          return;
+        }
       }
       if (!dispatchTarget) {
         respondInvalidWorkerSession(respond, "worker dispatch target is missing");

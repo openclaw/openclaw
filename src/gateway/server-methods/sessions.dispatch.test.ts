@@ -969,6 +969,28 @@ describe("required-sandbox placement", () => {
       expect(dispatch).not.toHaveBeenCalled();
     },
   );
+  it("refuses a repository default profile on a paired device", async () => {
+    useWorktreeSession({ sandbox: "required" }, "/repo/worktree");
+    mocks.runCommandWithTimeout.mockResolvedValue({
+      code: 0,
+      stdout: "https://github.com/acme/app.git\n",
+      stderr: "",
+    });
+    const dispatch = vi.fn();
+    const respond = await invoke(
+      dispatchContext(dispatch, {
+        getRuntimeConfig: () => ({
+          cloudWorkers: {
+            ...getRuntimeConfig().cloudWorkers,
+            projectProfiles: { "github.com/acme/app": "paired" },
+          },
+        }),
+      } as never),
+      {},
+    );
+    expectDispatchError(respond, expect.stringContaining("requires a sandbox"));
+    expect(dispatch).not.toHaveBeenCalled();
+  });
   it.each([
     { kind: "device" as const, deviceId: "device-1" },
     { kind: "profile" as const, profileId: "paired" },
