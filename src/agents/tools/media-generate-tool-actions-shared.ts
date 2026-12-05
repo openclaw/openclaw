@@ -208,7 +208,27 @@ export async function createMediaGenerateProviderListActionResult<
         provider.capabilitiesByModel && Object.hasOwn(provider.capabilitiesByModel, entry.model),
       );
       if (!hasCatalogOverride && !hasCapabilitiesOverride) {
-        return [];
+        // A live catalog carries each model's own declaration, and generation resolves
+        // that model per model, so a model whose mode set is narrower than the printed
+        // union must be named: requests for a dropped mode are refused outright instead
+        // of degrading. Other per-model differences already surface as explicit runtime
+        // errors, and repeating every live declaration would push the later providers of
+        // this list past the per-tool-result text budget.
+        const declaresModel = entry.source === "live" && Boolean(entry.capabilities);
+        if (!declaresModel) {
+          return [];
+        }
+        const modelModes = params.listModes({
+          ...provider,
+          capabilities: entry.capabilities ?? provider.capabilities,
+          capabilitiesByModel: undefined,
+        });
+        if (modelModes.join("/") === details.modes.join("/")) {
+          return [];
+        }
+        return [
+          `  model ${entry.model}: modes=${modelModes.length > 0 ? modelModes.join("/") : "none"}`,
+        ];
       }
       const modelProvider = {
         ...provider,

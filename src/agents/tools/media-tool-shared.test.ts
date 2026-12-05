@@ -12,6 +12,10 @@ import { getMediaDir } from "../../media/store.js";
 import * as capabilityProviderRuntime from "../../plugins/capability-provider-runtime.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import type {
+  VideoGenerationMode,
+  VideoGenerationProviderCapabilities,
+} from "../../video-generation/types.js";
 import { createSandboxFsBridge } from "../sandbox/fs-bridge.js";
 import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
 import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
@@ -385,5 +389,108 @@ describe("action=list with a provider live catalog", () => {
     expect(fallback.details.providers).toEqual([
       expect.objectContaining({ models: ["example/image"], complete: false }),
     ]);
+  });
+});
+
+describe("action=list with a live video catalog that declares per-model capabilities", () => {
+  const union: VideoGenerationProviderCapabilities = {
+    generate: { maxVideos: 1, maxDurationSeconds: 8 },
+    imageToVideo: { enabled: true, maxVideos: 1, maxInputImages: 4, maxDurationSeconds: 8 },
+    videoToVideo: { enabled: false },
+  };
+  const referenceless: VideoGenerationProviderCapabilities = {
+    generate: { maxVideos: 1, maxDurationSeconds: 8 },
+    imageToVideo: { enabled: false, maxVideos: 1, maxDurationSeconds: 8 },
+    videoToVideo: { enabled: false },
+  };
+  const narrowerNumbers: VideoGenerationProviderCapabilities = {
+    generate: { maxVideos: 1, maxDurationSeconds: 5 },
+    imageToVideo: { enabled: true, maxVideos: 1, maxInputImages: 1, maxDurationSeconds: 5 },
+    videoToVideo: { enabled: false },
+  };
+  const listModes = (provider: {
+    capabilities: VideoGenerationProviderCapabilities;
+  }): VideoGenerationMode[] =>
+    provider.capabilities.imageToVideo?.enabled ? ["generate", "imageToVideo"] : ["generate"];
+  const summarizeCapabilities = (
+    provider: { capabilities: VideoGenerationProviderCapabilities },
+    options?: { modes?: readonly string[]; includeModes?: boolean },
+  ) => {
+    const supportedModes = options?.modes ?? listModes(provider);
+    const active = [
+      provider.capabilities.generate,
+      supportedModes.includes("imageToVideo") && provider.capabilities.imageToVideo?.enabled
+        ? provider.capabilities.imageToVideo
+        : undefined,
+    ].filter((entry) => entry !== undefined);
+    const maxInputImages = active
+      .map((entry) => entry.maxInputImages)
+      .find((value) => typeof value === "number");
+    return [
+      options?.includeModes !== false && supportedModes.length > 0
+        ? `modes=${supportedModes.join("/")}`
+        : null,
+      maxInputImages ? `maxInputImages=${maxInputImages}` : null,
+    ]
+      .filter(Boolean)
+      .join(", ");
+  };
+  const liveCatalog = vi.fn();
+  const registry = {
+    modelCatalogProviders: [
+      { provider: { provider: "openrouter", kinds: ["video_generation"], liveCatalog } },
+    ],
+  } as unknown as PluginRegistry; // Only the catalog hooks are read.
+
+  const list = (
+    models: Array<{ model: string; capabilities: VideoGenerationProviderCapabilities }>,
+  ) => {
+    liveCatalog.mockResolvedValue(
+      models.map((entry) => ({
+        kind: "video_generation",
+        provider: "openrouter",
+        model: entry.model,
+        source: "live",
+        capabilities: entry.capabilities,
+      })),
+    );
+    return createMediaGenerateProviderListActionResult({
+      kind: "video_generation",
+      emptyText: "none",
+      cfg: {
+        models: {
+          providers: {
+            openrouter: { baseUrl: "https://example.test", apiKey: "sk-or-test", models: [] },
+          },
+        },
+      }, // pragma: allowlist secret
+      providers: [{ id: "openrouter", capabilities: union }],
+      listModes,
+      summarizeCapabilities,
+    });
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it("keeps the model-visible list in step with what the runtime resolves per model", async () => {
+    vi.spyOn(capabilityProviderRuntime, "resolvePluginCapabilityProviders").mockImplementation(
+      (_params, onSelectedRegistry) => {
+        onSelectedRegistry?.(registry);
+        return [];
+      },
+    );
+    const result = await list([
+      { model: "vid/same-as-provider", capabilities: union },
+      { model: "vid/fewer-images", capabilities: narrowerNumbers },
+      { model: "vid/no-reference", capabilities: referenceless },
+    ]);
+    const text = result.content[0]?.text ?? "";
+    // The provider line stays the union; a live model that repeats its mode set adds
+    // nothing, and the per-model numbers would crowd the later providers out of the cap.
+    expect(text).toContain("  capabilities: modes=generate/imageToVideo, maxInputImages=4");
+    expect(text).not.toContain("  model vid/same-as-provider:");
+    expect(text).not.toContain("  model vid/fewer-images:");
+    // A live model that drops the mode itself must be visible to the model, because the
+    // runtime refuses the reference for it instead of silently dropping it.
+    expect(text).toContain("  model vid/no-reference: modes=generate");
   });
 });
