@@ -305,8 +305,15 @@ export const PluginCatalogEntrySchema = closedObject({
   removable: Type.Optional(Type.Boolean()),
 });
 
-/** Empty request payload for the cold plugin catalog. */
-export const PluginsListParamsSchema = closedObject({});
+/** Omit projection for the full inventory. */
+export const PluginsListParamsSchema = closedObject({
+  projection: Type.Optional(Type.Literal("names")),
+});
+
+/** The ordered names from the same installed and curated catalog. */
+export const PluginsListNamesResultSchema = closedObject({
+  plugins: Type.Array(closedObject({ name: Type.String() })),
+});
 
 /** Installed and curated plugin catalog visible to the current gateway client. */
 export const PluginsListResultSchema = closedObject({

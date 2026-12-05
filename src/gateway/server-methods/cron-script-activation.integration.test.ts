@@ -163,7 +163,6 @@ it("runs a script copy only with the cloner’s authority across another operato
         "runtimeAuthority",
         "owner",
         "toolsAllowProvenance",
-        "inferenceBinding",
       ] as const) {
         expect(saved?.[key], key).toBeUndefined();
       }

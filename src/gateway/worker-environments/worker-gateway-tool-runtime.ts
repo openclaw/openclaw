@@ -4,6 +4,7 @@ import {
   isWorkerGatewayToolFrameWithinBudget,
   WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE,
+  WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE,
   WorkerToolSurfaceSchema,
   type WorkerGatewayToolInvokeResult,
   type WorkerGatewayToolUpdateFrame,
@@ -11,8 +12,16 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { formatToolArgumentErrors } from "../../../packages/llm-core/src/validation.js";
-import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
-import { getAgentToolExecutionLocation } from "../../agents/agent-tool-metadata.js";
+import {
+  gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
+  markAgentToolExecutionUnavailable,
+} from "../../agents/agent-tool-availability.js";
+import {
+  bindAgentToolExecutionLocation,
+  copyAgentToolMetadata,
+  getAgentToolExecutionLocation,
+} from "../../agents/agent-tool-metadata.js";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../agents/harness/tool-surface-bridge.js";
 import { consumeMcpCodeModeGuestResult } from "../../agents/mcp-content.js";
@@ -84,15 +93,35 @@ export function createWorkerGatewayToolRuntime(params: {
         additionalInheritedToolNames.map((name) => ({ name })),
         toolsAllow,
       ).map((tool) => tool.name);
+      // Prompt-hook restrictions gate execution and keep the session's definitions; a
+      // refused tool answers at the Gateway, never at the placement.
       const callableNames = new Set<string>();
+      const refusedIds = new Set<string>();
       for (const [id, tool] of handles) {
         if (!allowed.has(tool.name)) {
-          handles.delete(id);
+          refusedIds.add(id);
+          // Refuse whatever the handle was: an unavailable tool can still run part of its work.
+          const refused = markAgentToolExecutionUnavailable(
+            copyAgentToolMetadata(
+              tool,
+              gateAgentToolExecution(
+                tool,
+                `${tool.name} is outside the tools this run allows. Do not retry ${tool.name}.`,
+              ),
+            ),
+          );
+          // The refusal answers at the Gateway, whatever the tool's own placement.
+          bindAgentToolExecutionLocation(refused, { kind: "gateway" });
+          handles.set(id, refused);
         } else if (isAgentToolExecutionAvailable(tool)) {
           callableNames.add(tool.name);
         }
       }
-      preparedSurface.tools = preparedSurface.tools.filter((tool) => handles.has(tool.id));
+      for (const tool of preparedSurface.tools) {
+        if (refusedIds.has(tool.id)) {
+          tool.execution = "gateway";
+        }
+      }
       modelTools = undefined;
       return [...callableNames];
     },
@@ -113,13 +142,20 @@ export function createWorkerGatewayToolRuntime(params: {
         .then(({ tools, policy, presentation, additionalInheritedToolNames: names = [] }) => {
           assertCurrent();
           const handles = new Map<string, AnyAgentTool>();
+          const supportsRank = identity.protocolFeatures.includes(
+            WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE,
+          );
           const catalog = {
             generation,
             policy,
             presentation,
             tools: tools.map((tool, index) => {
               const location = getAgentToolExecutionLocation(tool);
-              const plugin = getPluginToolMeta(tool);
+              const metadata = getPluginToolMeta(tool);
+              const plugin = metadata && structuredClone(metadata);
+              if (plugin && !supportsRank) {
+                delete plugin.alwaysLoadedRank;
+              }
               // Local MCP handles also cross the node supervisor. Keep them distinct
               // across turns on a retained worker even when catalog indices repeat.
               const id =
@@ -133,7 +169,7 @@ export function createWorkerGatewayToolRuntime(params: {
                 plugin: plugin
                   ? Value.Clean(
                       WorkerToolSurfaceSchema.properties.tools.items.properties.plugin,
-                      structuredClone(plugin),
+                      plugin,
                     )
                   : undefined,
                 ...(location.kind === "gateway" && location.replay
@@ -181,12 +217,16 @@ export function createWorkerGatewayToolRuntime(params: {
         try {
           const execute: AnyAgentTool["execute"] = () =>
             Promise.reject(new Error("Schema projection cannot execute tools"));
-          const tools = surface.tools.map(({ definition, plugin }) => {
+          const tools = surface.tools.map(({ id, definition, plugin }) => {
             const tool: AnyAgentTool = Object.assign({ execute }, definition);
             if (plugin) {
               setPluginToolMeta(tool, plugin);
             }
-            return tool;
+            // A refused handle stays listed but must not read as granted in the directory.
+            const handle = issuedTools?.get(id);
+            return handle && !isAgentToolExecutionAvailable(handle)
+              ? markAgentToolExecutionUnavailable(tool)
+              : tool;
           });
           const projected = runtime
             .compactTools(tools, { prepared: { preserveToolNames: [] } })

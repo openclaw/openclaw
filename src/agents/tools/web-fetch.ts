@@ -730,7 +730,8 @@ export function createWebFetchTool(options?: {
               const fileName = disposition
                 ? (await loadMediaFetch()).parseContentDispositionFileName(disposition)
                 : undefined;
-              extension = getFileExtension(fileName) ?? getFileExtension(finalUrl);
+              extension =
+                getFileExtension(fileName) ?? getFileExtension(finalUrl) ?? getFileExtension(url);
             } else if (extension === ".xls") {
               // CSV exports share this MIME type. BIFF and OLE workbook headers contain
               // non-whitespace controls, even if the download is named .csv.

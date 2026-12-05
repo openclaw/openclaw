@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import type { Context } from "openclaw/plugin-sdk/llm";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
@@ -13,8 +13,10 @@ import {
 import { clearPluginMetadataLifecycleCaches } from "../../../plugins/plugin-metadata-lifecycle.js";
 import { createColdPluginFixture } from "../../../plugins/test-helpers/cold-plugin-fixtures.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
+import { createTestGatewayScheduler } from "../../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { setSessionMcpRuntimeScheduler } from "../../agent-bundle-mcp-manager-api.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../../prepared-model-runtime.test-support.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { completionModelDefinition } from "../../simple-completion.test-support.js";
@@ -79,6 +81,10 @@ it.each([
   },
 ])("$label", async ({ interrupted, screenshots }) => {
   const sessionId = `finalization-${interrupted}-${screenshots}`;
+  // A session lists its whole tool set, so the run starts the session MCP runtime.
+  const scheduler = createTestGatewayScheduler();
+  onTestFinished(() => scheduler.stop());
+  await setSessionMcpRuntimeScheduler(scheduler);
   await withOpenClawTestState({ label: sessionId }, async (state) => {
     const bundled = state.path("bundled");
     await fs.mkdir(bundled);

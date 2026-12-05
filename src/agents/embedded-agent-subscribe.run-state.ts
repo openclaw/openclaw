@@ -180,6 +180,8 @@ export class EmbeddedAgentSubscribeState {
   assistantMessageIndex = 0;
   /** Physical message boundary; assistantMessageIndex also advances between content blocks. */
   assistantMessageStartIndex = 0;
+  /** Physical message whose pre-tool text already reached onCommentaryText. */
+  commentaryMessageStartIndex = -1;
   /** Input snapshot for the physical assistant message, shared by all its blocks. */
   declare assistantReplyToId?: string;
   lastAssistantStreamContentIndex?: number = undefined;
