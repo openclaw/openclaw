@@ -135,7 +135,7 @@ function textViewportBounds(
   return [from, lo];
 }
 
-function matchesFor(content: BlockText, pattern: RegExp): NodeMatches[] {
+function matchesFor(content: BlockText, pattern: RegExp, firstOnly = false): NodeMatches[] {
   const { text, nodes, starts, ends } = content;
   const normalized = text.normalize("NFC");
   // Normalize across inline nodes, then translate only matched boundaries back
@@ -197,6 +197,9 @@ function matchesFor(content: BlockText, pattern: RegExp): NodeMatches[] {
         entry.matches.push({ from: 0, to: node.childNodes.length });
       }
     }
+    if (firstOnly && matched.size) {
+      break;
+    }
   }
   return [...matched.values()];
 }
@@ -205,6 +208,18 @@ export type SearchHighlightMatcher = ReturnType<typeof createSearchHighlightMatc
 
 export function createSearchHighlightMatcher(pattern: RegExp) {
   return {
+    firstMatch(element: HTMLElement) {
+      const nodes = matchesFor(readBlock(element), pattern, true);
+      const first = nodes[0];
+      const last = nodes.at(-1);
+      if (!first || !last) {
+        return null;
+      }
+      const range = element.ownerDocument.createRange();
+      range.setStart(first.node, first.matches[0]!.from);
+      range.setEnd(last.node, last.matches[0]!.to);
+      return { range, clip: first.clip };
+    },
     matchBlock(element: HTMLElement, previous?: HighlightBlockMatches): HighlightBlockMatches {
       const content = previous?.content ?? readBlock(element);
       return { content, nodes: matchesFor(content, pattern) };
