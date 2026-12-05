@@ -75,7 +75,7 @@ try {
       const timestamp = "2026-01-01T00:00:00.000Z";
       await replaceTranscriptEvents(scope, [
         { type: "session", version: 4, id: sessionId, cwd: workspace, timestamp },
-        ...Array.from({ length: shape.events }, (_, index) => ({
+        ...Array.from({ length: shape.events }, (_event, index) => ({
           type: "message",
           id: `tool-${index}`,
           parentId: index ? `tool-${index - 1}` : null,
