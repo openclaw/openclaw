@@ -16,15 +16,7 @@ import {
 import { sanitizeGoogleThinkingPayload } from "./thinking-api.js";
 
 export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
-  ...buildProviderReplayFamilyHooks({
-    family: "google-gemini",
-    usesAppendOnlyRuntimeContext: (ctx) =>
-      usesGoogleVertexTransport({
-        api: ctx.model?.api ?? ctx.modelApi,
-        provider: ctx.model?.provider ?? ctx.provider,
-        baseUrl: ctx.model?.baseUrl,
-      }),
-  }),
+  ...buildProviderReplayFamilyHooks({ family: "google-gemini" }),
   ...buildProviderToolCompatFamilyHooks("gemini"),
   resolveThinkingProfile: resolveGoogleThinkingProfile,
   wrapStreamFn: (ctx: ProviderWrapStreamFnContext) =>
@@ -67,4 +59,13 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
         return undefined;
     }
   },
+  buildReplayPolicy: buildProviderReplayFamilyHooks({
+    family: "google-gemini",
+    usesAppendOnlyRuntimeContext: (ctx) =>
+      usesGoogleVertexTransport({
+        api: ctx.model?.api ?? ctx.modelApi,
+        provider: ctx.model?.provider ?? ctx.provider,
+        baseUrl: ctx.model?.baseUrl,
+      }),
+  }).buildReplayPolicy,
 };
