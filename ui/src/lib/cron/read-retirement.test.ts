@@ -343,6 +343,7 @@ describe("selected automation runtime refresh", () => {
       expect(getCronFeedback(state, operation === "run" ? "cronNotice" : "cronError")).toBe(
         expectedFeedback,
       );
+      expect(state.cronStatusError).toBeNull();
       expect(state.cronEditingJob).toBe(job);
     },
   );
