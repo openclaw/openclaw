@@ -17,7 +17,7 @@ const enOpenClawId = {
       "This claw's registration with OpenClaw ID isn't finished. Publish it first, then move to new keys.",
     errorNotPrepared: "Setup is not ready. Close this dialog and start again.",
     errorAlreadyLinked:
-      "Remote access is already set up. Close this dialog and check its status in the account menu.",
+      "This Claw is already linked to OpenClaw ID. Close this dialog and check remote access in the account menu.",
     errorBindingUnpublished:
       "OpenClaw ID doesn't have this claw's new keys yet. Publish them from the account menu, then unlink.",
     errorClawChanged: "This claw changed since this warning. Close it and check again.",

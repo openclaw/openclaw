@@ -24,6 +24,14 @@ describe("OpenClaw ID display errors", () => {
     expect(result.detail).toBe("internal diagnostic");
   });
 
+  it("reports a local link without claiming remote access is online", () => {
+    expect(openClawIdUiError(refusal("already_linked"))).toEqual({
+      message:
+        "This Claw is already linked to OpenClaw ID. Close this dialog and check remote access in the account menu.",
+      detail: "internal diagnostic",
+    });
+  });
+
   it("distinguishes an unverified account from an unfinished sign-in", () => {
     const diagnostic = "Sign-in did not finish. Try again.";
     expect(openClawIdUiError(refusal("id_token_invalid", diagnostic), "signIn")).toEqual({
