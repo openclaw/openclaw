@@ -159,10 +159,9 @@ function readUsageOverviewSqlInDatabase(
     page: UsageOverviewSqlPageOrder;
   },
 ): { report: UsageOverviewSqlReport; excluded: number[] } | UsageOverviewSqlRefusal {
-  if (
-    !hasSessionUsageTables(db) ||
-    !tableHasColumn(db, "session_usage_sources", "facts_updated_at")
-  ) {
+  // `applied_seq` arrived with the last source fact columns; stores written before them get the
+  // columns on their next usage write.
+  if (!hasSessionUsageTables(db) || !tableHasColumn(db, "session_usage_sources", "applied_seq")) {
     return "no-fact-columns";
   }
   const run = <T>(query: RawBuilder<T>) =>

@@ -109,9 +109,10 @@ from the transcript no longer counts.
 
 On SQLite agent databases, the Usage overview keeps a session's counted usage while
 it is recounted and shows that totals are still updating. Deleting a session does
-not remove its spend or its attribution from the overview totals. Agents that also
-keep transcript files (archived or imported sessions) read usage per session, and
-there a deleted session's usage counts only through its archived transcript.
+not remove its spend from the overview totals and its agent; it leaves the
+channel and **Started by** groups. Agents that also keep transcript files
+(archived or imported sessions) read usage per session, and there a deleted
+session's usage counts only through its archived transcript.
 
 A recorded zero-dollar cost is valid cost data. If the selected usage has no
 known price, the cost total and the cost per minute under **Throughput** show

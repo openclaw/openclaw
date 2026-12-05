@@ -396,6 +396,12 @@ it("keeps a deleted session's spend in the summed totals", async () => {
         const after = (await readUsage(request)).totals;
         expect(after.totalTokens).toBe(123);
         expect(after.totalCost).toBeCloseTo(0.03, 9);
+        // A store whose usage table predates the source fact columns answers per session.
+        const { db } = openOpenClawAgentDatabase({ agentId });
+        db.exec("ALTER TABLE session_usage_sources DROP COLUMN applied_seq;");
+        expect((await readUsage(request)).totals.totalTokens).toBe(103);
+        db.exec("ALTER TABLE session_usage_sources ADD COLUMN applied_seq INTEGER;");
+        await refresh();
         // An archived transcript is a file source, read per session: never counted twice.
         await remove("archived", true);
         await refresh();
