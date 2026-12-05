@@ -95,7 +95,7 @@ it("unlinks nothing when cancelled, and says when Discovery still needs the unli
     expect.objectContaining({
       severity: "warning",
       description:
-        "OpenClaw ID couldn't be reached. This computer sends the unlink as soon as it can.",
+        "OpenClaw ID hasn’t confirmed the unlink. This computer retries automatically while OpenClaw ID is enabled.",
     }),
   );
   const third = client((action) =>

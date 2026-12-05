@@ -164,7 +164,7 @@ const enOpenClawIdDialogs = {
     unlinkDone: "{host} is unlinked from OpenClaw ID.",
     unlinkLocalOnly: "OpenClaw ID never registered this claw, so it had no address to retire.",
     unlinkPending:
-      "OpenClaw ID couldn't be reached. This computer sends the unlink as soon as it can.",
+      "OpenClaw ID hasn’t confirmed the unlink. This computer retries automatically while OpenClaw ID is enabled.",
     unlinkRefused:
       "OpenClaw ID refused the unlink, so the address may still be listed. This computer no longer lets anyone in through it.",
     unlinkFollowUpFailed:
