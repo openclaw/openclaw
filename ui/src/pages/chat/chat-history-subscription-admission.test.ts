@@ -168,3 +168,51 @@ it.each([false, true])(
     expect(state.chatMessages).toEqual(messages);
   },
 );
+
+it.each(["stay", "leave", "reopen"])(
+  "upgrades a pending sidebar stream only for an open chat (%s)",
+  async (view) => {
+    const key = "agent:main:selected";
+    const rpc = "sessions.messages.subscribe";
+    const requested = createDeferred();
+    const acknowledged = createDeferred<{ key: string }>();
+    const state = makeChatHost({
+      sessionKey: key,
+      requestHandlers: {
+        [rpc]: (params: { mode?: string }) => {
+          if (params.mode === "narration") {
+            requested.resolve();
+            return acknowledged.promise;
+          }
+          return { key };
+        },
+      },
+    });
+    onTestFinished(() => state.sessions.dispose());
+    const narration = state.sessions.subscribeMessages(key, { mode: "narration" });
+    await requested.promise;
+    const selected = syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+    if (view !== "stay") {
+      disposeSelectedSessionMessageSubscription(state);
+    }
+    const reopened =
+      view === "reopen"
+        ? syncSelectedSessionMessageSubscription(state, { initialHistory: true })
+        : null;
+    acknowledged.resolve({ key });
+    const observer = await narration;
+    await expect(selected).resolves.toBe(view === "stay");
+    if (reopened) {
+      await expect(reopened).resolves.toBe(true);
+    }
+    const calls = requestCalls(state.request, rpc);
+    expect(calls).toHaveLength(view === "leave" ? 1 : 2);
+    if (view !== "leave") {
+      expect(calls[1]?.[1]).toMatchObject({ initialHistory: expect.any(Object) });
+      disposeSelectedSessionMessageSubscription(state);
+    }
+    expect(requestCalls(state.request, "sessions.messages.unsubscribe")).toHaveLength(0);
+    await state.sessions.unsubscribeMessages(observer);
+    expect(requestCalls(state.request, "sessions.messages.unsubscribe")).toHaveLength(1);
+  },
+);

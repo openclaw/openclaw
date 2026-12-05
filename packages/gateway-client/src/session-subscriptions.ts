@@ -33,6 +33,8 @@ export type GatewaySessionMessageSubscriptionOptions = {
   includeApprovals?: boolean;
   includeLiveToolOutput?: boolean;
   initialHistory?: SessionsMessagesSubscribeParams["initialHistory"];
+  /** A waiting view can leave before joining or upgrading the shared observer. */
+  signal?: AbortSignal;
 };
 
 type SessionMessageSubscriptionResponse = {
@@ -122,6 +124,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     }
     const agentId = options.agentId?.trim() || null;
     const scopeAgentId = normalizedAgentScope(agentId);
+    const signal = options.signal;
     const narration = options.mode === "narration";
     const includeApprovals = options.includeApprovals === true;
     const includeLiveToolOutput = options.includeLiveToolOutput === true;
@@ -129,6 +132,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     let entry: SessionMessageSubscriptionEntry;
     let created = false;
     while (true) {
+      signal?.throwIfAborted();
       if (this.#retired) {
         throw new Error("Session message subscription belongs to a replaced Gateway connection");
       }
@@ -177,6 +181,12 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         break;
       }
       if (!existing.release) {
+        if (signal && !existing.canonicalSettled && !existing.approvalRequest) {
+          // Recheck the view after the first plain subscribe. Approval replays have
+          // their own shared receipt and must stay coalesced.
+          await existing.ready;
+          continue;
+        }
         entry = existing;
         entry.requestedKeys.add(normalizedKey);
         break;
@@ -216,7 +226,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         (!narration && entry.mode === "narration") ||
         (includeLiveToolOutput && !entry.includeLiveToolOutput)
       ) {
-        const upgrade = await this.#requestSubscribe(entry, false, options.initialHistory);
+        const upgrade = await this.#requestSubscribe(entry, false, options.initialHistory, {
+          signal,
+        });
         initialHistory ??= upgrade.initialHistory;
       }
       if (this.#retired) {
@@ -314,7 +326,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     const removeEntry = entry.handles.size === 1;
     const request = removeEntry
       ? this.#requestMessages(entry)
-      : this.#requestSubscribe(entry, false, undefined, subscription);
+      : this.#requestSubscribe(entry, false, undefined, { releasing: subscription });
     const tracked = request
       .then(() => this.#finishRelease(subscription, owner, removeEntry))
       .finally(() => {
@@ -398,9 +410,10 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     entry: SessionMessageSubscriptionEntry,
     requestedApprovals: boolean,
     initialHistory?: GatewaySessionMessageSubscriptionOptions["initialHistory"],
-    releasing?: GatewaySessionMessageSubscription,
+    options?: { releasing?: GatewaySessionMessageSubscription; signal?: AbortSignal },
   ): Promise<SessionMessageSubscriptionResponse> {
     const send = async (): Promise<SessionMessageSubscriptionResponse> => {
+      options?.signal?.throwIfAborted();
       if (this.#retired) {
         throw new Error("Session message subscription belongs to a replaced Gateway connection");
       }
@@ -408,7 +421,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       let includeLiveToolOutput = entry.pendingLiveToolOutputOwners > 0;
       let hasFullOwner = entry.pendingFullOwners > 0;
       for (const handle of entry.handles) {
-        if (handle !== releasing) {
+        if (handle !== options?.releasing) {
           includeLiveToolOutput ||= handle.includeLiveToolOutput === true;
           hasFullOwner ||= handle.mode !== "narration";
         }
