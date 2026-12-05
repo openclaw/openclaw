@@ -71,6 +71,11 @@ export type SessionIngestionFileState = {
   entryIdsHash?: string;
   /** Consumption cursor within that snapshot; it may trail lineCount. */
   lastContentLine: number;
+  /**
+   * First line a live sweep passed without importing (outside its lookback).
+   * Explicit backfill resumes here; absent in states saved before it was tracked.
+   */
+  backfillFromLine?: number;
   excludedReason?: string;
 };
 
@@ -159,11 +164,15 @@ export async function readSessionIngestionState(
     const lineCount = asNonNegativeFiniteNumber(Math.floor(Number(file.lineCount))) ?? 0;
     const lastContentLine =
       asNonNegativeFiniteNumber(Math.floor(Number(file.lastContentLine))) ?? 0;
+    const backfillFromLine = asNonNegativeFiniteNumber(Math.floor(Number(file.backfillFromLine)));
     return {
       contentHash: typeof file.contentHash === "string" ? file.contentHash.trim() : "",
       ...(typeof file.entryIdsHash === "string" ? { entryIdsHash: file.entryIdsHash } : {}),
       lineCount,
       lastContentLine: Math.min(lineCount, lastContentLine),
+      ...(backfillFromLine !== undefined
+        ? { backfillFromLine: Math.min(lineCount, lastContentLine, backfillFromLine) }
+        : {}),
       ...(typeof file.excludedReason === "string" && file.excludedReason.trim()
         ? { excludedReason: file.excludedReason.trim() }
         : {}),

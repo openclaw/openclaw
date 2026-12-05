@@ -93,6 +93,8 @@ type SessionIngestionScan = {
   candidates: SessionIngestionCandidate[];
   fileState?: SessionIngestionFileState;
   legacyMatch?: { firstLine: number; count: number };
+  /** The saved snapshot still prefixes this export, so cursors saved for it stay valid. */
+  resumed?: true;
   scannedEndIndex: number;
 };
 
@@ -330,6 +332,19 @@ async function statSessionSource(source: SessionIngestionSource) {
     : null;
 }
 
+/** Backfill owes every line from the first one a live sweep skipped without importing. */
+export function resolveSessionBackfillCheckpoint(
+  checkpoint: SessionIngestionFileState | undefined,
+): SessionIngestionFileState | undefined {
+  if (!checkpoint) {
+    return undefined;
+  }
+  const lastContentLine = Math.min(checkpoint.lastContentLine, checkpoint.backfillFromLine ?? 0);
+  return lastContentLine === checkpoint.lastContentLine
+    ? checkpoint
+    : { ...checkpoint, lastContentLine };
+}
+
 export async function scanSessionIngestionSource(params: {
   source: SessionIngestionSource;
   previous?: SessionIngestionFileState;
@@ -338,6 +353,11 @@ export async function scanSessionIngestionSource(params: {
   maxCandidates?: number;
   verifyContent?: boolean;
   includePreviouslySeen?: boolean;
+  /**
+   * Lines before this index were consumed by an earlier sweep of the same snapshot.
+   * An older-release receipt there proves the import instead of blocking progress.
+   */
+  consumedBeforeLine?: number;
   acceptProvenance?: (provenance: SessionIngestionMessage["provenance"]) => boolean;
   classifyDay: (day: string) => DayDisposition;
 }): Promise<SessionIngestionScan> {
@@ -368,15 +388,18 @@ export async function scanSessionIngestionSource(params: {
   // rescan from the start when the completed export shows the prefix changed.
   const previous =
     params.previous && params.previous.contentHash.length > 0 ? params.previous : undefined;
+  const startIndex =
+    previous &&
+    !previous.entryIdsHash &&
+    fingerprint &&
+    (previous.size !== fingerprint.size || previous.mtimeMs !== fingerprint.mtimeMs)
+      ? 0
+      : Math.max(0, previous?.lastContentLine ?? 0);
   const first = await scanSessionEntryLines(
     params,
-    previous &&
-      !previous.entryIdsHash &&
-      fingerprint &&
-      (previous.size !== fingerprint.size || previous.mtimeMs !== fingerprint.mtimeMs)
-      ? 0
-      : Math.max(0, previous?.lastContentLine ?? 0),
+    startIndex,
     previous,
+    params.consumedBeforeLine,
   );
   if (!first) {
     // Tolerant readers collapse transient failures to null. The stat boundary
@@ -433,14 +456,27 @@ export async function scanSessionIngestionSource(params: {
     }
     scan = rescan;
   }
+  const lastContentLine = Math.min(scan.scannedEndIndex, scan.progressBlockIndex ?? Infinity);
+  // Lines before the resumed cursor keep their unimported marker; a state saved
+  // before the marker existed cannot prove what it skipped, so backfill rechecks it.
+  const carriedBackfillLine =
+    scan === first && startIndex > 0 ? (previous?.backfillFromLine ?? 0) : Infinity;
   return {
     status: "scanned",
     candidates: scan.candidates,
     fileState: {
       ...terminalState,
-      lastContentLine: Math.min(scan.scannedEndIndex, scan.progressBlockIndex ?? Infinity),
+      lastContentLine,
+      backfillFromLine: Math.min(
+        lastContentLine,
+        carriedBackfillLine,
+        scan.firstSkippedIndex ?? Infinity,
+      ),
     },
     ...(scan.legacyMatch ? { legacyMatch: scan.legacyMatch } : {}),
+    // Only a verified prefix keeps earlier cursors meaningful; a rewound checkpoint at line 0
+    // skips the rescan above even when the snapshot changed.
+    ...(previousSnapshotMatches ? { resumed: true as const } : {}),
     scannedEndIndex: scan.scannedEndIndex,
   };
 }
@@ -450,6 +486,7 @@ async function scanSessionEntryLines(
   params: Parameters<typeof scanSessionIngestionSource>[0],
   startIndex: number,
   previous?: SessionIngestionFileState,
+  consumedBeforeLine = 0,
 ) {
   const recent = new Set(params.seenMessages[params.source.scope] ?? []);
   const legacySeen = params.source.legacyScope
@@ -462,6 +499,8 @@ async function scanSessionEntryLines(
     legacyMatch?: { firstLine: number; count: number };
     candidates: SessionIngestionCandidate[];
     progressBlockIndex?: number;
+    /** First line passed over as "skip": never imported, still owed to backfill. */
+    firstSkippedIndex?: number;
     scannedEndIndex: number;
   } => ({
     seen: new Set<string>(),
@@ -508,6 +547,8 @@ async function scanSessionEntryLines(
     if (disposition !== "include") {
       if (disposition === "block") {
         state.progressBlockIndex ??= index;
+      } else {
+        state.firstSkippedIndex ??= index;
       }
       return;
     }
@@ -533,6 +574,10 @@ async function scanSessionEntryLines(
       return;
     }
     if (!alreadySeen && (recent.has(physicalHash) || (legacyHash && legacySeen?.has(legacyHash)))) {
+      if (index < consumedBeforeLine) {
+        // The checkpoint already passed this imported line; leave it as consumed.
+        return;
+      }
       // A released receipt identifies matching content. Recording the current ID as
       // a successful write would also suppress its copies after a restore.
       state.progressBlockIndex ??= index;

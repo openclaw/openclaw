@@ -40,6 +40,7 @@ import {
   foreignSessionIngestionSource,
   mergeTrackedMessageHashes,
   resolveAdmissionPolicy,
+  resolveSessionBackfillCheckpoint,
   resolveSessionIngestionFileCap,
   scanSessionIngestionSource,
   sessionExclusionReasons,
@@ -64,6 +65,8 @@ type SessionBackfillScan = {
   revision: string;
   fileState: SessionIngestionFileState;
   endIndex: number;
+  /** Live sweeps' cursor on this snapshot; backfill tracks its own position in backfillFromLine. */
+  liveLine: number;
   legacyMatch?: { firstLine: number; count: number };
   // Priority follows timestamps; the durable consumption cursor follows transcript order.
   byTime: Map<string, SessionBackfillCandidate>;
@@ -170,7 +173,9 @@ async function collectSessionBackfillCandidates(params: {
     ) {
       const scan = await scanSessionIngestionSource({
         source,
-        previous: params.files[source.stateKey],
+        // Live Dreaming advances past history outside its lookback without importing it.
+        previous: resolveSessionBackfillCheckpoint(checkpoint),
+        consumedBeforeLine: checkpoint?.lastContentLine,
         seenMessages: params.seenMessages,
         timezone: params.timezone,
         verifyContent: true,
@@ -205,6 +210,14 @@ async function collectSessionBackfillCandidates(params: {
             count: (legacyMatch?.count ?? 0) + 1,
           };
         } else if (prior !== "applied") {
+          if (
+            !prior &&
+            candidate.contentIndex < (checkpoint?.lastContentLine ?? 0) &&
+            (await params.journal.hasCorpusCopy(candidate))
+          ) {
+            // A live sweep passed this line and imported it; the corpus is its only lasting receipt.
+            continue;
+          }
           pendingCandidates.push(prior ? { ...candidate, existingCorpusLine: prior } : candidate);
         }
       }
@@ -216,6 +229,7 @@ async function collectSessionBackfillCandidates(params: {
         revision,
         fileState: scan.fileState,
         endIndex,
+        liveLine: scan.resumed ? (checkpoint?.lastContentLine ?? 0) : 0,
         legacyMatch,
         byLine,
         byTime: new Map(
@@ -523,9 +537,12 @@ async function executeSessionBackfillBatchCore(
       scan.byLine.delete(hash);
     }
     hasMore ||= scan.byTime.size > 0;
+    const lastContentLine = Math.min(scan.endIndex, scan.byLine.values().next().value ?? Infinity);
     scan.fileState = {
       ...scan.fileState,
-      lastContentLine: Math.min(scan.endIndex, scan.byLine.values().next().value ?? Infinity),
+      // A date filter can stop backfill below lines Dreaming already consumed; keep its cursor.
+      lastContentLine: Math.max(lastContentLine, Math.min(scan.liveLine, scan.fileState.lineCount)),
+      backfillFromLine: lastContentLine,
     };
     nextFiles[scan.stateKey] = scan.fileState;
   }
