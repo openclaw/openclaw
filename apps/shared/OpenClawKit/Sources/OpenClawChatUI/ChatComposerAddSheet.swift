@@ -135,8 +135,8 @@ struct ChatComposerAddSheet: View {
                         if showsConnectors {
                             NavigationLink(value: Route.connectors) {
                                 LabeledContent {
-                                    if let count = caps.connectorsOnCount {
-                                        Text(verbatim: String(format: String(localized: "%lld on"), count))
+                                    if let count = caps.allowedConnectorCount {
+                                        Text(verbatim: String(format: String(localized: "%lld allowed"), count))
                                             .font(OpenClawChatTypography.settingsBody)
                                     }
                                 } label: {
@@ -920,7 +920,8 @@ private struct ChatComposerConnectorsPage: View {
                         let isOn = self.caps.isOn(ChatComposerCapabilityFacts.connector(connector.name))
                         NavigationLink(value: ChatComposerAddSheet.Route.connector(connector.name)) {
                             LabeledContent {
-                                Text(isOn ? "On" : "Off").font(OpenClawChatTypography.settingsBody)
+                                Text(verbatim: connector.listLabel(allowed: isOn))
+                                    .font(OpenClawChatTypography.settingsBody)
                             } label: {
                                 Text(verbatim: connector.title).font(OpenClawChatTypography.settingsBody)
                             }
@@ -957,15 +958,25 @@ private struct ChatComposerConnectorPage: View {
                     Toggle(isOn: self.caps.binding(ChatComposerCapabilityFacts.connector(connector.name)) {
                         self.viewModel.toggleComposerConnector(connector)
                     }) {
-                        Text("On for this chat").font(OpenClawChatTypography.settingsBody)
+                        Text("Allow in this chat").font(OpenClawChatTypography.settingsBody)
                     }
                     .tint(OpenClawChatTheme.switchOn)
                     .disabled(!canChange)
                     .accessibilityHint(self.viewModel.composerToolOverrideMutationDisabledReason ?? "")
                     .accessibilityIdentifier("chat-composer-connector-switch")
-                } footer: {
-                    if let notice = connector.notice?.trimmingCharacters(in: .whitespacesAndNewlines), !notice.isEmpty {
-                        Text(verbatim: notice).font(OpenClawChatTypography.settingsFootnote)
+                    if isOn, let status = connector.status {
+                        LabeledContent {
+                            Text(verbatim: status.label).font(OpenClawChatTypography.settingsBody)
+                        } label: {
+                            Text("Status").font(OpenClawChatTypography.settingsBody)
+                        }
+                        if case let .error(detail) = status, !detail.isEmpty {
+                            DisclosureGroup {
+                                Text(verbatim: detail).font(OpenClawChatTypography.settingsFootnote)
+                            } label: {
+                                Text("Error details").font(OpenClawChatTypography.settingsBody)
+                            }
+                        }
                     }
                 }
                 if !connector.tools.isEmpty {
@@ -990,7 +1001,7 @@ private struct ChatComposerConnectorPage: View {
                             .tint(OpenClawChatTheme.switchOn)
                             .disabled(!canChange || !catalog.toolAccessAvailable || !isOn)
                             .accessibilityHint(
-                                !isOn ? Text("Turn on the connector to change its tools.")
+                                !isOn ? Text("To change these tools, allow the connector.")
                                     : Text(verbatim: self.viewModel.composerToolOverrideMutationDisabledReason ?? ""))
                             .accessibilityIdentifier("chat-composer-tool-\(tool.name)")
                         }
@@ -1105,10 +1116,10 @@ struct ChatComposerCapabilityDisplay {
         })
     }
 
-    var connectorsOnCount: Int? {
+    var allowedConnectorCount: Int? {
         guard self.facts.catalog.connectorsAvailable else { return nil }
         let count = self.facts.catalog.connectors.count { self.isOn(ChatComposerCapabilityFacts.connector($0.name)) }
-        // Nothing on is the normal state: the row shows only its name.
+        // When none are allowed the row shows only its name.
         return count > 0 ? count : nil
     }
 }
