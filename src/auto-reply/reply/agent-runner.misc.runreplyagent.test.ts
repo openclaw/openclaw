@@ -841,6 +841,26 @@ it.each([
   );
 });
 
+it.each([
+  ["an embedded run with no tool call", { meta: {}, successfulCronAdds: 0 }, true],
+  ["a CLI run with no parsed tool call", { meta: { toolSummary: { calls: 0, tools: [] } } }, false],
+  ["a run that created the job", { meta: {}, successfulCronAdds: 1 }, false],
+  [
+    "a run that used another tool",
+    { meta: { toolSummary: { calls: 1, tools: ["exec"] } }, successfulCronAdds: 0 },
+    false,
+  ],
+  ["a runtime that reports no tool facts", { meta: {} }, false],
+] as const)("checks a done claim from %s", async (_label, runResult, flagged) => {
+  const text = "Done! I've set a reminder for 9am tomorrow.";
+  runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text }], ...runResult });
+  const result = await channelRun("telegram", "chat", { context: { Surface: "telegram" } }).run();
+  expectReplyText(
+    result,
+    flagged ? `${text}\n\nNote: no reminder or automation was created in this turn.` : text,
+  );
+});
+
 it.each([false, true])("enforces fallback <final> tags (memory flush=%s)", async (memoryFlush) => {
   const provider = memoryFlush ? "google-gemini-cli" : "google";
   const model = memoryFlush ? "gemini-3" : "gemini-2.5-pro";

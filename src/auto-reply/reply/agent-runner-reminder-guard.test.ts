@@ -27,6 +27,26 @@ describe("hasUnbackedReminderCommitment", () => {
       ),
     ).toBe(false);
   });
+
+  it("matches claims that a reminder or automation already exists", () => {
+    const claim = (text: string) => hasUnbackedReminderCommitment(text, true);
+    expect(claim("Done! I've set a reminder for 9am tomorrow.")).toBe(true);
+    expect(claim("I have scheduled a daily reminder at 8:00.")).toBe(true);
+    expect(claim("I created the automation for Mondays.")).toBe(true);
+    expect(claim("Done, reminder set for Friday at noon.")).toBe(true);
+    expect(claim("Your reminder has been scheduled.")).toBe(true);
+    expect(claim("I've set the timezone to Pacific.")).toBe(false);
+    expect(claim("I created the file notes.md.")).toBe(false);
+    expect(claim("Should I set a reminder for this?")).toBe(false);
+    expect(claim("You don't have any reminders scheduled right now.")).toBe(false);
+    expect(claim("No reminders are set for this chat.")).toBe(false);
+    expect(claim("You have 3 reminders scheduled this week.")).toBe(false);
+    expect(claim("I created no reminders.")).toBe(false);
+    expect(claim("I haven't set a reminder yet.")).toBe(false);
+    expect(hasUnbackedReminderCommitment("Done! I've set a reminder for 9am tomorrow.")).toBe(
+      false,
+    );
+  });
 });
 
 describe("appendUnscheduledReminderNote", () => {
