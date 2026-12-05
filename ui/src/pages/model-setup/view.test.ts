@@ -789,4 +789,21 @@ describe("renderModelSetup", () => {
     );
     expect(text(alert)).toContain(error);
   });
+
+  it.each(["verification", "activation"] as const)(
+    "suggests checking billing and usage limits after a billing failure during %s",
+    (attempt) => {
+      const error = "The current account has reached its usage limit.";
+      const container = mount({
+        ...firstRunProps(),
+        page: { phase: "ready", result: { ...ready, setupComplete: false } },
+        ...(attempt === "verification"
+          ? { verify: { phase: "failed", status: "billing", error } }
+          : { activation: { phase: "failure", status: "billing", targetId: "fictional", error } }),
+      });
+      expect(text(container.querySelector('[role="alert"]')!)).toBe(
+        "Billing problem. The current account has reached its usage limit. Check billing and usage limits with your model provider, then try again.",
+      );
+    },
+  );
 });

@@ -113,7 +113,7 @@ const enModelSetup = {
     },
     failureGuidance: {
       rateLimit: "Wait for the provider limit to reset, then retry.",
-      billing: "Restore provider billing or quota, then retry.",
+      billing: "Check billing and usage limits with your model provider, then try again.",
       timeout: "The model didn’t reply in time. Try again or choose a faster model.",
       unavailable: "Make sure the provider service is running and reachable, then retry.",
       format: "Check that the endpoint provides a compatible model, then try again.",
