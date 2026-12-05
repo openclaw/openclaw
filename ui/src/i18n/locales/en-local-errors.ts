@@ -13,7 +13,7 @@ const enLocalErrors = {
     readDenied: "Your Gateway access does not allow reading notification preferences.",
     vapidKey:
       "The Gateway didn’t send the key needed for browser notifications. Check the Gateway connection before trying again.",
-    serviceWorkerTimeout: "Service worker not ready (timed out)",
+    serviceWorkerTimeout: "Notification setup timed out.",
     unavailable:
       "Push notifications aren’t available in this browser. Try opening the Control UI in a browser that supports them.",
     enableFirst: "Enable notifications before changing notification preferences.",
