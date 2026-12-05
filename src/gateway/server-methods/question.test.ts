@@ -646,15 +646,15 @@ it("saves a started credential answer whose access policy fails only its live as
     // That loss applies on the connection's next request, not to this started answer.
     const client = {
       connect: { client: { displayName: "Trusted Operator" }, scopes: ["operator.questions"] },
-      internal: {
-        operatorAccessAuthority: {
-          signal: new AbortController().signal,
-          assertCurrent: () => {
-            throw new GatewayOperatorAccessDeniedError("grant-revoked");
-          },
+    } as GatewayClient;
+    client.internal = {
+      operatorAccessAuthority: {
+        signal: new AbortController().signal,
+        assertCurrent: () => {
+          throw new GatewayOperatorAccessDeniedError("grant-revoked");
         },
       },
-    } as GatewayClient;
+    };
     const safeAnswers = { answers: { secret_value: ["stored"] } };
     expect(
       await call(
