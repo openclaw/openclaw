@@ -634,7 +634,7 @@ extension TalkModeRuntime {
                 self.logger.warning(
                     "talk chat.send terminal ack runId=\(response.runId, privacy: .public) " +
                         "status=\(normalizedStatus, privacy: .public)")
-                await self.resumeListeningIfNeeded()
+                await self.resumeListeningAfterSendFailure(generation: gen)
                 return
             }
 
@@ -669,8 +669,18 @@ extension TalkModeRuntime {
         } catch {
             self.logger.error("talk chat.send failed: \(error.localizedDescription, privacy: .public)")
             guard self.isCurrent(gen), !Task.isCancelled else { return }
-            await self.resumeListeningIfNeeded()
+            await self.resumeListeningAfterSendFailure(generation: gen)
             return
+        }
+    }
+
+    private func resumeListeningAfterSendFailure(generation: Int) async {
+        await self.resumeListeningIfNeeded()
+        // Report after resuming, which resets the presentation for the next turn.
+        guard self.isCurrent(generation), !self.isPaused else { return }
+        await MainActor.run {
+            self.controller()?.showFailure(String(
+                localized: "Talk could not send your message — check the Gateway connection and try again"))
         }
     }
 
