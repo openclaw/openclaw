@@ -207,22 +207,23 @@ export const usageHandlers: GatewayRequestHandlers = {
     const groupingMode: UsageGroupingMode =
       p.groupBy === "family" || p.includeHistorical === true ? "family" : "instance";
     // The overview of everything the operator may see sums its population in SQL and reads
-    // rows only for the table page; filters keep per-session rows.
+    // rows only for the table page and the selected sessions; filters and the whole history
+    // (with its untimestamped usage) keep per-session rows.
     const sqlOverview: UsageOverviewSqlPageOrder | undefined =
       p.projection === "overview" &&
-      groupingMode === "instance" &&
+      !includeUntimestamped &&
       !specificKey &&
       !creatorKey &&
       !visibilityFilter &&
       !p.query?.trim() &&
       !p.selectedDays?.length &&
       !p.selectedHours?.length &&
-      !p.selectedSessions?.length &&
       p.recentKeys === undefined
         ? {
             size: Math.max(0, p.offset ?? 0) + limit,
             sort: p.sort ?? "recent",
             ascending: p.sortDirection === "asc",
+            selected: p.selectedSessions ?? [],
           }
         : undefined;
 
@@ -257,8 +258,8 @@ export const usageHandlers: GatewayRequestHandlers = {
                       agentId: effectiveAgentId,
                       startMs,
                       endMs,
-                      includeUntimestamped,
                       dayBucket,
+                      grouping: groupingMode,
                       page: sqlOverview,
                     }),
                   () => undefined,
@@ -285,11 +286,19 @@ export const usageHandlers: GatewayRequestHandlers = {
                             agentId: agent.agentId,
                             sessionId: row.sessionId,
                             mtime: row.mtimeMs,
+                            key: row.sessionKey,
                           })),
                         ),
                         keys: new Set(
                           summedAgents.flatMap((agent) =>
                             agent.report.page.map((row) => row.sessionKey),
+                          ),
+                        ),
+                        historyElsewhere: new Set(
+                          summedAgents.flatMap((agent) =>
+                            agent.report.pageHistoryElsewhere.map(
+                              (row) => `${row.sessionKey}\0${row.sessionId}`,
+                            ),
                           ),
                         ),
                       },

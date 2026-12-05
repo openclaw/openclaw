@@ -73,6 +73,8 @@ type GatewayChatUserTurnController = {
 };
 
 export function createGatewayChatUserTurnController(params: {
+  /** The durable projection is separate from the original command execution input. */
+  commandTranscriptInput?: { text: string | undefined };
   admission: AdmittedChatSend;
   commitInitialInput?: boolean;
   isDirectExternalUser?: boolean;
@@ -305,6 +307,9 @@ export function createGatewayChatUserTurnController(params: {
       const originalInput = event.message.idempotencyKey === sourceId;
       const next = runAgentHarnessBeforeMessageWriteHook(event);
       if (originalInput && next?.role === "user") {
+        if (params.commandTranscriptInput?.text === undefined && params.commandTranscriptInput) {
+          return null;
+        }
         const userMessage: PersistedUserTurnMessage = next;
         const metadata = { ...asOptionalRecord(Reflect.get(next, "__openclaw")) };
         delete metadata.activeSteer;
@@ -322,6 +327,13 @@ export function createGatewayChatUserTurnController(params: {
           (!userMessage.provenance || userMessage.provenance.kind === "external_user");
         return {
           ...next,
+          ...(params.commandTranscriptInput
+            ? {
+                content: [
+                  { type: "text" as const, text: params.commandTranscriptInput.text ?? "" },
+                ],
+              }
+            : {}),
           ...(contextFreeCommand ? { excludeFromContext: true } : {}),
           __openclaw: {
             ...metadata,

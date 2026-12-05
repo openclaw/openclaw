@@ -243,7 +243,7 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     expect(opening.forkImages).toEqual([
       { type: "image", mimeType: "image/png", data: png.toString("base64") },
     ]);
-    assert(opening.resumeContext);
+    assert(opening.resumeContext && opening.forkImages);
     context.reusableCliSession = { mode: "none" };
     context.params.cliSessionResumeAt = undefined;
     context.resumeContext = opening.resumeContext;
@@ -261,6 +261,20 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
       makeUserMessage("Delegate reading the screenshot", Date.now()),
     );
     expect((await fresh()).forkImages).toBeUndefined();
+    const steerPng = createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 });
+    const saved = await saveMediaBuffer(steerPng, "image/png");
+    const run = context.params.admittedRunContext.operationalRunInstance;
+    for (const steerTargetRunId of [run.runId, "another-run"]) {
+      const message = {
+        ...makeUserMessage("Look at this screenshot", Date.now()),
+        __openclaw: {
+          steerTargetRunId,
+          media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
+          mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+        },
+      };
+      await SessionManager.appendMessageToTranscriptAsync(target, message);
+    }
     const leafKey = "agent:main:leaf";
     const nested = await forkSessionFromParentTranscript({
       ...target,
@@ -271,7 +285,7 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     assert(nested.status === "created");
     const leaf = { ...target, sessionKey: leafKey, sessionId: nested.transcript.sessionId };
     await upsertSessionEntryCore(leaf, { sessionId: leaf.sessionId, updatedAt: 1 });
-    execute.mockImplementationOnce(async function* () {
+    execute.mockImplementation(async function* () {
       rememberCliForkRequester(
         {
           ...leaf,
@@ -279,13 +293,19 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
           readSource: { agentId: leaf.agentId, path: leaf.storePath },
         },
         leaf,
-        { userEntryId: taskId, run: context.params.admittedRunContext.operationalRunInstance },
+        { userEntryId: taskId, run },
       );
       yield SUCCESS_RESULT;
     });
+    const steered = { type: "image", mimeType: "image/png", data: steerPng.toString("base64") };
+    await executePreparedCliRun(context, undefined, { forkImages: opening.forkImages });
+    expect((await fresh("message-policy", leaf, taskId)).forkImages).toEqual([steered]);
     context.beforeModelRequest = undefined;
     await executePreparedCliRun(context, undefined, { forkImages: opening.forkImages });
-    expect((await fresh("message-policy", leaf, taskId)).forkImages).toEqual(opening.forkImages);
+    expect((await fresh("message-policy", leaf, taskId)).forkImages).toEqual([
+      ...opening.forkImages,
+      steered,
+    ]);
   }
   expect(quoted.match(/old stopped reply/gu) ?? []).toHaveLength(
     checkpoint === "compaction summary" ? 1 : 0,

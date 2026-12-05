@@ -103,6 +103,40 @@ describe.skipIf(!connection)("agent database port", () => {
     await client.end();
   });
 
+  it("ports a transcript whose text does not fit a PostgreSQL search vector", async () => {
+    const descriptor = await agentPortProvider.loadDescriptor();
+    using source = openNodeSqliteDatabase(":memory:");
+    source.exec(descriptor.sqlite);
+    source.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION};
+      INSERT INTO schema_meta VALUES ('primary', 'agent', ${OPENCLAW_AGENT_SCHEMA_VERSION}, 'main', NULL, 1, 1);
+      INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at)
+        VALUES ('key', 'export', '{}', 1);
+      INSERT INTO session_windows (session_id, session_key, created_at, updated_at, transcript_updated_at)
+        VALUES ('export', 'key', 1, 1, 1);`);
+    const text = Array.from({ length: 30_000 }, (_, i) => String(i).padStart(32, "x")).join(" ");
+    const event = JSON.stringify({
+      type: "message",
+      id: "note",
+      parentId: null,
+      message: { role: "user", content: text },
+    });
+    source
+      .prepare(
+        "INSERT INTO transcript_events (session_id, seq, event_json, created_at) VALUES ('export', 0, ?, 1)",
+      )
+      .run(event);
+    const namespace = `agent_oversize_${randomUUID().replaceAll("-", "")}`;
+    namespaces.add(namespace);
+    await port(sqlite(source), pg(namespace), descriptor, randomUUID());
+    expect(
+      await rows(
+        `SELECT text = $1 AS complete, openclaw_search IS NULL AS unindexed
+      FROM "${namespace}".session_transcript_fts WHERE message_id = 'note'`,
+        [text],
+      ),
+    ).toEqual([{ complete: true, unindexed: true }]);
+  });
+
   it("refuses ambiguous voice JSON before publishing a PostgreSQL namespace", async () => {
     const descriptor = await agentPortProvider.loadDescriptor();
     using source = openNodeSqliteDatabase(":memory:");

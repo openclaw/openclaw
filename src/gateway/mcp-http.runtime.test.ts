@@ -1,9 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
+import {
+  createTestAdmittedRunContext,
+  createTestOperatorAuthority,
+} from "../agents/admitted-run-context.test-support.js";
 import {
   gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
+  isAgentToolRunPolicyDenied,
   markAgentToolExecutionUnavailable,
 } from "../agents/agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
@@ -252,6 +257,64 @@ describe("McpLoopbackToolCache", () => {
     // Duplicate entries do not change the granted set.
     await cache.resolve(scopeParams({ cfg, toolsAllow: ["memory_search", "memory_search"] }));
     expect(resolveGatewayScopedTools).toHaveBeenCalledTimes(3);
+  });
+
+  it("lists one tool set for every grant of a session and refuses what a grant omits", async () => {
+    const cfg = {};
+    const admittedRunContext = createTestAdmittedRunContext("run-session-grants");
+    const unrestricted = await cache.resolve({ ...scopeParams({ cfg }), admittedRunContext });
+    const restricted = await cache.resolve({
+      ...scopeParams({ cfg, toolsAllow: ["memory_search"] }),
+      admittedRunContext,
+    });
+
+    expect(toolNames(restricted)).toEqual(toolNames(unrestricted));
+    expect(restricted.toolSchema.map((tool) => tool.name)).toEqual(
+      unrestricted.toolSchema.map((tool) => tool.name),
+    );
+    expect(
+      restricted.tools
+        .filter((tool) => isAgentToolExecutionAvailable(tool))
+        .map((tool) => tool.name),
+    ).toEqual(["memory_search"]);
+    // A CLI runner mints its grant from the listed names; grant refusals must stay distinguishable.
+    expect(
+      restricted.tools.filter((tool) => isAgentToolRunPolicyDenied(tool)).map((tool) => tool.name),
+    ).toEqual(toolNames(unrestricted).filter((name) => name !== "memory_search"));
+  });
+
+  it("carries only a grant's allowed tools into automation authority", async () => {
+    const captured: ReadonlySet<string>[] = [];
+    resolveGatewayScopedTools.mockImplementation(() => ({
+      ...scopedToolFixture(["automations", "web_fetch"]),
+      captureFinalCronCreatorTools: (names: ReadonlySet<string>) => captured.push(names),
+    }));
+    const resolved = await cache.resolve({
+      ...scopeParams({ cfg: {}, toolsAllow: ["automations"] }),
+      admittedRunContext: createTestAdmittedRunContext("run-automation-carry"),
+    });
+    // web_fetch stays listed and refused; an automation created here cannot request it.
+    expect(toolNames(resolved)).toEqual(["automations", "web_fetch"]);
+    expect(captured.map((names) => Array.from(names))).toEqual([["automations"]]);
+  });
+
+  it("refuses a partly callable tool the grant omits", async () => {
+    const scopedRead = vi.fn(async () => ({ content: [], details: { read: true } }));
+    resolveGatewayScopedTools.mockImplementation(() => {
+      const fixture = scopedToolFixture(["automations", "exec"]);
+      // A host-system scoped-read split: unavailable, yet its executor still runs reads.
+      markAgentToolExecutionUnavailable(Object.assign(fixture.tools[0]!, { execute: scopedRead }));
+      return fixture;
+    });
+    const resolved = await cache.resolve({
+      ...scopeParams({ cfg: {}, toolsAllow: ["exec"] }),
+      admittedRunContext: createTestAdmittedRunContext("run-scoped-read-grant"),
+    });
+    const automations = resolved.tools.find((tool) => tool.name === "automations")!;
+    expect(await automations.execute("call", { action: "list" })).toMatchObject({
+      details: { gated: true },
+    });
+    expect(scopedRead).not.toHaveBeenCalled();
   });
 
   it.each(["modelHasVision", "pinnedWidgetAuthoring"] as const)(

@@ -99,6 +99,7 @@ describe("handleBtwCommand", () => {
     params.command.to = "slash:transport";
     params.ctx.AccountId = "account-1";
     params.ctx.RuntimePolicySessionKey = "agent:main:runtime-policy";
+    params.runtimePolicySessionKey = "agent:main:runtime-policy";
     params.ctx.GroupChannel = "#ops";
     params.ctx.GroupSpace = "workspace-1";
     params.ctx.SenderId = "sender-1";
@@ -166,22 +167,6 @@ describe("handleBtwCommand", () => {
     });
   });
 
-  it("classifies a direct message in the shared main session under its sender's policy key", async () => {
-    const params = activeParams();
-    params.agentId = "main";
-    params.sessionKey = "agent:main:main";
-    params.ctx.SessionKey = "agent:main:main";
-    params.ctx.ChatType = "direct";
-    params.ctx.OriginatingChannel = "whatsapp";
-    params.ctx.SenderId = "+15550002";
-    runBtwSideQuestionMock.mockResolvedValue({ text: "ok" });
-    await run(params);
-    expect(runnerArgs()).toMatchObject({
-      sessionKey: "agent:main:main",
-      sandboxSessionKey: "agent:main:whatsapp:default:direct:+15550002",
-    });
-  });
-
   it("does not mint current-turn context for Gateway chat with an explicit origin", async () => {
     const params = activeParams();
     params.ctx.Provider = "webchat";
@@ -197,6 +182,7 @@ describe("handleBtwCommand", () => {
   it("prefers the target session entry for side-question context", async () => {
     const params = buildParams();
     params.sessionKey = "agent:worker-1:whatsapp:direct:12345";
+    params.runtimePolicySessionKey = params.sessionKey;
     params.sessionEntry = session("wrapper-session");
     params.sessionStore = {
       "agent:worker-1:whatsapp:direct:12345": session("target-session"),

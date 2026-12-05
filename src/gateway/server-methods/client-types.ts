@@ -17,6 +17,7 @@ export type GatewayAgentRunTaskOwner = "plugin_subagent" | "native_subagent";
 export type TrustedAgentToolCaller = Readonly<{
   agentId: string;
   sessionKey: string;
+  runtimePolicySessionKey?: string;
   requesterOrigin?: RequesterOrigin;
   /** Parent audit binding captured with this caller; never grants execution authority. */
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
