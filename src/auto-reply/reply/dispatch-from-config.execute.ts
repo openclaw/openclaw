@@ -627,6 +627,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
       }
     }
     const nextState = Object.assign(state, {
+      resolvedCommandReply,
       pendingContinuation,
       pendingContinuationSettlement,
       replyResult,

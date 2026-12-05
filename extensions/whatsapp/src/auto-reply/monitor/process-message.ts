@@ -104,7 +104,7 @@ export async function processMessage(params: {
   backgroundTasks: Set<Promise<unknown>>;
   groupHistory?: GroupHistoryEntry[];
   groupHistoryLimit?: number;
-  suppressGroupHistoryClear?: boolean;
+  onGroupHistoryConsumed?: (lastRead: GroupHistoryEntry) => void;
   ackAlreadySent?: boolean;
   ackReaction?: AckReactionHandle | null;
   statusReactionController?: StatusReactionController | null;
@@ -358,8 +358,6 @@ export async function processMessage(params: {
   const turnAdmission = mapWhatsAppIngressToTurnAdmission(
     inbound.channelIngress?.ingress ?? admission.ingress,
   );
-  const shouldClearGroupHistory =
-    conversationKind === "group" && params.suppressGroupHistoryClear !== true;
   const transport = buildWhatsAppInboundTransportContext(params.msg);
   const ingressLifecycle = resolveWhatsAppIngressLifecycle(params.msg);
   const turnAdoptionLifecycle = ingressLifecycle
@@ -433,8 +431,18 @@ export async function processMessage(params: {
       onFinalize: (result) => {
         // The shared history option also clears during failure cleanup. WhatsApp keeps pending
         // context when dispatch fails so a later message can retry it.
-        if (result.dispatched && turnAdmission.kind === "dispatch" && shouldClearGroupHistory) {
-          clearGroupHistoryThrough(params.groupHistories, params.groupHistoryKey, lastRead);
+        if (
+          conversationKind === "group" &&
+          lastRead &&
+          result.dispatched &&
+          turnAdmission.kind === "dispatch" &&
+          !result.dispatchResult.commandReply
+        ) {
+          if (params.onGroupHistoryConsumed) {
+            params.onGroupHistoryConsumed(lastRead);
+          } else {
+            clearGroupHistoryThrough(params.groupHistories, params.groupHistoryKey, lastRead);
+          }
         }
       },
       resolveTurn: () => {
