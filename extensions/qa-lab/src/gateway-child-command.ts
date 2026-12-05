@@ -15,8 +15,8 @@ import { monitorQaChildFailure } from "./gateway-child-process.js";
 import { createQaGatewayCliError } from "./gateway-log-redaction.js";
 import type { QaGatewayProcessBoundaryConfig } from "./gateway-process-boundary.js";
 import { createQaRepairProgressObserver } from "./gateway-repair-progress.js";
+import { parseQaCliJsonOutput } from "./json.js";
 import { verifyQaMemoryIndexCommand } from "./memory-index-oracle.js";
-import { parseQaCliJsonOutput } from "./qa-cli-process.js";
 
 export type QaGatewayChildCommand = {
   executablePath: string;
