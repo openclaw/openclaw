@@ -10,24 +10,34 @@ import {
   resolveAgentMainSessionKey,
 } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { loadSessionEntryReadOnlyResultInScope } from "../../config/sessions/session-accessor.sqlite-exact-read.js";
 import { resolveSqliteSessionKey } from "../../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
 } from "../../config/sessions/session-actor-storage-binding.js";
 import { assertSessionEntryCohortScope } from "../../config/sessions/session-entry-cohort-scope.js";
+import { captureNativeSessionEntryCurrentRead } from "../../config/sessions/session-entry-current-runtime.js";
 import {
   sessionIsolationProfileId,
   type SessionCreatedActor,
 } from "../../config/sessions/session-entry-provenance.js";
 import { SessionEntryChangedDuringReadError } from "../../config/sessions/session-entry-read-errors.js";
-import { isNativeSessionEntryRead } from "../../config/sessions/session-entry-read-request.js";
+import {
+  captureSessionEntryReadScope,
+  isNativeSessionEntryRead,
+} from "../../config/sessions/session-entry-read-request.js";
 import {
   readSessionEntriesFromStoreInWorker,
   withSessionEntryReadOnlyInWorker,
   withSessionEntriesFromStoreInWorker,
+  withSessionEntriesFromStoresInWorker,
 } from "../../config/sessions/session-entry-read-runtime.js";
-import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
+import type {
+  PreparedSessionEntryWorkerRead,
+  SessionEntryCohortReader,
+  SessionEntryWorkerRead,
+} from "../../config/sessions/session-entry-read-runtime.types.js";
 import { assertCapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import {
@@ -167,59 +177,170 @@ export function resolveSandboxRuntimeStatusAsync(params: SandboxRuntimeStatusPar
   );
 }
 
-/** The run session's own required sandbox, kept when a peer or synthetic key classifies its mode. */
-export async function resolveRunSessionSandboxGrant(
-  request: Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">,
-  source: { env: NodeJS.ProcessEnv; cwd: string; assertCurrent: () => void },
-): Promise<SandboxExecutionGrant | undefined> {
+type SandboxStatusRequest = Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">;
+type SandboxStatus = ReturnType<typeof resolveSandboxRuntimeStatus>;
+type SandboxRowTarget = {
+  scope: { agentId: string; sessionKey: string; storePath: string; env: NodeJS.ProcessEnv };
+  lookupKeys: string[];
+  reader?: SessionEntryCohortReader;
+};
+/** The rows one status needs, shared by the singular and the batch read. */
+type SandboxStatusPlan = {
+  request: SandboxStatusRequest;
+  classification: ReturnType<typeof resolveSandboxClassification>;
+  /** Absent when no session key names a classification row. */
+  row?: SandboxRowTarget;
+  /** The run session's own row, read when a peer or synthetic key classifies it. */
+  own?: SandboxStatusPlan;
+};
+type SandboxStatusSource<T> = {
+  env: NodeJS.ProcessEnv;
+  cwd: string;
+  assertCurrent: () => void;
+  readSource?: CapturedSessionEntryReadSource;
+  assertEntryCurrent?: (entry: SessionEntry | undefined) => void;
+  reader?: SessionEntryCohortReader;
+  /** Select a full-entry consumer for the admitted reader's final synchronous phase. */
+  prepareEntryConsumer?: (result: T) => ((entry: SessionEntry | undefined) => void) | undefined;
+};
+
+function planSandboxRuntimeStatus(
+  request: SandboxStatusRequest,
+  source: Pick<SandboxStatusSource<unknown>, "env" | "readSource" | "reader">,
+): SandboxStatusPlan {
+  const classification = resolveSandboxClassification(request);
   const ownSessionKey = request.sessionKey?.trim();
   const classificationSessionKey = request.classificationSessionKey?.trim();
-  if (request.grant || !ownSessionKey || !classificationSessionKey) {
-    return request.grant;
+  const own =
+    !request.grant &&
+    ownSessionKey &&
+    classificationSessionKey &&
+    classificationSessionKey !== ownSessionKey
+      ? planSandboxRuntimeStatus(
+          { cfg: request.cfg, agentId: request.agentId, sessionKey: ownSessionKey },
+          { env: source.env },
+        )
+      : undefined;
+  if (!classification.classificationSessionKey) {
+    return { request, classification, own };
   }
-  return classificationSessionKey === ownSessionKey
-    ? undefined
-    : withSandboxRuntimeStatusInWorker(
-        { cfg: request.cfg, agentId: request.agentId, sessionKey: ownSessionKey },
-        source,
-        async (own) => sandboxGrantOf(own),
-      );
+  const { classificationAgentId: agentId, cfg } = classification;
+  const sessionKey = resolveSqliteSessionKey(classification.comparableSessionKey, agentId);
+  const reader =
+    source.reader?.logicalAgentId === agentId && source.reader.sessionKey === sessionKey
+      ? source.reader
+      : undefined;
+  const storePath =
+    source.readSource?.path ??
+    (reader && !cfg?.session?.store?.trim()
+      ? reader.database.path
+      : resolveSessionStorePathCore(cfg?.session?.store, { agentId, env: source.env }));
+  return {
+    request,
+    classification,
+    own,
+    row: {
+      scope: { agentId, sessionKey, storePath, env: source.env },
+      lookupKeys: [
+        normalizeStoreSessionKey(sessionKey),
+        ...collectSessionEntryLookupKeys(sessionKey),
+      ],
+      reader,
+    },
+  };
+}
+
+function selectSandboxRow(
+  row: SandboxRowTarget,
+  entries: Parameters<typeof resolveSessionEntryCandidates>[0]["entries"],
+) {
+  return resolveSessionEntryCandidates({
+    entries,
+    sessionKey: row.scope.sessionKey,
+    canonicalKeys: true,
+  }).existing?.entry;
+}
+
+function plannedSandboxGrant(plan: SandboxStatusPlan, ownEntry: SessionEntry | undefined) {
+  return (
+    plan.request.grant ??
+    (plan.own &&
+      resolveSessionSandboxGrant({
+        cfg: plan.own.request.cfg,
+        agentId: plan.own.request.agentId,
+        sessionKey: plan.own.classification.sessionKey,
+        entry: ownEntry,
+      }))
+  );
+}
+
+/** Every planned status applies the run session's own-row grant before classifying. */
+function finishSandboxRuntimeStatus(
+  plan: SandboxStatusPlan,
+  entry: SessionEntry | undefined,
+  ownEntry: SessionEntry | undefined,
+): SandboxStatus {
+  const grant = plannedSandboxGrant(plan, ownEntry);
+  return resolveSandboxRuntimeStatusForClassification(
+    { ...plan.request, ...(grant ? { grant } : {}), preparedSessionEntry: entry ?? null },
+    plan.classification,
+  );
+}
+
+function readPlannedOwnEntry(
+  plan: SandboxStatusPlan,
+  source: Pick<SandboxStatusSource<unknown>, "env" | "cwd" | "assertCurrent">,
+) {
+  return plan.own
+    ? withPlannedSandboxStatusInWorker(
+        plan.own,
+        undefined,
+        { env: source.env, cwd: source.cwd, assertCurrent: source.assertCurrent },
+        async (_own, entry) => entry,
+      )
+    : undefined;
+}
+
+/** The run session's own required sandbox, kept when a peer or synthetic key classifies its mode. */
+export async function resolveRunSessionSandboxGrant(
+  request: SandboxStatusRequest,
+  source: { env: NodeJS.ProcessEnv; cwd: string; assertCurrent: () => void },
+): Promise<SandboxExecutionGrant | undefined> {
+  const plan = planSandboxRuntimeStatus(request, source);
+  return plannedSandboxGrant(plan, await readPlannedOwnEntry(plan, source));
 }
 
 /** Keep the classification read's captured owner alive through one asynchronous policy preparation. */
 export async function withSandboxRuntimeStatusInWorker<T>(
-  request: Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">,
-  source: {
-    env: NodeJS.ProcessEnv;
-    cwd: string;
-    assertCurrent: () => void;
-    readSource?: CapturedSessionEntryReadSource;
-    assertEntryCurrent?: (entry: SessionEntry | undefined) => void;
-    reader?: SessionEntryCohortReader;
-    /** Select a full-entry consumer for the admitted reader's final synchronous phase. */
-    prepareEntryConsumer?: (result: T) => ((entry: SessionEntry | undefined) => void) | undefined;
-  },
-  consume: (runtime: ReturnType<typeof resolveSandboxRuntimeStatus>) => Promise<T>,
+  request: SandboxStatusRequest,
+  source: SandboxStatusSource<T>,
+  consume: (runtime: SandboxStatus) => Promise<T>,
 ): Promise<T> {
   source.assertCurrent();
-  const grant = await resolveRunSessionSandboxGrant(request, {
-    env: source.env,
-    cwd: source.cwd,
-    assertCurrent: source.assertCurrent,
-  });
-  const params = grant ? { ...request, grant } : request;
-  const classification = resolveSandboxClassification(params);
+  const plan = planSandboxRuntimeStatus(request, source);
+  return withPlannedSandboxStatusInWorker(
+    plan,
+    await readPlannedOwnEntry(plan, source),
+    source,
+    consume,
+  );
+}
+
+async function withPlannedSandboxStatusInWorker<T>(
+  plan: SandboxStatusPlan,
+  ownEntry: SessionEntry | undefined,
+  source: SandboxStatusSource<T>,
+  consume: (runtime: SandboxStatus, entry: SessionEntry | undefined) => Promise<T>,
+): Promise<T> {
+  const finish = (entry: SessionEntry | undefined) =>
+    finishSandboxRuntimeStatus(plan, entry, ownEntry);
   const prepare = (entry: SessionEntry | undefined) => {
     source.assertCurrent();
     source.assertEntryCurrent?.(entry);
-    return consume(
-      resolveSandboxRuntimeStatusForClassification(
-        { ...params, preparedSessionEntry: entry ?? null },
-        classification,
-      ),
-    );
+    return consume(finish(entry), entry);
   };
-  if (!classification.classificationSessionKey) {
+  const { row } = plan;
+  if (!row) {
     const result = await prepare(undefined);
     source.assertCurrent();
     return result;
@@ -231,49 +352,21 @@ export async function withSandboxRuntimeStatusInWorker<T>(
     }
   };
   assertCurrent();
-  const sessionKey = resolveSqliteSessionKey(
-    classification.comparableSessionKey,
-    classification.classificationAgentId,
-  );
-  const reader =
-    source.reader?.logicalAgentId === classification.classificationAgentId &&
-    source.reader.sessionKey === sessionKey
-      ? source.reader
-      : undefined;
-  const scope = {
-    agentId: classification.classificationAgentId,
-    sessionKey,
-    storePath:
-      source.readSource?.path ??
-      (reader && !params.cfg?.session?.store?.trim()
-        ? reader.database.path
-        : resolveSessionStorePathCore(params.cfg?.session?.store, {
-            agentId: classification.classificationAgentId,
-            env: source.env,
-          })),
-    env: source.env,
-  };
+  const { scope, reader } = row;
   const memory = captureSessionActorStorageOwner(scope, {
     assertCurrent,
     authorize() {},
   });
   if (memory) {
-    const entry = readCapturedSessionActorEntry(memory, sessionKey);
+    const entry = readCapturedSessionActorEntry(memory, scope.sessionKey);
     source.assertEntryCurrent?.(entry);
-    const sandbox = resolveSandboxRuntimeStatusForClassification(
-      { ...params, preparedSessionEntry: entry ?? null },
-      classification,
-    );
-    const result = await consume(sandbox);
+    const sandbox = finish(entry);
+    const result = await consume(sandbox, entry);
     assertCurrent();
-    const currentEntry = readCapturedSessionActorEntry(memory, sessionKey);
+    const currentEntry = readCapturedSessionActorEntry(memory, scope.sessionKey);
     source.assertEntryCurrent?.(currentEntry);
-    const current = resolveSandboxRuntimeStatusForClassification(
-      { ...params, preparedSessionEntry: currentEntry ?? null },
-      classification,
-    );
     // Policy preparation can await approval; apply its result only under the current policy.
-    if (!isDeepStrictEqual(current, sandbox)) {
+    if (!isDeepStrictEqual(finish(currentEntry), sandbox)) {
       throw new SessionEntryChangedDuringReadError();
     }
     source.prepareEntryConsumer?.(result)?.(currentEntry);
@@ -282,10 +375,7 @@ export async function withSandboxRuntimeStatusInWorker<T>(
   if (reader) {
     const key = assertSessionEntryCohortScope(reader, scope);
     const withClassification = <R>(
-      consumeCurrent: (
-        sandbox: ReturnType<typeof resolveSandboxRuntimeStatus>,
-        entry: SessionEntry | undefined,
-      ) => R,
+      consumeCurrent: (sandbox: SandboxStatus, entry: SessionEntry | undefined) => R,
       includeSnapshots = false,
     ) =>
       reader.withRead(
@@ -293,21 +383,17 @@ export async function withSandboxRuntimeStatusInWorker<T>(
         assertCurrent,
         (read, assertPrepared) => {
           assertPrepared();
-          const entry = read.entries.find((row) => row.sessionKey === key)?.entry;
+          const entry = read.entries.find((candidate) => candidate.sessionKey === key)?.entry;
           source.assertEntryCurrent?.(entry);
-          return consumeCurrent(
-            resolveSandboxRuntimeStatusForClassification(
-              { ...params, preparedSessionEntry: entry ?? null },
-              classification,
-            ),
-            entry,
-          );
+          return consumeCurrent(finish(entry), entry);
         },
       );
-    const sandbox = await withClassification((current) => current);
+    const [sandbox, prepared] = await withClassification(
+      (current, entry) => [current, entry] as const,
+    );
     assertCurrent();
     reader.assertCurrent();
-    const result = await consume(sandbox);
+    const result = await consume(sandbox, prepared);
     const consumeEntry = source.prepareEntryConsumer?.(result);
     // Preparation may await approvals or skills. Publish its result only under
     // a new phase's witness, with the same policy predicates it prepared against.
@@ -329,27 +415,82 @@ export async function withSandboxRuntimeStatusInWorker<T>(
   }
   // Exact reads validate selected foreign row bytes without requiring a listing's writer proof.
   return withSessionEntriesFromStoreInWorker(
-    {
-      ...scope,
-      sessionKeys: [
-        normalizeStoreSessionKey(scope.sessionKey),
-        ...collectSessionEntryLookupKeys(scope.sessionKey),
-      ],
-      projection: "exact",
-    },
+    { ...scope, sessionKeys: row.lookupKeys, projection: "exact" },
     async (read) => {
       assertCurrent();
-      const result = await prepare(
-        resolveSessionEntryCandidates({
-          entries: read.result.entries,
-          sessionKey: scope.sessionKey,
-          canonicalKeys: true,
-        }).existing?.entry,
-      );
+      const result = await prepare(selectSandboxRow(row, read.result.entries));
       assertCurrent();
       read.assertCurrent();
       return result;
     },
+  );
+}
+
+/** Classifies several requests from one ordered read: durable rows are read after every store is admitted. */
+export async function resolveSandboxRuntimeStatusesInWorker(
+  requests: readonly SandboxStatusRequest[],
+  source: { env: NodeJS.ProcessEnv; assertCurrent: () => void },
+): Promise<SandboxStatus[]> {
+  source.assertCurrent();
+  const inputs: Array<SessionEntryWorkerRead & { sessionKeys: string[] }> = [];
+  type ReadRow = (reads: readonly PreparedSessionEntryWorkerRead[]) => SessionEntry | undefined;
+  // Memory and native rows stay out of the inputs: a memory owner there turns ordering off.
+  const planRead = (row: SandboxRowTarget | undefined): ReadRow => {
+    if (!row) {
+      return () => undefined;
+    }
+    const memory = captureSessionActorStorageOwner(row.scope, {
+      assertCurrent: source.assertCurrent,
+      authorize() {},
+    });
+    if (memory) {
+      return () => readCapturedSessionActorEntry(memory, row.scope.sessionKey);
+    }
+    const { scope } = captureSessionEntryReadScope(row.scope);
+    if (isNativeSessionEntryRead(scope, scope.agentId)) {
+      const native = captureNativeSessionEntryCurrentRead(scope);
+      return () => {
+        native.assertSourceCurrent();
+        const read = loadSessionEntryReadOnlyResultInScope(scope);
+        if (!read.ok) {
+          throw read.error;
+        }
+        native.assertSourceCurrent();
+        return read.value;
+      };
+    }
+    const { agentId, storePath } = row.scope;
+    let index = inputs.findIndex(
+      (input) => input.agentId === agentId && input.storePath === storePath,
+    );
+    if (index < 0) {
+      index =
+        inputs.push({ agentId, storePath, env: scope.env, sessionKeys: [], projection: "exact" }) -
+        1;
+    }
+    expectDefined(inputs[index], "sandbox session read").sessionKeys.push(...row.lookupKeys);
+    return (reads) =>
+      selectSandboxRow(row, expectDefined(reads[index], "sandbox session read").result.entries);
+  };
+  const finishers = requests.map((request) => {
+    const plan = planSandboxRuntimeStatus(request, source);
+    const read = planRead(plan.row);
+    const readOwn = planRead(plan.own?.row);
+    return (reads: readonly PreparedSessionEntryWorkerRead[]) =>
+      finishSandboxRuntimeStatus(plan, read(reads), readOwn(reads));
+  });
+  return withSessionEntriesFromStoresInWorker(
+    inputs,
+    (reads) => {
+      source.assertCurrent();
+      const statuses = finishers.map((finish) => finish(reads));
+      source.assertCurrent();
+      for (const read of reads) {
+        read.assertCurrent();
+      }
+      return statuses;
+    },
+    { ordered: true },
   );
 }
 

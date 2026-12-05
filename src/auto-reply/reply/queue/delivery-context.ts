@@ -2,7 +2,7 @@ import { expectDefined, stableStringify } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { RuntimeContextFragment } from "../../../agents/internal-runtime-context.js";
 import { resolveRequesterPrincipalKey } from "../../../agents/requester-origin.js";
-import { withSandboxRuntimeStatusInWorker } from "../../../agents/sandbox/runtime-status.js";
+import { resolveSandboxRuntimeStatusesInWorker } from "../../../agents/sandbox/runtime-status.js";
 import { withPreparedSessionCapabilityRead } from "../../../agents/subagents/spawn/subagent-session-store.js";
 import { readToolAllowlistIntersection } from "../../../agents/tool-policy.js";
 import { normalizeChatType } from "../../../channels/chat-type.js";
@@ -194,20 +194,14 @@ export async function prepareNextDeliveryGroup(
     return { items, assertCurrent };
   }
   const policyItems = items.filter((item) => item.run.gatewayUiCommandTarget && !item.disableTools);
-  const source = { env: { ...process.env }, cwd: process.cwd(), assertCurrent };
-  const statuses = await Promise.all(
-    policyItems.map(({ run }) =>
-      withSandboxRuntimeStatusInWorker(
-        {
-          cfg: run.config,
-          agentId: run.agentId,
-          sessionKey: run.sessionKey,
-          classificationSessionKey: run.runtimePolicySessionKey ?? run.sessionKey,
-        },
-        source,
-        async (prepared) => prepared,
-      ),
-    ),
+  const statuses = await resolveSandboxRuntimeStatusesInWorker(
+    policyItems.map(({ run }) => ({
+      cfg: run.config,
+      agentId: run.agentId,
+      sessionKey: run.sessionKey,
+      classificationSessionKey: run.runtimePolicySessionKey ?? run.sessionKey,
+    })),
+    { env: { ...process.env }, assertCurrent },
   );
   return await withPreparedSessionCapabilityRead(() => {
     const group: FollowupRun[] = [];
