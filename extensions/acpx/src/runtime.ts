@@ -86,7 +86,10 @@ type OpenClawAcpxRuntimeOptions = AcpRuntimeOptions & {
   pluginToolsMcpBridgeEnabled?: boolean;
   openclawToolsMcpBridgeEnabled?: boolean;
 };
-type OpenClawRuntimeTurnInput = Parameters<NonNullable<AcpRuntime["startTurn"]>>[0] &
+type OpenClawRuntimeTurnInput = Omit<
+  Parameters<NonNullable<AcpRuntime["startTurn"]>>[0],
+  "onPermissionRequest"
+> &
   Pick<Parameters<BaseAcpxRuntime["startTurn"]>[0], "onPermissionRequest" | "assertActive">;
 type BridgeSession = { sessionKey: string; agentId?: string; native?: boolean };
 type OpenClawRuntimeEnsureInput = Parameters<AcpRuntime["ensureSession"]>[0] & {
@@ -354,6 +357,8 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   private readonly processLeaseStore: AcpxProcessLeaseStore | undefined;
   private readonly launchLeaseScope = new AsyncLocalStorage<AcpxLaunchLeaseContext | undefined>();
   private readonly cwd: string;
+  private readonly permissionMode: AcpRuntimeOptions["permissionMode"];
+  private readonly sessionPermissions: AcpRuntimeOptions["sessionPermissions"];
 
   constructor(options: OpenClawAcpxRuntimeOptions, testOptions?: Record<string, unknown>) {
     this.legacyBareSessionKeys = new Set(options.openclawLegacyBareSessionKeys);
@@ -365,6 +370,8 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     this.managedToolsMcpBridgeEnabled =
       this.pluginToolsMcpBridgeEnabled || this.openclawToolsMcpBridgeEnabled;
     this.cwd = options.cwd;
+    this.permissionMode = options.permissionMode;
+    this.sessionPermissions = options.sessionPermissions;
     this.sessionStore = createResetAwareSessionStore(options.sessionStore, {
       gatewayInstanceId: this.gatewayInstanceId,
       leaseStore: this.processLeaseStore,
@@ -1031,8 +1038,40 @@ export class AcpxRuntime implements CompleteAcpRuntime {
               snapshot.record?.acpxRecordId ?? input.handle.acpxRecordId ?? generation.resource,
             );
             try {
+              const bridgeSession = resolveBridgeSession(input.handle);
+              const resourceInput = toAcpxResourceInput(input);
+              let onPermissionRequest = resourceInput.onPermissionRequest;
+              if (bridgeSession?.native !== true && onPermissionRequest) {
+                const commandText =
+                  typeof command === "string" ? command : (command?.join(" ") ?? "");
+                const commandArgv = Array.isArray(command) ? [...command] : undefined;
+                const configuredMode =
+                  this.sessionPermissions?.({
+                    sessionKey: resourceInput.handle.sessionKey,
+                    cwd: snapshot.record?.cwd ?? input.handle.cwd ?? this.cwd,
+                    agentCommand: commandText,
+                    agentArgv: commandArgv,
+                  })?.permissionMode ??
+                  this.permissionMode ??
+                  "approve-reads";
+                if (configuredMode === "approve-all" || configuredMode === "deny-all") {
+                  onPermissionRequest = undefined;
+                } else {
+                  const hostHandler = onPermissionRequest;
+                  onPermissionRequest = async (request, context) => {
+                    if (
+                      configuredMode === "approve-reads" &&
+                      (request.inferredKind === "read" || request.inferredKind === "search")
+                    ) {
+                      return undefined;
+                    }
+                    return await hostHandler(request, context);
+                  };
+                }
+              }
               const turn = delegate.startTurn({
-                ...toAcpxResourceInput(input),
+                ...resourceInput,
+                onPermissionRequest,
                 // OpenClaw owns deadlines; ACPX must not complete partial output.
                 timeoutMs: 0,
               });
