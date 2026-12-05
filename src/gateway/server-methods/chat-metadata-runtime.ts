@@ -32,6 +32,7 @@ import {
   assertPreparedAgentCurrent,
   authStoresCurrent,
   captureGenerationFacts,
+  ChatMetadataOwnerRetiredError,
   ChatMetadataSnapshotUnavailableError,
   ChatMetadataStartingError,
   generationFactsMatch,
@@ -399,28 +400,19 @@ export function createGatewayChatMetadataRuntime(params: {
     if (!generation) {
       throw lastError ?? new ChatMetadataSnapshotUnavailableError();
     }
-    const readGeneration = async (source: PreparedMetadataGeneration) => {
-      const projection = await project(source);
-      assertOpen();
-      if (!projection.isCurrent()) {
-        throw new ChatMetadataSnapshotUnavailableError();
-      }
-      assertAgentDatabaseReadAdmitted(agentId);
-      return projection.read();
-    };
-    try {
-      return await readGeneration(generation);
-    } catch (error) {
-      // Retry once only if a replacement published while this read was preparing.
-      if (
-        error instanceof ChatMetadataSnapshotUnavailableError &&
-        current &&
-        current !== generation
-      ) {
-        return await readGeneration(current);
+    const readProjection = await project(generation).catch((error: unknown) => {
+      // Only owner retirement can move this read to a published replacement, never access loss.
+      if (error instanceof ChatMetadataOwnerRetiredError && current && current !== generation) {
+        return project(current);
       }
       throw error;
+    });
+    assertOpen();
+    if (!readProjection.isCurrent()) {
+      throw new ChatMetadataSnapshotUnavailableError();
     }
+    assertAgentDatabaseReadAdmitted(agentId);
+    return readProjection.read();
   };
 
   // Retained rows remain visible only while their provider config and credentials are unchanged.
