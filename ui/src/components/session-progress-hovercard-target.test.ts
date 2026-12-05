@@ -81,7 +81,7 @@ describe("session progress hovercard ownership", () => {
     ],
     [
       "unavailable",
-      "Couldn’t refresh GitHub status. Check GitHub for the latest; this is the last known status.",
+      "Couldn’t refresh pull request status. If you have a pull request link, check GitHub for the latest.",
     ],
   ] as const)(
     "updates a held hovercard when only PR lookup status becomes %s",

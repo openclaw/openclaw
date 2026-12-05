@@ -100,7 +100,7 @@ const enGitHub = {
       rateLimited:
         "GitHub is limiting requests. Pull request status may be out of date until the limit resets.",
       unavailable:
-        "Couldn’t refresh GitHub status. Check GitHub for the latest; this is the last known status.",
+        "Couldn’t refresh pull request status. If you have a pull request link, check GitHub for the latest.",
     },
   },
   githubPublication: {

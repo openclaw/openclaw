@@ -81,7 +81,9 @@ describe("ChatPullRequests", () => {
       onDismiss: () => {},
     });
     const warning = query(".chat-pr__warning");
-    expect(warning?.getAttribute("aria-label")).toContain("Couldn’t refresh GitHub status");
+    expect(warning?.getAttribute("aria-label")).toBe(
+      "Couldn’t refresh pull request status. If you have a pull request link, check GitHub for the latest.",
+    );
     expect(warning?.getAttribute("aria-label")).not.toContain("rate limit");
     expect(text(".chat-pr__number")).toBe("openclaw/openclaw#103469");
   });
