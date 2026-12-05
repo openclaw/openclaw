@@ -148,16 +148,35 @@ private struct SessionRowWorkingRing: View {
 }
 
 struct RootSidebarRowIndicators: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .footnote) private var outlineWidth: CGFloat = 2.0 / 3.0
     let mark: SessionRowActivityMark
     let needsApproval: Bool
 
     var body: some View {
         HStack(spacing: 6) {
             if self.needsApproval {
-                Image(systemName: "hand.raised.fill")
+                let hand = Image(systemName: "hand.raised.fill")
                     .font(.system(.footnote, weight: .semibold))
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                hand
                     .foregroundStyle(OpenClawBrand.sidebarApproval)
+                    .background {
+                        if self.colorScheme == .light {
+                            // The outline defines the fingers without darkening the yellow or widening the row.
+                            let width = min(self.outlineWidth, 1)
+                            ZStack {
+                                hand.offset(x: -width)
+                                hand.offset(x: width)
+                                hand.offset(y: -width)
+                                hand.offset(y: width)
+                            }
+                            .foregroundStyle(OpenClawBrand.textStrong)
+                        }
+                    }
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                    // One element for the hand and its outline copies.
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isImage)
                     .accessibilityLabel("Needs approval")
             }
             if !self.needsApproval || self.mark != .none {

@@ -98,8 +98,14 @@ struct OpenClawBrandTests {
         let hand = UIColor(OpenClawBrand.sidebarApproval)
         for style in [UIUserInterfaceStyle.light, .dark] {
             let traits = UITraitCollection(userInterfaceStyle: style)
+            let fill = Self.rgbComponents(hand, traits: traits)
+            #expect(fill.red > 0.9 && fill.green > 0.75 && fill.blue < 0.25)
+            let edge = style == .light ? UIColor(OpenClawBrand.textStrong) : hand
+            if style == .light {
+                #expect(Self.contrastRatio(edge, hand, traits: traits) >= 3)
+            }
             for surface in [OpenClawSidebarPalette.background, OpenClawSidebarPalette.selection] {
-                #expect(Self.contrastRatio(hand, UIColor(surface), traits: traits) >= 3)
+                #expect(Self.contrastRatio(edge, UIColor(surface), traits: traits) >= 3)
             }
         }
     }
