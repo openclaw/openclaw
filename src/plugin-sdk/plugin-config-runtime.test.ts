@@ -1,14 +1,63 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import * as snapshots from "../config/runtime-snapshot.js";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import * as normalization from "../plugins/config-normalization-shared.js";
 import { normalizePluginsConfig as readNormalizedPluginsConfig } from "../plugins/config-state.js";
+import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
 import type { OpenClawConfig } from "./config-contracts.js";
 import * as runtime from "./plugin-config-runtime.js";
+import { createPluginConfigReader } from "./runtime-config-snapshot.js";
 
 afterEach(() => snapshots.clearRuntimeConfigSnapshot());
 const configFor = (entries: NonNullable<OpenClawConfig["plugins"]>["entries"]): OpenClawConfig => ({
   plugins: { entries },
+});
+
+it("selects only the invoking plugin’s entry and detaches parser inputs and results across publications", () => {
+  const alpha = createOwnedTestInstance("alpha", "bundled");
+  const beta = createOwnedTestInstance("beta", "bundled");
+  const own = { nested: { count: 1 } };
+  const other = { nested: { count: 10 } };
+  const cfg = configFor({ " ALPHA ": { config: own }, beta: { config: other } });
+  const parser = vi.fn((value: unknown) => {
+    const nested = asOptionalRecord(asOptionalRecord(value)?.nested);
+    if (!nested || typeof nested.count !== "number") {
+      throw new Error("expected one settings block");
+    }
+    nested.count++;
+    return nested;
+  });
+  const reader = createPluginConfigReader(parser);
+  snapshots.setRuntimeConfigSnapshot(cfg);
+  expect(reader.entry(cfg)).toBeUndefined();
+  const readAlpha = () => alpha.run(() => reader.entry(cfg));
+  const first = readAlpha();
+  expect(first).toEqual({ count: 2 });
+  expect(reader.parse(own)).toBe(first);
+  expect(beta.run(() => reader.entry(cfg))).toEqual({ count: 11 });
+  expect(parser).toHaveBeenCalledTimes(2);
+  expect([own.nested.count, other.nested.count]).toEqual([1, 10]);
+  expect(Object.isFrozen(own.nested)).toBe(false);
+  own.nested.count = 4;
+  snapshots.setRuntimeConfigSnapshot(cfg);
+  expect(readAlpha()).toEqual({ count: 5 });
+  expect(first).toEqual({ count: 2 });
+});
+
+it("does not cache caller-owned opaque input or lend an opaque published entry", () => {
+  const value = { date: new Date(0) };
+  const parser = vi.fn(() => value.date.getTime());
+  const reader = createPluginConfigReader(parser);
+  expect(reader.parse(value)).toBe(0);
+  value.date.setTime(1);
+  expect(reader.parse(value)).toBe(1);
+  const cfg = configFor({ alpha: { config: value } });
+  snapshots.setRuntimeConfigSnapshot(cfg);
+  const alpha = createOwnedTestInstance("alpha", "bundled");
+  expect(() => alpha.run(() => reader.entry(cfg))).toThrow(TypeError);
+  expect(() => reader.parse(value)).toThrow(TypeError);
+  expect(parser).toHaveBeenCalledTimes(2);
 });
 
 it("parses published and captured plugin configs once without retaining mutable inputs", () => {

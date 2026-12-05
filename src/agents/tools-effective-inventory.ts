@@ -17,7 +17,10 @@ import {
   hasBundledPluginPublicSurface,
   loadBundledPluginPublicSurfaceModuleSync,
 } from "../plugin-sdk/facade-runtime.js";
-import { resolveEffectivePluginActivationState } from "../plugins/config-state.js";
+import {
+  normalizePluginsConfig,
+  resolveEffectivePluginActivationState,
+} from "../plugins/config-state.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { resolvePluginControlPlaneFingerprint } from "../plugins/plugin-control-plane-context.js";
@@ -434,8 +437,11 @@ export async function resolveEffectiveToolInventory(
       githubPreviewUnavailable
         ? []
         : loadBundledPluginPublicSurfaceModuleSync<{
-            filterDynamicToolNames: (names: readonly string[], config: OpenClawConfig) => string[];
-          }>(surface).filterDynamicToolNames(githubToolNames, params.cfg),
+            filterDynamicToolNames: (names: readonly string[], pluginConfig: unknown) => string[];
+          }>(surface).filterDynamicToolNames(
+            githubToolNames,
+            normalizePluginsConfig(params.cfg.plugins).entries.codex?.config,
+          ),
     );
     const excluded = new Set(
       githubToolNames

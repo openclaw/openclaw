@@ -8,14 +8,16 @@ import type {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-snapshot";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   CODEX_NATIVE_TOOL_REQUIREMENTS,
   CODEX_TOOL_POLICY_SAFE_DENY_NAMES,
 } from "./native-tool-policy.js";
-import { readCodexPluginConfig as readWorkerPluginConfig } from "./src/app-server/config-parsing.js";
+import {
+  readCodexConfigEntry,
+  readCodexPluginConfig as readWorkerPluginConfig,
+} from "./src/app-server/config-parsing.js";
 import { hasManagedCodexAppServerBinary } from "./src/app-server/managed-binary.js";
 import { readCodexRuntimeModelId } from "./src/app-server/model-runtime.js";
 import { sessionBindingIdentity } from "./src/app-server/session-binding-record.js";
@@ -183,9 +185,7 @@ export function createCodexAppServerAgentHarness(
     | undefined;
   let disposed = false;
   const resolveAttemptPluginConfig = (config: OpenClawConfig | undefined) =>
-    resolvePluginConfigObject(config, "codex") ??
-    options.resolvePluginConfig?.() ??
-    options.pluginConfig;
+    readCodexConfigEntry(config) ?? options.resolvePluginConfig?.() ?? options.pluginConfig;
   const resolveIsolatedCompletionRuntime: NonNullable<
     AgentHarnessV2["resolveIsolatedCompletionRuntime"]
   > = () => "self";

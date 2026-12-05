@@ -49,6 +49,9 @@ import {
   testCodexAppServerBindingStore,
   type CodexAppServerThreadBinding,
 } from "./src/app-server/session-binding.test-helpers.js";
+import { useCodexInvocationScope } from "./src/config-reader.test-support.js";
+
+useCodexInvocationScope();
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-codex-harness-reset-");
 beforeAll(() => setManagedCodexPluginRoot(import.meta.dirname));

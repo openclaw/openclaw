@@ -19,6 +19,9 @@ import { createCodexAppServerAgentHarness } from "./harness.js";
 import { CodexAccessProgramUnavailableError } from "./src/app-server/access-program.js";
 import { attemptTerminal } from "./src/app-server/attempt-terminal.js";
 import { testCodexAppServerBindingStore } from "./src/app-server/session-binding.test-helpers.js";
+import { useCodexInvocationScope } from "./src/config-reader.test-support.js";
+
+useCodexInvocationScope();
 
 registerCodexEventProjectorTestLifecycle();
 

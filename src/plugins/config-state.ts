@@ -117,7 +117,7 @@ function contextEngineOwnerPluginId(record: ContextEngineOwnerRecord): string {
 }
 
 let preparedRuntimePluginsConfig:
-  | (PluginsConfigSnapshot & { source: OpenClawConfig["plugins"] })
+  | (PluginsConfigSnapshot & { source: OpenClawConfig["plugins"]; payloads?: WeakSet<object> })
   | undefined;
 const EMPTY_PLUGINS_CONFIG = Object.freeze({});
 const frozenPluginsConfigs = new WeakMap<
@@ -145,6 +145,20 @@ function createSharedNormalizedPluginsConfig(
     Object.freeze(field);
   }
   return Object.freeze(value);
+}
+
+/** Given an already-held block, identify its publication without handing out config or accepting an ID. */
+export function getPublishedPluginConfigRevision(value: object): object | undefined {
+  const current = preparedRuntimePluginsConfig;
+  if (!current) {
+    return undefined;
+  }
+  current.payloads ??= new WeakSet(
+    Object.values(current.value.entries).flatMap(({ config }) =>
+      config && typeof config === "object" ? [config] : [],
+    ),
+  );
+  return current.payloads.has(value) ? current.payloads : undefined;
 }
 
 /** Runtime config publication owns replacement, including same-object refreshes and teardown. */

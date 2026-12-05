@@ -1,6 +1,6 @@
 // Compatibility exports for plugins that still import the broad config runtime.
 import type { OpenClawConfig } from "../config/types.js";
-import { resolvePluginConfigObject } from "./plugin-config-snapshot.js";
+import { resolvePluginConfigObject } from "../plugins/config-snapshot-reader.js";
 
 export {
   createNormalizedPluginsConfig as normalizePluginsConfig,
@@ -8,7 +8,10 @@ export {
 } from "../plugins/config-state.js";
 export { mergeDeep } from "../infra/deep-merge.js";
 
-export { createPluginConfigParser, resolvePluginConfigObject } from "./plugin-config-snapshot.js";
+export {
+  createPluginConfigParser,
+  resolvePluginConfigObject,
+} from "../plugins/config-snapshot-reader.js";
 
 /** Requires an already-resolved runtime config at plugin runtime boundaries. */
 export function requireRuntimeConfig(config: OpenClawConfig, context: string): OpenClawConfig {
