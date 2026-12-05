@@ -120,11 +120,9 @@ export function buildMessagingSection(params: {
           params.messageChannelOptions
             ? `- A proactive send needs \`channel\` (${params.messageChannelOptions}).`
             : "- Set `channel` only when sending outside the current source.",
-          messageToolOnly
-            ? "- Never repeat visible `message(send)` content in final text."
-            : suppressSilentTokenGuidance
-              ? "- When the final is not private, reply once in final text, not through `message`."
-              : `- After a visible \`message(send)\`, reply with ${SILENT_REPLY_TOKEN} alone (see Silent Replies).`,
+          suppressSilentTokenGuidance
+            ? ""
+            : `- After a visible \`message(send)\`, reply with ${SILENT_REPLY_TOKEN} alone (see Silent Replies).`,
           "- A confirmed final message or final reaction to the current source completes the reply. Never repeat it in text.",
           showGenericInlineButtonHint && params.inlineButtonsEnabled
             ? '- Inline buttons: `presentation={"blocks":[{"type":"buttons","buttons":[{"label":"Yes","action":{"type":"callback","value":"yes"},"style":"primary"}]}]}`.'

@@ -74,19 +74,20 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       skillsPrompt:
         "<available_skills>\n  <skill>\n    <name>publish</name>\n    <location>/skills/publish/SKILL.md</location>\n  </skill>\n</available_skills>",
     });
-    expect(prompt).toContain("read exact `<location>`");
+    expect(prompt).toContain("`<location>` with `read`");
     const executionBias = prompt.split("## Execution Bias\n")[1]?.split("\n## ")[0];
-    expect(executionBias).toContain("Act on actionable requests");
-    for (const authority of [
-      "Explicit skill gates",
+    const authorityLine = executionBias
+      ?.split("\n")
+      .find((line) => /honor|authoritative/i.test(line));
+    for (const boundary of [
       "user instructions",
       "prior authorization",
+      "skill gates",
       "safety",
       "tool policy",
     ]) {
-      expect(executionBias).toContain(authority);
+      expect(authorityLine?.toLowerCase()).toContain(boundary);
     }
-    expect(executionBias).toContain("stay authoritative");
   });
 
   it.each(["available", "source-reply-only", "not-callable", "absent"] as const)(
@@ -248,12 +249,11 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     expect(prompt).not.toContain("Active exec sessions");
     expect(prompt).toContain("Before sending input to a background command");
     expect(prompt).toContain("waitingForInput/stdinWritable");
-    expect(prompt).toContain("process list");
+    expect(prompt).toMatch(/`?process`? list/);
 
     const restrictedPrompt = await buildConfiguredAgentSystemPrompt({ ...params, tools: [] });
     expect(restrictedPrompt).not.toContain("Active exec sessions");
-    expect(restrictedPrompt).not.toContain("process log");
-    expect(restrictedPrompt).not.toContain("process list");
+    expect(restrictedPrompt).not.toMatch(/`?process`? (?:log|list)/);
   });
 
   it.each([
