@@ -394,7 +394,10 @@ export function markReplyOperationExecutionStarted(operation: ReplyOperation): v
     return;
   }
   controllerStorage.executionStartedOperations.add(operation);
-  notifyGatewayWorkMetricsChanged(getSessionControllerEntryForOperation(operation).aliases);
+  const entry = controllerStorage.controllerEntryByOperation.get(operation);
+  if (entry) {
+    notifyGatewayWorkMetricsChanged(entry.aliases);
+  }
   // Roster liveness must not wait for transcript preparation or first model activity.
   emitSessionLifecycleEvent({
     sessionKey: operation.key,
