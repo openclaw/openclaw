@@ -160,7 +160,7 @@ it.each(["success", "follow-up-failed", "retired-follow-up-failed"])(
             severity: "warning",
             message: "This claw now uses new keys.",
             description:
-              "Follow-up setup failed. Run openclaw id status to check remote access. Do not move to new keys again.",
+              "OpenClaw couldn’t restart remote access with the new keys. Run openclaw id status on the computer running OpenClaw. Don’t move to new keys again.",
           },
     );
   },

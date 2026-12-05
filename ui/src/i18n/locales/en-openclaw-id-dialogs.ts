@@ -146,7 +146,7 @@ const enOpenClawIdDialogs = {
       "OpenClaw couldn’t read that recovery code. Paste the full code from your recovery kit and select Check.",
     moveKeysDone: "This claw now uses new keys.",
     moveKeysFollowUpFailed:
-      "Follow-up setup failed. Run {command} to check remote access. Do not move to new keys again.",
+      "OpenClaw couldn’t restart remote access with the new keys. Run {command} on the computer running OpenClaw. Don’t move to new keys again.",
     unlinkTitle: "Unlink {host} from OpenClaw ID?",
     unlinkLoading: "Checking who has access…",
     unlinkLosesAccess:
