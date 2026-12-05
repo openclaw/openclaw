@@ -190,8 +190,8 @@ export function createCliDispatchTranscriptRecorder(params: {
               timestamp: Date.now(),
             } satisfies ToolResultMessage,
             undefined,
-            params.agentId
-              ? { owner: { agentId: params.agentId, sessionId: params.sessionId } }
+            params.agentId && params.sessionKey
+              ? { owner: { agentId: params.agentId, sessionKey: params.sessionKey } }
               : undefined,
           ),
           event.resultContentSource,

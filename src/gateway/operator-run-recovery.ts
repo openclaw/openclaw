@@ -87,13 +87,13 @@ export async function restoreScheduledAutomationOperator(params: QueuedRecoveryP
 /** Admission only narrows scopes; a start also needs its grant. Channel senders need none. */
 async function admitStart(
   params: QueuedRecoveryParams,
-  grant: "operator.sessions.write" | "operator.talk" | "operator.cron",
+  grant: "operator.sessions.write" | "operator.talk" | "operator.cron" | "operator.write",
   action: string,
 ): Promise<RestoredGatewayOperatorAuthority> {
   const admitted = await admitQueuedSource(params, grant === "operator.cron" ? grant : undefined);
   const { channelRecoverySource, scopes } = admitted.authority;
   if (
-    !channelRecoverySource &&
+    (!channelRecoverySource || grant === "operator.write") &&
     !operatorScopeSatisfied(
       admitted.authority.participationCeiling && grant === "operator.sessions.write"
         ? "operator.sessions.read"
