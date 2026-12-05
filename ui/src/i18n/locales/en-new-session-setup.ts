@@ -242,8 +242,7 @@ const enNewSessionSetup = {
     environmentUnavailable: "Unavailable",
     sessionHostingDisabled:
       "Session hosting is disabled. On the paired device, run openclaw config set nodeHost.workerRuns.enabled true, then openclaw node install --force.",
-    deviceCapacityUnavailable:
-      "Device capacity is unavailable. Restart its session hosting and try again.",
+    deviceCapacityUnavailable: "Session capacity unknown. Pick another device.",
     deviceNoSlots: "No session slots are available. Wait for a slot or pick another device.",
     connectMachineTitle: "Connect a device",
     connectMachineDescription: "Run this command on the device you want to connect.",
