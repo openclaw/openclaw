@@ -240,9 +240,9 @@ describe("renderUsage", () => {
       const clearedFilters = { ...props.filters };
       const { container, setFilters, setData } = mountReactiveUsage(props);
       for (const [index, missing, cost] of [
-        [-1, true, "$0.20"],
+        [-1, true, "at least $0.20"],
         [0, false, "$0.00"],
-        [-1, true, "$0.20"],
+        [-1, true, "at least $0.20"],
         [1, false, "$0.20"],
         [2, true, "Unpriced"],
       ] as const) {
@@ -271,7 +271,7 @@ describe("renderUsage", () => {
     expect(hint).not.toBeNull();
     setData((data) => ({ ...data, totals: { ...fixture.totals, totalCost: 5 } }));
     flush();
-    expect(costSummary(container).value).toBe("$5.00");
+    expect(costSummary(container).value).toBe("at least $5.00");
     expect(container.querySelector("#usage-summary-hint-cost")).toBe(hint);
   });
 
@@ -551,7 +551,11 @@ describe("renderUsage", () => {
       ?.querySelector(".usage-summary-value");
     expect(messagesValue?.textContent?.trim()).toBe("100");
     expect(container.textContent).toContain("Some usage has no cost data.");
-    expect(texts(container, ".usage-metric-badge strong", false)).toEqual(["1.0K", "$10.00", "1"]);
+    expect(texts(container, ".usage-metric-badge strong", false)).toEqual([
+      "1.0K",
+      "at least $10.00",
+      "1",
+    ]);
     const firstDay = container.querySelector(".daily-bar-wrapper");
     expect(firstDay?.getAttribute("aria-label")).toContain("May 1, 2026");
     expect(firstDay?.getAttribute("aria-label")).toContain("990 tokens, $9.90");
