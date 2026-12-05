@@ -478,7 +478,10 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
             }
           : undefined,
       }),
-      createLazyProcessTool(options.processDefaults),
+      createLazyProcessTool({
+        ...options.processDefaults,
+        ...(sandbox ? { sandboxContainerName: sandbox.containerName } : {}),
+      }),
     );
   }
   options.recordToolPrepStage?.("shell-tools");
