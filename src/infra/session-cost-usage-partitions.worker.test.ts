@@ -474,6 +474,16 @@ it("keeps each usage source's applied seq and session facts, and fills stores wr
         .map((column) => `ALTER TABLE session_usage_sources DROP COLUMN ${column};`)
         .join(" "),
     );
+    // `sessions.delete` with `deleteTranscript: false`.
+    await deleteSessionEntryLifecycle({
+      agentId,
+      storePath,
+      target: {
+        canonicalKey: "agent:main:dashboard:draft",
+        storeKeys: ["agent:main:dashboard:draft"],
+      },
+      archiveTranscript: false,
+    });
     await write("later", {}, 1);
     await refresh();
     const filled = facts();
