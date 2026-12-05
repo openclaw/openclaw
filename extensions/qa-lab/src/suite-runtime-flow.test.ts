@@ -140,6 +140,49 @@ describe("qa suite runtime flow", () => {
     vi.clearAllMocks();
   });
 
+  it("keeps the failing action when two restart assertions report identical text", async () => {
+    const actual = await vi.importActual<typeof import("./scenario-flow-runner.js")>(
+      "./scenario-flow-runner.js",
+    );
+    const scenario = flowScenario("gateway-restart-multi-live");
+    if (scenario.execution.kind !== "flow") {
+      throw new Error("expected flow scenario");
+    }
+    for (const beforeInbound of [true, false]) {
+      scenario.execution.flow = {
+        steps: [
+          {
+            name: "restart",
+            actions: [
+              { assert: { expr: String(!beforeInbound), message: "same diagnostic" } },
+              {
+                sendInbound: {
+                  conversation: { id: "restart", kind: "direct" },
+                  senderId: "qa",
+                  text: "fixture",
+                },
+              },
+              { set: "checkpointTranscript", value: { hasPendingCodeModeWait: true } },
+              {
+                forEach: {
+                  items: [1],
+                  item: "checkpoint",
+                  actions: [{ assert: { expr: "false", message: "same diagnostic" } }],
+                },
+              },
+            ],
+          },
+        ],
+      };
+      runScenarioFlow.mockImplementationOnce(actual.runScenarioFlow);
+      const result = await runDefinition(createQaSuiteRuntimeFlowTestEnv(), scenario);
+      expect(result.restartTrace).toEqual({
+        failedAction: { id: beforeInbound ? "1.1" : "1.4.1", kind: "assertion" },
+        turn: beforeInbound ? "before-inbound" : "pending-checkpoint",
+      });
+    }
+  });
+
   it("routes scenario injection through a factory-created transport", async () => {
     const state = createQaBusState();
     const providerState = createQaBusState();

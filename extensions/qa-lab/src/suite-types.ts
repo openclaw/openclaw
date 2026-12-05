@@ -39,6 +39,10 @@ export type QaSuiteScenarioResult = QaReportCheck &
     evidenceOccurrenceId?: string;
     // Canonical fixture identity is separate from redacted diagnostic text.
     runtimeParitySessionKeys?: readonly string[];
+    restartTrace?: {
+      failedAction?: { id: string; kind: "assertion" | "action" };
+      turn: "before-inbound" | "pending-checkpoint" | "session-model-output" | "unknown";
+    };
     steps: QaReportCheck[];
     modelSwitchEvidence?: Record<string, unknown>;
     runtimeParity?: RuntimeParityResult;

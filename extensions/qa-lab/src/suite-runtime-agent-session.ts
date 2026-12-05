@@ -441,6 +441,22 @@ async function readQaSessionTranscriptEvents(
   return { normalizedSessionKey, events, selectedEvents, sessionId };
 }
 
+export async function hasQaSessionModelOutput(env: QaSuiteRuntimeEnv, sessionKey: string) {
+  const transcript = await readQaSessionTranscriptEvents(env, sessionKey).catch(() => null);
+  return (
+    transcript?.events.some((event) => {
+      const message = readSessionTranscriptEventMessage(event);
+      return (
+        message?.role === "assistant" &&
+        ((typeof message.responseId === "string" && message.responseId.length > 0) ||
+          (message.stopReason === "toolUse" &&
+            Array.isArray(message.content) &&
+            message.content.some((block) => isRecord(block) && block.type === "toolCall")))
+      );
+    }) ?? false
+  );
+}
+
 function describeNativeCheckpointWait(
   events: unknown[],
   needle: string,

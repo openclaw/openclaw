@@ -502,6 +502,15 @@ jobs:
             --summary "${{ steps.run_lane.outputs.output_dir }}/runtime-suite/qa-suite-summary.json" \
             --output-dir "${{ steps.run_lane.outputs.output_dir }}/runtime-report"
 
+      - name: Export restart evidence without message contents
+        if: always() && matrix.lane == 'parity' && steps.run_lane.outputs.output_dir != ''
+        env:
+          OUTPUT_DIR: ${{ steps.run_lane.outputs.output_dir }}
+        run: |
+          node scripts/qa/restart-evidence.mjs \
+            "$OUTPUT_DIR/gateway-restart-gpt-5.4-runtime-pair" \
+            "$OUTPUT_DIR/gateway-restart-full-access" > "$OUTPUT_DIR/restart-evidence.json"
+
       - name: Upload live runtime artifacts
         if: always() && steps.run_lane.outputs.output_dir != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

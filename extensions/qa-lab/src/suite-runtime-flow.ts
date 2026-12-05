@@ -413,13 +413,21 @@ export async function runQaSuiteScenarioDefinition(params: {
     };
     // DSL finally actions share the suite owner without the expired acquisition signal.
     const cleanupApi = { ...api, webOpenPage: createWebPageOpener() };
-    return await runScenarioFlow({
+    const result = await runScenarioFlow({
       api,
       cleanupApi,
       flow: params.scenario.execution.flow,
       scenarioTitle: params.scenario.title,
       vars,
     });
+    if (result.restartTrace?.turn === "unknown" && typeof vars.sessionKey === "string") {
+      // A failed assistant row can be synthesized before inference. Look for provider output
+      // or an actual model tool call in this scenario's session, not usage or inbound delivery.
+      if (await suiteRuntimeAgentSession.hasQaSessionModelOutput(env, vars.sessionKey)) {
+        result.restartTrace.turn = "session-model-output";
+      }
+    }
+    return result;
   } finally {
     deadline.dispose();
   }
