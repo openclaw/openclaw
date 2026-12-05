@@ -27,6 +27,7 @@ import {
   buildTopLevelSlackConversationKey,
 } from "./message-handler/debounce-key.js";
 import type { PreparedSlackMessage, SlackMessageSourceOptions } from "./message-handler/types.js";
+import { getSlackSessionRuns } from "./session-run-targets.js";
 import { createSlackThreadTsResolver } from "./thread-resolution.js";
 
 const loadSlackMessagePipeline = createLazyRuntimeModule(
@@ -439,7 +440,21 @@ export function createSlackMessageHandler(params: {
       ...(opts.turnAdoptionLifecycle ? { turnAdoptionLifecycle: opts.turnAdoptionLifecycle } : {}),
     });
     const teamId = opts.eventScope?.teamId;
-    const replyRootSessionKey = noteSlackDraftReply(ctx, resolvedMessage, teamId);
+    let replyRootSessionKey = noteSlackDraftReply(ctx, resolvedMessage, teamId);
+    const { channel, channel_type, thread_ts, ts } = resolvedMessage;
+    if (
+      !replyRootSessionKey &&
+      thread_ts &&
+      thread_ts !== ts &&
+      (channel_type ?? ctx.recallSlackChannelType(channel, opts.eventScope)) === "mpim"
+    ) {
+      // Capture the publisher before debounce: the turn can finish before this reply flushes.
+      replyRootSessionKey = getSlackSessionRuns(ctx, {
+        channelId: channel,
+        threadTs: thread_ts,
+        eventScope: opts.eventScope,
+      }).at(-1)?.route.sessionKey;
+    }
     const debounceKey = buildSlackDebounceKey(resolvedMessage, ctx.accountId, teamId);
     const conversationKey = buildTopLevelSlackConversationKey(
       resolvedMessage,

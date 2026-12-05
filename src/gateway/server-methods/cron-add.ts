@@ -46,7 +46,7 @@ import {
 } from "./cron-input-validation.js";
 import { respondInvalidCronParams, respondRefusedCronAgent } from "./cron-job-access.js";
 import { withCronStreamExecApproval } from "./cron-stream-approval.js";
-import type { GatewayRequestHandler } from "./types.js";
+import type { GatewayRequestHandler, RespondFn } from "./types.js";
 import { preparePersonalModelSelection } from "./users-model-account-access.js";
 import { assertValidParams } from "./validation.js";
 
@@ -55,13 +55,24 @@ const CRON_ADD_NAMING_TIMEOUT_MS = 5_000;
 
 export const cronAddHandler: GatewayRequestHandler = async ({
   params: rawParams,
-  respond,
+  respond: send,
   context,
   client,
   signal,
   sessionMutationCommitGuard,
   hasCurrentClientAuthority,
 }) => {
+  let beforeMutation = true;
+  const respond: RespondFn = (...args) => {
+    const error = args[2];
+    if (beforeMutation && error?.code === ErrorCodes.INVALID_REQUEST) {
+      args[2] = {
+        ...error,
+        details: { ...asOptionalObjectRecord(error.details), mutationAccepted: false },
+      };
+    }
+    send(...args);
+  };
   sessionMutationCommitGuard?.();
   const commandCreation = readPluginCommandCreation(rawParams);
   const params = commandCreation.params;
@@ -288,6 +299,8 @@ export const cronAddHandler: GatewayRequestHandler = async ({
           });
         })()
       : undefined;
+    // Once dispatched, only the scheduler can confirm that its initial plan was rejected.
+    beforeMutation = false;
     result = await withCronStreamExecApproval({
       context,
       client,
@@ -298,6 +311,9 @@ export const cronAddHandler: GatewayRequestHandler = async ({
       mutate: (streamExecApproval) =>
         context.cron.add(jobCreate, {
           streamExecApproval,
+          onPlanRejected: () => {
+            beforeMutation = !streamExecApproval;
+          },
           streamSandbox,
           ...(jobCreate.schedule.kind === "stream" &&
           !streamSandbox &&

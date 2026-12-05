@@ -11,7 +11,6 @@ import {
   TEST_TLS_KEY_PEM as KEY_PEM,
 } from "../../../test/helpers/tls-fixture.js";
 import {
-  PROXY_FIXTURE_CERTIFICATE,
   PROXY_FIXTURE_KEY,
   PROXY_FIXTURE_SERVER_CERTIFICATE,
 } from "../../test-helpers/proxy-tls-fixture.js";
@@ -159,14 +158,20 @@ it("loads and inspects a chain with a large CA bundle and configured symlinks", 
   expect(exec).not.toHaveBeenCalled();
 });
 
-it("limits renewal to the issuer's expiry when the server certificate outlives it", async () => {
+it("limits renewal to the issuer's validity window when it is shorter than the leaf's", async () => {
+  const issuer = await fs.readFile(
+    new URL("./fixtures/renewed-issuer.pem", import.meta.url),
+    "utf8",
+  );
+  const { validFromDate, validToDate } = new X509Certificate(issuer);
   const config = await createConfig(
-    `${PROXY_FIXTURE_SERVER_CERTIFICATE}\n${PROXY_FIXTURE_CERTIFICATE}`,
+    `${PROXY_FIXTURE_SERVER_CERTIFICATE}\n${issuer}`,
     PROXY_FIXTURE_KEY,
   );
   await expect(loadTls(config)).resolves.toMatchObject({
     enabled: true,
-    validTo: new X509Certificate(PROXY_FIXTURE_CERTIFICATE).validToDate,
+    validFrom: validFromDate,
+    validTo: validToDate,
   });
 });
 

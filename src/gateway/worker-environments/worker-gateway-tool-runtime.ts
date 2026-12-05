@@ -4,6 +4,7 @@ import {
   isWorkerGatewayToolFrameWithinBudget,
   WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE,
+  WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE,
   WorkerToolSurfaceSchema,
   type WorkerGatewayToolInvokeResult,
   type WorkerGatewayToolUpdateFrame,
@@ -141,13 +142,20 @@ export function createWorkerGatewayToolRuntime(params: {
         .then(({ tools, policy, presentation, additionalInheritedToolNames: names = [] }) => {
           assertCurrent();
           const handles = new Map<string, AnyAgentTool>();
+          const supportsRank = identity.protocolFeatures.includes(
+            WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE,
+          );
           const catalog = {
             generation,
             policy,
             presentation,
             tools: tools.map((tool, index) => {
               const location = getAgentToolExecutionLocation(tool);
-              const plugin = getPluginToolMeta(tool);
+              const metadata = getPluginToolMeta(tool);
+              const plugin = metadata && structuredClone(metadata);
+              if (plugin && !supportsRank) {
+                delete plugin.alwaysLoadedRank;
+              }
               // Local MCP handles also cross the node supervisor. Keep them distinct
               // across turns on a retained worker even when catalog indices repeat.
               const id =
@@ -161,7 +169,7 @@ export function createWorkerGatewayToolRuntime(params: {
                 plugin: plugin
                   ? Value.Clean(
                       WorkerToolSurfaceSchema.properties.tools.items.properties.plugin,
-                      structuredClone(plugin),
+                      plugin,
                     )
                   : undefined,
                 ...(location.kind === "gateway" && location.replay

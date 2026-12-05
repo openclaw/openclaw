@@ -647,10 +647,13 @@ async function registerSkillsPluginSubcommands(
     return;
   }
   const { hasFlag } = await import("./argv.js");
-  const { withConsoleLogsRoutedToStderrForJson } = await import("./json-output-mode.js");
-  const { registerPluginCliCommandsFromValidatedConfig } = await import("../plugins/cli.js");
   const parentHelp =
     commandPath.length === 1 && (hasFlag([...argv], "--help") || hasFlag([...argv], "-h"));
+  if (commandPath.length === 1 && !parentHelp) {
+    return; // Bare skills runs the built-in inventory, just like skills list.
+  }
+  const { withConsoleLogsRoutedToStderrForJson } = await import("./json-output-mode.js");
+  const { registerPluginCliCommandsFromValidatedConfig } = await import("../plugins/cli.js");
   await withConsoleLogsRoutedToStderrForJson(
     argv,
     async () =>
