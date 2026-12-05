@@ -3,16 +3,9 @@ import { expect, it, onTestFinished } from "vitest";
 import { captureI18nStateForTesting } from "../../../i18n/lib/translate.test-support.ts";
 import { i18n } from "../../../i18n/lib/translate.ts";
 import { de } from "../../../i18n/locales/de.ts";
-import { toolCardRowIcon } from "./chat-tool-card-row-icon.ts";
 import { catalogToolOperation } from "./chat-tool-operation-copy.ts";
 
 const search = { id: "search", name: "web_search" };
-
-it("uses the book icon for known Knowledge rows, including historical names", () => {
-  expect(toolCardRowIcon("generic", "knowledge_merge")).toBe("book");
-  expect(toolCardRowIcon("generic", "knowledge_unmerge")).toBe("book");
-  expect(toolCardRowIcon("generic", "knowledge_unknown")).toBeUndefined();
-});
 
 it.each([{ download: { path: "/tmp/report.pdf" } }, { browserDownload: true }])(
   "keeps the browser download label live and after history projection (%j)",

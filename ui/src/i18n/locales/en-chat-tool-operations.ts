@@ -5,6 +5,18 @@ function operationLabels(action: string, running: string, done: string) {
   return { action, running, done };
 }
 
+function readLabels(subject: string) {
+  return operationLabels(`Read ${subject}`, `Reading ${subject}`, `Read ${subject}`);
+}
+
+function listLabels(subject: string) {
+  return operationLabels(`List ${subject}`, `Listing ${subject}`, `Listed ${subject}`);
+}
+
+function requestLabels(subject: string) {
+  return operationLabels(`Request ${subject}`, `Requesting ${subject}`, `Requested ${subject}`);
+}
+
 const enChatToolOperations = {
   chat: {
     toolCards: {
@@ -42,33 +54,17 @@ const enChatToolOperations = {
             "Checking automation service",
             "Checked automation service",
           ),
-          list: operationLabels("List automations", "Listing automations", "Listed automations"),
-          get: operationLabels("Read automation", "Reading automation", "Read automation"),
+          list: listLabels("automations"),
+          get: readLabels("automation"),
           plan: operationLabels("Plan automations", "Planning automations", "Planned automations"),
           add: operationLabels("Create automation", "Creating automation", "Created automation"),
           update: operationLabels("Update automation", "Updating automation", "Updated automation"),
           remove: operationLabels("Remove automation", "Removing automation", "Removed automation"),
-          run: operationLabels(
-            "Request automation run",
-            "Requesting automation run",
-            "Requested automation run",
-          ),
-          runs: operationLabels(
-            "List automation runs",
-            "Listing automation runs",
-            "Listed automation runs",
-          ),
-          wake: operationLabels(
-            "Request agent wake",
-            "Requesting agent wake",
-            "Requested agent wake",
-          ),
+          run: requestLabels("automation run"),
+          runs: listLabels("automation runs"),
+          wake: requestLabels("agent wake"),
           bind: operationLabels("Bind automation", "Binding automation", "Bound automation"),
-          scratch_get: operationLabels(
-            "Read automation notes",
-            "Reading automation notes",
-            "Read automation notes",
-          ),
+          scratch_get: readLabels("automation notes"),
           scratch_set: operationLabels(
             "Save automation notes",
             "Saving automation notes",
@@ -86,28 +82,12 @@ const enChatToolOperations = {
           ),
         },
         gateway: {
-          config_get: operationLabels(
-            "Read Gateway configuration",
-            "Reading Gateway configuration",
-            "Read Gateway configuration",
-          ),
-          config_schema_lookup: operationLabels(
-            "Read configuration schema",
-            "Reading configuration schema",
-            "Read configuration schema",
-          ),
-          users_getRole: operationLabels("Read user role", "Reading user role", "Read user role"),
+          config_get: readLabels("Gateway configuration"),
+          config_schema_lookup: readLabels("configuration schema"),
+          users_getRole: readLabels("user role"),
           users_setRole: operationLabels("Set user role", "Setting user role", "Set user role"),
-          update_run: operationLabels(
-            "Request OpenClaw update",
-            "Requesting OpenClaw update",
-            "Requested OpenClaw update",
-          ),
-          restart: operationLabels(
-            "Request Gateway restart",
-            "Requesting Gateway restart",
-            "Requested Gateway restart",
-          ),
+          update_run: requestLabels("OpenClaw update"),
+          restart: requestLabels("Gateway restart"),
           update_cleanup: operationLabels(
             "Clean up previous update",
             "Cleaning up previous update",
@@ -115,7 +95,7 @@ const enChatToolOperations = {
           ),
         },
         plugins: {
-          list: operationLabels("List plugins", "Listing plugins", "Listed plugins"),
+          list: listLabels("plugins"),
           inspect: operationLabels("Inspect plugin", "Inspecting plugin", "Inspected plugin"),
           search: operationLabels("Search plugins", "Searching plugins", "Searched plugins"),
           install: operationLabels("Install plugin", "Installing plugin", "Installed plugin"),
@@ -139,14 +119,10 @@ const enChatToolOperations = {
             "Checking OpenClaw status",
             "Checked OpenClaw status",
           ),
-          models: operationLabels("List models", "Listing models", "Listed models"),
-          agents: operationLabels("List agents", "Listing agents", "Listed agents"),
-          channels: operationLabels("List channels", "Listing channels", "Listed channels"),
-          channel_info: operationLabels(
-            "Read channel information",
-            "Reading channel information",
-            "Read channel information",
-          ),
+          models: listLabels("models"),
+          agents: listLabels("agents"),
+          channels: listLabels("channels"),
+          channel_info: readLabels("channel information"),
           audit: operationLabels("Audit OpenClaw", "Auditing OpenClaw", "Audited OpenClaw"),
           validate_config: operationLabels(
             "Validate configuration",
@@ -163,148 +139,40 @@ const enChatToolOperations = {
             "Checking OpenClaw health",
             "Checked OpenClaw health",
           ),
-          config_get: operationLabels(
-            "Read configuration",
-            "Reading configuration",
-            "Read configuration",
-          ),
-          config_schema: operationLabels(
-            "Read configuration schema",
-            "Reading configuration schema",
-            "Read configuration schema",
-          ),
+          config_get: readLabels("configuration"),
+          config_schema: readLabels("configuration schema"),
           gateway_status: operationLabels(
             "Check Gateway status",
             "Checking Gateway status",
             "Checked Gateway status",
           ),
-          overview: operationLabels(
-            "Read OpenClaw overview",
-            "Reading OpenClaw overview",
-            "Read OpenClaw overview",
-          ),
-          plugin_list: operationLabels("List plugins", "Listing plugins", "Listed plugins"),
+          overview: readLabels("OpenClaw overview"),
+          plugin_list: listLabels("plugins"),
           plugin_search: operationLabels("Search plugins", "Searching plugins", "Searched plugins"),
-          template_review: operationLabels(
-            "Request template review",
-            "Requesting template review",
-            "Requested template review",
-          ),
-          template_install: operationLabels(
-            "Request template installation",
-            "Requesting template installation",
-            "Requested template installation",
-          ),
-          connect_channel: operationLabels(
-            "Request channel setup",
-            "Requesting channel setup",
-            "Requested channel setup",
-          ),
-          configure_skills: operationLabels(
-            "Request skill setup",
-            "Requesting skill setup",
-            "Requested skill setup",
-          ),
-          configure_search: operationLabels(
-            "Request web search setup",
-            "Requesting web search setup",
-            "Requested web search setup",
-          ),
-          configure_gateway: operationLabels(
-            "Request Gateway setup",
-            "Requesting Gateway setup",
-            "Requested Gateway setup",
-          ),
-          import_memory: operationLabels(
-            "Request memory import setup",
-            "Requesting memory import setup",
-            "Requested memory import setup",
-          ),
-          configure_model_provider: operationLabels(
-            "Request model provider sign-in guidance",
-            "Requesting model provider sign-in guidance",
-            "Requested model provider sign-in guidance",
-          ),
-          manage_model_accounts: operationLabels(
-            "Request model account settings",
-            "Requesting model account settings",
-            "Requested model account settings",
-          ),
-          open_agent: operationLabels(
-            "Request agent chat",
-            "Requesting agent chat",
-            "Requested agent chat",
-          ),
-          open_setup: operationLabels(
-            "Request setup guidance",
-            "Requesting setup guidance",
-            "Requested setup guidance",
-          ),
-          setup: operationLabels(
-            "Request OpenClaw setup",
-            "Requesting OpenClaw setup",
-            "Requested OpenClaw setup",
-          ),
-          set_default_model: operationLabels(
-            "Request default model change",
-            "Requesting default model change",
-            "Requested default model change",
-          ),
-          config_set: operationLabels(
-            "Request configuration change",
-            "Requesting configuration change",
-            "Requested configuration change",
-          ),
-          config_unset: operationLabels(
-            "Request configuration value removal",
-            "Requesting configuration value removal",
-            "Requested configuration value removal",
-          ),
-          config_set_ref: operationLabels(
-            "Request secret reference change",
-            "Requesting secret reference change",
-            "Requested secret reference change",
-          ),
-          create_agent: operationLabels(
-            "Request agent creation",
-            "Requesting agent creation",
-            "Requested agent creation",
-          ),
-          create_team: operationLabels(
-            "Request team creation",
-            "Requesting team creation",
-            "Requested team creation",
-          ),
-          gateway_start: operationLabels(
-            "Request Gateway start",
-            "Requesting Gateway start",
-            "Requested Gateway start",
-          ),
-          gateway_stop: operationLabels(
-            "Request Gateway stop",
-            "Requesting Gateway stop",
-            "Requested Gateway stop",
-          ),
-          gateway_restart: operationLabels(
-            "Request Gateway restart",
-            "Requesting Gateway restart",
-            "Requested Gateway restart",
-          ),
-          plugin_install: operationLabels(
-            "Request plugin installation",
-            "Requesting plugin installation",
-            "Requested plugin installation",
-          ),
-          plugin_activate_artifact: operationLabels(
-            "Request plugin artifact activation",
-            "Requesting plugin artifact activation",
-            "Requested plugin artifact activation",
-          ),
-          plugin_uninstall: operationLabels(
-            "Request plugin removal",
-            "Requesting plugin removal",
-            "Requested plugin removal",
-          ),
+          template_review: requestLabels("template review"),
+          template_install: requestLabels("template installation"),
+          connect_channel: requestLabels("channel setup"),
+          configure_skills: requestLabels("skill setup"),
+          configure_search: requestLabels("web search setup"),
+          configure_gateway: requestLabels("Gateway setup"),
+          import_memory: requestLabels("memory import setup"),
+          configure_model_provider: requestLabels("model provider sign-in guidance"),
+          manage_model_accounts: requestLabels("model account settings"),
+          open_agent: requestLabels("agent chat"),
+          open_setup: requestLabels("setup guidance"),
+          setup: requestLabels("OpenClaw setup"),
+          set_default_model: requestLabels("default model change"),
+          config_set: requestLabels("configuration change"),
+          config_unset: requestLabels("configuration value removal"),
+          config_set_ref: requestLabels("secret reference change"),
+          create_agent: requestLabels("agent creation"),
+          create_team: requestLabels("team creation"),
+          gateway_start: requestLabels("Gateway start"),
+          gateway_stop: requestLabels("Gateway stop"),
+          gateway_restart: requestLabels("Gateway restart"),
+          plugin_install: requestLabels("plugin installation"),
+          plugin_activate_artifact: requestLabels("plugin artifact activation"),
+          plugin_uninstall: requestLabels("plugin removal"),
         },
         structured_output: {
           default: operationLabels(
@@ -326,7 +194,7 @@ const enChatToolOperations = {
           default: operationLabels("Review changes", "Reviewing changes", "Reviewed changes"),
         },
         github_read: {
-          default: operationLabels("Read GitHub", "Reading GitHub", "Read GitHub"),
+          default: readLabels("GitHub"),
         },
         github_search: {
           default: operationLabels("Search GitHub", "Searching GitHub", "Searched GitHub"),
@@ -349,7 +217,7 @@ const enChatToolOperations = {
           ),
         },
         mcp_events: {
-          default: operationLabels("Read MCP events", "Reading MCP events", "Read MCP events"),
+          default: readLabels("MCP events"),
         },
         node_inference: {
           discover: operationLabels(
@@ -360,16 +228,8 @@ const enChatToolOperations = {
           run: operationLabels("Run model on node", "Running model on node", "Ran model on node"),
         },
         onepassword: {
-          list: operationLabels(
-            "List 1Password items",
-            "Listing 1Password items",
-            "Listed 1Password items",
-          ),
-          get: operationLabels(
-            "Read 1Password item",
-            "Reading 1Password item",
-            "Read 1Password item",
-          ),
+          list: listLabels("1Password items"),
+          get: readLabels("1Password item"),
         },
         visitor_invite: {
           default: operationLabels("Invite visitor", "Inviting visitor", "Invited visitor"),
@@ -382,14 +242,10 @@ const enChatToolOperations = {
           ),
         },
         visitor_list: {
-          default: operationLabels("List visitors", "Listing visitors", "Listed visitors"),
+          default: listLabels("visitors"),
         },
         workboard_list: {
-          default: operationLabels(
-            "List workboard cards",
-            "Listing workboard cards",
-            "Listed workboard cards",
-          ),
+          default: listLabels("workboard cards"),
         },
         workboard_create: {
           default: operationLabels(
@@ -406,11 +262,7 @@ const enChatToolOperations = {
           ),
         },
         workboard_read: {
-          default: operationLabels(
-            "Read workboard card",
-            "Reading workboard card",
-            "Read workboard card",
-          ),
+          default: readLabels("workboard card"),
         },
         workboard_claim: {
           default: operationLabels(
@@ -437,11 +289,7 @@ const enChatToolOperations = {
           ),
         },
         workboard_attachment_read: {
-          default: operationLabels(
-            "Read card attachment",
-            "Reading card attachment",
-            "Read card attachment",
-          ),
+          default: readLabels("card attachment"),
         },
         workboard_attachment_delete: {
           default: operationLabels(
@@ -458,7 +306,7 @@ const enChatToolOperations = {
           ),
         },
         workboard_boards: {
-          default: operationLabels("List workboards", "Listing workboards", "Listed workboards"),
+          default: listLabels("workboards"),
         },
         workboard_board_create: {
           default: operationLabels("Save workboard", "Saving workboard", "Saved workboard"),
@@ -479,11 +327,7 @@ const enChatToolOperations = {
           default: operationLabels("Delete workboard", "Deleting workboard", "Deleted workboard"),
         },
         workboard_sessions_board_read: {
-          default: operationLabels(
-            "Read sessions board",
-            "Reading sessions board",
-            "Read sessions board",
-          ),
+          default: readLabels("sessions board"),
         },
         workboard_sessions_board_update: {
           default: operationLabels(
@@ -500,18 +344,10 @@ const enChatToolOperations = {
           ),
         },
         workboard_stats: {
-          default: operationLabels(
-            "Read workboard statistics",
-            "Reading workboard statistics",
-            "Read workboard statistics",
-          ),
+          default: readLabels("workboard statistics"),
         },
         workboard_runs: {
-          default: operationLabels(
-            "List workboard runs",
-            "Listing workboard runs",
-            "Listed workboard runs",
-          ),
+          default: listLabels("workboard runs"),
         },
         workboard_specify: {
           default: operationLabels(
@@ -535,18 +371,10 @@ const enChatToolOperations = {
           ),
         },
         workboard_notify_list: {
-          default: operationLabels(
-            "List workboard subscriptions",
-            "Listing workboard subscriptions",
-            "Listed workboard subscriptions",
-          ),
+          default: listLabels("workboard subscriptions"),
         },
         workboard_notify_events: {
-          default: operationLabels(
-            "Read workboard events",
-            "Reading workboard events",
-            "Read workboard events",
-          ),
+          default: readLabels("workboard events"),
         },
         workboard_notify_advance: {
           default: operationLabels(
@@ -676,14 +504,10 @@ const enChatToolOperations = {
           },
         },
         memory_get: {
-          default: operationLabels("Read memory", "Reading memory", "Read memory"),
+          default: readLabels("memory"),
         },
         personal_instructions: {
-          get: operationLabels(
-            "Read personal instructions",
-            "Reading personal instructions",
-            "Read personal instructions",
-          ),
+          get: readLabels("personal instructions"),
           set: operationLabels(
             "Update personal instructions",
             "Updating personal instructions",
@@ -717,32 +541,16 @@ const enChatToolOperations = {
           ),
         },
         knowledge_attachment: {
-          default: operationLabels(
-            "Read knowledge source file",
-            "Reading knowledge source file",
-            "Read knowledge source file",
-          ),
+          default: readLabels("knowledge source file"),
         },
         knowledge_chronicle_day: {
-          default: operationLabels(
-            "Read knowledge for a day",
-            "Reading knowledge for a day",
-            "Read knowledge for a day",
-          ),
+          default: readLabels("knowledge for a day"),
         },
         knowledge_chronicle_last_seen: {
-          default: operationLabels(
-            "Read latest dated context",
-            "Reading latest dated context",
-            "Read latest dated context",
-          ),
+          default: readLabels("latest dated context"),
         },
         knowledge_chronicle_since: {
-          default: operationLabels(
-            "Read recent knowledge",
-            "Reading recent knowledge",
-            "Read recent knowledge",
-          ),
+          default: readLabels("recent knowledge"),
         },
         knowledge_connections: {
           default: operationLabels(
@@ -787,11 +595,7 @@ const enChatToolOperations = {
           ),
         },
         knowledge_evidence_read: {
-          default: operationLabels(
-            "Read source passage",
-            "Reading source passage",
-            "Read source passage",
-          ),
+          default: readLabels("source passage"),
         },
         knowledge_extract_section: {
           default: operationLabels(
@@ -804,11 +608,7 @@ const enChatToolOperations = {
           default: operationLabels("Search knowledge", "Searching knowledge", "Searched knowledge"),
         },
         knowledge_history: {
-          default: operationLabels(
-            "Read knowledge history",
-            "Reading knowledge history",
-            "Read knowledge history",
-          ),
+          default: readLabels("knowledge history"),
         },
         knowledge_lookup: {
           default: operationLabels(
@@ -934,11 +734,7 @@ const enChatToolOperations = {
           ),
         },
         knowledge_timeline: {
-          default: operationLabels(
-            "Read knowledge timeline",
-            "Reading knowledge timeline",
-            "Read knowledge timeline",
-          ),
+          default: readLabels("knowledge timeline"),
         },
         knowledge_unmerge: {
           default: operationLabels(
@@ -968,11 +764,7 @@ const enChatToolOperations = {
             "Creating standing instruction",
             "Created standing instruction",
           ),
-          list: operationLabels(
-            "List standing instructions",
-            "Listing standing instructions",
-            "Listed standing instructions",
-          ),
+          list: listLabels("standing instructions"),
           cancel: operationLabels(
             "Cancel standing instruction",
             "Canceling standing instruction",
@@ -1029,7 +821,7 @@ const enChatToolOperations = {
             done: "Generated image",
             requested: "Requested image generation",
           },
-          list: operationLabels("List image models", "Listing image models", "Listed image models"),
+          list: listLabels("image models"),
           status: operationLabels(
             "Check image generation",
             "Checking image generation",
@@ -1058,7 +850,7 @@ const enChatToolOperations = {
             done: "Generated music",
             requested: "Requested music generation",
           },
-          list: operationLabels("List music models", "Listing music models", "Listed music models"),
+          list: listLabels("music models"),
           status: operationLabels(
             "Check music generation",
             "Checking music generation",
@@ -1072,7 +864,7 @@ const enChatToolOperations = {
             done: "Generated video",
             requested: "Requested video generation",
           },
-          list: operationLabels("List video models", "Listing video models", "Listed video models"),
+          list: listLabels("video models"),
           status: operationLabels(
             "Check video generation",
             "Checking video generation",
@@ -1110,7 +902,7 @@ const enChatToolOperations = {
           default: operationLabels("Generate speech", "Generating speech", "Generated speech"),
         },
         pdf: {
-          default: operationLabels("Read PDF", "Reading PDF", "Read PDF"),
+          default: readLabels("PDF"),
         },
         local_image: {
           default: operationLabels(
@@ -1118,11 +910,7 @@ const enChatToolOperations = {
             "Inspecting image locally",
             "Inspected image locally",
           ),
-          task_ocr: operationLabels(
-            "Read text in image",
-            "Reading text in image",
-            "Read text in image",
-          ),
+          task_ocr: readLabels("text in image"),
         },
         message: {
           send: operationLabels("Send message", "Sending message", "Send message"),
@@ -1151,8 +939,8 @@ const enChatToolOperations = {
             done: "Cleared reactions",
             unchanged: "No reactions cleared",
           },
-          reactions: operationLabels("Read reactions", "Reading reactions", "Read reactions"),
-          read: operationLabels("Read messages", "Reading messages", "Read messages"),
+          reactions: readLabels("reactions"),
+          read: readLabels("messages"),
           edit: operationLabels("Edit message", "Editing message", "Edited message"),
           unsend: operationLabels("Unsend message", "Unsending message", "Unsent message"),
           reply: operationLabels("Reply to message", "Replying to message", "Replied to message"),
@@ -1182,18 +970,10 @@ const enChatToolOperations = {
           delete: operationLabels("Delete message", "Deleting message", "Deleted message"),
           pin: operationLabels("Pin message", "Pinning message", "Pinned message"),
           unpin: operationLabels("Unpin message", "Unpinning message", "Unpinned message"),
-          "list-pins": operationLabels(
-            "List pinned messages",
-            "Listing pinned messages",
-            "Listed pinned messages",
-          ),
-          permissions: operationLabels(
-            "Read conversation permissions",
-            "Reading conversation permissions",
-            "Read conversation permissions",
-          ),
+          "list-pins": listLabels("pinned messages"),
+          permissions: readLabels("conversation permissions"),
           "thread-create": operationLabels("Create thread", "Creating thread", "Created thread"),
-          "thread-list": operationLabels("List threads", "Listing threads", "Listed threads"),
+          "thread-list": listLabels("threads"),
           "thread-reply": operationLabels(
             "Reply to thread",
             "Replying to thread",
@@ -1206,17 +986,9 @@ const enChatToolOperations = {
             "Searching stickers",
             "Searched stickers",
           ),
-          "member-info": operationLabels(
-            "Read member information",
-            "Reading member information",
-            "Read member information",
-          ),
-          "role-info": operationLabels(
-            "Read role information",
-            "Reading role information",
-            "Read role information",
-          ),
-          "emoji-list": operationLabels("List emoji", "Listing emoji", "Listed emoji"),
+          "member-info": readLabels("member information"),
+          "role-info": readLabels("role information"),
+          "emoji-list": listLabels("emoji"),
           "emoji-upload": operationLabels("Upload emoji", "Uploading emoji", "Uploaded emoji"),
           "sticker-upload": operationLabels(
             "Upload sticker",
@@ -1225,12 +997,8 @@ const enChatToolOperations = {
           ),
           "role-add": operationLabels("Add role", "Adding role", "Added role"),
           "role-remove": operationLabels("Remove role", "Removing role", "Removed role"),
-          "channel-info": operationLabels(
-            "Read channel information",
-            "Reading channel information",
-            "Read channel information",
-          ),
-          "channel-list": operationLabels("List channels", "Listing channels", "Listed channels"),
+          "channel-info": readLabels("channel information"),
+          "channel-list": listLabels("channels"),
           "channel-create": operationLabels(
             "Create channel",
             "Creating channel",
@@ -1266,7 +1034,7 @@ const enChatToolOperations = {
             "Checking voice status",
             "Checked voice status",
           ),
-          "event-list": operationLabels("List events", "Listing events", "Listed events"),
+          "event-list": listLabels("events"),
           "event-create": operationLabels("Create event", "Creating event", "Created event"),
           timeout: operationLabels("Time out member", "Timing out member", "Timed out member"),
           kick: operationLabels("Remove member", "Removing member", "Removed member"),
@@ -1298,11 +1066,7 @@ const enChatToolOperations = {
             "Checking FaceTime setup",
             "Checked FaceTime setup",
           ),
-          initiate_call: operationLabels(
-            "Request FaceTime call",
-            "Requesting FaceTime call",
-            "Requested FaceTime call",
-          ),
+          initiate_call: requestLabels("FaceTime call"),
           end_call: operationLabels(
             "End FaceTime call",
             "Ending FaceTime call",
@@ -1310,11 +1074,7 @@ const enChatToolOperations = {
           ),
         },
         feishu_app_scopes: {
-          default: operationLabels(
-            "Read Feishu app permissions",
-            "Reading Feishu app permissions",
-            "Read Feishu app permissions",
-          ),
+          default: readLabels("Feishu app permissions"),
         },
         feishu_bitable_create_app: {
           default: operationLabels(
@@ -1338,32 +1098,16 @@ const enChatToolOperations = {
           ),
         },
         feishu_bitable_get_meta: {
-          default: operationLabels(
-            "Read Feishu table metadata",
-            "Reading Feishu table metadata",
-            "Read Feishu table metadata",
-          ),
+          default: readLabels("Feishu table metadata"),
         },
         feishu_bitable_get_record: {
-          default: operationLabels(
-            "Read Feishu table record",
-            "Reading Feishu table record",
-            "Read Feishu table record",
-          ),
+          default: readLabels("Feishu table record"),
         },
         feishu_bitable_list_fields: {
-          default: operationLabels(
-            "List Feishu table fields",
-            "Listing Feishu table fields",
-            "Listed Feishu table fields",
-          ),
+          default: listLabels("Feishu table fields"),
         },
         feishu_bitable_list_records: {
-          default: operationLabels(
-            "List Feishu table records",
-            "Listing Feishu table records",
-            "Listed Feishu table records",
-          ),
+          default: listLabels("Feishu table records"),
         },
         feishu_bitable_update_record: {
           default: operationLabels(
@@ -1373,24 +1117,12 @@ const enChatToolOperations = {
           ),
         },
         feishu_chat: {
-          members: operationLabels(
-            "List Feishu chat members",
-            "Listing Feishu chat members",
-            "Listed Feishu chat members",
-          ),
-          info: operationLabels("Read Feishu chat", "Reading Feishu chat", "Read Feishu chat"),
-          member_info: operationLabels(
-            "Read Feishu member",
-            "Reading Feishu member",
-            "Read Feishu member",
-          ),
+          members: listLabels("Feishu chat members"),
+          info: readLabels("Feishu chat"),
+          member_info: readLabels("Feishu member"),
         },
         feishu_doc: {
-          read: operationLabels(
-            "Read Feishu document",
-            "Reading Feishu document",
-            "Read Feishu document",
-          ),
+          read: readLabels("Feishu document"),
           write: operationLabels(
             "Write Feishu document",
             "Writing Feishu document",
@@ -1411,16 +1143,8 @@ const enChatToolOperations = {
             "Creating Feishu document",
             "Created Feishu document",
           ),
-          list_blocks: operationLabels(
-            "List document blocks",
-            "Listing document blocks",
-            "Listed document blocks",
-          ),
-          get_block: operationLabels(
-            "Read document block",
-            "Reading document block",
-            "Read document block",
-          ),
+          list_blocks: listLabels("document blocks"),
+          get_block: readLabels("document block"),
           update_block: operationLabels(
             "Update document block",
             "Updating document block",
@@ -1484,12 +1208,8 @@ const enChatToolOperations = {
           color_text: operationLabels("Set text color", "Setting text color", "Set text color"),
         },
         feishu_drive: {
-          list: operationLabels("List Feishu files", "Listing Feishu files", "Listed Feishu files"),
-          info: operationLabels(
-            "Read Feishu file information",
-            "Reading Feishu file information",
-            "Read Feishu file information",
-          ),
+          list: listLabels("Feishu files"),
+          info: readLabels("Feishu file information"),
           create_folder: operationLabels(
             "Create Feishu folder",
             "Creating Feishu folder",
@@ -1501,16 +1221,8 @@ const enChatToolOperations = {
             "Deleting Feishu file",
             "Deleted Feishu file",
           ),
-          list_comments: operationLabels(
-            "List file comments",
-            "Listing file comments",
-            "Listed file comments",
-          ),
-          list_comment_replies: operationLabels(
-            "List comment replies",
-            "Listing comment replies",
-            "Listed comment replies",
-          ),
+          list_comments: listLabels("file comments"),
+          list_comment_replies: listLabels("comment replies"),
           add_comment: operationLabels(
             "Comment on Feishu file",
             "Commenting on Feishu file",
@@ -1523,11 +1235,7 @@ const enChatToolOperations = {
           ),
         },
         feishu_perm: {
-          list: operationLabels(
-            "List Feishu permissions",
-            "Listing Feishu permissions",
-            "Listed Feishu permissions",
-          ),
+          list: listLabels("Feishu permissions"),
           add: operationLabels(
             "Add Feishu permission",
             "Adding Feishu permission",
@@ -1540,21 +1248,9 @@ const enChatToolOperations = {
           ),
         },
         feishu_wiki: {
-          spaces: operationLabels(
-            "List Feishu wiki spaces",
-            "Listing Feishu wiki spaces",
-            "Listed Feishu wiki spaces",
-          ),
-          nodes: operationLabels(
-            "List Feishu wiki pages",
-            "Listing Feishu wiki pages",
-            "Listed Feishu wiki pages",
-          ),
-          get: operationLabels(
-            "Read Feishu wiki page",
-            "Reading Feishu wiki page",
-            "Read Feishu wiki page",
-          ),
+          spaces: listLabels("Feishu wiki spaces"),
+          nodes: listLabels("Feishu wiki pages"),
+          get: readLabels("Feishu wiki page"),
           search: operationLabels(
             "Search Feishu wiki",
             "Searching Feishu wiki",
@@ -1588,16 +1284,8 @@ const enChatToolOperations = {
             "Checking Google Meet",
             "Checked Google Meet",
           ),
-          transcript: operationLabels(
-            "Read meeting transcript",
-            "Reading meeting transcript",
-            "Read meeting transcript",
-          ),
-          participation_context: operationLabels(
-            "Read meeting participation context",
-            "Reading meeting participation context",
-            "Read meeting participation context",
-          ),
+          transcript: readLabels("meeting transcript"),
+          participation_context: readLabels("meeting participation context"),
           participate: operationLabels(
             "Participate in meeting",
             "Participating in meeting",
@@ -1618,26 +1306,10 @@ const enChatToolOperations = {
             "Checking meeting readiness",
             "Checked meeting readiness",
           ),
-          latest: operationLabels(
-            "Read latest meeting",
-            "Reading latest meeting",
-            "Read latest meeting",
-          ),
-          calendar_events: operationLabels(
-            "List calendar meetings",
-            "Listing calendar meetings",
-            "Listed calendar meetings",
-          ),
-          artifacts: operationLabels(
-            "List meeting artifacts",
-            "Listing meeting artifacts",
-            "Listed meeting artifacts",
-          ),
-          attendance: operationLabels(
-            "Read meeting attendance",
-            "Reading meeting attendance",
-            "Read meeting attendance",
-          ),
+          latest: readLabels("latest meeting"),
+          calendar_events: listLabels("calendar meetings"),
+          artifacts: listLabels("meeting artifacts"),
+          attendance: readLabels("meeting attendance"),
           export: operationLabels("Export meeting", "Exporting meeting", "Exported meeting"),
           recover_current_tab: operationLabels(
             "Recover meeting tab",
@@ -1670,11 +1342,7 @@ const enChatToolOperations = {
             "Checking Slack huddle",
             "Checked Slack huddle",
           ),
-          transcript: operationLabels(
-            "Read Slack huddle transcript",
-            "Reading Slack huddle transcript",
-            "Read Slack huddle transcript",
-          ),
+          transcript: readLabels("Slack huddle transcript"),
           speak: operationLabels(
             "Speak in Slack huddle",
             "Speaking in Slack huddle",
@@ -1682,7 +1350,7 @@ const enChatToolOperations = {
           ),
         },
         talk_voice: {
-          list: operationLabels("List voices", "Listing voices", "Listed voices"),
+          list: listLabels("voices"),
           set: operationLabels("Set voice", "Setting voice", "Set voice"),
         },
         teams_meetings: {
@@ -1701,11 +1369,7 @@ const enChatToolOperations = {
             "Checking Teams meeting",
             "Checked Teams meeting",
           ),
-          transcript: operationLabels(
-            "Read Teams meeting transcript",
-            "Reading Teams meeting transcript",
-            "Read Teams meeting transcript",
-          ),
+          transcript: readLabels("Teams meeting transcript"),
           speak: operationLabels(
             "Speak in Teams meeting",
             "Speaking in Teams meeting",
@@ -1713,11 +1377,7 @@ const enChatToolOperations = {
           ),
         },
         voice_call: {
-          initiate_call: operationLabels(
-            "Request voice call",
-            "Requesting voice call",
-            "Requested voice call",
-          ),
+          initiate_call: requestLabels("voice call"),
           steer_call: operationLabels(
             "Guide voice call",
             "Guiding voice call",
@@ -1747,11 +1407,7 @@ const enChatToolOperations = {
             "Checking WhatsApp call",
             "Checked WhatsApp call",
           ),
-          call: operationLabels(
-            "Request WhatsApp call",
-            "Requesting WhatsApp call",
-            "Requested WhatsApp call",
-          ),
+          call: requestLabels("WhatsApp call"),
         },
         whatsapp_login: {
           start: operationLabels(
@@ -1769,13 +1425,9 @@ const enChatToolOperations = {
           send: operationLabels("Send Zalo message", "Sending Zalo message", "Sent Zalo message"),
           image: operationLabels("Send Zalo image", "Sending Zalo image", "Sent Zalo image"),
           link: operationLabels("Send Zalo link", "Sending Zalo link", "Sent Zalo link"),
-          friends: operationLabels(
-            "List Zalo friends",
-            "Listing Zalo friends",
-            "Listed Zalo friends",
-          ),
-          groups: operationLabels("List Zalo groups", "Listing Zalo groups", "Listed Zalo groups"),
-          me: operationLabels("Read Zalo profile", "Reading Zalo profile", "Read Zalo profile"),
+          friends: listLabels("Zalo friends"),
+          groups: listLabels("Zalo groups"),
+          me: readLabels("Zalo profile"),
           status: operationLabels(
             "Check Zalo connection",
             "Checking Zalo connection",
@@ -1790,11 +1442,7 @@ const enChatToolOperations = {
             "Checking Zoom meeting",
             "Checked Zoom meeting",
           ),
-          transcript: operationLabels(
-            "Read Zoom meeting transcript",
-            "Reading Zoom meeting transcript",
-            "Read Zoom meeting transcript",
-          ),
+          transcript: readLabels("Zoom meeting transcript"),
           speak: operationLabels(
             "Speak in Zoom meeting",
             "Speaking in Zoom meeting",
@@ -1822,7 +1470,7 @@ const enChatToolOperations = {
           },
         },
         web_fetch: {
-          default: operationLabels("Read webpage", "Reading webpage", "Read webpage"),
+          default: readLabels("webpage"),
         },
         x_search: {
           default: operationLabels("Search X", "Searching X", "Searched X"),
@@ -1840,17 +1488,13 @@ const enChatToolOperations = {
           ),
           start: operationLabels("Start browser", "Starting browser", "Started browser"),
           stop: operationLabels("Stop browser", "Stopping browser", "Stopped browser"),
-          profiles: operationLabels(
-            "List browser profiles",
-            "Listing browser profiles",
-            "Listed browser profiles",
-          ),
+          profiles: listLabels("browser profiles"),
           importprofile: operationLabels(
             "Import browser profile",
             "Importing browser profile",
             "Imported browser profile",
           ),
-          tabs: operationLabels("List browser tabs", "Listing browser tabs", "Listed browser tabs"),
+          tabs: listLabels("browser tabs"),
           open: operationLabels("Open browser tab", "Opening browser tab", "Opened browser tab"),
           focus: operationLabels(
             "Focus browser tab",
@@ -1858,33 +1502,17 @@ const enChatToolOperations = {
             "Focused browser tab",
           ),
           close: operationLabels("Close browser tab", "Closing browser tab", "Closed browser tab"),
-          snapshot: operationLabels(
-            "Read browser page",
-            "Reading browser page",
-            "Read browser page",
-          ),
+          snapshot: readLabels("browser page"),
           screenshot: operationLabels(
             "Capture browser screenshot",
             "Capturing browser screenshot",
             "Captured browser screenshot",
           ),
           navigate: operationLabels("Navigate browser", "Navigating browser", "Navigated browser"),
-          console: operationLabels(
-            "Read browser console",
-            "Reading browser console",
-            "Read browser console",
-          ),
-          requests: operationLabels(
-            "Read browser requests",
-            "Reading browser requests",
-            "Read browser requests",
-          ),
-          errors: operationLabels(
-            "Read browser errors",
-            "Reading browser errors",
-            "Read browser errors",
-          ),
-          text: operationLabels("Read page text", "Reading page text", "Read page text"),
+          console: readLabels("browser console"),
+          requests: readLabels("browser requests"),
+          errors: readLabels("browser errors"),
+          text: readLabels("page text"),
           judge: operationLabels("Evaluate page", "Evaluating page", "Evaluated page"),
           emulate: operationLabels(
             "Emulate browser environment",
@@ -1985,7 +1613,7 @@ const enChatToolOperations = {
           ),
         },
         screen: {
-          default: operationLabels("Read screen", "Reading screen", "Read screen"),
+          default: readLabels("screen"),
           split_right: operationLabels(
             "Split pane to the right",
             "Splitting pane to the right",
@@ -2025,13 +1653,13 @@ const enChatToolOperations = {
           ),
         },
         theme: {
-          list: operationLabels("List themes", "Listing themes", "Listed themes"),
-          get: operationLabels("Read theme", "Reading theme", "Read theme"),
+          list: listLabels("themes"),
+          get: readLabels("theme"),
           set: operationLabels("Set theme", "Setting theme", "Set theme"),
           import: operationLabels("Import theme", "Importing theme", "Imported theme"),
         },
         dashboard: {
-          read: operationLabels("Read dashboard", "Reading dashboard", "Read dashboard"),
+          read: readLabels("dashboard"),
           tab_create: operationLabels(
             "Create dashboard tab",
             "Creating dashboard tab",
@@ -2089,8 +1717,8 @@ const enChatToolOperations = {
           ),
         },
         terminal: {
-          read: operationLabels("Read terminal", "Reading terminal", "Read terminal"),
-          list: operationLabels("List terminals", "Listing terminals", "Listed terminals"),
+          read: readLabels("terminal"),
+          list: listLabels("terminals"),
           resize: operationLabels("Resize terminal", "Resizing terminal", "Resized terminal"),
           close: operationLabels("Close terminal", "Closing terminal", "Closed terminal"),
           input: operationLabels(
@@ -2101,7 +1729,7 @@ const enChatToolOperations = {
         },
         portal: {
           open: operationLabels("Open portal", "Opening portal", "Opened portal"),
-          list: operationLabels("List portals", "Listing portals", "Listed portals"),
+          list: listLabels("portals"),
           close: operationLabels("Close portal", "Closing portal", "Closed portal"),
         },
         canvas: {
@@ -2115,11 +1743,7 @@ const enChatToolOperations = {
         nodes: {
           status: operationLabels("Check nodes", "Checking nodes", "Checked nodes"),
           describe: operationLabels("Describe node", "Describing node", "Described node"),
-          pending: operationLabels(
-            "List node requests",
-            "Listing node requests",
-            "Listed node requests",
-          ),
+          pending: listLabels("node requests"),
           approve: operationLabels(
             "Approve node request",
             "Approving node request",
@@ -2140,18 +1764,14 @@ const enChatToolOperations = {
             "Capturing camera photo",
             "Captured camera photo",
           ),
-          camera_list: operationLabels("List cameras", "Listing cameras", "Listed cameras"),
+          camera_list: listLabels("cameras"),
           camera_clip: operationLabels(
             "Record camera clip",
             "Recording camera clip",
             "Recorded camera clip",
           ),
           camera_ptz: operationLabels("Move camera", "Moving camera", "Moved camera"),
-          photos_latest: operationLabels(
-            "Read latest photos",
-            "Reading latest photos",
-            "Read latest photos",
-          ),
+          photos_latest: readLabels("latest photos"),
           screen_record: operationLabels(
             "Record node screen",
             "Recording node screen",
@@ -2162,16 +1782,8 @@ const enChatToolOperations = {
             "Capturing node screen",
             "Captured node screen",
           ),
-          location_get: operationLabels(
-            "Read node location",
-            "Reading node location",
-            "Read node location",
-          ),
-          notifications_list: operationLabels(
-            "List node notifications",
-            "Listing node notifications",
-            "Listed node notifications",
-          ),
+          location_get: readLabels("node location"),
+          notifications_list: listLabels("node notifications"),
           notifications_action: operationLabels(
             "Act on node notification",
             "Acting on node notification",
@@ -2182,16 +1794,8 @@ const enChatToolOperations = {
             "Checking device status",
             "Checked device status",
           ),
-          device_info: operationLabels(
-            "Read device information",
-            "Reading device information",
-            "Read device information",
-          ),
-          device_permissions: operationLabels(
-            "Read device permissions",
-            "Reading device permissions",
-            "Read device permissions",
-          ),
+          device_info: readLabels("device information"),
+          device_permissions: readLabels("device permissions"),
           device_health: operationLabels(
             "Check device health",
             "Checking device health",
@@ -2232,29 +1836,17 @@ const enChatToolOperations = {
           key: operationLabels("Press key", "Pressing key", "Pressed key"),
           hold_key: operationLabels("Hold key", "Holding key", "Held key"),
           wait: operationLabels("Wait", "Waiting", "Waited"),
-          list_apps: operationLabels("List apps", "Listing apps", "Listed apps"),
-          list_windows: operationLabels("List windows", "Listing windows", "Listed windows"),
-          get_accessibility_tree: operationLabels(
-            "Read accessibility tree",
-            "Reading accessibility tree",
-            "Read accessibility tree",
-          ),
-          get_cursor_position: operationLabels(
-            "Read pointer position",
-            "Reading pointer position",
-            "Read pointer position",
-          ),
-          get_window_state: operationLabels("Read window", "Reading window", "Read window"),
+          list_apps: listLabels("apps"),
+          list_windows: listLabels("windows"),
+          get_accessibility_tree: readLabels("accessibility tree"),
+          get_cursor_position: readLabels("pointer position"),
+          get_window_state: readLabels("window"),
           launch_app: operationLabels("Launch app", "Launching app", "Launched app"),
           kill_app: operationLabels("Stop app", "Stopping app", "Stopped app"),
           bring_to_front: operationLabels("Focus window", "Focusing window", "Focused window"),
           set_value: operationLabels("Set field value", "Setting field value", "Set field value"),
           zoom: operationLabels("Zoom", "Zooming", "Zoomed"),
-          get_browser_state: operationLabels(
-            "Read browser state",
-            "Reading browser state",
-            "Read browser state",
-          ),
+          get_browser_state: readLabels("browser state"),
           browser_prepare: operationLabels(
             "Prepare browser",
             "Preparing browser",
@@ -2291,11 +1883,7 @@ const enChatToolOperations = {
             "Moving browser pointer",
             "Moved browser pointer",
           ),
-          escalate_scope: operationLabels(
-            "Request broader computer access",
-            "Requesting broader computer access",
-            "Requested broader computer access",
-          ),
+          escalate_scope: requestLabels("broader computer access"),
           get_recording_state: operationLabels(
             "Check screen recording",
             "Checking screen recording",
@@ -2321,18 +1909,10 @@ const enChatToolOperations = {
             "Selecting menu item",
             "Selected menu item",
           ),
-          take_control: operationLabels(
-            "Request computer control",
-            "Requesting computer control",
-            "Requested computer control",
-          ),
+          take_control: requestLabels("computer control"),
         },
         mobile_ui: {
-          observe: operationLabels(
-            "Read mobile screen",
-            "Reading mobile screen",
-            "Read mobile screen",
-          ),
+          observe: readLabels("mobile screen"),
           act: operationLabels(
             "Interact with mobile app",
             "Interacting with mobile app",
@@ -2342,18 +1922,10 @@ const enChatToolOperations = {
         deep_research: {
           start: operationLabels("Start research", "Starting research", "Started research"),
           status: operationLabels("Check research", "Checking research", "Checked research"),
-          result: operationLabels(
-            "Read research result",
-            "Reading research result",
-            "Read research result",
-          ),
+          result: readLabels("research result"),
           resume: operationLabels("Resume research", "Resuming research", "Resumed research"),
           cancel: operationLabels("Cancel research", "Canceling research", "Canceled research"),
-          capabilities: operationLabels(
-            "Read research capabilities",
-            "Reading research capabilities",
-            "Read research capabilities",
-          ),
+          capabilities: readLabels("research capabilities"),
         },
         firecrawl_search: {
           default: operationLabels(
@@ -2363,11 +1935,7 @@ const enChatToolOperations = {
           ),
         },
         firecrawl_scrape: {
-          default: operationLabels(
-            "Read webpage with Firecrawl",
-            "Reading webpage with Firecrawl",
-            "Read webpage with Firecrawl",
-          ),
+          default: readLabels("webpage with Firecrawl"),
         },
         tavily_search: {
           default: operationLabels(
@@ -2377,19 +1945,15 @@ const enChatToolOperations = {
           ),
         },
         tavily_extract: {
-          default: operationLabels(
-            "Read webpage with Tavily",
-            "Reading webpage with Tavily",
-            "Read webpage with Tavily",
-          ),
+          default: readLabels("webpage with Tavily"),
         },
         ls: {
-          default: operationLabels("List files", "Listing files", "Listed files"),
+          default: listLabels("files"),
         },
         process: {
-          list: operationLabels("List processes", "Listing processes", "Listed processes"),
+          list: listLabels("processes"),
           poll: operationLabels("Check process", "Checking process", "Checked process"),
-          log: operationLabels("Read process log", "Reading process log", "Read process log"),
+          log: readLabels("process log"),
           write: operationLabels("Write to process", "Writing to process", "Wrote to process"),
           "send-keys": operationLabels(
             "Send keys to process",
@@ -2406,11 +1970,7 @@ const enChatToolOperations = {
             "Pasting into process",
             "Pasted into process",
           ),
-          kill: operationLabels(
-            "Request process stop",
-            "Requesting process stop",
-            "Requested process stop",
-          ),
+          kill: requestLabels("process stop"),
           clear: operationLabels(
             "Remove finished process record",
             "Removing finished process record",
@@ -2426,8 +1986,8 @@ const enChatToolOperations = {
           default: operationLabels("Run code", "Running code", "Ran code"),
         },
         secrets: {
-          request: operationLabels("Request secret", "Requesting secret", "Requested secret"),
-          list: operationLabels("List secret names", "Listing secret names", "Listed secret names"),
+          request: requestLabels("secret"),
+          list: listLabels("secret names"),
           delete: operationLabels("Delete secret", "Deleting secret", "Deleted secret"),
         },
         search: {
@@ -2447,11 +2007,7 @@ const enChatToolOperations = {
           default: operationLabels("Find files", "Finding files", "Found files"),
         },
         crabbox: {
-          profiles: operationLabels(
-            "List Crabbox profiles",
-            "Listing Crabbox profiles",
-            "Listed Crabbox profiles",
-          ),
+          profiles: listLabels("Crabbox profiles"),
           create: {
             action: "Create Crabbox",
             running: "Creating Crabbox",
@@ -2492,7 +2048,7 @@ const enChatToolOperations = {
           default: operationLabels("Fetch file", "Fetching file", "Fetched file"),
         },
         dir_list: {
-          default: operationLabels("List directory", "Listing directory", "Listed directory"),
+          default: listLabels("directory"),
         },
         dir_fetch: {
           default: operationLabels("Fetch directory", "Fetching directory", "Fetched directory"),
@@ -2515,25 +2071,13 @@ const enChatToolOperations = {
           ),
         },
         presence: {
-          list: operationLabels("List presence", "Listing presence", "Listed presence"),
-          person: operationLabels(
-            "Read person presence",
-            "Reading person presence",
-            "Read person presence",
-          ),
-          device: operationLabels(
-            "Read device presence",
-            "Reading device presence",
-            "Read device presence",
-          ),
+          list: listLabels("presence"),
+          person: readLabels("person presence"),
+          device: readLabels("device presence"),
         },
         sessions: {
           patch: operationLabels("Update chat", "Updating chat", "Updated chat"),
-          group_list: operationLabels(
-            "List chat groups",
-            "Listing chat groups",
-            "Listed chat groups",
-          ),
+          group_list: listLabels("chat groups"),
           group_set: operationLabels("Set chat group", "Setting chat group", "Set chat group"),
           group_rename: operationLabels(
             "Rename chat group",
@@ -2550,11 +2094,7 @@ const enChatToolOperations = {
           default: operationLabels("Create chat", "Creating chat", "Created chat"),
         },
         conversations_list: {
-          default: operationLabels(
-            "List conversations",
-            "Listing conversations",
-            "Listed conversations",
-          ),
+          default: listLabels("conversations"),
         },
         conversations_send: {
           default: {
@@ -2612,11 +2152,7 @@ const enChatToolOperations = {
             "Marking pull request ready",
             "Marked pull request ready",
           ),
-          request_review: operationLabels(
-            "Request review",
-            "Requesting review",
-            "Requested review",
-          ),
+          request_review: requestLabels("review"),
           upload_evidence: operationLabels(
             "Upload review evidence",
             "Uploading review evidence",
@@ -2624,7 +2160,7 @@ const enChatToolOperations = {
           ),
         },
         session_project: {
-          list: operationLabels("List projects", "Listing projects", "Listed projects"),
+          list: listLabels("projects"),
           move: operationLabels(
             "Move chat to project",
             "Moving chat to project",
@@ -2652,7 +2188,7 @@ const enChatToolOperations = {
           default: operationLabels("Dismiss task", "Dismissing task", "Dismissed task"),
         },
         agents_list: {
-          default: operationLabels("List agents", "Listing agents", "Listed agents"),
+          default: listLabels("agents"),
         },
         create_goal: {
           default: operationLabels("Create goal", "Creating goal", "Created goal"),
@@ -2672,16 +2208,8 @@ const enChatToolOperations = {
           ),
         },
         skill_workshop: {
-          list: operationLabels(
-            "List workspace skills",
-            "Listing workspace skills",
-            "Listed workspace skills",
-          ),
-          view: operationLabels(
-            "Read workspace skill",
-            "Reading workspace skill",
-            "Read workspace skill",
-          ),
+          list: listLabels("workspace skills"),
+          view: readLabels("workspace skill"),
           create: operationLabels(
             "Create workspace skill",
             "Creating workspace skill",
@@ -2712,16 +2240,8 @@ const enChatToolOperations = {
           ),
         },
         skill_library: {
-          list: operationLabels(
-            "List library skills",
-            "Listing library skills",
-            "Listed library skills",
-          ),
-          read: operationLabels(
-            "Read library skill",
-            "Reading library skill",
-            "Read library skill",
-          ),
+          list: listLabels("library skills"),
+          read: readLabels("library skill"),
           create: operationLabels(
             "Create library skill",
             "Creating library skill",
@@ -2752,11 +2272,7 @@ const enChatToolOperations = {
           ),
         },
         tool_describe: {
-          default: operationLabels(
-            "Read tool instructions",
-            "Reading tool instructions",
-            "Read tool instructions",
-          ),
+          default: readLabels("tool instructions"),
         },
         codex_threads: {
           default: operationLabels(
@@ -2764,8 +2280,8 @@ const enChatToolOperations = {
             "Managing Codex chats",
             "Managed Codex chats",
           ),
-          list: operationLabels("List Codex chats", "Listing Codex chats", "Listed Codex chats"),
-          read: operationLabels("Read Codex chat", "Reading Codex chat", "Read Codex chat"),
+          list: listLabels("Codex chats"),
+          read: readLabels("Codex chat"),
           fork: operationLabels("Fork Codex chat", "Forking Codex chat", "Forked Codex chat"),
           rename: operationLabels("Rename Codex chat", "Renaming Codex chat", "Renamed Codex chat"),
           archive: operationLabels(
@@ -2780,11 +2296,7 @@ const enChatToolOperations = {
           ),
         },
         codex_plugins: {
-          default: operationLabels(
-            "List Codex plugins",
-            "Listing Codex plugins",
-            "Listed Codex plugins",
-          ),
+          default: listLabels("Codex plugins"),
         },
         codex_endpoint_probe: {
           default: operationLabels(
@@ -2794,10 +2306,10 @@ const enChatToolOperations = {
           ),
         },
         codex_sessions_list: {
-          default: operationLabels("List Codex chats", "Listing Codex chats", "Listed Codex chats"),
+          default: listLabels("Codex chats"),
         },
         codex_session_read: {
-          default: operationLabels("Read Codex chat", "Reading Codex chat", "Read Codex chat"),
+          default: readLabels("Codex chat"),
         },
         codex_session_send: {
           default: operationLabels(
