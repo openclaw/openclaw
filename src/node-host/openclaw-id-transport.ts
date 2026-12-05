@@ -162,10 +162,16 @@ export async function startNodeTunnelTransport(options: {
     directAddrs: options.directAddrs,
     onTerminal: options.onTerminal,
   });
-  // Short temp path fits sockaddr_un. mkdtemp is 0700 before either listener exists.
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "oc-node-"));
+  const socketName = "gateway.sock";
+  let dir = await fs.mkdtemp(path.join(os.tmpdir(), "oc-node-"));
+  // Keep the requested temp directory unless the socket pathname exceeds sockaddr_un.
+  const maxSocketBytes = process.platform === "linux" ? 108 : 103;
+  if (Buffer.byteLength(path.join(dir, socketName)) > maxSocketBytes) {
+    await fs.rmdir(dir);
+    dir = await fs.mkdtemp("/tmp/oc-node-");
+  }
   await fs.chmod(dir, 0o700);
-  const socketPath = path.join(dir, "gateway.sock");
+  const socketPath = path.join(dir, socketName);
   // OS socket errors include this path; register before any operation can emit one.
   registerSecretValueForRedaction(socketPath);
   const wss = new WebSocketServer({

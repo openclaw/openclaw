@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import type { BindOptions, Endpoint } from "../../crates/openclaw-iroh-node/index.js";
@@ -234,6 +235,9 @@ unixTest(
 
     await tunnel.close();
     transports.splice(transports.indexOf(tunnel), 1);
+    const longTmpDir = path.join(stateDir, "é".repeat(48));
+    await fs.mkdir(longTmpDir);
+    using _ = vi.spyOn(os, "tmpdir").mockReturnValue(longTmpDir);
     const restarted = await start();
     served = await responseFor();
     expect(await requestThrough(restarted)).toBe(502);
