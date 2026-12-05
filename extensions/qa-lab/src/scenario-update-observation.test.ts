@@ -17,11 +17,18 @@ it("does not accept a launcher and Gateway that agree on the wrong same-version 
     execFileSync("tar", ["-czf", archive, "-C", state, "package"]);
     const acceptedUpdateRunIds: string[] = [];
     let record = { runId: "accepted", phase: "finished", status: "succeeded", reason: "" };
+    const interrupted = new Set<string>();
     const gateway = {
       runtimeEnv: { OPENCLAW_STATE_DIR: state, OPENCLAW_CURRENT_PACKAGE_TGZ: archive },
       evidenceIdentity: { version: "fixture", protocol: 3, buildId: "other" },
       acceptedUpdateRunIds,
-      call: async (method: string) => (method === "update.runs.get" ? { run: record } : {}),
+      call: async (method: string) => {
+        if (interrupted.delete(method)) {
+          const close = new Error("gateway closed (1012): service restart");
+          throw new Error("Gateway RPC request failed", { cause: close });
+        }
+        return method === "update.runs.get" ? { run: record } : {};
+      },
     };
     const verify = await observeQaGatewayUpdate(gateway);
     const deadlineMs = Date.now() + 15_000;
@@ -37,7 +44,10 @@ it("does not accept a launcher and Gateway that agree on the wrong same-version 
       "Gateway is not serving the candidate build",
     );
     gateway.evidenceIdentity.buildId = "selected";
+    interrupted.add("update.runs.get");
+    interrupted.add("health");
     await verify({ deadlineMs });
+    expect(interrupted.size).toBe(0);
     gateway.evidenceIdentity.buildId = "other";
     record = { ...record, status: "succeeded", reason: "" };
     const releases = path.join(state, "git-install/releases");

@@ -37,6 +37,7 @@ vi.mock("openclaw/plugin-sdk/agent-harness", () => ({
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
   fetchWithSsrFGuard: mocks.fetchWithSsrFGuard,
 }));
+// mock-isolation: isolated suite workers simulate their owned Gateway and cleanup.
 vi.mock("./gateway-child.js", () => ({
   createQaGatewayChild: () => ({
     start: (params: { repoRoot: string }) => mocks.startQaGatewayChild(params),

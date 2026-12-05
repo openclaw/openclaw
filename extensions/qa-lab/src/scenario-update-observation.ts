@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { isGatewayClientRequestError } from "openclaw/plugin-sdk/gateway-runtime";
 import { hasNodeErrorCode } from "openclaw/plugin-sdk/path-existence-runtime";
 import { z } from "zod";
 import { assertServingUpdate } from "../update-oracle.js";
@@ -38,7 +39,11 @@ export async function observeQaGatewayUpdate(
   const trialFile = path.join(stateDir, "git-install", "releases", ".trial");
   const readTrial = async () => {
     try {
-      return trialRecord.parse(JSON.parse(await fs.readFile(trialFile, "utf8")));
+      // This is the release transaction recorded by the launcher, not a chat or agent-run identity.
+      const { runId: updateId, ...trial } = trialRecord.parse(
+        JSON.parse(await fs.readFile(trialFile, "utf8")),
+      );
+      return { ...trial, updateId };
     } catch (error) {
       if (hasNodeErrorCode(error, "ENOENT")) {
         return null;
@@ -55,7 +60,7 @@ export async function observeQaGatewayUpdate(
   }) => {
     const readFreshTrial = async () => {
       const trial = await readTrial();
-      return trial?.runId === before?.runId && trial?.phase === before?.phase ? null : trial;
+      return trial?.updateId === before?.updateId && trial?.phase === before?.phase ? null : trial;
     };
     const first = await readFreshTrial();
     const accepted = gateway.acceptedUpdateRunIds?.slice(start) ?? [];
@@ -63,23 +68,53 @@ export async function observeQaGatewayUpdate(
       assert(!options.expected, "No new release trial for the expected update outcome");
       return;
     }
+    // Only repeat read-only observations; update.run may already have changed the serving process.
+    const readDuringRestart = async (
+      method: "health" | "update.runs.get",
+      params: Record<string, unknown>,
+    ) => {
+      const observed = await waitForQaTransportCondition(
+        async () => {
+          try {
+            return {
+              value: await gateway.call(method, params, { deadlineMs: options.deadlineMs }),
+            };
+          } catch (error) {
+            const cause =
+              error instanceof Error && error.cause instanceof Error ? error.cause : error;
+            if (
+              cause instanceof Error &&
+              (/^gateway (?:closed \((?:1000|1001|1006|1012)\):|not connected$)/u.test(
+                cause.message,
+              ) ||
+                (isGatewayClientRequestError(cause) &&
+                  cause.gatewayCode === "UNAVAILABLE" &&
+                  cause.retryable))
+            ) {
+              return null;
+            }
+            throw error;
+          }
+        },
+        options.deadlineMs - Date.now(),
+        250,
+        () => `Gateway unavailable during ${method}`,
+      );
+      return observed.value;
+    };
     const { trial } = await waitForQaTransportCondition(
       async () => {
         let current = await readFreshTrial();
         for (const id of accepted) {
           if (
-            current?.runId === id &&
+            current?.updateId === id &&
             (options.expected === "preparation" || current.phase === "rolled-back")
           ) {
             continue;
           }
           // update.run acknowledges admission before staging. Only follow requests in this attempt.
           const { run } = runResponse.parse(
-            await gateway.call(
-              "update.runs.get",
-              { runId: id },
-              { deadlineMs: options.deadlineMs },
-            ),
+            await readDuringRestart("update.runs.get", { runId: id }),
           );
           if (!run || run.phase !== "finished") {
             return null;
@@ -88,11 +123,15 @@ export async function observeQaGatewayUpdate(
           // The launcher can finish between our first filesystem read and the terminal RPC response.
           current = await readFreshTrial();
           if (run.status === "skipped" && run.reason === "already-current") {
-            assert.notEqual(current?.runId, id, "Already-current update started a release trial");
+            assert.notEqual(
+              current?.updateId,
+              id,
+              "Already-current update started a release trial",
+            );
             continue;
           }
           assert(
-            current?.runId === id,
+            current?.updateId === id,
             `Update ${id} ${run.status} without a matching launcher trial`,
           );
           if (current.phase !== "rolled-back") {
@@ -100,7 +139,11 @@ export async function observeQaGatewayUpdate(
           }
         }
         if (first) {
-          assert.equal(current?.runId, first.runId, "Launcher replaced the observed update trial");
+          assert.equal(
+            current?.updateId,
+            first.updateId,
+            "Launcher replaced the observed update trial",
+          );
         }
         if (!current) {
           assert(!options.expected, "No new release trial for the expected update outcome");
@@ -129,7 +172,7 @@ export async function observeQaGatewayUpdate(
       { timeout: Math.max(1, options.deadlineMs - Date.now()) },
     );
     const candidate = candidateIdentity.parse(JSON.parse(stdout));
-    await gateway.call("health", {}, { deadlineMs: options.deadlineMs });
+    await readDuringRestart("health", {});
     if (options.expected === "rollback" || options.expected === "preparation") {
       const rollback = options.expected === "rollback";
       assert(trial, "No new release trial for the expected update outcome");
