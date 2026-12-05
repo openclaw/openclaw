@@ -43,15 +43,16 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
   });
   const approval = {
     user: { id: 2, login: "maintainer", type: "User" },
-    body: "/allow-dependencies-change\n/allow-security-sensitive-change",
+    body: "/allow-dependencies-change\n/allow-security-sensitive-change\n/accept-and-approve-prompt-change",
     created_at: "2026-09-27T11:30:00Z",
     updated_at: "2026-09-27T11:30:00Z",
     html_url: "https://github.com/openclaw/openclaw/pull/7#issuecomment-11",
   };
-  const comments = needsApproval
+  const comments: Array<Record<string, unknown>> = needsApproval
     ? [
         notice("<!-- openclaw:dependency-graph-guard -->"),
         notice("<!-- openclaw:security-sensitive-guard -->"),
+        notice("<!-- openclaw:prompt-change-guard -->"),
         approval,
       ]
     : [];
@@ -77,8 +78,15 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
     "openclaw/security-sensitive-review",
     needsApproval ? "Sensitive changes have maintainer authority" : "No sensitive product changes",
   );
+  const prompt = status(
+    4,
+    "openclaw/prompt-change-review",
+    needsApproval
+      ? "Prompt changes accepted by a maintainer"
+      : "No prompt changes require acceptance",
+  );
   const combined = status(3, "openclaw/ci-gate", projection, projectionState);
-  const statuses = [dependency, sensitive, combined];
+  const statuses = [dependency, sensitive, prompt, combined];
   const prefix = "/repos/openclaw/openclaw";
   const pullPath = `${prefix}/pulls/7`;
   const issuePath = `${prefix}/issues/7`;
@@ -135,6 +143,7 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
     routes,
     statuses,
     dependency,
+    prompt,
     combined,
     comments,
     approval,
@@ -169,14 +178,18 @@ it.each<Projection>([
   const f = fixture(required, state, description);
   f.state.rollout = mode;
   if (mode !== "enforced") {
-    f.statuses.splice(0, 2);
+    f.statuses.splice(0, 3);
   }
   await expect(f.run()).resolves.toEqual({
     rollout: { mode },
     combinedStatusId: 3,
-    guardStatusIds: mode === "enforced" ? [1, 2] : [],
+    guardStatusIds: mode === "enforced" ? [1, 2, 4] : [],
     approvals: required
-      ? ["openclaw/dependency-review", "openclaw/security-sensitive-review"].map((context) => ({
+      ? [
+          "openclaw/dependency-review",
+          "openclaw/security-sensitive-review",
+          "openclaw/prompt-change-review",
+        ].map((context) => ({
           context,
           kind: "comment",
           login: "maintainer",
@@ -286,3 +299,52 @@ it.each(["maintain", "write"])(
     }
   },
 );
+
+it("refuses published prompt acceptance once its command is gone", async () => {
+  const f = fixture();
+  f.prompt.description = "PR #7: Prompt changes accepted by a maintainer";
+  await expect(f.run()).rejects.toThrow(
+    "openclaw/prompt-change-review approval is no longer current",
+  );
+});
+
+it("refuses a missing prompt guard status after enforcement", async () => {
+  const f = fixture();
+  f.statuses.splice(f.statuses.indexOf(f.prompt), 1);
+  await expect(f.run()).rejects.toThrow(
+    "untrusted, stale, or unsuccessful openclaw/prompt-change-review status",
+  );
+});
+
+it("does not lend a maintain author's role to prompt acceptance", async () => {
+  const f = fixture();
+  f.prompt.description = "PR #7: Prompt changes accepted by a maintainer";
+  f.routes["/repos/openclaw/openclaw/collaborators/contributor/permission"] = () => ({
+    role_name: "maintain",
+  });
+  await expect(f.run()).rejects.toThrow(
+    "openclaw/prompt-change-review approval is no longer current",
+  );
+  f.comments.push(
+    {
+      user: { login: "github-actions[bot]", type: "Bot" },
+      body: `<!-- openclaw:prompt-change-guard -->\n<!-- openclaw:approval-request ${JSON.stringify({ head, base: "main", requestedAt: "2026-09-27T11:00:00Z" })} -->`,
+      updated_at: "2026-09-27T11:00:00Z",
+    },
+    {
+      ...f.approval,
+      user: { id: 1, login: "contributor", type: "User" },
+      body: "/accept-and-approve-prompt-change",
+    },
+  );
+  await expect(f.run()).resolves.toMatchObject({
+    approvals: [
+      {
+        context: "openclaw/prompt-change-review",
+        kind: "comment",
+        login: "contributor",
+        role: "maintain",
+      },
+    ],
+  });
+});

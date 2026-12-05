@@ -173,6 +173,23 @@ Security policy, CodeQL, and the security-review enforcement files listed in
 [CODEOWNERS](.github/CODEOWNERS) require an independent
 `@openclaw/openclaw-secops` approval, including on maintainer-authored PRs. A
 maintainer approval of product code does not replace that code-owner requirement.
+
+## Prompt changes
+
+Model-facing prompt text, such as the system prompt, subagent and runtime prompts,
+shared tool descriptions, model profile prompt overlays, workspace bootstrap
+templates, and the committed rendered prompt snapshots, changes agent behavior for
+every user. A PR that changes these files receives a prompt-change notice and needs
+an explicit acceptance on its current commit from a user with repository
+`maintain` or `admin` access, posted as its own line in a new PR comment:
+
+- `/accept-and-approve-prompt-change`
+
+This applies to maintainer-authored PRs too; a maintainer may accept their own PR.
+The same rules as the security commands apply: wait for the notice to show the
+current commit, a later push needs a fresh comment, and editing an older comment
+does not grant acceptance. The `prompts` section of the
+[security review policy](.github/security-review-policy.yml) lists the gated paths.
 Normal project review and release-owner requirements still apply.
 The existing maintainer CI bypass can override a missing command approval, but
 does not bypass the separate code-owner review requirement.

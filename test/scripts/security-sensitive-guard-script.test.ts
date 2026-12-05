@@ -507,6 +507,13 @@ dependencies:
   release-manifests: ["package.json"]
   lockfiles: ["**/pnpm-lock.yaml"]
   other: ["custom/dependency-policy"]
+prompts:
+  exclude: ["**/*.test.*"]
+  categories:
+    text:
+      description: Custom prompt text.
+      review: Read the prompt text.
+      paths: ["custom/prompt.ts"]
 `;
 
     it.each([
