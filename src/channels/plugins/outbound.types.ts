@@ -5,6 +5,7 @@ import type { OutboundDeliveryResult } from "../../infra/outbound/deliver-types.
 import type { OutboundDeliveryFormattingOptions } from "../../infra/outbound/formatting.js";
 import type { OutboundIdentity } from "../../infra/outbound/identity-types.js";
 import type { MessagePresentation, ReplyPayloadDeliveryPin } from "../../interactive/payload.js";
+import type { PreparedTextSender } from "../message/command-reply-pages.types.js";
 import type {
   ChannelMessageSendMediaContext,
   DurableFinalDeliveryRequirementMap,
@@ -28,8 +29,6 @@ export type ChannelOutboundContext = Omit<
 
 export type ChannelOutboundPayloadContext = ChannelOutboundContext & {
   payload: ReplyPayload;
-  /** Read-only native pages from the prepared entry; never supplied by an authored payload. */
-  preparedText?: import("../message/command-reply-pages.types.js").CommandReplyPages;
 };
 
 export type ChannelPresentationCapabilities = {
@@ -252,6 +251,10 @@ export type ChannelOutboundAdapter = {
     accountId?: string | null;
     mode?: ChannelOutboundTargetMode;
   }) => { ok: true; to: string } | { ok: false; error: Error };
+  /** Open transport once; the queue selects one frozen part per request and owns its progress. */
+  openPreparedTextSender?: (
+    ctx: Omit<ChannelOutboundContext, "text" | "onDeliveryResult">,
+  ) => Promise<PreparedTextSender<OutboundDeliveryResult>>;
   sendPayload?: (ctx: ChannelOutboundPayloadContext) => Promise<OutboundDeliveryResult>;
   sendFormattedText?: (ctx: ChannelOutboundFormattedContext) => Promise<OutboundDeliveryResult[]>;
   sendFormattedMedia?: (

@@ -1,5 +1,4 @@
 import type { MessageReceipt } from "openclaw/plugin-sdk/channel-outbound";
-import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-send-result";
 import type {
   MarkdownTableMode,
   OpenClawConfig,
@@ -13,7 +12,6 @@ import type { createTelegramPromptContextProjectionCursor } from "./prompt-conte
 import type { TelegramApiOverride } from "./send-context.js";
 
 export type TelegramSendOpts = {
-  preparedText?: Parameters<NonNullable<ChannelOutboundAdapter["sendPayload"]>>[0]["preparedText"];
   cfg: OpenClawConfig;
   token?: string;
   accountId?: string;
@@ -86,13 +84,11 @@ export type TelegramMessageActionOpts = TelegramApiCallOpts &
   Pick<TelegramSendOpts, "signal" | "assertPlatformSendAuthorized"> & { notify?: boolean };
 
 export type TelegramSendResult = {
-  outcome?: "not_sent";
   messageId: string;
   chatId: string;
   receipt?: MessageReceipt;
   meta?: {
     telegramDeliveredText?: string;
-    telegramSkippedText?: string;
     telegramHasInlineKeyboard?: boolean;
   };
 };

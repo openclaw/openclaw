@@ -1,5 +1,8 @@
-import type { CommandReplyPages } from "../../channels/message/command-reply-pages.types.js";
-import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
+import type {
+  CommandReplyPages,
+  PreparedTextOutcome,
+  PreparedTextSender,
+} from "../../channels/message/command-reply-pages.types.js";
 // Persists queue state around the irreversible platform-send boundary.
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { DeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
@@ -36,7 +39,7 @@ import {
   stageDeliveryFailureSettlement,
 } from "./delivery-queue-storage.js";
 import type { DeliveryFailureSettlement, QueuedDelivery } from "./delivery-queue-types.js";
-import { preparedOutboundPayloads } from "./prepared-batch.js";
+import { isFormattedCommandPage, preparedOutboundPayloads } from "./prepared-batch.js";
 
 const log = createSubsystemLogger("outbound/deliver");
 
@@ -52,72 +55,74 @@ type QueuedDeliveryFailureRecorder = (
 ) => Promise<void>;
 
 /** Private attempt state: never put it on a plugin context or custom recovery callback. */
-export function createCommandPageProgress(plan: CommandReplyPages) {
-  let pagesLeft = plan.remaining.length;
-  const confirmedIds = new Set<string>();
-  let skipped = plan.skipped ?? 0;
+export function createCommandPageProgress(initial: CommandReplyPages) {
+  let plan = initial;
   let failure: unknown;
   return {
-    plan,
-    pending: () => pagesLeft > 0,
-    incomplete: () => skipped > 0 && pagesLeft === 0,
+    pending: () => plan.remaining.length !== 0,
+    incomplete: () => !plan.remaining.length && Boolean(plan.skipped),
     failure: () => failure,
-    async record(
+    async drain(
       owner: { queueId: string; stateDir?: string; claimId?: string | null },
       context: DeliveryQueueStateContext | undefined,
-      result: OutboundDeliveryResult,
-    ): Promise<void> {
-      const omit = result.outcome === "not_sent";
-      const deliveredText = omit
-        ? result.meta?.telegramSkippedText
-        : result.meta?.telegramDeliveredText;
-      if (
-        !owner.claimId ||
-        result.channel !== "telegram" ||
-        (omit ? Boolean(result.messageId) : !/^[1-9]\d*$/u.test(result.messageId)) ||
-        typeof deliveredText !== "string" ||
-        confirmedIds.has(result.messageId)
-      ) {
-        throw new Error("Invalid physical Telegram command receipt");
+      sendPart: PreparedTextSender<OutboundDeliveryResult>,
+      onAccepted: (result: OutboundDeliveryResult) => Promise<void>,
+    ) {
+      const claimId = owner.claimId;
+      if (!claimId) throw new Error("Missing command reply send claim");
+      const ids = new Set<string>();
+      while (plan.remaining.length) {
+        const head = plan.remaining[0]!;
+        const { fallback: _savedFallback, ...page } = head;
+        const skipped = plan.skipped ?? 0;
+        const position = plan.accepted + skipped;
+        const expectedFormatted = isFormattedCommandPage(head);
+        let step: PreparedTextOutcome<OutboundDeliveryResult>;
+        try {
+          step = await sendPart({
+            page,
+            accepted: plan.accepted,
+            skipped,
+            remainingCount: plan.remaining.length,
+            transcriptMessageId: plan.transcriptMessageId,
+          });
+        } catch (error) {
+          failure = error;
+          throw error;
+        }
+        if (
+          step.kind === "sent" &&
+          (step.result.channel !== "telegram" ||
+            step.result.outcome === "not_sent" ||
+            !/^[1-9]\d*$/u.test(step.result.messageId) ||
+            ids.has(step.result.messageId))
+        ) {
+          throw new Error("Invalid physical Telegram command receipt");
+        }
+        // No provider-supplied replacement text: the next part always comes from the committed row.
+        const next = await executeDeliveryQueueOperation(context, owner.stateDir, {
+          type: "deliveryQueue.mutateOutbound",
+          input: {
+            kind: "page-result",
+            id: owner.queueId,
+            expectedPlatformSendAttemptId: claimId,
+            position,
+            expectedFormatted,
+            ...(step.kind === "sent"
+              ? { outcome: "sent", messageId: step.result.messageId }
+              : { outcome: step.kind }),
+          },
+        });
+        if (!next) throw new Error("Missing command page checkpoint receipt");
+        plan = next;
+        if (step.kind === "sent") {
+          ids.add(step.result.messageId);
+          await onAccepted(step.result);
+          await step.afterCheckpoint?.();
+        }
       }
-      // Only the worker's exact claimed row can decide which frozen page (or
-      // fallback head) was delivered. No replacement payload comes back from Telegram.
-      const left = await executeDeliveryQueueOperation(context, owner.stateDir, {
-        type: "deliveryQueue.mutateOutbound",
-        input: {
-          kind: "page-result",
-          id: owner.queueId,
-          expectedPlatformSendAttemptId: owner.claimId,
-          messageId: omit ? undefined : result.messageId,
-          deliveredText,
-          position: plan.accepted + confirmedIds.size + skipped,
-        },
-      });
-      if (left === undefined) {
-        throw new Error("Missing command page checkpoint receipt");
-      }
-      pagesLeft = left;
-      if (omit) {
-        skipped++;
-      } else {
-        confirmedIds.add(result.messageId);
-      }
-    },
-    rejected(error: unknown) {
-      // A partial wrapper is historical only if every one of its receipts
-      // actually checkpointed here. Never discard uncommitted acceptance evidence.
-      const seen = new Set<unknown>();
-      let cause = error;
-      while (
-        !seen.has(cause) &&
-        isChannelPartialDeliveryError(cause) &&
-        cause.deliveryResult.messageIds?.length &&
-        cause.deliveryResult.messageIds.every((id) => confirmedIds.has(id))
-      ) {
-        seen.add(cause);
-        cause = cause.cause;
-      }
-      failure = cause;
+      if (plan.skipped)
+        throw new Error(`Telegram command delivery incomplete: ${plan.skipped} page(s) not sent`);
     },
   };
 }

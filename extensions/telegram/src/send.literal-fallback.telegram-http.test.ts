@@ -142,22 +142,40 @@ describe("literal recap fallback over Telegram HTTP", () => {
       );
       return true;
     };
-    const outcomes: string[] = [];
-    const run = sendMessageTelegram("123", "ONE TWO THREE", {
+    const open = fixture.telegramOutbound.openPreparedTextSender!;
+    const send = await open({
       cfg: fixture.cfg,
-      api: fixture.bot.api,
-      preparedText: { remaining, accepted: 0 },
-      onDeliveryResult: (result) => {
-        outcomes.push(
-          result.outcome === "not_sent"
-            ? `gap:${result.meta?.telegramSkippedText}`
-            : `sent:${result.meta?.telegramDeliveredText}`,
-        );
-      },
+      to: "123",
+      replyToId: "7",
+      replyToIdSource: "implicit",
+      replyToMode: "first",
     });
-    await expect(run).rejects.toMatchObject({ deliveryResult: { messageIds: ["1", "3"] } });
+    const outcomes: string[] = [];
+    const ids: string[] = [];
+    let skipped = 0;
+    for (const [index, page] of remaining.entries()) {
+      const outcome = await send({
+        page,
+        remainingCount: remaining.length - index,
+        accepted: ids.length,
+        skipped,
+      });
+      if (outcome.kind === "sent") {
+        ids.push(outcome.result.messageId);
+        outcomes.push(`sent:${outcome.result.meta?.telegramDeliveredText}`);
+        await outcome.afterCheckpoint?.();
+      } else {
+        expect(outcome.kind).toBe("skip");
+        skipped++;
+        outcomes.push(`gap:${page.plainText}`);
+      }
+    }
+    expect(ids).toEqual(["1", "3"]);
     expect(outcomes).toEqual(["sent:ONE", "gap:TWO", "sent:THREE"]);
     expect(fixture.requests.map((r) => r.fields.text)).toEqual(["ONE", "TWO", "THREE"]);
+    expect(
+      fixture.requests.every((r) => !r.fields.reply_to_message_id && !r.fields.reply_parameters),
+    ).toBe(true);
   });
 
   it("resumes only the remaining plain fallback after a rich page was partially accepted", async () => {
@@ -175,47 +193,48 @@ describe("literal recap fallback over Telegram HTTP", () => {
       channels: { telegram: { ...fixture.cfg.channels.telegram, richMessages: true } },
     };
     fixture.rejections.push("Bad Request: RICH_MESSAGE_TEXT_INVALID");
-    let remaining = freezeTelegramCommandPages([first]);
-    const ids: string[] = [];
-    const firstPlanFallback = remaining[0]!.fallback!;
-    const send: typeof sendMessageTelegram = (to, body, opts) =>
-      sendMessageTelegram(to, body, { ...opts, api: fixture.bot.api });
-    const run = () => {
-      const body = remaining.map((page) => page.plainText).join("\n");
-      const deliveryId = "local-command";
-      return fixture.telegramOutbound.sendPayload!({
+    const [richHead] = freezeTelegramCommandPages([first]);
+    const [plainHead, resumeHead] = richHead!.fallback!;
+    const open = () =>
+      fixture.telegramOutbound.openPreparedTextSender!({
         cfg,
-        deps: { telegram: send },
         to: "123",
-        text: body,
-        deliveryQueueId: deliveryId,
+        deliveryQueueId: "local-command",
         replyToId: "7",
         replyToMode: "all",
-        payload: { text: body },
-        preparedText: { remaining, accepted: ids.length },
-        onDeliveryResult: async (result) => {
-          ids.push(result.messageId);
-          if (ids.length === 1) {
-            expect(result.meta?.telegramDeliveredText).toBe(prefix);
-            remaining = firstPlanFallback.slice(1);
-            throw new Error("interrupted after first checkpoint");
-          }
-          expect(result.meta?.telegramDeliveredText).toBe(tail);
-          remaining = [];
+        onPlatformSendDispatch: async () => {
+          fixture.events.push("fence");
         },
       });
-    };
-    await expect(run()).rejects.toThrow("interrupted after first checkpoint");
+    const send = await open();
+    const expanded = await send({ page: richHead!, remainingCount: 1, accepted: 0, skipped: 0 });
+    expect(expanded.kind).toBe("expand");
+    expect(fixture.requests.map((r) => r.method)).toEqual(["sendRichMessage"]);
+    const firstPlain = await send({ page: plainHead!, remainingCount: 2, accepted: 0, skipped: 0 });
+    if (firstPlain.kind !== "sent") {
+      throw new Error("Expected accepted first plain part");
+    }
+    expect(firstPlain.result.meta?.telegramDeliveredText).toBe(prefix);
+    expect(firstPlain.result.receipt?.platformMessageIds).toEqual(["2"]);
+    // Simulate restart at the durable receipt boundary, before fallible bookkeeping.
     expect(fixture.requests.map((r) => r.method)).toEqual(["sendRichMessage", "sendMessage"]);
-    expect(remaining.map((page) => page.plainText)).toEqual([tail]);
-    await run();
+    const resumed = await (
+      await open()
+    )({ page: resumeHead!, remainingCount: 1, accepted: 1, skipped: 0 });
+    if (resumed.kind !== "sent") {
+      throw new Error("Expected accepted suffix");
+    }
+    expect(resumed.result.meta?.telegramDeliveredText).toBe(tail);
+    expect(resumed.result.receipt?.platformMessageIds).toEqual(["3"]);
+    await resumed.afterCheckpoint?.();
+    expect(fixture.events).toEqual(["fence", "http", "fence", "http", "fence", "http"]);
     const accepted = fixture.requests.slice(1);
     expect(accepted.map((r) => r.fields.text)).toEqual([prefix, tail]);
     expect(accepted.map((r) => r.fields.entities)).toEqual(
       [prefix, tail].map((part) => [{ type: "pre", offset: 0, length: part.length }]),
     );
-    expect(ids).toEqual(["2", "3"]);
-    expect(remaining).toEqual([]);
+    expect(accepted.map((r) => r.fields.reply_to_message_id)).toEqual([7, 7]);
+    expect(accepted.map((r) => r.fields.allow_sending_without_reply)).toEqual([true, true]);
   });
 
   it("keeps ordinary prose fallback free of literal entities", async () => {

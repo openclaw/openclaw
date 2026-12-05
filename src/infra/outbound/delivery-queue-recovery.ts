@@ -694,6 +694,7 @@ async function drainQueuedEntry(
     entry.requiresProducerClaim === true ||
     typeof entry.producerClaimId === "string" ||
     typeof entry.platformSendAttemptId === "string";
+  const chargeBlindPageReplay = Boolean(plan && unknownSendReplay === "blind");
   const producerClaimId = requiresProducerClaim
     ? await claimDeliveryPlatformSendAttempt(
         entry.id,
@@ -702,6 +703,7 @@ async function drainQueuedEntry(
         reconciledPlatformSendAttemptId,
         stateContext,
         unknownSendReplay === "blind" ? true : undefined,
+        chargeBlindPageReplay ? maxRetries : undefined,
       )
     : undefined;
   if (requiresProducerClaim && !producerClaimId) {
@@ -729,16 +731,22 @@ async function drainQueuedEntry(
     );
   // A checkpointed suffix has never dispatched its head. Resuming it must not
   // debit a second attempt against the one saved reply.
-  const continuing = isContinuingPreparedReply(entry);
-  const reservation = continuing
-    ? { status: "reserved" as const, attemptCount: entry.attemptCount }
-    : await reserveDeliveryAttempt(
-        entry.id,
-        maxRetries,
-        opts.stateDir,
-        producerClaimId || undefined,
-        stateContext,
-      );
+  const paidAttempt =
+    chargeBlindPageReplay && producerClaimId
+      ? resolveDeliveryQueueAttemptCount(entry) + 1
+      : isContinuingPreparedReply(entry)
+        ? entry.attemptCount
+        : undefined;
+  const reservation =
+    paidAttempt !== undefined
+      ? { status: "reserved" as const, attemptCount: paidAttempt }
+      : await reserveDeliveryAttempt(
+          entry.id,
+          maxRetries,
+          opts.stateDir,
+          producerClaimId || undefined,
+          stateContext,
+        );
   if (reservation.status === "exhausted") {
     const errMsg = `delivery retry budget exhausted (${reservation.attemptCount}/${maxRetries})`;
     opts.onFailed?.(entry, errMsg);
@@ -932,8 +940,19 @@ async function drainQueuedEntry(
     opts.onFailed?.(entry, errMsg);
     if (commandProgress?.incomplete()) {
       recordAttemptError(err);
+      // The last page committed; the pre-recovery snapshot may still describe an unknown send.
+      const current = await loadUnfinishedDelivery(entry.id, opts.stateDir, stateContext);
+      if (!current || !owner.claimId || current.producerClaimId !== owner.claimId) {
+        return "already-gone";
+      }
       return settleQueuedFailure(
-        { ...opts, error: errMsg, claimedAttemptId: owner.claimId ?? undefined },
+        {
+          ...opts,
+          entry: current,
+          error: errMsg,
+          claimedAttemptId: owner.claimId,
+          events: messageSentEvents,
+        },
         stateContext,
       );
     }

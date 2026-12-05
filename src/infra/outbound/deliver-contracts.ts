@@ -1,5 +1,6 @@
 import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
+import type { PreparedTextSender } from "../../channels/message/command-reply-pages.types.js";
 import type { OutboundReplyFacts, RenderedMessageBatchPlan } from "../../channels/message/types.js";
 import type {
   ChannelDeliveryCapabilities,
@@ -117,10 +118,13 @@ export type ChannelHandler = {
     fallbackLimit?: number;
     formatting?: OutboundDeliveryFormattingOptions;
   }) => number | undefined;
+  withPreparedTextSender?: (
+    overrides: OutboundMessageSendOverrides,
+    run: (send: PreparedTextSender<OutboundDeliveryResult>) => Promise<void>,
+  ) => Promise<void>;
   sendPayload?: (
     payload: ReplyPayload,
     overrides?: OutboundMessageSendOverrides,
-    preparedText?: CommandPageProgress["plan"],
   ) => Promise<OutboundDeliveryResult>;
   sendFormattedText?: (
     text: string,

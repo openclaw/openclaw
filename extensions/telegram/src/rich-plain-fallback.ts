@@ -1,5 +1,4 @@
-// withTelegramPlainFallback owns formatted-to-plain recovery for durable sends,
-// final replies, and draft previews. A second orchestrator reintroduces silent drift.
+// One classifier owns which Telegram rejections permit a plain-text fallback.
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { chunkTextForOutbound } from "openclaw/plugin-sdk/text-chunking";
 import type { TelegramRichBlocksDegradationReason } from "./rich-block-model.js";
@@ -59,31 +58,43 @@ export function splitTelegramPlainTextChunks(text: string, limit = 4000): string
   return chunkTextForOutbound(text, normalizedLimit, { preserveWhitespace: true });
 }
 
-export async function withTelegramPlainFallback<T>(params: {
+type TelegramFallbackContext = {
   kind: "rich" | "html";
   context: string;
   plainText: string;
   warn: (message: string) => void;
-  limit?: number;
-  sendFormatted: () => Promise<T>;
-  sendPlain: (plan: TelegramPlainFallbackPlan, label: string) => Promise<T>;
-}): Promise<T> {
+};
+
+export function resolveTelegramPlainFallbackLabel(error: unknown, params: TelegramFallbackContext) {
+  const message = formatErrorMessage(error);
+  const trigger = FALLBACK_TRIGGERS[params.kind].find(([pattern]) => pattern.test(message))?.[1];
+  if (!trigger || !params.plainText.trim()) {
+    return undefined;
+  }
+  params.warn(`telegram ${params.context} degrade=plain-fallback:${trigger}: ${message}`);
+  return `${params.context}-plain`;
+}
+
+export async function withTelegramPlainFallback<T>(
+  params: TelegramFallbackContext & {
+    limit?: number;
+    sendFormatted: () => Promise<T>;
+    sendPlain: (plan: TelegramPlainFallbackPlan, label: string) => Promise<T>;
+  },
+): Promise<T> {
   try {
     return await params.sendFormatted();
   } catch (err) {
-    const message = formatErrorMessage(err);
-    const trigger = FALLBACK_TRIGGERS[params.kind].find(([pattern]) => pattern.test(message))?.[1];
-    if (!trigger || !params.plainText.trim()) {
+    const label = resolveTelegramPlainFallbackLabel(err, params);
+    if (!label) {
       throw err;
     }
-    params.warn(`telegram ${params.context} degrade=plain-fallback:${trigger}: ${message}`);
-    const chunks = splitTelegramPlainTextChunks(params.plainText, params.limit);
     return await params.sendPlain(
       {
         plainText: params.plainText,
-        chunks,
+        chunks: splitTelegramPlainTextChunks(params.plainText, params.limit),
       },
-      `${params.context}-plain`,
+      label,
     );
   }
 }

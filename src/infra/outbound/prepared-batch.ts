@@ -1,5 +1,6 @@
 import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
+import type { CommandReplyPages } from "../../channels/message/command-reply-pages.types.js";
 import type { OutboundPayloadDeliveryOutcome } from "./deliver-types.js";
 import { resolveSendableOutboundReplyParts } from "./reply-payload-parts.js";
 
@@ -12,7 +13,7 @@ type PreparedOutboundAcceptedEntry = {
   replyHookChanged: boolean;
   messageHookChanged: boolean;
   preparedMediaCount: number;
-  preparedText?: import("../../channels/message/command-reply-pages.types.js").CommandReplyPages;
+  preparedText?: CommandReplyPages;
 };
 
 type PreparedOutboundSuppressedEntry = Omit<
@@ -34,6 +35,14 @@ export type PreparedOutboundBatch = {
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   entries: PreparedOutboundBatchEntry[];
 };
+
+export function isFormattedCommandPage(page: CommandReplyPages["remaining"][number]): boolean {
+  return Boolean(
+    page.fallback?.length ||
+    page.sourceTextMode === "html" ||
+    ("richMessage" in page && page.richMessage),
+  );
+}
 
 export function preparedCommandText(batch: PreparedOutboundBatch) {
   const head = batch.entries[0];

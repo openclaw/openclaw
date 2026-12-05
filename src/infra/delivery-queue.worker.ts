@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { CommandReplyPages } from "../channels/message/command-reply-pages.types.js";
 import { createRenderedMessageBatchPlan } from "../channels/message/rendered-batch.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
@@ -75,7 +76,7 @@ import {
   type QueuedDelivery,
   type DeliveryFailureSettlement,
 } from "./outbound/delivery-queue-types.js";
-import { preparedCommandText } from "./outbound/prepared-batch.js";
+import { isFormattedCommandPage, preparedCommandText } from "./outbound/prepared-batch.js";
 
 type OutboundDeliveryMutation = {
   id: string;
@@ -88,13 +89,16 @@ type OutboundDeliveryMutation = {
     }
   | { kind: "start" | "dispatch"; route?: { replyToId?: string | null } }
   | { kind: "unknown" }
-  | {
+  | ({
       kind: "page-result";
       expectedPlatformSendAttemptId: string;
       position: number;
-      messageId?: string; // Absent only for a definite transport skip; never a receipt.
-      deliveredText: string;
-    }
+      // Expansion keeps the position but replaces a formatted head with plain transport.
+      expectedFormatted: boolean;
+    } & (
+      | { outcome: "sent"; messageId: string }
+      | { outcome: "skip" | "expand"; messageId?: never }
+    ))
 );
 
 function claimPreparation(
@@ -152,8 +156,8 @@ function claimPreparation(
 function mutateOutbound(
   database: OpenClawStateDatabase,
   input: OutboundDeliveryMutation,
-): number | undefined {
-  let pagesLeft: number | undefined;
+): CommandReplyPages | undefined {
+  let updatedPages: CommandReplyPages | undefined;
   const queueName = resolveOutboundDeliveryQueueNameInDatabase(database, input.id);
   const claimId = input.expectedPlatformSendAttemptId;
   if ((input.kind === "start" || input.kind === "dispatch") && typeof claimId === "string") {
@@ -173,6 +177,7 @@ function mutateOutbound(
         const pages = preparedCommandText(entry.preparedBatch);
         const head = entry.preparedBatch.entries[0];
         if (
+          !claimId ||
           !pages?.remaining.length ||
           pages.accepted + (pages.skipped ?? 0) !== input.position ||
           head?.status !== "accepted" ||
@@ -181,41 +186,61 @@ function mutateOutbound(
           throw new Error("Command page no longer owns the pending reply");
         }
         const page = pages.remaining[0]!;
-        const expanded = input.deliveredText !== page.plainText;
-        if (expanded && input.deliveredText !== page.fallback?.[0]?.plainText) {
-          throw new Error("Command receipt does not match the prepared page or its fallback");
+        const formatted = isFormattedCommandPage(page);
+        if (input.expectedFormatted !== formatted) {
+          throw new Error("Command result does not match the active page transport");
         }
-        const remaining = [
-          ...(expanded ? (page.fallback?.slice(1) ?? []) : []),
-          ...pages.remaining.slice(1),
-        ];
-        pagesLeft = remaining.length;
+        if (input.outcome !== "sent" && input.messageId !== undefined) {
+          throw new Error("Unsent command page cannot carry a receipt");
+        }
+        const next = { ...pages, remaining: pages.remaining.slice(1) };
+        switch (input.outcome) {
+          case "sent":
+            if (typeof input.messageId !== "string" || !/^[1-9]\d*$/u.test(input.messageId)) {
+              throw new Error("Command page acceptance needs a Telegram message ID");
+            }
+            next.accepted++;
+            next.lastMessageId = input.messageId;
+            break;
+          case "skip":
+            next.skipped = (pages.skipped ?? 0) + 1;
+            break;
+          case "expand": {
+            if (!formatted) {
+              throw new Error("Cannot expand a plain command page");
+            }
+            // Older single-part formatted heads have no frozen fallback list.
+            const fallback = page.fallback?.length
+              ? page.fallback
+              : [
+                  {
+                    plainText: page.plainText,
+                    sourceText: page.plainText,
+                    sourceTextMode: "markdown" as const,
+                    ...(page.literalOnly ? { literalOnly: true as const } : {}),
+                  },
+                ];
+            next.remaining = [...fallback, ...next.remaining];
+            break;
+          }
+          default:
+            throw new Error("Unknown command page outcome");
+        }
+        updatedPages = next;
         // Replace the executable payload itself, not just a new-reader cursor.
         // An older binary has no copy of the checkpointed prefix to replay.
         const payload = {
           ...head.payload,
           channelData: undefined,
-          text: remaining.map((part) => part.plainText).join("\n"),
+          text: next.remaining.map((part) => part.plainText).join("\n"),
         };
         return {
           ...entry,
           preparedBatch: {
             ...entry.preparedBatch,
-            entries: [
-              {
-                ...head,
-                payload,
-                preparedText: {
-                  ...pages,
-                  remaining,
-                  ...(input.messageId
-                    ? { accepted: pages.accepted + 1, lastMessageId: input.messageId }
-                    : { skipped: (pages.skipped ?? 0) + 1 }),
-                },
-              },
-            ],
+            entries: [{ ...head, payload, preparedText: next }],
           },
-          renderedBatchPlan: createRenderedMessageBatchPlan(remaining.length ? [payload] : []),
+          renderedBatchPlan: createRenderedMessageBatchPlan(next.remaining.length ? [payload] : []),
           // The current producer owns the tail, but has not dispatched its head.
           recoveryState: "producer_claimed",
           producerClaimId: input.expectedPlatformSendAttemptId,
@@ -313,7 +338,7 @@ function mutateOutbound(
       return update(projectOutboundDelivery(queueName, entry));
     });
   }
-  return pagesLeft;
+  return updatedPages;
 }
 
 function stageFailure(
@@ -508,16 +533,28 @@ export const deliveryQueueOperations = {
       input: Omit<
         Parameters<typeof claimDeliveryQueueEntryPlatformSendInDatabase>[1],
         "queueName"
-      > & { claimId: string },
-    ) =>
-      claimDeliveryQueueEntryPlatformSendInDatabase(
+      > & { claimId: string; reserveBlindReplayUpTo?: number },
+    ) => {
+      const queueName = resolveOutboundDeliveryQueueNameInDatabase(database, input.id);
+      const claimId = claimDeliveryQueueEntryPlatformSendInDatabase(
         database,
-        {
-          ...input,
-          queueName: resolveOutboundDeliveryQueueNameInDatabase(database, input.id),
-        },
+        { ...input, queueName },
         input.claimId,
-      ),
+      );
+      if (claimId && input.reserveBlindReplayUpTo !== undefined) {
+        const reservation = reserveDeliveryQueueEntryAttemptInDatabase(database, {
+          queueName,
+          id: input.id,
+          expectedPlatformSendAttemptId: claimId,
+          maxAttempts: Math.min(FINAL_TEXT_RECOVERY_MAX_ATTEMPTS, input.reserveBlindReplayUpTo),
+        });
+        if (reservation.status === "exhausted") {
+          // Roll back the claim too: a paid-looking producer cannot escape this transaction.
+          throw new Error("delivery retry budget exhausted");
+        }
+      }
+      return claimId;
+    },
   ),
   "deliveryQueue.renewPlatformSendLease": writeOperation(
     "deliveryQueue.renewPlatformSendLease",

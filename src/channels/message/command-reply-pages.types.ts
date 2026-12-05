@@ -3,6 +3,7 @@ type PreparedTextPage = {
   plainText: string;
   sourceText: string;
   sourceTextMode: "html" | "markdown";
+  literalOnly?: true;
   fallback?: readonly PreparedTextPage[];
 };
 
@@ -14,3 +15,19 @@ export type CommandReplyPages = {
   transcriptMessageId?: string;
   lastMessageId?: string;
 };
+
+export type PreparedTextPart = {
+  page: Omit<PreparedTextPage, "fallback">;
+  remainingCount: number;
+  accepted: number;
+  skipped: number;
+  transcriptMessageId?: string;
+};
+
+export type PreparedTextOutcome<Result> =
+  | { kind: "sent"; result: Result; afterCheckpoint?: () => Promise<void> }
+  | { kind: "expand" | "skip" };
+
+export type PreparedTextSender<Result> = (
+  part: PreparedTextPart,
+) => Promise<PreparedTextOutcome<Result>>;

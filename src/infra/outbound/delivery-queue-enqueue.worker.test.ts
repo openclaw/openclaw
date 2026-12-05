@@ -144,6 +144,10 @@ describe("outbound enqueue worker", () => {
       sourceText: plainText,
       sourceTextMode: "markdown" as const,
     });
+    const firstText = "x".repeat(4000),
+      tailText = "TAIL";
+    const literal = (text: string) => ({ ...page(text), literalOnly: true as const });
+    const originalText = firstText + tailText + " Third.";
     const entry = {
       id: "answer",
       channel,
@@ -155,11 +159,14 @@ describe("outbound enqueue worker", () => {
         sourcePayloadCount: 1,
         entries: [
           {
-            ...createUnmodifiedPreparedOutboundBatch([{ text: "First. Second. Third." }])
-              .entries[0],
+            ...createUnmodifiedPreparedOutboundBatch([{ text: originalText }]).entries[0],
             preparedText: {
               remaining: [
-                { ...page("First. Second."), fallback: [page("First. "), page("Second.")] },
+                {
+                  ...literal(firstText + tailText),
+                  richMessage: { blocks: [{ type: "pre", text: firstText + tailText }] },
+                  fallback: [literal(firstText), literal(tailText)],
+                },
                 page("Third."),
               ],
               accepted: 0,
@@ -214,7 +221,7 @@ describe("outbound enqueue worker", () => {
     const stored = readQueuedEntry(stateDir, entry.id);
     expect(JSON.stringify(stored)).not.toContain(current.claim.token);
     expect(stored.preparedBatch).toMatchObject({
-      entries: [{ payload: { text: "First. Second. Third." } }],
+      entries: [{ payload: { text: originalText } }],
     });
 
     await reserveDeliveryAttempt(entry.id, 5, stateDir, entry.producerClaimId);
@@ -229,54 +236,85 @@ describe("outbound enqueue worker", () => {
       entry.producerClaimId,
       context,
       true,
+      2,
     ))!;
-    expect((await reserveDeliveryAttempt(entry.id, 2, stateDir, claim)).status).toBe("reserved");
+    // The replacement claim and its blind debit are already committed together.
+    expect(readQueuedEntry(stateDir, entry.id)).toMatchObject({
+      producerClaimId: claim,
+      attemptCount: 2,
+      recoveryState: "producer_claimed",
+    });
     await markDeliveryPlatformSendDispatched(entry.id, stateDir, undefined, claim);
+    const dispatch = () => markDeliveryPlatformSendDispatched(entry.id, stateDir, undefined, claim);
     const checkpoint = (
-      claimId: string,
-      deliveredText = "First. ",
-      position = 0,
-      messageId: string | null = "42",
+      outcome: { outcome: "sent"; messageId: string } | { outcome: "skip" | "expand" },
+      position: number,
+      expectedFormatted: boolean,
+      claimId = claim,
     ) =>
-      executeDeliveryQueueOperation(undefined, stateDir, {
+      executeDeliveryQueueOperation(context, stateDir, {
         type: "deliveryQueue.mutateOutbound",
         input: {
           kind: "page-result",
           id: entry.id,
           expectedPlatformSendAttemptId: claimId,
           position,
-          deliveredText,
-          messageId: messageId ?? undefined,
+          expectedFormatted,
+          ...outcome,
         },
       });
-    await expect(checkpoint("replaced-owner")).rejects.toThrow("claim was lost");
-    await expect(checkpoint(claim, "Third.")).rejects.toThrow("does not match");
-    expect(await checkpoint(claim)).toBe(2);
+    const accepted = { outcome: "sent" as const, messageId: "42" };
+    await expect(checkpoint(accepted, 0, true, "replaced-owner")).rejects.toThrow("claim was lost");
+    await expect(checkpoint(accepted, 1, true)).rejects.toThrow("no longer owns");
+    await expect(checkpoint({ outcome: "sent", messageId: "0" }, 0, true)).rejects.toThrow(
+      "message ID",
+    );
+    const spuriousReceipt = { outcome: "skip" as const, messageId: "99" };
+    await expect(checkpoint(spuriousReceipt, 0, true)).rejects.toThrow("cannot carry a receipt");
+    const expanded = await checkpoint({ outcome: "expand" }, 0, true);
+    expect(expanded).toEqual({
+      accepted: 0,
+      remaining: [literal(firstText), literal(tailText), page("Third.")],
+    });
+    const expandedText = [firstText, tailText, "Third."].join("\n");
+    expect(readQueuedEntry(stateDir, entry.id)).toMatchObject({
+      recoveryState: "producer_claimed",
+      attemptCount: 2,
+      preparedBatch: { entries: [{ payload: { text: expandedText }, preparedText: expanded }] },
+      renderedBatchPlan: { items: [{ text: expandedText }] },
+    });
+    // Expansion resets dispatch without paying again. Even after redispatch and with
+    // identical position/claim, a late receipt for the old formatted head cannot advance.
+    await expect(checkpoint(accepted, 0, false)).rejects.toThrow("no longer owns");
+    await dispatch();
+    await expect(checkpoint(accepted, 0, true)).rejects.toThrow("active page transport");
+    await expect(checkpoint({ outcome: "expand" }, 0, false)).rejects.toThrow("plain command page");
+    const advanced = await checkpoint(accepted, 0, false);
+    expect(advanced).toEqual({
+      accepted: 1,
+      lastMessageId: "42",
+      remaining: [literal(tailText), page("Third.")],
+    });
     await closeOpenClawStateDatabaseAsync();
     const reopened = readQueuedEntry(stateDir, entry.id);
+    const tail = tailText + "\nThird.";
     expect(reopened).toMatchObject({
       recoveryState: "producer_claimed",
       attemptCount: 2,
-      preparedBatch: {
-        entries: [
-          {
-            payload: { text: "Second.\nThird." },
-            preparedText: {
-              accepted: 1,
-              lastMessageId: "42",
-              remaining: [{ plainText: "Second." }, { plainText: "Third." }],
-            },
-          },
-        ],
-      },
-      renderedBatchPlan: { items: [{ text: "Second.\nThird." }] },
+      preparedBatch: { entries: [{ payload: { text: tail }, preparedText: advanced }] },
+      renderedBatchPlan: { items: [{ text: tail }] },
     });
-    expect(JSON.stringify(reopened)).not.toContain("First.");
-    await markDeliveryPlatformSendDispatched(entry.id, stateDir, undefined, claim);
+    expect(JSON.stringify(reopened)).not.toContain(firstText);
+    await dispatch();
     expect(canReplayAmbiguousFinalText((await loadPendingDelivery(entry.id, stateDir))!)).toBe(
       false,
     );
-    expect(await checkpoint(claim, "Second.", 1, null)).toBe(1);
+    expect(await checkpoint({ outcome: "skip" }, 1, false)).toEqual({
+      accepted: 1,
+      skipped: 1,
+      lastMessageId: "42",
+      remaining: [page("Third.")],
+    });
     await closeOpenClawStateDatabaseAsync();
     expect(readQueuedEntry(stateDir, entry.id)).toMatchObject({
       preparedBatch: {
@@ -289,19 +327,21 @@ describe("outbound enqueue worker", () => {
       },
       renderedBatchPlan: { items: [{ text: "Third." }] },
     });
-    await markDeliveryPlatformSendDispatched(entry.id, stateDir, undefined, claim);
-    expect(await checkpoint(claim, "Third.", 2, "44")).toBe(0);
+    await dispatch();
+    const done = await checkpoint({ outcome: "sent", messageId: "44" }, 2, false);
+    expect(done).toEqual({ accepted: 2, skipped: 1, lastMessageId: "44", remaining: [] });
     expect(readQueuedEntry(stateDir, entry.id)).toMatchObject({
-      preparedBatch: {
-        entries: [
-          {
-            payload: { text: "" },
-            preparedText: { accepted: 2, skipped: 1, lastMessageId: "44", remaining: [] },
-          },
-        ],
-      },
+      preparedBatch: { entries: [{ payload: { text: "" }, preparedText: done }] },
       renderedBatchPlan: { items: [] },
     });
+    setQueuedEntryState(stateDir, entry.id, { retryCount: 0, availableAt: Date.now() - 1 });
+    const deliver = vi.fn(async () => []);
+    const log = createRecoveryLog();
+    const summary = await recoverPendingDeliveries({ cfg: {}, stateDir, deliver, log }, deliver);
+    expect(summary).toMatchObject({ recovered: 0, failed: 1, skippedMaxRetries: 0 });
+    expect(deliver).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("incomplete"));
+    expect(await loadPendingDelivery(entry.id, stateDir)).toBeNull();
   });
 
   it("settles the last confirmed page after a crash at the attempt ceiling", async () => {
@@ -314,10 +354,15 @@ describe("outbound enqueue worker", () => {
     if (prepared?.status !== "accepted") {
       throw new Error("missing accepted fixture");
     }
-    prepared.preparedText = {
-      accepted: 1,
-      remaining: [{ plainText: text, sourceText: text, sourceTextMode: "markdown" }],
+    // Held single-part HTML pages have no precomputed fallback array.
+    const formatted = {
+      plainText: text,
+      sourceText: "<pre>LAST</pre>",
+      sourceTextMode: "html" as const,
+      htmlText: "<pre>LAST</pre>",
+      literalOnly: true as const,
     };
+    prepared.preparedText = { accepted: 1, remaining: [formatted] };
     const row = {
       id,
       channel: "telegram",
@@ -332,16 +377,26 @@ describe("outbound enqueue worker", () => {
     };
     seed(OUTBOUND_DELIVERY_QUEUE_NAME, row);
     await markDeliveryPlatformSendDispatched(id, stateDir, undefined, producer.producerClaimId);
+    const mutation = {
+      kind: "page-result" as const,
+      id,
+      expectedPlatformSendAttemptId: producer.producerClaimId,
+      position: 1,
+    };
+    const plain = await executeDeliveryQueueOperation(undefined, stateDir, {
+      type: "deliveryQueue.mutateOutbound",
+      input: { ...mutation, expectedFormatted: true, outcome: "expand" },
+    });
+    expect(plain).toEqual({
+      accepted: 1,
+      remaining: [
+        { plainText: text, sourceText: text, sourceTextMode: "markdown", literalOnly: true },
+      ],
+    });
+    await markDeliveryPlatformSendDispatched(id, stateDir, undefined, producer.producerClaimId);
     await executeDeliveryQueueOperation(undefined, stateDir, {
       type: "deliveryQueue.mutateOutbound",
-      input: {
-        kind: "page-result",
-        id,
-        expectedPlatformSendAttemptId: producer.producerClaimId,
-        position: 1,
-        deliveredText: text,
-        messageId: "44",
-      },
+      input: { ...mutation, expectedFormatted: false, outcome: "sent", messageId: "44" },
     });
     await closeOpenClawStateDatabaseAsync();
     setQueuedEntryState(stateDir, id, { retryCount: 0, availableAt: Date.now() - 1 });

@@ -27,7 +27,7 @@ import {
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import {
   splitTelegramPlainTextChunks,
-  withTelegramPlainFallback,
+  resolveTelegramPlainFallbackLabel,
   warnTelegramRichBlocksDegradations,
 } from "./rich-plain-fallback.js";
 import { resolveTelegramTextChunkLimit } from "./text-chunk-limit.js";
@@ -73,13 +73,9 @@ export function freezeTelegramCommandPages(
     return [];
   }
   return pages.map(({ fullSourceText: _draftSource, ...page }) => {
-    const chunks = page.richMessage && splitTelegramPlainTextChunks(page.plainText);
-    if (chunks && chunks.length > 1) {
-      page.fallback = chunks.map((text) => {
-        const fallback = plainPage(text);
-        fallback.literalOnly = page.literalOnly;
-        return fallback;
-      });
+    if (page.richMessage) {
+      const fallback = plainFallbackPages(page);
+      if (fallback.length > 1) page.fallback = fallback;
     }
     return page;
   });
@@ -242,103 +238,129 @@ export function planTelegramTextDeliveryPages(
   return pages;
 }
 
-type TelegramTextPageSender<TPlain, THtml, TRich> = {
+function plainFallbackPages(page: TelegramTextDeliveryPage, limit?: number) {
+  const chunks = page.richMessage
+    ? splitTelegramPlainTextChunks(page.plainText, limit)
+    : [page.plainText];
+  return chunks.map((text) => {
+    const part = plainPage(text);
+    part.literalOnly = page.literalOnly;
+    return part;
+  });
+}
+
+type TextFallback = { index: number; count: number };
+export type TelegramTextContent = {
+  text: string;
+  richMessage?: TelegramInputRichMessage;
+  parseMode?: "HTML";
+  entities?: MessageEntity[];
+};
+type TextHeadRequest<T> = (
+  content: TelegramTextContent,
+  fallback?: TextFallback,
+  label?: string,
+) => Promise<T>;
+type TextPageOperation<T> = {
   page: TelegramTextDeliveryPage;
   context: string;
   warn: (message: string) => void;
-  sender: {
-    sendPlain: (
-      text: string,
-      fallback?: { index: number; count: number },
-      label?: string,
-      entities?: MessageEntity[],
-    ) => Promise<TPlain>;
-    sendHtml: (html: string) => Promise<THtml>;
-    sendRich: (richMessage: TelegramInputRichMessage) => Promise<TRich>;
-  };
-  /** Drafts keep HTML transport for source-mode pages even when the rendered text is empty. */
+  send: TextHeadRequest<T>;
+  /** Drafts may preserve HTML source mode for an empty render. */
   html?: boolean;
-  fallbackLimit?: number;
 };
 
-// Yield outside the transport fallback catch. Observing an accepted message may
-// fail, but must never turn that visible message into another send attempt.
-export async function* sendTelegramTextPageParts<TPlain, THtml, TRich>(
-  params: TelegramTextPageSender<TPlain, THtml, TRich>,
-): AsyncGenerator<{
-  result: TPlain | THtml | TRich;
-  page: TelegramTextDeliveryPage;
-}> {
-  const { page } = params;
-  const html = params.html ?? Boolean(page.htmlText);
-  if (!page.richMessage && !html) {
-    yield {
-      result: page.literalOnly
-        ? await params.sender.sendPlain(page.plainText, undefined, undefined, [
-            { type: "pre", offset: 0, length: page.plainText.length },
-          ])
-        : await params.sender.sendPlain(page.plainText),
-      page,
-    };
-    return;
-  }
+// One provider content attempt. A formatting rejection is evidence for expansion,
+// never permission for this operation to choose or send its successor.
+export async function attemptTelegramTextHead<T>(
+  { page, context, warn, send, html }: TextPageOperation<T>,
+  fallback?: TextFallback,
+  label?: string,
+): Promise<{ kind: "sent"; result: T } | { kind: "expand"; label: string }> {
+  const content: TelegramTextContent = { text: page.plainText };
   if (page.richMessage) {
-    warnTelegramRichBlocksDegradations({
-      context: params.context,
-      reasons: page.degradationReasons ?? [],
-      warn: params.warn,
-    });
+    warnTelegramRichBlocksDegradations({ context, warn, reasons: page.degradationReasons ?? [] });
+    content.richMessage = page.richMessage;
+  } else if (html ?? Boolean(page.htmlText)) {
+    content.parseMode = "HTML";
+    content.text = page.htmlText ?? page.sourceText;
+  } else if (page.literalOnly) {
+    content.entities = [{ type: "pre", offset: 0, length: content.text.length }];
   }
-  const delivery = await withTelegramPlainFallback<
-    { result: THtml | TRich } | { chunks: string[]; label: string }
-  >({
-    kind: page.richMessage ? "rich" : "html",
-    context: params.context,
-    plainText: page.plainText,
-    warn: params.warn,
-    ...(page.richMessage ? { limit: params.fallbackLimit } : {}),
-    sendFormatted: async () => ({
-      result: page.richMessage
-        ? await params.sender.sendRich(page.richMessage)
-        : await params.sender.sendHtml(page.htmlText ?? page.sourceText),
-    }),
-    sendPlain: async (plan, label) => ({
-      chunks:
-        page.fallback?.map((part) => part.plainText) ??
-        (page.richMessage ? plan.chunks : [plan.plainText]),
-      label,
-    }),
-  });
-  if ("result" in delivery) {
-    yield { result: delivery.result, page };
-    return;
-  }
-  for (const [index, text] of delivery.chunks.entries()) {
-    yield {
-      result: await params.sender.sendPlain(
-        text,
-        page.richMessage ? { index, count: delivery.chunks.length } : undefined,
-        delivery.label,
-        page.literalOnly ? [{ type: "pre", offset: 0, length: text.length }] : undefined,
-      ),
-      page: {
-        plainText: text,
-        sourceText: page.literalOnly
-          ? `<pre><code>${escapeTelegramHtml(text)}</code></pre>`
-          : escapeTelegramHtml(text),
-        sourceTextMode: "html",
-        ...(page.literalOnly ? { literalOnly: true } : {}),
-      },
-    };
+  try {
+    return { kind: "sent", result: await send(content, fallback, label) };
+  } catch (error) {
+    const kind = content.richMessage ? "rich" : content.parseMode ? "html" : undefined;
+    const reason =
+      kind &&
+      resolveTelegramPlainFallbackLabel(error, { kind, context, warn, plainText: page.plainText });
+    if (!reason) {
+      throw error;
+    }
+    return { kind: "expand", label: reason };
   }
 }
 
-export async function deliverTelegramTextPage<TPlain, THtml, TRich>(
-  params: TelegramTextPageSender<TPlain, THtml, TRich>,
-): Promise<Array<{ result: TPlain | THtml | TRich; page: TelegramTextDeliveryPage }>> {
-  const delivered: Array<{ result: TPlain | THtml | TRich; page: TelegramTextDeliveryPage }> = [];
-  for await (const part of sendTelegramTextPageParts(params)) {
-    delivered.push(part);
+// Only nonqueued sends own this in-memory fallback loop. Observers run outside
+// the transport catch: an accepted message must never be retried as a rejection.
+export async function runTelegramTextPage<T>(
+  params: TextPageOperation<T> & { fallbackLimit?: number },
+  accepted: (
+    result: T,
+    page: TelegramTextDeliveryPage,
+    plainFallback: boolean,
+  ) => Promise<void> | void,
+  rejection?: { record: (error: unknown) => void; drainFallback?: boolean },
+) {
+  let pages: readonly TelegramTextDeliveryPage[] = [params.page];
+  let label: string | undefined;
+  for (let index = 0; index < pages.length; index++) {
+    const page = pages[index]!;
+    const fallback = label && params.page.richMessage ? { index, count: pages.length } : undefined;
+    let attempt;
+    try {
+      attempt = await attemptTelegramTextHead(
+        { ...params, page, html: label ? false : params.html },
+        fallback,
+        label,
+      );
+    } catch (error) {
+      if (!rejection) {
+        throw error;
+      }
+      rejection.record(error);
+      if (!(fallback && rejection.drainFallback)) {
+        return false;
+      }
+      continue;
+    }
+    if (attempt.kind === "expand") {
+      pages = plainFallbackPages(page, params.fallbackLimit);
+      label = attempt.label;
+      index = -1;
+      continue;
+    }
+    await accepted(attempt.result, page, label !== undefined);
   }
+  return true;
+}
+
+/** Editing and draft preview replace one physical message; retain its accepted snapshot. */
+export async function deliverTelegramTextPage<T>(params: TextPageOperation<T>) {
+  let delivered!: { result: T; page: TelegramTextDeliveryPage };
+  await runTelegramTextPage(
+    { ...params, fallbackLimit: Number.MAX_SAFE_INTEGER },
+    (result, page, plainFallback) => {
+      if (plainFallback) {
+        const escaped = escapeTelegramHtml(page.plainText);
+        page = {
+          ...page,
+          sourceText: page.literalOnly ? `<pre><code>${escaped}</code></pre>` : escaped,
+          sourceTextMode: "html",
+        };
+      }
+      delivered = { result, page };
+    },
+  );
   return delivered;
 }

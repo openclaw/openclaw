@@ -451,14 +451,23 @@ function createPluginHandler(
             formatting,
           })
       : undefined,
+    withPreparedTextSender: outbound?.openPreparedTextSender
+      ? async (overrides, run) => {
+          const { onDeliveryResult: _report, ...ctx } = resolveCtx(overrides);
+          assertUnknownSendReconciliationKind("payload");
+          await dispatchToAdapter(ctx, async () => {
+            const sendPart = await outbound.openPreparedTextSender!(ctx);
+            await run(sendPart);
+          });
+        }
+      : undefined,
     sendPayload:
       messagePayload || outbound?.sendPayload
-        ? (payload, overrides, preparedText) =>
+        ? (payload, overrides) =>
             sendMessage(
               {
                 ...resolveMessageCtx(overrides),
                 kind: "payload",
-                preparedText,
                 text: payload.text ?? "",
                 mediaUrl: payload.mediaUrl,
                 payload,

@@ -157,32 +157,25 @@ export function createTelegramTextSender(config: {
 
     const record = async (params: Omit<PendingChunk, "reportChatId">) => {
       const { messageId } = params;
-      const report = () =>
-        reportDelivery({
-          messageId,
-          acceptedReplyToMessageId: resolveAcceptedReplyToMessageId(params.acceptedParams) ?? null,
-          fallbackChatId: params.result?.chat?.id ?? chatId,
-          message: params.result,
-          meta: {
-            telegramDeliveredText: params.plainText,
-            telegramHasInlineKeyboard: params.hasInlineKeyboard,
-          },
-          kind: "text",
-          onPrepared: (delivery) => deliveryResults.push(delivery),
-        });
-      if (opts.preparedText) {
-        await report();
-      }
-      if (options.beforeFirstAccepted && sender.parts.length === start + 1) {
-        await options.beforeFirstAccepted();
+      if (sender.parts.length === start + 1) {
+        await options.beforeFirstAccepted?.();
       }
       await recordSentMessage(chatId, messageId, cfg, {
         accountId: account.accountId,
         agentId: ownerAgentId,
       });
-      if (!opts.preparedText) {
-        await report();
-      }
+      await reportDelivery({
+        messageId,
+        acceptedReplyToMessageId: resolveAcceptedReplyToMessageId(params.acceptedParams) ?? null,
+        fallbackChatId: params.result?.chat?.id ?? chatId,
+        message: params.result,
+        meta: {
+          telegramDeliveredText: params.plainText,
+          telegramHasInlineKeyboard: params.hasInlineKeyboard,
+        },
+        kind: "text",
+        onPrepared: (delivery) => deliveryResults.push(delivery),
+      });
       const previousChunk = pendingChunk;
       pendingChunk = {
         ...params,
@@ -211,44 +204,29 @@ export function createTelegramTextSender(config: {
       partialDeliveryResult,
     };
     const alreadyUsed = options.replyToAlreadyUsed === true;
-    const pages = opts.preparedText
-      ? opts.preparedText.remaining
-      : planTelegramOutboundTextPages(rawText, {
-          cfg,
-          accountId: account.accountId,
-          accountConfig: account.config,
-          formatting: {
-            tableMode,
-            textLimit: opts.textLimit,
-            chunkMode: opts.chunkMode,
-            parseMode: textMode === "html" ? "HTML" : undefined,
-          },
-          linkPreview,
-          warn: (message) => sendLogger.warn(message),
-        });
+    const pages = planTelegramOutboundTextPages(rawText, {
+      cfg,
+      accountId: account.accountId,
+      accountConfig: account.config,
+      formatting: {
+        tableMode,
+        textLimit: opts.textLimit,
+        chunkMode: opts.chunkMode,
+        parseMode: textMode === "html" ? "HTML" : undefined,
+      },
+      linkPreview,
+      warn: (message) => sendLogger.warn(message),
+    });
     try {
       await sender.sendText({
         pages,
         context,
         tracking,
         drainFallback: true,
-        onSkipped: opts.preparedText
-          ? async (text) => {
-              await opts.onDeliveryResult?.({
-                outcome: "not_sent",
-                messageId: "",
-                chatId,
-                meta: { telegramSkippedText: text },
-              });
-            }
-          : undefined,
         observe: record,
         preparePage: (index) => ({
           requestParams: (fallback) => {
-            const count = Math.max(
-              pages.length + (opts.preparedText?.accepted ?? 0) + (opts.preparedText?.skipped ?? 0),
-              fallback?.count ?? 0,
-            );
+            const count = Math.max(pages.length, fallback?.count ?? pages.length);
             const includeReply = !alreadyUsed && (!singleUseReplyTo || count === 1);
             const finalPart =
               index === pages.length - 1 && (!fallback || fallback.index === fallback.count - 1);

@@ -445,11 +445,15 @@ channel-specific path.
 If one logical send produces several physical messages, await the send context's
 `onDeliveryResult` callback for each provider-confirmed result before starting
 the next send. The adapter reports what the platform accepted; core owns any
-durable checkpoint. The final return can still aggregate the receipts. Telegram's
-native payload sender can also receive `preparedText` on its send context. These
-read-only pages come from its outbound planner after policy, not from authored
-payload metadata. A definitively skipped physical page reports `not_sent`,
-not an accepted message ID. No queue writer is passed to the transport.
+durable checkpoint. The final return can still aggregate the receipts.
+
+For a saved Telegram command reply, the queue opens one transport context with
+`openPreparedTextSender` and supplies one planned part at a time. An accepted
+part returns its receipt. A definite skip advances without a receipt; a rejected
+format asks the queue to use its saved plain-text alternative. An uncertain send
+does not advance the reply. The queue commits each outcome before asking for the
+next part, both on first delivery and after restart. The sender gets neither the
+remaining plan nor a queue writer.
 
 When an adapter intentionally omits a send before dispatch, return
 `outcome: "not_sent"` with an empty receipt and no message ID (legacy outbound

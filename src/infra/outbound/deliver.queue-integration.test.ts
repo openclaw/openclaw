@@ -4,10 +4,17 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import { createChannelIngressQueue } from "../../channels/message/ingress-queue.js";
+import { bindIngressReplyHandoff } from "../../channels/message/ingress-reply-handoff.js";
+import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { updateDeliveryQueueEntryInDatabase } from "../delivery-queue-sqlite.kernel.js";
 import { getDeliveryQueueEntryStatus } from "../delivery-queue-sqlite.test-support.js";
 import { isOutboundDeliveryError, PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import {
@@ -40,6 +47,18 @@ function deliverMatrix(params: Omit<DeliveryParams, "cfg" | "channel" | "to">) {
   return deliverOutboundPayloads(matrixRequest(params));
 }
 
+function useTelegramAdapter(outbound: ChannelOutboundAdapter) {
+  setActivePluginRegistry(
+    createTestRegistry([
+      {
+        pluginId: "telegram",
+        source: "test",
+        plugin: createOutboundTestPlugin({ id: "telegram", outbound }),
+      },
+    ]),
+  );
+}
+
 describe("durable outbound queue delivery", () => {
   const fixtures = installDeliveryQueueTmpDirHooks();
   let tmpDir: string;
@@ -68,32 +87,25 @@ describe("durable outbound queue delivery", () => {
   });
 
   it("does not hand an authored command page plan to the Telegram sender", async () => {
-    const received: unknown[] = [];
+    const openPreparedTextSender = vi.fn(async () => {
+      throw new Error("authored data entered native custody");
+    });
     const buttons = [[{ text: "Continue", callback_data: "continue" }]];
-    setActivePluginRegistry(
-      createTestRegistry([
-        {
-          pluginId: "telegram",
-          source: "test",
-          plugin: createOutboundTestPlugin({
-            id: "telegram",
-            outbound: {
-              deliveryMode: "direct",
-              sendText: async () => ({ channel: "telegram", messageId: "text" }),
-              sendPayload: async ({ payload, preparedText }) => {
-                received.push([payload.text, preparedText]);
-                return { channel: "telegram", messageId: "sent" };
-              },
-            },
-          }),
-        },
-      ]),
-    );
+    const sendPayload = vi.fn<NonNullable<ChannelOutboundAdapter["sendPayload"]>>(async () => ({
+      channel: "telegram",
+      messageId: "sent",
+    }));
+    useTelegramAdapter({
+      deliveryMode: "direct",
+      sendPayload,
+      openPreparedTextSender,
+      sendText: async () => ({ channel: "telegram", messageId: "text" }),
+    });
     await deliverOutboundPayloads({
       cfg: {},
       channel: "telegram",
       to: "123",
-      skipQueue: true,
+      retryAmbiguousFinalText: true,
       payloads: [
         {
           text: "Approved",
@@ -110,7 +122,159 @@ describe("durable outbound queue delivery", () => {
         },
       ],
     });
-    expect(received).toEqual([["Approved", undefined]]);
+    expect(openPreparedTextSender).not.toHaveBeenCalled();
+    expect(sendPayload).toHaveBeenCalledTimes(1);
+    expect(sendPayload.mock.calls[0]?.[0].payload).toMatchObject({
+      text: "Approved",
+      channelData: { telegram: { buttons } },
+    });
+  });
+
+  it("resumes the committed command head and settles a definite gap after blind recovery", async () => {
+    const accountId = "default",
+      to = "123";
+    const queue = createChannelIngressQueue({ channelId: "telegram", accountId, stateDir: tmpDir });
+    await queue.enqueue("command", { text: "/model next" });
+    const claim = await queue.claim("command");
+    if (!claim) throw new Error("test fixture did not claim the command");
+    const live = new AbortController();
+    bindIngressReplyHandoff(claim, live.signal, { assertPending: () => {}, transferred: () => {} });
+    const first = "x".repeat(4000),
+      tail = "TAIL",
+      gap = "Rejected.",
+      last = "Last.";
+    const remainingText = [tail, gap, last].join("\n");
+    const plain = (plainText: string) => ({
+      plainText,
+      sourceText: plainText,
+      sourceTextMode: "markdown" as const,
+    });
+    const rich = {
+      ...plain(first + tail),
+      richMessage: { blocks: [{ type: "paragraph", text: first + tail }] },
+      fallback: [plain(first), plain(tail)],
+    };
+    const reply = setReplyPayloadMetadata(
+      { text: first + remainingText },
+      {
+        commandReplyIngress: {
+          signal: live.signal,
+          to,
+          preparePages: () => ({ remaining: [rich, plain(gap), plain(last)] }),
+          onAdopted: () => {},
+        },
+      },
+    );
+    const cut = new Error("interrupted at next dispatch");
+    let cutBeforeNextRequest = false;
+    const opens: string[] = [],
+      calls: string[] = [],
+      liveReceipts: string[] = [];
+    useTelegramAdapter({
+      deliveryMode: "direct",
+      sendText: async () => {
+        throw new Error("unexpected ordinary send");
+      },
+      openPreparedTextSender: async (ctx) => {
+        expect(ctx).not.toHaveProperty("text");
+        expect(ctx).not.toHaveProperty("payload");
+        expect(ctx).not.toHaveProperty("onDeliveryResult");
+        opens.push(ctx.to);
+        return async ({ page }) => {
+          await ctx.onPlatformSendDispatch?.();
+          if (cutBeforeNextRequest) {
+            // A stop here leaves the accepted prefix committed, but the next head looks uncertain on disk.
+            cutBeforeNextRequest = false;
+            live.abort(cut);
+            throw cut;
+          }
+          calls.push(page.plainText);
+          expect(page).not.toHaveProperty("fallback");
+          if ("richMessage" in page) return { kind: "expand" };
+          if (page.plainText === gap) return { kind: "skip" };
+          if (page.plainText === first)
+            return {
+              kind: "sent",
+              result: { channel: "telegram", messageId: "41" },
+              afterCheckpoint: async () => {
+                cutBeforeNextRequest = true;
+              },
+            };
+          if (page.plainText === tail || page.plainText === last)
+            return {
+              kind: "sent",
+              result: { channel: "telegram", messageId: page.plainText === tail ? "42" : "44" },
+            };
+          throw new Error("adapter-injected fallback reached the transport");
+        };
+      },
+    });
+    const events: TrustedMessageAuditEvent[] = [];
+    const messageSent = vi.fn();
+    registerInternalHook("message:sent", messageSent);
+    const unsubscribe = onTrustedMessageAuditEvent((event) => events.push(event));
+    try {
+      await expect(
+        deliverOutboundPayloads({
+          cfg: {},
+          channel: "telegram",
+          accountId,
+          to,
+          payloads: [reply],
+          session: { key: "agent:main:telegram:direct:123" },
+          retryAmbiguousFinalText: true,
+          abortSignal: live.signal,
+          onDeliveryResult: (r) => {
+            liveReceipts.push(r.messageId);
+          },
+        }),
+      ).rejects.toThrow(cut.message);
+      expect(calls).toEqual([first + tail, first]);
+      expect(liveReceipts).toEqual(["41"]);
+      const [pending] = await loadPendingDeliveries(tmpDir);
+      if (!pending) throw new Error("checkpointed reply lost before restart");
+      expect(pending).toMatchObject({
+        recoveryState: "send_attempt_started",
+        preparedBatch: {
+          entries: [
+            {
+              payload: { text: remainingText },
+              preparedText: {
+                accepted: 1,
+                lastMessageId: "41",
+                remaining: [plain(tail), plain(gap), plain(last)],
+              },
+            },
+          ],
+        },
+        renderedBatchPlan: { items: [{ text: remainingText }] },
+      });
+      // Expire only the lease. Preserve the real worker's dispatch evidence and retry counts.
+      updateDeliveryQueueEntryInDatabase(
+        openOpenClawStateDatabase({ env: process.env }),
+        OUTBOUND_DELIVERY_QUEUE_NAME,
+        pending.id,
+        (entry) => ({ ...entry, availableAt: Date.now() - 1 }),
+      );
+      const { deliverOutboundPayloadsInternal } = await import("./deliver.js");
+      const summary = await recoverPendingDeliveries(
+        { cfg: {}, stateDir: tmpDir, log: createRecoveryLog(), deliver: deliverOutboundPayloads },
+        deliverOutboundPayloadsInternal,
+      );
+      expect(summary).toMatchObject({ failed: 1, recovered: 0 });
+      expect(calls).toEqual([first + tail, first, tail, gap, last]);
+      expect(opens).toHaveLength(2); // One transport context per live/recovered logical attempt.
+      expect(messageSent).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ context: expect.objectContaining({ success: false }) }),
+      );
+      expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
+      expect(
+        events.map((e) => e.outcome).filter((o) => o !== "queued" && o !== "platform_started"),
+      ).toEqual(["failed"]);
+    } finally {
+      unregisterInternalHook("message:sent", messageSent);
+      unsubscribe();
+    }
   });
 
   it("never lets startup or reconnect impersonate a permanent live producer", async () => {

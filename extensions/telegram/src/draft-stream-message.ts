@@ -61,22 +61,15 @@ async function deliverDraftPage<T>(params: {
     });
   }
   const send = async () => {
-    const [delivery] = await deliverTelegramTextPage({
+    const delivery = await deliverTelegramTextPage({
       // Preview diagnostics precede request admission; do not emit them again inside it.
       page: { ...page, degradationReasons: undefined },
       html: page.sourceTextMode === "html",
       context: params.context,
       warn: (message) => params.warn?.(message),
-      // A preview replaces one message; its fallback must remain a single send.
-      fallbackLimit: Number.MAX_SAFE_INTEGER,
-      sender: {
-        sendPlain: (text, _fallback, _label, entities) =>
-          params.send({ text, ...(entities?.length ? { entities } : {}) }),
-        sendHtml: (text) => params.send({ text, parseMode: "HTML" }),
-        sendRich: (richMessage) => params.send({ text: page.plainText, richMessage }),
-      },
+      send: params.send,
     });
-    return { message: delivery!.result, snapshot: toDraftSnapshot(delivery!.page) };
+    return { message: delivery.result, snapshot: toDraftSnapshot(delivery.page) };
   };
   return await (params.request ? params.request(send) : send());
 }

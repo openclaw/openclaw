@@ -5,6 +5,7 @@ import {
   isChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
+import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-send-result";
 import {
   buildOutboundMediaLoadOptions,
   getImageMetadata,
@@ -15,6 +16,7 @@ import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { telegramCaptionDeliveryMetadata } from "./caption.js";
+import { isTelegramSkippableChunkSendError } from "./chunk-delivery.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
 import { planTelegramMediaBatches } from "./outbound-media-batches.js";
 import {
@@ -22,6 +24,8 @@ import {
   resolveTelegramOutboundMediaSenders,
 } from "./outbound-media.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
+import { createTelegramPromptContextProjectionCursor } from "./prompt-context-projection.js";
+import { assertTelegramProviderThread } from "./provider-thread-proof.js";
 import { buildTelegramThreadReplyParams } from "./reply-parameters.js";
 import { resolveTelegramTableMode } from "./rich-messages-config.js";
 import { isTelegramEmptyContentError } from "./rich-plain-fallback.js";
@@ -31,6 +35,7 @@ import {
   sendLogger,
   toAcceptedThreadScopedParams,
   withTelegramApiContext,
+  type TelegramApiContext,
 } from "./send-context.js";
 import {
   isTelegramPhotoLimitError,
@@ -51,6 +56,199 @@ import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 const MAX_TELEGRAM_PHOTO_DIMENSION_SUM = 10_000;
 const MAX_TELEGRAM_PHOTO_ASPECT_RATIO = 20;
 
+// Target resolution, native reply policy, account throttling and dispatch fences live here
+// for both ordinary sends and a queue claim that performs several physical requests.
+async function prepareTelegramMessageSender(
+  to: string,
+  opts: TelegramSendOpts,
+  apiContext: TelegramApiContext,
+) {
+  const { cfg, account, api, ownerAgentId } = apiContext;
+  const recordActivity = () =>
+    recordChannelActivity({
+      channel: "telegram",
+      accountId: account.accountId,
+      direction: "outbound",
+    });
+  const botUserId = resolveTelegramBotUserIdFromToken(opts.token || account.token);
+  const {
+    chatId,
+    threadSpec,
+    threadParams: preparedThreadParams,
+    request: requestWithChatNotFound,
+  } = await prepareTelegramOutbound({
+    to,
+    context: apiContext,
+    opts,
+    thread: {
+      messageThreadId: opts.messageThreadId,
+      directMessagesTopicId: opts.directMessagesTopicId,
+      replyToMessageId: opts.replyToMessageId,
+      replyQuoteText: opts.quoteText,
+      replyQuotePosition: opts.quotePosition,
+      replyQuoteEntities: opts.quoteEntities,
+      useReplyIdAsQuoteSource: true,
+    },
+  });
+  const singleUseReplyTo =
+    opts.replyToIdSource === "implicit" &&
+    opts.replyToMode !== undefined &&
+    isSingleUseReplyToMode(opts.replyToMode);
+  let threadParamsWithoutReply: ReturnType<typeof buildTelegramThreadReplyParams> | undefined;
+  const buildThreadParams = (includeReplyTo: boolean) => {
+    if (includeReplyTo) {
+      return preparedThreadParams;
+    }
+    threadParamsWithoutReply ??= buildTelegramThreadReplyParams({ thread: threadSpec });
+    return threadParamsWithoutReply;
+  };
+  const sender = createTelegramPreparedSender({
+    api,
+    chatId,
+    warn: (message) => sendLogger.warn(message),
+    request: async (send, label, options) => {
+      await opts.onPlatformSendDispatch?.();
+      return requestWithChatNotFound(send, label, options);
+    },
+    assertPlatformSendAuthorized: () => {
+      opts.signal?.throwIfAborted();
+      opts.assertPlatformSendAuthorized?.();
+    },
+  });
+  const recordDeliveredPromptContext = async (
+    params: Omit<
+      Parameters<typeof recordOutboundMessageForPromptContext>[0],
+      "cfg" | "account" | "botUserId" | "chatId" | "promptContextProjection"
+    >,
+    finalPart: boolean,
+    plan = opts.promptContextProjectionPlan,
+  ) => {
+    const projection = plan?.cursor.take(plan.finalPart && finalPart);
+    const recorded = await recordOutboundMessageForPromptContext({
+      cfg,
+      ownerAgentId,
+      account,
+      ...(botUserId !== undefined ? { botUserId } : {}),
+      chatId,
+      ...(threadSpec?.id !== undefined ? { messageThreadId: threadSpec.id } : {}),
+      ...(threadSpec ? { successfulSendThread: threadSpec } : {}),
+      ...params,
+      promptContextProjection: projection,
+    });
+    if (projection && !recorded) {
+      // A delivered-but-uncached part must prevent later parts from claiming
+      // complete transcript coverage.
+      plan?.cursor.invalidate();
+    }
+  };
+  return {
+    chatId,
+    threadSpec,
+    sender,
+    buildThreadParams,
+    singleUseReplyTo,
+    recordActivity,
+    recordDeliveredPromptContext,
+  };
+}
+
+type OpenPreparedText = NonNullable<ChannelOutboundAdapter["openPreparedTextSender"]>;
+type PreparedPart = Parameters<Awaited<ReturnType<OpenPreparedText>>>[0];
+
+export async function openTelegramPreparedTextSender(to: string, opts: TelegramSendOpts) {
+  return withTelegramApiContext(opts, async (apiContext) => {
+    const { cfg, account, ownerAgentId } = apiContext;
+    const {
+      chatId,
+      threadSpec,
+      sender,
+      buildThreadParams,
+      singleUseReplyTo,
+      recordActivity,
+      recordDeliveredPromptContext,
+    } = await prepareTelegramMessageSender(to, opts, apiContext);
+    const linkPreview = opts.linkPreview ?? account.config.linkPreview;
+    let cursor: ReturnType<typeof createTelegramPromptContextProjectionCursor> | undefined;
+    return async ({
+      page,
+      accepted,
+      skipped,
+      remainingCount,
+      transcriptMessageId,
+    }: PreparedPart) => {
+      const includeReply = !singleUseReplyTo || accepted + skipped + remainingCount === 1;
+      const requestParams = {
+        ...buildThreadParams(includeReply),
+        ...(linkPreview === false ? { link_preview_options: { is_disabled: true } } : {}),
+        ...(opts.silent === true ? { disable_notification: true } : {}),
+      };
+      let attempt;
+      try {
+        attempt = await sender.attemptTextHead(page, requestParams);
+      } catch (error) {
+        if (isTelegramEmptyContentError(error) || isTelegramSkippableChunkSendError(error)) {
+          return { kind: "skip" as const };
+        }
+        throw error;
+      }
+      if (attempt.kind === "expand") {
+        return { kind: "expand" as const };
+      }
+      const { result: message, acceptedParams } = attempt.result;
+      const messageId = resolveTelegramMessageIdOrThrow(message, "send");
+      const threadParams = toAcceptedThreadScopedParams(acceptedParams);
+      const result = buildTelegramProviderDeliveryResult({
+        message,
+        messageId,
+        fallbackChatId: chatId,
+        successfulSendThread: threadSpec,
+        acceptedReplyToMessageId: resolveAcceptedReplyToMessageId(threadParams) ?? null,
+        kind: "text",
+        meta: { telegramDeliveredText: page.plainText, telegramHasInlineKeyboard: false },
+      });
+      return {
+        kind: "sent" as const,
+        result,
+        afterCheckpoint: async () => {
+          try {
+            assertTelegramProviderThread({ message, successfulSendThread: threadSpec });
+            await recordSentMessage(chatId, messageId, cfg, {
+              accountId: account.accountId,
+              agentId: ownerAgentId,
+            });
+            if (transcriptMessageId) {
+              cursor ??= createTelegramPromptContextProjectionCursor({ transcriptMessageId });
+              cursor.nextPartIndex = accepted;
+              if (skipped) {
+                cursor.invalidate();
+              }
+            }
+            await recordDeliveredPromptContext(
+              {
+                message,
+                messageId,
+                text: page.plainText,
+                ...(threadParams?.message_thread_id !== undefined
+                  ? { messageThreadId: threadParams.message_thread_id }
+                  : {}),
+              },
+              remainingCount === 1,
+              cursor ? { cursor, finalPart: true } : undefined,
+            );
+            recordActivity();
+          } catch (error) {
+            throw createChannelPartialDeliveryError(error, {
+              visibleReplySent: true,
+              messageIds: [result.messageId],
+              receipt: result.receipt,
+            });
+          }
+        },
+      };
+    };
+  });
+}
+
 export async function sendMessageTelegram(
   to: string,
   text: string,
@@ -58,32 +256,15 @@ export async function sendMessageTelegram(
 ): Promise<TelegramSendResult> {
   return withTelegramApiContext(opts, async (apiContext): Promise<TelegramSendResult> => {
     const { cfg, account, api, ownerAgentId } = apiContext;
-    const recordActivity = () =>
-      recordChannelActivity({
-        channel: "telegram",
-        accountId: account.accountId,
-        direction: "outbound",
-      });
-    const botUserId = resolveTelegramBotUserIdFromToken(opts.token || account.token);
     const {
       chatId,
       threadSpec,
-      threadParams: preparedThreadParams,
-      request: requestWithChatNotFound,
-    } = await prepareTelegramOutbound({
-      to,
-      context: apiContext,
-      opts,
-      thread: {
-        messageThreadId: opts.messageThreadId,
-        directMessagesTopicId: opts.directMessagesTopicId,
-        replyToMessageId: opts.replyToMessageId,
-        replyQuoteText: opts.quoteText,
-        replyQuotePosition: opts.quotePosition,
-        replyQuoteEntities: opts.quoteEntities,
-        useReplyIdAsQuoteSource: true,
-      },
-    });
+      sender,
+      buildThreadParams,
+      singleUseReplyTo,
+      recordActivity,
+      recordDeliveredPromptContext,
+    } = await prepareTelegramMessageSender(to, opts, apiContext);
     const deliveryResults: TelegramSendResult[] = [];
     let finalMediaBatch = true;
     const reportDelivery: TelegramDeliveryReporter = (params) =>
@@ -101,32 +282,6 @@ export async function sendMessageTelegram(
         },
         onDeliveryResult: opts.onDeliveryResult,
       });
-    const recordDeliveredPromptContext = async (
-      params: Omit<
-        Parameters<typeof recordOutboundMessageForPromptContext>[0],
-        "cfg" | "account" | "botUserId" | "chatId" | "promptContextProjection"
-      >,
-      finalPart: boolean,
-    ) => {
-      const plan = opts.promptContextProjectionPlan;
-      const projection = plan?.cursor.take(plan.finalPart && finalPart && finalMediaBatch);
-      const recorded = await recordOutboundMessageForPromptContext({
-        cfg,
-        ownerAgentId,
-        account,
-        ...(botUserId !== undefined ? { botUserId } : {}),
-        chatId,
-        ...(threadSpec?.id !== undefined ? { messageThreadId: threadSpec.id } : {}),
-        ...(threadSpec ? { successfulSendThread: threadSpec } : {}),
-        ...params,
-        promptContextProjection: projection,
-      });
-      if (projection && !recorded) {
-        // A delivered-but-uncached part must prevent later parts from claiming
-        // complete transcript coverage.
-        plan?.cursor.invalidate();
-      }
-    };
     const mediaUrls = (opts.mediaUrls?.length ? opts.mediaUrls : [opts.mediaUrl ?? ""])
       .map((url) => url.trim())
       .filter(Boolean);
@@ -137,18 +292,6 @@ export async function sendMessageTelegram(
         1024;
     const replyMarkup = buildInlineKeyboard(opts.buttons);
 
-    const singleUseReplyTo =
-      opts.replyToIdSource === "implicit" &&
-      opts.replyToMode !== undefined &&
-      isSingleUseReplyToMode(opts.replyToMode);
-    let threadParamsWithoutReply: ReturnType<typeof buildTelegramThreadReplyParams> | undefined;
-    const buildThreadParams = (includeReplyTo: boolean) => {
-      if (includeReplyTo) {
-        return preparedThreadParams;
-      }
-      threadParamsWithoutReply ??= buildTelegramThreadReplyParams({ thread: threadSpec });
-      return threadParamsWithoutReply;
-    };
     const textMode = opts.textMode ?? "markdown";
     // Caller-authored HTML keeps legacy parse_mode HTML semantics (literal
     // newlines, 4096 chunking) even on rich accounts; blocks are markdown-only.
@@ -160,19 +303,6 @@ export async function sendMessageTelegram(
     };
     const tableMode = opts.tableMode ?? resolveTelegramTableMode(richMessagesParams);
 
-    const sender = createTelegramPreparedSender({
-      api,
-      chatId,
-      warn: (message) => sendLogger.warn(message),
-      request: async (send, label, options) => {
-        await opts.onPlatformSendDispatch?.();
-        return requestWithChatNotFound(send, label, options);
-      },
-      assertPlatformSendAuthorized: () => {
-        opts.signal?.throwIfAborted();
-        opts.assertPlatformSendAuthorized?.();
-      },
-    });
     const messageEffectParams = resolveTelegramMessageEffectParams(chatId, opts.messageEffectId);
     // One effect per delivery: keep it on every attempt, including fallbacks,
     // until Telegram accepts the first message.
@@ -222,7 +352,8 @@ export async function sendMessageTelegram(
       opts,
       replyMarkup,
       reportDelivery,
-      recordDeliveredPromptContext,
+      recordDeliveredPromptContext: (params, finalPart) =>
+        recordDeliveredPromptContext(params, finalPart && finalMediaBatch),
       singleUseReplyTo,
       buildThreadParams,
       pendingMessageEffectParams,
@@ -398,7 +529,7 @@ export async function sendMessageTelegram(
               ? { messageThreadId: acceptedParams.message_thread_id }
               : {}),
           },
-          finalPart,
+          finalPart && finalMediaBatch,
         );
         recordedMedia.add(part.result);
       };

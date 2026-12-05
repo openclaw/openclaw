@@ -140,38 +140,31 @@ export async function editMessageTelegram(
         if (!page) {
           throw new Error("telegram editMessage failed: empty text");
         }
-        const [accepted] = await deliverTelegramTextPage({
+        const accepted = await deliverTelegramTextPage({
           page,
           context: "editMessage",
           warn: (message) => sendLogger.warn(message),
-          fallbackLimit: Number.MAX_SAFE_INTEGER,
-          sender: {
-            sendPlain: (value, _fallback, label, entities) =>
-              edit(() => {
-                const other = { ...commonTextParams, ...(entities?.length ? { entities } : {}) };
-                return Object.keys(other).length
-                  ? api.editMessageText(chatId, messageId, value, other)
-                  : api.editMessageText(chatId, messageId, value);
-              }, label),
-            sendHtml: (value) =>
-              edit(() =>
-                api.editMessageText(chatId, messageId, value, {
-                  parse_mode: "HTML",
-                  ...commonTextParams,
-                }),
-              ),
-            sendRich: (richMessage) =>
-              edit(() =>
-                api.raw.editMessageText({
+          send: ({ text: value, richMessage, parseMode, entities }, _fallback, label) =>
+            edit(() => {
+              if (richMessage) {
+                return api.raw.editMessageText({
                   chat_id: chatId,
                   message_id: messageId,
                   rich_message: richMessage,
                   ...commonTextParams,
-                }),
-              ),
-          },
+                });
+              }
+              const other = {
+                ...commonTextParams,
+                ...(parseMode ? { parse_mode: parseMode } : {}),
+                ...(entities ? { entities } : {}),
+              };
+              return Object.keys(other).length
+                ? api.editMessageText(chatId, messageId, value, other)
+                : api.editMessageText(chatId, messageId, value);
+            }, label),
         });
-        return accepted!.result;
+        return accepted.result;
       };
 
       const editCaption = (caption: string, html: boolean, label = "editMessageCaption") =>

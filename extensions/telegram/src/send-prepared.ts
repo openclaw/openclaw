@@ -1,5 +1,5 @@
 import type { InputFile } from "grammy";
-import type { InlineKeyboardMarkup, Message, MessageEntity } from "grammy/types";
+import type { InlineKeyboardMarkup, Message } from "grammy/types";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createChannelApiRetryRunner } from "openclaw/plugin-sdk/retry-runtime";
 import { logVerbose, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
@@ -30,7 +30,7 @@ import {
   isTelegramVoiceMessagesForbiddenError,
 } from "./send-error-predicates.js";
 import {
-  sendTelegramTextPageParts,
+  deliverTelegramTextPage,
   type TelegramTextDeliveryPage,
 } from "./telegram-text-delivery.js";
 
@@ -165,6 +165,63 @@ export function createTelegramPreparedSender(config: {
         ),
     });
 
+  const textRequest =
+    (
+      requestParams: (
+        fallback?: TextFallback,
+      ) => Record<string, unknown> & { reply_markup?: InlineKeyboardMarkup },
+    ) =>
+    async (
+      { text, richMessage, parseMode, entities }: TelegramTextContent,
+      fallback?: TextFallback,
+      label?: string,
+    ) => {
+      const rawParams = requestParams(fallback);
+      if (richMessage) {
+        const markup = rawParams.reply_markup ? { reply_markup: rawParams.reply_markup } : {};
+        const sent = await request(
+          "sendRichMessage",
+          toTelegramRichMessageContextParams(rawParams),
+          (effective) =>
+            config.api.raw.sendRichMessage({
+              chat_id: config.chatId,
+              rich_message: richMessage,
+              ...effective,
+              ...markup,
+            }),
+          { rich: true },
+        );
+        // Native quote fallback changes context, not the keyboard accepted by Telegram.
+        return { ...sent, acceptedParams: { ...sent.acceptedParams, ...markup } };
+      }
+      return request(
+        label ?? "sendMessage",
+        {
+          ...rawParams,
+          ...(parseMode ? { parse_mode: parseMode } : {}),
+          ...(entities ? { entities } : {}),
+        },
+        (effective) =>
+          Object.keys(effective).length
+            ? config.api.sendMessage(config.chatId, text, effective)
+            : config.api.sendMessage(config.chatId, text),
+        {
+          shouldLog: (error) =>
+            !isTelegramHtmlParseError(error) && !isTelegramEmptyContentError(error),
+        },
+      );
+    };
+  const attemptTextHead = (
+    page: TelegramTextDeliveryPage,
+    requestParams: Record<string, unknown>,
+  ) =>
+    attemptTelegramTextHead({
+      page,
+      context: "text send",
+      warn: config.warn,
+      send: textRequest(() => requestParams),
+    });
+
   const sendText = async (params: {
     pages: readonly TelegramTextDeliveryPage[];
     context: string;
@@ -181,22 +238,19 @@ export function createTelegramPreparedSender(config: {
     tracking: Tracking;
     /** Durable text drains definite rejected fallback parts; direct replies stop that page. */
     drainFallback?: boolean;
-    onSkipped?: (text: string) => Promise<void>;
   }) => {
     const start = parts.length;
     let firstRejectedError: unknown;
     let firstSilentSkipError: unknown;
-    const reject = async (error: unknown, text: string) => {
+    const reject = (error: unknown) => {
       if (isTelegramEmptyContentError(error)) {
         firstSilentSkipError ??= error;
-        await params.onSkipped?.(text);
         params.tracking.onSilentSkip?.(error);
         return;
       }
       if (!isTelegramSkippableChunkSendError(error)) {
         fail(error, start, params.tracking.partialDeliveryResult?.());
       }
-      await params.onSkipped?.(text);
       firstRejectedError ??= error;
       params.tracking.invalidate();
       params.tracking.onRejected(error);
@@ -208,106 +262,26 @@ export function createTelegramPreparedSender(config: {
         await config.beforeSend?.();
         prepared = params.preparePage(index, acceptedPages);
       } catch (error) {
-        // A local custody/prepare error is not a platform rejection.
-        if (params.onSkipped) {
-          fail(error, start, params.tracking.partialDeliveryResult?.());
-        }
-        await reject(error, page.plainText);
+        reject(error);
         continue;
       }
-      const sendPlainOrHtml = async (
-        text: string,
-        html: boolean,
-        fallback?: TextFallback,
-        label = "sendMessage",
-        entities?: MessageEntity[],
-      ) => {
-        const requestParams: Record<string, unknown> = {
-          ...prepared.requestParams(fallback),
-          ...(html ? { parse_mode: "HTML" as const } : {}),
-          ...(entities?.length ? { entities } : {}),
-        };
-        try {
-          return await request(
-            label,
-            requestParams,
-            (effective) =>
-              Object.keys(effective).length
-                ? config.api.sendMessage(config.chatId, text, effective)
-                : config.api.sendMessage(config.chatId, text),
-            {
-              shouldLog: (error) =>
-                !isTelegramHtmlParseError(error) && !isTelegramEmptyContentError(error),
-            },
-          );
-        } catch (error) {
-          if (!fallback || !params.drainFallback) {
-            throw error;
-          }
-          // Keep the producer alive for a definite rejected plain part. A
-          // rejected next() would close its generator and lose the remaining tail.
-          await reject(error, text);
-          return undefined;
-        }
-      };
-      const iterator = sendTelegramTextPageParts({
-        page,
-        context: params.context,
-        warn: config.warn,
-        sender: {
-          sendPlain: (text, fallback, label, entities) =>
-            sendPlainOrHtml(text, false, fallback, label, entities),
-          sendHtml: (text) => sendPlainOrHtml(text, true),
-          sendRich: async (richMessage) => {
-            const rawParams = prepared.requestParams();
-            const markup = rawParams.reply_markup ? { reply_markup: rawParams.reply_markup } : {};
-            const sent = await request(
-              "sendRichMessage",
-              toTelegramRichMessageContextParams(rawParams),
-              (effective) =>
-                config.api.raw.sendRichMessage({
-                  chat_id: config.chatId,
-                  rich_message: richMessage,
-                  ...effective,
-                  ...markup,
-                }),
-              { rich: true },
-            );
-            // Quote fallback rewrites context only. Keep the prepared keyboard
-            // on both physical attempts and record the fields actually accepted.
-            return {
-              ...sent,
-              acceptedParams: { ...sent.acceptedParams, ...markup },
-            };
-          },
+      const complete = await runTelegramTextPage(
+        {
+          page,
+          context: params.context,
+          warn: config.warn,
+          send: textRequest(prepared.requestParams),
         },
-      });
-      try {
-        while (true) {
-          let next;
-          try {
-            next = await iterator.next();
-          } catch (error) {
-            await reject(error, page.plainText);
-            break;
-          }
-          if (next.done) {
-            acceptedPages += 1;
-            prepared.delivered?.();
-            break;
-          }
-          if (next.value.result) {
-            const part = { ...next.value.result, plainText: next.value.page.plainText };
-            await accept(part, params.observe, {
-              partialDeliveryResult: params.tracking.partialDeliveryResult,
-              start,
-            });
-          }
-        }
-      } finally {
-        // This producer has no I/O in finalization; return only closes suspended
-        // iteration, so an observer failure cannot publish another fallback part.
-        await iterator.return(undefined);
+        (result, part) =>
+          accept({ ...result, plainText: part.plainText }, params.observe, {
+            partialDeliveryResult: params.tracking.partialDeliveryResult,
+            start,
+          }),
+        { record: reject, drainFallback: params.drainFallback },
+      );
+      if (complete) {
+        acceptedPages++;
+        prepared.delivered?.();
       }
     }
     if (firstRejectedError !== undefined) {
@@ -404,7 +378,7 @@ export function createTelegramPreparedSender(config: {
       ...(delivery.captionRemoved ? { captionRemoved: true as const } : {}),
     };
   };
-  return { parts, accept, acceptMany, fail, sendText, sendMedia, sendPhotoAlbum };
+  return { parts, accept, acceptMany, fail, sendText, attemptTextHead, sendMedia, sendPhotoAlbum };
 }
 
 export type TelegramPreparedSender = ReturnType<typeof createTelegramPreparedSender>;

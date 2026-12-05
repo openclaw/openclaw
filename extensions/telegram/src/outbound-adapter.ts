@@ -8,6 +8,7 @@ import {
   createAttachedChannelResultAdapter,
   type ChannelOutboundAdapter,
 } from "openclaw/plugin-sdk/channel-send-result";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
@@ -222,19 +223,10 @@ export async function sendTelegramPayloadMessages(params: {
   const replyToMessageId = parseStrictPositiveInteger(
     telegramData?.reaction?.replyToId ?? params.baseOpts.replyToMessageId,
   );
-  const { preparedText } = params.baseOpts;
-  const transcriptMessageId = preparedText
-    ? preparedText.transcriptMessageId
-    : resolveTelegramPromptContextSource(params.payload)?.transcriptMessageId;
-  const projectionCursor = transcriptMessageId
-    ? createTelegramPromptContextProjectionCursor({ transcriptMessageId })
+  const promptContextSource = resolveTelegramPromptContextSource(params.payload);
+  const projectionCursor = promptContextSource
+    ? createTelegramPromptContextProjectionCursor(promptContextSource)
     : undefined;
-  if (projectionCursor && preparedText) {
-    projectionCursor.nextPartIndex = preparedText.accepted;
-    if (preparedText.skipped) {
-      projectionCursor.invalidate();
-    }
-  }
   const projectionOptions = projectionCursor
     ? { promptContextProjectionPlan: { cursor: projectionCursor, finalPart: true } }
     : {};
@@ -318,14 +310,12 @@ export function createTelegramOutboundAdapter(
   const resolveSend = options.resolveSend ?? resolveTelegramSend;
   const loadSendModule = options.loadSendModule ?? loadTelegramSendModule;
 
-  async function resolveTelegramOutboundSendContext(
-    params: Parameters<NonNullable<ChannelOutboundAdapter["sendText"]>>[0],
+  function resolveTelegramOutboundSendContext(
+    params: Omit<Parameters<NonNullable<ChannelOutboundAdapter["sendText"]>>[0], "text">,
   ) {
     const outboundTo = normalizeTelegramOutboundTarget(params.to);
-    const send = await resolveSend(params.deps);
     return {
       outboundTo,
-      send,
       baseOpts: {
         verbose: false,
         cfg: params.cfg,
@@ -498,11 +488,13 @@ export function createTelegramOutboundAdapter(
     ...createAttachedChannelResultAdapter({
       channel: "telegram",
       sendText: async (params) => {
-        const { outboundTo, send, baseOpts } = await resolveTelegramOutboundSendContext(params);
+        const { outboundTo, baseOpts } = resolveTelegramOutboundSendContext(params);
+        const send = await resolveSend(params.deps);
         return toTelegramOutboundResult(await send(outboundTo, params.text, baseOpts));
       },
       sendMedia: async (params) => {
-        const { outboundTo, send, baseOpts } = await resolveTelegramOutboundSendContext(params);
+        const { outboundTo, baseOpts } = resolveTelegramOutboundSendContext(params);
+        const send = await resolveSend(params.deps);
         return toTelegramOutboundResult(
           await send(outboundTo, params.text, {
             ...baseOpts,
@@ -515,8 +507,34 @@ export function createTelegramOutboundAdapter(
         );
       },
     }),
+    openPreparedTextSender: async (params) => {
+      const { outboundTo, baseOpts } = resolveTelegramOutboundSendContext(params);
+      const native = await loadSendModule();
+      const injected = options.resolveSend
+        ? await options.resolveSend(params.deps)
+        : resolveOutboundSendDep<TelegramSendFn>(params.deps, "telegram");
+      if (injected && injected !== native.sendMessageTelegram) {
+        // A whole-message substitute may re-plan, split or target a fake transport.
+        // Never ignore it and make a real platform request. Inject the matching send module instead.
+        throw new PlatformMessageNotDispatchedError(
+          "Injected Telegram sender does not support prepared text parts",
+          { retryable: false },
+        );
+      }
+      const send = await native.openTelegramPreparedTextSender(outboundTo, baseOpts);
+      return async (part) => {
+        const outcome = await send(part);
+        return outcome.kind === "sent"
+          ? {
+              ...outcome,
+              result: attachChannelToResult("telegram", toTelegramOutboundResult(outcome.result)),
+            }
+          : outcome;
+      };
+    },
     sendPayload: async (params) => {
-      const { outboundTo, send, baseOpts } = await resolveTelegramOutboundSendContext(params);
+      const { outboundTo, baseOpts } = resolveTelegramOutboundSendContext(params);
+      const send = await resolveSend(params.deps);
       const { reactMessageTelegram, sendLocationTelegram } = await loadSendModule();
       const result = await sendTelegramPayloadMessages({
         send,
@@ -526,7 +544,6 @@ export function createTelegramOutboundAdapter(
         payload: params.payload,
         baseOpts: {
           ...baseOpts,
-          preparedText: params.preparedText,
           ...(params.mediaAccess !== undefined ? { mediaAccess: params.mediaAccess } : {}),
           mediaLocalRoots: params.mediaLocalRoots,
           mediaReadFile: params.mediaReadFile,

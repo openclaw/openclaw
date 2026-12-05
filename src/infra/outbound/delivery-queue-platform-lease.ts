@@ -10,6 +10,7 @@ export async function claimDeliveryPlatformSendAttempt(
   reconciledPlatformSendAttemptId?: string,
   context?: DeliveryQueueStateContext,
   allowUnknownSendReplay?: true,
+  reserveBlindReplayUpTo?: number,
 ): Promise<string | undefined> {
   return executeDeliveryQueueOperation(context, stateDir, {
     type: "deliveryQueue.claimPlatformSend",
@@ -18,7 +19,7 @@ export async function claimDeliveryPlatformSendAttempt(
       claimId: generateSecureUuid(),
       ...(reconciledPlatformSendStartedAt !== undefined ? { reconciledPlatformSendStartedAt } : {}),
       ...(reconciledPlatformSendAttemptId !== undefined ? { reconciledPlatformSendAttemptId } : {}),
-      ...(allowUnknownSendReplay ? { allowUnknownSendReplay } : {}),
+      ...(allowUnknownSendReplay ? { allowUnknownSendReplay, reserveBlindReplayUpTo } : {}),
     },
   });
 }
