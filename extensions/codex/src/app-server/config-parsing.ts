@@ -1,4 +1,4 @@
-import { createPluginConfigParser } from "openclaw/plugin-sdk/plugin-config-runtime";
+import { createPluginConfigParser } from "openclaw/plugin-sdk/plugin-config-snapshot";
 import { buildSecretInputSchema } from "openclaw/plugin-sdk/secret-input";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { detectWindowsSpawnCommandInlineArgs } from "openclaw/plugin-sdk/windows-spawn";

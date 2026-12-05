@@ -3,11 +3,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   assertDirectoryIdentitySync,
+  assertNoSymlinkParents,
+  pathScope,
   readDirectoryIdentity,
   type DirectoryIdentity,
 } from "@openclaw/fs-safe/advanced";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
-import { assertNoSymlinkParents, pathScope } from "openclaw/plugin-sdk/security-runtime";
 
 type OwnedServiceParent = DirectoryIdentity & {
   logicalPath: string;

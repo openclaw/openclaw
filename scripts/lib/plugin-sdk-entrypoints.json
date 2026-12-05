@@ -45,6 +45,7 @@
   "question-gateway-runtime",
   "config-contracts",
   "plugin-config-runtime",
+  "plugin-config-snapshot",
   "config-mutation",
   "cron-store-runtime",
   "cron-tool-defaults",

@@ -2,8 +2,8 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
   resolveEffectiveEnableState,
-  resolveLivePluginConfigObject,
-} from "openclaw/plugin-sdk/plugin-config-runtime";
+  resolvePluginConfigObject,
+} from "openclaw/plugin-sdk/plugin-config-snapshot";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   PluginStateKeyedStore,
@@ -115,13 +115,8 @@ export default definePluginEntry({
     setManagedCodexPluginRoot(api.rootDir);
     api.registerProvider(codexProviderDiscovery);
     const resolveCurrentConfig = () => api.runtime.config.current() as OpenClawConfig;
-    const resolvePluginConfig = (resolveConfig: () => OpenClawConfig) => {
-      const liveConfig = resolveConfig();
-      const livePluginConfig = resolveLivePluginConfigObject(
-        () => liveConfig,
-        "codex",
-        api.pluginConfig as Record<string, unknown>,
-      );
+    const resolvePluginConfig = (liveConfig: OpenClawConfig) => {
+      const livePluginConfig = resolvePluginConfigObject(liveConfig, "codex");
       const enabled = resolveEffectiveEnableState({
         id: "codex",
         origin: "bundled",
@@ -135,7 +130,7 @@ export default definePluginEntry({
       }).enabled;
       return enabled ? livePluginConfig : undefined;
     };
-    const resolveCurrentPluginConfig = () => resolvePluginConfig(resolveCurrentConfig);
+    const resolveCurrentPluginConfig = () => resolvePluginConfig(resolveCurrentConfig());
     const registrationConfig = readCodexPluginConfig(api.pluginConfig);
     const appServerConfig = registrationConfig.appServer;
     api.registerService(
@@ -265,7 +260,7 @@ export default definePluginEntry({
               context.config ??
               resolveCurrentConfig();
             return createCodexSupervisionTools({
-              getPluginConfig: () => resolvePluginConfig(resolveToolRuntimeConfig),
+              getPluginConfig: () => resolvePluginConfig(resolveToolRuntimeConfig()),
               getRuntimeConfig: resolveToolRuntimeConfig,
               resolveAuthProfileId: resolveCodexAppServerAuthProfileIdForAgent,
               withAuthProfileIdAtEffect: withCodexAppServerAuthProfileIdAtEffect,
