@@ -79,6 +79,11 @@ sidebarTitle: "Setup"
       --custom-model-id "qwen3.5:27b"
     ```
 
+    If Ollama cannot list installed models at `/api/tags`, unattended setup stops
+    without requesting a download or saving the configuration. Check the Ollama
+    address and retry. If the list succeeds but the requested local model is
+    missing, setup can download it.
+
     `--custom-base-url` and `--custom-model-id` are optional. Omitting the base URL
     uses the local default host. Without a model ID, setup prefers an installed
     model with tool support and at least 16K of context, favoring non-reasoning
