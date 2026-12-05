@@ -1,6 +1,7 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { omitPendingSessionFailure } from "../../config/sessions/session-entry-view.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -66,6 +67,7 @@ export async function readChatHistoryRequestPage(
     cfg: OpenClawConfig;
     method: ChatHistoryMethod;
     deltaCursor?: string;
+    pendingFailure?: { runId: string };
     projectMentions: ChatHistoryMessageProjector;
   },
 ) {
@@ -94,6 +96,13 @@ export async function readChatHistoryRequestPage(
   }
   const { encodedResponse, encodedMessagesDeflate, messageModelIndex } = historyPage;
   if (!encodedResponse) {
+    // Held pages use the ordinary unencoded path; remove the receipt before budgeting it.
+    if (request.pendingFailure) {
+      historyPage.messages = omitPendingSessionFailure(
+        historyPage.messages,
+        request.pendingFailure,
+      );
+    }
     return { historyPage, responsePage: prepareChatHistoryResponsePage(historyPage, params) };
   }
   if (encodedMessagesDeflate) {
@@ -285,6 +294,7 @@ export async function prepareChatHistorySessionRead({
       });
       signal?.throwIfAborted();
     }
+    let currentRecord = selectedSession.record;
     const readCurrentSharing = (read: SessionRowReadView) => {
       const current = selectSession(read);
       if (!current) {
@@ -339,6 +349,7 @@ export async function prepareChatHistorySessionRead({
       if (!sharing) {
         return undefined;
       }
+      currentRecord = current.record;
       return currentEntry
         ? {
             visibility: resolveSessionVisibility(currentEntry),
@@ -357,6 +368,9 @@ export async function prepareChatHistorySessionRead({
     signal?.throwIfAborted();
     return {
       selectedSession,
+      get currentRecord() {
+        return currentRecord;
+      },
       entry,
       queries,
       readCurrentSharing,

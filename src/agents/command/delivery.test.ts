@@ -4,6 +4,7 @@ import type { createReplyMediaPathNormalizer } from "../../auto-reply/reply/repl
 import type { OpenClawConfig } from "../../config/config.js";
 import type { deliverOutboundPayloads } from "../../infra/outbound/deliver.js";
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
+import { setLoggerOverride } from "../../logging/logger.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
@@ -11,6 +12,7 @@ import {
   extractMessagingToolSend,
   extractMessagingToolSendResult,
 } from "../embedded-agent-messaging-extraction.js";
+import { renderAssistantRequestFailureCopy } from "../failover/assistant-request-failure-copy.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
 import type { AgentCommandDeliveryResult } from "./delivery-result.js";
 import { deliverAgentCommandResult, formatAgentCommandJsonEnvelope } from "./delivery.js";
@@ -224,6 +226,23 @@ describe("deliverAgentCommandResult payload normalization", () => {
 
   afterEach(() => {
     setActivePluginRegistry(emptyRegistry);
+  });
+
+  it("points local errors to the operator's log without sending its path to the channel", async () => {
+    const file = "operator-only.log";
+    const text = renderAssistantRequestFailureCopy({ status: 418 })!;
+    setLoggerOverride({ level: "info", file });
+    try {
+      const delivered = await deliverForTest({
+        opts: { local: true },
+        payloads: [{ text, isError: true }],
+      });
+      expect(delivered.payloads[0]?.text).toContain(file);
+      expect(delivered.payloads[0]?.text).not.toContain("logs --follow");
+      expectOutboundPayloads({ text });
+    } finally {
+      setLoggerOverride(null);
+    }
   });
 
   registerAgentCommandReplyPolicyTests({

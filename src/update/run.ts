@@ -49,7 +49,7 @@ import {
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
-import { preflight } from "./preflight.js";
+import { checkNodeNpm, preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import {
@@ -237,6 +237,16 @@ export async function prepareUpdate(params: {
         }
         throw error;
       }
+      const nodeNpm =
+        isBunRuntime(node) || (node === process.execPath && process.versions.bun)
+          ? undefined
+          : npmBesideNode(node);
+      if (install.kind === "package" && nodeNpm) {
+        const refusal = await checkNodeNpm(nodeNpm, env, Math.min(10_000, remainingMs()));
+        if (refusal) {
+          return await fail("missing-tool", refusal.message, refusal.detail);
+        }
+      }
       staging = await allocateStaging({ kind: install.kind }, prefix);
       gitCheckout = install.kind === "git" ? install.checkout : undefined;
       let target;
@@ -293,18 +303,30 @@ export async function prepareUpdate(params: {
           `The global package at ${runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
         );
       }
-      const releaseAwareGit =
-        target.kind !== "git" ||
-        (await gitTargetSupportsReleaseUpdates(target.checkout, target.sha, remainingMs()));
       const checked = await preflight({ target, runningRoot, prefix, node, env });
       if (!checked.ok) {
         return await fail(checked.reason, checked.message);
       }
-      if (target.kind === "git" && !releaseAwareGit) {
-        return await fail(
-          "release-updates-unsupported",
-          `This commit predates release updates. In your OpenClaw Git checkout, run: git checkout ${target.sha} && pnpm install --frozen-lockfile && pnpm build && pnpm ui:build. The current version is still running.`,
-        );
+      if (target.kind === "git") {
+        let supported: boolean;
+        try {
+          supported = await gitTargetSupportsReleaseUpdates(
+            target.checkout,
+            target.sha,
+            remainingMs(),
+          );
+        } catch {
+          return await fail(
+            "git-target-lookup-failed",
+            "Git could not read the selected version to check whether it supports updates. The current version is still running. Check that your checkout is complete, then retry the update.",
+          );
+        }
+        if (!supported) {
+          return await fail(
+            "release-updates-unsupported",
+            `This commit predates release updates. In your OpenClaw Git checkout, run: git checkout ${target.sha} && pnpm install --frozen-lockfile && pnpm build && pnpm ui:build. The current version is still running.`,
+          );
+        }
       }
       const onStep = async (name: string, status: "in_progress" | "completed") => {
         await recordStep({
@@ -329,10 +351,7 @@ export async function prepareUpdate(params: {
               spec: target.spec,
               archivePath: target.archivePath,
               staging: staging.path,
-              npm:
-                isBunRuntime(node) || (node === process.execPath && process.versions.bun)
-                  ? resolveNpmCommand([])
-                  : [npmBesideNode(node)],
+              npm: nodeNpm ? [nodeNpm] : resolveNpmCommand([]),
               node,
               timeoutMs: remainingMs(),
               env,

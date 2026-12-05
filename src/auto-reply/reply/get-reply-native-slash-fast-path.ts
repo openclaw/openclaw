@@ -188,6 +188,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     cfg: params.cfg,
     agentId: params.agentId,
     sessionKey: sessionState.sessionKey,
+    runtimePolicySessionKey: sessionState.runtimePolicySessionKey,
     sessionScope: sessionState.sessionScope,
     storePath: sessionState.storePath,
     workspaceDir: params.workspaceDir,
