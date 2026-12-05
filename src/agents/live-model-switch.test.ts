@@ -138,6 +138,98 @@ it("treats auth-profile-source changes as no-op when no auth profile is selected
   ).toBeUndefined();
 });
 
+it.each([undefined, "auto"] as const)(
+  "does not restart an applied model for an unpinned automatic credential (%s)",
+  async (currentAuthProfileIdSource) => {
+    const sessionEntry = {
+      sessionId: "same-conversation",
+      liveModelSwitchPending: true,
+      providerOverride: "openai",
+      modelOverride: "gpt-5.4",
+      agentRuntimeOverride: "codex",
+    };
+    state.loadSessionStoreMock.mockReturnValue({ main: sessionEntry });
+
+    await expect(
+      mod.shouldSwitchToLiveModel(
+        makeShouldSwitchParams({
+          currentProvider: "openai",
+          currentModel: "gpt-5.4",
+          currentAgentRuntimeOverride: "codex",
+          currentAuthProfileId: "openai:auto-default",
+          currentAuthProfileIdSource,
+        }),
+      ),
+    ).resolves.toBeUndefined();
+    await state.updateSessionStoreMock.mock.results[0]?.value;
+    expect(sessionEntry).toEqual({
+      sessionId: "same-conversation",
+      providerOverride: "openai",
+      modelOverride: "gpt-5.4",
+      agentRuntimeOverride: "codex",
+    });
+  },
+);
+
+it("still restarts when the user removes a pinned credential", async () => {
+  await expect(
+    resolvePendingSelection(
+      { providerOverride: "openai", modelOverride: "gpt-5.4" },
+      {
+        currentProvider: "openai",
+        currentModel: "gpt-5.4",
+        currentAuthProfileId: "openai:user-pin",
+        currentAuthProfileIdSource: "user",
+      },
+    ),
+  ).resolves.toMatchObject({
+    provider: "openai",
+    model: "gpt-5.4",
+    authProfileId: undefined,
+  });
+  expect(state.updateSessionStoreMock).not.toHaveBeenCalled();
+});
+
+it("still restarts for a newly selected automatic credential", async () => {
+  await expect(
+    resolvePendingSelection(
+      {
+        providerOverride: "openai",
+        modelOverride: "gpt-5.4",
+        authProfileOverride: "openai:next-auto",
+        authProfileOverrideSource: "auto",
+      },
+      {
+        currentProvider: "openai",
+        currentModel: "gpt-5.4",
+        currentAuthProfileId: "openai:prev-auto",
+        currentAuthProfileIdSource: "auto",
+      },
+    ),
+  ).resolves.toMatchObject({ authProfileId: "openai:next-auto", authProfileIdSource: "auto" });
+  expect(state.updateSessionStoreMock).not.toHaveBeenCalled();
+});
+
+it("still restarts when an automatic credential becomes user-pinned on the same profile", async () => {
+  await expect(
+    resolvePendingSelection(
+      {
+        providerOverride: "openai",
+        modelOverride: "gpt-5.4",
+        authProfileOverride: "openai:shared",
+        authProfileOverrideSource: "user",
+      },
+      {
+        currentProvider: "openai",
+        currentModel: "gpt-5.4",
+        currentAuthProfileId: "openai:shared",
+        currentAuthProfileIdSource: "auto",
+      },
+    ),
+  ).resolves.toMatchObject({ authProfileId: "openai:shared", authProfileIdSource: "user" });
+  expect(state.updateSessionStoreMock).not.toHaveBeenCalled();
+});
+
 it("returns undefined when sessionKey is missing", async () => {
   expect(
     await mod.shouldSwitchToLiveModel(makeShouldSwitchParams({ sessionKey: undefined })),
@@ -219,6 +311,49 @@ describe.each(["already-applied", "accepted"] as const)(
     });
   },
 );
+
+it("preserves an automatic credential removal committed before the pending clear", async () => {
+  const sessionEntry = {
+    liveModelSwitchPending: true,
+    providerOverride: "openai",
+    modelOverride: "gpt-5.4",
+    authProfileOverride: "profile-a" as string | undefined,
+    authProfileOverrideSource: "auto" as string | undefined,
+  };
+  state.loadSessionStoreMock.mockReturnValue({ main: sessionEntry });
+  const applyPatch = state.updateSessionStoreMock.getMockImplementation();
+  if (!applyPatch) {
+    throw new Error("Session patch fixture is unavailable");
+  }
+  const gate = createDeferredCore();
+  state.updateSessionStoreMock.mockImplementationOnce(async (...args: unknown[]) => {
+    await gate.promise;
+    return applyPatch(...args);
+  });
+  try {
+    await expect(
+      mod.shouldSwitchToLiveModel(
+        makeShouldSwitchParams({
+          currentProvider: "openai",
+          currentModel: "gpt-5.4",
+          currentAuthProfileId: "profile-a",
+          currentAuthProfileIdSource: "auto",
+        }),
+      ),
+    ).resolves.toBeUndefined();
+    expect(state.updateSessionStoreMock).toHaveBeenCalledTimes(1);
+    delete sessionEntry.authProfileOverride;
+    delete sessionEntry.authProfileOverrideSource;
+  } finally {
+    gate.resolve();
+    await state.updateSessionStoreMock.mock.results[0]?.value;
+  }
+  expect(sessionEntry).toEqual({
+    liveModelSwitchPending: true,
+    providerOverride: "openai",
+    modelOverride: "gpt-5.4",
+  });
+});
 
 it("clearLiveModelSwitchPending is a no-op when sessionKey is missing", async () => {
   await mod.clearLiveModelSwitchPending({

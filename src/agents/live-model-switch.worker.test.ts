@@ -174,6 +174,44 @@ describe("live model switch worker persistence", () => {
     },
   );
 
+  it("settles an unpinned pending switch for an automatic credential while keeping user-pin removal active", async () => {
+    const { scope, params } = fixture();
+    await replaceSessionEntry(scope, initialSelection);
+
+    await expect(
+      shouldSwitchToLiveModel({
+        ...params,
+        currentProvider: selection.provider,
+        currentModel: selection.model,
+        currentAuthProfileId: "openai:auto-default",
+        currentAuthProfileIdSource: "auto",
+      }),
+    ).resolves.toBeUndefined();
+
+    await expect.poll(() => loadSessionEntry(scope)?.liveModelSwitchPending).toBeUndefined();
+    expect(loadSessionEntry(scope)).toMatchObject({
+      sessionId: initialSelection.sessionId,
+      providerOverride: selection.provider,
+      modelOverride: selection.model,
+    });
+
+    await replaceSessionEntry(scope, initialSelection);
+    await expect(
+      shouldSwitchToLiveModel({
+        ...params,
+        currentProvider: selection.provider,
+        currentModel: selection.model,
+        currentAuthProfileId: "openai:user-pin",
+        currentAuthProfileIdSource: "user",
+      }),
+    ).resolves.toMatchObject({
+      provider: selection.provider,
+      model: selection.model,
+      authProfileId: undefined,
+    });
+    expect(loadSessionEntry(scope)?.liveModelSwitchPending).toBe(true);
+  });
+
   it("keeps newer selections when a prepared terminal reducer reaches the actor", async () => {
     const { scope, params } = fixture();
     const initial = {
