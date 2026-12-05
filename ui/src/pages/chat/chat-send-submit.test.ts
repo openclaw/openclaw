@@ -149,21 +149,6 @@ describe("attachment frame admission", () => {
 describe("structured Goal admission", () => {
   const intent = { kind: "session-goal-start", version: 1, issuedAtMs: 1_788_000_000_000 } as const;
 
-  it("keeps an attached plugin reference for the next message after starting a Goal", async () => {
-    const reference = createChatWorkContextAttachment({
-      page: "workboard",
-      title: "Welcome email",
-    });
-    const host = makeChatHost({
-      chatMessage: "Draft the welcome email",
-      chatAttachments: [reference],
-      requestHandlers: { "chat.send": { status: "started" } },
-    });
-    await handleSendChat(host, undefined, { intent });
-    expect(findChatSendPayload(host)).not.toHaveProperty("workContext");
-    expect(host.chatAttachments).toEqual([reference]);
-  });
-
   it("keeps an idle Goal behind an older queued message", async () => {
     const host = makeChatHost({
       chatRunId: "active-run",
@@ -412,6 +397,32 @@ describe("reply submission", () => {
 });
 
 describe("Home work context admission", () => {
+  it.each([
+    ["a Goal", "Draft the welcome email", true],
+    ["!status", "!status", false],
+    ["an unknown command", "/review-this", false],
+  ])(
+    "keeps an attached plugin reference after %s, which carries no context",
+    async (_, text, goal) => {
+      const reference = createChatWorkContextAttachment({
+        page: "workboard",
+        title: "Welcome email",
+      });
+      const host = makeChatHost({
+        chatMessage: text,
+        chatAttachments: [reference],
+        requestHandlers: { "chat.send": { status: "started" } },
+      });
+      await handleSendChat(
+        host,
+        undefined,
+        goal ? { intent: { kind: "session-goal-start", version: 1, issuedAtMs: 1 } } : undefined,
+      );
+      expect(findChatSendPayload(host)).not.toHaveProperty("workContext");
+      expect(host.chatAttachments).toEqual([reference]);
+    },
+  );
+
   it("sends an attached plugin reference once as work context, never as a file", async () => {
     const card = { page: "workboard", title: "Welcome email", detail: { cardId: "card-1" } };
     const host = makeChatHost({

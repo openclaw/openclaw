@@ -37,6 +37,7 @@ import {
   cancelChatDelivery,
   chatSubmitKey,
   clearSubmittedComposerState,
+  type ChatComposerRetention,
   settleChatCommandComposer,
   snapshotChatAttachments,
   submittedCommandScopeIsVisible,
@@ -153,7 +154,7 @@ export async function handleSendChat(
       submittedConnectionIsCurrent() &&
       host.sessionKey === submittedSessionKey,
   };
-  const clearComposer = (retainAttachments: "none" | "annotations" | "all" = "none") =>
+  const clearComposer = (retainAttachments: ChatComposerRetention = "references") =>
     messageOverride == null
       ? clearSubmittedComposerState(
           host,
@@ -451,7 +452,7 @@ export async function handleSendChat(
           recordNonTranscriptInputHistory(host, userMessage);
           if (parsed.command.key !== "export-session") {
             recoveryComposer = clearComposer(
-              forksConversation ? "all" : isRunCommand ? "annotations" : "none",
+              forksConversation ? "all" : isRunCommand ? "annotations" : "references",
             );
           }
         }
@@ -511,6 +512,8 @@ export async function handleSendChat(
         : host.getWorkContext?.()
     : undefined;
   const workContext = context ? captureChatWorkContext(context) : undefined;
+  // An attached plugin reference stays for the next message unless this one carries it.
+  const keepsReference = !(workContext && attachedContext);
   const appContext = acceptsAmbientContext
     ? isInlineEditSubmission
       ? inlineEdit.source.appContext
@@ -658,7 +661,9 @@ export async function handleSendChat(
       pendingSettings ??= getPendingChatPickerPatch(host, submittedSessionKey);
       queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     }
-    const cleared = clearComposer(rawParsedCommand || intent ? "annotations" : "none");
+    const cleared = clearComposer(
+      rawParsedCommand ? "annotations" : keepsReference ? "references" : "none",
+    );
     if (messageOverride == null) {
       recordNonTranscriptInputHistory(host, userMessage);
     }
@@ -684,7 +689,8 @@ export async function handleSendChat(
       if (messageOverride == null && !rawParsedCommand && !intent && submissionOwnerIsCurrent()) {
         // Pending admissions retain their files until their own composer snapshot can settle.
         const attachments = host.chatAttachments.filter(
-          (attachment) => !guard.canRetireAttachment(attachment),
+          (attachment) =>
+            (keepsReference && attachment.workContext) || !guard.canRetireAttachment(attachment),
         );
         if (attachments.length !== host.chatAttachments.length) {
           host.chatAttachments = attachments;
