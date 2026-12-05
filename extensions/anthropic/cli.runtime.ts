@@ -15,7 +15,6 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isFailedClaudeResult } from "./cli-output.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
 import { prepareClaudeCliTransportArgs } from "./cli-runtime-args.js";
-import { ClaudeChildUsage } from "./cli-runtime-child-usage.js";
 import * as promptHooks from "./cli-runtime-prompt-context.js";
 import { createClaudeTurnStatus } from "./cli-runtime-status.js";
 import * as tasks from "./cli-runtime-tasks.js";
@@ -30,7 +29,6 @@ export type ClaudeCliExecuteContext = CliBackendExecuteContext & {
 };
 type ClaudeCliTurn = {
   context: ClaudeCliExecuteContext;
-  childUsage?: ClaudeChildUsage;
   controller: AbortController;
   userInput: ReturnType<typeof createClaudeCliUserInputAuthorizer>;
   events: PassThrough;
@@ -43,6 +41,10 @@ type ClaudeCliTurn = {
   promptInputUuid: string;
   sawTerminalResult: boolean;
   interrupted: boolean;
+  // These receipts belong to one host turn, not to the warm process.
+  promptIds: Set<string>;
+  childLaunches: Map<string, string>;
+  childRuns: Array<{ agentId: string; promptId?: string; runId?: string; completed?: boolean }>;
   foregroundTaskIds: Set<string>;
   foregroundBashToolUseIds: Set<string>;
   pendingBackgroundTaskIds: Set<string>;
@@ -186,12 +188,13 @@ async function handleRequest(
     turn.promptSubmitted = true;
     if (
       slot === 0 &&
-      turn.childUsage &&
-      ((typeof input.prompt_id === "string" && turn.submittedInputUuids.has(input.prompt_id)) ||
+      turn.promptIds.size < 128 &&
+      typeof input.prompt_id === "string" &&
+      (turn.submittedInputUuids.has(input.prompt_id) ||
         input.prompt === turn.context.prompt ||
-        [...turn.injectedInputs.values()].some((injected) => input.prompt === injected.text))
+        [...turn.injectedInputs.values()].some((entry) => entry.text === input.prompt))
     ) {
-      turn.childUsage.prompt(input);
+      turn.promptIds.add(input.prompt_id);
     }
     const promptContext = resolvePromptContext(turn, input.prompt);
     const additionalContext = promptHooks.promptContextHookValue(promptContext, slot);
@@ -199,12 +202,6 @@ async function handleRequest(
     return additionalContext
       ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext } }
       : {};
-  }
-  if (request.callback_id === "SubagentStop" && input.hook_event_name === request.callback_id) {
-    if (!signal.aborted) {
-      turn?.childUsage?.stop(input);
-    }
-    return {};
   }
   if (request.callback_id === "PreToolUse" && input.hook_event_name === "PreToolUse") {
     if (
@@ -226,8 +223,17 @@ async function handleRequest(
       },
       signal,
     );
-    if (decision.behavior === "allow") {
-      turn?.childUsage?.launch(input, input.tool_use_id ?? request.tool_use_id);
+    const toolId = input.tool_use_id ?? request.tool_use_id;
+    if (
+      turn &&
+      turn.childLaunches.size < 128 &&
+      decision.behavior === "allow" &&
+      (input.tool_name === "Agent" || input.tool_name === "SendMessage") &&
+      typeof toolId === "string" &&
+      typeof input.prompt_id === "string" &&
+      turn.promptIds.has(input.prompt_id)
+    ) {
+      turn.childLaunches.set(toolId, input.prompt_id);
     }
     return {
       hookSpecificOutput: {
@@ -408,9 +414,6 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     parentRuns = tasks.recordRunningDescendants(session.runningDescendants, message);
     const input = turn && (!session.hasInputLifecycle || turn.inputStarted) ? turn : undefined;
     const inputUuid = input?.inputUuid ?? "";
-    if (message.subtype === "task_started") {
-      input?.childUsage?.taskStarted(message);
-    }
     if (message.subtype === "background_tasks_changed") {
       const snapshot = Array.isArray(message.tasks) ? message.tasks.filter(isRecord) : [];
       for (const task of snapshot) {
@@ -486,6 +489,27 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   if (
     message.type === "system" &&
     message.subtype === "task_started" &&
+    message.task_type === "local_agent" &&
+    taskId &&
+    turn.childRuns.length <= 128
+  ) {
+    const toolId = message.tool_use_id;
+    const promptId = typeof toolId === "string" ? turn.childLaunches.get(toolId) : undefined;
+    // A current approved launch can resume a task whose notification owner is an earlier input.
+    if (promptId || session.taskOwners.get(taskId) === turn.inputUuid) {
+      turn.childRuns.push({
+        agentId: taskId,
+        promptId,
+        runId: typeof message.run_id === "string" ? message.run_id : undefined,
+      });
+    }
+    if (typeof toolId === "string") {
+      turn.childLaunches.delete(toolId);
+    }
+  }
+  if (
+    message.type === "system" &&
+    message.subtype === "task_started" &&
     taskId &&
     session.taskOwners.get(taskId) === turn.inputUuid
   ) {
@@ -515,6 +539,12 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     turn.taskNotifications.set(replayedTaskId, "replayed");
   }
   if (message.type === "system" && message.subtype === "task_notification" && taskId) {
+    const run = turn.childRuns.find(
+      (r) => !r.completed && r.agentId === taskId && r.runId === message.run_id,
+    );
+    if (run && message.status === "completed") {
+      run.completed = true;
+    }
     if (message.status === "stopped" || parentRuns) {
       // Stopped work, and work a running subagent answers, has no notification query here.
       turn.pendingBackgroundTaskIds.delete(taskId);
@@ -653,7 +683,6 @@ export async function* executeClaudeCli(
   const inputUuid = randomUUID();
   const turn: ClaudeCliTurn = {
     context,
-    childUsage: context.reportAdditionalModelUsage ? new ClaudeChildUsage() : undefined,
     controller: new AbortController(),
     userInput: createClaudeCliUserInputAuthorizer(context),
     events: new PassThrough({ objectMode: true }),
@@ -664,6 +693,9 @@ export async function* executeClaudeCli(
     promptInputUuid: inputUuid,
     sawTerminalResult: false,
     interrupted: false,
+    promptIds: new Set(),
+    childLaunches: new Map(),
+    childRuns: [],
     foregroundTaskIds: new Set(),
     foregroundBashToolUseIds: new Set(),
     pendingBackgroundTaskIds: new Set(),
@@ -698,7 +730,6 @@ export async function* executeClaudeCli(
             hooks: {
               UserPromptSubmit: [{ hookCallbackIds: promptHooks.PROMPT_CONTEXT_HOOK_IDS }],
               PreToolUse: [{ hookCallbackIds: ["PreToolUse"] }],
-              SubagentStop: [{ hookCallbackIds: ["SubagentStop"] }],
             },
           },
           onMessage: (message) => acceptMessage(session, message),
@@ -791,7 +822,20 @@ export async function* executeClaudeCli(
       });
     })().catch((error: unknown) => session.handle.close("abort", error));
     for await (const record of turn.events) {
-      yield record;
+      // Replace, never trust, a similarly named field from native stdout.
+      yield record.type === "result"
+        ? {
+            ...record,
+            openclaw_child_runs:
+              !record.openclaw_interim_result && turn.childRuns.length
+                ? turn.childRuns.map((r) =>
+                    r.completed && r.promptId && record.session_id === session.nativeSessionId
+                      ? [r.agentId, r.promptId]
+                      : null,
+                  )
+                : undefined,
+          }
+        : record;
     }
     await startup;
     if (turn.error) {
@@ -815,6 +859,4 @@ export async function* executeClaudeCli(
       await session.handle.waitForExit();
     }
   }
-  // Stop hooks can precede their transcript writes. Read only after native turn settlement.
-  await turn.childUsage?.report(context, session.nativeSessionId);
 }

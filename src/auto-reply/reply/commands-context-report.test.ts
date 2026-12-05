@@ -376,7 +376,7 @@ describe("buildContextReply", () => {
       ]);
       // A partly priced total is a lower bound; usage without any price is never $0.
       expect((await lines(usage({ missingCostEntries: 2 })))[1]).toBe(
-        "Session total: 90.00% cache · at least $154.52",
+        "Session total: 90.00% cache · ≥ $154.52",
       );
       expect((await lines(usage({ totalCost: 0, missingCostEntries: 3 })))[1]).toBe(
         "Session total: 90.00% cache · unpriced",

@@ -3,7 +3,7 @@ import { formatDurationCompact } from "../../lib/format-duration.ts";
 import { formatDateTimeRangeMs, formatMs } from "../../lib/reactive/format.ts";
 import { getLocale, t } from "../../lib/reactive/i18n.ts";
 import type { ParsedSessionLog } from "./helpers.ts";
-import { formatCostTotal, formatUsageCost, formatUsageTokens } from "./metrics.ts";
+import { formatUsageCost, formatUsageTokens } from "./metrics.ts";
 import type { UsageSessionEntry } from "./types.ts";
 import { renderInsightList } from "./view-overview.tsx";
 
@@ -82,7 +82,7 @@ export function renderSessionSummary(
   const modelItems =
     usage.modelUsage?.slice(0, 6).map((entry) => ({
       label: entry.model ?? t("usage.common.unknown"),
-      value: formatCostTotal(entry.totals, formatUsageCost),
+      value: formatUsageCost(entry.totals.totalCost),
       weight: entry.totals.totalCost || entry.totals.totalTokens / 1e9,
       sub: formatUsageTokens(entry.totals.totalTokens),
     })) ?? [];

@@ -35,9 +35,6 @@ export function estimateUsageCost(params: {
   declaredCost?: Partial<Pick<ModelCostConfig, "input" | "output" | "cacheRead" | "cacheWrite">>;
 }): number | undefined {
   const usage = params.usage;
-  if (usage?.costStatus) {
-    return usage.costStatus === "complete" ? usage.cost?.total : undefined;
-  }
   let cost = params.cost;
   if (params.declaredCost) {
     const buckets = ["input", "output", "cacheRead", "cacheWrite"] as const;
@@ -88,11 +85,11 @@ function resolveAggregateUsageCost<T>(
   usage: NormalizedUsage | null | undefined,
   estimate: (usage: NormalizedUsage) => T,
 ): number | undefined | T {
-  if (usage?.costStatus) {
-    return usage.costStatus === "complete" ? usage.cost?.total : undefined;
-  }
   if (usage?.usageReport?.state === "unavailable") {
     return undefined;
+  }
+  if (usage?.costStatus) {
+    return usage.costStatus === "complete" ? usage.cost?.total : undefined;
   }
   if (usage?.cost && hasRecordedUsageCost(usage.cost)) {
     return usage.cost.total;

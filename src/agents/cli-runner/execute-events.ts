@@ -670,13 +670,9 @@ export function createCliEventHandlers(params: {
       onCompactionActiveChange = listener;
     },
     activeParsedToolCount: () => activeParsedTools.size,
-    isActiveAgentTool: (toolCallId: string, includeResumes = false) => {
+    isActiveForegroundAgentTool: (toolCallId: string) => {
       const tool = activeParsedTools.get(toolCallId);
-      return (
-        tool !== undefined &&
-        (isClaudeForegroundAgentToolName(tool.toolName) ||
-          (includeResumes && tool.toolName === "SendMessage"))
-      );
+      return tool !== undefined && isClaudeForegroundAgentToolName(tool.toolName);
     },
     getToolSummary,
     getNativeCompaction: () => nativeCompaction,

@@ -45,8 +45,7 @@ describe("usage cost estimation", () => {
       { input: 200, cost: { total: 0.7 }, costStatus: "complete" },
     );
     const usage = toNormalizedUsage(accumulate(toNormalizedUsage(attempt)));
-    expect(usage).toMatchObject({ input: 300, costStatus: "partial", cost: { total: 0.7 } });
-    expect(estimateUsageCost({ usage, cost: inputRates(10) })).toBeUndefined();
+    expect(usage?.input).toBe(300);
     expect(estimateAggregateUsageCost({ usage, cost: inputRates(10) })).toBeUndefined();
   });
 

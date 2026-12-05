@@ -348,13 +348,6 @@ function sanitizeNumericMetadata(
         projected[key] = { state };
       }
     }
-    if (
-      record.costStatus === "complete" ||
-      record.costStatus === "partial" ||
-      record.costStatus === "unavailable"
-    ) {
-      projected.costStatus = record.costStatus;
-    }
     const cost = sanitizeNumericMetadata(record.cost, COST_FIELDS);
     if (cost) {
       projected.cost = cost;

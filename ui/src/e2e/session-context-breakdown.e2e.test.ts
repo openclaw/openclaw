@@ -229,7 +229,7 @@ suite.define(() => {
       const next = { ...session, totalTokens: 536000, estimatedCostUsd: 0.17, updatedAt: 2 };
       await gateway.setSessionsListResponse({ sessions: [next] });
       await gateway.emitGatewayEvent("sessions.changed", { ...next, sessionKey });
-      await expect.poll(() => total.textContent()).toMatch(/at least \$99\.31/);
+      await expect.poll(() => total.textContent()).toMatch(/≥\s*\$99\.31/);
       expect(await latest.textContent()).toContain("$0.17");
     });
   });
@@ -295,7 +295,7 @@ suite.define(() => {
       });
       const run = summary.locator('[data-chat-usage-row="run"]');
       expect(await run.textContent()).toMatch(/Latest run\s*88\.52%\s*—/);
-      expect(await total.textContent()).toMatch(/Session total\s*91\.35%\s*at least \$3,585\.73/);
+      expect(await total.textContent()).toMatch(/Session total\s*91\.35%\s*≥ \$3,585\.73/);
       // Every cell of a row shares one line, and the value columns align across rows.
       const cells = async (row: typeof run) =>
         row.locator(":scope > *").evaluateAll((nodes) =>

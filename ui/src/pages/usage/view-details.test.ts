@@ -207,23 +207,6 @@ it.each([
   );
 });
 
-it("keeps a selected measured zero exact when another turn has partial cost", () => {
-  const entry = session();
-  entry.usage.missingCostEntries = 1;
-  entry.usage.totalCost = 0.1;
-  const container = mount(
-    [point({ cost: 0.1, missingCostEntries: 1 }), point({ timestamp: 2000, cost: 0 })],
-    { session: entry },
-  );
-  expectText(container, ".timeseries-summary", "at least $0.10");
-  container
-    .querySelector<HTMLElement>(".chart-handle-left")!
-    .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-  flush();
-  expectText(container, ".timeseries-summary", "$0.00");
-  expectText(container, ".session-detail-stats", "$0.00");
-});
-
 it.each([
   { key: "ArrowLeft", start: null, end: null, expected: [1000, 3000] },
   { key: "Home", start: 2000, end: 3000, expected: [2000, 2000] },

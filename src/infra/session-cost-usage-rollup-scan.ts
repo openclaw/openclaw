@@ -1,12 +1,13 @@
 import type { ModelCostConfig } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sha256Base64Url } from "./crypto-digest.js";
 import {
   selectBilledUsageEntries,
   projectUsageScanFields,
 } from "./session-cost-usage-inherited.js";
 import {
-  computeTranscriptUsageTotals,
+  computeUsageTokenTotals,
   parseUsageCostTranscriptRecord,
   needsUsageCostEstimate,
   applyUsageCostEstimate,
@@ -23,7 +24,9 @@ import {
   appendSessionUsageRollupContribution,
   createSessionUsageRollupData,
 } from "./session-cost-usage-rollup.js";
+import { createEmptyCostUsageTotals as emptyTotals } from "./session-cost-usage-totals.js";
 import type {
+  CostUsageTotals,
   ParsedTranscriptEntry,
   UsageCostTranscriptFile,
   UsageRollupTiming,
@@ -71,6 +74,35 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
           applyUsageCostEstimate(estimated[i]!, () => costs[i]);
         }
         for (const entry of batch) {
+          let usageTotals: CostUsageTotals | undefined;
+          if (entry.usage) {
+            usageTotals = {
+              ...emptyTotals(),
+              ...computeUsageTokenTotals(entry.usage),
+            };
+            if (entry.usage.cacheTelemetry?.state === "unavailable") {
+              usageTotals.cacheUnmeasuredInput = usageTotals.input;
+            }
+            const cost = entry.costBreakdown;
+            if (cost?.total !== undefined) {
+              usageTotals.totalCost += cost.total;
+              usageTotals.inputCost += cost.input ?? 0;
+              usageTotals.outputCost += cost.output ?? 0;
+              usageTotals.cacheReadCost += cost.cacheRead ?? 0;
+              usageTotals.cacheWriteCost += cost.cacheWrite ?? 0;
+            } else if (entry.costTotal !== undefined) {
+              usageTotals.totalCost += entry.costTotal;
+            }
+            if (
+              cost?.status === "partial" ||
+              cost?.status === "unavailable" ||
+              (cost?.total === undefined && entry.costTotal === undefined)
+            ) {
+              usageTotals.missingCostEntries = 1;
+              const modelKey = `${normalizeOptionalString(entry.provider) ?? "unknown"}/${cost?.status === "partial" ? "unknown" : (normalizeOptionalString(entry.model) ?? "unknown")}`;
+              usageTotals.missingCostByModel = { [modelKey]: 1 };
+            }
+          }
           const timestamp = entry.timestamp?.getTime();
           appendSessionUsageRollupContribution(rollup, {
             timestamp,
@@ -81,8 +113,7 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
             stopReason: entry.stopReason,
             toolNames: entry.toolNames,
             toolResultCounts: entry.toolResultCounts,
-            usageTotals: entry.usage && computeTranscriptUsageTotals(entry.usage, entry),
-            modelUsage: entry.modelUsage,
+            usageTotals,
             navigated: timing !== undefined,
             userTimestamp: timing?.userTimestamps.get(entry),
           });

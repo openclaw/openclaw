@@ -4,7 +4,6 @@ import type { OpenClawConfig } from "../../config/config.js";
 import type { CapturedModelCostPricing } from "../../model-catalog/usage-pricing.js";
 import type { PluginHookReplyUsageState } from "../../plugins/hook-types.js";
 import { formatTokenCount } from "../../utils/token-format.js";
-import { formatPartialUsd } from "../../utils/usage-cost-display.js";
 import { estimateAggregateUsageCostAsync, formatUsd } from "../../utils/usage-format.js";
 import {
   copyReplyPayloadMetadata,
@@ -33,11 +32,7 @@ function projectUsage(usage: NonNullable<PluginHookReplyUsageState["usage"]>) {
   };
 }
 
-function buildUsageContract(
-  state: PluginHookReplyUsageState,
-  surface?: string,
-  costNotice?: string,
-): UsageContract {
+function buildUsageContract(state: PluginHookReplyUsageState, surface?: string): UsageContract {
   const usage = state.usage ?? {};
   const { input, output, cacheRead, cacheWrite, total } = usage;
   const hasSplitTokens = input !== undefined || output !== undefined;
@@ -99,9 +94,8 @@ function buildUsageContract(
       pct_used: pctUsed,
     },
     cost: {
-      turn_usd: costNotice ? null : (state.turnUsd ?? null),
-      available: !costNotice && state.turnUsd !== undefined,
-      notice: costNotice,
+      turn_usd: state.turnUsd ?? null,
+      available: state.turnUsd !== undefined,
     },
     timing: {
       duration_ms: state.durationMs ?? null,
@@ -119,7 +113,6 @@ const formatResponseUsageLine = (params: {
   usage?: NormalizedUsage;
   showCost: boolean;
   costUsd?: number;
-  costNotice?: string;
 }): string | null => {
   const usage = params.usage;
   if (!usage) {
@@ -141,14 +134,10 @@ const formatResponseUsageLine = (params: {
     (cacheRead ?? 0) > 0 || (cacheWrite ?? 0) > 0
       ? ` · cache ${formatTokenCount(cacheRead ?? 0)} cached / ${formatTokenCount(cacheWrite ?? 0)} new`
       : "";
-  if (!hasSplitTokens && !totalLabel && !cacheSuffix && !costLabel && !params.costNotice) {
+  if (!hasSplitTokens && !totalLabel && !cacheSuffix && !costLabel) {
     return null;
   }
-  const suffix = params.costNotice
-    ? ` · ${params.costNotice}`
-    : costLabel
-      ? ` · est ${costLabel}`
-      : "";
+  const suffix = costLabel ? ` · est ${costLabel}` : "";
   return `Usage: ${totalLabel ?? `${inputLabel} in / ${outputLabel} out`}${cacheSuffix}${suffix}`;
 };
 
@@ -169,9 +158,7 @@ export const resolveResponseUsageLine = async (params: {
     params.channel,
   );
   const showCost = responseUsageMode === "full";
-  const hasUsage = showCost
-    ? params.usage?.costStatus !== undefined || hasBillableUsage(params.usage)
-    : hasNonzeroUsage(params.usage);
+  const hasUsage = showCost ? hasBillableUsage(params.usage) : hasNonzeroUsage(params.usage);
   if (responseUsageMode === "off" || !hasUsage || params.preserveUserFacingSessionState === true) {
     return undefined;
   }
@@ -179,32 +166,22 @@ export const resolveResponseUsageLine = async (params: {
   const usage = params.usage;
   const canPriceUsage =
     usage?.cost !== undefined || (usage?.input !== undefined && usage.output !== undefined);
-  const costNotice = !showCost
-    ? undefined
-    : usage?.costStatus === "partial" && usage.cost
-      ? formatPartialUsd(usage.cost.total)
-      : usage?.costStatus === "unavailable"
-        ? "Cost unknown"
-        : undefined;
   const costUsd =
-    showCost && !costNotice && canPriceUsage
+    showCost && canPriceUsage
       ? await estimateAggregateUsageCostAsync({
           usage,
           prepareCost: async () =>
             (await params.preparePricing()).resolve(params.provider, params.model, false),
         })
       : undefined;
-  const formatted = formatResponseUsageLine({ usage, showCost, costUsd, costNotice });
+  const formatted = formatResponseUsageLine({ usage, showCost, costUsd });
   const usageTemplate =
     responseUsageMode === "full" && params.replyUsageState
       ? loadUsageBarTemplate(params.config.messages?.usageTemplate)
       : undefined;
   const rendered =
     usageTemplate && params.replyUsageState
-      ? renderUsageBar(
-          usageTemplate,
-          buildUsageContract(params.replyUsageState, params.channel, costNotice),
-        )
+      ? renderUsageBar(usageTemplate, buildUsageContract(params.replyUsageState, params.channel))
       : undefined;
 
   return rendered || formatted || undefined;

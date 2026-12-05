@@ -569,8 +569,6 @@ type SessionEntryCore = SessionEntryProvenance &
     /** Version 2 includes the last response's completion and pending request additions. */
     totalTokensVersion?: 1 | typeof SESSION_TOTAL_TOKENS_VERSION;
     estimatedCostUsd?: number;
-    /** Incomplete latest-run pricing: the measured subtotal, or null when none was priced. */
-    costLowerBoundUsd?: number | null;
     cacheRead?: number;
     cacheWrite?: number;
     modelProvider?: string;

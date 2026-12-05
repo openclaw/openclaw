@@ -87,21 +87,12 @@ export function resolveEstimatedSessionCostUsd(params: {
   model?: string;
   entry?: Pick<
     SessionEntry,
-    | "estimatedCostUsd"
-    | "costLowerBoundUsd"
-    | "inputTokens"
-    | "outputTokens"
-    | "cacheRead"
-    | "cacheWrite"
-    | "usageReport"
+    "estimatedCostUsd" | "inputTokens" | "outputTokens" | "cacheRead" | "cacheWrite" | "usageReport"
   >;
   explicitCostUsd?: number;
   rowContext?: SessionListRowContext;
 }): number | undefined {
-  if (
-    params.entry?.usageReport?.state === "unavailable" ||
-    params.entry?.costLowerBoundUsd !== undefined
-  ) {
+  if (params.entry?.usageReport?.state === "unavailable") {
     return undefined;
   }
   const explicitCostUsd = asNonNegativeFiniteNumber(

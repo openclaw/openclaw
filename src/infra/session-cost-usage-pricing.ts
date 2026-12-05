@@ -6,12 +6,7 @@ import type { NormalizedUsage, UsageLike } from "../agents/usage.js";
 import { hasRecordedUsageCost, normalizeUsage } from "../agents/usage.js";
 import { isToolCallContentType } from "../chat/tool-content.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activity.js";
-import type {
-  CostBreakdown,
-  CostUsageTotals,
-  ParsedTranscriptEntry,
-  SessionModelUsage,
-} from "./session-cost-usage.types.js";
+import type { CostBreakdown, ParsedTranscriptEntry } from "./session-cost-usage.types.js";
 
 const extractCostBreakdown = (usageRaw?: UsageLike): CostBreakdown | undefined => {
   const cost = usageRaw?.cost;
@@ -26,6 +21,9 @@ const extractCostBreakdown = (usageRaw?: UsageLike): CostBreakdown | undefined =
 
   return {
     total,
+    ...(cost.status === "partial" || cost.status === "complete" || cost.status === "unavailable"
+      ? { status: cost.status }
+      : {}),
     input: asFiniteNumber(cost.input),
     output: asFiniteNumber(cost.output),
     cacheRead: asFiniteNumber(cost.cacheRead),
@@ -87,11 +85,12 @@ export const parseUsageCostTranscriptRecord = (
     return null;
   }
 
-  const usageRaw = asOptionalObjectRecord(message.usage ?? entry.usage);
-  // Interrupted stream counters are provisional. Only a separately settled cost can contribute.
-  const reported = normalizeUsage(usageRaw);
-  const usage =
-    reported?.usageReport?.state === "unavailable" && !reported.costStatus ? undefined : reported;
+  const usageRaw =
+    (message.usage as UsageLike | undefined) ?? (entry.usage as UsageLike | undefined);
+  // Usage reports count only measured turns. A turn whose provider usage is unknown (a failed or
+  // interrupted request) adds no tokens or cost; it still counts as a message.
+  const reported = usageRaw?.usageReport?.state === "unavailable" ? undefined : usageRaw;
+  const usage = reported ? (normalizeUsage(reported) ?? undefined) : undefined;
 
   const provider =
     (typeof message.provider === "string" ? message.provider : undefined) ??
@@ -100,7 +99,7 @@ export const parseUsageCostTranscriptRecord = (
     (typeof message.model === "string" ? message.model : undefined) ??
     (typeof entry.model === "string" ? entry.model : undefined);
 
-  const costBreakdown = usage?.cost ? extractCostBreakdown(usageRaw) : undefined;
+  const costBreakdown = extractCostBreakdown(reported);
   const stopReason = typeof message.stopReason === "string" ? message.stopReason : undefined;
   const durationMs = asFiniteNumber(message.durationMs ?? entry.durationMs);
   const toolNames: string[] = [];
@@ -143,9 +142,6 @@ export const parseUsageCostTranscriptRecord = (
     usage,
     costTotal: costBreakdown?.total,
     costBreakdown,
-    ...(usage?.costStatus && Array.isArray(usageRaw?.modelUsage)
-      ? { modelUsage: parseModelUsage(usageRaw.modelUsage, provider) }
-      : {}),
     provider,
     model,
     stopReason,
@@ -169,66 +165,6 @@ export const computeUsageTokenTotals = (usage: NormalizedUsage) => {
   };
 };
 
-/** Convert settled counters (one transcript row or one model's share) into report totals. */
-export function computeTranscriptUsageTotals(
-  usage: NormalizedUsage,
-  entry: Pick<
-    ParsedTranscriptEntry,
-    "provider" | "model" | "costBreakdown" | "costTotal" | "modelUsage"
-  >,
-): CostUsageTotals {
-  const tokens = computeUsageTokenTotals(usage);
-  const cost = entry.costBreakdown;
-  const total = cost?.total ?? entry.costTotal;
-  const totals: CostUsageTotals = {
-    ...tokens,
-    totalCost: total ?? 0,
-    inputCost: cost?.input ?? 0,
-    outputCost: cost?.output ?? 0,
-    cacheReadCost: cost?.cacheRead ?? 0,
-    cacheWriteCost: cost?.cacheWrite ?? 0,
-    cacheUnmeasuredInput: usage.cacheTelemetry?.state === "unavailable" ? tokens.input : 0,
-    missingCostEntries: usage.costStatus === "partial" || total === undefined ? 1 : 0,
-  };
-  if (totals.missingCostEntries) {
-    // An incomplete turn counts once, even when several serving models lack a cost.
-    totals.missingCostByModel = entry.modelUsage
-      ? Object.fromEntries(
-          entry.modelUsage.flatMap((row) => Object.entries(row.totals.missingCostByModel ?? {})),
-        )
-      : {
-          [`${normalizeOptionalString(entry.provider) ?? "unknown"}/${normalizeOptionalString(entry.model) ?? "unknown"}`]: 1,
-        };
-  }
-  return totals;
-}
-
-function parseModelUsage(raw: unknown[], provider?: string): SessionModelUsage[] | undefined {
-  const models: SessionModelUsage[] = [];
-  for (const item of raw) {
-    const record = asOptionalObjectRecord(item);
-    const count = record?.count;
-    const usage = normalizeUsage(record);
-    if (
-      typeof count !== "number" ||
-      !Number.isSafeInteger(count) ||
-      count < 0 ||
-      !usage?.costStatus
-    ) {
-      return undefined;
-    }
-    const model = normalizeOptionalString(record?.model);
-    const costBreakdown = usage.cost ? extractCostBreakdown(record) : undefined;
-    models.push({
-      provider,
-      model,
-      count,
-      totals: computeTranscriptUsageTotals(usage, { provider, model, costBreakdown }),
-    });
-  }
-  return models.length ? models : undefined;
-}
-
 export type UsageCostResolver = (params: {
   provider?: string;
   model?: string;
@@ -242,7 +178,7 @@ export function needsUsageCostEstimate(
   // Recorded estimates include request-time service tiers the current catalog cannot recover.
   return (
     Boolean(entry?.usage) &&
-    entry?.usage?.costStatus === undefined &&
+    !entry?.costBreakdown?.status &&
     !((entry?.costTotal ?? 0) > 0 || hasRecordedUsageCost(entry?.costBreakdown))
   );
 }
@@ -261,12 +197,12 @@ function hasAmbiguousRequestTier(usage: NormalizedUsage, cost: ModelCostConfig):
   return promptTokens > context.promptTokens && promptTokens >= secondTier.range[0];
 }
 
-/** Prices unsettled counters only when their sum does not hide request tiers. */
+/** Prices one transcript row's counters, or returns undefined when their sum hides request tiers. */
 export function estimateTranscriptUsageCost(
   usage: NormalizedUsage,
   cost: ModelCostConfig,
 ): ReturnType<typeof calculateUsageCost> | undefined {
-  if (usage.costStatus || hasAmbiguousRequestTier(usage, cost)) {
+  if (hasAmbiguousRequestTier(usage, cost)) {
     return undefined;
   }
   const estimated = calculateUsageCost(usage, cost);

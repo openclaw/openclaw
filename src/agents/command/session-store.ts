@@ -23,7 +23,7 @@ import { resolveContextTokensForModel } from "../context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import type { CompactionAccountingFact } from "../embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentCompactResult } from "../embedded-agent-runner/types.js";
-import { resolveRunBillingUsage, deriveSessionTotalTokens, hasNonzeroUsage } from "../usage.js";
+import { deriveSessionTotalTokens, hasNonzeroUsage } from "../usage.js";
 
 type RunResult = Awaited<ReturnType<(typeof import("../embedded-agent.js"))["runEmbeddedAgent"]>>;
 
@@ -67,8 +67,7 @@ export async function updateSessionStoreAfterAgentRun(params: {
   const now = Date.now();
   const touchInteraction = params.touchInteraction !== false;
 
-  const meta = result.meta.agentMeta;
-  const usage = resolveRunBillingUsage(meta);
+  const usage = result.meta.agentMeta?.usage;
   const promptTokens = result.meta.agentMeta?.promptTokens;
   const lastCallUsage = result.meta.agentMeta?.lastCallUsage;
   const modelUsed = result.meta.agentMeta?.model ?? fallbackModel ?? defaultModel;
@@ -160,14 +159,7 @@ export async function updateSessionStoreAfterAgentRun(params: {
           }),
       }),
     );
-    Object.assign(
-      next,
-      projectSessionUsageSnapshot(
-        usage,
-        runEstimatedCostUsd,
-        meta?.diagnosticUsage?.costStatus ? lastCallUsage : usage,
-      ),
-    );
+    Object.assign(next, projectSessionUsageSnapshot(usage, runEstimatedCostUsd));
   }
   if (updatesContext) {
     if (currentContextSnapshot || hasUsage) {

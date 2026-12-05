@@ -19,6 +19,7 @@ import { bindOperatorModelExecution, readRunOperatorAuthority } from "./admitted
 import type { CliOutput } from "./cli-output-contracts.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-identity.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
+import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
 import { acceptsCliLiveSession } from "./cli-runner/cli-live-session-registry.js";
 import {
   resolveCliSessionId,
@@ -52,6 +53,7 @@ import {
   attachCliMessagingDeliveryEvidence,
   getCliMessagingDeliveryEvidence,
 } from "./cli-runner/delivery-evidence.js";
+import { resolveCliChildEnv } from "./cli-runner/execution-env.js";
 import {
   createCliFailoverError,
   readCliStreamRefusalOutput,
@@ -593,13 +595,27 @@ async function runPreparedCliAgentOwned(
               context.cwd ?? context.workspaceDir,
               { skipTranscriptProbe: acceptsCliLiveSession(context) },
             );
+        let childUsage: Awaited<ReturnType<typeof readClaudeChildUsage>> | undefined;
+        if (
+          output.childRuns?.length &&
+          context.executionTarget.kind === "plugin" &&
+          context.backendResolved.pluginId === "anthropic" &&
+          context.backendResolved.id === "claude-cli"
+        ) {
+          const { env } = resolveCliChildEnv(context.preparedBackend, params);
+          childUsage = await readClaudeChildUsage(output.childRuns, output.sessionId, {
+            workspaceDir: context.cwd ?? context.workspaceDir,
+            homeDir: env.HOME,
+            configDir: env.CLAUDE_CONFIG_DIR,
+          });
+        }
         const pricedUsage = await buildCliAssistantTranscriptUsage({
+          childUsage,
           runParams: params,
           modelId: context.modelId,
           agentDir: context.agentDir,
           usage: output.usage,
           turnUsage: output.diagnosticUsage,
-          additionalModelUsage: output.additionalModelUsage,
         });
         const assistantTranscript = await persistCliAssistantTranscript({
           runParams: params,
@@ -621,15 +637,9 @@ async function runPreparedCliAgentOwned(
             ...resultContext.preparedContextAgentMeta,
             ...(pricedUsage.costUsd !== undefined ? { costUsd: pricedUsage.costUsd } : {}),
           },
-          output: {
-            ...output,
-            ...(pricedUsage.diagnosticUsage
-              ? { diagnosticUsage: pricedUsage.diagnosticUsage }
-              : {}),
-            ...(assistantTranscript.committedCheckpointId
-              ? { resumeCheckpointId: assistantTranscript.committedCheckpointId }
-              : {}),
-          },
+          output: assistantTranscript.committedCheckpointId
+            ? { ...output, resumeCheckpointId: assistantTranscript.committedCheckpointId }
+            : output,
           preparedReply,
           effectiveCliSessionId,
           bindingFlushOk,
@@ -638,6 +648,10 @@ async function runPreparedCliAgentOwned(
           usedHistoryPrompt,
           userTurnHandled,
         });
+        if (childUsage && runResult.meta.agentMeta) {
+          const { totalTokens, ...buckets } = pricedUsage.usage;
+          runResult.meta.agentMeta.diagnosticUsage = { ...buckets, total: totalTokens };
+        }
         if (!terminalInterruption && !output.yielded && assistantTranscript.idempotencyKey) {
           completed = runResult;
           complete(runResult);

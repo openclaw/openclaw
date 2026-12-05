@@ -4,7 +4,6 @@ import { en } from "./en.ts";
 const enChatMessageMetadata = {
   chat: {
     messages: {
-      costUnknown: "Cost unknown",
       attachedContext: {
         label: "Context attached",
         captured: "Captured when this message was sent.",
@@ -67,7 +66,6 @@ const enChatMessageMetadata = {
       showMore: en.chat.messages.showMore,
       tooLargeToDisplay: en.chat.messages.tooLargeToDisplay,
       unknownDate: "Unknown date",
-      tokenUsageUnavailable: "Token usage unavailable",
       usageUnavailable: "Token usage and cost unavailable",
       turnDuration: "Worked for {duration}",
       generationRate: "{rate} tok/s",

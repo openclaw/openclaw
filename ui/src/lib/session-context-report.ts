@@ -2,7 +2,6 @@ import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import type { SessionSystemPromptReport } from "../../../src/config/sessions/session-system-prompt-report.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { promptCacheHitRate } from "../../../src/shared/prompt-cache-hit-rate.js";
-import { aggregateCostStatus } from "../../../src/shared/usage-cost-display.js";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { createGatewayConnectionLifecycle } from "./gateway-connection-lifecycle.ts";
@@ -150,7 +149,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
             ? {
                 usd: usage.totalCost,
                 partial: Boolean(response.partial || row?.computing || usage.missingCostEntries),
-                unpriced: aggregateCostStatus(usage) === "unavailable",
+                unpriced: usage.totalCost === 0 && usage.missingCostEntries > 0,
                 // Unlike cost, a ratio of incomplete counters is no bound: withhold it.
                 cacheHitRate: response.partial || row?.computing ? null : promptCacheHitRate(usage),
                 input: usage.input,

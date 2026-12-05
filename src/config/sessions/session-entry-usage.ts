@@ -33,12 +33,6 @@ export function projectSessionUsageSnapshot(
   estimatedCostUsd: number | undefined,
   lastCallUsage = usage,
 ): Partial<SessionEntry> {
-  const costLowerBoundUsd =
-    usage?.costStatus === "partial"
-      ? (usage.cost?.total ?? null)
-      : usage?.costStatus === "unavailable"
-        ? null
-        : undefined;
   if (usage?.usageReport?.state === "unavailable") {
     return {
       usageReport: usage.usageReport,
@@ -47,16 +41,13 @@ export function projectSessionUsageSnapshot(
       cacheRead: undefined,
       cacheWrite: undefined,
       estimatedCostUsd: undefined,
-      costLowerBoundUsd,
       totalTokens: undefined,
       totalTokensFresh: false,
       totalTokensVersion: undefined,
     };
   }
   if (!hasBillableUsage(usage)) {
-    return costLowerBoundUsd === undefined
-      ? {}
-      : { costLowerBoundUsd, estimatedCostUsd: undefined };
+    return {};
   }
   return {
     usageReport: usage.usageReport,
@@ -68,8 +59,7 @@ export function projectSessionUsageSnapshot(
           cacheWrite: lastCallUsage?.cacheWrite ?? 0,
         }
       : {}),
-    estimatedCostUsd: costLowerBoundUsd === undefined ? estimatedCostUsd : undefined,
-    costLowerBoundUsd,
+    estimatedCostUsd,
   };
 }
 

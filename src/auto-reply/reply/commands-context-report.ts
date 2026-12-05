@@ -45,10 +45,9 @@ import {
 } from "../../shared/context-budget-categories.js";
 import {
   formatPromptCacheHitRate,
-  latestRunUsageDisplay,
+  latestRunCacheHitRate,
   promptCacheHitRate,
 } from "../../shared/prompt-cache-hit-rate.js";
-import { formatAggregateCost, formatPartialUsd } from "../../utils/usage-cost-display.js";
 import { formatUsd } from "../../utils/usage-format.js";
 import type { ReplyPayload } from "../types.js";
 import type { HandleCommandsParams } from "./commands-types.js";
@@ -148,25 +147,22 @@ function formatContextBudget(params: {
   }
 
   const entry = params.entry;
-  const run = latestRunUsageDisplay(params.recentMessages);
+  const latestRate = latestRunCacheHitRate(params.recentMessages);
   const latestRun = [
-    run.cacheHitRate === null ? null : `${formatPromptCacheHitRate(run.cacheHitRate)} cache`,
-    run.incompleteCost
-      ? run.measured === undefined
-        ? "unpriced"
-        : formatPartialUsd(run.measured)
-      : formatUsd(entry?.estimatedCostUsd),
+    latestRate === null ? null : `${formatPromptCacheHitRate(latestRate)} cache`,
+    formatUsd(entry?.estimatedCostUsd),
   ].filter(Boolean);
   const total = params.sessionUsage;
   // Same rules as the Control UI: an unfinished or partly unpriced total is a lower bound,
   // and usage without any price is never shown as $0.
+  const partial = total ? total.staleSince !== undefined || total.missingCostEntries > 0 : false;
   const totalRate = total && total.staleSince === undefined ? promptCacheHitRate(total) : null;
   const sessionTotal = total
     ? [
         totalRate === null ? null : `${formatPromptCacheHitRate(totalRate)} cache`,
-        total.staleSince !== undefined && !total.missingCostEntries
-          ? formatPartialUsd(total.totalCost)
-          : formatAggregateCost(total),
+        total.totalCost === 0 && total.missingCostEntries > 0
+          ? "unpriced"
+          : `${partial ? "≥ " : ""}${formatUsd(total.totalCost)}`,
       ].filter(Boolean)
     : [];
   if (latestRun.length || sessionTotal.length) {

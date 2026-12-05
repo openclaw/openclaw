@@ -574,6 +574,22 @@ export function parseClaudeCliJsonlResult(params: {
     text,
     sessionId: params.sessionId,
     usage: params.usage,
+    ...(Array.isArray(params.parsed.openclaw_child_runs) && isClaudeStreamJsonDialect(params)
+      ? {
+          childRuns: params.parsed.openclaw_child_runs
+            .slice(0, 129)
+            .map((run: unknown): [string, string] | null =>
+              Array.isArray(run) &&
+              run.length === 2 &&
+              typeof run[0] === "string" &&
+              typeof run[1] === "string" &&
+              /^[a-zA-Z0-9_-]{1,128}$/.test(run[0]) &&
+              /^[a-zA-Z0-9_-]{1,128}$/.test(run[1])
+                ? [run[0], run[1]]
+                : null,
+            ),
+        }
+      : {}),
     ...(errorText ? { errorText, ...(terminalFailure ? { terminalFailure } : {}) } : {}),
   };
 }

@@ -1,12 +1,10 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { aggregateCostStatus } from "../../../../src/shared/usage-cost-display.ts";
 import type { SessionsUsageAggregates } from "../../../../src/shared/usage-types.js";
 import { t } from "../../i18n/index.ts";
 import { registerUsageEnglish } from "../../i18n/locales/en-usage.ts";
 import {
   createMsFormatter,
   formatCompactTokenCount,
-  formatPartialCost,
   formatUsd,
   formatTimeMs,
 } from "../../lib/format.ts";
@@ -37,19 +35,26 @@ function formatUsageCost(n: number, decimals: 2 | 4 | 6 = 2): string {
   return formatUsd(n, decimals);
 }
 
-export function formatCostTotal(
-  totals: Pick<UsageTotals, "missingCostEntries" | "totalCost">,
-  formatKnown = formatAnalysisCost,
-  value = totals.totalCost,
-): string {
-  switch (aggregateCostStatus(totals)) {
-    case "unavailable":
-      return t("usage.overview.unpriced");
-    case "partial":
-      return formatPartialCost(value);
-    default:
-      return formatKnown(value);
+// Usage with no known price is unpriced, never free; a genuine zero stays $0.00.
+export function unpricedCostLabel(cost: number, missingCostEntries: number): string | undefined {
+  return cost === 0 && missingCostEntries > 0 ? t("usage.overview.unpriced") : undefined;
+}
+
+function formatHeadlineCost(totals: UsageTotals): string {
+  if (totals.missingCostEntries > 0 && totals.totalCost > 0) {
+    // A lower bound must not round up to more than was measured.
+    const cost = new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: "USD",
+      maximumFractionDigits: 6,
+      roundingMode: "floor",
+    }).format(totals.totalCost);
+    return t("usage.overview.atLeastCost", { cost });
   }
+  return (
+    unpricedCostLabel(totals.totalCost, totals.missingCostEntries) ??
+    formatUsageCost(totals.totalCost)
+  );
 }
 
 export function formatAnalysisCost(value: number): string {
@@ -152,5 +157,6 @@ export {
   formatUsageCost,
   formatDayLabel,
   formatFullDate,
+  formatHeadlineCost,
   formatUsageTokens,
 };

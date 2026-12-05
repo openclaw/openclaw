@@ -12,7 +12,6 @@ import {
   type ContextUsage,
   type UsageLike,
 } from "../agents/usage.js";
-import { latestRunUsageDisplay } from "../shared/prompt-cache-hit-rate.js";
 
 export type SessionTranscriptUsageSnapshot = {
   modelProvider?: string;
@@ -26,8 +25,6 @@ export type SessionTranscriptUsageSnapshot = {
   totalTokens?: number;
   totalTokensFresh?: boolean;
   costUsd?: number;
-  /** Latest turn only, independent of the cumulative transcript counters. */
-  costLowerBoundUsd?: number | null;
 };
 
 type TranscriptUsageSource = "sqlite" | "artifact";
@@ -229,12 +226,5 @@ export function aggregateSessionTranscriptUsage(
   for (const message of messages) {
     usage.add(message);
   }
-  const snapshot = usage.finish();
-  if (snapshot) {
-    const run = latestRunUsageDisplay(messages);
-    if (run.incompleteCost) {
-      snapshot.costLowerBoundUsd = run.measured ?? null;
-    }
-  }
-  return snapshot;
+  return usage.finish();
 }

@@ -1,7 +1,6 @@
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asNullableObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "./transcript-only-openclaw-assistant.js";
-import { readDisplayCost } from "./usage-cost-display.js";
 
 /** Prompt-cache hit rate shared by the Control UI and chat `/context` reports. */
 export type PromptCacheUsage = {
@@ -24,9 +23,7 @@ export function promptCacheHitRate(usage: PromptCacheUsage): number | null {
 
 /** Prompt cache share across the model calls since the latest user message that reported
  *  a cache split; a call with unknown usage or cache use is left out, never counted as a miss. */
-export function latestRunUsageDisplay(messages: readonly unknown[] | undefined) {
-  let incompleteCost = false;
-  let measured: number | undefined;
+export function latestRunCacheHitRate(messages: readonly unknown[] | undefined): number | null {
   const totals = { input: 0, cacheRead: 0, cacheWrite: 0 };
   for (let index = (messages?.length ?? 0) - 1; index >= 0; index -= 1) {
     const message = asNullableObjectRecord(messages?.[index]);
@@ -37,13 +34,8 @@ export function latestRunUsageDisplay(messages: readonly unknown[] | undefined) 
       continue;
     }
     const usage = asNullableObjectRecord(message.usage);
-    const cost = readDisplayCost(usage, message.cost);
-    incompleteCost ||= cost.status === "partial" || cost.status === "unavailable";
-    if (cost.measured !== undefined) {
-      measured = (measured ?? 0) + cost.measured;
-    }
     if (
-      cost.tokensUnavailable ||
+      asNullableObjectRecord(usage?.usageReport)?.state === "unavailable" ||
       asNullableObjectRecord(usage?.cacheTelemetry)?.state === "unavailable"
     ) {
       continue;
@@ -52,7 +44,7 @@ export function latestRunUsageDisplay(messages: readonly unknown[] | undefined) 
       totals[key] += asNonNegativeFiniteNumber(usage?.[key]) ?? 0;
     }
   }
-  return { cacheHitRate: promptCacheHitRate(totals), incompleteCost, measured };
+  return promptCacheHitRate(totals);
 }
 
 /** Floors, so 100.00% only appears when every prompt token was a cache read. */

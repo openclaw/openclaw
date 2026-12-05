@@ -468,23 +468,6 @@ it("retains the newer same-session allowance when an overlapping serialize:false
   });
 });
 
-it("does not report a resumed native child as fully priced without usage from its host", async () => {
-  mockOutput([
-    assistant(toolUse("resume", "SendMessage", { to: "child" }, "tool_use")),
-    jsonl({
-      type: "system",
-      subtype: "task_started",
-      task_type: "local_agent",
-      tool_use_id: "resume",
-    }),
-    user(toolResult("resume", "completed")),
-    terminal(),
-  ]);
-  await expect(executePreparedCliRun(claudeJsonlContext())).resolves.toMatchObject({
-    additionalModelUsage: [{ unavailable: true }],
-  });
-});
-
 it("renews Agent progress only for attributed semantic subagent records", async () => {
   await withDiagnosticsEnabled(async ({ time, owner, hold, run }) => {
     const parentId = "toolu_parent";

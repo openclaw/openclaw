@@ -25,7 +25,7 @@ import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-tr
 import { assertionSucceeds } from "../../shared/assertion.js";
 import { recordAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.js";
 import { runBeforeToolCallHookForRun } from "../agent-tools.before-tool-call.policy.js";
-import type { CliOutput, CliTerminalInterruption } from "../cli-output-contracts.js";
+import type { CliTerminalInterruption } from "../cli-output-contracts.js";
 import { FailoverError, isSignalTimeoutReason } from "../failover-error.js";
 import { withAgentQuestionAnswerAuthority } from "../harness/host-private-capabilities.js";
 import { buildHarnessHostRequester } from "../harness/host-requester.js";
@@ -320,9 +320,7 @@ export async function executePluginOwnedProcess(params: {
   liveSession?: {
     requiredGeneration?: string;
   };
-}): Promise<
-  RunExit & Pick<CliOutput, "additionalModelUsage"> & { accountedToolIds?: readonly string[] }
-> {
+}): Promise<RunExit> {
   const run = params.context.params;
   const cwd = params.context.cwd ?? params.context.workspaceDir;
   const executable =
@@ -419,8 +417,6 @@ export async function executePluginOwnedProcess(params: {
   );
 
   let iterator: AsyncIterator<Record<string, unknown>> | undefined;
-  let additionalModelUsage: CliOutput["additionalModelUsage"];
-  let accountedToolIds: readonly string[] | undefined;
   let liveSession: ReturnType<typeof createCliLiveSessionCapability> | undefined;
   let terminalResult: "none" | "success" | "error" = "none";
   try {
@@ -514,12 +510,6 @@ export async function executePluginOwnedProcess(params: {
       ...(run.executionMode ? { executionMode: run.executionMode } : {}),
       ...(run.cliToolAvailability ? { toolAvailability: run.cliToolAvailability } : {}),
       ...(liveSession ? { liveSession } : {}),
-      reportAdditionalModelUsage: (calls, ids) => {
-        if (!signal.aborted) {
-          additionalModelUsage = calls;
-          accountedToolIds = ids;
-        }
-      },
       registerTurnStatus: AsyncLocalStorage.bind((status: CliBackendTurnStatus) => {
         const registration: ReplyBackendTurnStatus = bindCliTurnStatus(
           status,
@@ -644,9 +634,6 @@ export async function executePluginOwnedProcess(params: {
   }
 
   return {
-    ...(terminalResult === "success" && termination.reason === "exit" && additionalModelUsage
-      ? { additionalModelUsage, accountedToolIds }
-      : {}),
     reason: termination.reason,
     exitCode: termination.reason === "exit" ? 0 : null,
     exitSignal: null,

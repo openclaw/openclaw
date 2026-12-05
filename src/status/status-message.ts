@@ -58,7 +58,6 @@ import { formatFastModeStatusValue } from "../shared/fast-mode.js";
 import { resolveStatusTtsSnapshot } from "../tts/status-config.js";
 import type { PreparedTtsPreferences } from "../tts/tts-preferences.js";
 import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
-import { formatPartialUsd } from "../utils/usage-cost-display.js";
 import { formatUsd } from "../utils/usage-format.js";
 import { resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { resolveAgentRuntimeLabel } from "./agent-runtime-label.js";
@@ -336,7 +335,6 @@ export function buildStatusMessageParts(args: StatusArgs) {
     usageReport,
     totalTokens,
     estimatedCostUsd,
-    costLowerBoundUsd,
   } = args.preparedUsage ?? resolveStatusMessageUsage(args);
 
   const activeModelLabel = buildModelCatalogRef(activeProvider, activeModel) || "unknown";
@@ -611,12 +609,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
   });
   const cost =
     usageReport?.state === "unavailable" ? undefined : (estimatedCostUsd ?? args.estimatedCostUsd);
-  const costLabel =
-    costLowerBoundUsd === undefined
-      ? formatUsd(cost)
-      : costLowerBoundUsd === null
-        ? "unpriced"
-        : formatPartialUsd(costLowerBoundUsd);
+  const costLabel = formatUsd(cost);
 
   const modelNote = channelModelNote ? ` · ${channelModelNote}` : "";
   const configuredDefaultModelLabel = normalizeOptionalString(args.configuredDefaultModelLabel);

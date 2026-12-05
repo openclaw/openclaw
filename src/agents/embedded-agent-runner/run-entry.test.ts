@@ -533,11 +533,7 @@ describe("runEmbeddedAgentEntry", () => {
 });
 
 describe("fallback usage accounting", () => {
-  async function accounted(
-    primary: NormalizedUsage | Error,
-    fallback: NormalizedUsage,
-    primaryDiagnosticUsage?: NormalizedUsage,
-  ) {
+  async function accounted(primary: NormalizedUsage | Error, fallback: NormalizedUsage) {
     const { result } = await runEntry({
       runCandidate: async (provider, model, options) => {
         const usage = options.isFallbackRetry ? fallback : primary;
@@ -552,7 +548,6 @@ describe("fallback usage accounting", () => {
         candidate.meta.agentMeta = {
           ...candidate.meta.agentMeta!,
           usage,
-          diagnosticUsage: options.isFallbackRetry ? undefined : primaryDiagnosticUsage,
           lastCallUsage: options.isFallbackRetry
             ? { input: 20, output: 2 }
             : { input: 90, output: 2 },
@@ -618,18 +613,6 @@ describe("fallback usage accounting", () => {
       expect([reply.turnUsd, session?.estimatedCostUsd]).toEqual([expected, expected]);
     },
   );
-  it("carries a CLI turn's priced subtotal through fallback without replacing the latest context", async () => {
-    const meta = await accounted(
-      { input: 90, cost: { total: 0.1 } },
-      { input: 20, cost: { total: 0.25 } },
-      { input: 150, costStatus: "partial", cost: { total: 0.5 } },
-    );
-    expect(meta.usage).toMatchObject({ input: 170, costStatus: "partial", cost: { total: 0.75 } });
-    expect(meta.diagnosticUsage).toMatchObject({ costStatus: "partial", cost: { total: 0.75 } });
-    expect(meta.costUsd).toBeUndefined();
-    expect(meta.lastCallUsage).toEqual({ input: 20, output: 2 });
-  });
-
   it("does not invent usage for an attempt that throws before returning", async () => {
     state.runWithModelFallback.mockImplementationOnce(async (params) => {
       await expect(

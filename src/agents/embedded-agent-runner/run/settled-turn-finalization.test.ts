@@ -218,10 +218,6 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
       expected: 0.007,
     },
     { name: "final unknown", usage: { input: 100, costStatus: "unavailable" } },
-    {
-      name: "mixed-model subtotal",
-      usage: { input: 100, costStatus: "partial", cost: { total: 0.012 } },
-    },
   ])("settles $name before optional pricing", async ({ usage, expected }) => {
     using source = vi.spyOn(modelsConfig, "captureModelsJsonCostSource");
     const input = finalizationInput(settledAttempt(false), {

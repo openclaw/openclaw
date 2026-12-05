@@ -23,10 +23,11 @@ import {
   classifyAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../agent-run-terminal-outcome.js";
-import { buildCliTranscriptCounters, resolveCliTranscriptUsage } from "../cli-transcript-usage.js";
+import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
+import { buildUsageWithNoCost } from "../stream-message-shared.js";
 
 type TextTurnTranscriptContext = {
   inputProvenance?: InputProvenance;
@@ -60,7 +61,7 @@ type PersistTextTurnTranscriptParams = TextTurnTranscriptContext & {
     provider: string;
     model: string;
     stopReason: StopReason;
-    usage?: Usage;
+    usage?: CliTranscriptUsage & { cost?: Partial<Usage["cost"]> };
   };
 };
 
@@ -71,6 +72,27 @@ type PersistTextTurnTranscriptResult =
       assistantTranscript?: TranscriptMessageAppendResult<unknown>;
     }
   | { kind: "session-rebound"; sessionEntry: undefined };
+
+const ACP_TRANSCRIPT_USAGE = buildUsageWithNoCost({});
+function resolveTranscriptUsage(usage: PersistTextTurnTranscriptParams["assistant"]["usage"]) {
+  if (!usage) {
+    return ACP_TRANSCRIPT_USAGE;
+  }
+  const resolved = buildUsageWithNoCost({
+    input: usage.input,
+    output: usage.output,
+    cacheRead: usage.cacheRead,
+    cacheWrite: usage.cacheWrite,
+    totalTokens: usage.total,
+  });
+  if (usage.cost) {
+    Object.assign(resolved.cost, usage.cost);
+  }
+  if (usage.cacheWrite1h) {
+    resolved.cacheWrite1h = usage.cacheWrite1h;
+  }
+  return usage.contextUsage ? { ...resolved, contextUsage: usage.contextUsage } : resolved;
+}
 
 async function persistTextTurnTranscript(
   params: PersistTextTurnTranscriptParams,
@@ -138,7 +160,7 @@ async function persistTextTurnTranscript(
         api: params.assistant.api,
         provider: params.assistant.provider,
         model: params.assistant.model,
-        usage: params.assistant.usage ?? buildCliTranscriptCounters(),
+        usage: resolveTranscriptUsage(params.assistant.usage),
         stopReason: params.assistant.stopReason,
         timestamp: Date.now(),
       },
@@ -269,8 +291,6 @@ export async function persistCliTurnTranscript(
   const replyText = resolveCliTranscriptReplyText(result);
   const skipUserTurn = requestedSkipUserTurn === true;
   const assistantUsageOnly = hasSourceReplyTranscriptMirrors(result);
-  const agentMeta = result.meta.agentMeta;
-  const turnUsage = agentMeta?.diagnosticUsage;
 
   return await persistTextTurnTranscript({
     ...transcript,
@@ -289,12 +309,13 @@ export async function persistCliTurnTranscript(
       stopReason: "stop",
       // The marker is terminal for fallback scans: without it, readers could
       // skip this turn and revive an older cumulative usage record as fresh.
-      usage: buildCliTranscriptCounters(
-        turnUsage?.costStatus
-          ? turnUsage
-          : resolveCliTranscriptUsage(agentMeta?.lastCallUsage, turnUsage),
-        turnUsage?.costStatus ? turnUsage.cost : undefined,
-      ),
+      usage: {
+        ...resolveCliTranscriptUsage(
+          result.meta.agentMeta?.lastCallUsage,
+          result.meta.agentMeta?.diagnosticUsage,
+        ),
+        cost: result.meta.agentMeta?.diagnosticUsage?.cost,
+      },
     },
   });
 }

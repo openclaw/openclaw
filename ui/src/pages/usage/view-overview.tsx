@@ -6,7 +6,6 @@ import {
   createEmptyCostUsageTotals,
 } from "../../../../src/infra/session-cost-usage-totals.js";
 import { measuredPromptTokens } from "../../../../src/shared/prompt-cache-hit-rate.js";
-import { aggregateCostStatus } from "../../../../src/shared/usage-cost-display.ts";
 import { AgentRowChip } from "../../components/agent-row-chip.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -19,7 +18,12 @@ import "../../components/tooltip.ts";
 import { useProviderDisplayLabel } from "../../lib/reactive/provider-presentation.tsx";
 import type { ProviderUsageSummary } from "./data-types.ts";
 import { usageSessionKeyLabel, usageSessionName } from "./helpers.ts";
-import { formatCostTotal, formatDayLabel, formatUsageTokens } from "./metrics.ts";
+import {
+  formatAnalysisCost,
+  formatDayLabel,
+  formatUsageTokens,
+  unpricedCostLabel,
+} from "./metrics.ts";
 import type { UsageInsightStats } from "./metrics.ts";
 import type { UsageAggregates, UsageProps, UsageSessionEntry, UsageTotals } from "./types.ts";
 
@@ -217,9 +221,8 @@ export function UsageInsights(props: {
         : t("usage.common.emptyValue");
     const throughputCostLabel =
       stats.throughputCostPerMin !== undefined
-        ? aggregateCostStatus(totals) === "unavailable"
-          ? t("usage.overview.unpriced")
-          : `${formatCostTotal(totals, undefined, stats.throughputCostPerMin)} ${t("usage.overview.perMinute")}`
+        ? (unpricedCostLabel(stats.throughputCostPerMin, totals.missingCostEntries) ??
+          `${formatAnalysisCost(stats.throughputCostPerMin)} ${t("usage.overview.perMinute")}`)
         : t("usage.common.emptyValue");
     const avgDurationLabel =
       stats.durationCount > 0
@@ -243,7 +246,9 @@ export function UsageInsights(props: {
     ) => ({
       label,
       ...(agent ? { agentId: label } : {}),
-      value: formatCostTotal(entryTotals),
+      value:
+        unpricedCostLabel(entryTotals.totalCost, entryTotals.missingCostEntries) ??
+        formatAnalysisCost(entryTotals.totalCost),
       // Bars rank by cost, which reflects model, speed tier and cache use better than tokens.
       weight: entryTotals.totalCost || entryTotals.totalTokens / 1e9,
       sub: [

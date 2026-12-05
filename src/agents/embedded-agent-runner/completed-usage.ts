@@ -1,10 +1,7 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
-import {
-  estimateAggregateUsageCost,
-  estimateAggregateUsageCostAsync,
-} from "../../utils/usage-format.js";
-import { resolveRunBillingUsage, type NormalizedUsage } from "../usage.js";
+import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
+import type { NormalizedUsage } from "../usage.js";
 import type { EmbeddedAgentMeta } from "./types.js";
 import {
   mergeAttemptRunStatsIntoAccumulator,
@@ -24,9 +21,6 @@ export async function mergeCompletedAgentUsage(params: {
   let pricing: ReturnType<typeof captureModelCostPricing> | undefined;
   for (const candidate of params.agentMetas) {
     const priceUsage = async (usage: NormalizedUsage | undefined): Promise<NormalizedUsage> => {
-      if (usage?.costStatus) {
-        return usage;
-      }
       const costUsd = await estimateAggregateUsageCostAsync({
         usage,
         prepareCost: async () =>
@@ -41,12 +35,11 @@ export async function mergeCompletedAgentUsage(params: {
         costStatus: costUsd === undefined ? "unavailable" : "complete",
       };
     };
-    const billingUsage = resolveRunBillingUsage(candidate);
-    const usage = await priceUsage(billingUsage);
+    const usage = await priceUsage(candidate?.usage);
     mergeUsageIntoAccumulator(params.usage, usage);
     mergeUsageIntoAccumulator(
       params.diagnosticUsage,
-      candidate?.diagnosticUsage && candidate.diagnosticUsage !== billingUsage
+      candidate?.diagnosticUsage && candidate.diagnosticUsage !== candidate.usage
         ? await priceUsage(candidate.diagnosticUsage)
         : usage,
     );
@@ -66,7 +59,7 @@ export function buildCompletedAgentUsageMeta(
   return {
     usage: aggregate ? { ...aggregate, contextUsage: { state: "unavailable" } } : undefined,
     diagnosticUsage: toNormalizedUsage(diagnosticUsage),
-    costUsd: estimateAggregateUsageCost({ usage: aggregate }),
+    costUsd: usage.cost && usage.cost !== "unavailable" ? usage.cost.total : undefined,
     assistantTurns: usage.assistantTurns,
     ...(usage.bridgeCalls ? { bridgeCalls: usage.bridgeCalls } : {}),
   };
