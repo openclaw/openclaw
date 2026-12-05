@@ -9215,9 +9215,13 @@ describe("ci workflow guards", () => {
     );
   });
 
-  it.each(["github", "blacksmith"] as const)(
-    "isolates the timed-out Node groups only in the hosted full matrix (%s)",
-    (runnerBackend) => {
+  it.each([
+    { runnerBackend: "github", releaseScope: "full" },
+    { runnerBackend: "github", releaseScope: "npm-stable" },
+    { runnerBackend: "blacksmith", releaseScope: "full" },
+  ] as const)(
+    "isolates the timed-out Node groups only in the hosted $releaseScope matrix ($runnerBackend)",
+    ({ runnerBackend, releaseScope }) => {
       const names = [
         "agentic-gateway-server-isolated-hosted-1",
         "core-runtime-infra-storage-state-hosted-5",
@@ -9240,6 +9244,16 @@ describe("ci workflow guards", () => {
         eventName: "workflow_dispatch",
         releaseGate: false,
         runnerBackend,
+        packageVersion: "2026.12.4",
+        scopeEnv:
+          releaseScope === "npm-stable"
+            ? {
+                OPENCLAW_CI_RELEASE_SCOPE: releaseScope,
+                OPENCLAW_CI_TARGET_REF: "a".repeat(40),
+                OPENCLAW_CI_TARGET_CONTEXT_REF: "release/2026.12.4",
+                OPENCLAW_CI_TARGET_CONTEXT_TARGET: "true",
+              }
+            : {},
         nodeTestShards: [
           {
             checkName: base,

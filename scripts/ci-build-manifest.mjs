@@ -1546,7 +1546,7 @@ const nodeTestShards = targetNodeTestShards
     if (
       isCanonicalRepository &&
       compactReleaseMatrixRows &&
-      releaseScope === "full" &&
+      (releaseScope === "full" || releaseScope === "npm-stable") &&
       !remainingBoatNodeJobs &&
       runtimes?.includes("node") &&
       shard.planConcurrency === 1 &&
