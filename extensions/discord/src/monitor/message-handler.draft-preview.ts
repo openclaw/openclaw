@@ -29,6 +29,10 @@ import {
 } from "../internal/request-authority.js";
 import { DISCORD_TEXT_CHUNK_LIMIT } from "../outbound-payload.js";
 
+type ProgressPlanUpdate = Parameters<
+  Parameters<NonNullable<ReplyDispatchRuntimeInfo["keepProgressPlanDraft"]>>[0]["showPlan"]
+>[0];
+
 type DraftReplyReference = {
   peek: () => string | undefined;
 };
@@ -224,6 +228,90 @@ export function createDiscordDraftPreviewController(params: {
     return beganNewTurn;
   };
 
+  const assertFinalSendCurrent = (info: ReplyDispatchRuntimeInfo) => () => {
+    params.abortSignal?.throwIfAborted();
+    info.assertPlatformSendAuthorized?.();
+  };
+
+  /** A card kept after its turn for the owner that adopted or kept it; retiring deletes it. */
+  const retainDraft = (
+    stream: NonNullable<typeof draftStream>,
+    initialSnapshot: ReturnType<typeof progressDraft.getSnapshot>,
+  ) => {
+    const retainedEntry = params.discordConfig;
+    const retainedLog = params.log;
+    let retired = false;
+    const assertRetainedCurrent = () => {
+      assertChannelAuthority?.();
+      if (retired) {
+        throw new Error("Discord retained progress ended. Start a new turn to retry.");
+      }
+    };
+    const retainedCompositor = createChannelProgressDraftCompositor({
+      preparedItems: true,
+      entry: retainedEntry,
+      mode: "progress",
+      active: true,
+      seed: progressSeed,
+      reasoningGate: false,
+      toolIcons: true,
+      initialSnapshot,
+      update: async (retainedText, options) => {
+        if (retired) {
+          return false;
+        }
+        // The REST scheduler rechecks this exact custody before admission/retries.
+        stream.update(retainedText, { complete: true, assertCurrent: assertRetainedCurrent });
+        if (options.flush) {
+          await stream.flush();
+        }
+        return stream.lastDeliveredText() === retainedText;
+      },
+    });
+    let queue: Promise<unknown> = Promise.resolve();
+    const enqueue = (work: () => Promise<unknown>) => {
+      queue = runInChannelScope(() =>
+        queue.then(work).catch((error: unknown) => {
+          retainedLog("discord: retained progress failed (" + String(error) + ")");
+        }),
+      );
+    };
+    let started = false;
+    return {
+      push: (item: Parameters<typeof progressDraft.pushItemEvent>[0]) =>
+        enqueue(async () => {
+          if (retired) {
+            return;
+          }
+          if (!started) {
+            started = true;
+            await retainedCompositor.start();
+          }
+          await retainedCompositor.pushItemEvent(item);
+        }),
+      // A plan update starts the card itself.
+      showPlan: ({ steps, ...options }: ProgressPlanUpdate) =>
+        enqueue(async () => {
+          if (!retired) {
+            await retainedCompositor.pushPlanProgress([...steps], options);
+          }
+        }),
+      retire: () => {
+        if (retired) {
+          return;
+        }
+        retired = true;
+        retainedCompositor.markFinalReplyStarted();
+        enqueue(() =>
+          withDiscordRequestAuthority(assertChannelAuthority, async () => {
+            await stream.clear();
+            await stream.cleanupPendingMessages();
+          }),
+        );
+      },
+    };
+  };
+
   return {
     get draftStream() {
       return draftStream;
@@ -276,10 +364,7 @@ export function createDiscordDraftPreviewController(params: {
       ) {
         return false;
       }
-      const assertCurrent = () => {
-        params.abortSignal?.throwIfAborted();
-        info.assertPlatformSendAuthorized?.();
-      };
+      const assertCurrent = assertFinalSendCurrent(info);
       // beforeDeliver freezes the producer. Publish its existing state without
       // reopening callbacks, then transfer only confirmed transport custody.
       freezeProgress();
@@ -299,79 +384,63 @@ export function createDiscordDraftPreviewController(params: {
         return false;
       }
       assertCurrent();
-      const retainedEntry = params.discordConfig;
-      const retainedLog = params.log;
-      let retired = false;
-      const assertRetainedCurrent = () => {
-        assertChannelAuthority?.();
-        if (retired) {
-          throw new Error("Discord retained progress ended. Start a new turn to retry.");
-        }
-      };
-      const retainedCompositor = createChannelProgressDraftCompositor({
-        preparedItems: true,
-        entry: retainedEntry,
-        mode: "progress",
-        active: true,
-        seed: progressSeed,
-        reasoningGate: false,
-        toolIcons: true,
-        initialSnapshot: snapshot,
-        update: async (retainedText, options) => {
-          if (retired) {
-            return false;
-          }
-          // The REST scheduler rechecks this exact custody before admission/retries.
-          stream.update(retainedText, { complete: true, assertCurrent: assertRetainedCurrent });
-          if (options.flush) {
-            await stream.flush();
-          }
-          return stream.lastDeliveredText() === retainedText;
-        },
-      });
-      let queue: Promise<unknown> = Promise.resolve();
-      const enqueue = (work: () => Promise<unknown>) => {
-        queue = runInChannelScope(() =>
-          queue.then(work).catch((error: unknown) => {
-            retainedLog("discord: retained progress failed (" + String(error) + ")");
-          }),
-        );
-      };
-      let started = false;
-      if (
-        !adopt({
-          push: (item) =>
-            enqueue(async () => {
-              if (retired) {
-                return;
-              }
-              if (!started) {
-                started = true;
-                await retainedCompositor.start();
-              }
-              await retainedCompositor.pushItemEvent(item);
-            }),
-          retire: () => {
-            if (retired) {
-              return;
-            }
-            retired = true;
-            retainedCompositor.markFinalReplyStarted();
-            enqueue(() =>
-              withDiscordRequestAuthority(assertChannelAuthority, async () => {
-                await stream.clear();
-                await stream.cleanupPendingMessages();
-              }),
-            );
-          },
-        })
-      ) {
+      if (!adopt(retainDraft(stream, snapshot))) {
         return false;
       }
       lifecycle.retainPreview();
       draftStream = undefined;
       resetProgressState();
       return true;
+    },
+    /**
+     * Detaches a final's progress card that shows open plan steps, so delivery
+     * leaves it alone. Settle it after delivery: once the final is visible it
+     * goes to the session's plan keeper, else it retires. A failed delivery
+     * leaves it, as the turn's cleanup would.
+     */
+    async detachProgressPlan(info: ReplyDispatchRuntimeInfo, payload: ReplyPayload) {
+      const stream = draftStream;
+      const keep = info.keepProgressPlanDraft;
+      const { plan, planExplanation, planExplanationFormat } = progressDraft.getSnapshot();
+      if (
+        !stream ||
+        discordStreamMode !== "progress" ||
+        !keep ||
+        info.kind !== "final" ||
+        payload.isError ||
+        lifecycle.previewFinalized ||
+        !plan?.some((step) => step.status !== "completed")
+      ) {
+        return undefined;
+      }
+      // The final never waits on the card: a failed flush only skips the keep.
+      const flushed = await withDiscordRequestAuthority(assertFinalSendCurrent(info), () =>
+        stream.flush(),
+      ).then(
+        () => true,
+        (error: unknown) => {
+          params.log(`discord: progress flush failed (${String(error)})`);
+          return false;
+        },
+      );
+      if (!flushed || !stream.messageId() || stream.isStopped() || draftStream !== stream) {
+        return undefined;
+      }
+      lifecycle.retainPreview();
+      draftStream = undefined;
+      resetProgressState();
+      // Only the plan carries over; this turn's tool lines end with it.
+      const planDraft = retainDraft(stream, {
+        lines: [],
+        plan,
+        planExplanation,
+        planExplanationFormat,
+      });
+      return (visibleReplySent: boolean) => {
+        if (!(visibleReplySent && keep(planDraft))) {
+          planDraft.retire();
+        }
+      };
     },
     async retarget(channelId: string) {
       await draftStream?.retarget(channelId);

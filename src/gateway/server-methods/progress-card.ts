@@ -11,6 +11,7 @@ import {
   normalizeProgressCardInput,
   ProgressCardInputError,
 } from "../../session-cards/progress-card-input.js";
+import { showProgressCardOnKeptDraft } from "../../session-cards/progress-plan-keeper.js";
 import { progressCardStore } from "../progress-card-store.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { sessionObserverScopeKey } from "../session-observer-model.js";
@@ -149,6 +150,7 @@ export const progressCardHandlers: GatewayRequestHandlers = {
       );
       assertCurrent();
       if (params.expectedRevision === undefined || result.card === null) {
+        showProgressCardOnKeptDraft(session, result.card);
         context.broadcast(
           "progressCard.changed",
           {

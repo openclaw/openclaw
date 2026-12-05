@@ -514,7 +514,11 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       return { visibleReplySent: false };
     }
     let deliveryResult: LivePreviewDeliveryResult = { visibleReplySent: false };
-    await lifecycle.deliver({
+    // A card with open plan steps stays for the session's plan keeper.
+    const settlePlanDraft = isStatusNotice
+      ? undefined
+      : await draftPreview.detachProgressPlan(info, deliverablePayload);
+    const delivered = await lifecycle.deliver({
       kind: info.kind,
       payload: deliverablePayload,
       isError: deliverablePayload.isError === true,
@@ -553,6 +557,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       },
       onNormalDelivered: isStatusNotice ? undefined : () => sourceReplyReference.markSent(),
     });
+    settlePlanDraft?.(delivered.deliveryResult?.visibleReplySent === true);
     return deliveryResult;
   };
   const onDiscordDeliveryError = (err: unknown, info: { kind: string }) => {

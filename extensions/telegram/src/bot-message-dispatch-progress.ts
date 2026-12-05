@@ -10,6 +10,7 @@ import {
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { dispatchReplyWithBufferedBlockDispatcher } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
+import type { ReplyDispatchRuntimeInfo } from "openclaw/plugin-sdk/reply-runtime";
 import { deliverFallback } from "./bot-message-dispatch-delivery.js";
 import {
   enqueueDraftEvent,
@@ -22,12 +23,16 @@ import type {
   TelegramDispatchTurnConfig as TurnConfig,
   TelegramProgressStateSlice,
 } from "./bot-message-dispatch.types.js";
+import type { TelegramDraftPreview } from "./draft-stream-message.js";
 import type { TelegramDraftStream } from "./draft-stream.js";
 import type { DraftLaneState } from "./lane-delivery-text-deliverer.js";
 import { hasTelegramNetworkErrorCode, TelegramRequestNotStartedError } from "./network-errors.js";
 import { renderTelegramProgressDraftPreview } from "./progress-draft-preview.js";
-import { editMessageTelegram } from "./send.js";
+import { deleteMessageTelegram, editMessageTelegram } from "./send.js";
 
+type ProgressPlanDraft = Parameters<
+  NonNullable<ReplyDispatchRuntimeInfo["keepProgressPlanDraft"]>
+>[0];
 type BufferedDispatchParams = Parameters<typeof dispatchReplyWithBufferedBlockDispatcher>[0];
 type ReplyOptions = NonNullable<BufferedDispatchParams["replyOptions"]>;
 type CallbackPayload<K extends keyof ReplyOptions> =
@@ -213,6 +218,39 @@ export async function settleTelegramReplyNotice(
   }
 }
 
+type ProgressSnapshot = ReturnType<Turn["progressCompositor"]["getSnapshot"]>;
+
+/** A compositor that renders a card outliving its turn with the turn's Telegram settings. */
+function createRetainedProgressCompositor(
+  turn: Turn,
+  initialSnapshot: ProgressSnapshot,
+  show: (preview: TelegramDraftPreview) => void | Promise<boolean>,
+) {
+  const compositor = createChannelProgressDraftCompositor({
+    preparedItems: true,
+    showWorkStatus: true,
+    entry: turn.telegramCfg,
+    mode: "progress",
+    active: true,
+    seed: `${turn.context.route.accountId}:${turn.context.chatId}:${turn.context.threadSpec.id ?? ""}`,
+    reasoningGate: false,
+    toolIcons: true,
+    compactToolRuns: true,
+    updateOnLineChange: true,
+    initialSnapshot,
+    update: (_text, options) =>
+      show(
+        renderTelegramProgressDraftPreview(options.snapshot, {
+          toolProgress: compositor.previewToolProgressEnabled,
+          richMessages: turn.richMessages,
+          maxLines: resolveChannelProgressDraftMaxLines(turn.telegramCfg),
+          maxLineChars: resolveChannelProgressDraftMaxLineChars(turn.telegramCfg),
+        }),
+      ),
+  });
+  return compositor;
+}
+
 /**
  * Keeps a confirmed progress card after its turn for the owner that adopted it.
  * The card keeps Telegram's rendering, throttling and deletion; only the
@@ -227,33 +265,15 @@ export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
       throw new TelegramRequestNotStartedError("Telegram retained progress retired");
     }
   };
-  const compositor = createChannelProgressDraftCompositor({
-    preparedItems: true,
-    showWorkStatus: true,
-    entry: turn.telegramCfg,
-    mode: "progress",
-    active: true,
-    seed: `${turn.context.route.accountId}:${turn.context.chatId}:${turn.context.threadSpec.id ?? ""}`,
-    reasoningGate: false,
-    toolIcons: true,
-    compactToolRuns: true,
-    updateOnLineChange: true,
-    initialSnapshot: turn.progressCompositor.getSnapshot(),
-    update: (_text, options) => {
-      if (retired) {
-        return;
+  const compositor = createRetainedProgressCompositor(
+    turn,
+    turn.progressCompositor.getSnapshot(),
+    (preview) => {
+      if (!retired) {
+        stream.updatePreview(preview, assertNotRetired);
       }
-      stream.updatePreview(
-        renderTelegramProgressDraftPreview(options.snapshot, {
-          toolProgress: compositor.previewToolProgressEnabled,
-          richMessages: turn.richMessages,
-          maxLines: resolveChannelProgressDraftMaxLines(turn.telegramCfg),
-          maxLineChars: resolveChannelProgressDraftMaxLineChars(turn.telegramCfg),
-        }),
-        assertNotRetired,
-      );
     },
-  });
+  );
   // Nothing renders until adoption hands the card over and the owner pushes.
   let queue: Promise<unknown> | undefined;
   const enqueue = (work: () => Promise<unknown>) => {
@@ -269,6 +289,57 @@ export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
       enqueue(async () => {
         compositor.cancel();
         await stream.clear();
+      });
+    },
+  };
+}
+
+/**
+ * Keeps a step list's message after its turn for the session's plan keeper.
+ * The message outlives the turn's Telegram client, which an account restart
+ * (config reload, polling recovery) shuts down, so each edit and the final
+ * delete resolve the account's current client.
+ */
+export function keepProgressPlanMessage(
+  turn: Turn,
+  messageId: number,
+  initialSnapshot: ProgressSnapshot,
+): ProgressPlanDraft {
+  const target = { cfg: turn.cfg, accountId: turn.context.route.accountId };
+  let retired = false;
+  const compositor = createRetainedProgressCompositor(turn, initialSnapshot, async (preview) => {
+    if (retired) {
+      return false;
+    }
+    // Draft previews join lines with <br>; the edit sanitizer requires Bot API newlines.
+    const text =
+      preview.parseMode === "HTML" ? preview.text.replaceAll("<br>", "\n") : preview.text;
+    await editMessageTelegram(turn.context.chatId, messageId, text, {
+      ...target,
+      linkPreview: false,
+      ...(preview.richMessage ? { richMessage: preview.richMessage } : { textMode: "html" }),
+    });
+    return true;
+  });
+  // Edits run in order; a failed one is logged and never blocks the next.
+  let queue: Promise<unknown> = Promise.resolve();
+  const enqueue = (work: () => Promise<unknown>) => {
+    queue = queue.then(work).catch((error: unknown) => {
+      turn.runtime.error?.(`telegram kept step list failed: ${formatErrorMessage(error)}`);
+    });
+  };
+  return {
+    showPlan: ({ steps, ...options }) =>
+      enqueue(() => compositor.pushPlanProgress([...steps], options)),
+    retire: () => {
+      retired = true;
+      compositor.cancel();
+      enqueue(async () => {
+        const deleted = await deleteMessageTelegram(turn.context.chatId, messageId, target);
+        if (!deleted.ok) {
+          // Telegram refuses to delete messages older than 48 hours; don't leave open steps showing.
+          await editMessageTelegram(turn.context.chatId, messageId, "Step list closed.", target);
+        }
       });
     },
   };

@@ -1,6 +1,7 @@
 import type {
   ProgressContinuationCapability,
   ProgressContinuationReceipt,
+  ProgressPlanDraft,
 } from "../../channels/progress-continuation.js";
 import type { TypingCallbacks } from "../../channels/typing.js";
 import type { HumanDelayConfig } from "../../config/types.js";
@@ -62,6 +63,11 @@ export type ReplyDispatchRuntimeInfo = {
   bindPendingFinalDelivery?: <T extends ReplyPayload>(payload: T) => T;
   /** @internal Hand this waiting reply's live progress draft to the children it waits on. */
   adoptProgressDraft?: ProgressContinuationCapability["adopt"];
+  /**
+   * @internal Keep this final's progress draft, which shows open plan steps, for the
+   * session's later progress card writes instead of deleting it. The final still sends.
+   */
+  keepProgressPlanDraft?: (this: void, draft: ProgressPlanDraft) => boolean;
   /**
    * @deprecated The 2026.9.8 receipt handoff. The host never offers it, so adapters
    * that check for it keep ordinary waiting-reply delivery. Use `adoptProgressDraft`;

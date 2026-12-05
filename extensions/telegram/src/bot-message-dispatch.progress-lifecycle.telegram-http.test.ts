@@ -21,6 +21,7 @@ import { resolveTelegramTestUpload } from "./send.telegram-http.test-support.js"
 
 const DELIVERY_WARNING = "I couldn't deliver my reply. Please ask again.";
 type ProgressDraft = Parameters<NonNullable<ReplyDispatchRuntimeInfo["adoptProgressDraft"]>>[0];
+type KeptPlanDraft = Parameters<NonNullable<ReplyDispatchRuntimeInfo["keepProgressPlanDraft"]>>[0];
 function continuation(payload: ReplyPayload, adopt: (draft: ProgressDraft) => boolean) {
   return setReplyPayloadMetadata(payload, {
     progressContinuation: { adopt, close: () => undefined },
@@ -510,6 +511,101 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     );
     expect(finalAt).toBeGreaterThanOrEqual(0);
     expect(retiredAt).toBeGreaterThan(finalAt);
+  });
+
+  it("keeps a card with open plan steps after the final and updates it from later card writes, even after an account restart", async () => {
+    const plan = (done: number) =>
+      ["Collect", "Draft", "Review", "Ship"].map((step, index) => ({
+        step,
+        status: index < done ? ("completed" as const) : ("pending" as const),
+      }));
+    let kept: KeptPlanDraft | undefined;
+    let progressId: number | undefined;
+    // The real reply path binds the core keeper; this producer captures the draft.
+    const finalReply = setReplyPayloadMetadata(
+      { text: "Collected; more steps later." },
+      {
+        keepProgressPlanDraft: (draft) => {
+          kept = draft;
+          return true;
+        },
+      },
+    );
+    await dispatch(async () => undefined, {
+      producer: async ({ dispatcher, replyOptions: options }) => {
+        await options?.onReplyStart?.();
+        await options?.onAssistantMessageStart?.();
+        await startTool(options, "collect");
+        progressId = [...visibleMessages.keys()][0];
+        await options?.onPlanUpdate?.({ phase: "update", explanation: "1/4", steps: plan(1) });
+        await eventually(() => visibleMessages.get(progressId!)).toContain("Draft");
+        dispatcher.sendFinalReply(finalReply);
+        const counts = dispatcher.getQueuedCounts();
+        return { queuedFinal: counts.final > 0, counts };
+      },
+    });
+    assert(kept && progressId !== undefined);
+    await vi.advanceTimersByTimeAsync(4_100);
+    expect(callsFor("sendMessage").at(-1)?.fields.text).toBe("Collected; more steps later.");
+    expect(callsFor("deleteMessage")).toEqual([]);
+
+    // An account restart (config reload, polling recovery) shuts the turn's client down;
+    // the kept message must not depend on it.
+    http.bot.api.config.use(async () => {
+      throw new Error("turn client shut down");
+    });
+
+    // A card write with no turn running edits the kept message in place.
+    kept.showPlan({ steps: plan(3), explanation: "3/4 complete", explanationFormat: "plain" });
+    await eventually(() => visibleMessages.get(progressId!)).toContain("3/4 complete");
+    const keptEdit = callsFor("editMessageText").at(-1)?.fields;
+    expect(keptEdit?.message_id).toBe(progressId);
+    // Steps stay on separate lines, not joined by escaped markup.
+    expect(String(keptEdit?.text)).toContain("\n");
+    expect(String(keptEdit?.text)).not.toContain("br&gt;");
+
+    // Telegram refuses to delete messages older than 48 hours; the list must not stay open.
+    http.respondToCall = (call) =>
+      call.method === "deleteMessage"
+        ? reject("Bad Request: message can't be deleted for everyone")
+        : undefined;
+    kept.retire();
+    await eventually(() => visibleMessages.get(progressId!)).toBe("Step list closed.");
+
+    http.respondToCall = undefined;
+    kept.retire();
+    await eventually(texts).toEqual(["Collected; more steps later."]);
+  });
+
+  it("still sends the final when the card with open plan steps fails to flush", async () => {
+    // Telegram files the card outside the requested topic, which fails its flush.
+    const context = http.createContext();
+    context.threadSpec = { scope: "direct-messages", id: 77 };
+    let kept = false;
+    const finalReply = setReplyPayloadMetadata(
+      { text: "Collected; more steps later." },
+      { keepProgressPlanDraft: () => (kept = true) },
+    );
+    await dispatch(async () => undefined, {
+      context,
+      allowErrors: true,
+      producer: async ({ dispatcher, replyOptions: options }) => {
+        await options?.onReplyStart?.();
+        await options?.onAssistantMessageStart?.();
+        await startTool(options, "collect");
+        await options?.onPlanUpdate?.({
+          phase: "update",
+          steps: [{ step: "Ship", status: "pending" }],
+        });
+        dispatcher.sendFinalReply(finalReply);
+        const counts = dispatcher.getQueuedCounts();
+        return { queuedFinal: counts.final > 0, counts };
+      },
+    });
+    expect(callsFor("sendMessage").map((call) => call.fields.text)).toContain(
+      "Collected; more steps later.",
+    );
+    expect(kept).toBe(false);
   });
 
   it("suppresses typed reasoning while preserving literal answer text when reasoning is off", async () => {

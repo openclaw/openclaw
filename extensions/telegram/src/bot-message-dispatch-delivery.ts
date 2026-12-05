@@ -49,6 +49,7 @@ import {
 import { resolveTelegramReplyId } from "./bot/helpers.js";
 import type { TelegramInlineButtons } from "./button-types.js";
 import { failPromptContextSequence, mergeTelegramPartialDeliveryError } from "./chunk-delivery.js";
+import type { TelegramDraftStream } from "./draft-stream.js";
 import { prepareTelegramFinalDeliveryConfig } from "./final-delivery-config.js";
 import {
   applyTextToPayload,
@@ -468,6 +469,8 @@ export async function deliverFinalAnswerText(
   onPlatformSendDispatch?: () => Promise<void>,
   assertPlatformSendAuthorized?: () => void,
   bindPendingFinalDelivery?: <T extends ReplyPayload>(payload: T) => T,
+  /** Hands the progress card's message, still showing open plan steps, to the session's plan keeper. */
+  keepPlanDraft?: (messageId: number) => boolean,
 ): Promise<LaneDeliveryResult> {
   turn.previewLifecycle.beginFinalDelivery();
   const transcriptFinal = await turn.resolveCurrentTurnTranscriptFinal();
@@ -499,11 +502,33 @@ export async function deliverFinalAnswerText(
   const isFollowUp = turn.previewLifecycle.finalDelivered;
   let result: LaneDeliveryResult;
   if (!isFollowUp && turn.streamMode === "progress") {
-    // A temporary progress card does not consume the final answer's reply target.
-    // Freeze writes, but keep the only visible progress until replacement is accepted.
-    await turn.answerLane.stream?.discard().catch((error: unknown) => {
-      logVerbose(`telegram progress discard failed: ${formatErrorMessage(error)}`);
-    });
+    const stream = turn.answerLane.stream;
+    let keptStream: TelegramDraftStream | undefined;
+    if (
+      keepPlanDraft &&
+      stream &&
+      !finalPayload.isError &&
+      !turn.isSuperseded() &&
+      turn.progressCompositor.getSnapshot().plan?.some((step) => step.status !== "completed")
+    ) {
+      // Land the card's last plan before the final; the keeper edits it afterwards.
+      // The final never waits on the card: a failed flush only skips the keep.
+      turn.progressCompositor.cancel();
+      keptStream = await stream.flush().then(
+        () => (typeof stream.messageId() === "number" && !stream.isStopped() ? stream : undefined),
+        (error: unknown) => {
+          logVerbose(`telegram progress flush failed: ${formatErrorMessage(error)}`);
+          return undefined;
+        },
+      );
+    }
+    if (!keptStream) {
+      // A temporary progress card does not consume the final answer's reply target.
+      // Freeze writes, but keep the only visible progress until replacement is accepted.
+      await stream?.discard().catch((error: unknown) => {
+        logVerbose(`telegram progress discard failed: ${formatErrorMessage(error)}`);
+      });
+    }
     const deliveryResult = await sendPayload(turn, applyTextToPayload(finalPayload, finalText), {
       durable: true,
       promptContextSequence,
@@ -511,6 +536,23 @@ export async function deliverFinalAnswerText(
       assertPlatformSendAuthorized,
       bindPendingFinalDelivery,
     });
+    // A newer turn or a queued follow-up may have taken the card while the send was pending.
+    const keptMessageId = keptStream?.messageId();
+    if (
+      keptStream &&
+      typeof keptMessageId === "number" &&
+      deliveryResult.visibleReplySent &&
+      !turn.isSuperseded() &&
+      turn.answerLane.stream === keptStream &&
+      keepPlanDraft?.(keptMessageId)
+    ) {
+      // The keeper owns the message now; this turn's stream must neither edit nor delete it.
+      turn.answerLane.stream = undefined;
+      resetLaneState(turn, turn.answerLane);
+      await keptStream.discard().catch((error: unknown) => {
+        logVerbose(`telegram progress discard failed: ${formatErrorMessage(error)}`);
+      });
+    }
     result = { kind: deliveryResult.visibleReplySent ? "sent" : "skipped", deliveryResult };
   } else {
     if (isFollowUp) {
