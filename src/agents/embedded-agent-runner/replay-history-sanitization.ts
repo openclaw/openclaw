@@ -34,7 +34,6 @@ import {
   sanitizeToolUseResultPairingForModel,
   stripToolResultDetails,
 } from "../session-transcript-repair.js";
-import { stripStaleThinkingSignaturesForCompactionReplay } from "../thinking-signatures.js";
 import {
   extractToolCallsFromAssistant,
   extractToolResultId,
@@ -50,6 +49,7 @@ import {
 } from "../usage.js";
 import { isZeroUsageEmptyStopAssistantTurn } from "./empty-assistant-turn.js";
 import type { GenericReplayHistoryParams } from "./replay-history.types.js";
+import { dropStaleThinking } from "./thinking-replay.js";
 import type {
   dropReasoningFromHistory,
   dropThinkingBlocks,
@@ -544,7 +544,7 @@ export type ReplaySanitizationAdapter<T> = {
   normalize(messages: T[]): T[] | Promise<T[]>;
   images(messages: T[]): Promise<T[]>;
   preserveLatestThinking(messages: T[]): boolean;
-  staleSignatures(messages: T[]): T[];
+  staleThinking(messages: T[]): T[];
   invalidSignatures(messages: T[], preserveLatest: boolean): T[];
   reasoning(messages: T[]): T[];
   thinking(messages: T[]): T[];
@@ -569,8 +569,9 @@ export async function sanitizeGenericReplayWithAdapter<T>(
   let messages = await adapter.images(await adapter.normalize(params.messages));
   const preserveLatest =
     params.preserveLatestAssistantThinking ?? adapter.preserveLatestThinking(messages);
+  messages = adapter.staleThinking(messages);
   if (params.signedThinkingProvider || params.policy.preserveSignatures) {
-    messages = adapter.invalidSignatures(adapter.staleSignatures(messages), preserveLatest);
+    messages = adapter.invalidSignatures(messages, preserveLatest);
   }
   if (params.policy.dropReasoningFromHistory) {
     messages = adapter.reasoning(messages);
@@ -610,7 +611,7 @@ export async function sanitizeGenericReplayHistory(
         ...params.imageLimits,
       }),
     preserveLatestThinking: sanitizers.shouldPreserveLatestAssistantThinking,
-    staleSignatures: stripStaleThinkingSignaturesForCompactionReplay,
+    staleThinking: dropStaleThinking,
     invalidSignatures: (messages, preserveLatestAssistant) =>
       sanitizers.stripInvalidThinkingSignatures(messages, { preserveLatestAssistant }),
     reasoning: sanitizers.dropReasoningFromHistory,

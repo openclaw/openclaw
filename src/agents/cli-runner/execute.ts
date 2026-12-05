@@ -207,7 +207,7 @@ export async function executePreparedCliRun(
     ? params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
     : undefined;
   // A text-only opener can still receive an image steer before its first checkpoint.
-  let freshImages: LiveCliForkRequester["freshImages"] =
+  let sentImages: LiveCliForkRequester["sentImages"] =
     preparedFresh && usePluginOwnedExecution && isClaudeCliBackendId(context.backendResolved.id)
       ? []
       : undefined;
@@ -223,9 +223,7 @@ export async function executePreparedCliRun(
     }
     if (inherited.length) {
       promptContext.forkInputImages = [...inherited, ...current];
-      if (preparedFresh && context.freshImageSources) {
-        freshImages = inherited.flatMap((image) => context.freshImageSources?.get(image) ?? []);
-      }
+      sentImages = inherited.flatMap((image) => context.forkImageSources?.get(image) ?? []);
     }
   }
   const skipFileImages = nodePlacement || promptContext?.forkInputImages;
@@ -379,7 +377,6 @@ export async function executePreparedCliRun(
       const preparedBackendEnv = context.preparedBackend.env ?? {};
       const { env, selectedClaudeClearEnv } = resolveCliChildEnv(
         context.preparedBackend,
-        params,
         { ...mcpCaptureAttempt.env, ...localProcessEnv },
         !nodePlacement
           ? await prepareAgentExecScratch(
@@ -393,7 +390,7 @@ export async function executePreparedCliRun(
       const nodeEnv = nodePlacement
         ? {
             ...Object.fromEntries(nodeEnvEntries),
-            ...(params.nativeAuthOnly ? {} : resolveNodeClaudeAuthEnv(context)),
+            ...resolveNodeClaudeAuthEnv(context),
           }
         : undefined;
       const nodeRuntimeClearEnv = nodePlacement
@@ -687,10 +684,10 @@ export async function executePreparedCliRun(
                 // A request hook can remove or replace the prepared handoff.
                 userEntryIds: sentForkHandoff ? context.forkReplay.userEntryIds : new Set(),
               };
-              openingCliForks.set(run, { opening: openingFork });
             }
-          } else if (freshImages) {
-            openingCliForks.set(run, { freshImages });
+          }
+          if (openingFork || sentImages) {
+            openingCliForks.set(run, { opening: openingFork, sentImages });
           }
           return await executeAttempt();
         };
@@ -723,7 +720,7 @@ export async function executePreparedCliRun(
     }
     throw failure;
   } finally {
-    if (openingFork || freshImages) {
+    if (openingFork || sentImages) {
       openingCliForks.delete(run);
     }
     try {

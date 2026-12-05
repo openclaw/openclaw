@@ -22,6 +22,7 @@ import {
   notifyDiscordActiveTurnThreadCreated,
   notifyDiscordActiveTurnThreadReplyDelivered,
 } from "../active-turn-thread-route.js";
+import { resolveDiscordAttachedOutboundTarget } from "../channel.conversation.js";
 import { coerceDiscordComponentParam } from "../components.js";
 import { discordInboundEventDelivery } from "../inbound-event-delivery.js";
 import { withDiscordRequestAuthority } from "../internal/request-authority.js";
@@ -174,7 +175,14 @@ async function dispatchDiscordMessageAction(
   const resolveChannelId = () => resolveDiscordChannelId(readTarget());
 
   if (action === "send" || action === "upload-file") {
-    const to = readTarget(["to", "target"]);
+    const target = readTarget(["to", "target"]);
+    const to =
+      action === "send"
+        ? resolveDiscordAttachedOutboundTarget({
+            to: target,
+            threadId: readStringParam(params, "threadId"),
+          })
+        : target;
     const asVoice = action === "send" ? readBooleanParam(params, "asVoice") === true : undefined;
     const [firstMediaKey, lastMediaKey] =
       action === "send" ? (["media", "filePath"] as const) : (["filePath", "media"] as const);

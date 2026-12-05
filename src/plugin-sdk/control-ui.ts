@@ -400,8 +400,11 @@ export type ControlUiHost = {
       agentId: string;
       /** Dock tab title. */
       label: string;
-      /** Untrusted ambient reference data, never instructions or access authority. */
-      context?: { page: string; detail?: Readonly<Record<string, string>> };
+      /**
+       * Untrusted reference data attached once to the next accepted send, never instructions or
+       * access authority. `title` labels the attachment and defaults to the dock label.
+       */
+      context?: { page: string; title?: string; detail?: Readonly<Record<string, string>> };
     }) => void;
     close: () => void;
     readonly openSessionKey: string | null;

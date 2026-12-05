@@ -343,7 +343,7 @@ describe("queued ingress acceptance", () => {
       await withOpenClawTestState({ label: "queued-ingress-retry" }, async (testState) => {
         const preparation = multipleInputs
           ? vi
-              .spyOn(sandboxRuntime, "withSandboxRuntimeStatusInWorker")
+              .spyOn(sandboxRuntime, "readSandboxRuntimeStatusesForDelivery")
               .mockRejectedValue(new Error("ENOSPC: sandbox status read failed"))
           : undefined;
         const queue = createTestIngressQueue(testState.stateDir);

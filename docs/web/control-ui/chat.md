@@ -643,7 +643,7 @@ model configuration, provider credentials, and session access rules still apply.
 Select **+** beside the chat composer to open attachments and session capabilities in one menu. Available attachment choices appear first, above the session capability controls:
 
 - **Skills** enables or disables individual skills for this session.
-- **Plugins** enables or disables configured MCP servers for this session.
+- **Plugins** enables or disables configured MCP servers for this session. For a server marked **Needs attention**, select its name, then **Show details** to read the error.
 - **Web search** enables or disables managed web search plus native OpenAI and Codex search for this session.
 - **Plugins → Manage plugins** opens the Plugins page.
 
@@ -889,7 +889,9 @@ horizontal scrolling and back. Passive previews have no interactive controls.
 
 Press Ctrl+F (Cmd+F on Mac) in the chat composer to find text in the conversation.
 If a match is inside a closed Markdown section, Find opens it to show the matching
-line. A match in the section heading alone leaves the section closed.
+line. A match in the section heading alone leaves the section closed. If the
+first match is off to the side in a wide table or an unwrapped code block, Find
+scrolls that table or block to show it.
 
 Active-run progress stays in the transcript rather than repeating a **Working…**
 row inside the composer. The composer keeps its **Stop** control and
@@ -1114,6 +1116,8 @@ When a reply fails and its thread notice is unavailable, the card above the comp
   </Accordion>
   <Accordion title="Voice dictation">
     Once dictation starts, it keeps recording when you move the pointer away, switch browser tabs or applications, or minimize the browser. You can read reference material while speaking without splitting the recording. Use **Stop and keep text** to finish and keep the transcript in your draft, or **Escape** to discard it. Switching away does not send a message.
+
+    On mobile, the microphone button becomes **Stop and keep text** while you dictate. When a reply is running and the composer is empty, the same button shows **Stop generating** instead. If Talk is available, choose **Tap to talk** from the microphone menu beside it.
 
     The microphone stays active while the page is in the background. Closing or reloading the page, changing the conversation or draft, and microphone or connection failures can still end capture. Browsers and operating systems may suspend background capture, especially on mobile or when the device locks; OpenClaw does not keep the device awake or restart recording automatically.
 

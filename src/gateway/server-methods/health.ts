@@ -106,6 +106,7 @@ export const healthHandlers: GatewayRequestHandlers = {
         true,
         {
           ...cachedState,
+          tlsRenewalValidFrom: context.getTlsRenewalValidFrom?.(),
           // Readiness follows live admission, never the health snapshot's refresh cadence.
           coreReady: context.getReadiness?.(viability).coreReady,
           modelRuntime: getPreparedModelRuntimeStartupStatus(),
@@ -140,6 +141,7 @@ export const healthHandlers: GatewayRequestHandlers = {
         true,
         {
           ...snap,
+          tlsRenewalValidFrom: context.getTlsRenewalValidFrom?.(),
           coreReady: context.getReadiness?.(viability).coreReady,
           modelRuntime: getPreparedModelRuntimeStartupStatus(),
           childRuntime: formatPublishedChildRuntime(
@@ -182,6 +184,7 @@ export const healthHandlers: GatewayRequestHandlers = {
       true,
       {
         ...status,
+        tlsRenewalValidFrom: context.getTlsRenewalValidFrom?.(),
         modelRuntime: getPreparedModelRuntimeStartupStatus(),
         ...readGatewayProcessVitals(context.getEventLoopHealth),
         workerPools,
