@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { executeMcpAppOperation } from "../gateway/mcp-app-operations.js";
+import { bindSessionRowProjection } from "../gateway/session-row-projection-access.js";
+import { createSessionRowProjectionFixture } from "../gateway/session-row-projection.test-support.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import { catalogTool } from "./agent-bundle-mcp-fixture.test-support.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
@@ -409,10 +411,19 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
       .mcpAppPreview?.mcpApp?.viewId;
     const view = getMcpAppViewLease(viewId!, runtime)!;
     expect(view.allowedAppToolNames).toEqual(new Set(["safe-app", "show"]));
+    // App calls recheck current policy, so the probe supplies the session's Gateway context.
+    const cfg = { mcp: { apps: { enabled: true }, servers: { "user-mail": { command: "mail" } } } };
+    const entry = { sessionId: runtime.sessionId, updatedAt: 1 };
+    const projection = createSessionRowProjectionFixture({
+      cfg,
+      store: { "agent:main:main": entry },
+    });
+    const context = bindSessionRowProjection({ getRuntimeConfig: () => cfg }, () => projection);
     const callApp = (name: string) =>
       executeMcpAppOperation(
         { runtime, view },
         { method: "tools/call", params: { name, arguments: {} } },
+        { context },
       );
     await expect(callApp("unsafe-app")).rejects.toThrow(
       'MCP tool "unsafe-app" is not app-callable',

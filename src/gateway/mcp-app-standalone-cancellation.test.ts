@@ -13,6 +13,7 @@ import {
   issueTicket,
   mocks,
   nowMs,
+  policyContext,
   request,
   resetStandaloneMcpAppTestState,
   resolveMcpAppActiveView,
@@ -39,6 +40,7 @@ describe("MCP App standalone request cancellation", () => {
       void handleMcpAppStandaloneHttpRequest(req, res, {
         gatewayPort: 18_789,
         sandboxPort: 18_790,
+        policyContext,
       }).finally(() => handled.resolve());
     });
     const origin = await httpFixtures.listenLoopback(server);
@@ -100,6 +102,7 @@ describe("MCP App standalone request cancellation", () => {
         void handleMcpAppStandaloneHttpRequest(req, res, {
           gatewayPort: 18_789,
           sandboxPort: 18_790,
+          policyContext,
         })
           .catch((error: unknown) => {
             handlerError = error;
@@ -174,7 +177,7 @@ describe("MCP App standalone request cancellation", () => {
       let cancelled = false;
       let otherSettled = false;
       const first = runWithSessionMcpRequestSignal(controller.signal, () =>
-        executeMcpAppOperation(active, operation),
+        executeMcpAppOperation(active, operation, { context: policyContext }),
       ).then(
         () => "unexpected success",
         () => {
@@ -182,7 +185,9 @@ describe("MCP App standalone request cancellation", () => {
           return "cancelled";
         },
       );
-      const second = executeMcpAppOperation(active, operation).finally(() => {
+      const second = executeMcpAppOperation(active, operation, {
+        context: policyContext,
+      }).finally(() => {
         otherSettled = true;
       });
       try {
