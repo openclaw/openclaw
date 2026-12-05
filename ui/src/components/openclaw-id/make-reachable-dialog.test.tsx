@@ -175,7 +175,6 @@ describe("Make reachable publication outcome", () => {
       }
       // A relay that isn't up yet keeps its step running instead of warning at once.
       expect(relayState()).toBe(online ? "done" : "running");
-      expect(document.body.textContent).not.toContain("Remote access is not connected yet");
       const warning = document.querySelector<HTMLButtonElement>(
         '.openclaw-id-steps__item[data-state="warning"] button',
       );
@@ -428,28 +427,41 @@ describe("Make reachable over a personal sign-in", () => {
     expect(await done).toBe(true);
   });
 
-  it("turns the relay step done once the relay comes up after the commit", async () => {
-    const request = gateway("linked", [false, true]);
-    signIn();
-    const done = showMakeReachableDialog({
-      client: { request } as unknown as GatewayBrowserClient,
-      loaderDomain: "claws.test",
-      signedIn,
-      linkProfile: true,
-    });
-    await completeSetup();
-    expect(relayState()).toBe("running");
-    // The setup is done, so the dialog can close while the relay step still runs.
-    expect(
-      [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Done")
-        ?.disabled,
-    ).toBe(false);
-    await vi.waitFor(() => expect(relayState()).toBe("done"), { timeout: 5_000 });
-    expect(
-      request.mock.calls.filter(([method]) => method === "openclawId.status").length,
-    ).toBeGreaterThanOrEqual(2);
-    await click("Done");
-    expect(await done).toBe(true);
+  it("describes an unconfirmed relay check until the relay comes online", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = gateway("linked", [...Array<boolean>(16).fill(false), true]);
+      signIn();
+      const done = showMakeReachableDialog({
+        client: { request } as unknown as GatewayBrowserClient,
+        loaderDomain: "claws.test",
+        signedIn,
+        linkProfile: true,
+      });
+      await completeSetup();
+      expect(relayState()).toBe("running");
+      // The setup is done, so the dialog can close while the relay step still runs.
+      expect(
+        [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Done")
+          ?.disabled,
+      ).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(relayState()).toBe("warning");
+      const warning = document.querySelector(
+        '.openclaw-id-steps__item[data-state="warning"] button',
+      );
+      expect(warning?.getAttribute("aria-label")).toBe(
+        "OpenClaw hasn’t confirmed that remote access is connected. This dialog will keep checking while it’s open.",
+      );
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(relayState()).toBe("done");
+      await click("Done");
+      expect(await done).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
