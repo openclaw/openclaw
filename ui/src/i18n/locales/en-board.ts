@@ -29,7 +29,7 @@ const enBoard = {
       sandboxUnavailable: "The widget sandbox is unavailable.",
       accessDenied: "You don’t have access to this widget in this session.",
       waitingForResult: "Waiting for the widget result…",
-      runtimeError: "Couldn’t run this widget. Try again. {message}",
+      runtimeError: "Widget script error: {message}",
       waitingForConnection: "Disconnected. This view reconnects automatically.",
       linkFailed: "Couldn’t open this link. Try clicking it again.",
       resourceUnavailable: "Couldn’t load this widget.",
