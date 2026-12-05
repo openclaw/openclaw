@@ -33,24 +33,24 @@ try {
     execFileSync(bin, args, { cwd: root, env: commandEnv, stdio: "inherit" });
   run("npm", ["install", "-g", "--no-audit", "--no-fund", "openclaw@" + baseline]);
   run(cli, ["config", "set", "gateway.mode", "local"]);
-  const agent = path.join(state, "agents/main/agent");
-  fs.mkdirSync(agent, { recursive: true });
-  fs.writeFileSync(
-    path.join(agent, "auth-profiles.json"),
-    JSON.stringify({
-      version: 1,
-      profiles: {
-        "openai-codex:test": {
-          provider: "openai-codex",
-          type: "oauth",
-          access: "test-access",
-          refresh: "test-refresh",
-          expires: Date.UTC(2036, 0, 1),
-          accountId: "test-account",
-        },
-      },
-    }),
+  const packageRoot = path.join(prefix, "lib/node_modules/openclaw");
+  // These releases already required SQLite credentials. Seed with the installed writer, not JSON.
+  execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { upsertAuthProfile } from "openclaw/plugin-sdk/provider-auth";
+     upsertAuthProfile({ profileId: "openai-codex:test", credential: {
+       type: "oauth", provider: "openai-codex", access: "test-access", refresh: "test-refresh",
+       expires: Date.UTC(2036, 0, 1), accountId: "test-account"
+     }});`,
+    ],
+    { cwd: packageRoot, env, stdio: "inherit" },
   );
+  const before = JSON.parse(fs.readFileSync(config, "utf8"));
+  assert.equal(before.agents?.defaults?.model, undefined);
+  assert.notEqual(before.plugins?.entries?.codex?.enabled, true);
   await withPublishedDriverUpdate({
     fromVersion: baseline,
     toVersion: build.version,
@@ -61,10 +61,7 @@ try {
     extra: ["--no-restart"],
     run: (args, updateEnv) => run(cli, args, updateEnv),
   });
-  assert.deepEqual(
-    JSON.parse(fs.readFileSync(path.join(prefix, "lib/node_modules/openclaw", buildInfo))),
-    build,
-  );
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(packageRoot, buildInfo))), build);
   const after = fs.readFileSync(config, "utf8");
   assert.equal(
     JSON.parse(after).plugins?.entries?.codex?.enabled,
