@@ -170,7 +170,7 @@ const enNewSessionSetup = {
     placementNotReady: "The selected runner isn't ready yet. Try again in a moment.",
     nodeUnavailable: "The selected device is unavailable. Pick another place.",
     terminalCapabilityOverridesUnsupported:
-      "Clear session capability overrides before starting in a terminal.",
+      "You can’t start in a terminal with custom tool settings. Select Reset to clear them.",
     checkout: "Checkout",
     checkoutCurrent: "Current checkout",
     checkoutWorktree: "New worktree",
