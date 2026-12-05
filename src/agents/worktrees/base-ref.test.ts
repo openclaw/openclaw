@@ -112,8 +112,9 @@ describe("worktree default-base preparation", () => {
         })),
       );
       expect({ discoveries, fetches }).toEqual({ discoveries: 1, fetches: 1 });
+      // A named branch asks origin for its tip; the current remote-tracking ref skips the fetch.
       await expect(resolveWorktreeBase(repo, "main")).resolves.toMatchObject({ commit: head });
-      expect({ discoveries, fetches }).toEqual({ discoveries: 1, fetches: 1 });
+      expect({ discoveries, fetches }).toEqual({ discoveries: 2, fetches: 1 });
 
       const next = await git(
         remote,
@@ -132,7 +133,7 @@ describe("worktree default-base preparation", () => {
         commit: next,
         recordRef: "origin/next",
       });
-      expect({ discoveries, fetches }).toEqual({ discoveries: 2, fetches: 2 });
+      expect({ discoveries, fetches }).toEqual({ discoveries: 3, fetches: 2 });
       expect(await git(repo, "rev-parse", "main")).toBe(head);
     } finally {
       release.resolve();
@@ -706,7 +707,6 @@ describe("worktree default-base preparation", () => {
   it.for(["survivors", "late", "follower", "all", "closed", "budget"] as const)(
     "retains consumer authority while recovering a settled default attempt (%s)",
     async (mode, { signal }) => {
-      const localHead = await git(repo, "rev-parse", "HEAD");
       const remoteHead = await createChildCommit();
       await createRemote(remoteHead);
       const entered = createDeferred();
@@ -721,10 +721,8 @@ describe("worktree default-base preparation", () => {
       let fetches = 0;
       let activeRemote = 0;
       let maxActiveRemote = 0;
-      let forwards = 0;
       vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
         discoveries += Number(args[0] === "ls-remote");
-        forwards += Number(args[0] === "merge");
         if (args[0] !== "fetch" && args[0] !== "ls-remote") {
           return await execute(cwd, args, options);
         }
@@ -745,9 +743,7 @@ describe("worktree default-base preparation", () => {
       });
       let firstResult: Promise<unknown> | undefined;
       const first = withWorktreeBasePreparation(repository, async (resolve) => {
-        firstResult = resolve({ signal: owner.signal, localDefault: "fast-forward" }).catch(
-          (error: unknown) => error,
-        );
+        firstResult = resolve({ signal: owner.signal }).catch((error: unknown) => error);
         if (mode === "closed") {
           // Return without borrowing the pending result: the scope closes while
           // its finally still joins the physical attempt's settlement.
@@ -815,12 +811,6 @@ describe("worktree default-base preparation", () => {
           fetches: attempts,
           maxActiveRemote: 1,
         });
-        // Surviving preserve-only consumers never inherit the retired owner's
-        // permission to fast-forward the source checkout.
-        expect(forwards).toBe(mode === "follower" ? 1 : 0);
-        expect(await git(repo, "rev-parse", "main")).toBe(
-          mode === "follower" ? remoteHead : localHead,
-        );
       } finally {
         release.resolve();
         releaseLate.resolve();
@@ -950,7 +940,10 @@ describe("managed worktree creation groups", () => {
         });
         expect(await head(explicit.path)).toBe(originalHead);
       }
-      expect(remoteCommands).toEqual(["remote"]);
+      // The explicit branch checks for origin before asking it for the branch tip.
+      expect(remoteCommands).toEqual(
+        checkout === "inherited origin options" ? ["remote", "remote"] : ["remote"],
+      );
     },
   );
 
@@ -980,35 +973,6 @@ describe("managed worktree creation groups", () => {
       expect(await head(created.path)).toBe(expectedHead);
     },
   );
-
-  it("shares one dirty local-default decision across a burst of twenty creates", async () => {
-    const localHead = await head(repo);
-    const remoteHead = await advanceRemote();
-    await fs.writeFile(path.join(repo, "README.md"), "local work\n");
-    joinAllocations(20);
-    const reads = observeReads();
-    const enqueue = gitExec.enqueueGitRefMutation;
-    const failures: unknown[] = [];
-    vi.spyOn(gitExec, "enqueueGitRefMutation").mockImplementation(async (...args) => {
-      try {
-        return await enqueue(...args);
-      } catch (error) {
-        failures.push(error);
-        throw error;
-      }
-    });
-
-    const records = await Promise.all(
-      Array.from({ length: 20 }, (_, index) => create(`burst-${index}`)),
-    );
-
-    expect(new Set(records.map((record) => record.baseRef))).toEqual(new Set(["origin/main"]));
-    expect(await head(repo)).toBe(localHead);
-    expect(await git(repo, "rev-parse", "origin/main")).toBe(remoteHead);
-    expect(await fs.readFile(path.join(repo, "README.md"), "utf8")).toBe("local work\n");
-    expect(failures).toEqual([]);
-    expect(reads).toEqual({ discoveries: 1, fetches: 1, statusReads: 1 });
-  });
 
   it("shares a prepared default past fetch settlement", async ({ signal }) => {
     const now = Date.now();

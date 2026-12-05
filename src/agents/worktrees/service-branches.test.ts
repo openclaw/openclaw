@@ -16,7 +16,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
-import { InvalidWorktreeBaseRefError, resolveWorktreeBase } from "./base-ref.js";
+import { InvalidWorktreeBaseRefError } from "./base-ref.js";
 import { readRepositoryBranches } from "./branches.runtime.js";
 import {
   createWorktreeCapacityStatfs,
@@ -58,136 +58,40 @@ describe("ManagedWorktreeService branch discovery", () => {
     await fs.rm(root, { recursive: true, force: true });
   });
 
-  it.each([
-    { offline: false, dirty: false, switching: false },
-    { offline: true, dirty: false, switching: false },
-    { offline: false, dirty: true, switching: false },
-    { offline: true, dirty: true, switching: false },
-    { offline: false, dirty: false, switching: true },
-  ])(
-    "uses the remote default and only advances clean local main ($offline, $dirty, switching: $switching)",
-    async ({ offline, dirty, switching }) => {
+  it.each([false, true])(
+    "starts explicit and default branch bases at origin's tip, not a stale local branch (offline: %s)",
+    async (offline) => {
       const localHead = await git(repo, "rev-parse", "HEAD");
-      await fs.writeFile(path.join(repo, "README.md"), "remote update\n");
-      await git(repo, "add", "README.md");
-      const remoteTree = await git(repo, "write-tree");
-      await fs.writeFile(path.join(repo, "README.md"), "base\n");
-      await git(repo, "add", "README.md");
-      const remoteHead = await createChildCommit(remoteTree);
+      const remoteHead = await createChildCommit();
       const remote = await createRemote();
       await git(repo, "fetch", "origin");
       await git(repo, "remote", "set-head", "origin", "-a");
+      // Origin moves on; nothing advances the local main branch.
       await git(remote, "update-ref", "refs/heads/main", remoteHead, localHead);
-
-      const explicit = await service.create({
-        repoRoot: repo,
-        name: "local-base",
-        baseRef: "main",
-      });
-      expect(await git(explicit.path, "rev-parse", "HEAD")).toBe(localHead);
-      expect(await git(repo, "rev-parse", "origin/main")).toBe(localHead);
-
       if (offline) {
-        // A project refresh has fetched new refs, but the worktree fetch cannot reach origin.
+        // An earlier refresh fetched the tip, but origin is unreachable now.
         await git(repo, "fetch", "origin");
         await git(repo, "remote", "set-url", "origin", path.join(root, "unavailable.git"));
       }
-
-      if (!offline && !dirty) {
-        // Background template prewarming selects the remote base without moving local main.
-        expect((await resolveWorktreeBase(repo)).commit).toBe(remoteHead);
-        expect(await git(repo, "rev-parse", "main")).toBe(localHead);
-      }
-      if (dirty) {
-        await fs.writeFile(path.join(repo, "README.md"), "local work\n");
-      }
-      let switched = false;
-      if (switching) {
-        await git(repo, "branch", "feature");
-        const readDirectory = fs.readdir;
-        vi.spyOn(fs, "readdir").mockImplementation(async (...args) => {
-          const entries = await readDirectory(...args);
-          if (!switched && args[0] === path.join(repo, ".git", "worktrees")) {
-            switched = true;
-            await git(repo, "switch", "feature");
-          }
-          return entries;
-        });
-      }
       const logs = createWarnLogCapture("worktree-base-fetch");
       try {
-        const defaultBase = await service.create({ repoRoot: repo, name: "remote-base" });
-        expect(defaultBase.baseRef).toBe("origin/main");
-        expect(await git(defaultBase.path, "rev-parse", "HEAD")).toBe(remoteHead);
-        expect(await fs.readFile(path.join(defaultBase.path, "README.md"), "utf8")).toBe(
-          "remote update\n",
-        );
-        if (switching) {
-          expect(switched).toBe(true);
-          expect(
-            await git(repo, "rev-parse", "feature"),
-            "source branch must not be advanced",
-          ).toBe(localHead);
+        for (const baseRef of ["main", "origin/main", undefined]) {
+          const created = await service.create({
+            repoRoot: repo,
+            name: `base-${baseRef?.replace("/", "-") ?? "default"}`,
+            baseRef,
+          });
+          expect(created.baseRef).toBe(baseRef ?? "origin/main");
+          expect(await git(created.path, "rev-parse", "HEAD"), baseRef).toBe(remoteHead);
         }
-        expect(await git(repo, "rev-parse", "main")).toBe(
-          dirty || switching ? localHead : remoteHead,
-        );
-        expect(await fs.readFile(path.join(repo, "README.md"), "utf8")).toBe(
-          dirty ? "local work\n" : switching ? "base\n" : "remote update\n",
-        );
+        expect(await git(repo, "rev-parse", "main")).toBe(localHead);
         if (offline) {
           const warning = await logs.findText("worktree base origin/main");
-          expect(warning).toContain(remoteHead);
-          expect(warning).toContain("commit age");
           expect(warning).toContain("fetch failed");
           expect(warning).toContain("unavailable.git");
         }
       } finally {
         logs.cleanup();
-      }
-    },
-  );
-
-  it.each(["idle", "unreadable", "dirty"])(
-    "checks linked reservations only for eligible checkouts (%s)",
-    async (kind) => {
-      const localHead = await git(repo, "rev-parse", "HEAD");
-      const remoteHead = await createChildCommit();
-      await createRemote(remoteHead);
-      const linked = path.join(root, "idle-linked");
-      await git(repo, "worktree", "add", "--detach", linked);
-      const gitDir = await git(linked, "rev-parse", "--absolute-git-dir");
-      if (kind === "unreadable") {
-        // A directory produces EISDIR, which must not be treated as an absent reservation.
-        await fs.mkdir(path.join(gitDir, "BISECT_START"));
-      }
-      if (kind === "dirty") {
-        await fs.writeFile(path.join(repo, "README.md"), "local work\n");
-      }
-      const directories = vi.spyOn(fs, "readdir");
-      const reads = vi.spyOn(fs, "readFile");
-      const selected = await resolveWorktreeBase(
-        repo,
-        undefined,
-        undefined,
-        undefined,
-        "fast-forward",
-      );
-      expect(selected.commit).toBe(remoteHead);
-      expect(await git(repo, "rev-parse", "main")).toBe(kind === "idle" ? remoteHead : localHead);
-      if (kind === "unreadable") {
-        expect(selected.warning).toContain("Git worktree operation state could not be checked");
-      } else if (kind === "dirty") {
-        expect(directories.mock.calls.map(([directory]) => directory)).not.toContain(
-          path.dirname(gitDir),
-        );
-      } else {
-        expect(selected.warning).toBeUndefined();
-        expect(
-          reads.mock.calls.filter(
-            ([file]) => typeof file === "string" && file.startsWith(`${gitDir}${path.sep}`),
-          ),
-        ).toHaveLength(0);
       }
     },
   );
@@ -244,165 +148,6 @@ describe("ManagedWorktreeService branch discovery", () => {
       logs.cleanup();
     }
   });
-
-  it("preserves ignored local data when the remote starts tracking its path", async () => {
-    await fs.writeFile(path.join(repo, ".gitignore"), "local.txt\n");
-    await git(repo, "add", ".gitignore");
-    await git(repo, "commit", "-m", "ignore local data");
-    const localHead = await git(repo, "rev-parse", "HEAD");
-    await fs.writeFile(path.join(repo, "local.txt"), "remote content\n");
-    await git(repo, "add", "-f", "local.txt");
-    const tree = await git(repo, "write-tree");
-    await git(repo, "rm", "--cached", "local.txt");
-    await fs.writeFile(path.join(repo, "local.txt"), "local data\n");
-    const remoteHead = await createChildCommit(tree, "track local path");
-    await createRemote(remoteHead);
-    const logs = createWarnLogCapture("worktree-base-ignored");
-    try {
-      const created = await service.create({ repoRoot: repo, name: "remote-data" });
-      expect(await git(created.path, "rev-parse", "HEAD")).toBe(remoteHead);
-      expect(await git(repo, "rev-parse", "HEAD")).toBe(localHead);
-      expect(await fs.readFile(path.join(repo, "local.txt"), "utf8")).toBe("local data\n");
-      expect(await logs.findText("git fast-forward local default")).toContain("local.txt");
-    } finally {
-      logs.cleanup();
-    }
-  });
-
-  it.each(["unavailable", "shared-dirty"])(
-    "preserves local main held by a %s checkout",
-    async (kind) => {
-      const localHead = await git(repo, "rev-parse", "HEAD");
-      const remoteHead = await createChildCommit();
-      await createRemote(remoteHead);
-      const linked = path.join(root, "linked");
-      if (kind === "unavailable") {
-        await git(repo, "switch", "-c", "feature");
-        await git(repo, "worktree", "add", linked, "main");
-        await git(repo, "worktree", "lock", linked);
-        await fs.rm(linked, { recursive: true, force: true });
-      } else {
-        await git(repo, "worktree", "add", "--force", linked, "main");
-        await fs.writeFile(path.join(linked, "README.md"), "local work\n");
-      }
-
-      const created = await service.create({ repoRoot: repo, name: "remote-default" });
-      expect(await git(created.path, "rev-parse", "HEAD")).toBe(remoteHead);
-      expect(await git(repo, "rev-parse", "main")).toBe(localHead);
-      if (kind === "shared-dirty") {
-        expect(await git(linked, "rev-parse", "HEAD")).toBe(localHead);
-        expect(await fs.readFile(path.join(linked, "README.md"), "utf8")).toBe("local work\n");
-      }
-    },
-  );
-
-  it.each(["primary", "main", "apply", "unrelated", "update-refs", "attached-update-refs"])(
-    "only retains the default branch reserved by a rebase (%s)",
-    async (kind) => {
-      const linked = kind !== "primary";
-      await git(repo, "switch", "-c", "onto");
-      await fs.writeFile(path.join(repo, "README.md"), "onto change\n");
-      await git(repo, "add", "README.md");
-      await git(repo, "commit", "-m", "onto change");
-      await git(repo, "switch", "main");
-      await fs.writeFile(path.join(repo, "README.md"), "local change\n");
-      await git(repo, "add", "README.md");
-      await git(repo, "commit", "-m", "local change");
-      const localHead = await git(repo, "rev-parse", "HEAD");
-      const remoteHead = await createChildCommit();
-      await createRemote(remoteHead);
-      const rebasing = linked ? path.join(root, "rebasing") : repo;
-      if (linked) {
-        await git(repo, "worktree", "add", "--force", rebasing, "main");
-        if (kind !== "main" && kind !== "apply") {
-          await git(rebasing, "switch", "-c", "topic");
-        }
-      }
-      const updateRefs = kind.endsWith("update-refs");
-      if (updateRefs) {
-        // Git excludes checked-out branches when preparing its update-refs list.
-        await git(repo, "switch", "onto");
-        await fs.writeFile(path.join(rebasing, "topic.txt"), "topic\n");
-        await git(rebasing, "add", "topic.txt");
-        await git(rebasing, "commit", "-m", "topic tip");
-      }
-      await expect(
-        git(
-          rebasing,
-          "-c",
-          "sequence.editor=true",
-          "rebase",
-          kind === "apply" ? "--apply" : "--interactive",
-          ...(updateRefs ? ["--update-refs"] : []),
-          "onto",
-        ),
-      ).rejects.toMatchObject({ code: 1 });
-      if (updateRefs) {
-        const gitDir = await git(rebasing, "rev-parse", "--absolute-git-dir");
-        expect(
-          await fs.readFile(path.join(gitDir, "rebase-merge", "update-refs"), "utf8"),
-        ).toContain("refs/heads/main\n");
-        await git(repo, "switch", "--ignore-other-worktrees", "main");
-        if (kind === "attached-update-refs") {
-          // A rebase exec or an operator can reattach HEAD while the rebase remains paused.
-          await git(rebasing, "symbolic-ref", "HEAD", "refs/heads/topic");
-        }
-      }
-      const pausedHead = await git(rebasing, "rev-parse", "HEAD");
-      const pausedStatus = await git(rebasing, "status", "--porcelain");
-      expect(pausedStatus).toContain("UU README.md");
-
-      const logs = createWarnLogCapture("worktree-base-busy");
-      try {
-        const created = await service.create({ repoRoot: repo, name: "during-rebase" });
-        expect(await git(created.path, "rev-parse", "HEAD")).toBe(remoteHead);
-        expect(await git(repo, "rev-parse", "main")).toBe(
-          kind === "unrelated" ? remoteHead : localHead,
-        );
-        expect(await git(rebasing, "rev-parse", "HEAD")).toBe(pausedHead);
-        expect(await git(rebasing, "status", "--porcelain")).toBe(pausedStatus);
-        if (linked && kind !== "unrelated") {
-          expect(await logs.findText("Local default retained")).toContain("reserving it");
-        }
-      } finally {
-        logs.cleanup();
-      }
-    },
-  );
-
-  it.each(["main", "topic"])(
-    "only retains the branch reserved by a linked bisect (%s)",
-    async (branch) => {
-      const good = await git(repo, "rev-parse", "HEAD");
-      await git(repo, "commit", "--allow-empty", "-m", "middle");
-      await git(repo, "commit", "--allow-empty", "-m", "bad");
-      const localHead = await git(repo, "rev-parse", "HEAD");
-      const remoteHead = await createChildCommit();
-      await createRemote(remoteHead);
-      const linked = path.join(root, "bisecting");
-      if (branch === "topic") {
-        await git(repo, "branch", "topic");
-      }
-      await git(repo, "worktree", "add", "--force", linked, branch);
-      await git(linked, "bisect", "start", localHead, good);
-      const pausedHead = await git(linked, "rev-parse", "HEAD");
-      const selected = await resolveWorktreeBase(
-        repo,
-        undefined,
-        undefined,
-        undefined,
-        "fast-forward",
-      );
-      expect(selected.commit).toBe(remoteHead);
-      expect(await git(repo, "rev-parse", "main")).toBe(branch === "main" ? localHead : remoteHead);
-      expect(await git(linked, "rev-parse", "HEAD")).toBe(pausedHead);
-      if (branch === "main") {
-        expect(selected.warning).toContain("Local default retained");
-      } else {
-        expect(selected.warning).toBeUndefined();
-      }
-    },
-  );
 
   it("reports Git, plain-directory, and unavailable repository status", async () => {
     const nested = path.join(repo, "packages", "app");

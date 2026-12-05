@@ -221,7 +221,7 @@ it.each([
   },
 );
 
-it("fast-forwards the source default without executing clean or smudge filters", async () => {
+it("creates from a fetched source default without executing clean or smudge filters", async () => {
   await git(repo, "add", ".openclaw");
   await git(repo, "commit", "-qm", "source setup");
   await fs.writeFile(path.join(repo, "README.md"), "remote update\n");
@@ -230,8 +230,11 @@ it("fast-forwards the source default without executing clean or smudge filters",
   await fs.writeFile(path.join(repo, "README.md"), "base\n");
   await git(repo, "add", "README.md");
   const commit = await git(repo, "commit-tree", tree, "-p", "HEAD", "-m", "remote update");
-  await git(repo, "push", "origin", `${commit}:refs/heads/main`);
-  await git(path.join(root, "remote.git"), "symbolic-ref", "HEAD", "refs/heads/main");
+  const remote = path.join(root, "remote.git");
+  await git(repo, "branch", "remote-update", commit);
+  await git(remote, "fetch", repo, "+refs/heads/remote-update:refs/heads/main");
+  await git(repo, "branch", "-D", "remote-update");
+  await git(remote, "symbolic-ref", "HEAD", "refs/heads/main");
   await configure("repository", "clean", repo);
   await configure("repository", "smudge", repo);
   // Force status to examine file contents instead of reusing its index stat cache.
@@ -246,8 +249,7 @@ it("fast-forwards the source default without executing clean or smudge filters",
     provisionIgnoredFiles: false,
   });
 
-  expect(await git(repo, "rev-parse", "HEAD")).toBe(commit);
-  expect(await fs.readFile(path.join(repo, "README.md"), "utf8")).toBe("remote update\n");
+  expect(await git(created.path, "rev-parse", "HEAD")).toBe(commit);
   expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("remote update\n");
   await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
 });

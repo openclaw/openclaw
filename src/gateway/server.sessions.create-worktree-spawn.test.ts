@@ -348,6 +348,47 @@ test.each([
   },
 );
 
+test("visible worktree spawns start a named branch at origin's tip and keep the parent's project", async () => {
+  const project = await registerProjectRegistry({ path: repository });
+  const parent = await createSession({ ...parentCreateParams, projectId: project.id });
+  expect(parent.entry.projectId).toBe(project.id);
+  const localMain = (await git("rev-parse", "main")).stdout.trim();
+  // Origin moves on; nothing advances the clone's local main branch.
+  const origin = (...args: string[]) =>
+    execFileAsync("git", ["-C", `${repository}.git`, ...args]).then(({ stdout }) => stdout.trim());
+  const remoteHead = await origin(
+    ...["-c", "user.name=Test", "-c", "user.email=test@example.invalid"],
+    ...["commit-tree", "main^{tree}", "-p", "main", "-m", "remote update"],
+  );
+  await origin("update-ref", "refs/heads/main", remoteHead);
+  const { context, spawn } = await createVisibleSpawnTool();
+  mockDispatch();
+  let childKey: string | undefined;
+  try {
+    const result = await spawn({
+      label: "Fresh child",
+      worktree: true,
+      worktreeName: "fresh-child",
+      worktreeBaseRef: "main",
+    });
+    expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
+    if (isRecord(result.details) && typeof result.details.childSessionKey === "string") {
+      childKey = result.details.childSessionKey;
+    }
+    await settleWorkspaceRuns(context, storePath, childKey!);
+    const child = readEntry(childKey!);
+    expect(child?.projectId).toBe(project.id);
+    const childHead = await execFileAsync("git", ["-C", child!.spawnedCwd!, "rev-parse", "HEAD"]);
+    expect(childHead.stdout.trim()).toBe(remoteHead);
+    expect((await git("rev-parse", "main")).stdout.trim()).toBe(localMain);
+  } finally {
+    if (childKey) {
+      await settleWorkspaceRuns(context, storePath, childKey, true);
+    }
+    dispatchInboundMessageMock.mockReset();
+  }
+});
+
 test("worktree spawns inherit the managed parent when the default workspace is unavailable", async () => {
   const { entry: parent } = await createManagedProjectParent(true);
   const defaultWorkspace = path.join(state.root, "non-git-workspace");

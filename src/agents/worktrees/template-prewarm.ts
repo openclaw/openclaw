@@ -76,7 +76,6 @@ export async function prewarmRecentManagedTemplates(params: {
           undefined,
           params.signal,
           commitGuard,
-          "preserve",
           true,
         );
         discovering = false;

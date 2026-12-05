@@ -63,52 +63,18 @@ export async function fetchRemoteDefault(
       `Remote default branch is unavailable. Repair origin or choose an explicit worktree base ref. ${redactSensitiveText(warnings.join("\n"))}`,
     );
   }
-  let remoteRef = `refs/remotes/origin/${branch}`;
-  const cachedObject =
-    advertisedCommit &&
-    (await requireGit(
-      repoRoot,
-      ["-c", "core.commitGraph=false", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
-      { ...options, input: `${remoteRef}\n` },
-    ));
-  const cachedCommit = cachedObject && /^([a-f0-9]{40,64}) commit$/u.exec(cachedObject)?.[1];
-  // A matching advertised tip skips fetch; hydration still checks the captured commit.
-  let fetchSucceeded = advertisedCommit !== undefined && advertisedCommit === cachedCommit;
-  if (!fetchSucceeded) {
-    const args = [
-      "fetch",
-      "--no-auto-maintenance",
-      "--no-recurse-submodules",
-      "--no-tags",
-      "--refmap=",
-      ...(transport?.filter ? [`--filter=${transport.filter}`] : []),
-      ...(cachedCommit ? [`--negotiation-tip=${cachedCommit}`] : []),
-      remote,
-      `+refs/heads/${branch}:${remoteRef}`,
-    ];
-    const fetchOptions = { ...options, timeoutMs: 60_000 };
-    const fetched = await fetchDefaultWithIsolatedRefs(
-      repoRoot,
-      remoteRef,
-      cachedCommit,
-      args,
-      fetchOptions,
-      transportRoot,
-    );
-    if (fetched.cleanup === "uncertain") {
-      throw new CommandProcessCleanupError();
-    }
-    if (options.signal?.aborted) {
-      requireGitCommandOutput("git fetch origin default branch", fetched);
-      options.signal.throwIfAborted();
-    }
-    fetchSucceeded = fetched.termination === "exit" && fetched.code === 0;
-    if (!fetchSucceeded) {
-      warnings.push(commandError("git fetch origin default branch", fetched).message);
-      branch = cachedBranch ?? branch;
-      remoteRef = `refs/remotes/origin/${branch}`;
-    }
+  const refreshed = await refreshOriginBranch(
+    repoRoot,
+    options,
+    branch,
+    advertisedCommit,
+    transport,
+  );
+  if (refreshed.warning) {
+    warnings.push(refreshed.warning);
+    branch = cachedBranch ?? branch;
   }
+  const remoteRef = `refs/remotes/origin/${branch}`;
   const verified = await runGit(
     repoRoot,
     ["rev-parse", "--verify", `${remoteRef}^{commit}`],
@@ -126,7 +92,7 @@ export async function fetchRemoteDefault(
       `Remote default ${remoteRef} is unavailable. Repair origin or choose an explicit worktree base ref. ${redactSensitiveText(warnings.join("\n"))}`,
     );
   }
-  if (fetchSucceeded && advertisedBranch && cachedBranch !== branch) {
+  if (!refreshed.warning && advertisedBranch && cachedBranch !== branch) {
     await requireGit(repoRoot, ["symbolic-ref", "refs/remotes/origin/HEAD", remoteRef], options);
   }
   return {
@@ -134,9 +100,113 @@ export async function fetchRemoteDefault(
     commit: requireGitCommandOutput("git rev-parse remote default", verified).trim(),
     gitOperand: remoteRef,
     recordRef: `origin/${branch}`,
-    fetchSucceeded,
+    fetchSucceeded: !refreshed.warning,
     ...(warnings.length ? { warning: redactSensitiveText(warnings.join("\n")) } : {}),
   };
+}
+
+/** Resolve a named branch at origin's current tip; undefined when origin has no such branch. */
+export async function fetchRemoteBranch(
+  repoRoot: string,
+  options: NonNullable<Parameters<typeof runGit>[2]>,
+  branch: string,
+): Promise<ResolvedWorktreeBase | undefined> {
+  const remoteRef = `refs/remotes/origin/${branch}`;
+  const advertised = await runGit(repoRoot, ["ls-remote", "origin", `refs/heads/${branch}`], {
+    ...options,
+    timeoutMs: 30_000,
+  });
+  if (advertised.cleanup === "uncertain") {
+    throw new CommandProcessCleanupError();
+  }
+  if (options.signal?.aborted) {
+    requireGitCommandOutput("git ls-remote origin branch", advertised);
+    options.signal.throwIfAborted();
+  }
+  let refreshed: { warning?: string };
+  if (advertised.termination === "exit" && advertised.code === 0) {
+    const advertisedCommit = advertised.stdout
+      .split("\n")
+      .map((line) => line.trimEnd().split("\t"))
+      .find(([, ref]) => ref === `refs/heads/${branch}`)?.[0];
+    if (!advertisedCommit) {
+      return undefined;
+    }
+    refreshed = await refreshOriginBranch(repoRoot, options, branch, advertisedCommit);
+  } else {
+    refreshed = { warning: commandError("git ls-remote origin branch", advertised).message };
+  }
+  // An unreachable origin leaves its last fetched tip, which is still newer than any local branch.
+  const verified = await runGit(
+    repoRoot,
+    ["rev-parse", "--verify", `${remoteRef}^{commit}`],
+    options,
+  );
+  if (verified.cleanup === "uncertain") {
+    throw new CommandProcessCleanupError();
+  }
+  options.signal?.throwIfAborted();
+  if (verified.termination !== "exit" || verified.code !== 0) {
+    return undefined;
+  }
+  return {
+    commit: verified.stdout.trim(),
+    gitOperand: remoteRef,
+    recordRef: `origin/${branch}`,
+    fetchSucceeded: !refreshed.warning,
+    ...(refreshed.warning ? { warning: redactSensitiveText(refreshed.warning) } : {}),
+  };
+}
+
+/** Advance origin's remote-tracking ref for one branch, skipping the fetch when it is current. */
+async function refreshOriginBranch(
+  repoRoot: string,
+  options: NonNullable<Parameters<typeof runGit>[2]>,
+  branch: string,
+  advertisedCommit: string | undefined,
+  transport?: { cwd: string; remote: string; filter?: string },
+): Promise<{ warning?: string }> {
+  const remoteRef = `refs/remotes/origin/${branch}`;
+  const cachedObject =
+    advertisedCommit &&
+    (await requireGit(
+      repoRoot,
+      ["-c", "core.commitGraph=false", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+      { ...options, input: `${remoteRef}\n` },
+    ));
+  const cachedCommit = cachedObject && /^([a-f0-9]{40,64}) commit$/u.exec(cachedObject)?.[1];
+  // A matching advertised tip skips fetch; hydration still checks the captured commit.
+  if (advertisedCommit !== undefined && advertisedCommit === cachedCommit) {
+    return {};
+  }
+  const fetched = await fetchDefaultWithIsolatedRefs(
+    repoRoot,
+    remoteRef,
+    cachedCommit,
+    [
+      "fetch",
+      "--no-auto-maintenance",
+      "--no-recurse-submodules",
+      "--no-tags",
+      "--refmap=",
+      ...(transport?.filter ? [`--filter=${transport.filter}`] : []),
+      ...(cachedCommit ? [`--negotiation-tip=${cachedCommit}`] : []),
+      transport?.remote ?? "origin",
+      `+refs/heads/${branch}:${remoteRef}`,
+    ],
+    { ...options, timeoutMs: 60_000 },
+    transport?.cwd ?? repoRoot,
+  );
+  if (fetched.cleanup === "uncertain") {
+    throw new CommandProcessCleanupError();
+  }
+  if (options.signal?.aborted) {
+    requireGitCommandOutput("git fetch origin branch", fetched);
+    options.signal.throwIfAborted();
+  }
+  return fetched.termination === "exit" && fetched.code === 0
+    ? {}
+    : { warning: commandError("git fetch origin default branch", fetched).message };
 }
 
 /** Keep the selected transport policy, publishing through the source ref owner. */
