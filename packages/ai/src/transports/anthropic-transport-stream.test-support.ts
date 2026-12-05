@@ -86,7 +86,10 @@ export function installAnthropicTransportTestHost(params: {
   );
 }
 
-export function createAnthropicTransportTestHostFixture() {
+export function createAnthropicTransportTestHostFixture(): {
+  guardedFetchMock: Mock;
+  registerHooks: () => void;
+} {
   const buildModelFetch = vi.fn();
   const guardedFetchMock = vi.fn();
   const coreTransportHost = getAiTransportHost();
