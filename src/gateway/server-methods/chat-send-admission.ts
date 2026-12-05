@@ -34,7 +34,10 @@ import {
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
 import type { DedupeEntry } from "../server-shared.js";
-import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
+import {
+  assertExpectedLeafActive,
+  restoreColdChatSendActivePath,
+} from "./chat-send-active-leaf.js";
 import {
   createAdmittedChatSendCleanup,
   finishAbortedChatSend as publishAbortedChatSend,
@@ -446,25 +449,49 @@ export async function admitChatSend(
     releaseCapturedOperator = capturedOperator.release;
     const acp = await prepareChatSendAcpMetadata(params);
     admissionPhase?.mark("detail.admission.lifecycle_prepare");
-    gatewayWorkAdmission = await beginSessionEffect({
-      agentId,
-      sourceInput: admittedRunAbort.entry?.input,
-      isSettling: () => admittedRunAbort.entry?.adapter.terminalOutcomeObserved === true,
-      target: sessionTarget,
-      storeWriterIdentities: [sessionKey, session.sessionTarget.storeKey],
-      assertAllowed: () => {
-        params.assertCurrent?.();
-        assertSessionTargetCurrent();
-        assertChatSendExclusiveAdmission(request, session);
-      },
-      revalidateAllowed: async () => {
-        admissionPhase?.finish();
-        using _ = diagnostics?.scope("detail.admission.revalidate");
-        return await commitChatWorkAdmission(acp);
-      },
-      onInterrupt: (reason) => {
-        admittedRunAbort.controller.abort(reason);
-      },
+    const assertAllowed = () => {
+      params.assertCurrent?.();
+      assertSessionTargetCurrent();
+      assertChatSendExclusiveAdmission(request, session);
+    };
+    const acquire = () =>
+      beginSessionEffect({
+        agentId,
+        sourceInput: admittedRunAbort.entry?.input,
+        isSettling: () => admittedRunAbort.entry?.adapter.terminalOutcomeObserved === true,
+        target: sessionTarget,
+        storeWriterIdentities: [sessionKey, session.sessionTarget.storeKey],
+        assertAllowed,
+        revalidateAllowed: async () => {
+          admissionPhase?.finish();
+          using _ = diagnostics?.scope("detail.admission.revalidate");
+          return await commitChatWorkAdmission(acp);
+        },
+        onInterrupt: (reason) => {
+          admittedRunAbort.controller.abort(reason);
+        },
+      });
+    gatewayWorkAdmission = await acquire().catch(async (error: unknown) => {
+      if (p.queueMode === "steer") {
+        throw error;
+      }
+      await restoreColdChatSendActivePath(
+        error,
+        session,
+        () => {
+          assertAllowed();
+          const closed = readSessionControllerAdmissionError({ target: sessionTarget });
+          if (closed) {
+            throw closed;
+          }
+          if (!isPendingReservationCurrent()) {
+            admittedRunAbort.controller.signal.throwIfAborted();
+            throw error;
+          }
+        },
+        admittedRunAbort.controller.signal,
+      );
+      return acquire();
     });
     if ((runtimeGoal || request.activeSteer) && !capturedOperator.authority) {
       throw new Error("This input requires a current authenticated operator request.");
