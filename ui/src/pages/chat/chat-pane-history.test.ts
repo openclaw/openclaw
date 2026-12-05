@@ -847,7 +847,7 @@ it("keeps a cursor reset across failed hydration until authoritative retry commi
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]);
   expect(pane.historyAutoLoadBlocked).toBe(true);
   expect(pane.history.olderError?.message).toBe(
-    "History refreshed before this page loaded. Try again.",
+    "Loading earlier messages was interrupted. Try again.",
   );
   await loadChatHistory(state);
 
