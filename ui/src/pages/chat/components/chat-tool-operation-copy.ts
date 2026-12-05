@@ -12,22 +12,17 @@ import { registerChatToolOperationsEnglish } from "../../../i18n/locales/en-chat
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { toolOperationLabel } from "./chat-tool-row-presentation.ts";
 
 registerEnglishCatalog(registerChatToolOperationsEnglish);
+
+export const resolveToolOperationLabel = toolOperationLabel.bind(null, catalogToolOperation);
 
 const catalog: Readonly<Record<string, object>> =
   registerChatToolOperationsEnglish.catalog.chat.toolCards.operationLabels;
 
-/** A prepared history row may keep the tool's identity but no recorded action. */
-export function preparedAutomationLabel(
-  name: string | undefined,
-  title: string,
-): string | undefined {
-  const normalizedTitle = title.trim().toLowerCase();
-  return name?.trim().toLowerCase() === AUTOMATIONS_TOOL_NAME &&
-    (!normalizedTitle || normalizedTitle === AUTOMATIONS_TOOL_NAME)
-    ? t("chat.toolCards.operationLabels.automations.default.action")
-    : undefined;
+export function defaultAutomationLabel() {
+  return t("chat.toolCards.operationLabels.automations.default.action");
 }
 
 function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined {
