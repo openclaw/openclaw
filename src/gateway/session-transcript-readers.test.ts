@@ -27,6 +27,7 @@ import {
   readSessionMessagesWithSourceAsync as readSource,
 } from "./session-transcript-readers.js";
 import * as readers from "./session-transcript-readers.js";
+import { MAX_TRANSCRIPT_PARSE_LINE_BYTES } from "./session-transcript-record-parser.js";
 import { readLatestSessionUsageFromTranscriptAsync as readUsage } from "./session-transcript-usage.js";
 
 describe("session transcript reader facade", () => {
@@ -624,6 +625,51 @@ describe("session transcript reader facade", () => {
       ).toBe(false);
     },
   );
+
+  // The archive half of #201645: an oversized archived row keeps its transport correlation so a
+  // client can still match the channel message it sent. This drives the real archived reader
+  // rather than the parser directly, so the recovery is proven at the boundary that serves it.
+  test.each([
+    { label: "metadata transport", nested: false },
+    { label: "nested lookalike before the metadata", nested: true },
+  ])("keeps transport correlation on an oversized archived row ($label)", async ({ nested }) => {
+    const sessionId = `reader-archive-transport-${nested ? "nested" : "plain"}`;
+    const sessionFile = fixture.path(`${sessionId}.jsonl`);
+    const scope = { ...scopeFor(sessionId), sessionFile };
+    const archivePath = `${sessionFile}.reset.2026-07-12T18-00-00.000Z.zst`;
+    const transport = { channel: "slack", messageId: "1793736900.000001" };
+    const huge = "x".repeat(MAX_TRANSCRIPT_PARSE_LINE_BYTES * 2);
+    const oversizedRow = {
+      type: "message",
+      id: "huge",
+      parentId: null,
+      timestamp: "2026-07-12T17:59:00.000Z",
+      message: {
+        role: "user",
+        content: nested
+          ? [
+              {
+                type: "tool_result",
+                __openclaw: { transport: { channel: "wrong", messageId: "wrong" } },
+              },
+              { type: "text", text: huge },
+            ]
+          : huge,
+        __openclaw: { transport },
+      },
+    };
+    const plaintext = `${JSON.stringify({ type: "session", id: sessionId })}\n${JSON.stringify(oversizedRow)}\n`;
+    fs.writeFileSync(archivePath, zstdCompressSync(Buffer.from(plaintext)));
+
+    const recent = await new ArchivedTranscriptReader(scope).readRecentWithStats({
+      maxMessages: 1,
+    });
+    expect(recent.messages).toMatchObject([{ __openclaw: { transport } }]);
+    // The placeholder is still the bounded stand-in, not the 512 KiB payload.
+    expect(Buffer.byteLength(JSON.stringify(recent.messages))).toBeLessThan(
+      MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES,
+    );
+  });
 
   test.each(["artifact", "sqlite"] as const)(
     "reads usage from %s storage with a placeholder store path",

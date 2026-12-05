@@ -1,7 +1,7 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
-import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
+import { jsonStringByteLengthUpToLimit, jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { TRANSCRIPT_OVERSIZED_MESSAGE_PLACEHOLDER } from "../sessions/transcript-display-row.js";
 
 export type TranscriptRecord = {
@@ -27,6 +27,16 @@ const TRANSCRIPT_STRING_FIELD_REGEXES = {
 };
 const TRANSCRIPT_PARENT_ID_NULL_RE = /"parentId"\s*:\s*null/;
 const TRANSCRIPT_TIMESTAMP_NUMBER_RE = /"timestamp"\s*:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/;
+// Transport correlation lives in `message.__openclaw.transport` as a flat object. A structured
+// content part may carry its own "transport" or even its own "__openclaw" key, so the pair is
+// only accepted from a `transport` object that is a direct field of the record's `message`
+// object, and only its direct string fields are read.
+const TRANSCRIPT_TRANSPORT_FIELD_NAMES = ["channel", "messageId"] as const;
+// Two correlation ids share a small part of the charged placeholder budget; an id that large
+// is not an identity a client could match anyway.
+const TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES = 1024;
+const MAX_OVERSIZED_TRANSCRIPT_METADATA_CANDIDATES = 8;
+const MAX_TRANSCRIPT_SCAN_DEPTH = 64;
 
 function extractJsonStringFieldPrefix(
   prefix: string,
@@ -76,6 +86,173 @@ function extractJsonStringFieldSuffix(source: string, field: string): string | u
       continue;
     }
     return readNonBlankString(safeParseJson(`"${match[1]}"`));
+  }
+  return undefined;
+}
+
+/** A container being scanned; `pendingKey` is the field name awaiting its value. */
+type TranscriptScanFrame = {
+  readonly kind: "object" | "array";
+  pendingKey?: string;
+  /** The record's `message` object. */
+  message?: true;
+  /** The `message.__openclaw` object: its direct `transport` holds correlation ids. */
+  metadata?: true;
+  /** That `transport` object: its direct string fields are correlation ids. */
+  transport?: Record<string, string>;
+};
+
+/**
+ * Find the end of a JSON string token starting at `start` (the opening quote) and return the
+ * index just past the closing quote, so braces inside a string stay string content. The body is
+ * only scanned, never decoded: a payload-sized string is skipped without paying for its value.
+ */
+function scanJsonStringToken(source: string, start: number): number | undefined {
+  let index = start + 1;
+  while (index < source.length) {
+    const char = source.charAt(index);
+    if (char === "\\") {
+      index += 2;
+      continue;
+    }
+    if (char === '"') {
+      return index + 1;
+    }
+    index++;
+  }
+  return undefined;
+}
+
+/** Decode one string token whose bounds `scanJsonStringToken` already found. */
+function decodeJsonStringToken(source: string, start: number, end: number): string | undefined {
+  // Decode without a blank check: an empty `text` field must not abort the scan.
+  const value = safeParseJson(source.slice(start, end));
+  return typeof value === "string" ? value : undefined;
+}
+
+/** A raw token longer than this cannot decode to a bounded correlation id. */
+const MAX_TRANSCRIPT_SCAN_TOKEN_BYTES = TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES * 6 + 2;
+
+/** Skip whitespace and the object's `:`; returns the index of the value's first character. */
+function findValueToken(source: string, start: number): number | undefined {
+  let index = start;
+  while (index < source.length && /\s/.test(source.charAt(index))) {
+    index++;
+  }
+  if (source.charAt(index) !== ":") {
+    return undefined;
+  }
+  index++;
+  while (index < source.length && /\s/.test(source.charAt(index))) {
+    index++;
+  }
+  return index < source.length ? index : undefined;
+}
+
+/**
+ * Recover `message.__openclaw.transport` from a line too large to parse.
+ *
+ * The line is scanned as JSON with nesting and string boundaries tracked, so a structured
+ * content part cannot supply the pair through its own `transport` or `__openclaw` key: only a
+ * `transport` object that is a direct field of the record's `message.__openclaw` is read, and
+ * only its direct string fields. Braces inside a JSON string remain string content.
+ */
+function recoverOversizedTranscriptTransport(source: string): Record<string, string> | undefined {
+  const stack: TranscriptScanFrame[] = [];
+  let index = 0;
+  while (index < source.length) {
+    const char = source.charAt(index);
+    if (char === '"') {
+      const frame = stack.at(-1);
+      const tokenEnd = scanJsonStringToken(source, index);
+      if (tokenEnd === undefined) {
+        return undefined;
+      }
+      const tokenStart = index;
+      index = tokenEnd;
+      // A string inside an array is a value; inside an object it may be a field name.
+      if (!frame || frame.kind !== "object") {
+        continue;
+      }
+      const valueToken = findValueToken(source, tokenEnd);
+      if (valueToken === undefined) {
+        continue;
+      }
+      const valueChar = source.charAt(valueToken);
+      if (valueChar === "{" || valueChar === "[") {
+        const key = decodeJsonStringToken(source, tokenStart, tokenEnd);
+        if (key === undefined) {
+          return undefined;
+        }
+        frame.pendingKey = key;
+        index = valueToken;
+        continue;
+      }
+      // Only direct fields of the `transport` object carry correlation ids.
+      if (frame.transport && valueChar === '"') {
+        // Skip a payload-sized token before decoding: only a bounded raw body can carry an id.
+        if (tokenEnd - tokenStart > MAX_TRANSCRIPT_SCAN_TOKEN_BYTES) {
+          continue;
+        }
+        const field = decodeJsonStringToken(source, tokenStart, tokenEnd);
+        if (
+          field === undefined ||
+          !(TRANSCRIPT_TRANSPORT_FIELD_NAMES as readonly string[]).includes(field)
+        ) {
+          continue;
+        }
+        const idEnd = scanJsonStringToken(source, valueToken);
+        if (idEnd === undefined || idEnd - valueToken > MAX_TRANSCRIPT_SCAN_TOKEN_BYTES) {
+          continue;
+        }
+        const id = decodeJsonStringToken(source, valueToken, idEnd);
+        if (
+          id &&
+          jsonStringByteLengthUpToLimit(id, TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES) <=
+            TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES
+        ) {
+          // Charge the encoded form: escapes and surrogate pairs grow the written string.
+          frame.transport[field] = id;
+          index = idEnd;
+        }
+      }
+      continue;
+    }
+    if (char === "{" || char === "[") {
+      if (stack.length >= MAX_TRANSCRIPT_SCAN_DEPTH) {
+        return undefined;
+      }
+      const parent = stack.at(-1);
+      const key = parent?.kind === "object" ? parent.pendingKey : undefined;
+      if (parent?.kind === "object") {
+        parent.pendingKey = undefined;
+      }
+      const frame: TranscriptScanFrame = { kind: char === "{" ? "object" : "array" };
+      if (frame.kind === "object") {
+        if (key === "message" && stack.length === 1) {
+          frame.message = true;
+        } else if (key === "__openclaw" && parent?.message) {
+          frame.metadata = true;
+        } else if (key === "transport" && parent?.metadata) {
+          frame.transport = {};
+        }
+      }
+      stack.push(frame);
+      index++;
+      continue;
+    }
+    if (char === "}" || char === "]") {
+      const frame = stack.pop();
+      if (!frame) {
+        return undefined;
+      }
+      if (frame.transport && Object.keys(frame.transport).length > 0) {
+        return frame.transport;
+      }
+      index++;
+      continue;
+    }
+    index++;
   }
   return undefined;
 }
@@ -281,6 +458,10 @@ export function parseTranscriptRecord(line: string): TranscriptRecord | null {
   const idempotencyKey =
     extractJsonStringFieldPrefix(prefix, "idempotencyKey") ??
     extractJsonStringFieldSuffix(line, "idempotencyKey");
+  // The transport block sits in message metadata, so it may fall outside the prefix when a
+  // structured content payload precedes it; fall back to the bounded suffix scan.
+  const transport =
+    recoverOversizedTranscriptTransport(prefix) ?? recoverOversizedTranscriptTransport(line);
   const record: Record<string, unknown> = {
     ...(type ? { type } : {}),
     ...(id ? { id } : {}),
@@ -290,7 +471,11 @@ export function parseTranscriptRecord(line: string): TranscriptRecord | null {
       role,
       ...(idempotencyKey ? { idempotencyKey } : {}),
       content: [{ type: "text", text: TRANSCRIPT_OVERSIZED_MESSAGE_PLACEHOLDER }],
-      __openclaw: { truncated: true, reason: "oversized" },
+      __openclaw: {
+        truncated: true,
+        reason: "oversized",
+        ...(transport ? { transport } : {}),
+      },
     },
   };
   return {
