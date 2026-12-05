@@ -25,7 +25,7 @@ const enOpenClawIdDialogs = {
     approvalDenyUnconfirmed:
       "Could not confirm that the request was denied. Check its status before trying again.",
     approvalMemberUncertain:
-      "Could not confirm the approval. In Access, check {member}’s device list. If this browser has access, use Remove before starting a new request.",
+      "Couldn’t confirm access for the requested browser. Check {member}’s devices in Access. If that browser is listed, use Remove device before the member starts a new request.",
     approvalMemberDevices: "Member devices in Access",
     approvalMemberCode: "Enter the code the member reads to you",
     approvalReportedLocation: "Location reported by OpenClaw ID: {location}",

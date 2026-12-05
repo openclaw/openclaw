@@ -166,7 +166,11 @@ describe("local owner matching-number dialog", () => {
       const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
       const onDevices = vi.fn();
       const done = showOwnerApprovalDialog({ client: {} as GatewayBrowserClient, onDevices });
-      await vi.waitFor(() => expect(document.querySelector("a.btn.primary")).not.toBeNull());
+      await vi.waitFor(() =>
+        expect(document.querySelector('openclaw-modal-dialog [role="alert"]')?.textContent).toBe(
+          "Couldn’t confirm access for the requested browser. Check Alice’s devices in Access. If that browser is listed, use Remove device before the member starts a new request.",
+        ),
+      );
       expect(toast.querySelector('[role="alert"]')).toBeNull();
       const link = document.querySelector<HTMLAnchorElement>("a.btn.primary")!;
       expect(link.getAttribute("href")).toBe(
