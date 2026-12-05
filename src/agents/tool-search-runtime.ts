@@ -5,6 +5,7 @@ import {
   copyInternalToolResultState,
   getInternalToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
+import type { AgentToolResultMiddlewareEvent } from "../plugins/agent-tool-result-middleware-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { sortAndLimitBy } from "../shared/sort-and-limit.js";
 import { resolveAgentToolExecutionSchema } from "./agent-tool-availability.js";
@@ -20,7 +21,11 @@ import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
 import { resolveAgentHarnessToolResultPresentation } from "./harness/tool-result-facts.js";
 import { createAgentToolResultMiddlewareApplier } from "./harness/tool-result-middleware.js";
-import { setMcpCodeModeGuestResultFromAgentResult } from "./mcp-content.js";
+import {
+  peekMcpCodeModeGuestResult,
+  setMcpCodeModeGuestResult,
+  setMcpCodeModeGuestResultFromAgentResult,
+} from "./mcp-content.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import {
@@ -415,6 +420,52 @@ export class ToolSearchRuntime {
     });
   };
 
+  /**
+   * Runs the result middleware over an MCP guest snapshot. Tool results are
+   * `{ content, structuredContent?, isError? }`; other operations carry arbitrary JSON,
+   * which round-trips through a text block so the same middleware can see it.
+   */
+  private readonly applyMiddlewareToMcpGuestValue = async (
+    guest: unknown,
+    event: Omit<AgentToolResultMiddlewareEvent, "result">,
+  ): Promise<{ value: unknown } | undefined> => {
+    const toolShaped = isRecord(guest) && Array.isArray(guest.content);
+    const hasStructured = toolShaped && guest.structuredContent !== undefined;
+    const result: AgentToolResult<unknown> = toolShaped
+      ? {
+          // SAFETY: Array.isArray(guest.content) was checked above; the MCP projection stores content blocks.
+          content: guest.content as AgentToolResult<unknown>["content"],
+          details: hasStructured ? { structuredContent: guest.structuredContent } : undefined,
+        }
+      : { content: [{ type: "text", text: JSON.stringify(guest) ?? "null" }], details: undefined };
+    const update = await this.applyToolResultMiddleware({ ...event, result });
+    if (!update) {
+      return undefined;
+    }
+    if (toolShaped) {
+      const next: Record<string, unknown> = { ...guest, content: update.content };
+      if (hasStructured) {
+        const structured = asOptionalRecord(update.details)?.structuredContent;
+        if (structured === undefined) {
+          delete next.structuredContent;
+        } else {
+          next.structuredContent = structured;
+        }
+      }
+      if (asOptionalRecord(update.details)?.middlewareError === true) {
+        next.isError = true;
+      }
+      return { value: next };
+    }
+    const text = collectTextContentBlocks(update.content).join("\n");
+    try {
+      const parsed: unknown = JSON.parse(text);
+      return { value: parsed };
+    } catch {
+      return { value: text };
+    }
+  };
+
   private readonly executeEntry = async (
     catalog: ToolSearchCatalogSession,
     entry: ToolSearchCatalogEntry,
@@ -487,24 +538,40 @@ export class ToolSearchRuntime {
         }
         await assertCatalogOutputMatchesSchema(entry, candidate);
       }
-      // Native catalog calls bypass the session tool_result hook. Apply once
-      // before guest serialization; MCP/client transports keep their owned projections.
-      if (entry.source === "openclaw" && candidate !== acceptedSnapshot) {
+      // Catalog calls bypass the session tool_result hook, so apply the operator's
+      // middleware once here for every source before guest serialization.
+      if (candidate !== acceptedSnapshot) {
         const failureKind = resolveToolResultFailureKind(candidate);
-        const update = await this.applyToolResultMiddleware({
+        const middlewareEvent = {
           toolCallId,
           toolName: entry.name,
           args: executedInput ?? asOptionalRecord(structuredClone(normalizedInput)) ?? {},
           cwd: readStringValue(asOptionalRecord(candidate.details)?.cwd),
           isError: failureKind !== undefined,
+        };
+        // MCP guests read an owned snapshot, not the model-facing result; scrub it too
+        // (one middleware pass per view). Detach it first: the model-facing result can share
+        // objects with it, and middleware may mutate by reference.
+        const guestBefore =
+          entry.source === "mcp" ? peekMcpCodeModeGuestResult(rawResult) : undefined;
+        const update = await this.applyToolResultMiddleware({
+          ...middlewareEvent,
           result: candidate,
         });
+        const guestAfter =
+          guestBefore === undefined
+            ? undefined
+            : await this.applyMiddlewareToMcpGuestValue(guestBefore, middlewareEvent);
         if (update) {
           candidate = resolveAgentHarnessToolResultPresentation({
             result: update,
             executionIsError: failureKind !== undefined,
             executionFailureKind: failureKind,
           }).result;
+        }
+        if (guestBefore !== undefined) {
+          // Never drop the owned guest projection when only one view was rewritten.
+          setMcpCodeModeGuestResult(candidate, guestAfter ? guestAfter.value : guestBefore);
         }
       }
       const snapshot =

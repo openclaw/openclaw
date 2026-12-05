@@ -22,6 +22,7 @@ import type {
 import { hasErrnoCode } from "./errno.js";
 import type {
   FsSafeBundledIdentityCommand,
+  FsSafeCanonicalPathsCommand,
   FsSafeCopyRead,
   FsSafeCopyReply,
   FsSafeCopyWrite,
@@ -145,6 +146,7 @@ if (parentPort) {
     | FsSafeStoreCommand
     | FsSafeBundledIdentityCommand
     | FsSafeExecCommand
+    | FsSafeCanonicalPathsCommand
     | ScratchTreeRequest
   >(async (command, channel, control) => {
     let copyDetails: ProvisionCopyDetails | undefined;
@@ -158,6 +160,23 @@ if (parentPort) {
               type: "bundled-plugin-identity",
               identity: await withWorkerFsSafeNativeMode(command.nativeMode, () =>
                 captureBundledPluginRuntimeIdentity(command.pluginId, command.rootDir),
+              ),
+            };
+          });
+        case "canonical-path-pair":
+          return await control.runNativeSection(async () => {
+            const { canonicalPathFromExistingAncestor } =
+              await import("@openclaw/fs-safe/advanced");
+            const [root, target] = command.paths;
+            return {
+              type: "canonical-path-pair",
+              paths: await withWorkerFsSafeNativeMode(command.nativeMode, () =>
+                Promise.all([
+                  command.requireExistingRoot
+                    ? fs.realpath(root)
+                    : canonicalPathFromExistingAncestor(root),
+                  canonicalPathFromExistingAncestor(target),
+                ]),
               ),
             };
           });
