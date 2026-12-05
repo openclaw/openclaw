@@ -287,7 +287,9 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob: jobToUpdate,
         patch: definitionPatch,
         adoptPersonalOwner,
-        toolOptions,
+        // A verified personal edit seals the policy it will save. Other callers still need
+        // the ownership checks below before the store may apply their requested policy.
+        toolOptions: personalEdit ? toolOptions : undefined,
       });
       targetAccess?.release();
       targetAccess = undefined;
