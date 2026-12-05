@@ -4,10 +4,15 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
+import { runClientCredentialOperation } from "../infra/client-credential-store.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolvePluginSourceCaptureFallbackPrefix } from "../plugins/plugin-source-capture-path.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
 import { writeManagedNpmPlugin } from "../plugins/test-helpers/managed-npm-plugin.js";
+import {
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   inspectDoctorDatabaseEngines,
@@ -131,4 +136,43 @@ describe("Doctor physical engine inspection", () => {
         expect(fs.readdirSync(tmpdir()).filter((name) => name.startsWith(prefix))).toEqual([]);
       },
     ));
+
+  // Matrix declares its whole directory as state-family storage. Each account root also has
+  // the client credential companion that database port keeps local; it is not a state store.
+  it("classifies a Matrix account root's client credentials as credentials, not state", () =>
+    withOpenClawTestState({ label: "doctor-engine-matrix-credentials" }, async (state) => {
+      const accountRoot = state.statePath(
+        "matrix",
+        "accounts",
+        "default",
+        "matrix.example.org__synthetic",
+        "0123456789abcdef",
+      );
+      const accountEnv = { ...state.env, OPENCLAW_STATE_DIR: accountRoot };
+      const statePath = path.join(accountRoot, "state", "openclaw.sqlite");
+      openOpenClawStateDatabase({ path: statePath, env: accountEnv });
+      closeOpenClawStateDatabaseForTest();
+      const tokenKey = { device_id: "synthetic-matrix-client", role: "operator" };
+      runClientCredentialOperation(accountEnv, {
+        kind: "token.replace",
+        key: tokenKey,
+        token: { ...tokenKey, token: "synthetic", scopes_json: "[]", updated_at_ms: 1 },
+      });
+
+      const inspected = await inspectDoctorDatabaseEngines({
+        config: {},
+        stateDir: state.stateDir,
+        env: state.env,
+      });
+
+      const store = (file: string) =>
+        inspected.stores?.find((entry) => entry.path === fs.realpathSync(file));
+      expect(store(statePath)).toMatchObject({ family: "state", issues: [] });
+      expect(store(path.join(accountRoot, "client", "credentials.sqlite"))).toMatchObject({
+        family: "credentials",
+        observed: "sqlite",
+        schema: { version: 1, expectedVersion: 1, pending: 0 },
+        issues: [],
+      });
+    }));
 });

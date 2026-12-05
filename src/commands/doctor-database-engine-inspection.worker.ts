@@ -1,5 +1,10 @@
 import fs from "node:fs";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
+import {
+  resolveClientCredentialStorePath,
+  resolveStateClientCredentialEnvironment,
+} from "../infra/client-credential-paths.js";
+import { CLIENT_CREDENTIAL_SCHEMA_VERSION } from "../infra/client-credential-schema.js";
 import { resolveAgentPortRoots } from "../infra/database-engine/agent-port.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
@@ -44,6 +49,12 @@ serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionI
     } catch {
       result.discoveryFailed = true;
     }
+    const localConfigured = {
+      default: input.config.database?.engine ?? "sqlite",
+      override: null,
+      effective: "sqlite",
+      fixedLocal: true,
+    } as const;
     const inspect = async () => {
       let plugins: Pick<ReturnType<typeof resolvePluginMetadataSnapshot>, "plugins">;
       try {
@@ -129,12 +140,34 @@ serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionI
             result.discoveryFailed = true;
           }
         }
+        // Walked state roots (Matrix account roots) also hold each state file's client
+        // credential companion, which database port keeps local; inspect it as credentials.
+        const credentialCompanions = new Set(
+          family.id === "state"
+            ? [...files].flatMap((file) => {
+                const stateEnv = resolveStateClientCredentialEnvironment({ path: file, env });
+                const companion = stateEnv && resolveClientCredentialStorePath(stateEnv);
+                return companion && files.has(companion) ? [companion] : [];
+              })
+            : [],
+        );
         for (const file of files.size ? [...files].toSorted() : [null]) {
           if (file && inspected.has(file)) {
             continue;
           }
           if (file) {
             inspected.add(file);
+          }
+          if (file && credentialCompanions.has(file)) {
+            stores.push(
+              await inspectDatabaseStore({
+                family: "credentials",
+                path: file,
+                schemaVersion: CLIENT_CREDENTIAL_SCHEMA_VERSION,
+                configured: localConfigured,
+              }),
+            );
+            continue;
           }
           const diagnostic = await inspectDatabaseStore({
             family: family.id,
@@ -188,12 +221,7 @@ serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionI
             family: local.id,
             path: file,
             schemaVersion: local.resolveSchemaVersion ? await local.resolveSchemaVersion() : null,
-            configured: {
-              default: input.config.database?.engine ?? "sqlite",
-              override: null,
-              effective: "sqlite",
-              fixedLocal: true,
-            },
+            configured: localConfigured,
           }),
         );
       }
