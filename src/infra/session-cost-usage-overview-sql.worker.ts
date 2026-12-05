@@ -388,17 +388,25 @@ filt AS MATERIALIZED (
     substr(value, instr(value, ':') + 1) AS value
   FROM ${entries(filters)}
 ),
+-- session_usage_sources has no session_id index; the member set is estimated small, so a
+-- direct join scans every source per window. A materialized copy gets an automatic index.
+srcs AS MATERIALIZED (
+  SELECT session_id, source_id, rollup_key, rollup_updated_at, checkpoint_mtime_ms,
+    pricing_fingerprint, checkpoint_generation, timed, scanned_at,
+    substr(rollup_facts, 1, ${USAGE_COST_ROLLUP_FACTS_PREFIX.length}) IS ${USAGE_COST_ROLLUP_FACTS_PREFIX} AS current_version
+  FROM session_usage_sources WHERE session_id IS NOT NULL
+),
 windowed AS MATERIALIZED (
   SELECT w.session_id, w.transcript_updated_at AS mtime_ms, s.source_id,
     CASE WHEN rollup.key IS NULL OR s.checkpoint_mtime_ms IS NULL
         OR s.pricing_fingerprint NOT IN (${params.pricingFingerprint}, ${USAGE_COST_UNPRICED_FINGERPRINT})
         OR s.checkpoint_generation IS NOT rw.generation
-        OR substr(s.rollup_facts, 1, ${USAGE_COST_ROLLUP_FACTS_PREFIX.length}) IS NOT ${USAGE_COST_ROLLUP_FACTS_PREFIX} THEN 2
+        OR NOT s.current_version THEN 2
       WHEN s.timed = 1 AND s.checkpoint_mtime_ms >= coalesce(w.transcript_updated_at, 0) THEN 0
       ELSE 1 END AS state,
     coalesce(s.scanned_at, 0) AS scanned_at
   FROM session_windows w
-  LEFT JOIN session_usage_sources s ON s.session_id = w.session_id
+  LEFT JOIN srcs s ON s.session_id = w.session_id
   LEFT JOIN cache_entries rollup ON rollup.scope = ${USAGE_COST_ROLLUP_SCOPE}
     AND rollup.key = s.rollup_key AND rollup.updated_at = s.rollup_updated_at
   LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
