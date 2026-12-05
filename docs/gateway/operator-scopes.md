@@ -71,10 +71,9 @@ the connection must hold `operator.admin`. The deployment-level
 The **Owner** field under **Agent** shows the human responsible for an automation.
 Its current human owner or an administrator can select another existing profile.
 Transferring ownership pauses the automation, cancels any active occurrence, and
-retires captured credentials and operator authority; it does not lend the previous
-owner's account to the recipient.
-The recipient must select an available inference account or recapture runtime
-authority before resuming model execution.
+retires captured operator authority. Model execution uses the owning agent's
+normal credentials or the automation's explicit `model@profile` pin.
+The recipient must recapture runtime authority when required before resuming model execution.
 Existing jobs inherit a human owner from trusted creator provenance when available.
 Jobs without that provenance remain administrator-managed.
 
