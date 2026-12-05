@@ -1542,6 +1542,45 @@ const nodeTestShards = targetNodeTestShards
       !shard.requiresDist && splitRuntimeJobs
         ? testRuntimePolicy.ciTestShardRuntimes(shard, testRuntimeMode)
         : null;
+    const [gateway, storage, ...tail] = shard.groups ?? [];
+    if (
+      isCanonicalRepository &&
+      compactReleaseMatrixRows &&
+      releaseScope === "full" &&
+      !remainingBoatNodeJobs &&
+      runtimes?.includes("node") &&
+      shard.planConcurrency === 1 &&
+      shard.pretestBuildMode === "runtime" &&
+      gateway?.shard_name === "agentic-gateway-server-isolated-hosted-1" &&
+      storage?.shard_name === "core-runtime-infra-storage-state-hosted-5" &&
+      tail.length > 0
+    ) {
+      // Two hosted release runs spent 42+ minutes on these first two groups alone.
+      // Isolate them before projection so each row gets its own setup and serial budget.
+      // Preserve the Bun row and every group's selection, environment, and timing key.
+      const otherRuntimes = runtimes.filter((runtime) => runtime !== "node");
+      return [
+        ...[
+          { suffix: "", groups: tail },
+          { suffix: "-gateway", groups: [gateway] },
+          { suffix: "-storage", groups: [storage] },
+        ].map(({ suffix, groups }) => ({
+          shard: {
+            ...shard,
+            checkName: shard.checkName + suffix,
+            shardName: shard.shardName + suffix,
+            groups,
+            predictedSeconds: undefined,
+            predictedTestSeconds: undefined,
+          },
+          runtimes: ["node"],
+        })),
+        ...(otherRuntimes.length > 0 ? [{ shard, runtimes: otherRuntimes }] : []),
+      ];
+    }
+    return [{ shard, runtimes }];
+  })
+  .flatMap(({ shard, runtimes }) => {
     // Node-hosted packaging, retained-import, and native filesystem proofs launch pinned Bun children.
     const needsBunChild =
       !shard.requiresDist &&
