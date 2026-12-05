@@ -21,7 +21,7 @@ export class TranscriptPrependAnchor {
   #committedMessageRows: ReadonlyMap<string, string> = new Map();
   #searchReturn: ChatTranscriptPrependAnchor | string | typeof searchEnd | null = null;
   #searchPlacement: "reader" | "end" | null = null;
-  #tableColumns = new Map<string, number[]>();
+  #tablePans = new Map<Element, { before: number; preview: number }>();
   private firstMessageKey: string | undefined;
   private committedToolVisibility?: boolean;
   #source?: TranscriptProjectionSource;
@@ -57,16 +57,12 @@ export class TranscriptPrependAnchor {
   commitSearchReturn(restoreEnd: () => void): void {
     const end = this.#searchPlacement === "end";
     if (this.#searchPlacement) {
-      for (const [key, columns] of this.#tableColumns) {
-        const tables = this.messageElements.get(key)?.querySelectorAll(".markdown-table__viewport");
-        tables?.forEach((table, index) => {
-          const left = columns[index];
-          if (left !== undefined && table.scrollLeft !== left) {
-            table.scrollLeft = left;
-          }
-        });
+      for (const [viewport, { before, preview }] of this.#tablePans) {
+        if (viewport.isConnected && viewport.scrollLeft === preview) {
+          viewport.scrollLeft = before;
+        }
       }
-      this.#tableColumns.clear();
+      this.#tablePans.clear();
     }
     this.#searchPlacement = null;
     if (end) {
@@ -90,18 +86,6 @@ export class TranscriptPrependAnchor {
     }
     this.#searchPlacement = null;
     let position = this.#searchReturn;
-    if (!previous?.query && projection?.query) {
-      this.#tableColumns.clear();
-      for (const [key, bubble] of this.messageElements) {
-        const tables = bubble.querySelectorAll(".markdown-table__viewport");
-        if (tables.length) {
-          this.#tableColumns.set(
-            key,
-            Array.from(tables, (table) => table.scrollLeft),
-          );
-        }
-      }
-    }
     if (typeof position === "string" || (!position && projection && !previous?.empty)) {
       // Resolve a picked message against the outgoing rows, after its rail jump has landed.
       position = this.#searchReturn =
@@ -210,10 +194,21 @@ export class TranscriptPrependAnchor {
     return true;
   }
 
+  rememberTablePan(viewport: Element, before: number): void {
+    const preview = viewport.scrollLeft;
+    if (this.#searchReturn && before !== preview) {
+      const last = this.#tablePans.get(viewport);
+      this.#tablePans.set(viewport, {
+        before: last?.preview === before ? last.before : before,
+        preview,
+      });
+    }
+  }
+
   /** An explicit message jump or Latest replaces the pre-search reader. */
   setSearchReturn(entryId?: string): void {
     if (this.#source?.search) {
-      this.#tableColumns.clear();
+      this.#tablePans.clear();
       this.#searchReturn = entryId ?? searchEnd;
     }
   }
@@ -221,7 +216,7 @@ export class TranscriptPrependAnchor {
   /** Carry the viewport target with native reader movement, not layout growth. */
   moveWithReader(delta: number, nativeInput = false): void {
     if (nativeInput && this.#source?.search?.empty === false) {
-      this.#tableColumns.clear();
+      this.#tablePans.clear();
       this.#searchReturn = null;
     }
     if (this.#pending && !this.#pending.fixed) {
@@ -238,7 +233,7 @@ export class TranscriptPrependAnchor {
   /** Drop projection identity when the owning session is disposed. */
   reset(): void {
     this.clear();
-    this.#tableColumns.clear();
+    this.#tablePans.clear();
     this.#searchReturn = null;
     this.firstMessageKey = undefined;
     this.committedToolVisibility = undefined;

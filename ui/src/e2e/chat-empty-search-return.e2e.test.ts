@@ -269,12 +269,14 @@ suite.define(() => {
       const tableViewport = pane.locator(".markdown-table__viewport");
       await tableViewport.hover();
       await page.mouse.wheel(125, 0);
-      const originalColumn = () => tableViewport.evaluate((viewport) => viewport.scrollLeft);
-      await expect.poll(originalColumn).toBeGreaterThan(0);
-      const beforeFind = await originalColumn();
+      const readColumn = () => tableViewport.evaluate((viewport) => viewport.scrollLeft);
+      await expect.poll(readColumn).toBeGreaterThan(0);
+      const beforeFind = await readColumn();
       await browserExpect(match).not.toBeInViewport();
-      await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
-      await pane.getByRole("textbox", { name: "Search loaded messages" }).fill(query);
+      const composer = pane.locator(".agent-chat__composer-combobox textarea");
+      const search = pane.getByRole("textbox", { name: "Search loaded messages" });
+      await composer.press("ControlOrMeta+f");
+      await search.fill(query);
       await expect
         .poll(() =>
           match.evaluate((cell) => {
@@ -291,8 +293,21 @@ suite.define(() => {
           }),
         )
         .toBe(true);
-      await pane.getByRole("textbox", { name: "Search loaded messages" }).press("Escape");
-      await expect.poll(originalColumn).toBe(beforeFind);
+      await search.press("Escape");
+      await expect.poll(readColumn).toBe(beforeFind);
+
+      await composer.press("ControlOrMeta+f");
+      await search.fill(query);
+      await expect.poll(readColumn).toBeGreaterThan(beforeFind);
+      const preview = await readColumn();
+      await tableViewport.hover();
+      await page.mouse.wheel(-100, 0);
+      await expect.poll(readColumn).toBeLessThan(preview);
+      const chosen = await readColumn();
+      await search.press("Escape");
+      await search.waitFor({ state: "hidden" });
+      await waitForTranscriptScrollIdle(pane.locator(".chat-thread"));
+      expect(await readColumn()).toBe(chosen);
     });
   });
 
