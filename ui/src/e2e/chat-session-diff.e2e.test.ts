@@ -426,7 +426,7 @@ suite.define(() => {
 
     await expect
       .poll(() => page.locator(".session-diff .session-diff__note").textContent())
-      .toContain("isn’t a Git checkout");
+      .toBe("OpenClaw couldn’t find or read a Git repository for this workspace.");
     expect(await gateway.getRequests("sessions.files.list")).toHaveLength(0);
     expect(await reviewReads(gateway)).toEqual([allChanges]);
   });
@@ -729,7 +729,9 @@ suite.define(() => {
     expect(await gateway.getRequests("sessions.files.list")).toHaveLength(0);
     expect(await reviewReads(gateway)).toEqual([]);
     await activateChatHeaderPanelAction(page, "Show session changes");
-    await text(page, ".session-diff .session-diff__note").toContain("isn’t a Git checkout");
+    await text(page, ".session-diff .session-diff__note").toBe(
+      "OpenClaw couldn’t find or read a Git repository for this workspace.",
+    );
     const startupReads = await gateway.getRequests("sessions.diff");
     expect(reviewPatches(startupReads)).toEqual([allChanges]);
 

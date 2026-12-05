@@ -258,7 +258,7 @@ const catalog = {
       loading: "Loading changes…",
       empty: "No changes yet in this session’s checkout.",
       emptyTitle: "No changes yet.",
-      notGit: "This session’s workspace isn’t a Git checkout.",
+      notGit: "OpenClaw couldn’t find or read a Git repository for this workspace.",
       unknownSession: "No workspace is associated with this session.",
       unknownCommit: "This commit is no longer available in the session checkout.",
       workspaceStopped:
