@@ -382,8 +382,7 @@ const QUARTER_SUMS = [
 
 /**
  * Report rows of the selected sources from `startMs` through `endMs`, summed per quarter
- * across sources; untimestamped rows (when asked) sum into their own `quarter_time` -1 row.
- * Latency extremes keep their bounds over rows with timed turns.
+ * across sources. Latency extremes keep their bounds over rows with timed turns.
  */
 export function readSessionUsageGroupedRowsInDatabase(
   db: EngineConnection,
@@ -391,7 +390,6 @@ export function readSessionUsageGroupedRowsInDatabase(
     sources: SessionUsageSourceSelection;
     startMs: number;
     endMs: number;
-    includeUntimestamped: boolean;
   },
 ): SessionUsageGroupedRows {
   const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
@@ -399,12 +397,8 @@ export function readSessionUsageGroupedRowsInDatabase(
   type Rows = "session_usage_quarters" | "session_usage_models" | "session_usage_tools";
   const selected = (eb: ExpressionBuilder<UsageTablesDatabase, Rows>) =>
     eb.and([
-      eb.or([
-        eb.and([eb("quarter_time", ">=", params.startMs), eb("quarter_time", "<=", params.endMs)]),
-        ...(params.includeUntimestamped
-          ? [eb("quarter_time", "=", UNTIMESTAMPED_USAGE_QUARTER)]
-          : []),
-      ]),
+      eb("quarter_time", ">=", params.startMs),
+      eb("quarter_time", "<=", params.endMs),
       ...(filter ? [eb(eb.cast<string>("source_id", "text"), filter.op, filter.ids)] : []),
     ]);
   return {

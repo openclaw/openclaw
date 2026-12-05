@@ -3,6 +3,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import { resolveStateDir } from "../config/paths.js";
+import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { hasErrnoCode } from "../infra/errors.js";
 import type { GatewayRestartResumeWindows } from "../infra/gateway-boot-lifecycle.js";
 import { logWarn } from "../logger.js";
@@ -47,7 +48,10 @@ import { settleExecProcessExit } from "./bash-tools.exec-settlement.js";
 import { ensureDurableLogDir, type SpillOwner } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
 
-let store: ReturnType<typeof createDurableProcessStore> | undefined;
+type DurableProcessStore = ReturnType<typeof createDurableProcessStore> & {
+  observationSignal?: AbortSignal;
+};
+let store: DurableProcessStore | undefined;
 // Linux user services and macOS launchd jobs supervise behind the same operations.
 const supervisor = () =>
   process.platform === "darwin" ? launchdDurableSupervisor : systemdDurableSupervisor;
@@ -229,7 +233,7 @@ async function settleLostOrdinaryProcess(
 /** Restore registry entries, never a second process manager; exits admit saved requesters again. */
 export async function initializeDurableProcesses(
   options: {
-    assertCurrent?: () => void;
+    observationSignal?: AbortSignal;
     /** Unclean Gateway lifetimes per agent, from the boot lifecycle owner. */
     crashWindows?: GatewayRestartResumeWindows;
   } = {},
@@ -237,14 +241,17 @@ export async function initializeDurableProcesses(
   if (store) {
     throw new Error("Durable processes already have a Gateway owner");
   }
-  const current = createDurableProcessStore({
-    assertCurrent: () => {
-      options.assertCurrent?.();
-      if (store !== current) {
-        throw new Error("Durable process Gateway owner is closed");
-      }
-    },
-  });
+  const current: DurableProcessStore = Object.assign(
+    createDurableProcessStore({
+      assertCurrent: () => {
+        // Accepted terminal writes retain this owner through the shutdown join.
+        if (store !== current) {
+          throw new Error("Durable process Gateway owner is closed");
+        }
+      },
+    }),
+    { observationSignal: options.observationSignal },
+  );
   store = current;
   setExitWakeRecorder(ordinaryExitWakeRecorder);
   for (const record of await current.list()) {
@@ -407,9 +414,10 @@ export async function startDurableExecProcess(
 function bind(
   session: ProcessSession,
   record: DurableProcessRecord,
-  persistence: ReturnType<typeof createDurableProcessStore>,
+  persistence: DurableProcessStore,
 ): ManagedRun {
   const broker = getSpawnBroker();
+  const { observationSignal } = persistence;
   const exit = createDeferredCore<RunExit>();
   let evictedBeforeNotification = false;
   let removal: Promise<void> | undefined;
@@ -426,13 +434,20 @@ function bind(
   // Observation timers detach request context; retain only the process transport owner.
   const enqueue = (work: () => Promise<void>) =>
     (pending = pending.catch(warn).then(() => runWithSpawnBroker(broker, work)));
-  const observeUnit = async () => {
+  const observeUnit = async (signal?: AbortSignal) => {
     if (terminal) {
       return;
     }
     const observed = record.result
       ? { state: "missing" as const }
-      : await supervisor().read(record.unitName);
+      : await racePromiseWithAbortSignal(
+          () => supervisor().read(record.unitName, signal),
+          signal,
+          () =>
+            createAbortError(
+              "Gateway shutdown interrupted this status check. OpenClaw will check the durable command again after startup.",
+            ),
+        );
     const file = await open(record.logPath, "r").catch((error: unknown) => {
       if (!hasErrnoCode(error, "ENOENT")) {
         throw error;
@@ -501,6 +516,7 @@ function bind(
     // running, and a job that still holds it is released at retention end or restart.
     await supervisor().cleanup(record.unitName, { assertCurrent: persistence.assertCurrent });
   };
+  const observeStatus = () => enqueue(() => observeUnit(observationSignal));
   const cancel = (reason: TerminationReason, assertSource?: () => void) => {
     const assertCurrent = () => {
       persistence.assertCurrent();
@@ -516,6 +532,7 @@ function bind(
       await persistence.upsert(record, assertCurrent);
       await supervisor().stop(record.unitName, { assertCurrent });
       stopReason ??= reason;
+      // An accepted Stop owns terminal settlement even when status polls are retired.
       await observeUnit();
     });
   };
@@ -523,7 +540,7 @@ function bind(
     watchHostExecMemory({
       readUsage: async () => {
         if (!cgroupDirectory && !terminal) {
-          await enqueue(observeUnit);
+          await observeStatus();
         }
         if (terminal) {
           return { memoryBytes: 0, swapBytes: 0 };
@@ -538,7 +555,7 @@ function bind(
             throw error;
           }
           // The retained unit may have finished between the observation and sample.
-          await enqueue(observeUnit);
+          await observeStatus();
           if (terminal) {
             return { memoryBytes: 0, swapBytes: 0 };
           }
@@ -552,7 +569,7 @@ function bind(
   const removeRecord = () =>
     (removal ??= exit.promise.then(() => enqueue(() => removeDurableRecord(record, persistence))));
   session.durable = {
-    observe: () => enqueue(observeUnit),
+    observe: observeStatus,
     cancel: (assertSource) => {
       void cancel("manual-cancel", assertSource).catch(warn);
     },
