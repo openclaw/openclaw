@@ -336,3 +336,51 @@ it("preserves decoded lookup sibling snapshots when initializing a missing exact
     expect(f.read(target).entry?.sessionId).toBe(scope.sessionId);
   });
 });
+
+it("retains the transcript written by the Goal turn that creates its session", async () => {
+  await withActor(async (f) => {
+    const sessionKey = "agent:main:first-goal";
+    const sessionId = "first-goal";
+    const target = { ...f.target, sessionKey };
+    expect(f.read(target).entry).toBeUndefined();
+    const command: Mutation = {
+      type: "session.actor.acceptInput",
+      input: {
+        target,
+        commandId: "start-goal",
+        phaseId: "input",
+        lifecycle: {},
+        turn: {
+          agentId: "main",
+          sessionKey,
+          options: {
+            expectedSessionId: sessionId,
+            initialSessionEntry: { sessionId, updatedAt: 1 },
+            sessionFile: sessionKey,
+            messages: [
+              { message: { role: "user", content: "objective", idempotencyKey: "start:user" } },
+            ],
+            sessionTurnMutation: {
+              kind: "goal",
+              operation: {
+                action: "start",
+                operationId: "start-goal",
+                issuedAtMs: Date.now(),
+                requestFingerprint: "start-goal",
+                objective: "objective",
+              },
+              runId: "start-goal",
+            },
+          },
+        },
+      },
+    };
+    await f.prepare(command);
+    expect(f.mutate(command).kind).toBe("committed");
+    // The session header and the Goal's user message occupy sequences 0 and 1.
+    expect(f.read(target)).toMatchObject({
+      entry: { sessionId, goal: { status: "active" } },
+      transcript: { version: { rawSeq: 1 } },
+    });
+  });
+});

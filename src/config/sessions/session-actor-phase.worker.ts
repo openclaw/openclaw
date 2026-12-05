@@ -31,6 +31,7 @@ import type {
   SessionActorPhaseResults,
 } from "./session-actor-contract.js";
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
+import { hydrateSessionActorState } from "./session-actor-hydration.worker.js";
 import {
   applySessionActorPhaseWithBackend,
   type SessionActorMutation,
@@ -76,8 +77,25 @@ export function applySessionActorPhase(
         previousEntry: previous,
       });
     },
-    turn: (input) =>
-      applySessionTurn(input, context, (_database, candidate) => candidate, incarnation),
+    turn(input) {
+      const absent = hot.entry === undefined;
+      const committed = applySessionTurn(
+        input,
+        context,
+        (_database, candidate) => candidate,
+        incarnation,
+      );
+      if (absent) {
+        // The first turn wrote its transcript before its session identity existed.
+        Object.assign(
+          state,
+          hydrateSessionActorState(database, hot.target, hot.version, hot.writeToken),
+        );
+        Object.assign(hot, state.hot);
+        state.hot = hot;
+      }
+      return committed;
+    },
     append(input) {
       const result = applySessionActorAppend(input, state, context);
       // Initialization may rehydrate storage; keep the phase's shared hot object current.
