@@ -721,6 +721,7 @@ export function createModelProviders(
     };
   }
   return {
+    gateway: context.gateway,
     viewProps,
     installedAgents,
     discovery,

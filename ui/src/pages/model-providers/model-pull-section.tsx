@@ -1,0 +1,210 @@
+import { createMemo, For, onSettled, Show } from "solid-js";
+import type { ApplicationGateway } from "../../app/gateway.ts";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import {
+  SettingsRow,
+  SettingsSection,
+  SettingsSegmented,
+} from "../../components/solid/settings-ui.tsx";
+import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
+import { formatResourceBytes } from "../../lib/format.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
+import { projectGateway } from "../../lib/reactive/application.ts";
+import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
+import "../../styles/model-providers.css";
+import {
+  MODEL_PULL_PROVIDERS,
+  MODEL_PULL_START_METHOD,
+  modelPullCancelsServerWork,
+  modelPullOperations,
+  modelPullPercent,
+  type ModelPullProvider,
+  type ModelPullRun,
+} from "./model-pull.ts";
+
+registerEnglishCatalog(registerSettingsEnglish);
+
+const providerLabel = (provider: ModelPullProvider) =>
+  t(
+    provider === "llmman"
+      ? "modelProviders.pull.providerLlmman"
+      : "modelProviders.pull.providerOllama",
+  );
+
+function stopLabelKey(run: ModelPullRun) {
+  const cancels = modelPullCancelsServerWork(run.provider);
+  if (run.phase === "cancelling") {
+    return cancels ? "modelProviders.pull.cancelling" : "modelProviders.pull.stoppingWatch";
+  }
+  return cancels ? "modelProviders.pull.cancel" : "modelProviders.pull.stopWatching";
+}
+
+function PullProgress(props: { run: ModelPullRun; onCancel: () => void }) {
+  const percent = () => modelPullPercent(props.run);
+  return (
+    <SettingsRow
+      role="status"
+      title={props.run.status || t("modelProviders.pull.preparing")}
+      description={
+        <>
+          <progress
+            // Inline: the stylesheet byte ceiling leaves no room for a one-off rule.
+            style={{ width: "100%", "accent-color": "var(--accent)" }}
+            max={100}
+            value={percent() ?? undefined}
+            aria-label={t("modelProviders.pull.progressLabel", { model: props.run.model })}
+          />
+          <Show when={props.run.total !== undefined && props.run.completed !== undefined}>
+            <span>
+              {t("modelProviders.pull.bytes", {
+                completed: formatResourceBytes(props.run.completed ?? 0),
+                total: formatResourceBytes(props.run.total ?? 0),
+              })}
+              {percent() === null ? "" : ` (${percent()}%)`}
+            </span>
+          </Show>
+          <For each={props.run.notices}>{(notice) => <span>{notice}</span>}</For>
+        </>
+      }
+      control={
+        <button
+          type="button"
+          class="btn btn--sm"
+          disabled={props.run.phase === "cancelling"}
+          onClick={() => props.onCancel()}
+        >
+          {t(stopLabelKey(props.run))}
+        </button>
+      }
+    />
+  );
+}
+
+/**
+ * Asks the llmman or Ollama server the Gateway already talks to (possibly another machine) to pull
+ * a model. This view only starts it from the Pull button, shows progress, and reports the outcome.
+ */
+export function ModelPullSection(props: {
+  gateway: ApplicationGateway;
+  /** The page's own refresh path, run after a successful pull so model lists pick it up. */
+  onPulled: () => void;
+}) {
+  // A page owns one Gateway source for its lifetime; a replacement remounts the page.
+  // oxlint-disable-next-line solid/reactivity -- The Gateway source is fixed for this mount.
+  const owner = modelPullOperations(props.gateway);
+  const view = projectOwner(owner, (source) => source.state);
+  // oxlint-disable-next-line solid/reactivity -- The Gateway source is fixed for this mount.
+  const gatewayState = projectGateway(props.gateway);
+  const canPull = createMemo(() =>
+    canCallGatewayMethod(gatewayState.read().snapshot, MODEL_PULL_START_METHOD, "operator.admin"),
+  );
+  const state = () => view.read();
+  const run = () => state().run;
+  const running = () => run()?.phase === "pulling" || run()?.phase === "cancelling";
+  // The owner outlives this mount, so it reports a pull that finishes after a remount.
+  // oxlint-disable-next-line solid/reactivity -- The owner calls this from its own plain callback, outside any tracked scope.
+  onSettled(() => owner.onPulled(() => props.onPulled()));
+  return (
+    <Show when={canPull()}>
+      <SettingsSection
+        carapace
+        title={t("modelProviders.pull.title")}
+        description={t("modelProviders.pull.description")}
+        notice={
+          <Show when={run()}>
+            {(current) => (
+              <>
+                <Show when={current().phase === "succeeded"}>
+                  <InlineAlert tone="success" onDismiss={() => owner.dismiss()}>
+                    {t("modelProviders.pull.succeeded", {
+                      model: current().model,
+                      provider: providerLabel(current().provider),
+                    })}
+                  </InlineAlert>
+                </Show>
+                <Show when={current().phase === "failed"}>
+                  <InlineAlert tone="danger" onDismiss={() => owner.dismiss()}>
+                    {t("modelProviders.pull.failed", {
+                      model: current().model,
+                      reason: current().message,
+                    })}
+                  </InlineAlert>
+                </Show>
+                <Show when={current().phase === "cancelled"}>
+                  <InlineAlert tone="info" onDismiss={() => owner.dismiss()}>
+                    {t("modelProviders.pull.cancelled", { model: current().model })}
+                  </InlineAlert>
+                </Show>
+                <Show when={current().phase === "detached"}>
+                  <InlineAlert tone="info" onDismiss={() => owner.dismiss()}>
+                    {t("modelProviders.pull.detached", {
+                      model: current().model,
+                      provider: providerLabel(current().provider),
+                    })}
+                  </InlineAlert>
+                </Show>
+                <Show when={running() && current().message}>
+                  <InlineAlert tone="danger">{current().message}</InlineAlert>
+                </Show>
+              </>
+            )}
+          </Show>
+        }
+      >
+        <SettingsRow
+          title={t("modelProviders.pull.provider")}
+          control={
+            <SettingsSegmented
+              ariaLabel={t("modelProviders.pull.provider")}
+              value={state().provider}
+              disabled={running()}
+              options={MODEL_PULL_PROVIDERS.map((provider) => ({
+                value: provider,
+                label: providerLabel(provider),
+              }))}
+              onChange={(provider) => owner.setProvider(provider)}
+            />
+          }
+        />
+        <SettingsRow
+          stacked
+          title={t("modelProviders.pull.model")}
+          control={
+            <form
+              class="model-providers__inline-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void owner.start();
+              }}
+            >
+              <label class="field">
+                <input
+                  type="text"
+                  aria-label={t("modelProviders.pull.model")}
+                  placeholder={t("modelProviders.pull.modelPlaceholder")}
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  value={state().model}
+                  disabled={running()}
+                  onInput={(event) => owner.setModel(event.currentTarget.value)}
+                />
+              </label>
+              <button
+                type="submit"
+                class="btn primary"
+                disabled={running() || !state().model.trim()}
+              >
+                {t("modelProviders.pull.button")}
+              </button>
+            </form>
+          }
+        />
+        <Show when={running() ? run() : undefined}>
+          {(current) => <PullProgress run={current()} onCancel={() => void owner.cancel()} />}
+        </Show>
+      </SettingsSection>
+    </Show>
+  );
+}
