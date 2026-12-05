@@ -39,9 +39,11 @@ export async function recoverInstalledLaunchAgent<TResult extends "started" | "r
     return null;
   }
   const repaired = await withGatewayServiceOperationLock(env, async () => {
-    const result = await repairLaunchAgentBootstrap({ env, deadline: params.deadline }).catch(
-      () => ({ ok: false as const, status: "bootstrap-failed" as const }),
-    );
+    const result = await repairLaunchAgentBootstrap({
+      env,
+      deadline: params.deadline,
+      ...(params.result === "started" && { repairMissingNode: true }),
+    }).catch(() => ({ ok: false as const, status: "bootstrap-failed" as const }));
     if (result.ok) {
       const { clearLaunchAgentOperatorDisable } =
         await import("../../daemon/launchd-operator-disable.js");

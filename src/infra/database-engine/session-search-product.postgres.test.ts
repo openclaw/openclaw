@@ -345,6 +345,31 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(await hitIds("deploy status=degra", { match: "prefix" })).toEqual(["late-hit"]);
   });
 
+  it("previews the source phrase after PostgreSQL runs out of word positions", async () => {
+    const polls = "INFO worker poll completed\n".repeat(4_100);
+    const filename = `${"x".repeat(235)}/${"y".repeat(235)}/server.py`;
+    const tail = Array<string>(60).fill("go");
+    await append("log", "log-hit", `${polls}${"🚀".repeat(18)} ${filename} ${tail.join(" ")}`);
+    for (const [query, options, expected] of [
+      [filename, {}, filename],
+      ["server.p", { match: "prefix" }, "server.py"],
+      [tail.join("."), {}, "go go"],
+    ] as const) {
+      const { hits } = await search(query, {
+        sessionId: "log",
+        includeMatchLines: true,
+        ...options,
+      });
+      expect(hits).toMatchObject([
+        {
+          snippet: expect.stringContaining(expected),
+          matchLines: [4100],
+        },
+      ]);
+      expect(hits[0]!.snippet.trim().split(/\s+/u).length).toBeLessThanOrEqual(48);
+    }
+  });
+
   it("shows the matching line after long digest tokens", async () => {
     const digests = `${"a".repeat(64)}\n`.repeat(9);
     await append("digests", "digest-hit", `${digests}status=degraded final answer`);

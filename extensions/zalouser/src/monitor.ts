@@ -50,6 +50,7 @@ import {
 import { formatZalouserMessageSidFull, resolveZalouserMessageSid } from "./message-sid.js";
 import { getZalouserRuntime } from "./runtime.js";
 import { sendMessageZalouser } from "./send.js";
+import { formatZalouserTarget } from "./session-route.js";
 import { resolveZalouserDmSessionScope } from "./session-scope.js";
 import type { ResolvedZalouserAccount } from "./types.js";
 import {
@@ -550,7 +551,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
             })
           : undefined;
 
-      const normalizedTo = isGroup ? `zalouser:group:${chatId}` : `zalouser:${chatId}`;
+      const normalizedTo = formatZalouserTarget(isGroup ? "group" : "direct", chatId);
       const messageSidFull = formatZalouserMessageSidFull({
         msgId: message.msgId,
         cliMsgId: message.cliMsgId,
@@ -638,7 +639,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         messageId: messageSid,
         messageIdFull: messageSidFull,
         timestamp: message.timestampMs,
-        from: isGroup ? `zalouser:group:${chatId}` : `zalouser:${senderId}`,
+        from: isGroup ? normalizedTo : formatZalouserTarget("direct", senderId),
         sender: {
           id: senderId,
           name: senderName || undefined,
