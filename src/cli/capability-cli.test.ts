@@ -1055,7 +1055,11 @@ describe("capability cli", () => {
     vi.mocked(resolver.resolveCommandConfigWithSecrets).mockImplementationOnce((params) =>
       resolveCommandConfigWithSecrets({ ...params, localGatewayAbsent: true }),
     );
-    vi.stubEnv("TEST_VISION_HEADER", "fixture-vision-header");
+    const { redactCaptureText } = await import("../proxy-capture/header-redaction.js");
+    const { captureSecretRedactionRegistrySnapshot, installSecretRedactionRegistrySnapshot } =
+      await import("../logging/secret-redaction-registry.js");
+    const previous = captureSecretRedactionRegistrySnapshot();
+    vi.stubEnv("TEST_VISION_HEADER", "Bearer fixture-vision-header");
     try {
       await runCapability(
         "image",
@@ -1068,8 +1072,10 @@ describe("capability cli", () => {
       );
       expect(
         firstImageDescribeWithModelCall()?.cfg.tools?.media?.image?.request?.headers?.Authorization,
-      ).toBe("fixture-vision-header");
+      ).toBe("Bearer fixture-vision-header");
+      expect(redactCaptureText("echo: fixture-vision-header")).toBe("echo: [REDACTED]");
     } finally {
+      installSecretRedactionRegistrySnapshot(previous);
       vi.unstubAllEnvs();
     }
   });
