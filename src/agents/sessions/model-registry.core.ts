@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -13,7 +12,6 @@ import {
   captureProfileDefaultSources,
   restoreProfileDefaultBindings,
 } from "../../plugins/provider-manifest-defaults.js";
-import { resolveProviderSyntheticAuthWithPlugin } from "../../plugins/provider-runtime.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input.js";
 import { sanitizeModelHeaders } from "../embedded-agent-runner/model.inline-provider.js";
@@ -120,7 +118,6 @@ type ModelRegistryCatalogSnapshot = {
 export class ModelRegistry {
   private models: Model[] = [];
   private config: OpenClawConfig | undefined;
-  private readonly workspaceDir: string | undefined;
   private providerRequestConfigs: Map<string, ProviderRequestConfig> = new Map();
   private modelRequestHeaders: Map<string, Record<string, string>> = new Map();
   private registeredProviders: Map<string, ProviderConfigInput> = new Map();
@@ -151,7 +148,6 @@ export class ModelRegistry {
   ) {
     this.authStorage = authStorage;
     this.config = options.config ?? options.sourceSnapshot?.config;
-    this.workspaceDir = options.workspaceDir ?? options.sourceSnapshot?.workspaceDir;
     this.excludeGeneratedProviderIds = new Set(options.excludeGeneratedProviderIds);
     this.includePluginCatalogs = options.includePluginCatalogs !== false;
     this.reloadPluginCatalogs = this.includePluginCatalogs && options.pluginCatalogs === undefined;
@@ -537,19 +533,7 @@ export class ModelRegistry {
                 resolveManagedSecretRefRuntimeProviderAuth({
                   cfg: this.config,
                   provider: providerId,
-                }) !== undefined ||
-                Boolean(
-                  resolveProviderSyntheticAuthWithPlugin({
-                    config: this.config,
-                    workspaceDir: this.workspaceDir,
-                    provider: providerId,
-                    context: {
-                      config: this.config,
-                      provider: providerId,
-                      providerConfig: resolveMergedModelProviderConfig(this.config, providerId),
-                    },
-                  })?.apiKey?.trim(),
-                ),
+                }) !== undefined,
               parsedCatalog: parsed,
               pluginMetadataSnapshot: this.pluginMetadataSnapshot,
               providers: parsed.providers,

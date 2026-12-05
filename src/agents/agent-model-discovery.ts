@@ -49,7 +49,6 @@ function prepareModelRegistryOptions(options?: DiscoverModelsOptions) {
   });
   return {
     config: options?.config,
-    workspaceDir: options?.workspaceDir,
     ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
     ...(options?.includePluginCatalogs !== undefined
       ? { includePluginCatalogs: options.includePluginCatalogs }
