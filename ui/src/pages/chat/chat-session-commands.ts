@@ -12,9 +12,8 @@ const pendingRefreshes = new WeakMap<ChatPageHost, object>();
 /** Agent metadata cannot represent a session's project skills or per-chat selections. */
 function resolveSessionSkillScope(host: ChatPageHost): string | undefined {
   const row = selectedChatSessionRow(host);
-  const skills = row?.toolOverrides?.skills;
-  return row && (row.worktree || row.spawnedCwd || skills)
-    ? JSON.stringify([row.worktree?.id ?? null, row.spawnedCwd ?? null, skills])
+  return row && (row.worktree || row.spawnedCwd || row.toolOverrides)
+    ? JSON.stringify([row.worktree?.id, row.spawnedCwd, row.toolOverrides])
     : undefined;
 }
 
