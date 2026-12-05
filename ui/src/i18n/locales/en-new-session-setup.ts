@@ -163,7 +163,7 @@ const enNewSessionSetup = {
     createOutcomeUnknown:
       "The Gateway changed while this session was starting. Check recent sessions before starting this task again.",
     cliAgentsGroup: "CLI agents",
-    cliAgentsUnavailable: "CLI agents unavailable",
+    cliAgentsUnavailable: "Couldn’t load CLI agents.",
     placementSetupInterrupted:
       "This session’s device setup was interrupted. Check recent sessions before starting this task again.",
     catalogUnavailable: "Couldn’t use this device or workspace. Refresh and try again.",
