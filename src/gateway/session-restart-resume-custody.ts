@@ -6,6 +6,7 @@ import {
   subagentRuns,
 } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../agents/subagents/registry/subagent-registry-persistence.js";
+import { hasRequesterWakeForRun } from "../agents/subagents/registry/subagent-registry-read.js";
 import { resumeSubagentRun } from "../agents/subagents/registry/subagent-registry.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import {
@@ -168,7 +169,7 @@ export async function prepareRestartCompletionCustody(
         (entry) =>
           (yieldedRunId === undefined ||
             (entry.requesterSettleWake?.requesterYieldBatch === true &&
-              entry.requesterSettleWake.requesterRunId === yieldedRunId)) &&
+              hasRequesterWakeForRun(entry, yieldedRunId))) &&
           recovered.some((owner) => isSameSubagentRunOwner(entry, owner)) &&
           !subagentRuns.isCompletionAuthorityRetired(entry) &&
           entry.requesterSettleWake?.batchRunIds?.some(
