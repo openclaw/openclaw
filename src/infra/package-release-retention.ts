@@ -48,6 +48,7 @@ function packageRootsIn(releasePrefix: string, selected: PackageReleaseSlot): st
 
 type GitReleaseAdministration = {
   gitDir: string;
+  originalRoot: string;
   directory: BigIntStats;
 };
 
@@ -76,6 +77,9 @@ async function removeReleaseContainer(
   doomed: string,
   selected: PackageReleaseSlot,
 ): Promise<void> {
+  if (!(await fs.lstat(releasePrefix)).isDirectory()) {
+    throw new Error(`Release collection path is not a directory: ${releasePrefix}.`);
+  }
   const physicalPrefix = await fs.realpath(releasePrefix);
   const owner = (await fs.stat(selected.prefix)).uid;
   const worktrees = new Map<string, GitReleaseAdministration>();
@@ -134,10 +138,12 @@ async function removeReleaseContainer(
     }
     worktrees.set(metadata.gitDir, {
       gitDir: metadata.gitDir,
+      originalRoot,
       directory: await fs.lstat(metadata.gitDir, { bigint: true }),
     });
   }
   const locks = new Map<number, GitReleaseLock>();
+  const failures: unknown[] = [];
   try {
     // Git's existing marker protects cooperating remove/move/prune operations.
     // Never adopt a surviving marker: interrupted retirement requires manual inspection.
@@ -159,6 +165,9 @@ async function removeReleaseContainer(
     }
     for (const lock of locks.values()) {
       assertGitReleaseLockCurrent(lock);
+      if (readGitMetadataDirectories(lock.originalRoot)?.gitDir === lock.gitDir) {
+        throw new Error(`Git registration still belongs to a live checkout: ${lock.originalRoot}.`);
+      }
       // Only this registration is disposable. Never give Git a checkout pathname to delete.
       for (const child of await fs.readdir(lock.gitDir)) {
         if (child !== "locked") {
@@ -173,24 +182,27 @@ async function removeReleaseContainer(
       // Once protection is gone, a recursive operation could delete a new registration.
       fsSync.rmdirSync(lock.gitDir);
     }
-  } finally {
-    const failures: unknown[] = [];
-    for (const lock of locks.values()) {
-      try {
-        assertGitReleaseLockCurrent(lock);
-        fsSync.unlinkSync(path.join(lock.gitDir, "locked"));
-      } catch (error) {
-        failures.push(error);
-      } finally {
-        fsSync.closeSync(lock.fd);
-      }
+  } catch (error) {
+    failures.push(error);
+  }
+  for (const lock of locks.values()) {
+    try {
+      assertGitReleaseLockCurrent(lock);
+      fsSync.unlinkSync(path.join(lock.gitDir, "locked"));
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      fsSync.closeSync(lock.fd);
     }
-    if (failures.length > 0) {
-      throw new AggregateError(
-        failures,
-        "Git release collection locks changed; inspect the retained administration.",
-      );
-    }
+  }
+  if (failures.length === 1) {
+    throw failures[0];
+  }
+  if (failures.length > 1) {
+    throw new AggregateError(
+      failures,
+      "Git release collection failed; inspect the retained administration.",
+    );
   }
   await fs.rm(doomed, { recursive: true, force: true });
 }

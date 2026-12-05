@@ -96,7 +96,7 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     fs.symlinkSync(root("old"), legacyAlias);
     git("worktree", "lock", root("locked"));
 
-    const outside = path.join(dir, "outside");
+    const outside = path.join(dir, "outside", "openclaw");
     const missing = path.join(dir, "missing");
     git("worktree", "add", "--quiet", "--detach", outside, "HEAD");
     git("worktree", "add", "--quiet", "--detach", missing, "HEAD");
@@ -140,6 +140,16 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     const partial = path.join(prefix, "releases", ".collecting-partial-deadbeef");
     fs.renameSync(releasePrefix("partial"), partial);
     fs.unlinkSync(path.join(partialAdmin, "commondir"));
+    git("worktree", "add", "--quiet", "--detach", root("reused"), "HEAD");
+    const reusedAdmin = git("-C", root("reused"), "rev-parse", "--absolute-git-dir").trim();
+    const reused = path.join(prefix, "releases", ".collecting-reused-deadbeef");
+    fs.renameSync(releasePrefix("reused"), reused);
+    git("worktree", "remove", "--", root("reused"));
+    git("worktree", "add", "--quiet", "--detach", root("reused"), "HEAD");
+    expect(git("-C", root("reused"), "rev-parse", "--absolute-git-dir").trim()).toBe(reusedAdmin);
+    fs.writeFileSync(path.join(root("reused"), "replacement"), "must retain reused registration");
+    const quarantineAlias = path.join(prefix, "releases", ".collecting-alias-deadbeef");
+    fs.symlinkSync(path.dirname(outside), quarantineAlias);
     // Retire after the other adds so this recovery case still names absent administration.
     git("worktree", "remove", "--", root("retired"));
     const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
@@ -167,28 +177,39 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     expect(fs.readFileSync(path.join(root("interrupted"), "replacement"), "utf8")).toBe(
       "must survive collection",
     );
+    expect.soft(registrations).toContain(outside);
+    expect(registrations.filter((rootPath) => rootPath === root("reused"))).toHaveLength(1);
+    expect(fs.existsSync(reusedAdmin)).toBe(true);
+    expect(fs.readFileSync(path.join(root("reused"), "replacement"), "utf8")).toBe(
+      "must retain reused registration",
+    );
+    expect(fs.existsSync(reused)).toBe(true);
+    expect(fs.lstatSync(quarantineAlias).isSymbolicLink()).toBe(true);
     expect(registrations).not.toContain(root("retired"));
     expect(fs.existsSync(interrupted)).toBe(false);
     expect(fs.existsSync(retired)).toBe(false);
     expect(fs.existsSync(path.join(partial, "openclaw", ".git"))).toBe(true);
     expect(fs.existsSync(path.join(partialAdmin, "gitdir"))).toBe(true);
     expect(fs.existsSync(root("old"))).toBe(false);
-    for (const kept of [root("selected"), root("young"), root("locked"), outside]) {
+    for (const kept of [root("selected"), root("young"), root("locked")]) {
       expect(registrations).toContain(kept);
       expect(fs.existsSync(path.join(kept, "package.json"))).toBe(true);
     }
+    expect(fs.existsSync(path.join(outside, "package.json"))).toBe(true);
     expect(registrations).toContain(missing);
     expect(fs.existsSync(root("forged"))).toBe(true);
     expect(fs.readFileSync(path.join(broken, ".git"), "utf8")).toBe("gitdir: missing\n");
     expect(outcome.removed.toSorted()).toEqual(
       [releasePrefix("alias"), releasePrefix("broken-alias"), releasePrefix("old")].toSorted(),
     );
-    expect(outcome.warnings).toHaveLength(3);
+    expect(outcome.warnings).toHaveLength(5);
     expect(outcome.warnings).toEqual(
       expect.arrayContaining([
         expect.stringContaining(releasePrefix("forged")),
         expect.stringContaining(releasePrefix("locked")),
         expect.stringContaining(partial),
+        expect.stringContaining(reused),
+        expect.stringContaining(quarantineAlias),
       ]),
     );
   });
