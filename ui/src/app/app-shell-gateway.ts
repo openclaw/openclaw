@@ -520,9 +520,10 @@ export class ShellGatewayOwner {
       return Promise.resolve();
     }
     if (awaitsDocumentProfile(snapshot, runtimeConfig.state.client?.gatewayUrl ?? "")) {
-      return runtimeConfig.state.bootstrapConfig
-        ? Promise.resolve()
-        : runtimeConfig.ensureDisplayLoaded();
+      // The authenticated document seed stays fenced until the profile is confirmed.
+      // Do not race confirmation with a full config read; a failed identity read
+      // exits this gate and still permits the unseeded connection fallback.
+      return Promise.resolve();
     }
     const profileId = snapshot.selfUser?.id ?? null;
     if (

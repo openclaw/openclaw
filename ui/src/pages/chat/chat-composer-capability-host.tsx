@@ -593,6 +593,20 @@ export class ChatComposerCapabilityHost {
           void this.library.load();
         }
         if (
+          view === "connectors" &&
+          access.canAdmin &&
+          !context.runtimeConfig.state.configSnapshot
+        ) {
+          // The lightweight bootstrap does not include saved connector details.
+          void context.runtimeConfig
+            .ensureDisplayLoaded()
+            .then(() => {
+              if (current() && effectiveToolsAvailable) {
+                this.loadEffectiveTools(context, state, agentId);
+              }
+            })
+            .catch(() => undefined);
+        } else if (
           effectiveToolsAvailable &&
           (view === "connectors" ||
             (view === "session-tools" && session?.toolOverrides?.mcpToolsDeny))

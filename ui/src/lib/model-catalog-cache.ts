@@ -203,7 +203,12 @@ export function publishModelCatalogResult(
       }
     }
   }
-  entry.result = result;
+  // Keep the last display rows for this projection when discovery yields no rows.
+  // The failure receipt still owns policy and the entry must be revalidated.
+  entry.result =
+    result.refreshFailed && !result.models.length && entry.result?.models.length
+      ? { ...result, models: entry.result.models }
+      : result;
   entry.invalidated =
     !discoverySucceeded || (statusChanged && Boolean(result.pendingProviders?.length));
   // Cooldown expiry changes readiness without publishing a new Gateway generation.

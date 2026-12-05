@@ -167,7 +167,8 @@ export function createRuntimeConfigCapability(
       state.connected &&
       state.client &&
       !accessLost &&
-      ((connectionChanged && (hadDisplaySnapshot || !state.bootstrapConfig)) ||
+      // The application shell admits the unseeded display fallback after profile resolution.
+      ((connectionChanged && !bootstrap && (hadDisplaySnapshot || !state.bootstrapConfig)) ||
         (pluginsChanged && state.configSnapshot))
     ) {
       void refreshDisplay();

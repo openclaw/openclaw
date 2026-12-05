@@ -254,8 +254,12 @@ export function projectChatTranscript(
   const toolExpanded = (id: string, card?: ToolCard) =>
     props.inlineCommands?.readInlineToolExpansion(expandedToolCards, id, card) ??
     expandedToolCards.get(id);
-  const toggleToolCardExpanded = (id: string, expanded?: boolean) =>
+  const toggleToolCardExpanded = (id: string, expanded = expandedToolCards.get(id) ?? false) => {
+    if (!expanded) {
+      props.pluginToolIcons?.requestArtwork?.();
+    }
     toggleExpansionState(expandedToolCards, id, expanded);
+  };
   const showingSearchResults = searchFiltering && !props.loading;
   // A retained stream can be highlighted, but it isn't a saved history row to return to.
   const noSearchHistoryRows =

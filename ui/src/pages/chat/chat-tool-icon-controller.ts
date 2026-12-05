@@ -7,7 +7,9 @@ import type { PluginListResult } from "../../lib/plugins/index.ts";
 const loadToolArtwork = lazyModule(() => import("./chat-tool-icon-artwork.ts"));
 
 type PluginToolIcon = { url: string; branding?: boolean; onError: () => void };
-export type PluginToolIcons = Pick<ReadonlyMap<string, PluginToolIcon>, "get">;
+export type PluginToolIcons = Pick<ReadonlyMap<string, PluginToolIcon>, "get"> & {
+  requestArtwork?: () => void;
+};
 
 type ToolIconSource = {
   context: Pick<ApplicationContext, "resourceBasePath"> & {
@@ -16,7 +18,10 @@ type ToolIconSource = {
   session: { sessionKey: string; agentId?: string } | undefined;
 };
 
-export function createChatToolIcons(readSource: () => ToolIconSource): PluginToolIcons {
+export function createChatToolIcons(
+  readSource: () => ToolIconSource,
+  options?: { deferUntilDisclosure?: boolean },
+): PluginToolIcons {
   const readBinding = () => {
     const { context, session } = readSource();
     const { snapshot, connectionRevision: revision } = context.gateway;
@@ -44,6 +49,7 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
       loading?: boolean;
     } = { ...current, controller: new AbortController() };
     let disposed = false;
+    const [artworkRequested, setArtworkRequested] = createSignal(!options?.deferUntilDisclosure);
     const [toolKeys, setToolKeys] = createSignal(new Map<string, string[]>());
     const [urls, setUrls] = createSignal<Record<string, string>>({});
     const artwork = new Map<string, { pluginId: string; tool?: string; branding: boolean }>();
@@ -73,12 +79,16 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
       }
       pending.clear();
       active.loading = true;
-      const options = { signal: active.controller.signal };
+      const requestOptions = { signal: active.controller.signal };
       void Promise.all([
         loadToolArtwork(),
-        active.client.request<ToolsEffectiveResult>("tools.effective", active.session, options),
+        active.client.request<ToolsEffectiveResult>(
+          "tools.effective",
+          active.session,
+          requestOptions,
+        ),
         (active.plugins ??= active.client
-          .request<PluginListResult>("plugins.list", {}, options)
+          .request<PluginListResult>("plugins.list", {}, requestOptions)
           .catch((error: unknown) => {
             // A later newly displayed tool can recover metadata after a failed read.
             active.plugins = undefined;
@@ -127,7 +137,13 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
     }
 
     return {
+      requestArtwork() {
+        setArtworkRequested(true);
+      },
       get(name: string) {
+        if (!artworkRequested()) {
+          return undefined;
+        }
         const keys = toolKeys();
         const images = urls();
         if (!isCurrent()) {
@@ -163,5 +179,8 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
       },
     };
   });
-  return { get: (name) => icons()?.get(name) };
+  return {
+    requestArtwork: () => icons()?.requestArtwork(),
+    get: (name) => icons()?.get(name),
+  };
 }

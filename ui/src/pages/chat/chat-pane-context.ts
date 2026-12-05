@@ -45,7 +45,7 @@ import {
   disposeSelectedSessionMessageSubscription,
   syncSelectedSessionMessageSubscription,
 } from "./chat-history-subscription.ts";
-import { applyChatAgentsList, resumePendingChatHistoryLoad } from "./chat-history.ts";
+import { applyChatAgentsList } from "./chat-history.ts";
 import { ChatPaneLifecycle } from "./chat-pane-lifecycle.ts";
 import { resolvePlacementComposer } from "./chat-pane-placement.ts";
 import { dismissChatError } from "./chat-pane-state.ts";
@@ -451,7 +451,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     const catalogRouteKey = parseCatalogSessionKey(routeSessionKey);
     if (
       snapshot.client &&
-      (state.connected || snapshot.phase === "connecting" || snapshot.phase === "reconnecting") &&
+      (state.connected || snapshot.phase === "connecting") &&
       !catalogRouteKey &&
       (sourceChanged || this.connectedClient !== snapshot.client)
     ) {
@@ -470,8 +470,6 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       // Preserve that loading intent; repeated disconnected snapshots stay no-ops.
       state.chatLoading = isChatHistoryLoading(getChatHistoryLoadState(state));
     }
-    const resumedHistory =
-      !wasConnected && state.connected ? resumePendingChatHistoryLoad(state) : undefined;
     if (sourceChanged) {
       retireSessionWorkspaceCheckout(state);
     }
@@ -609,11 +607,12 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         void this.loadCatalogSession(catalogRouteKey, false);
         return;
       }
+      // One startup owns both reconnect catch-up and any retired history read.
+      // Starting a plain history read first discards the subscription’s startup receipt.
       const historyRefresh = refreshPageChat(state, {
         startup: true,
         awaitHistory: true,
         deferBranches: true,
-        historyLoad: resumedHistory,
       });
       this.deferSessionHydrationUntilTranscript(
         startupSessionKey,
