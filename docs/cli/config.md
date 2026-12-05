@@ -209,7 +209,7 @@ Prints the generated JSON schema for `openclaw.json` to stdout.
     - Nested object, wildcard (`*`), and array-item (`[]`) nodes inherit the same `title` / `description` metadata when matching field docs exist.
     - `anyOf` / `oneOf` / `allOf` branches inherit the same docs metadata too.
     - Best-effort live plugin + channel schema metadata when runtime manifests can be loaded.
-    - A clean fallback schema even when the current config is invalid.
+    - A clean fallback schema even when the current config is invalid. If the config cannot be parsed, the fallback uses the core schema and bundled channel metadata without reading installed plugin state.
 
   </Accordion>
   <Accordion title="Related runtime RPC">
