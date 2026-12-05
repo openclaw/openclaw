@@ -490,7 +490,7 @@ export function planCronJobMutation(
             nextJob.operatorSource.source.snapshot.profileId !== nextJob.ownerProfileId
           ) {
             throw new TypeError(
-              "The automation changed before the transfer was accepted. Refresh and try again.",
+              "The receiving account did not authorize this automation definition. Refresh the job and accept its current settings.",
             );
           }
           delete nextJob.ownerTransferPending;
