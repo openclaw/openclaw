@@ -58,43 +58,26 @@ describe("ManagedWorktreeService branch discovery", () => {
     await fs.rm(root, { recursive: true, force: true });
   });
 
-  it.each([false, true])(
-    "starts explicit and default branch bases at origin's tip, not a stale local branch (offline: %s)",
-    async (offline) => {
-      const localHead = await git(repo, "rev-parse", "HEAD");
-      const remoteHead = await createChildCommit();
-      const remote = await createRemote();
-      await git(repo, "fetch", "origin");
-      await git(repo, "remote", "set-head", "origin", "-a");
-      // Origin moves on; nothing advances the local main branch.
-      await git(remote, "update-ref", "refs/heads/main", remoteHead, localHead);
-      if (offline) {
-        // An earlier refresh fetched the tip, but origin is unreachable now.
-        await git(repo, "fetch", "origin");
-        await git(repo, "remote", "set-url", "origin", path.join(root, "unavailable.git"));
-      }
-      const logs = createWarnLogCapture("worktree-base-fetch");
-      try {
-        for (const baseRef of ["main", "origin/main", undefined]) {
-          const created = await service.create({
-            repoRoot: repo,
-            name: `base-${baseRef?.replace("/", "-") ?? "default"}`,
-            baseRef,
-          });
-          expect(created.baseRef).toBe(baseRef ?? "origin/main");
-          expect(await git(created.path, "rev-parse", "HEAD"), baseRef).toBe(remoteHead);
-        }
-        expect(await git(repo, "rev-parse", "main")).toBe(localHead);
-        if (offline) {
-          const warning = await logs.findText("worktree base origin/main");
-          expect(warning).toContain("fetch failed");
-          expect(warning).toContain("unavailable.git");
-        }
-      } finally {
-        logs.cleanup();
-      }
-    },
-  );
+  it("starts explicit and default branch bases at origin's fetched tip, not a stale local branch", async () => {
+    const localHead = await git(repo, "rev-parse", "HEAD");
+    const remoteHead = await createChildCommit();
+    const remote = await createRemote();
+    await git(repo, "fetch", "origin");
+    await git(repo, "remote", "set-head", "origin", "-a");
+    // Origin moves on and is fetched; nothing advances the local main branch.
+    await git(remote, "update-ref", "refs/heads/main", remoteHead, localHead);
+    await git(repo, "fetch", "origin");
+    for (const baseRef of ["main", "origin/main", "refs/heads/main", undefined]) {
+      const created = await service.create({
+        repoRoot: repo,
+        name: `base-${baseRef?.replaceAll("/", "-") ?? "default"}`,
+        baseRef,
+      });
+      expect(created.baseRef).toBe(baseRef ?? "origin/main");
+      expect(await git(created.path, "rev-parse", "HEAD"), baseRef).toBe(remoteHead);
+    }
+    expect(await git(repo, "rev-parse", "main")).toBe(localHead);
+  });
 
   it("discovers a renamed remote default without substituting local HEAD", async () => {
     useInProcessWorktreeCapacityTransport();

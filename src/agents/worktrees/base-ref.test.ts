@@ -112,9 +112,8 @@ describe("worktree default-base preparation", () => {
         })),
       );
       expect({ discoveries, fetches }).toEqual({ discoveries: 1, fetches: 1 });
-      // A named branch asks origin for its tip; the current remote-tracking ref skips the fetch.
       await expect(resolveWorktreeBase(repo, "main")).resolves.toMatchObject({ commit: head });
-      expect({ discoveries, fetches }).toEqual({ discoveries: 2, fetches: 1 });
+      expect({ discoveries, fetches }).toEqual({ discoveries: 1, fetches: 1 });
 
       const next = await git(
         remote,
@@ -133,12 +132,41 @@ describe("worktree default-base preparation", () => {
         commit: next,
         recordRef: "origin/next",
       });
-      expect({ discoveries, fetches }).toEqual({ discoveries: 3, fetches: 2 });
+      expect({ discoveries, fetches }).toEqual({ discoveries: 2, fetches: 2 });
       expect(await git(repo, "rev-parse", "main")).toBe(head);
     } finally {
       release.resolve();
       await Promise.allSettled(pending);
     }
+  });
+
+  it("prefers origin's fetched branch over a stale local branch and keeps tags exact", async () => {
+    const remote = await createRemote();
+    const head = await git(repo, "rev-parse", "HEAD");
+    const next = await git(
+      remote,
+      ...gitIdentity,
+      "commit-tree",
+      "HEAD^{tree}",
+      "-p",
+      "HEAD",
+      "-m",
+      "remote only",
+    );
+    await git(remote, "update-ref", "refs/heads/main", next);
+    await git(remote, "update-ref", "refs/heads/v1", next);
+    await git(repo, "fetch", "origin");
+    await git(repo, "tag", "v1", head);
+
+    for (const baseRef of ["main", "origin/main", "refs/heads/main"]) {
+      await expect(resolveWorktreeBase(repo, baseRef)).resolves.toMatchObject({
+        commit: next,
+        gitOperand: "refs/remotes/origin/main",
+        recordRef: baseRef,
+      });
+    }
+    await expect(resolveWorktreeBase(repo, "v1")).resolves.toMatchObject({ commit: head });
+    expect(await git(repo, "rev-parse", "main")).toBe(head);
   });
 
   it("confirms an unchanged default from origin's advertisement without fetching", async () => {
@@ -940,10 +968,7 @@ describe("managed worktree creation groups", () => {
         });
         expect(await head(explicit.path)).toBe(originalHead);
       }
-      // The explicit branch checks for origin before asking it for the branch tip.
-      expect(remoteCommands).toEqual(
-        checkout === "inherited origin options" ? ["remote", "remote"] : ["remote"],
-      );
+      expect(remoteCommands).toEqual(["remote"]);
     },
   );
 

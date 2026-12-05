@@ -12,7 +12,7 @@ import {
 } from "../../process/exec-result.js";
 import { resolveGlobalMap, resolveGlobalSet } from "../../shared/global-singleton.js";
 import { startWorktreeWait } from "./allocation.js";
-import { fetchRemoteBranch, fetchRemoteDefault } from "./base-fetch.js";
+import { fetchRemoteDefault } from "./base-fetch.js";
 import type { ResolvedWorktreeBase } from "./base-ref.types.js";
 import { estimateWorktreeGitBytes } from "./capacity.js";
 import { hasWorktreeUnknownOutcome } from "./errors.js";
@@ -115,16 +115,25 @@ export async function resolveWorktreeBase(
     env: { GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
   };
   if (baseRef) {
-    // A named branch starts from origin's current tip, like the default branch:
-    // local branches in a managed clone are never advanced. Commits stay exact.
+    // A branch name starts from origin's last fetched tip: nothing advances a managed
+    // clone's local branches. Tags, commits and branches only present locally stay exact.
     const branch = FULL_COMMIT.test(baseRef) ? undefined : BRANCH_REF.exec(baseRef)?.[1];
-    const remote =
-      branch && (await hasOrigin(repoRoot, options))
-        ? await fetchRemoteBranch(repoRoot, options, branch)
+    const remoteRef = branch && `refs/remotes/origin/${branch}`;
+    const refs = remoteRef
+      ? (
+          await requireGit(
+            repoRoot,
+            ["for-each-ref", "--format=%(refname)", `refs/tags/${branch}`, remoteRef],
+            options,
+          )
+        ).split("\n")
+      : [];
+    const tracked =
+      remoteRef &&
+      refs.includes(remoteRef) &&
+      (branch !== baseRef || !refs.includes(`refs/tags/${branch}`))
+        ? remoteRef
         : undefined;
-    if (remote) {
-      return { ...remote, recordRef: baseRef };
-    }
     const verified = await runGit(
       repoRoot,
       [
@@ -133,7 +142,7 @@ export async function resolveWorktreeBase(
         "rev-parse",
         "--verify",
         "--end-of-options",
-        `${baseRef === "-" ? "@{-1}" : baseRef}^{commit}`,
+        `${tracked ?? (baseRef === "-" ? "@{-1}" : baseRef)}^{commit}`,
       ],
       { signal, beforeRun: assertCurrent },
     );

@@ -348,12 +348,12 @@ test.each([
   },
 );
 
-test("visible worktree spawns start a named branch at origin's tip and keep the parent's project", async () => {
+test("visible worktree spawns start a named branch at origin's fetched tip and keep the parent's project", async () => {
   const project = await registerProjectRegistry({ path: repository });
   const parent = await createSession({ ...parentCreateParams, projectId: project.id });
   expect(parent.entry.projectId).toBe(project.id);
   const localMain = (await git("rev-parse", "main")).stdout.trim();
-  // Origin moves on; nothing advances the clone's local main branch.
+  // Origin moves on and is fetched; nothing advances the clone's local main branch.
   const origin = (...args: string[]) =>
     execFileAsync("git", ["-C", `${repository}.git`, ...args]).then(({ stdout }) => stdout.trim());
   const remoteHead = await origin(
@@ -369,6 +369,7 @@ test("visible worktree spawns start a named branch at origin's tip and keep the 
     "remote update",
   );
   await origin("update-ref", "refs/heads/main", remoteHead);
+  await git("fetch", "origin");
   const { context, spawn } = await createVisibleSpawnTool();
   mockDispatch();
   let childKey: string | undefined;
