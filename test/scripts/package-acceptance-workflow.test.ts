@@ -6660,6 +6660,46 @@ render_github_release_notes() { cp "$2" "$1"; printf '%s\\n' '{"verificationIncl
     expect(events).toContain("verify:workflow=refs/heads/main");
   });
 
+  it("reports ENEEDAUTH-deferred plugins red without gating later release jobs", () => {
+    const publish = workflowJob(RELEASE_PUBLISH_WORKFLOW, "publish");
+    expect(publish.outputs?.auth_deferred_plugins).toBe(
+      "${{ steps.core_start.outputs.auth_deferred_plugins }}",
+    );
+    const report = workflowJob(RELEASE_PUBLISH_WORKFLOW, "report_auth_deferred_plugin_npm");
+    expect(report.needs).toEqual(["publish"]);
+    expect(report.if).toContain("needs.publish.outputs.auth_deferred_plugins != ''");
+    for (const [name, job] of Object.entries(readWorkflow(RELEASE_PUBLISH_WORKFLOW).jobs ?? {})) {
+      expect([job.needs ?? []].flat(), name).not.toContain("report_auth_deferred_plugin_npm");
+    }
+  });
+
+  it("collects ENEEDAUTH deferrals before resuming an already-published core", () => {
+    const fixture = createReleasePublishFixture({
+      CHILD_OPENCLAW_NPM_ALREADY_PUBLISHED: "true",
+      PREPARED_NPM_ARTIFACT: "prepared",
+    });
+    writeFileSync(
+      join(fixture.root, ".release-harness/scripts/plugin-npm-prepared-release.mjs"),
+      [
+        'import { appendFileSync } from "node:fs";',
+        "export async function main(args) {",
+        '  appendFileSync(process.env.PUBLISH_EVENTS, "load:" + args.join(" ") + "\\n");',
+        "  appendFileSync(process.env.GITHUB_OUTPUT, 'auth_deferred_plugins=[\"@openclaw/gbrain\"]\\n');",
+        "}",
+      ].join("\n"),
+    );
+    const job = workflowJob(RELEASE_PUBLISH_WORKFLOW, "publish");
+    const start = fixture.run(workflowStep(job, "Start core npm publication"));
+    expect(start.status, start.stderr).toBe(0);
+    const events = fixture.events();
+    expect(events.some((event) => event.startsWith("load:load "))).toBe(true);
+    expect(events.some((event) => event.startsWith("dispatch:openclaw-npm-release.yml"))).toBe(
+      false,
+    );
+    expect(fixture.outputs().auth_deferred_plugins).toBe('["@openclaw/gbrain"]');
+    expect(fixture.summary()).toContain("already on npm; resuming postpublish stages");
+  });
+
   it("keeps core evidence independent of failed ClawHub authorization and publication", () => {
     const env = {
       CLAWHUB_AUTHORIZATION_OUTCOME: "failure",
@@ -13167,14 +13207,18 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     }
   });
 
-  it("preserves the primary runtime token-efficiency failure", () => {
+  it("runs independent follow-ups after a restart failure without masking core failure", () => {
     const job = workflowJob(QA_LIVE_TRANSPORTS_WORKFLOW, "run_live_runtime_token_efficiency");
     const runStep = workflowStep(job, "Run live core runtime-pair lane");
+    const fullAccessStep = workflowStep(job, "Run full-access gateway restart recovery");
     const reportStep = workflowStep(job, "Generate live runtime report");
 
     expect(runStep.run).toContain('mkdir -p "${output_dir}"');
     expect(runStep.run).toContain('> "${output_dir}/runtime-lane-started.txt"');
-    expect(reportStep.if).toContain("steps.run_lane.outcome == 'success'");
+    expect(fullAccessStep.if).toBe(
+      "${{ !cancelled() && matrix.lane == 'parity' && steps.run_lane.outcome == 'success' }}",
+    );
+    expect(reportStep.if).toBe("${{ !cancelled() && steps.run_lane.outcome == 'success' }}");
     expect(job.strategy?.matrix).toMatchObject({ lane: ["parity", "token-efficiency"] });
     expect(job.strategy?.["fail-fast"]).toBe(false);
     expect(job.env?.TOKEN_EFFICIENCY_ARG).toContain(

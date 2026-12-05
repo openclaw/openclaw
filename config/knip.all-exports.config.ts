@@ -126,6 +126,7 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/e2e/qa-lab/runtime/agent-bundle-mcp-tools-docker-client.ts!",
   "test/e2e/qa-lab/runtime/docker-e2e-lane.ts!",
   "test/e2e/qa-lab/runtime/mcp-channels-docker-client.ts!",
+  "test/e2e/qa-lab/runtime/release-doctor-migration.ts!",
   // The Gateway/node MCP parity tests spawn this transport fixture by path.
   "test/e2e/qa-lab/runtime/gateway-node-mcp.fixture.mjs!",
   // The Codex isolated-completion adapter test spawns this stdio app-server by path.
@@ -165,7 +166,7 @@ const ROOT_TEST_ENTRY_GLOBS = [
   // The topology analyzer owns these as an intentionally self-contained graph.
   "test/fixtures/ts-topology/basic/**/*.{js,mjs,cjs,ts,tsx,mts,cts}!",
   // The focused Oxlint test invokes these deliberate violations by path.
-  "test/fixtures/oxlint-boundary-guards/*.ts!",
+  "test/fixtures/oxlint-boundary-guards/**/*.ts!",
   // The boundary test passes these files to Oxlint by path; remove with those cases.
   "test/fixtures/forced-process-exit.test-support.cjs!",
   "test/fixtures/oxlint-boundary-guards/forced-process-exit-violation.cjs!",

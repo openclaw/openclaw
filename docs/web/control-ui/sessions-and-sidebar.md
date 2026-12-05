@@ -65,7 +65,7 @@ choose an agent from its menu first. Command-palette search sits below the three
 Search failures show **Couldn’t search sessions. Try again.**, rather than an empty result.
 Choose a message excerpt in **Search chats** or the command palette to open its original message, even outside the current chat window. If the match is in a hidden progress update, chat temporarily shows that update without changing **Keep commentary**. A match that spans two updates can reveal both. If search can identify only the message, chat shows the whole entry instead of guessing which update matched. Choosing a chat by title still opens its preferred view.
 
-If you cleared the chat after the message was sent, its text opens in the **Review** panel. It is not added back to the conversation.
+If the chat shows only a shortened copy of a long message, selecting its search result opens the original in **Review**. Messages sent before you cleared the chat also open in **Review** without being added back to the conversation.
 If message search is unavailable, the palette still shows matching session titles and details.
 Message matches in the command palette and in **Sessions** show the chat's name
 when available. Without a name, the command palette uses its usual chat label.
@@ -79,7 +79,7 @@ also keep clicks immediate. While the list is hidden, none of the three view
 buttons is selected; click any view to open its list. Selecting a different view
 while the list is open switches directly to that view. Clicking Sessions or Users again
 keeps its list open.
-Home, Inbox, and your account controls stay together at the bottom of the rail.
+Home, Notifications, and your account controls stay together at the bottom of the rail.
 When gateway switching is available, the account menu shows one current-gateway row.
 Open it to switch gateways or open **Gateway settings**; **Set as primary** appears
 when the current gateway supports it. In the Mac app, Command-click or Control-click
@@ -88,7 +88,7 @@ but is omitted in the Mac app.
 Open your account menu and choose **Updates** to go directly to **Settings → Updates**.
 This opens the update settings page without starting an update. For the `stable` and
 `beta` update channels, an **Available** badge appears beside **Updates** when a new
-release is ready. The Inbox also shows an update notice; dismissing it does not hide
+release is ready. **Notifications** also shows an update notice; dismissing it does not hide
 the account-menu badge. The `dev` channel never shows new-update notifications.
 Home toggles the Home panel. The button shows an activity ring while Home or a child session it tracks is running. Otherwise, it shows an unread dot if Home is unread. Queued work, drafts, and unsent-message warnings do not appear on this button.
 Home navigation and agent switching remain available before a Home session has loaded.
@@ -524,7 +524,7 @@ from Settings leaves menus closed under a stationary pointer.
 
 Drag rail shortcuts, including plugin-provided destinations, to reorder them
 together. The personal order survives reloads. A temporarily unavailable plugin
-keeps its saved position for when it returns. Home, Inbox, and the account controls
+keeps its saved position for when it returns. Home, Notifications, and the account controls
 stay fixed at the bottom; unpinning a destination does not remove it from Pages.
 
 When you reload a conversation, saved pin labels remain visible while the selected
@@ -910,6 +910,8 @@ The **+** in the sidebar's **Sessions** toolbar opens a full-page draft at `/new
 
 The destination picker opens with **Search environments** focused. Its compact, single-line results are grouped under **Local**, **Your devices**, and **Cloud**. Only the environment list scrolls. Local uses the Gateway's name when available, with a house icon; it means the Gateway host, not necessarily the computer running your browser. Connected Macs named MacBook, Mac mini, or Mac Studio use the matching hardware outline; unknown devices use a monitor. The macOS app shell supplies native SF Symbols for those three shapes; other clients keep the web outlines. This is a display-name hint, not hardware detection, and never changes placement eligibility. Search matches destination names, types, IDs, and device facts, including capabilities and unavailable reasons. Usable devices appear before unavailable devices. Hover or keyboard focus reveals device details and available capacity; blocked devices explain their reason and next step, while offline devices remain muted without a details card.
 
+Paired devices load independently of cloud options. You can restore, select, and start a ready device while cloud discovery is loading or unavailable. Device selection still checks hosting, permissions, and any session-slot requirements.
+
 **Auto** is the first selectable row under **Your devices**, shown when more than one device is known. Its information icon explains how the device is chosen. Selecting Local, a device, or a cloud profile turns Auto off. When no devices are known, administrators see **Connect a device** in that section instead. Closing and reopening the picker clears its search.
 
 Hover a configurable cloud profile or focus its row to open its operating-system and machine options. Unavailable operating systems are omitted. Before selecting a profile, dashed outlines identify the defaults; choosing any option selects that profile and activates the defaults for the other setting. The selected profile shows its operating system and machine as muted text beside its name in the menu. The closed selector keeps only the profile name. Options use equal-width tiles, up to four columns, with long catalogs scrollable.
@@ -1025,6 +1027,8 @@ permissions, including the admin requirement for an explicit **Full access** cho
 <a id="projects-tab" />
 
 **Projects tab.** The Sessions page's **Projects** tab, between **Sessions** and **Worktrees**, lists every project the connection can see, with its type, checkout location (at `operator.write`), and the named roles it is shared with. Admins register projects from **Register project**: **Browse folders on this computer** registers a Git checkout on the Gateway host, and **Clone from GitHub** clones a repository URL into the Gateway-managed projects area. Select a project to see its source, rename it, or remove it; removing a Gateway-managed clone can also delete its checkout, which the Gateway refuses while a session or managed worktree still references it. **Shared with roles** shows one switch per role in `gateway.roles.definitions`. Admin roles and roles with `operator.write` can use every project and stay on; roles that cannot start sessions stay off; a role whose `projects` is `"*"` uses all projects. Other switches add or remove the project ID in that role's [`projects` grant](/gateway/operator-scopes#project-grants) through the same configuration write as Settings, so they are disabled when the Gateway configuration is read-only; turning off a role's last project removes its `projects` field. The switches show explicit shares only: roles without `operator.write` can also use public GitHub repositories, and a project they can use only through a share always opens in a new Worktree. Agent workspaces follow each role's `agents` list instead. Writers see the tab read-only, and the New Session project picker offers admins **Manage projects** to open it. When a restricted role has no shared projects, the picker says so; connections without `operator.write` do not see **Browse folders**, because browsing Gateway folders requires that scope.
+
+If you open **Projects** while the Gateway is disconnected and the list has not loaded, the tab waits for the connection instead of reporting an empty list. Projects load automatically when the Gateway reconnects.
 
 You can also register an existing checkout through the
 [Gateway CLI](/cli/gateway/query#gateway-call-%3Cmethod%3E). Registration requires

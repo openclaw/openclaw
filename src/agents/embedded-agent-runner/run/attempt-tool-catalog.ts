@@ -8,6 +8,7 @@ import { classifyAgentToolSource, getPluginToolMeta } from "../../../plugins/too
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
   isAgentToolRunPolicyDenied,
 } from "../../agent-tool-availability.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
@@ -202,12 +203,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         ...(deferredDirectoryToolsCallable ? uncompactedEffectiveTools : effectiveTools),
       ].filter((tool) => {
         const meta = getPluginToolMeta(tool);
-        return !meta?.mcp && meta?.pluginId !== "bundle-mcp";
+        return isAgentToolExecutionAvailable(tool) && !meta?.mcp && meta?.pluginId !== "bundle-mcp";
       }),
     });
     for (const entry of preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current
       ?.entries ?? []) {
-      if (entry.source === "openclaw") {
+      if (entry.source === "openclaw" && isAgentToolExecutionAvailable(entry.tool)) {
         capabilityToolNames.add(normalizeToolPolicyName(entry.name));
       }
     }

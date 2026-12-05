@@ -106,7 +106,10 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
       (payload.isReasoning === true && options.reasoningPayloadsEnabled !== true) ||
       (payload.isCommentary === true && options.commentaryPayloadsEnabled !== true)
         ? []
-        : (normalizeReplyPayload(payload, { applyChannelTransforms: false }) ?? []),
+        : (normalizeReplyPayload(payload, {
+            applyChannelTransforms: false,
+            providerNotice: { cfg: params.cfg },
+          }) ?? []),
     );
     return sanitizedPayloads.flatMap((payload) =>
       filterMessagingToolReplyPayload({

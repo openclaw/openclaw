@@ -1,5 +1,8 @@
 import { createStatusReactionController } from "openclaw/plugin-sdk/channel-feedback";
-import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  buildChannelInboundEventContext,
+  createChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAcceptedWhatsAppSendResult } from "../../inbound/send-result.test-helper.js";
@@ -66,6 +69,7 @@ function message(overrides: MessageOverrides = {}): Message {
 }
 function prepare(overrides: Partial<PrepareParams> = {}) {
   return prepareWhatsAppInboundContext({
+    buildContext: buildChannelInboundEventContext,
     combinedBody: "hi",
     msg: message(),
     route: route(),

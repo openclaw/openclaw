@@ -48,6 +48,7 @@ import {
   captureActiveEmbeddedRunPersonalToolParticipants,
   type EmbeddedRunToolAuthorityBinding,
 } from "../embedded-agent-runner/run-state.js";
+import type { ModelRef } from "../model-ref-shared.js";
 import {
   captureRequesterOrigin,
   requesterCreatorProfileId,
@@ -67,6 +68,7 @@ type GatewayToolCallerIdentity = {
   personalToolSelection?: GatewayToolOperatorSelection;
   agentId: string;
   sessionKey: string;
+  runtimePolicySessionKey?: string;
   /** Exact transcript input for the caller's current turn, when already committed. */
   userTurnEntryId?: string;
   requesterOrigin?: RequesterOrigin;
@@ -80,6 +82,8 @@ type GatewayToolCallerIdentity = {
   sessionEventSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
   /** Follow-ups cannot add automatic delivery to a message-tool-only source. */
   sessionEventDelivery?: false;
+  /** The producing turn's model; its follow-ups run on it instead of the agent default. */
+  sessionEventModel?: ModelRef;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
   /** Prepared requesting-tool posture; absent authority never bypasses approvals. */
   fullPermission?: boolean;
@@ -171,7 +175,10 @@ type AdmittedGatewayToolCallerParams = {
   mintCronRequesterGrant?: GatewayToolCallerIdentity["mintCronRequesterGrant"];
   approvalSignals?: readonly AbortSignal[];
   agentId?: string;
+  /** The admitted run's selected model; its follow-ups run on it instead of the agent default. */
+  sessionEventModel?: ModelRef;
   sessionKey?: string;
+  runtimePolicySessionKey?: string;
   turnSourceChannel?: string;
   turnSourceLocal?: true;
   turnSourceTo?: string;
@@ -206,6 +213,7 @@ export function createAdmittedGatewayToolCallerIdentity(
   return {
     agentId,
     sessionKey,
+    runtimePolicySessionKey: params.runtimePolicySessionKey,
     requesterOrigin: captureRequesterOrigin({ requesterOrigin: params.requesterOrigin }),
     operationalRunInstance: params.admittedRunContext.operationalRunInstance,
     ...(delegatedAuthority ? { approvalAuthority: delegatedAuthority } : {}),
@@ -222,6 +230,7 @@ export function createAdmittedGatewayToolCallerIdentity(
       params.receiptAuthority,
     ),
     ...(params.receiptAdmission ? { receiptAdmissions: [params.receiptAdmission] } : {}),
+    ...(params.sessionEventModel ? { sessionEventModel: params.sessionEventModel } : {}),
     ...(params.approvalSignals?.length ? { approvalSignals: params.approvalSignals } : {}),
     ...(params.mintCronRequesterGrant
       ? { mintCronRequesterGrant: params.mintCronRequesterGrant }
@@ -257,6 +266,7 @@ export function readRetainedRequesterToolCaller(): TrustedAgentToolCaller | unde
     ? {
         agentId: caller.agentId,
         sessionKey: caller.sessionKey,
+        runtimePolicySessionKey: caller.runtimePolicySessionKey,
         requesterOrigin: selection.requesterOrigin,
         assertCurrent: selection.assertCurrent,
       }
@@ -509,6 +519,7 @@ export async function withGatewayToolCallerIdentity<T>(
     {
       agentId: inheritedOwner?.agentId ?? identity.agentId.trim(),
       sessionKey: inheritedOwner?.sessionKey ?? identity.sessionKey.trim(),
+      runtimePolicySessionKey: inheritedValue("runtimePolicySessionKey"),
       userTurnEntryId: inheritedValue("userTurnEntryId"),
       watchdogAttempt: identity.watchdogAttempt ?? inheritedOwner?.watchdogAttempt,
       requesterOrigin: inheritedOwner?.requesterOrigin ?? identity.requesterOrigin,
@@ -523,6 +534,7 @@ export async function withGatewayToolCallerIdentity<T>(
               identity.sessionEventSettings,
             )
           : (identity.sessionEventSettings ?? inheritedOwner?.sessionEventSettings),
+      sessionEventModel: inheritedValue("sessionEventModel"),
       ...inheritSessionEventToolPolicy(identity, inheritedOwner),
       workspaceBaseRefreshSandbox: inheritedValue("workspaceBaseRefreshSandbox"),
       workspacePrAdoptionSessionId: inheritedValue("workspacePrAdoptionSessionId"),

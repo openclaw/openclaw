@@ -17,6 +17,15 @@ The session control RPC family: session listing and filtering, message send and 
 `agents.defaults.timeoutSeconds`; keep a client's acknowledgment or reply wait
 budget separate. Ending a client-side wait does not abort accepted work.
 
+Command replies can include requester-private display text. On the original
+requesting connection, `chat` events carry the display in the message's ordinary
+`content` and `text` fields and its canonical redacted form in
+`message.openclawPrivateCommand: { content, text }`. Other readers and canonical
+history receive the redacted form. Clients may retain the private display in
+that connection's memory when reconciling the same message or run with history.
+Use the canonical form for caches, exports, notifications, and replacement
+connections. The field does not change command authorization or pairing scopes.
+
 `chat.send.idempotencyKey` identifies one submission in the current session.
 Retry the same content with the original key after a lost acknowledgment.
 Before dispatch, the Gateway checks the recorded user message (`<key>:user`)

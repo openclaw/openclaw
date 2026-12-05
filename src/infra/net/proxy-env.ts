@@ -34,6 +34,8 @@ export type EnvHttpProxyAgentProxyOptions = {
   httpProxy?: string;
   /** Proxy URL used for HTTPS requests. */
   httpsProxy?: string;
+  /** Bypass list for a supplied proxy environment. */
+  noProxy?: string;
 };
 
 /**

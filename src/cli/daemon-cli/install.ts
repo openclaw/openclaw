@@ -21,7 +21,7 @@ import { OPENCLAW_WRAPPER_ENV_KEY, resolveOpenClawWrapperPath } from "../../daem
 import { isNodeRuntime } from "../../daemon/runtime-binary.js";
 import {
   resolveRecordedDaemonRuntime,
-  resolvePreferredNodePath,
+  resolveReplacementServiceNode,
   resolvePinnedDaemonRuntimePath,
 } from "../../daemon/runtime-paths.js";
 import {
@@ -389,11 +389,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         : undefined;
     if (replacement) {
       try {
-        runtimePath = await resolvePreferredNodePath({
-          env: installEnv,
-          runtime: "node",
-          preferCurrentExecPath: true,
-        });
+        runtimePath = await resolveReplacementServiceNode(installEnv);
       } catch (error) {
         fail(`Gateway runtime selection failed: ${String(error)}`);
         return;

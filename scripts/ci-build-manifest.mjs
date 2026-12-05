@@ -1347,6 +1347,16 @@ const schemaReaderFloorPaths = [
   "scripts/lib/ts-guard-utils.mts",
   "src/infra/database-engine/schema-floor.ts",
   "src/infra/database-engine/adapters.ts",
+  "src/infra/database-engine/port.worker.ts",
+  "src/infra/database-engine/port-descriptor.ts",
+  "src/infra/database-engine/agent-port-descriptor.ts",
+  "src/infra/database-engine/agent-port-floor.ts",
+  "src/state/openclaw-agent-postgres-migrations.ts",
+  "src/state/openclaw-agent-db-session-migrations.ts",
+  "src/infra/state-migrations.agent-database-plan.ts",
+  "src/state/state-upgrade-databases.ts",
+  "src/state/openclaw-agent-schema-history.ts",
+  "src/state/openclaw-agent-db-metadata.ts",
   "src/state/openclaw-agent-db-metadata-write.ts",
   "src/state/openclaw-agent-db-schema-helpers.ts",
   "src/state/openclaw-agent-db-schema.ts",
@@ -1731,6 +1741,11 @@ const nodeTestShards = targetNodeTestShards
         ["test/e2e/qa-lab/runtime/codex-native-command-auth.e2e.test.ts"],
         (plan) => plan.configs?.includes("test/vitest/vitest.e2e.config.ts") ?? false,
       ),
+      requires_strace: shardRequiresTests(
+        shard,
+        ["src/agents/code-mode-node.test.ts"],
+        (plan) => plan.configs?.includes("test/vitest/vitest.agents-core.config.ts") ?? false,
+      ),
       requires_sandbox_image: shardRequiresTests(
         shard,
         [
@@ -1749,6 +1764,7 @@ const nodeTestShards = targetNodeTestShards
         "requires_go",
         "requires_ripgrep",
         "requires_native_secret_service",
+        "requires_strace",
         "requires_sandbox_image",
       ]) {
         if (row[key] === false) {

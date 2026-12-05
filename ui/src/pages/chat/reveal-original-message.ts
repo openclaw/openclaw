@@ -5,6 +5,7 @@ import { scopedAgentIdForSession } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { requestOlderChatHistoryPage } from "./chat-history-request.ts";
 import type { ChatPaneReplyNavigation } from "./chat-pane-reply-navigation.ts";
+import { createSidebarFullMessageLoader } from "./chat-pane-sidebar-layout.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { buildMessageItems, persistedMessageEntryId } from "./chat-thread-items.ts";
 import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
@@ -80,20 +81,18 @@ export async function revealOriginalMessage(
     return;
   }
   const transcript = route?.searchParams.get("transcript");
+  const currentTranscript = !transcript || transcript === state.currentSessionId;
   try {
     if (route) {
       const search = getTranscriptState(pane.presentationId).search;
       if (search.snapshot.open) {
         search.close();
       }
-      if (transcript && transcript !== state.currentSessionId) {
-        state.lastError = t("chat.messages.originalUnavailable");
-        return;
-      }
     }
     const isOriginal = (message: unknown) => persistedMessageEntryId(message) === messageId;
-    let parts = state.chatMessages.filter(isOriginal);
-    while (!parts.length && state.chatHistoryPagination.hasMore) {
+    // Only search or page the live thread for a message from its own transcript.
+    let parts = currentTranscript ? state.chatMessages.filter(isOriginal) : undefined;
+    while (parts?.length === 0 && state.chatHistoryPagination.hasMore) {
       const loaded = await loadOlder();
       if (!currentPassage()) {
         return;
@@ -106,30 +105,56 @@ export async function revealOriginalMessage(
       }
       parts = state.chatMessages.filter(isOriginal);
     }
-    const outsideWindow = !parts.length;
-    if (outsideWindow && transcript && state.client && state.connected) {
-      // An explicit anchor can read across a reset without changing the live window or its cache.
+    let openInReview = !parts?.length;
+    if (transcript && state.currentSessionId && state.client && state.connected) {
       const ownsConnection = captureChatConnectionOwner(state);
       const agentId = scopedAgentIdForSession(state, state.sessionKey);
       const ownsRead = () =>
         currentPassage() &&
         ownsConnection() &&
         scopedAgentIdForSession(state, state.sessionKey) === agentId;
-      const result = await requestOlderChatHistoryPage(
-        state.client,
-        state.sessionKey,
-        agentId,
-        { messageId, sessionId: transcript },
-        ownsRead,
-      ).catch(() => undefined);
-      if (!ownsRead()) {
-        return;
+      const anchor = { messageId, sessionId: transcript };
+      if (openInReview) {
+        // An explicit anchor can read across a reset without changing the live window or its cache.
+        const result = await requestOlderChatHistoryPage(
+          state.client,
+          state.sessionKey,
+          agentId,
+          anchor,
+          ownsRead,
+        ).catch(() => undefined);
+        if (!ownsRead()) {
+          return;
+        }
+        if (
+          result?.sessionId === transcript &&
+          (currentTranscript || result.sessionInfo?.sessionId === state.currentSessionId)
+        ) {
+          parts = result.messages?.filter(isOriginal);
+        }
       }
-      if (result?.sessionId === transcript) {
-        parts = result.messages?.filter(isOriginal) ?? [];
+      // A source read folds display siblings together. Only replace a single capped original,
+      // never a selected commentary segment or an oversized reference to a whole group.
+      const row = parts?.length === 1 ? asOptionalRecord(parts[0]) : undefined;
+      const meta = asOptionalRecord(row?.["__openclaw"]);
+      if (
+        meta?.truncated === true &&
+        meta.reason === "display-cap" &&
+        !meta.truncatedField &&
+        !row?.openclawStreamFallback
+      ) {
+        const load = createSidebarFullMessageLoader(state, pane.context.gateway);
+        const full = await load?.({ ...anchor, sessionKey: state.sessionKey, agentId }).catch(
+          () => undefined,
+        );
+        if (!ownsRead()) {
+          return;
+        }
+        parts = full?.ok && full.message ? [full.message] : [];
+        openInReview = true;
       }
     }
-    if (!parts.length) {
+    if (!parts?.length) {
       state.lastError = t("chat.messages.originalUnavailable");
       return;
     }
@@ -147,7 +172,7 @@ export async function revealOriginalMessage(
       : parts.length === 1 && isKeyedAssistantStreamFallbackMessage(parts[0])
         ? new Set(items.map((item) => item.key))
         : undefined;
-    if (outsideWindow) {
+    if (openInReview) {
       const content = items
         .filter((item) => !matchedKeys || matchedKeys.has(item.key))
         .map(({ message }) => prepareChatMessageRender(message).displayMarkdown)

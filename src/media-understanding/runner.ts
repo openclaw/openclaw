@@ -49,7 +49,11 @@ import {
   resolveConfiguredMediaEntryCapabilities,
 } from "./entry-capabilities.js";
 import { inspectLocalAudioSelection } from "./local-audio.js";
-import { hasProviderAuthAvailable, type MediaExecutionContext } from "./provider-execution.js";
+import {
+  hasProviderAuthAvailable,
+  isMediaModelEntryAvailable,
+  type MediaExecutionContext,
+} from "./provider-execution.js";
 import {
   resolveAutoMediaKeyProvidersFromRegistry,
   resolveDefaultMediaModelFromRegistry,
@@ -374,6 +378,45 @@ async function resolveAutoEntries(
   };
   const first = await resolveAutoMediaProviderEntries(prepared).next();
   return first.done ? [] : [{ entry: first.value }];
+}
+
+/**
+ * What the runner would try for a capability, in order, each with the readiness check execution
+ * uses. Configured `tools.media` entries replace automatic discovery, as in `runCapability`.
+ * Listings render this; they do not decide order or readiness themselves.
+ */
+export async function listMediaUnderstandingAttempts(
+  params: AutoModelSelectionParams,
+): Promise<Array<{ entry: MediaUnderstandingModelConfig; available: boolean }>> {
+  const entries = resolveModelEntries({
+    cfg: params.cfg,
+    capability: params.capability,
+    config: params.cfg.tools?.media?.[params.capability],
+    providerRegistry: params.providerRegistry,
+  });
+  if (entries.length === 0) {
+    for await (const resolved of params.capability === "audio"
+      ? resolveAutoAudioEntries(params)
+      : resolveAutoMediaProviderEntries(params)) {
+      entries.push("entry" in resolved ? resolved : { entry: resolved });
+    }
+  }
+  const attempts: Array<{ entry: MediaUnderstandingModelConfig; available: boolean }> = [];
+  for (const { entry, secretOwnerId } of entries) {
+    attempts.push({
+      entry,
+      available: await isMediaModelEntryAvailable({
+        capability: params.capability,
+        cfg: params.cfg,
+        agentDir: params.agentDir,
+        workspaceDir: params.workspaceDir,
+        entry,
+        secretOwnerId,
+        providerRegistry: params.providerRegistry,
+      }),
+    });
+  }
+  return attempts;
 }
 
 export async function resolveAutoImageModel(params: {

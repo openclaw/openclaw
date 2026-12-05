@@ -158,6 +158,7 @@ internal data class WearTranscript(
   val eventSequence: Long?,
   val phoneNodeId: String,
   val eventStreamId: String? = null,
+  val completedRunId: String? = null,
 )
 
 internal data class WearChatEvent(
@@ -259,7 +260,7 @@ internal class WearSendAttemptTracker(
   }
 
   fun markSucceeded(attempt: WearSendAttempt) {
-    if (isCurrent(attempt)) ambiguousAttempt = null
+    if (isCurrent(attempt)) reset()
   }
 
   fun retire(
@@ -275,7 +276,7 @@ internal class WearSendAttemptTracker(
 
   fun reconcileTerminalHistory(transcript: WearTranscript): Boolean {
     val current = latestAttempt ?: return false
-    if (transcript.messages.none { it.replyOutcomeForRun(current.idempotencyKey) != null }) return false
+    if (transcript.terminalFor(current.idempotencyKey) == null) return false
     return retire(transcript.sessionKey, transcript.phoneNodeId, current.idempotencyKey)
   }
 }
@@ -283,6 +284,9 @@ internal class WearSendAttemptTracker(
 // Validation and a missing captured Gateway reject this invocation before admission. Neither disproves an earlier uncertain send.
 internal val WearProxyException.definitelyRejectedSend: Boolean
   get() = code == "invalid_request" || code == "INVALID_REQUEST" || code == "gateway_changed"
+
+internal val WearProxyException.cancelledInput: Boolean
+  get() = code == "chat-input-cancelled"
 
 internal class WearGatewayRepository(
   private val requester: WearRpcRequester,
@@ -492,6 +496,7 @@ internal class WearGatewayRepository(
       messages = (result["messages"] as? JsonArray).orEmpty().mapNotNull(::parseChatMessage),
       activeRunId = inFlight?.string("runId"),
       activeText = inFlight?.string("text"),
+      completedRunId = result.string("completedRunId"),
       selectedModelRef = result.string("selectedModelRef"),
       eventStreamId = response.eventStreamId,
       eventSequence = response.eventSequence,
@@ -510,8 +515,10 @@ internal class WearGatewayRepository(
     val ack = response.payload as? JsonObject ?: return null
     // Phone projectAck forwards the stop result as {aborted: false/true}; it
     // omits Gateway ok/runIds. Missing runId alone (including legacy {}) is not proof.
+    val matchesRun = ack.string("runId") == attempt.idempotencyKey
     return when {
-      ack.string("runId") == attempt.idempotencyKey && ack.string("status") == "ok" -> WearReplyOutcome.Final
+      matchesRun && ack.string("status") == "ok" -> WearReplyOutcome.Final
+      matchesRun && ack.string("status") == "timeout" -> WearReplyOutcome.Aborted
       "runId" !in ack && "status" !in ack && ack.boolean("aborted") != null -> WearReplyOutcome.Canceled
       else -> null
     }

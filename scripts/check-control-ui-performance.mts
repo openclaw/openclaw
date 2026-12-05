@@ -130,9 +130,14 @@ const controlUiPerformanceBudgets = {
   // 34 CSS PRs measured 348,171 B gzip / 1,792,058 B raw; 512 B / 2,048 B cover the other four.
   // Josh approved moving the OpenClaw ID Access page from its plugin into core (2026-12-03):
   // its stylesheet now counts here. Measured 351,912 B gzip / 1,799,387 B raw, plus 64 B each.
-  totalCssGzipBytes: 351_976,
-  totalCssRawBytes: 1_799_451,
+  // Settings → Updates history and debug report styles (2026-12-04): measured
+  // 352,885 B gzip / 1,801,055 B raw (+909 B / +1,604 B over the prior ceiling), plus 64 B each.
+  totalCssGzipBytes: 352_949,
+  totalCssRawBytes: 1_801_119,
 } satisfies Record<string, number>;
+// Keep the measured math allowance separate from upstream baseline updates.
+// Matched 60a0ffc99ca: 1,298,140 B + 192 B headroom = 1,296,054 B + 2,278 B.
+controlUiPerformanceBudgets.chatBootJsGzipBytes += 2_278;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
 
 function readAssetMetrics(

@@ -57,5 +57,8 @@ export function installedAgentStatus(params: {
   } else if (!card?.checkingModels && !params.discovering()) {
     hint = signInHint;
   }
-  return { status, hint };
+  // Only an app's own CLI sign-in can run from the row; it needs the catalog's rejection.
+  const canSignIn =
+    card?.catalogStatus === "auth-rejected" && enabled && agent.signInCommand !== undefined;
+  return { status, hint, canSignIn };
 }

@@ -81,7 +81,11 @@ function sendJson(socket: Pick<WebSocket, "send">, value: unknown) {
 }
 
 function attachTestExtension(handle: ExtensionRelayHandle): void {
-  const handlers = handle.bridge.attachExtensionSocket({ send: () => {}, close: () => {} });
+  const handlers = handle.bridge.attachExtensionSocket({
+    bufferedAmount: 0,
+    send: () => {},
+    close: () => {},
+  });
   handlers.onMessage(JSON.stringify(hello()));
 }
 

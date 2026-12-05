@@ -80,7 +80,7 @@ suite.define(() => {
             return geometry;
           };
           await editor.focus();
-          await measure("Stop");
+          await measure("Stop generating");
           // An outside pointer action selects the one-line, side-by-side layout.
           await page.mouse.click(100, 80);
           await expect
@@ -92,7 +92,7 @@ suite.define(() => {
               ),
             )
             .toBe("true");
-          const resting = await measure("Stop");
+          const resting = await measure("Stop generating");
           expect(resting.text.right).toBeLessThanOrEqual(resting.action.left);
 
           const draft =

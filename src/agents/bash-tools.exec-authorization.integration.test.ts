@@ -124,6 +124,23 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     });
   }
 
+  it("refuses a caller's GitHub token before review or dispatch with a managed identity", async () => {
+    const review = reviewer();
+    const exec = createExecTool({
+      config: { tools: { github: { profileId: "ghp_11111111111111111111111111111111" } } },
+      host: "gateway",
+      mode: "auto",
+      safeBins: [],
+      cwd: root,
+      autoReviewer: review,
+    });
+    await expect(
+      exec.execute("caller-token", { command: "git status --short", env: { GH_TOKEN: "fixture" } }),
+    ).rejects.toThrow(/GH_TOKEN.*forbidden/);
+    expect(review).not.toHaveBeenCalled();
+    expect(boundary.spawn).not.toHaveBeenCalled();
+  });
+
   it("does not dispatch a dynamic predicate without approval", async () => {
     saveExecApprovals({
       version: 1,

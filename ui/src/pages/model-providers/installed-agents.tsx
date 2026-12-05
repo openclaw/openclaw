@@ -79,6 +79,8 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
     value: { agents: installed },
   };
   let finishListRead: ((outcome: InstalledInventory) => void) | undefined;
+  // A finished runtime setup can change what an app lists, such as after its own sign-in.
+  let rediscoverCatalog: (() => void) | undefined;
   const currentList = () =>
     listClient !== null &&
     listClient !== undefined &&
@@ -326,6 +328,9 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
       await context.runtimeConfig.refresh();
       if (isCurrentEnablement(target)) {
         await load(target.client, target.epoch);
+        if (phase === "done") {
+          rediscoverCatalog?.();
+        }
       }
     } catch (error) {
       if (isCurrentEnablement(target)) {
@@ -447,7 +452,7 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
         enabling || (typeof configuredEnabled === "boolean" ? configuredEnabled : agent.enabled);
       const card = getCards().find((entry) => entry.id === agent.runtimeId);
       // Rows render only for detected apps; missing ones share one line below the list.
-      const { status, hint } = installedAgentStatus({
+      const row = installedAgentStatus({
         agent,
         enabled,
         configuredEnabled,
@@ -458,8 +463,7 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
         agent,
         pending: snapshot.pending.has(agent.id),
         enabled,
-        status,
-        hint,
+        ...row,
         blocked:
           blockedReason() !== null || modelProviderConfigBusy(context) || enablement !== null,
         message: snapshot.messages.get(agent.id),
@@ -533,6 +537,20 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
             return setEnabled(props.agent, checked, (...args) => presentToggle(display, ...args));
           }}
         />
+        {/* An app whose own CLI sign-in OpenClaw can run signs in through the setup dialog. */}
+        <Show when={view().canSignIn && !busy()}>
+          <button
+            type="button"
+            class="btn btn--sm model-providers__installed-agent-sign-in"
+            disabled={view().blocked}
+            onClick={() => {
+              const display = presentation();
+              setEnabled(props.agent, true, (...args) => presentToggle(display, ...args));
+            }}
+          >
+            {t("modelProviders.installedAgents.signIn", { name: view().agent.name })}
+          </button>
+        </Show>
         <Show when={view().message}>
           {(message) => (
             <InlineAlert
@@ -558,6 +576,7 @@ export function createInstalledAgents(options: InstalledAgentsOptions) {
     retryDiscovery: () => void,
     catalogDiscovering: () => boolean,
   ) {
+    rediscoverCatalog = retryDiscovery;
     const AgentRow = (props: { agent: InstalledAgent }) =>
       renderAgent(props, getCards, catalogDiscovering);
     const InstalledAgents = () => {

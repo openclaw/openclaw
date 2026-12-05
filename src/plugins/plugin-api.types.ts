@@ -1,4 +1,10 @@
-import type { AgentHarness, AgentHarnessRegistrationOptions } from "../agents/harness/types.js";
+import type {
+  AgentHarness,
+  AgentHarnessImplementation,
+  AgentHarnessLegacyImplementation,
+  AgentHarnessV3,
+  AgentHarnessRegistrationOptions,
+} from "../agents/harness/types.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
@@ -408,7 +414,14 @@ export type OpenClawPluginApi = {
     provider: import("./compaction-provider.js").CompactionProvider,
   ) => void;
   /** Register an agent harness implementation. */
-  registerAgentHarness: (harness: AgentHarness, options?: AgentHarnessRegistrationOptions) => void;
+  registerAgentHarness: {
+    (
+      harness: AgentHarnessLegacyImplementation<AgentHarness>,
+      options?: AgentHarnessRegistrationOptions,
+    ): void;
+    (harness: AgentHarnessV3, options?: AgentHarnessRegistrationOptions): void;
+    (harness: AgentHarnessImplementation, options?: AgentHarnessRegistrationOptions): void;
+  };
   /**
    * Register runtime-neutral tool-result middleware. Declare
    * `contracts.agentToolResultMiddleware` for every targeted runtime.

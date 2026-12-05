@@ -292,7 +292,12 @@ export class TranscriptPrependAnchor {
     if (!target) {
       return false;
     }
-    const delta = target.getBoundingClientRect().top - element.getBoundingClientRect().top - top;
+    const rect = target.getBoundingClientRect();
+    // A collapsed preview can keep its bubble but lose the visible part of its height.
+    if (anchor.fixed && top + rect.height <= 0) {
+      top = 0;
+    }
+    const delta = rect.top - element.getBoundingClientRect().top - top;
     if (Math.abs(delta) <= 1) {
       return false;
     }

@@ -25,10 +25,7 @@ import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capabili
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { hasPollCreationParams } from "../../poll-params.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
-import {
-  CLAWHUB_RECOMMENDATIONS_CHANNEL_DATA_KEY,
-  readClawHubRecommendations,
-} from "../../shared/clawhub-recommendations.js";
+import { CLAWHUB_RECOMMENDATIONS_CHANNEL_DATA_KEY } from "../../shared/clawhub-recommendations.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { formatErrorMessage, toErrorObject } from "../errors.js";
@@ -327,9 +324,9 @@ async function handleInternalSourceReplySendAction(
         input.workspaceDir ?? (agentId ? resolveAgentWorkspaceDir(input.cfg, agentId) : undefined),
     });
     throwIfAborted(input.abortSignal);
-    // Successful cards speak for themselves. Keep lookup failures visible, and
-    // preserve any explicit message or media caption supplied by the caller.
+    // A general lookup failure supplies its notice only when the caller supplied no other text.
     if (
+      !recommendations.appReplyText &&
       recommendations.cards.length === 0 &&
       !normalizeOptionalString(params.message) &&
       !normalizeOptionalString(params.caption)
@@ -374,6 +371,7 @@ async function handleInternalSourceReplySendAction(
     actionParams: params,
     input,
     agentId,
+    appendedReplyText: recommendations?.appReplyText,
     // Only verified Gateway-authored cards may satisfy a card-only send.
     resolvedChannelData: recommendations?.cards.length
       ? {
@@ -433,7 +431,7 @@ async function handleInternalSourceReplySendAction(
     await beforeMessageDeliveryAttempt(input);
   }
   if (!dryRun && input.sessionId) {
-    const sessionKey = input.sourceReplySessionKey ?? input.sessionKey;
+    const sessionKey = input.sourceReplySessionKey;
     if (!sessionKey) {
       throw new Error("Internal source reply requires a session key");
     }
@@ -493,13 +491,8 @@ async function handleInternalSourceReplySendAction(
       ? "Prepared reply for the current chat history."
       : `Recorded reply in the current chat history${sink}. This send did not deliver it to an external channel.`
     : `${payload.dryRun ? "Prepared" : "Sent"} visible reply to the current source conversation${sink}.`;
-  const cards = readClawHubRecommendations(payload.sourceReply.channelData);
-  // The model sees content, not private details. Report verified state even when it supplied prose.
-  const recommendationSummary = cards.length
-    ? cards
-        .map((card) => `${card.name}: ${card.installed ? "Installed" : "Available to install"}.`)
-        .join("\n")
-    : recommendations?.text;
+  // The model sees content, not private details. Keep the lookup's verified facts in the receipt.
+  const recommendationSummary = recommendations?.text;
   const { sourceReplyDeliveryMode, ...details } = payload;
   const toolResult = textResult(
     `${receipt}${recommendationSummary ? `\n${recommendationSummary}` : ""}`,
@@ -523,14 +516,21 @@ async function handleInternalSourceReplySendAction(
   );
 }
 
-export async function runMessageAction(input: MessageActionInput): Promise<MessageActionResult> {
+export async function runMessageAction(
+  actionInput: MessageActionInput,
+): Promise<MessageActionResult> {
+  // Settle the run session once; `sessionKey` can be a narrower policy key for this turn.
+  const input = {
+    ...actionInput,
+    sourceReplySessionKey: actionInput.sourceReplySessionKey ?? actionInput.sessionKey,
+  };
   throwIfAborted(input.abortSignal);
   const cfg = input.cfg;
   let params = { ...input.params };
   const resolvedAgentId =
     input.agentId ??
-    (input.sessionKey
-      ? resolveSessionAgentId({ sessionKey: input.sessionKey, config: cfg })
+    (input.sourceReplySessionKey
+      ? resolveSessionAgentId({ sessionKey: input.sourceReplySessionKey, config: cfg })
       : undefined);
   parseJsonMessageParam(params, "presentation");
   requirePresentationTableCaptions(params);
@@ -552,7 +552,12 @@ export async function runMessageAction(input: MessageActionInput): Promise<Messa
   if (action === "send" && hasPollCreationParams(params)) {
     throw new Error('Poll fields require action "poll"; use action "poll" instead of "send".');
   }
-  if (await shouldUseInternalSourceReplySink(input, params)) {
+  if (
+    await shouldUseInternalSourceReplySink(
+      { ...input, sessionKey: input.sourceReplySessionKey },
+      params,
+    )
+  ) {
     return handleInternalSourceReplySendAction({ ...input, agentId: resolvedAgentId }, params);
   }
   if (params.clawhub !== undefined) {

@@ -8,10 +8,13 @@ import {
   partitionSessionFileEntries,
 } from "../../config/sessions/session-entry-codec.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
-import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
+import {
+  cloneTranscriptView,
+  freezeTranscriptEvents,
+} from "../../config/sessions/transcript-snapshot.js";
 import { selectSessionTranscriptLeafControlledPath } from "../../config/sessions/transcript-tree.js";
 import { MIN_READABLE_SESSION_VERSION } from "../../config/sessions/version.js";
-import { freezeJsonSnapshot, freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
+import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { projectModelContextMessages } from "../../shared/model-context-message.js";
 import { isOpenClawSubagentCompletionMirrorAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { SessionTreeEntry as CoreSessionTreeEntry } from "../runtime/index.js";
@@ -375,7 +378,7 @@ export function buildInitialContext(
   if (residentEntries) {
     // Only the detached model reader supplies resident entries for string reuse.
     reuseResidentSessionEntryStrings(branch, residentEntries);
-    return restore(freezeTrustedJsonSnapshot(projectSessionModelContextData(branch)));
+    return restore(freezeTranscriptEvents(projectSessionModelContextData(branch)));
   }
   return restore(projectSessionModelContextEntries(branch));
 }
