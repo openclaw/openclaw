@@ -84,7 +84,7 @@ export default {
       noExactMatch: "No page is named exactly “{query}”.",
       allTextFor: "Search all text for “{query}” · ranked",
       emptyBody: "Enter a name or a few words to search all saved text.",
-      invalidDates: "Invalid date range",
+      invalidDates: "Check the search dates",
       failed: "Couldn’t search knowledge",
       changed: "Knowledge changed",
       changedBody: "Run the search again to restart from the current snapshot.",
