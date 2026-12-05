@@ -590,7 +590,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
   it("runs the existing MCP wizard inline through cancellation, expiry, retry and success", async () => {
     const sessionKey = "agent:research:calendar-request";
     const otherKey = "agent:main:other-chat";
-    const context = await newContext({ width: 1280, height: 900 });
+    const context = await newContext({ width: 1280, height: 900 }, { hasTouch: true });
     await context.route("https://authorization.example/**", (route) =>
       route.fulfill({ contentType: "text/html", body: "Synthetic authorization service" }),
     );
@@ -732,27 +732,23 @@ describeControlUiE2e("Chat plugin installation status", () => {
           await page.setViewportSize(mobileViewport);
           await waitForControlUiFrameLayout([surface]);
           await capture("connecting-mobile");
-          // Read both edges together so a resize cannot split their layout measurements.
-          const geometry = await surface.evaluate((cardElement) => {
-            const actions = cardElement.querySelector(".chat-clawhub-card__actions");
-            if (!actions) {
-              throw new Error("Missing mounted wizard actions");
-            }
-            return {
-              viewportWidth: window.innerWidth,
-              actionsRight: actions.getBoundingClientRect().right,
-              cardRight: cardElement.getBoundingClientRect().right,
-            };
+          expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+            mobileViewport.width,
+          );
+          // Tap the rendered button without letting a locator scroll a clipped action into view.
+          const cancel = surface.getByRole("button", { name: "Cancel", exact: true });
+          const point = await cancel.evaluate((button) => {
+            const { x, y, width, height } = button.getBoundingClientRect();
+            return { x: x + width / 2, y: y + height / 2 };
           });
-          expect(geometry.viewportWidth).toBe(mobileViewport.width);
-          expect(geometry.actionsRight).toBeLessThanOrEqual(geometry.cardRight);
-          await page.setViewportSize({ width: 1280, height: 900 });
-          await surface.getByRole("button", { name: "Cancel", exact: true }).click();
+          await page.touchscreen.tap(point.x, point.y);
+          await gateway.waitForRequest("wizard.cancel", { match });
           await surface.getByRole("button", { name: "Retry", exact: true }).waitFor();
           await expect
             .poll(() => surface.locator(".chat-clawhub-card__status").textContent())
             .toBe("Connection canceled");
           await capture("connection-canceled");
+          await page.setViewportSize({ width: 1280, height: 900 });
         } else if (attempt === 1) {
           await gateway.rejectDeferred(
             "wizard.next",
@@ -803,7 +799,6 @@ describeControlUiE2e("Chat plugin installation status", () => {
           sessionKey,
         });
       }
-      expect(await gateway.getRequests("wizard.cancel")).not.toHaveLength(0);
     } finally {
       await context.close();
     }
