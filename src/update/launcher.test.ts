@@ -28,13 +28,17 @@ afterEach(async () => {
   }
 });
 
-async function fixture(newSource: string, oldSource = "console.log('OLD'); ready();") {
+async function fixture(
+  newSource: string,
+  oldSource = "console.log('OLD'); ready();",
+  stop = "process.exit(23)",
+) {
   const state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-launcher-"));
   cleanups.push(() => fs.rm(state, { recursive: true, force: true }));
   const prefix = path.join(state, "git-install");
   const common = `
     if (process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED !== '1') throw new Error('release forwarding loop guard missing');
-    process.on('message', message => { if (message.type === 'openclaw.stop') { console.log('STOP'); process.exit(23); } });
+    process.on('message', message => { if (message.type === 'openclaw.stop') { console.log('STOP'); ${stop}; } });
     const ready = () => process.send({type:'openclaw.ready',buildId:'new-build'});
     process.on('message', message => { if (message.type === 'openclaw.trial') console.log('READY ' + JSON.stringify(message.trial)); });
   `;
@@ -430,6 +434,17 @@ describe("resident update launcher", () => {
     expect((await run.exited)[0]).toBe(23);
     expect(run.stdout()).toContain("STOP");
   });
+
+  it.skipIf(process.platform === "win32").each(["SIGTERM", "SIGUSR2", "SIGKILL"])(
+    "preserves the child's %s during a requested stop",
+    async (signal) => {
+      const { launcher } = await fixture("", undefined, `process.kill(process.pid, '${signal}')`);
+      const run = start(launcher);
+      await output(run.child, "READY", run.stdout);
+      run.child.kill("SIGTERM");
+      expect(await run.exited).toEqual([null, signal]);
+    },
+  );
 
   it("stops a live child whose combined trial budget expired and rolls back", async () => {
     const { prefix, launcher } = await fixture("console.log('HANGING');");
