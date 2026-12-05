@@ -49,7 +49,11 @@ describe("buildHarnessVisibleReplyGuidance", () => {
         expect(guidance).toContain("This turn has no current conversation.");
         expect(guidance).not.toContain("delivers your final response automatically");
         expect(guidance).toContain("Your final response is private");
-        expect(guidance).toContain("reaches only a caller still waiting for this turn");
+        expect(guidance).toContain(
+          "the workflow that started this turn decides whether the sender receives it",
+        );
+        // A detached peer reply flow still returns the final after the sender stops waiting.
+        expect(guidance).not.toContain("still waiting");
       }
     },
   );
