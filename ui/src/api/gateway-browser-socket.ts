@@ -134,7 +134,7 @@ export function createBrowserGatewaySocket(
     socket,
     "error",
     () => {
-      finishOpening();
+      // Some transports emit error without close. Leave the opening deadline armed.
       handlers.error(new Error("websocket error"));
     },
     listenerOptions,
@@ -154,8 +154,11 @@ export function createBrowserGatewaySocket(
     try {
       handlers.error(new Error(reason));
     } finally {
-      socket.close();
-      finishClose(1006, reason);
+      try {
+        socket.close();
+      } finally {
+        finishClose(1006, reason);
+      }
     }
   }, DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
 

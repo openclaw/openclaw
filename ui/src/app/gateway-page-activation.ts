@@ -20,7 +20,7 @@ export function startGatewayPageActivation(
             | "checkInboundSilence"
             | "gatewayUrl"
           > &
-            Partial<Pick<GatewayBrowserClient, "connectionGeneration">>)
+            Partial<Pick<GatewayBrowserClient, "connectionGeneration" | "needsOverdueRetry">>)
         | null;
     };
     connect: () => void;
@@ -122,6 +122,36 @@ export function startGatewayPageActivation(
     syncProbe(Math.max(0, probeDelay() - (Date.now() - checkedAtMs)));
   };
 
+  let retryWatchdog: ReturnType<typeof setTimeout> | undefined;
+  const syncRetryWatchdog = () => {
+    clearTimeout(retryWatchdog);
+    const { client, phase, reconnectAt } = gateway.snapshot;
+    if (
+      !recoveryAllowed() ||
+      !client ||
+      !["connecting", "reconnecting"].includes(phase) ||
+      reconnectAt === undefined
+    ) {
+      return;
+    }
+    const generation = client.connectionGeneration;
+    retryWatchdog = setTimeout(
+      () => {
+        if (
+          recoveryAllowed() &&
+          gateway.snapshot.client === client &&
+          gateway.snapshot.reconnectAt === reconnectAt &&
+          client.connectionGeneration === generation &&
+          client.needsOverdueRetry
+        ) {
+          recordGatewayRecovery("retry-overdue");
+          gateway.connect();
+        }
+      },
+      Math.max(0, reconnectAt - Date.now() + 1_000),
+    );
+  };
+
   const schedule = (force: boolean, refreshesWorker = true, edge = false) => {
     if (documentTarget.visibilityState === "hidden") {
       return;
@@ -184,6 +214,7 @@ export function startGatewayPageActivation(
   const onVisibilityChange = () => {
     recordGatewayRecovery(documentTarget.visibilityState === "hidden" ? "hidden" : "visible");
     syncProbe();
+    syncRetryWatchdog();
     if (documentTarget.visibilityState === "hidden") {
       wasHidden = true;
       return;
@@ -221,12 +252,17 @@ export function startGatewayPageActivation(
       blurred = true;
     }),
     listen(windowTarget, "focus", onFocus),
-    gateway.subscribe(() => syncProbe()),
+    gateway.subscribe(() => {
+      syncProbe();
+      syncRetryWatchdog();
+    }),
   ];
   syncProbe();
+  syncRetryWatchdog();
   return () => {
     disposed = true;
     clearProbe();
+    clearTimeout(retryWatchdog);
     stops.forEach((stop) => stop());
   };
 }

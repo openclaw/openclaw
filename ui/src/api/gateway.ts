@@ -172,7 +172,9 @@ export class GatewayBrowserClient {
           this.pendingDeviceTokenRetry,
         ),
       onClose: (context, decision) => {
-        recordGatewayRecovery("close", context.code);
+        recordGatewayRecovery(decision.retry ? "waiting-reconnect" : "close", {
+          code: context.code,
+        });
         if (context.code === 4000) {
           const now = Date.now();
           const safeReason =
@@ -241,7 +243,10 @@ export class GatewayBrowserClient {
           }
         }
       },
-      onReconnectScheduled: (delayMs) => this.opts.onReconnectScheduled?.(delayMs),
+      onReconnectScheduled: (delayMs) => {
+        recordGatewayRecovery("retry-scheduled", { delayMs });
+        this.opts.onReconnectScheduled?.(delayMs);
+      },
       onSocketFactoryError: (error) => {
         this.retirePendingOwner();
         this.retireConnectDispatch();
@@ -382,6 +387,10 @@ export class GatewayBrowserClient {
       return false;
     }
     return !this.client.connected;
+  }
+
+  get needsOverdueRetry(): boolean {
+    return this.socketStartedAtMs === null && this.needsWakeReconnect;
   }
 
   /** Fresh HTTP evidence may retire a lost upgrade, never an opened or admitted socket. */
