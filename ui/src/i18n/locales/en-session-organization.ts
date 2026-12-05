@@ -15,7 +15,7 @@ const enSessionOrganization = {
     actionRequiresOwnership: en.sessionsView.actionRequiresOwnership,
     removePreservedWorktreeTitle: "Remove worktree {branch}?",
     deletePreservedReasons: {
-      "owner-mismatch": "owned elsewhere",
+      "owner-mismatch": "couldn’t verify that the workspace belongs to this session",
       busy: "workspace is busy",
       "foreign-lock": "foreign Git lock",
       "snapshot-failed": "couldn’t save a recovery snapshot of the workspace",
