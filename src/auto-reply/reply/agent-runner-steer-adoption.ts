@@ -159,15 +159,7 @@ export async function runActiveReplySteer(
     scheduleFollowupDrain(queueKey, runFollowup, mailbox.owner);
   }
   let custodyFinished = false;
-  const fallback = async (
-    reason: ActiveReplySteerFallbackReason,
-    activeRunId?: string,
-    error?: string,
-    runtimeReason?: MessageInjectionRuntimeReason,
-  ): Promise<"handled"> => {
-    assertReadCurrent();
-    parked.fallback();
-    custodyFinished = true;
+  const recordFollowupAdmission = (reason?: ActiveReplySteerFallbackReason): boolean => {
     const queueCapRejected =
       replyOperationRunState?.admission?.status === "skipped" &&
       replyOperationRunState.admission.reason === "queue-cap";
@@ -184,6 +176,18 @@ export async function runActiveReplySteer(
               : {}),
       };
     }
+    return queueCapRejected;
+  };
+  const fallback = async (
+    reason: ActiveReplySteerFallbackReason,
+    activeRunId?: string,
+    error?: string,
+    runtimeReason?: MessageInjectionRuntimeReason,
+  ): Promise<"handled"> => {
+    assertReadCurrent();
+    parked.fallback();
+    custodyFinished = true;
+    const queueCapRejected = recordFollowupAdmission(reason);
     diagnosticLogger.warn("steering rejected; applying follow-up policy", {
       reason,
       ...(runtimeReason ? { runtimeReason } : {}),
@@ -498,6 +502,9 @@ export async function runActiveReplySteer(
           parked.consume("consumed");
         } else {
           parked.fallback();
+          // Exceptional pre-handoff cleanup retained the queued input, so record
+          // the same follow-up admission as the normal fallback path.
+          recordFollowupAdmission();
         }
       }
     } finally {
