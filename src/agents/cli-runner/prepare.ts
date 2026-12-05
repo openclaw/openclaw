@@ -39,6 +39,7 @@ import { resolveUserPath } from "../../utils.js";
 import { readRunOperatorAuthority } from "../admitted-run-context.js";
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
+import { isAgentToolRunPolicyDenied } from "../agent-tool-availability.js";
 import { hasUsableOAuthCredential } from "../auth-profiles/credential-state.js";
 import { externalCliDiscoveryForProviderAuth } from "../auth-profiles/external-cli-discovery.js";
 import { resolveApiKeyForProfile } from "../auth-profiles/oauth.js";
@@ -87,7 +88,6 @@ import {
   resolveRuntimeChannelPromptContext,
   resolveSessionPromptRoute,
 } from "../runtime-capabilities.js";
-import { createUnrecordedScheduledAccountRefusal } from "../scheduled-unrecorded-account.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
@@ -435,13 +435,6 @@ async function prepareCliRunContextWithinReadFence(
   if (usesNativeAuthProfile) {
     effectiveAuthProfileId = undefined;
     authCredential = undefined;
-  } else if (params.nativeAuthOnly && effectiveAuthProfileId) {
-    throw createUnrecordedScheduledAccountRefusal({
-      jobId: params.jobId,
-      runtime: backendResolved.id,
-      modelRef: `${params.modelProvider ?? params.provider}/${params.model ?? "default"}`,
-      profileId: effectiveAuthProfileId,
-    });
   } else if (
     effectiveAuthProfileId &&
     backendAuthPolicy &&
@@ -501,6 +494,12 @@ async function prepareCliRunContextWithinReadFence(
         authCredential = { ...authCredential, token: resolvedAuth.apiKey };
       }
     }
+  }
+  // A scheduled run on the CLI's own login gets no host provider credential, as in v2026.12.2.
+  // A selected stored profile is forwarded, and a reminder that follows its session's own account
+  // keeps the host environment, both as in a chat turn.
+  if (params.trigger === "cron" && !params.followsSessionAccount && !effectiveAuthProfileId) {
+    params = { ...params, nativeAuthOnly: true };
   }
   const extraSystemPrompt = params.extraSystemPrompt?.trim() ?? "";
   const bindingFacts = params.cliSessionBindingFacts;
@@ -750,8 +749,9 @@ async function prepareCliRunContextWithinReadFence(
     resolveNativeMcpCapabilityProfile,
   );
   params.assertCurrent?.();
+  // The CLI runner mints its grant from these names: a tool the grant refuses is not authority.
   const hookFilteredProjectedTools = applyEmbeddedAttemptToolsAllow(
-    mcpProjection.tools,
+    mcpProjection.tools.filter((tool) => !isAgentToolRunPolicyDenied(tool)),
     promptBuildToolsAllow,
   );
   if (

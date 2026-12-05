@@ -275,13 +275,44 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
         { name: "exec", count: 4 },
         { name: "read", count: 4 },
       ]);
-      // Rows a build with older counting rules wrote: the reader refreshes them, never sums them.
+      const { projection: _projection, ...costRequest } = request;
+      // Rows released builds wrote at version 13 (here with an older count of Code Mode
+      // wrappers) are summed as stored by every reader, never hidden until a rescan.
       for (const agentId of ["main", "opus"]) {
         openOpenClawAgentDatabase({ agentId }).db.exec(`
           UPDATE session_usage_sources
             SET rollup_facts = replace(rollup_facts, '"version":${USAGE_COST_ROLLUP_VERSION},', '"version":13,');
+          UPDATE cache_entries
+            SET value_json = replace(value_json, '{"version":${USAGE_COST_ROLLUP_VERSION},', '{"version":13,')
+            WHERE scope = 'session-cost-usage-rollup-v3';
           INSERT INTO session_usage_tools SELECT source_id, quarter_time, 'wait', calls
             FROM session_usage_tools WHERE tool = 'read';`);
+      }
+      const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");
+      const uncachedStored = vi
+        .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
+        .mockImplementation((snapshot) => snapshot.load());
+      const stored = await readUsage({ ...request, groupBy: "family" });
+      uncachedStored.mockRestore();
+      const storedPerSession = await perSession({ ...request, groupBy: "family" });
+      const [costOk, storedCost, costError] = usageReply(
+        await invokeUsage("usage.cost", costRequest, getRuntimeConfig()),
+      );
+      const operations = worker.mock.calls.map(([, operation]) => operation.kind);
+      worker.mockRestore();
+      expect(costOk, JSON.stringify(costError)).toBe(true);
+      expect(operations).not.toContain("refresh");
+      expect(settled(stored.totals)).toEqual(settled(families.totals));
+      expect(settled(storedPerSession.totals)).toEqual(settled(families.totals));
+      expect(settled(storedCost)).toMatchObject({ totals: settled(families.totals) });
+      expect(stored.aggregates.tools.tools).toEqual(
+        expect.arrayContaining([{ name: "wait", count: 4 }]),
+      );
+      // Rows a build with older counting rules wrote: the reader refreshes them, never sums them.
+      for (const agentId of ["main", "opus"]) {
+        openOpenClawAgentDatabase({ agentId }).db.exec(`
+          UPDATE session_usage_sources
+            SET rollup_facts = replace(rollup_facts, '"version":13,', '"version":12,');`);
       }
       const uncached = vi
         .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")

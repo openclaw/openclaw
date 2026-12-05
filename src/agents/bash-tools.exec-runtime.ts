@@ -30,6 +30,7 @@ import type {
   SecretEgressSentinelBinding,
 } from "../secrets/egress-proxy/proxy-server.js";
 import { registerSecretEgressProxyProcess } from "../secrets/egress-proxy/registry.js";
+import { createDeferredCore } from "../shared/deferred.js";
 /**
  * Spawns host/sandbox processes, manages session updates/backgrounding,
  * approval messaging constants, environment safety, and exit outcome shaping.
@@ -75,6 +76,7 @@ import type { BashSandboxConfig } from "./bash-tools.shared.js";
 import { chunkString, clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
+import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { openPrivateTempFileStream, type SpillOwner } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
@@ -243,6 +245,7 @@ export async function runExecProcess({
   requestOwners?: readonly ExecRequestOwner[];
   scopeKey?: string;
   sessionKey?: string;
+  runtimePolicySessionKey?: string;
   agentId?: string;
   /** Start-time routing policy for detached exec system events. */
   eventRouting?: EventSessionRoutingPolicy;
@@ -330,14 +333,17 @@ export async function runExecProcess({
     ),
   );
   withoutGatewayToolCallerIdentity(() => addSession(session));
+  const durableLaunch = opts.durable && processOwners?.length ? createDeferredCore() : undefined;
   if (processOwners?.length) {
-    retainExecRequestProcess(processOwners, waitForExecSession(session));
+    // The saved launch belongs to the next Gateway, but an ordinary Stop joins its exit.
+    retainExecRequestProcess(processOwners, waitForExecSession(session), durableLaunch?.promise);
   }
 
   const notificationTarget = prepareExecExitNotification(
     session,
     opts.subagentSession === true,
     opts.sessionsYieldAvailable === true,
+    opts.runtimePolicySessionKey,
   );
   if (notificationTarget) {
     await notificationTarget;
@@ -553,6 +559,9 @@ export async function runExecProcess({
   let managedRun: ManagedRun | null = null;
   let cancelReason: TerminationReason | undefined;
   const onRequestCancelled = () => {
+    if (opts.durable && isAgentRunRestartAbortReason(requestSignal?.reason)) {
+      return;
+    }
     session.requestCancelled = true;
     markCancellationRequested(session);
     onUpdate = undefined;
@@ -710,7 +719,7 @@ export async function runExecProcess({
       });
     }
     if (opts.durable && requestSignal?.aborted) {
-      managedRun.cancel("manual-cancel");
+      onRequestCancelled();
     }
     // Background execution outlives the turn, but never its original access grant.
     operatorSignal?.addEventListener("abort", onOperatorRevoked, { once: true });
@@ -726,6 +735,7 @@ export async function runExecProcess({
     emitCompleted(outcome);
     throw error;
   } finally {
+    durableLaunch?.resolve();
     launchLifecycle.dispose();
     assertPolicyCurrent = undefined;
     assertSandboxCurrent = undefined;

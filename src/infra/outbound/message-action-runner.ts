@@ -431,7 +431,7 @@ async function handleInternalSourceReplySendAction(
     await beforeMessageDeliveryAttempt(input);
   }
   if (!dryRun && input.sessionId) {
-    const sessionKey = input.sourceReplySessionKey ?? input.sessionKey;
+    const sessionKey = input.sourceReplySessionKey;
     if (!sessionKey) {
       throw new Error("Internal source reply requires a session key");
     }
@@ -516,14 +516,21 @@ async function handleInternalSourceReplySendAction(
   );
 }
 
-export async function runMessageAction(input: MessageActionInput): Promise<MessageActionResult> {
+export async function runMessageAction(
+  actionInput: MessageActionInput,
+): Promise<MessageActionResult> {
+  // Settle the run session once; `sessionKey` can be a narrower policy key for this turn.
+  const input = {
+    ...actionInput,
+    sourceReplySessionKey: actionInput.sourceReplySessionKey ?? actionInput.sessionKey,
+  };
   throwIfAborted(input.abortSignal);
   const cfg = input.cfg;
   let params = { ...input.params };
   const resolvedAgentId =
     input.agentId ??
-    (input.sessionKey
-      ? resolveSessionAgentId({ sessionKey: input.sessionKey, config: cfg })
+    (input.sourceReplySessionKey
+      ? resolveSessionAgentId({ sessionKey: input.sourceReplySessionKey, config: cfg })
       : undefined);
   parseJsonMessageParam(params, "presentation");
   requirePresentationTableCaptions(params);
@@ -545,7 +552,12 @@ export async function runMessageAction(input: MessageActionInput): Promise<Messa
   if (action === "send" && hasPollCreationParams(params)) {
     throw new Error('Poll fields require action "poll"; use action "poll" instead of "send".');
   }
-  if (await shouldUseInternalSourceReplySink(input, params)) {
+  if (
+    await shouldUseInternalSourceReplySink(
+      { ...input, sessionKey: input.sourceReplySessionKey },
+      params,
+    )
+  ) {
     return handleInternalSourceReplySendAction({ ...input, agentId: resolvedAgentId }, params);
   }
   if (params.clawhub !== undefined) {

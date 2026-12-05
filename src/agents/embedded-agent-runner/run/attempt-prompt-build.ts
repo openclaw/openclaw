@@ -164,16 +164,10 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         refreshContinuation: attempt.pluginRuntimeRefreshUserPrompt !== undefined,
       });
 
-  const assertAdmittedActive = resolveAdmittedRunActiveAssertion(
+  const assertHostActive = resolveAdmittedRunActiveAssertion(
     attempt.admittedRunContext,
     activeAbortSignal,
   );
-  const assertHostActive = attempt.authProfileBinding
-    ? () => {
-        assertAdmittedActive?.();
-        attempt.authProfileBinding?.assertCurrent();
-      }
-    : assertAdmittedActive;
   assertHostActive?.();
   const hasPendingActionInstructions = Boolean(
     // Authorized enrichment runs after policy; do not pre-empt its required actions.
