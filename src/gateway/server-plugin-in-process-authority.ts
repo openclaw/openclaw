@@ -125,6 +125,7 @@ export function captureOperatorToolGatewayContinuationContextInternal(
       ? {
           agentId: caller.agentId,
           sessionKey: caller.sessionKey,
+          runtimePolicySessionKey: caller.runtimePolicySessionKey,
           origin: resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true })
             .requesterOrigin,
         }
@@ -224,6 +225,9 @@ export function captureOperatorToolGatewayContinuationContextInternal(
         operatorAuthority: captured?.authority,
         scopes: resolved.client.connect.scopes,
         requesterOrigin: requester?.origin,
+        ...(caller?.runtimePolicySessionKey !== undefined
+          ? { runtimePolicySessionKey: caller.runtimePolicySessionKey }
+          : {}),
         signal: lifetime.signal,
         release,
         run: runInScope,
@@ -257,6 +261,7 @@ export function captureOperatorToolGatewayContinuationContextInternal(
                         {
                           agentId: requester.agentId,
                           sessionKey: requester.sessionKey,
+                          runtimePolicySessionKey: requester.runtimePolicySessionKey,
                           requesterOrigin: requester.origin,
                           operatorAuthority: admitted?.authority,
                           personalToolIdentityScoped: true,

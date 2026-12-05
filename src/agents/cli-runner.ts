@@ -222,6 +222,7 @@ export async function runPreparedCliAgent(
     admittedRunContext: context.params.admittedRunContext,
     agentId: context.params.agentId,
     sessionKey: context.params.sessionKey,
+    runtimePolicySessionKey: context.params.runtimePolicySessionKey,
     approvalSignals: context.params.abortSignal ? [context.params.abortSignal] : undefined,
   });
   return await withGatewayToolCallerIdentity(

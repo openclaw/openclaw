@@ -68,6 +68,7 @@ type GatewayToolCallerIdentity = {
   personalToolSelection?: GatewayToolOperatorSelection;
   agentId: string;
   sessionKey: string;
+  runtimePolicySessionKey?: string;
   /** Exact transcript input for the caller's current turn, when already committed. */
   userTurnEntryId?: string;
   requesterOrigin?: RequesterOrigin;
@@ -177,6 +178,7 @@ type AdmittedGatewayToolCallerParams = {
   /** The admitted run's selected model; its follow-ups run on it instead of the agent default. */
   sessionEventModel?: ModelRef;
   sessionKey?: string;
+  runtimePolicySessionKey?: string;
   turnSourceChannel?: string;
   turnSourceLocal?: true;
   turnSourceTo?: string;
@@ -211,6 +213,7 @@ export function createAdmittedGatewayToolCallerIdentity(
   return {
     agentId,
     sessionKey,
+    runtimePolicySessionKey: params.runtimePolicySessionKey,
     requesterOrigin: captureRequesterOrigin({ requesterOrigin: params.requesterOrigin }),
     operationalRunInstance: params.admittedRunContext.operationalRunInstance,
     ...(delegatedAuthority ? { approvalAuthority: delegatedAuthority } : {}),
@@ -263,6 +266,7 @@ export function readRetainedRequesterToolCaller(): TrustedAgentToolCaller | unde
     ? {
         agentId: caller.agentId,
         sessionKey: caller.sessionKey,
+        runtimePolicySessionKey: caller.runtimePolicySessionKey,
         requesterOrigin: selection.requesterOrigin,
         assertCurrent: selection.assertCurrent,
       }
@@ -515,6 +519,7 @@ export async function withGatewayToolCallerIdentity<T>(
     {
       agentId: inheritedOwner?.agentId ?? identity.agentId.trim(),
       sessionKey: inheritedOwner?.sessionKey ?? identity.sessionKey.trim(),
+      runtimePolicySessionKey: inheritedValue("runtimePolicySessionKey"),
       userTurnEntryId: inheritedValue("userTurnEntryId"),
       watchdogAttempt: identity.watchdogAttempt ?? inheritedOwner?.watchdogAttempt,
       requesterOrigin: inheritedOwner?.requesterOrigin ?? identity.requesterOrigin,
