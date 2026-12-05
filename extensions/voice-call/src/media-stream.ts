@@ -352,7 +352,7 @@ export class MediaStreamHandler {
         }
         this.emitTalkEvent(session, {
           type: "session.error",
-          final: true,
+          final: disposition === "terminal",
           payload: { callId: callSid, error: error.message },
         });
       },

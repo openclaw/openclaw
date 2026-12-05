@@ -621,6 +621,11 @@ describe("MediaStreamHandler security hardening", () => {
 
   it("keeps the call on recoverable STT errors and disconnects once on terminal failure", async () => {
     const requested = createDeferred<RealtimeTranscriptionSessionCreateRequest>();
+    const talkEvents = observeTalk("CA-stt-terminal", "MZ-stt-terminal");
+    const errorFinality = () =>
+      talkEvents()
+        .filter((event) => event.type === "session.error")
+        .map((event) => event.final);
     const onTranscriptionReady = vi.fn();
     const onDisconnect = vi.fn();
     const onTranscript = vi.fn();
@@ -643,6 +648,7 @@ describe("MediaStreamHandler security hardening", () => {
         await vi.waitFor(() => expect(onTranscriptionReady).toHaveBeenCalledOnce());
 
         callbacks.onError?.(new Error("recoverable provider error"));
+        expect(errorFinality()).toEqual([false]);
         callbacks.onTranscript?.("Speech after recovery");
         expect(ws.readyState).toBe(WebSocket.OPEN);
         expect(onTranscript).toHaveBeenCalledExactlyOnceWith(
@@ -665,6 +671,7 @@ describe("MediaStreamHandler security hardening", () => {
         );
         expect(await closed).toEqual({ code: 1011, reason: "STT session ended" });
         expect(session.close).toHaveBeenCalledOnce();
+        expect(errorFinality()).toEqual([false, true]);
       } finally {
         if (ws.readyState !== WebSocket.CLOSED) {
           await closeWs(ws);
