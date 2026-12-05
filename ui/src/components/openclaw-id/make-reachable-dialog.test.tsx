@@ -219,6 +219,8 @@ describe("Make reachable over a personal sign-in", () => {
   const notice = () => document.querySelector(".openclaw-id-setup__profile");
   const profileSignInCopy =
     "OpenClaw can’t use your previous sign-in to link this profile. Choose Link your profile to sign in again.";
+  const profileInviteHandoff =
+    "Ask the owner to send you the invite link privately. Open the link and sign in with this OpenClaw ID. Ask the Claw owner to choose Approve under People.";
   const pin = () =>
     document.querySelectorAll<HTMLElement>(".openclaw-id-steps__item")[1]?.dataset.state;
   const close = () =>
@@ -293,7 +295,7 @@ describe("Make reachable over a personal sign-in", () => {
     {
       linkProfile: true,
       profileLink: "link_approval_required",
-      expected: "set Role to the role you have now and choose Create invite link",
+      expected: profileInviteHandoff,
       canLink: false,
     },
     {
@@ -349,7 +351,7 @@ describe("Make reachable over a personal sign-in", () => {
     { outcome: "linked_elsewhere", expected: "already linked to another profile" },
     {
       outcome: "link_approval_required",
-      expected: "set Role to the role you have now and choose Create invite link",
+      expected: profileInviteHandoff,
     },
     { outcome: null, expected: profileSignInCopy },
   ])(

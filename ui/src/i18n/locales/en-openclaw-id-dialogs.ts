@@ -111,7 +111,7 @@ const enOpenClawIdDialogs = {
       "OpenClaw hasn’t confirmed that remote access is connected. This dialog will keep checking while it’s open.",
     stepProfileNotLinked: "Your OpenClaw ID isn't linked to your profile yet.",
     stepProfileLinkSteps:
-      "Your OpenClaw ID isn't linked to your profile yet. It links on its own only when OpenClaw ID has verified its email and it's the email you signed in with. To link it, open Remote access in an approved owner browser, choose Invite someone, enter this OpenClaw ID's email, pick your profile under Existing person on this claw, set Role to the role you have now and choose Create invite link. Open that invite link and sign in with this OpenClaw ID. Then choose Approve on the request in People in the owner browser.",
+      "Your OpenClaw ID isn’t linked to your profile. Automatic linking requires a verified OpenClaw ID email that matches your current sign-in. Ask a Claw owner to open Remote access in an approved browser. Under Invite someone, have them enter your OpenClaw ID email and select your profile under Existing person on this claw. Have them set Role to your current role and choose Create invite link. If prompted, have them choose Confirm administrator invite. Ask the owner to send you the invite link privately. Open the link and sign in with this OpenClaw ID. Ask the Claw owner to choose Approve under People.",
     profileLinkSignIn:
       "OpenClaw can’t use your previous sign-in to link this profile. Choose Link your profile to sign in again.",
     linkProfile: "Link your profile",
