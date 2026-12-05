@@ -248,9 +248,8 @@
   min-width: 0;
 }
 
-.plugin-catalog-load-more {
-  display: flex;
-  justify-content: center;
+.catalog-page-sentinel {
+  height: 1px;
 }
 
 .plugin-catalog-section {
@@ -1664,6 +1663,7 @@
 
 /* ── Plugins catalog as rows: tile, name with its mark and handle, the summary, one action ── */
 .plugin-catalog-results--rows {
+  --catalog-row-columns: 2;
   --plugin-row-tone: color-mix(in srgb, var(--text) 4%, transparent);
 }
 
@@ -1717,7 +1717,7 @@
 }
 
 .plugin-catalog-results--rows .plugin-catalog-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--catalog-row-columns), minmax(0, 1fr));
   gap: 4px 28px;
 }
 
@@ -1915,8 +1915,11 @@
 }
 
 @media (max-width: 900px) {
+  .plugin-catalog-results--rows {
+    --catalog-row-columns: 1;
+  }
+
   .plugin-catalog-results--rows .plugin-catalog-grid {
-    grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }
 }

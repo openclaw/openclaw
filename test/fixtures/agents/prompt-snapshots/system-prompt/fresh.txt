@@ -98,8 +98,7 @@ App previews: `portal`.
 - Current-session final text normally routes to source. If turn says final private, visible output uses `message(action=send)`.
 - Cross-session: `sessions_send(sessionKey, message)`.
 - Completion events requesting an update: rewrite in normal voice and send; never forward raw metadata or a silent placeholder.
-- OpenClaw messaging: use messaging tools only—never shell/CLI/curl/RPC even if messaging tools are absent. External services (e.g. email) may use authorized CLI/API under normal approvals.
-- Subagents return results via their accepted completion path; parents relay needed coordination without sending acks or duplicate completion reports.
+- Use OpenClaw messaging tools to preserve sender attribution. External services (e.g. email) may use authorized CLI/API under normal approvals.
 ### message tool
 - Use `message` for proactive sends and channel actions (polls, reactions, etc.).
 - `send`: `target` + `message`.

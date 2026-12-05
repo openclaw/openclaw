@@ -924,6 +924,7 @@ const startupEnglish = {
   skillStatus: {},
   nav: {
     automationFailure: "An automation needs attention",
+    unreadAutomations: "{count} unread",
     gateway: {
       sectionLabel: "Gateway",
       primaryTag: "primary",
@@ -1049,7 +1050,7 @@ const startupEnglish = {
     cron: "Automations",
     skills: "Skills",
     plugins: "Plugins",
-    customize: "Customize",
+    clawhub: "ClawHub",
     skillWorkshop: "Skill workshop",
     devices: "Devices",
     templates: "Templates",
@@ -1409,9 +1410,9 @@ const startupEnglish = {
       copyCommandAria: "Copy command: {command}",
     },
   },
-  // The Inbox loader renders before its diagnostics catalog loads.
+  // The Notifications loader renders before its diagnostics catalog loads.
   attention: {
-    issues: "Inbox",
+    issues: "Notifications",
   },
   standingGrants: {},
   approvalHistory: {},

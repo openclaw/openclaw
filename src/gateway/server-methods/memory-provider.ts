@@ -213,7 +213,7 @@ async function handleMemoryProviderRequest(options: GatewayRequestHandlerOptions
     const acquired = await getActiveMemoryProviderCore({
       cfg,
       agentId,
-      purpose: "cli",
+      purpose: operation.kind === "search" ? "default" : "cli",
       context: {
         authority: { kind: "operator", scopes: captured.scopes, connId: client?.connId },
         assertCurrent,

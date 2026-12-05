@@ -433,6 +433,7 @@ function DesktopConnection(
   props: DesktopConnectionControls & {
     surfaceRef: (element: HTMLElement | undefined) => void;
     pictureInPictureControl: JSX.Element;
+    clipboardControl?: JSX.Element;
     audioControl?: JSX.Element;
     presentationControls?: JSX.Element;
     rail?: DesktopConnectionRailOptions;
@@ -469,7 +470,9 @@ function DesktopConnection(
                     >
                       <Icon name={app() === "browser" ? "chrome" : "terminal"} />
                     </span>
-                    <span>{t(app() === "browser" ? "browser.title" : "terminal.title")}</span>
+                    <span class="desktop-app-button__label">
+                      {t(app() === "browser" ? "browser.title" : "terminal.title")}
+                    </span>
                   </button>
                 )}
               </For>
@@ -494,6 +497,7 @@ function DesktopConnection(
             )
           )}
           <DesktopSizing {...props.sizing} />
+          {props.clipboardControl}
           {props.audioControl}
           {props.pictureInPictureControl}
           {props.presentationControls}

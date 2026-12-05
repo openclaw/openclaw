@@ -22,6 +22,8 @@ export type ChatSendSubmitOptions = {
   attachmentsOverride?: readonly ChatAttachment[];
   mentionsOverride?: readonly HumanMention[];
   replyTargetOverride?: ChatHost["chatReplyTarget"];
+  /** Text came from an agent-authored widget prompt; commands are never interpreted. */
+  widgetPrompt?: true;
   /** Ordinary message admission transfers retry custody, including volatile sends. */
   onOutboxAdmitted?: (run: { sessionKey: string; runId: string }) => void;
   followUpMode?: ControlUiFollowUpMode;

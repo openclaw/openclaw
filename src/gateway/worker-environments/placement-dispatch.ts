@@ -418,7 +418,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
             await failure.teardownEnvironment({
               placement: current,
               environmentId: ownedEnvironment?.environmentId ?? null,
-              ownerEpoch: ownedEnvironment?.ownerEpoch ?? null,
               primaryError: error,
             });
           }

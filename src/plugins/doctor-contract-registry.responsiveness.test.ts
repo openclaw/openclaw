@@ -12,7 +12,6 @@ import {
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { installDoctorCaptureProbe } from "./doctor-capture-probe.test-support.js";
-import { preparePluginDoctorContractModules } from "./doctor-contract-preparation.js";
 import * as doctor from "./doctor-contract-registry.js";
 import { createDoctorGenerationFixture } from "./doctor-generation.test-support.js";
 import { createPluginCache, retirePluginCache, withPluginCache } from "./plugin-cache.js";
@@ -131,8 +130,9 @@ it.each(["success", "cancellation", "retirement", "authority", "failure"] as con
               activeCache = cache;
               await withPluginCache(cache, async () => {
                 const preparing = scope.run(() =>
-                  preparePluginDoctorContractModules({
+                  doctor.readPluginDoctorContracts({
                     inventory: declared,
+                    surface: "stateMigrations",
                     assertCurrent() {
                       if (!current) {
                         throw new Error("Doctor preparation authority revoked");
@@ -149,11 +149,9 @@ it.each(["success", "cancellation", "retirement", "authority", "failure"] as con
                   expect(cache.instances.size).toBe(0);
                   return;
                 }
-                await preparing;
-                const entry = doctor.listPluginDoctorStateMigrationEntries({
-                  inventory: declared,
-                })[0]!;
-                const result = await entry.migration.migrateLegacyState(input);
+                const [entry] = await preparing;
+                expect(entry).toBeDefined();
+                const result = await entry!.migration.migrateLegacyState(input);
                 results.push({
                   changes: result.changes,
                   digest: [...cache.setupModules.values()][0]!.sourceDigest,

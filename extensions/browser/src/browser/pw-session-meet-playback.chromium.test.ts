@@ -94,7 +94,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
       const session = await context.newCDPSession(page);
       const { targetInfo } = await session.send("Target.getTargetInfo");
       await session.detach();
-      await getPageForTargetId({ cdpUrl, targetId: targetInfo.targetId });
+      await getPageForTargetId({ cdpPolicy: {}, cdpUrl, targetId: targetInfo.targetId });
       await page.reload();
       await page.evaluate(`(${fixtureSource})()`);
       return page;

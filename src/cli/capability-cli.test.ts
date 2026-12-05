@@ -357,7 +357,8 @@ vi.mock("../media-understanding/runtime.js", () => ({
   runMediaFileWithModel: mocks.runMediaFileWithModel,
 }));
 
-vi.mock("../media-understanding/provider-registry.js", () => ({
+vi.mock("../media-understanding/provider-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../media-understanding/provider-registry.js")>()),
   buildMediaUnderstandingRegistry: mocks.buildMediaUnderstandingRegistry,
 }));
 
@@ -1978,6 +1979,127 @@ describe("capability cli", () => {
       expect.objectContaining({ id: "zeta", available: true, selected: true }),
       expect.objectContaining({ id: "alpha", available: false, selected: false }),
     ]);
+  });
+
+  it("lists audio providers in the order automatic transcription tries them", async () => {
+    // alpha has the best priority but no credentials; beta owns its transport but reports
+    // itself unconfigured; zeta owns its transport and is ready.
+    mocks.buildMediaUnderstandingRegistry.mockReturnValueOnce(
+      new Map([
+        ["alpha", { id: "alpha", capabilities: ["audio"], autoPriority: { audio: 10 } }],
+        [
+          "beta",
+          {
+            id: "beta",
+            capabilities: ["audio"],
+            autoPriority: { audio: 15 },
+            transcribeAudioWithContext: async () => ({ text: "" }),
+            isAudioConfigured: async () => false,
+          },
+        ],
+        [
+          "zeta",
+          {
+            id: "zeta",
+            capabilities: ["audio"],
+            autoPriority: { audio: 20 },
+            transcribeAudioWithContext: async () => ({ text: "" }),
+          },
+        ],
+      ]) as never,
+    );
+
+    await runCapability("audio", "providers", "--json");
+
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "zeta", available: true, selected: true }),
+      expect.objectContaining({ id: "alpha", available: false, selected: false }),
+      expect.objectContaining({ id: "beta", available: false, selected: false }),
+    ]);
+  });
+
+  it("lists the configured audio model's provider first, as transcription does", async () => {
+    mocks.loadConfig.mockReturnValue({
+      tools: { media: { models: [{ provider: "mistral", model: "voxtral-mini" }] } },
+    });
+    const ready = {
+      capabilities: ["audio"],
+      transcribeAudioWithContext: async () => ({ text: "" }),
+    };
+    mocks.buildMediaUnderstandingRegistry.mockReturnValueOnce(
+      new Map([
+        ["openai", { id: "openai", autoPriority: { audio: 10 }, ...ready }],
+        ["mistral", { id: "mistral", autoPriority: { audio: 50 }, ...ready }],
+      ]) as never,
+    );
+
+    await runCapability("audio", "providers", "--json");
+
+    // A configured entry means transcription never reaches automatic discovery.
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "mistral", available: true, selected: true }),
+      expect.objectContaining({ id: "openai", available: false, selected: false }),
+    ]);
+  });
+
+  it("selects no provider row when a configured CLI entry runs first", async () => {
+    mocks.loadConfig.mockReturnValue({
+      tools: {
+        media: {
+          models: [
+            { type: "cli", command: "node", args: ["{{MediaPath}}"], capabilities: ["audio"] },
+            { provider: "zeta", model: "z-1" },
+          ],
+        },
+      },
+    });
+    mocks.buildMediaUnderstandingRegistry.mockReturnValueOnce(
+      new Map([
+        [
+          "zeta",
+          {
+            id: "zeta",
+            capabilities: ["audio"],
+            transcribeAudioWithContext: async () => ({ text: "" }),
+          },
+        ],
+      ]) as never,
+    );
+
+    await runCapability("audio", "providers", "--json");
+
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "zeta", available: true, selected: false }),
+    ]);
+  });
+
+  it("skips an unusable configured video CLI entry when selecting the description provider", async () => {
+    mocks.loadConfig.mockReturnValue({
+      models: {
+        providers: { vid: { baseUrl: "https://vid.example.test", apiKey: "test-key", models: [] } }, // pragma: allowlist secret
+      },
+      tools: {
+        media: {
+          models: [
+            { type: "cli", command: " ", capabilities: ["video"] },
+            { provider: "vid", model: "v-1" },
+          ],
+        },
+      },
+    });
+    mocks.buildMediaUnderstandingRegistry.mockReturnValueOnce(
+      new Map([
+        ["vid", { id: "vid", capabilities: ["video"], describeVideo: async () => ({ text: "" }) }],
+      ]) as never,
+    );
+
+    await runCapability("video", "providers", "--json");
+
+    expect(firstJsonOutput()).toEqual(
+      expect.objectContaining({
+        description: [expect.objectContaining({ id: "vid", available: true, selected: true })],
+      }),
+    );
   });
 
   it("marks a media model configured through a provider alias as the selected provider", async () => {

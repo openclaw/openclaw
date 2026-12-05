@@ -623,11 +623,12 @@ export async function prepareSessionsSendCommunication(params: {
               },
               sandboxed,
               message: dispatchMessage,
-              ...(request.replyExpectation === "optional" &&
-              typeof input.extraSystemPrompt === "string"
+              ...(request.replyExpectation === "optional" && params.acceptedReply
                 ? {
                     returnedResult: {
-                      extraSystemPrompt: input.extraSystemPrompt,
+                      ...(typeof input.extraSystemPrompt === "string" && {
+                        extraSystemPrompt: input.extraSystemPrompt,
+                      }),
                       ...(params.hideInput ? { hideInput: true } : {}),
                     },
                   }

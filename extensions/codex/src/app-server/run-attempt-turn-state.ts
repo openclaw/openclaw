@@ -33,8 +33,6 @@ class CodexAttemptState {
   abortCleanup = Promise.resolve();
   nativeCancellationConfirmed = false;
   pluginRuntimeRefreshStop?: Promise<void>;
-  // Only completed native cleanup can advance this state to confirmed.
-  permissionChangeRestart?: "requested" | "confirmed";
   localCompletionRequested = false;
   terminalTurnNotificationQueued = false;
   // App-server collapses user interrupts and replacements to "interrupted";

@@ -301,7 +301,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
             audioAsVoice: params.asVoice === true,
           },
         ];
-  const outboundPlan = createOutboundPayloadPlan(outboundPayloads);
+  const outboundPlan = createOutboundPayloadPlan(outboundPayloads, { cfg });
   const normalizedPayloads = projectOutboundPayloadPlanForDelivery(outboundPlan);
   const mirrorProjection = projectOutboundPayloadPlanForMirror(outboundPlan);
   const mirrorMediaUrls = mirrorProjection.mediaUrls;

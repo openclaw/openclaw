@@ -282,7 +282,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
       }, timeoutMs);
       try {
         const { checkRelease } = await import("../update/check-release.js");
-        const result = await checkRelease();
+        const result = await checkRelease({ timeoutMs });
         defaultRuntime.writeJson(result, 0);
         if (!result.ok) {
           process.exitCode = 1;

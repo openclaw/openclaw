@@ -106,10 +106,8 @@ it("adds a configured plugin to participant defaults and denies openclaw exact-i
       }
       expect(outputs).toHaveLength(3);
       expect(outputs[0]).toContain("participant_probe");
-      const executed = JSON.parse(outputs[1]!) as { result: { content: Array<{ text: string }> } };
-      expect(JSON.parse(executed.result.content[0]!.text)).toMatchObject({
-        owner: false,
-      });
+      // dispatch_action returns the dispatched tool's own content.
+      expect(JSON.parse(outputs[1]!)).toMatchObject({ owner: false });
       expect(outputs[2]).toMatch(/not found|unknown|unavailable/i);
       expect(listings[0]).toContain("read");
       expect(listings.every((tools) => !tools.includes("openclaw"))).toBe(true);

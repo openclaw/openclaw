@@ -39,10 +39,10 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
   const parsed = parseGroupKey(key);
   const isGroupSession = isGroupOrChannelDisplaySession(entry, parsed);
   const groupTitle = isGroupSession ? buildGroupDisplayTitle(entry ?? {}) : undefined;
-  if (groupTitle !== undefined) {
+  const channel = sessionDeliveryChannel(entry) ?? parsed?.channel;
+  if (groupTitle !== undefined && channel !== "x") {
     return groupTitle;
   }
-  const channel = sessionDeliveryChannel(entry) ?? parsed?.channel;
   const origin = sessionDeliveryOrigin(entry);
   const privateTelegramTopicTitle =
     channel === "telegram" &&
@@ -69,12 +69,16 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
           key,
         })
       : undefined;
+  // Older X rows cached the compact root token. Compare the exact fallback, not a name prefix.
   const storedDisplayName =
-    channel === "imessage" && isGroupSession && entry?.displayName === compactGroupFallback
+    (channel === "imessage" || channel === "x") &&
+    isGroupSession &&
+    entry?.displayName === compactGroupFallback
       ? undefined
       : entry?.displayName;
   const displayName =
     storedDisplayName ??
+    groupTitle ??
     entry?.autoLabel ??
     (channel === "imessage" ? undefined : compactGroupFallback);
   if (displayName !== undefined) {

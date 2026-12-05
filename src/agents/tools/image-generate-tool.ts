@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { extnameFromAnyPath } from "@openclaw/media-core/file-name";
 import { extensionForMime } from "@openclaw/media-core/mime";
 import { Type } from "typebox";
+import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import type { ImageGenerationSourceImage } from "../../image-generation/asset-types.js";
 import { sniffImageMimeType } from "../../image-generation/image-assets.js";
 import { normalizeImageGenerationResolution } from "../../image-generation/resolution.js";
@@ -372,6 +373,8 @@ export function createImageGenerateTool(
       status: createImageGenerateStatusActionResult,
       generate: (params, signal) => {
         const model = readToolStringParam(params, "model");
+        // Generation may finish in a background task; carry the turn's admitted authority to it.
+        const operatorAuthority = readOperatorToolRunAuthority();
         const deliveryMode = readToolStringParam(params, "deliveryMode");
         if (deliveryMode !== undefined && deliveryMode !== "review") {
           throw new ToolInputError('deliveryMode must be "review" when provided.');
@@ -611,7 +614,10 @@ export function createImageGenerateTool(
                       providerOptions,
                       ssrfPolicy: remoteMediaSsrfPolicy,
                     },
-                    createCapabilityProviderRuntimeDeps(imageGenerationProviders),
+                    createCapabilityProviderRuntimeDeps(
+                      imageGenerationProviders,
+                      operatorAuthority,
+                    ),
                   );
                   imageGenerationTaskLifecycle.recordTaskProgress({
                     handle: taskHandle,

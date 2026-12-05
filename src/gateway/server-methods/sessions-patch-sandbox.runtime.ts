@@ -92,10 +92,6 @@ export async function prepareSessionPatchExecutionPermissionChange(
             sessionId: params.existingEntry.sessionId,
           })
         : { ok: true as const };
-    if (!permission.ok) {
-      authority.release();
-      return permission;
-    }
     return {
       ...permission,
       validate: () => validatePermissionAuthority() ?? validate?.(),

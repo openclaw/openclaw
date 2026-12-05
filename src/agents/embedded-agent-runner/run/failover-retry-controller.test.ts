@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as diagnosticsTimeline from "../../../infra/diagnostics-timeline.js";
+import { classifyFailoverSignalCore } from "../../failover/classify-core.js";
 
 const mocks = vi.hoisted(() => ({
   sleepWithAbort: vi.fn(async (_ms: number, _abortSignal?: AbortSignal): Promise<void> => {}),
@@ -86,6 +87,28 @@ it("does not announce or schedule a retry after the reply watchdog stops the ope
   controller = createRetryController({ runParams: { abortSignal: abort.signal } });
   abort.abort(error);
   await expect(controller.maybeRetryTransient({ reason: "timeout", onRetry })).rejects.toBe(error);
+  expectNoRetry();
+});
+
+it("makes one model request for a classified memory failure without scheduling a retry", async () => {
+  let requests = 0;
+  const request = async () => {
+    requests += 1;
+    return classifyFailoverSignalCore({
+      status: 500,
+      message: "model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+    });
+  };
+  for (;;) {
+    const classification = await request();
+    if (classification?.kind !== "reason") {
+      throw new Error("Expected a classified provider failure");
+    }
+    if (!(await controller.maybeRetryTransient({ reason: classification.reason, onRetry }))) {
+      break;
+    }
+  }
+  expect(requests).toBe(1);
   expectNoRetry();
 });
 

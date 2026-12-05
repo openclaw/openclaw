@@ -1167,6 +1167,28 @@ actor LocalFixtureChatStore {
         if ProcessInfo.processInfo.arguments.contains("--openclaw-reaction-tool-fixture") {
             return Self.reactionToolMessages(now: now)
         }
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-pr-links-fixture") {
+            // One PR the activity fixture links and one it doesn't, for the PR sheet opened from a message.
+            return [
+                Self.message(
+                    role: "user",
+                    text: "What changed while I was away?",
+                    timestamp: now - 60000,
+                    transcriptMessageID: "fixture-pr-links-request"),
+                Self.message(
+                    role: "assistant",
+                    text: """
+                    Two pull requests moved:
+
+                    - [lisbon-trip/itinerary#4182](https://github.com/lisbon-trip/itinerary/pull/4182) \
+                    is waiting on its last checks.
+                    - https://github.com/openclaw/openclaw/pull/210796 is merged and names why a \
+                    result marker is invalid.
+                    """,
+                    timestamp: now - 30000,
+                    transcriptMessageID: "fixture-pr-links-answer"),
+            ]
+        }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-goal-controls-fixture") {
             return [Self.message(
                 role: "user",

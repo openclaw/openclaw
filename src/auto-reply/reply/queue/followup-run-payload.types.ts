@@ -65,6 +65,11 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
     runId: string,
     isCurrentOwner?: () => boolean,
   ) => CronCreatorAuthorityCapability | undefined;
+  /** Fresh personal input only; the queue must retain the matching admitted human. */
+  createPersonalCronEditor?: (
+    runId: string,
+    authority?: AdmittedRunOperatorAuthority,
+  ) => CronCreatorAuthorityCapability | undefined;
   /** Original operator capability retained by this turn's queue/run lifecycle. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
   /**

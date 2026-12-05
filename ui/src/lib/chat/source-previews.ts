@@ -85,20 +85,27 @@ function markdownTokens(text: string): Token[] {
   return parser.parse(normalizeMarkdownLineBreaks(text), {});
 }
 
-// Remove only the boundary-owned frame, never a marker quoted inside source prose.
-// Fetch spills append a diagnostic after the closing marker; it is not page content.
+const SOURCE_FRAME =
+  /(?:^|\n)<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\r?\nSource: ([^\r\n]+)\r?\n---\r?\n([\s\S]*?)\r?\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>/u;
+
+// A framed field keeps its source check and loses only the boundary-owned frame, never a marker
+// quoted inside source prose; an unframed field is the text itself. Fetch spills append a
+// diagnostic after the closing marker; it is not page content.
 function sourceProse(value: unknown, name: WebToolName): string | undefined {
   if (typeof value !== "string" || value.length > MAX_SOURCE_FIELD_CHARS) {
     return undefined;
   }
   const source = name === "web_search" ? "Web Search" : "Web Fetch";
-  const frame =
-    /(?:^|\n)<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\r?\nSource: ([^\r\n]+)\r?\n---\r?\n([\s\S]*?)\r?\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>/u.exec(
-      value,
-    );
-  return frame?.[2] === source
-    ? truncateUtf16Safe(frame[3]?.trim() ?? "", MAX_TEXT_CHARS) || undefined
-    : undefined;
+  const frame = SOURCE_FRAME.exec(value);
+  // An opening marker without its frame is a clipped envelope, not prose.
+  const text = frame
+    ? frame[2] === source
+      ? frame[3]
+      : undefined
+    : value.includes("<<<EXTERNAL_UNTRUSTED_CONTENT")
+      ? undefined
+      : value;
+  return truncateUtf16Safe(text?.trim() ?? "", MAX_TEXT_CHARS) || undefined;
 }
 
 function sourceTitle(value: unknown, name: WebToolName): string | undefined {
@@ -150,7 +157,10 @@ function readSourceCandidates(
       ? asNullableRecord(card.details)
       : !card.outputText || card.outputText.length > 100_000
         ? null
-        : (safeParseJsonRecord(card.outputText) ?? null);
+        : (safeParseJsonRecord(card.outputText) ??
+          // A result framed as a whole carries its JSON inside the frame.
+          safeParseJsonRecord(SOURCE_FRAME.exec(card.outputText)?.[3] ?? "") ??
+          null);
   const external = asNullableRecord(payload?.externalContent);
   if (
     !payload ||
@@ -169,13 +179,18 @@ function readSourceCandidates(
     if (!keys.some((key) => cited.has(key))) {
       return [];
     }
+    // A spilled result's unframed text can be only the producer's spill notice.
+    const prose = (value: unknown) =>
+      payload.spill === undefined || (typeof value === "string" && SOURCE_FRAME.test(value))
+        ? value
+        : undefined;
     return [
       {
         candidate: {
           url,
           name,
-          title: row.title,
-          excerpt: excerptField ? row[excerptField] : undefined,
+          title: prose(row.title),
+          excerpt: excerptField ? prose(row[excerptField]) : undefined,
         },
         keys,
       },

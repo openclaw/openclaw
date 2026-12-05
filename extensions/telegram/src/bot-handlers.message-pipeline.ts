@@ -237,7 +237,9 @@ export function createTelegramMessagePipeline({
     allMedia: TelegramMediaRef[];
     promptContextMessageSelection?: TelegramPromptContextMessageSelection;
     storeAllowFrom: string[];
-    options?: TelegramMessageContextOptions;
+    /** Every turn carries its sender's ingress resolution; the host binds it to the context. */
+    options: TelegramMessageContextOptions &
+      Required<Pick<TelegramMessageContextOptions, "channelIngressResolvers">>;
     dispatchDedupeClaims?: ChannelReplayClaimHandle[];
     spooledReplayParticipants?: readonly TelegramSpooledReplayDeferredParticipant[];
     spooledReplayAbortSignal?: AbortSignal;

@@ -11,7 +11,11 @@ import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { runGitReadOperation } from "../infra/git-read-cache.js";
 import * as directoryObservation from "../infra/owned-directory-observation.js";
 import { registerProjectRegistry } from "../projects/project-registry.js";
-import { mergeProfiles, setUserProfileRole } from "../state/user-profile-writes.worker.js";
+import {
+  mergeProfiles,
+  setUserProfileRole,
+  syncGitHubIdentity,
+} from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { projectRequesterForClient, resolveRunProjectRequester } from "./project-access.js";
@@ -57,11 +61,25 @@ async function publishOrigin(repo: string, name: string) {
   ]);
 }
 
-/** Restricted roles see only repositories GitHub reports as public. */
-function stubRepositoryVisibility(visibility: Record<string, string>) {
+/**
+ * Restricted roles see only repositories GitHub reports as public, plus granted
+ * repositories that GitHub lists `readers` (`owner/repo:accountId`) as able to read.
+ */
+function stubRepositoryVisibility(visibility: Record<string, string>, readers: string[] = []) {
+  vi.stubEnv("GH_TOKEN", "service-token");
   const fetchImpl = vi.fn<typeof fetch>(async (input) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    const value = visibility[new URL(url).pathname.replace(/^\/repos\//u, "")];
+    const repoPath = new URL(url).pathname.replace(/^\/repos\//u, "");
+    const account = /^\/user\/(\d+)$/u.exec(new URL(url).pathname);
+    if (account) {
+      return Response.json({ id: Number(account[1]), login: `account-${account[1]}` });
+    }
+    const reader = /^(.+)\/collaborators\/account-(\d+)\/permission$/u.exec(repoPath);
+    if (reader) {
+      const permission = readers.includes(`${reader[1]}:${reader[2]}`) ? "read" : "none";
+      return Response.json({ permission, user: { id: Number(reader[2]) } });
+    }
+    const value = visibility[repoPath];
     return new Response(JSON.stringify(value ? { visibility: value } : { message: "Not Found" }), {
       status: value ? 200 : 404,
       headers: { "content-type": "application/json" },
@@ -70,6 +88,7 @@ function stubRepositoryVisibility(visibility: Record<string, string>) {
   vi.stubGlobal("fetch", fetchImpl);
   onTestFinished(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
   return fetchImpl;
 }
@@ -266,17 +285,23 @@ test("role project grants open private projects only in isolated worktrees", asy
   const workspace = await initializeRepository(root, "workspace");
   const privateRepo = await initializeRepository(root, "private");
   const publicRepo = await initializeRepository(root, "public");
+  // A local checkout with no GitHub origin has no account to check.
+  const localRepo = await initializeRepository(root, "local");
   await publishOrigin(privateRepo, "openclaw/grant-private");
   await publishOrigin(publicRepo, "openclaw/grant-public");
-  stubRepositoryVisibility({
-    "openclaw/grant-private": "private",
-    "openclaw/grant-public": "public",
-  });
+  stubRepositoryVisibility(
+    { "openclaw/grant-private": "private", "openclaw/grant-public": "public" },
+    ["openclaw/grant-private:4201"],
+  );
   testState.agentConfig = { workspace, sandbox: { mode: "off" } };
   await createSessionStoreDir();
   const privateProject = await registerProjectRegistry({ path: privateRepo, name: "private" });
   const publicProject = await registerProjectRegistry({ path: publicRepo, name: "public" });
-  const profile = ensureProfileForEmail("project-grant@example.test");
+  const localProject = await registerProjectRegistry({ path: localRepo, name: "local" });
+  const profile = syncGitHubIdentity({
+    identity: { accountId: 4201, login: "grant-user" },
+    authenticationAlias: { kind: "email", email: "project-grant@example.test" },
+  });
   const client = identifiedClient(profile.id);
   client.connect.scopes = ["operator.sessions.read", "operator.sessions.write"];
   const baseCfg = getRuntimeConfig();
@@ -331,14 +356,20 @@ test("role project grants open private projects only in isolated worktrees", asy
   // Without a grant the public fallback is unchanged, including its direct checkout.
   expect(await listed()).toEqual(expect.arrayContaining([publicProject.id]));
   expect(await listed()).not.toContain(privateProject.id);
+  expect(await listed()).not.toContain(localProject.id);
   expect(await create(privateProject.id)).toEqual(unknown);
   const [publicOk, publicSession, publicError] = await create(publicProject.id);
   expect(publicOk, JSON.stringify(publicError)).toBe(true);
   expect(publicSession).not.toHaveProperty("worktree");
 
-  for (const projects of [[privateProject.id, "removed-project"], "*"] as const) {
+  for (const projects of [[privateProject.id, localProject.id, "removed-project"], "*"] as const) {
     await useConfig(typeof projects === "string" ? projects : [...projects]);
-    expect(await listed()).toEqual(expect.arrayContaining([privateProject.id, publicProject.id]));
+    expect(await listed()).toEqual(
+      expect.arrayContaining([privateProject.id, publicProject.id, localProject.id]),
+    );
+    const [localOk, localSession, localError] = await create(localProject.id);
+    expect(localOk, JSON.stringify(localError)).toBe(true);
+    expect(localSession).toHaveProperty("worktree");
     expect(
       await request("projects.checkoutOptions", { agentId: "main", projectId: privateProject.id }),
     ).toEqual([true, { current: false, worktree: true }, undefined]);
@@ -367,11 +398,16 @@ test("retained run clients read project grants live for creation and inherited s
   const workspace = await initializeRepository(root, "workspace");
   const privateRepo = await initializeRepository(root, "private");
   await publishOrigin(privateRepo, "openclaw/run-grant-private");
-  stubRepositoryVisibility({ "openclaw/run-grant-private": "private" });
+  stubRepositoryVisibility({ "openclaw/run-grant-private": "private" }, [
+    "openclaw/run-grant-private:4202",
+  ]);
   testState.agentConfig = { workspace, sandbox: { mode: "off" } };
   await createSessionStoreDir();
   const project = await registerProjectRegistry({ path: privateRepo, name: "private" });
-  const profile = ensureProfileForEmail("run-grant@example.test");
+  const profile = syncGitHubIdentity({
+    identity: { accountId: 4202, login: "run-grant-user" },
+    authenticationAlias: { kind: "email", email: "run-grant@example.test" },
+  });
   const client = identifiedClient(profile.id);
   const scopes = ["operator.sessions.read" as const, "operator.sessions.write" as const];
   client.connect.scopes = [...scopes];
@@ -477,6 +513,7 @@ test("retained run clients read project grants live for creation and inherited s
     kind: "operator",
     scopes,
     projects: "*",
+    githubAccountIds: [4202],
   });
   const [createdOk, , createdError] = await create();
   expect(createdOk, JSON.stringify(createdError)).toBe(true);

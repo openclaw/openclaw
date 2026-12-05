@@ -17,7 +17,7 @@ import {
 import { planBundledTemplateDependency } from "./bundled-dependency-plan.js";
 import { templateDependencyInventory } from "./dependency-inventory.js";
 import { digestTemplateBytes, digestTemplateValue } from "./digest.js";
-import { digestTemplateMcpServer } from "./mcp.js";
+import { digestTemplateMcpServer, templateMcpServerCollisionMessage } from "./mcp.js";
 import { planTemplatePortableAutomation } from "./portable-automation.js";
 import { templateManifestWorkspaceConflictsWithPath } from "./schema.js";
 import { templateWorkspaceSourceFailure } from "./source-diagnostics.js";
@@ -590,13 +590,14 @@ export async function buildTemplateAddPlan(params: {
     const blocked =
       !exactExisting && (existingMcpServerNames.has(name) || existingServer !== undefined);
     if (blocked) {
-      blockers.push(
-        blocker(
+      blockers.push({
+        ...blocker(
           "mcp_server_collision",
           `$.mcpServers.${name}`,
-          `MCP server ${JSON.stringify(name)} already exists with different or unresolved configuration and will not be overwritten.`,
+          templateMcpServerCollisionMessage(name),
         ),
-      );
+        mcpServerName: name,
+      });
     }
     if ("env" in server) {
       for (const value of Object.values(server.env ?? {})) {

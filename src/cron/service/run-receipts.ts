@@ -3,12 +3,7 @@ import { toAgentStoreSessionKey } from "../../routing/session-key.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
-import {
-  markCronJobActive,
-  noteActiveCronJobMessageSourceAuthorityMutation,
-  noteActiveCronJobScheduleMutation,
-  type CronActiveJobMarker,
-} from "../active-jobs.js";
+import { markCronJobActive, type CronActiveJobMarker } from "../active-jobs.js";
 import { resolveCronSessionTargetSessionKey } from "../session-target.js";
 import type { CronRunReceiptHandle, CronRunReceiptStatus } from "../store/run-receipt.types.js";
 import type { CronJob, CronRunStatus } from "../types.js";
@@ -76,19 +71,6 @@ export function markServiceCronJobActive(
     preserveAcrossGenerationAdvance: !runsDetachedFromMainSession(job),
   });
   return marker;
-}
-
-export function publishCronRunReceiptMutation(params: {
-  jobId: string;
-  messageSourceAuthorityChanged?: boolean;
-  scheduleChanged: boolean;
-}): void {
-  if (params.messageSourceAuthorityChanged) {
-    noteActiveCronJobMessageSourceAuthorityMutation(params.jobId);
-  }
-  if (params.scheduleChanged) {
-    noteActiveCronJobScheduleMutation(params.jobId);
-  }
 }
 
 export function resolveCronRunReceiptTerminalStatus(

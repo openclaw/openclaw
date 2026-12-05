@@ -19,6 +19,7 @@ import { shortHash } from "../utils/hash.js";
 import { headersToRecord } from "../utils/headers.js";
 import { repairJson } from "../utils/json-parse.js";
 import {
+  LOCAL_SERVICE_ERROR_CODE,
   projectProviderError,
   readTransportDiagnosticLabel,
   type ProviderErrorProjection,
@@ -670,6 +671,12 @@ export function assignTransportErrorDetails(
   }
   const projection = projectProviderError(error, signal);
   Object.assign(output, projection);
+  if (projection.stopReason === "error" && projection.errorCode === LOCAL_SERVICE_ERROR_CODE) {
+    appendAssistantMessageDiagnostic(
+      output,
+      createAssistantMessageDiagnostic(LOCAL_SERVICE_ERROR_CODE, projection.errorMessage),
+    );
+  }
   // A failure after terminal accounting cannot erase it. Earlier cumulative
   // snapshots and initial zeros never establish a complete response total.
   if (output.usage.usageReport?.state !== "available") {

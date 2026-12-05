@@ -655,6 +655,8 @@ export type SessionControllerMailbox = {
 };
 
 export type SessionControllerSourceAdapter = {
+  /** Exact admitted input source before runtime tool participants are bound. */
+  admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
   /** Original personal ingress, bound at admission; identity evidence, not an execution grant. */
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
   readonly scope?: string;

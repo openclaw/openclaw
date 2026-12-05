@@ -211,7 +211,8 @@ struct ChatModelPickerSheet: View {
                 if let message = self.viewModel.modelCatalogMessage {
                     Text(message).font(OpenClawChatTypography.settingsBody).foregroundStyle(.secondary)
                         .accessibilityIdentifier("chat-model-picker-message")
-                    // As on the accounts page: the failure and the way to try again in one card.
+                }
+                if self.viewModel.modelCatalogIssue != nil {
                     ChatModelSignInButtonRow(
                         title: ChatModelAccountsCopy.tryAgain,
                         isBusy: false,

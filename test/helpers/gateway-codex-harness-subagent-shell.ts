@@ -97,10 +97,9 @@ async function spawnHiddenSubagent(
 }
 
 /**
- * A hidden subagent carries the default subagent session/conversation denies.
- * With Gateway-local fallback tools excluded, it must still edit its workspace
- * through the Codex native surface, while native delegation (which can address
- * other threads) stays unavailable.
+ * A hidden leaf subagent carries the default subagent session/conversation denies.
+ * With maxSpawnDepth=1 in the live fixture and Gateway-local fallback tools
+ * excluded, it must still edit through Codex while depth policy blocks delegation.
  */
 export async function verifyCodexSubagentNativeShellProbe(
   params: ProbeParams & { workspace: string; codexHome: string },
@@ -126,9 +125,9 @@ export async function verifyCodexSubagentNativeShellProbe(
     `hidden subagent did not write ${fileName}; replies=${formatAssistantTextPreview(shell.replies)}`,
   ).toBe(token);
 
-  // Runtime evidence, not self-report: the child is told to delegate natively.
-  // Its native thread must start with delegation disabled, expose none of the
-  // native collaboration tools, call none, and start no helper thread.
+  // Runtime evidence, not self-report: the depth-1 child is a leaf at maxSpawnDepth=1.
+  // It is told to delegate natively, but must expose no collaboration tools,
+  // call none, and start no helper thread.
   const rolloutsBefore = new Set(await listCodexRollouts(params.codexHome));
   const delegation = await spawnHiddenSubagent({
     ...params,

@@ -221,10 +221,10 @@ export const executePreparedWorkerInference = async (
       runContext?.lifecycleStartedAt ??
       runContext?.registeredAt ??
       Date.now();
-    const admittedWebSearch =
-      (await getWorkerTurnToolSurface(identity)?.getSurface(identity))?.tools.some(
-        ({ definition }) => definition.name === "web_search",
-      ) === true;
+    // Hosted search follows the turn's allowance, not whether web_search is listed.
+    const toolSurface = getWorkerTurnToolSurface(identity);
+    await toolSurface?.getSurface(identity);
+    const admittedWebSearch = toolSurface?.isToolCallable("web_search") === true;
     // Capability preparation only catches the synchronous policy read.
     // An async callback lets SessionCapabilityReadRequired escape before the store is loaded.
     await withPreparedSessionCapabilityRead(() =>

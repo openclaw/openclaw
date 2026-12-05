@@ -128,11 +128,11 @@ export function resolveGitReleaseEntrypointForLauncher(entrypoint: string): stri
 }
 
 /**
- * The release entry that a converted Git checkout's `openclaw.mjs` or `dist/index.js` forwards
- * to. Git conversions keep a service written for the checkout; the update's forwarding marker
- * (`markForwarding` in `src/update/attach-launcher.ts`) sends that entry to the launcher, and
- * `release-launcher-forward.mjs` follows the marker with the rules read here. Package trees
- * are left to their own service staging.
+ * The release entry that a converted install's `openclaw.mjs` or `dist/index.js` forwards to.
+ * Git conversions, system-level package services and any service whose package-tree definition
+ * was not restaged keep naming that tree; the update's forwarding marker (`markForwarding` in
+ * `src/update/attach-launcher.ts`) sends its entry to the launcher, and
+ * `release-launcher-forward.mjs` follows the marker with the rules read here.
  */
 export function resolveGitReleaseEntrypointForForwardingTree(entrypoint: string): string | null {
   const resolved = path.resolve(entrypoint);
@@ -151,11 +151,8 @@ export function resolveGitReleaseEntrypointForForwardingTree(entrypoint: string)
   } catch {
     return null;
   }
-  // Only a checkout whose entries carry the forwarder runs the launcher instead of itself.
-  if (
-    !fs.existsSync(path.join(root, ".git")) ||
-    !fs.existsSync(path.join(root, "release-launcher-forward.mjs"))
-  ) {
+  // Only a tree whose entries carry the forwarder runs the launcher instead of itself.
+  if (!fs.existsSync(path.join(root, "release-launcher-forward.mjs"))) {
     return null;
   }
   for (const marker of [

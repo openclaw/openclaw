@@ -1,4 +1,5 @@
 import { CompactionReplayRefreshRequiredError } from "@openclaw/ai/transports";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildExternalRunFailureReply,
@@ -253,6 +254,19 @@ describe("handleEmbeddedPromptFailure", () => {
       text: userMessage,
       isGenericRunnerFailure: false,
     });
+  });
+
+  it("identifies the attempted account when a one-shot check rotates after a rate limit", async () => {
+    const params = makeParams();
+    params.runInput.runParams.modelRun = true;
+    await handleEmbeddedPromptFailure(params);
+    expect(params.traceAttempts).toMatchObject([
+      {
+        result: "rotate_profile",
+        reason: "rate_limit",
+        authProfileIdHash: redactIdentifier("openai:p1"),
+      },
+    ]);
   });
 
   it("records local profile absence without an HTTP status in the fallback trace", async () => {
@@ -529,6 +543,7 @@ describe("handleEmbeddedPromptFailure", () => {
 
   it("returns the profile-rotation retry before failure marking finishes", async () => {
     const events: string[] = [];
+    const rawError = "429 Workspace rate limit reached.";
     const { promise: markCanFinish, resolve: releaseMark } = createDeferredCore();
     const maybeMarkAuthProfileFailure = vi.fn(async () => {
       events.push("mark-start");
@@ -539,6 +554,7 @@ describe("handleEmbeddedPromptFailure", () => {
     try {
       const outcome = await handleEmbeddedPromptFailure(
         makeParams({
+          promptError: new FailoverError("Retry-After: 30", { reason: "rate_limit", rawError }),
           failover: {
             advanceAuthProfile: vi.fn(async () => {
               events.push("advance");
@@ -560,6 +576,8 @@ describe("handleEmbeddedPromptFailure", () => {
         profileId: "openai:p1",
         reason: "rate_limit",
         modelId: "gpt-5",
+        message: rawError,
+        retryAfterMs: 30_000,
       });
     } finally {
       releaseMark?.();

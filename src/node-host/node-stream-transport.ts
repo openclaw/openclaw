@@ -7,6 +7,7 @@ import {
   type CloudflareAccessCredentials,
 } from "../../packages/gateway-client/src/cloudflare-access.js";
 import {
+  formatUnixGatewayUrl,
   parseUnixGatewayUrl,
   unixWebSocketOptions,
 } from "../../packages/gateway-client/src/unix-target.js";
@@ -101,7 +102,7 @@ export async function runNodeStreamTransport(params: {
     // Auxiliary streams share the enrolled node's reverse-proxy mount point.
     url.pathname = `${gateway.pathname.replace(/\/$/u, "")}${url.pathname}`;
     const attachUrl = unix
-      ? `ws+unix:${unix.socketPath}:${url.pathname}${url.search}${url.hash}`
+      ? formatUnixGatewayUrl(unix.socketPath, `${url.pathname}${url.search}${url.hash}`)
       : url.toString();
     const tlsFingerprint = params.gatewayTlsFingerprint;
     const cloudflareAccess = params.gatewayCloudflareAccess;

@@ -31,6 +31,7 @@ import {
 } from "../../routing/session-key.js";
 import { errorShapeFromError } from "../error-shape.js";
 import { hasOperatorBoundary, operatorSessionCap } from "../operator-role-policy.js";
+import { readSessionMemberProfile } from "../session-member-profile.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId } from "../session-request-agent.js";
 import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
@@ -263,7 +264,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
             roleVisibilityFilter(
               sessionKey,
               entry,
-              Boolean(profileId && membership?.has(profileId)),
+              readSessionMemberProfile(profileId, membership).present,
             ),
           );
         };

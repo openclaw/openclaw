@@ -4,11 +4,24 @@ import { isLoopbackIpAddress, isRfc1918Ipv4Address } from "@openclaw/net-policy/
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 const SELF_HOSTED_PROVIDER_ID_PREFIXES = ["ollama", "lmstudio", "vllm", "sglang", "llama-cpp"];
+const LOCAL_PROVIDER_AUTH_MARKERS = new Set(["custom-local", "ollama-local"]);
 export const EXPLICIT_LOCAL_HOSTNAMES = new Set([
   "docker.orb.internal",
   "host.docker.internal",
   "host.orb.internal",
 ]);
+
+export function isBareLocalProviderHostname(
+  hostname: string,
+  apiKey: unknown,
+  hasLocalService = false,
+): boolean {
+  return (
+    /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(hostname) &&
+    (hasLocalService ||
+      (typeof apiKey === "string" && LOCAL_PROVIDER_AUTH_MARKERS.has(apiKey.trim().toLowerCase())))
+  );
+}
 
 /**
  * Local endpoints can stay silent during prompt evaluation. Classify the URL
@@ -85,6 +98,7 @@ export function isLocalGenerationModel(
 export function isLocalProviderBaseUrl(
   baseUrl: string,
   additionalHostnames?: ReadonlySet<string>,
+  apiKey?: string,
 ): boolean {
   try {
     let host = normalizeLowercaseStringOrEmpty(new URL(baseUrl).hostname);
@@ -96,6 +110,7 @@ export function isLocalProviderBaseUrl(
       host === "0.0.0.0" ||
       host.endsWith(".local") ||
       additionalHostnames?.has(host) === true ||
+      (apiKey !== undefined && isBareLocalProviderHostname(host, apiKey)) ||
       isLoopbackIpAddress(host) ||
       isRfc1918Ipv4Address(host)
     );

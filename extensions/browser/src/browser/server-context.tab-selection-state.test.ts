@@ -282,7 +282,12 @@ describe("browser tab selection and ownership", () => {
       ).resolves.toEqual({
         targetId: "UNSETTLED",
         title: transport === "CDP" ? "" : "UNSETTLED",
-        ...(transport === "HTTP" ? { wsUrl: "ws://127.0.0.1:18800/devtools/page/UNSETTLED" } : {}),
+        ...(transport === "HTTP"
+          ? {
+              wsUrl: "ws://127.0.0.1:18800/devtools/page/UNSETTLED",
+              wsLookup: expect.any(Function),
+            }
+          : {}),
         url: "https://example.com",
         type: "page",
         ownership: { status: "non-durable", reason: "browser-identity-lookup-failed" },
@@ -482,12 +487,25 @@ describe("browser tab selection and ownership", () => {
     });
     expect(runtime.lastTargetId).toBe("NEW");
     expect(committed).toHaveBeenCalledWith(
-      expect.objectContaining({ requestedUrl: "https://example.com" }),
+      expect.objectContaining({
+        requestedUrl: "https://example.com",
+        cdpPolicy: { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
+      }),
     );
     const endpoint = "http://127.0.0.1:18800/json/new?https%3A%2F%2Fexample.com";
     expect(fetchJson.mock.calls.slice(0, 2)).toEqual([
-      [endpoint, CDP_JSON_NEW_TIMEOUT_MS, { method: "PUT" }, undefined],
-      [endpoint, CDP_JSON_NEW_TIMEOUT_MS, undefined, undefined],
+      [
+        endpoint,
+        CDP_JSON_NEW_TIMEOUT_MS,
+        { method: "PUT" },
+        { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
+      ],
+      [
+        endpoint,
+        CDP_JSON_NEW_TIMEOUT_MS,
+        undefined,
+        { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
+      ],
     ]);
   });
 

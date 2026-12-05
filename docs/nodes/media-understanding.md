@@ -70,6 +70,8 @@ Per-capability (`image`/`audio`/`video`) keys:
 
 Prompts, limits, language hints, request overrides, and provider options can be set as capability defaults or overridden on individual `tools.media.models[]` entries. Capability defaults also cover auto-detected providers when no explicit model is configured. A model list selects which entries run; it does not hide other enabled providers from provider discovery.
 
+For native Ollama image descriptions, including a text-only agent’s `view_image` calls, point `tools.media.image.baseUrl` at the server that has the vision model. A `baseUrl` on the selected model entry takes precedence. When the image server differs from the chat server, OpenClaw does not send the chat server’s API key or headers. Set headers for the image server alongside its URL. An entry that points to a different server uses its own headers, not the image defaults.
+
 ### Model entries
 
 Each `models[]` entry is a **provider** entry (default) or a **CLI** entry:
@@ -203,33 +205,99 @@ Provider-based **audio** and **video** understanding honors standard outbound pr
 
 ## Capabilities
 
-Set `capabilities` on a `models[]` entry to restrict it to specific media types. For shared lists, OpenClaw infers defaults per bundled provider:
-
-| Provider                                                                 | Capabilities          |
-| ------------------------------------------------------------------------ | --------------------- |
-| `openai`, `anthropic`, `minimax`                                         | image                 |
-| `minimax-portal`                                                         | image                 |
-| `moonshot`                                                               | image + video         |
-| `openrouter`                                                             | image + audio         |
-| `google` (Gemini API)                                                    | image + audio + video |
-| `qwen`                                                                   | image + video         |
-| `deepinfra`                                                              | image + audio         |
-| `mistral`                                                                | audio                 |
-| `zai`                                                                    | image                 |
-| `groq`, `xai`, `deepgram`, `senseaudio`                                  | audio                 |
-| Any `models.providers.<id>.models[]` catalog with an image-capable model | image                 |
+Set `capabilities` on a `models[]` entry to restrict it to specific media types.
+Image-capable models in `models.providers.<id>.models[]` can also register image understanding without a dedicated vendor plugin.
 
 CLI entries require explicit `capabilities`; entries without valid capability tags are skipped. Provider entries without valid explicit tags use their registered capability metadata.
 
 ## Provider support matrix
 
-The matrix lists the bundled plugins. Installed plugins can add providers for any capability. To see the providers on a host, run `openclaw capability audio providers` or `openclaw capability video providers`.
+Membership and media types below come from plugin manifests, not automatic selection order.
+Plugins whose manifests don't declare media types appear separately.
 
-| Capability | Providers                                                                                                                                               | Notes                                                                                                                                                                                   |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Image      | Anthropic, Codex app-server, Deepinfra, Google, MiniMax, MiniMax Portal, Moonshot, OpenAI, OpenAI Codex OAuth, OpenRouter, Qwen, Z.AI, config providers | Vendor plugins register image support; `openai/*` can use API-key or Codex OAuth routing; `codex/*` uses a bounded Codex app-server turn; image-capable config providers auto-register. |
-| Audio      | ClawRouter, Deepgram, Deepinfra, ElevenLabs, Google, Groq, Mistral, OpenAI, OpenRouter, SenseAudio, xAI                                                 | Provider transcription (Whisper/Groq/xAI/Deepgram/OpenRouter STT/Gemini/SenseAudio/Scribe/Voxtral). ClawRouter has no auto-detection priority; list it under `models.providers`.        |
-| Video      | Google, Moonshot, Qwen                                                                                                                                  | Provider video understanding via vendor plugins; Qwen video understanding uses the standard DashScope endpoints.                                                                        |
+### Audio
+
+<!-- openclaw-plugin-inventory:audio-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve audio transcription, and availability on your host depends on installation, configuration, and credentials.
+Run `openclaw infer audio providers` to see providers on this host.
+
+| Provider id  | Plugin                                      | Availability                                                    | Manifest default model          |
+| ------------ | ------------------------------------------- | --------------------------------------------------------------- | ------------------------------- |
+| `clawrouter` | [clawrouter](/plugins/reference/clawrouter) | Included in OpenClaw                                            | `gpt-4o-transcribe`             |
+| `deepgram`   | [deepgram](/plugins/reference/deepgram)     | Included in OpenClaw                                            | `nova-3`                        |
+| `deepinfra`  | [deepinfra](/plugins/reference/deepinfra)   | [Install separately](/plugins/reference/deepinfra#distribution) | `openai/whisper-large-v3-turbo` |
+| `elevenlabs` | [elevenlabs](/plugins/reference/elevenlabs) | Included in OpenClaw                                            | `scribe_v2`                     |
+| `google`     | [google](/plugins/reference/google)         | Included in OpenClaw                                            | `gemini-3-flash-preview`        |
+| `groq`       | [groq](/plugins/reference/groq)             | [Install separately](/plugins/reference/groq#distribution)      | `whisper-large-v3-turbo`        |
+| `mistral`    | [mistral](/plugins/reference/mistral)       | [Install separately](/plugins/reference/mistral#distribution)   | `voxtral-mini-latest`           |
+| `openai`     | [openai](/plugins/reference/openai)         | Included in OpenClaw                                            | `gpt-transcribe`                |
+| `openrouter` | [openrouter](/plugins/reference/openrouter) | Included in OpenClaw                                            | `openai/whisper-large-v3-turbo` |
+| `xai`        | [xai](/plugins/reference/xai)               | Included in OpenClaw                                            | Not declared                    |
+
+<!-- openclaw-plugin-inventory:audio-end -->
+
+### Image
+
+<!-- openclaw-plugin-inventory:image-understanding-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve image understanding, and availability on your host depends on installation, configuration, and credentials.
+
+| Provider id      | Plugin                                        | Availability                                                    | Manifest default model   |
+| ---------------- | --------------------------------------------- | --------------------------------------------------------------- | ------------------------ |
+| `anthropic`      | [anthropic](/plugins/reference/anthropic)     | Included in OpenClaw                                            | `claude-opus-5-5`        |
+| `codex`          | [codex](/plugins/reference/codex)             | [Install separately](/plugins/reference/codex#distribution)     | `gpt-6-astra`            |
+| `deepinfra`      | [deepinfra](/plugins/reference/deepinfra)     | [Install separately](/plugins/reference/deepinfra#distribution) | `moonshotai/Kimi-K2.6`   |
+| `google`         | [google](/plugins/reference/google)           | Included in OpenClaw                                            | `gemini-3-flash-preview` |
+| `minimax`        | [minimax](/plugins/reference/minimax)         | Included in OpenClaw                                            | `MiniMax-VL-01`          |
+| `minimax-portal` | [minimax](/plugins/reference/minimax)         | Included in OpenClaw                                            | `MiniMax-VL-01`          |
+| `moonshot`       | [moonshot](/plugins/reference/moonshot)       | [Install separately](/plugins/reference/moonshot#distribution)  | `kimi-k2.6`              |
+| `openai`         | [openai](/plugins/reference/openai)           | Included in OpenClaw                                            | `gpt-6-astra`            |
+| `opencode`       | [opencode](/plugins/reference/opencode)       | [Install separately](/plugins/reference/opencode#distribution)  | `minimax-m3`             |
+| `opencode-go`    | [opencode-go](/plugins/reference/opencode-go) | Included in OpenClaw                                            | `kimi-k2.7-code`         |
+| `openrouter`     | [openrouter](/plugins/reference/openrouter)   | Included in OpenClaw                                            | `auto`                   |
+| `qwen`           | [qwen](/plugins/reference/qwen)               | [Install separately](/plugins/reference/qwen#distribution)      | `qwen3.6-plus`           |
+| `zai`            | [zai](/plugins/reference/zai)                 | [Install separately](/plugins/reference/zai#distribution)       | `glm-4.6v`               |
+
+<!-- openclaw-plugin-inventory:image-understanding-end -->
+
+`openclaw infer image providers` lists image-generation providers, not image-understanding providers.
+
+### Video
+
+<!-- openclaw-plugin-inventory:video-understanding-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve video understanding, and availability on your host depends on installation, configuration, and credentials.
+Run `openclaw infer video providers` to see providers on this host.
+
+| Provider id | Plugin                                  | Availability                                                   | Manifest default model   |
+| ----------- | --------------------------------------- | -------------------------------------------------------------- | ------------------------ |
+| `google`    | [google](/plugins/reference/google)     | Included in OpenClaw                                           | `gemini-3-flash-preview` |
+| `moonshot`  | [moonshot](/plugins/reference/moonshot) | [Install separately](/plugins/reference/moonshot#distribution) | `kimi-k2.6`              |
+| `qwen`      | [qwen](/plugins/reference/qwen)         | [Install separately](/plugins/reference/qwen#distribution)     | `qwen3.6-plus`           |
+
+<!-- openclaw-plugin-inventory:video-understanding-end -->
+
+### Media types not declared
+
+<!-- openclaw-plugin-inventory:unspecified-understanding-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve media understanding without manifest-declared media types, and availability on your host depends on installation, configuration, and credentials.
+
+| Provider id  | Plugin                                      | Availability         |
+| ------------ | ------------------------------------------- | -------------------- |
+| `llama-cpp`  | [llama-cpp](/plugins/reference/llama-cpp)   | Included in OpenClaw |
+| `senseaudio` | [senseaudio](/plugins/reference/senseaudio) | Included in OpenClaw |
+
+<!-- openclaw-plugin-inventory:unspecified-understanding-end -->
 
 <Note>
 **MiniMax note**: `minimax`, `minimax-cn`, `minimax-portal`, and `minimax-portal-cn` image understanding always comes from the plugin-owned `MiniMax-VL-01` media provider, even if legacy MiniMax M2.x chat metadata claims image input.
@@ -240,7 +308,7 @@ The matrix lists the bundled plugins. Installed plugins can add providers for an
 - Prefer the strongest current-generation model for each media capability when quality and safety matter.
 - For tool-enabled agents handling untrusted inputs, avoid older/weaker media models.
 - Keep at least one fallback per capability for availability (quality model + faster/cheaper model).
-- CLI fallbacks (`whisper-cli`, `whisper`, `gemini`) help when provider APIs are unavailable.
+- Local audio CLI fallbacks help when provider APIs are unavailable. Gemini CLI and Antigravity are not auto-detected.
 - Known file-output modes are authoritative: an empty or missing inferred transcript file produces no transcript instead of falling back to CLI progress output.
 - `parakeet-mlx`: use `--output-format txt` (or `all`) with `--output-dir` and the default `{filename}` output template. The upstream `PARAKEET_OUTPUT_FORMAT` and `PARAKEET_OUTPUT_TEMPLATE` environment variables are also honored. OpenClaw reads `<output-dir>/<media-basename>.txt`; the default `srt` format, other formats, and custom output templates continue to use stdout.
 

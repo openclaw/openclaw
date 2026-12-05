@@ -67,6 +67,8 @@ export type HandleCommandsParams = {
   previousSessionResetMessages?: unknown[];
   sessionStore?: Record<string, SessionEntry>;
   sessionKey: string;
+  /** This turn's runtime policy identity, fixed by session initialization. */
+  runtimePolicySessionKey: string;
   storePath?: string;
   sessionScope?: SessionScope;
   workspaceDir: string;

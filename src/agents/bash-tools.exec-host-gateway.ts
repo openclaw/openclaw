@@ -1083,6 +1083,7 @@ export async function processGatewayAllowlist(
               approvalTransport: params.approvalTransport,
               spillOwner: params.spillOwner,
               command: params.command,
+              title: params.title,
               execCommand: approvalDecision.execCommandOverride,
               workdir: params.workdir,
               env: params.env,

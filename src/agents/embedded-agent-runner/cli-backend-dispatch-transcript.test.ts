@@ -1,4 +1,6 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import fs from "node:fs/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createCliDispatchTranscriptRecorder } from "./cli-backend-dispatch-transcript.js";
 
 const appendTranscriptMessage = vi.hoisted(() => vi.fn());
@@ -107,6 +109,30 @@ it.each(recallCases)("mirrors %s recall and its provenance", async (shape) => {
     shape === "wrapped" ? { resultContentSource: "network" } : undefined,
     shape === "bare-array" ? undefined : { turnTainted: true },
   ]);
+});
+
+// Later turns replay the mirrored row, so it is bounded like a live result.
+it("bounds a long CLI tool result and saves its full text", async () => {
+  const huge = `${"cli row\n".repeat(20_000)}CLI-END`;
+  const recorder = createRecorder();
+  recorder.noteToolEvent({ phase: "start", toolName: "Bash", toolCallId: "call-big" });
+  recorder.noteToolEvent({
+    phase: "result",
+    toolName: "Bash",
+    toolCallId: "call-big",
+    result: huge,
+  });
+  await recorder.finalize("done");
+
+  const stored = messages().find((message) => message.role === "toolResult")!;
+  const text = (stored.content as Array<{ text: string }>)[0]!.text;
+  const spill = isRecord(stored.details) ? stored.details.spill : undefined;
+  const file = isRecord(spill) && typeof spill.path === "string" ? spill.path : "";
+  onTestFinished(() => fs.rm(file, { force: true }));
+  expect(text.length).toBeLessThan(huge.length);
+  expect(text).toContain(`Full output: ${file}`);
+  expect(text).toMatch(/CLI-END/u);
+  expect(await fs.readFile(file, "utf8")).toContain(huge);
 });
 
 it("survives a failed append and publishes later tool records before finalization", async () => {

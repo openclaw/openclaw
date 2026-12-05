@@ -596,9 +596,9 @@ without reloading. This warmup skips hidden tabs and browsers using Save-Data.
 Ordinary text and attachment sends require successful admission to the current tab's
 Gateway/session-scoped browser outbox. Eligible messages resume automatically after connection
 and account recovery, but an active run or an open queued-message edit can keep
-new sends waiting. **Inbox → System** shows local submissions that failed or
+new sends waiting. **Notifications → System** shows local submissions that failed or
 need recovery, with **Review** opening their conversation and its existing recovery
-controls. Ordinary queued messages stay in the chat queue; they do not raise Inbox attention.
+controls. Ordinary queued messages stay in the chat queue; they do not appear in **Notifications**.
 The account and connection indicators describe identity and connectivity, not message delivery.
 The composer count covers only its conversation and does not promise automatic sending.
 Draft text and saved messages awaiting destination recovery are separate.
@@ -610,12 +610,12 @@ chat history is still loading. If the browser already knows the account for this
 Gateway, you can still queue messages during a disconnect. Stop and approval
 controls keep their existing availability.
 
-These Inbox entries are a read-only view of the current account’s browser-tab/Gateway outbox,
+These entries are a read-only view of the current account’s browser-tab/Gateway outbox,
 not a new server-side or cross-device inbox. They show available conversation labels, not message text,
 attachment names, or private error details. Review does not retry or discard anything, and
 entries cannot be dismissed independently of their pending copy. Local review remains available
-while disconnected; server-dependent Inbox actions remain unavailable. Return from Settings
-to the workspace to open Inbox.
+while disconnected; notification actions that need the Gateway remain unavailable. Return from Settings
+to the workspace to open **Notifications**.
 If storage fails, the composer keeps the unsent input and shows recovery guidance.
 
 Controls that need a live connection stay unavailable while offline. **Stop** can queue an exact

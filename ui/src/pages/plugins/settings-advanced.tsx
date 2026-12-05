@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Show, createMemo } from "solid-js";
+import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { analyzeConfigSchema } from "../../components/config-form.analyze.ts";
 import { ConfigNode } from "../../components/config-form.node.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
@@ -82,7 +83,13 @@ export function AdvancedSettings(props: InventoryProps): JSX.Element {
         }
         carapace
       >
-        <AdvancedSettingsFields {...props} />
+        {/* config.get sends plugin load paths, slots and entries only to operator.admin. */}
+        <Show
+          when={hasOperatorAdminAccess(props.settingsContext.gateway.snapshot.hello?.auth ?? null)}
+          fallback={<SettingsUnavailable message={t("configView.readRestricted")} />}
+        >
+          <AdvancedSettingsFields {...props} />
+        </Show>
       </SettingsSection>
     </div>
   );

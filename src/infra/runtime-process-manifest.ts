@@ -122,6 +122,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     pluginModelCatalogRead: runtimeProcessEntrypoint("agents/plugin-model-catalog-read.worker"),
     pluginModelCatalogCredentials: runtimeProcessEntrypoint("agents/plugin-model-catalog.worker"),
     pluginCaptureNativeResource: runtimeProcessEntrypoint("plugins/plugin-capture-native-resource"),
+    containerEnvFileResource: runtimeProcessEntrypoint("infra/container-env-file.resource"),
     pluginGenerationPreparation: runtimeProcessEntrypoint(
       "plugins/plugin-generation-preparation.worker",
     ),
@@ -488,6 +489,10 @@ export function createPluginRuntimeProcessEntrypoint<
 export const runtimeProcessDeployManifest = {
   worker: { source: "src/worker/worker-deploy-entry.ts", split: true },
   "code-mode-node.worker": { source: "src/agents/code-mode-node.worker.ts", split: false },
+  "code-mode-quickjs.worker": {
+    source: "extensions/code-mode-quickjs/src/code-mode.worker.ts",
+    split: false,
+  },
   "client-credential.worker": {
     source: "src/worker/worker-deploy-client-credentials.ts",
     split: false,
@@ -498,6 +503,7 @@ export const runtimeProcessDeployManifest = {
     split: false,
   },
   "file-tool-read.worker": { source: "src/worker/worker-deploy-file-tool-read.ts", split: false },
+  "fs-safe-copy.worker": { source: "src/infra/fs-safe-copy.worker.ts", split: false },
   "gateway-state-owner-heartbeat.worker": {
     source: "src/infra/gateway-state-owner-heartbeat.worker.ts",
     split: false,

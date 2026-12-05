@@ -10,6 +10,7 @@ import {
   normalizeSlackRouteBindingConfig,
   resolveSlackConversationBindingRouteAsync,
 } from "../../conversation-binding-route.js";
+import { draftReplySession } from "../../draft-message-boundaries.js";
 import { resolveSlackThreadContext } from "../../threading.js";
 import type { SlackMessageEvent } from "../../types.js";
 import { readSlackAssistantThreadContext } from "../assistant-thread-context.js";
@@ -33,7 +34,7 @@ type SlackRoutingContext = Awaited<ReturnType<typeof resolveSlackRoutingContext>
 export async function resolveSlackRoutingContext(params: {
   ctx: SlackRoutingContextDeps;
   account: ResolvedSlackAccount;
-  message: SlackMessageEvent;
+  message: SlackMessageEvent & { [draftReplySession]?: string };
   chatType: "direct" | "group" | "channel";
   channelConfig?: SlackChannelConfigResolved | null;
   seedTopLevelRoomThread?: boolean;
@@ -113,7 +114,9 @@ export async function resolveSlackRoutingContext(params: {
   const configuredBindingSessionKey = bindingRoute.configuredRoute?.boundSessionKey ?? "";
   const route = bindingRoute.route;
   const threadKeys =
-    runtimeRoute.boundSessionKey || configuredBindingSessionKey
+    runtimeRoute.boundSessionKey ||
+    configuredBindingSessionKey ||
+    message[draftReplySession] === route.sessionKey
       ? { sessionKey: route.sessionKey, parentSessionKey: undefined }
       : resolveThreadSessionKeys({
           baseSessionKey: route.sessionKey,

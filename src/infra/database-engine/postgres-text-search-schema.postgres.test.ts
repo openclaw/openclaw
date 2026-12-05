@@ -107,7 +107,12 @@ describe.skipIf(!connection)("PostgreSQL full-text token split migration", () =>
       const plan = executeSqliteQuerySync(reopened, { compile: () => explained })
         .rows.map((row) => row["QUERY PLAN"])
         .join("\n");
-      expect(plan.match(/ts_headline\(/g)).toHaveLength(1);
+      expect(plan.match(/ts_headline\(/g)).toHaveLength(2);
+      expect(plan).toMatch(/ts_headline\([^,]+, input\.normalized,/);
+      // Only an oversized fragment gets a second headline, and only over that fragment.
+      expect(plan).toMatch(
+        /CASE WHEN \(length\((?<fragment>replace\(headline\.marked, [^)]+\))\) > 500\) THEN .*?ts_headline\([^,]+, \k<fragment>,.*? ELSE 1 END/,
+      );
       expect(plan.match(/'\[\[:punct:\]\]'/g)).toHaveLength(1);
     });
   });

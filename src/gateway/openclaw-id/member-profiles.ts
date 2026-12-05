@@ -1,7 +1,8 @@
+import type { AuthorityState } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { runtimeConfigPublication } from "../../config/runtime-config-publication.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { linkCanonicalOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.js";
-import { operatorRoleSubject } from "../operator-role-enforcement.js";
+import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "../operator-role-enforcement.js";
 import {
   invalidateOperatorRolePolicy,
   resolveOperatorRoleSelection,
@@ -9,6 +10,7 @@ import {
 } from "../operator-role-policy.js";
 // Member display belongs to the Gateway's canonical profile owner, not expiring invitations.
 import type { StoredClaw } from "./claw-store.js";
+import type { PreparedMemberRole } from "./member-profile-role-contract.js";
 
 /** Display-only facts; none of these fields grant access or create an email alias. */
 type MemberProfileDisplay = {
@@ -25,14 +27,21 @@ export type OpenClawIdMemberProfiles = {
     name?: string | null;
     email?: string | null;
   }) => Promise<unknown>;
-  setRole: (
+  prepareRole: (
     accountId: string,
     role: string,
     onlyIfUnassigned: boolean,
+    membership: { before: AuthorityState["members"]; after: AuthorityState["members"] },
     isCurrent?: () => boolean,
-  ) => Promise<void>;
+  ) => Promise<PreparedMemberRole | undefined>;
   read: (accountIds: readonly string[]) => Promise<Record<string, MemberProfileDisplay>>;
   inviteProfiles: () => Promise<Array<{ id: string; displayName: string | null }>>;
+  ensureInvitePlaceholder: (input: {
+    name: string;
+    role: string;
+    reuseProfileIds: readonly string[];
+  }) => Promise<{ id: string; displayName: string | null }>;
+  deleteInvitePlaceholders: (profileIds: readonly string[]) => Promise<unknown>;
   link: (
     input: Parameters<typeof linkCanonicalOpenClawIdUserProfile>[0],
   ) => ReturnType<typeof linkCanonicalOpenClawIdUserProfile>;
@@ -48,6 +57,21 @@ export function createCanonicalMemberProfiles(
         await import("../../state/user-profile-openclaw-id.js");
       return readOpenClawIdInviteProfiles();
     },
+    async ensureInvitePlaceholder(input) {
+      const { ensureCanonicalOpenClawIdInvitePlaceholder } =
+        await import("../../state/user-profile-writes.js");
+      return ensureCanonicalOpenClawIdInvitePlaceholder(input, {
+        onCommitted: (id) => invalidateOperatorRolePolicy(id, { roleOnly: true }),
+      });
+    },
+    async deleteInvitePlaceholders(profileIds) {
+      const { deleteCanonicalOpenClawIdInvitePlaceholders } =
+        await import("../../state/user-profile-writes.js");
+      return deleteCanonicalOpenClawIdInvitePlaceholders(
+        { profileIds },
+        { onCommitted: (id) => invalidateOperatorRolePolicy(id, { roleOnly: true }) },
+      );
+    },
     async link(input) {
       const { linkCanonicalOpenClawIdUserProfile } =
         await import("../../state/user-profile-openclaw-id.js");
@@ -58,9 +82,9 @@ export function createCanonicalMemberProfiles(
         await import("../../state/user-profile-openclaw-id.js");
       return ensureCanonicalUserProfileForOpenClawIdIdentity(input);
     },
-    async setRole(accountId, role, onlyIfUnassigned, isCurrent = () => true) {
+    async prepareRole(accountId, role, onlyIfUnassigned, membership, isCurrent = () => true) {
       const publication = runtimeConfigPublication.current;
-      const { ensureCanonicalUserProfileForOpenClawIdIdentity, setCanonicalUserProfileRole } =
+      const { ensureCanonicalUserProfileForOpenClawIdIdentity } =
         await import("../../state/user-profile-writes.js");
       const profile = await ensureCanonicalUserProfileForOpenClawIdIdentity({ accountId });
       const { prepareUserProfileRoleAuthority } =
@@ -70,7 +94,7 @@ export function createCanonicalMemberProfiles(
         throw new Error("Member profile is unavailable; retry the role assignment.");
       }
       if (!isCurrent()) {
-        return;
+        return undefined;
       }
       if (!onlyIfUnassigned || !target.role) {
         const config = getRuntimeConfigSnapshot() ?? {};
@@ -99,23 +123,48 @@ export function createCanonicalMemberProfiles(
           await migrateSharedOpenClawIdMemberSources(input, assertCurrent);
         }
         let lostAccess: string | undefined;
-        try {
-          await setCanonicalUserProfileRole(profile.id, role, {
-            assertCurrent,
-            onCommitted: (id) => invalidateOperatorRolePolicy(id, { roleOnly: true }),
-            onRoleChanged: (change) => {
-              if (roleChangeLosesAccess(config, change, target)) {
-                lostAccess = change.profileId;
-              }
-            },
-          });
-        } finally {
-          // A committed reduction still stops work if its result delivery failed.
-          if (lostAccess) {
-            await onAccessReduced?.(lostAccess);
-          }
-        }
+        let changedProfile: string | undefined;
+        const isMember = (members: AuthorityState["members"]) =>
+          target.openclawIdAccountIds?.some((id) => Object.hasOwn(members, id)) ?? false;
+        return {
+          assignment: { accountId, profileId: profile.id, role, onlyIfUnassigned },
+          assertCurrent,
+          onRoleCommitted: (change) => {
+            // The resident claw still holds the preimage while this atomic write settles.
+            const transition = {
+              before: isMember(membership.before),
+              after: isMember(membership.after),
+            };
+            const enforced = (openclawIdMember: boolean) =>
+              isOperatorRoleEnforcedFor(config, { profileId: change.profileId, openclawIdMember });
+            if (
+              change.previousRole !== change.role ||
+              enforced(transition.before) !== enforced(transition.after)
+            ) {
+              changedProfile = change.profileId;
+            }
+            if (roleChangeLosesAccess(config, change, target, transition)) {
+              lostAccess = change.profileId;
+            }
+          },
+          async settle(recoveredCommit) {
+            // A replacement worker can confirm the claw postimage without recovering the
+            // original role receipt. Prefer a visible Stop over retaining unknown access.
+            if (recoveredCommit) {
+              changedProfile = profile.id;
+              lostAccess = profile.id;
+            }
+            if (changedProfile) {
+              invalidateOperatorRolePolicy(changedProfile, { roleOnly: true });
+            }
+            // A committed reduction still stops work if its result delivery failed.
+            if (lostAccess) {
+              await onAccessReduced?.(lostAccess);
+            }
+          },
+        };
       }
+      return undefined;
     },
     async read(accountIds) {
       const { readOpenClawIdUserProfiles } =
@@ -157,7 +206,9 @@ export async function retainMemberProfiles(
   next: StoredClaw,
   profiles: OpenClawIdMemberProfiles,
   memberRolesEnabled: () => boolean,
-): Promise<{ record: StoredClaw; assertCurrent: () => void }> {
+  requestedRoles: ReadonlyMap<string, string> = new Map(),
+): Promise<{ record: StoredClaw; roles: PreparedMemberRole[]; assertCurrent: () => void }> {
+  const roles: PreparedMemberRole[] = [];
   const publication = runtimeConfigPublication.current;
   const rolesCurrent = () =>
     memberRolesEnabled() && runtimeConfigPublication.current === publication;
@@ -193,10 +244,11 @@ export async function retainMemberProfiles(
   if (
     !needsReports &&
     !needsRoles &&
+    requestedRoles.size === 0 &&
     accountIds.length === Object.keys(next.member_approved_at ?? {}).length &&
     accountIds.every((id) => approval(next, id) !== undefined)
   ) {
-    return { record: next, assertCurrent };
+    return { record: next, roles, assertCurrent };
   }
   const approvedAt = new Map<string, number | null>();
   // Include reports about to be swept, so pre-partition records retain their display details too.
@@ -256,18 +308,25 @@ export async function retainMemberProfiles(
     }
     const freshApproval =
       approved && previous?.invite_reports?.[approved[0]]?.resolution !== "approved";
-    if (rolesCurrent() && (!rolesInitialized[accountId] || freshApproval)) {
+    const requestedRole = requestedRoles.get(accountId);
+    const initializesRole = rolesCurrent() && (!rolesInitialized[accountId] || freshApproval);
+    if (requestedRole !== undefined || initializesRole) {
       // Upgrade imports the label once, preserving explicit profile assignments. New
       // admission and owner-signed role changes assign the requested profile role.
-      await profiles.setRole(
+      const prepared = await profiles.prepareRole(
         accountId,
-        members[accountId]!.role,
-        !freshApproval &&
+        requestedRole ?? members[accountId]!.role,
+        requestedRole === undefined &&
+          !freshApproval &&
           existingMember &&
           previous?.authority?.members[accountId]?.role === members[accountId]!.role,
-        rolesCurrent,
+        { before: previous?.authority?.members ?? {}, after: members },
+        requestedRole === undefined ? rolesCurrent : undefined,
       );
-      if (rolesCurrent()) {
+      if (prepared) {
+        roles.push(prepared);
+      }
+      if (initializesRole && rolesCurrent()) {
         rolesInitialized[accountId] = true;
         hasRoleInitialization = true;
       }
@@ -293,6 +352,7 @@ export async function retainMemberProfiles(
       ...(rolesCurrent() ? { member_profile_roles: rolesInitialized } : {}),
       ...(next.invite_reports ? { invite_reports: inviteReports } : {}),
     },
+    roles,
     assertCurrent,
   };
 }

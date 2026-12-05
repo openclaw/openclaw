@@ -16,16 +16,18 @@ import {
   type SelectionRow as SelectionTarget,
   type SelectionChange,
 } from "./session-row-projection-record.js";
-import type { prepareSessionRowScopes } from "./session-row-scope.js";
 import { sameSelectionFacts } from "./session-row-selection-facts.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
 import { matchesSessionArchiveFilter } from "./session-utils-core.js";
 
 const sentinel = (key: string) => key === "global" || key === "unknown";
-type SelectionScope = Omit<
-  ReturnType<ReturnType<typeof prepareSessionRowScopes>["select"]>,
-  "targets"
->;
+type SelectionScope = {
+  path: string;
+  paths: ReadonlyMap<string, number>;
+  agentId?: string;
+  configuredAgentIds?: ReadonlySet<string>;
+  ownerAgentIds: ReadonlySet<string>;
+};
 const EMPTY_KEYS: ReadonlySet<string> = Object.freeze(new Set<string>());
 type IndexedTarget = { row: SelectionTarget; pair: SessionEntryPair };
 type SessionRowSelectionSource = {
@@ -33,7 +35,11 @@ type SessionRowSelectionSource = {
   onMembershipChange(listener: (sessionKey?: string) => void): void;
 };
 
-function isSelectionRowInScope(cfg: OpenClawConfig, scope: SelectionScope, row: SelectionTarget) {
+export function isSelectionRowInScope(
+  cfg: OpenClawConfig,
+  scope: SelectionScope,
+  row: SelectionTarget,
+) {
   return (
     scope.paths.has(row.storeTarget.storePath) &&
     (!scope.agentId || row.agentId === scope.agentId) &&

@@ -375,22 +375,6 @@ jobs:
             exit 1
           fi
 
-  qr_package_install_smoke:
-    needs: [preflight]
-    runs-on: *linux_runner_ubuntu
-    timeout-minutes: 30
-    steps:
-      - name: Checkout CLI
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.preflight.outputs.target_sha }}
-          persist-credentials: false
-
-      - name: Run QR package install smoke
-        env:
-          OPENCLAW_QR_SMOKE_FORCE_INSTALL: "1"
-        run: bash scripts/e2e/qr-import-docker.sh
-
   root_dockerfile_smokes:
     needs: [preflight, root_dockerfile_image, root_dockerfile_image_ready]
     runs-on: *linux_runner_ubuntu
@@ -1120,6 +1104,13 @@ jobs:
               --package-version "$PACKAGE_VERSION" \
               --manifest-sha256 "$MANIFEST_SHA256" \
               --source-archive-sha256 "$SOURCE_ARCHIVE_SHA256"
+
+      - name: Render a QR code from the installed candidate
+        env:
+          OPENCLAW_CURRENT_PACKAGE_TGZ: ${{ runner.temp }}/install-smoke-candidate-payload/candidate.tgz
+          OPENCLAW_QR_SMOKE_IMAGE: openclaw-install-smoke:local
+          OPENCLAW_SKIP_DOCKER_BUILD: "1"
+        run: bash .release-harness/scripts/e2e/qr-import-docker.sh
 
       - name: Run installer update docker tests
         env:

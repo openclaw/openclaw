@@ -5,7 +5,7 @@ import {
   ensureCodexSandboxExecServerEnvironment,
   releaseCodexSandboxExecServerEnvironment,
 } from "./sandbox-exec-server.js";
-import { createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
+import { createSandboxContext, openSocket, rpc } from "./sandbox-exec-server.test-helpers.js";
 import { createClientHarness } from "./test-support.js";
 
 afterEach(async () => {
@@ -16,10 +16,16 @@ describe("sandbox exec-server authority subscriptions", () => {
   it.each(["release", "registration failure", "client close", "registry close"] as const)(
     "releases the client subscription after %s",
     async (outcome) => {
+      let execServerUrl = "";
       const { client } = createClientHarness({
         onWrite(line, send) {
-          const request = JSON.parse(line) as { id: number; method: string };
+          const request = JSON.parse(line) as {
+            id: number;
+            method: string;
+            params: { execServerUrl: string };
+          };
           expect(request.method).toBe("environment/add");
+          execServerUrl = request.params.execServerUrl;
           send(
             outcome === "registration failure"
               ? { id: request.id, error: { code: -32603, message: "registration failed" } }
@@ -54,6 +60,11 @@ describe("sandbox exec-server authority subscriptions", () => {
           await acquire();
           expect(retained.size).toBe(1);
           if (outcome === "release") {
+            const socket = await openSocket(execServerUrl);
+            await expect(rpc(socket, "environment/status", {})).resolves.toEqual({
+              status: "ready",
+            });
+            socket.close();
             // A shared lease keeps the subscription until the final release.
             await acquire();
             await releaseCodexSandboxExecServerEnvironment(sandbox);

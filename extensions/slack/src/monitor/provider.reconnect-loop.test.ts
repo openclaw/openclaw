@@ -3,6 +3,7 @@ import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-tes
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../../test-support/runtime-spies.js";
 import { getSlackClient, getSlackTestState, resetSlackTestState } from "../monitor.test-helpers.js";
+import { createSlackTestChannelRuntime } from "./channel-runtime.test-support.js";
 
 const { monitorSlackProvider } = await import("./provider.js");
 const slackTestState = getSlackTestState();
@@ -14,6 +15,7 @@ describe("slack socket reconnect loop", () => {
   const start = () =>
     monitorSlackProvider({
       scheduler: createTestPluginServiceScheduler(),
+      channelRuntime: createSlackTestChannelRuntime(),
       botToken: "bot-token",
       appToken: "app-token",
       abortSignal: controller.signal,

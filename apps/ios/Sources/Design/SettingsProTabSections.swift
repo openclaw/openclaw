@@ -12,7 +12,7 @@ extension SettingsProTab {
                 List {
                     switch route {
                     case .deviceSettings, .voiceAndTalk, .liveActivities, .permissions, .accessories,
-                         .chatPreferences, .storage, .sidebarPages, .skills, .plugins, .advanced:
+                         .chatPreferences, .coding, .storage, .sidebarPages, .skills, .plugins, .advanced:
                         EmptyView()
                     case .gateway:
                         self.gatewayDestination

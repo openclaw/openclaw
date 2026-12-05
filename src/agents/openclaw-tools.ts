@@ -6,6 +6,7 @@ import {
 } from "../canvas/widget-tool.js";
 import { getRuntimeConfig, selectApplicableRuntimeConfig } from "../config/config.js";
 import { resolveControlUiSessionLinkBase } from "../config/control-ui-link-base.js";
+import { isTerminalConfigEnabled } from "../gateway/terminal/enabled.js";
 import { isEmbeddedMode } from "../infra/embedded-mode.js";
 import { resolveWidgetPresenters } from "../plugins/widget-presenters.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
@@ -536,15 +537,17 @@ function* createOpenClawToolsSteps(
             agentId: sessionAgentId,
             githubIdentitySettingsAvailable: githubSettingsOffered,
           }),
-          createThemeTool(),
+          resolvedConfig?.gateway?.controlUi?.enabled === false ? null : createThemeTool(),
           ...(options?.sandboxed
             ? []
             : [
-                createTerminalTool({
-                  ...options,
-                  agentId: sessionAgentId,
-                  agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-                }),
+                isTerminalConfigEnabled(resolvedConfig)
+                  ? createTerminalTool({
+                      ...options,
+                      agentId: sessionAgentId,
+                      agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
+                    })
+                  : null,
                 ...createAvailablePortalTools(options),
               ]),
         ]),

@@ -38,7 +38,7 @@ const enSessionProgress = {
       delegated: "Waiting for delegated work",
       queuedSelf: "Queued",
       working: "Working",
-      idle: "No active work",
+      idle: "No task running in this session",
       unknown: "Activity unavailable",
       offline: "Disconnected · Activity may be outdated",
     },

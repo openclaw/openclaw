@@ -1,6 +1,7 @@
 // Build qaRuntime first. Synthetic localhost chat.send proof; never operator state.
 // node --import ./scripts/tsx.mjs scripts/perf/transcript-turn-gateway.mts --root <new-dir>
 // Warm census: --entry src/entry.ts --sync-fs --turns 7 --settle-ms 30000 --steady-ms 60000 --windows 5.
+// Directory regression: --exec --sync-fs --directory-census --require-no-sync-directories --turns 4.
 // Run --timings separately: CPU and V8 allocation counters exclude census overhead.
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -39,6 +40,11 @@ const { values } = parseArgs({
     connection: { type: "string" },
     prefix: { type: "string", default: "turn_gateway" },
     "sync-fs": { type: "boolean", default: false },
+    "directory-census": { type: "boolean", default: false },
+    "require-no-sync-directories": { type: "boolean", default: false },
+    "global-session": { type: "boolean", default: false },
+    exec: { type: "boolean", default: false },
+    "workspace-write": { type: "boolean", default: false },
     "state-fixture": { type: "string" },
     turns: { type: "string", default: "3" },
     live: { type: "boolean", default: false },
@@ -57,6 +63,20 @@ const { values } = parseArgs({
 assert(values.root, "--root must name a new synthetic directory");
 assert(values.engine === "sqlite" || values.engine === "postgres");
 assert(values.engine !== "postgres" || values.connection, "PostgreSQL needs --connection");
+const workspaceWrite = values["workspace-write"];
+assert(!values.exec || !workspaceWrite, "Select one synthetic tool");
+assert(
+  !(values.exec || workspaceWrite) || !values.live,
+  "Synthetic tools require a loopback model",
+);
+assert(!values["directory-census"] || values["sync-fs"]);
+assert(
+  !values["require-no-sync-directories"] ||
+    (values["directory-census"] &&
+      !values.timings &&
+      !Number(values["steady-ms"]) &&
+      Number(values.turns) > 1),
+);
 const root = path.resolve(values.root);
 mkdirSync(root);
 const fixture = values["state-fixture"] && path.resolve(values["state-fixture"]);
@@ -90,12 +110,29 @@ const tracePreload = new URL(
 ).href;
 const config: OpenClawConfig = {
   ...structuredClone(BASE_GATEWAY_BENCH_CONFIG),
-  tools: { codeMode: false },
+  tools: { codeMode: false, ...(workspaceWrite ? { fs: { workspaceOnly: true } } : {}) },
   agents: { defaults: { skipBootstrap: true } },
   cron: { enabled: false },
-  session: { maintenance: { mode: "warn", maxDiskBytes: false } },
+  session: {
+    ...(values["global-session"] ? { scope: "global" } : {}),
+    maintenance: { mode: "warn", maxDiskBytes: false },
+  },
 };
 applyMockOpenAiModelConfig(config, { mockPort, modelRef: "openai/gpt-4.1" });
+if (values.exec || workspaceWrite) {
+  const provider = config.models!.providers!.openai!;
+  provider.api = "openai-completions";
+  for (const model of provider.models) {
+    model.api = "openai-completions";
+  }
+}
+if (values.exec) {
+  config.tools!.exec = {
+    host: values.sandbox ? "sandbox" : "gateway",
+    security: "full",
+    ask: "off",
+  };
+}
 if (values.live) {
   assert(process.env.OPENAI_API_KEY, "Live proof requires a task-scoped OpenAI key");
   config.models!.providers!.openai!.baseUrl = "https://api.openai.com/v1";
@@ -258,6 +295,7 @@ try {
         ? {
             OPENCLAW_SYNC_FS_PROBE_PORT: String(probePort),
             OPENCLAW_SYNC_FS_PROBE_MODE: values.timings ? "timing" : "trace",
+            ...(values["directory-census"] ? { OPENCLAW_SYNC_FS_DIRECTORY_CENSUS: "1" } : {}),
           }
         : { OPENCLAW_TURN_TRACE: trace }),
       NODE_OPTIONS: `--enable-source-maps${sourceEntry ? "" : ` --import=${tracePreload}`}`,
@@ -281,7 +319,9 @@ try {
     scopes: ["operator.read", "operator.write", "operator.admin"],
     caps: [],
   });
-  const sessionKey = `agent:main:transcript-turn-proof-${path.basename(root)}`;
+  const sessionKey = values["global-session"]
+    ? "global"
+    : `agent:main:transcript-turn-proof-${path.basename(root)}`;
   if (steadyMs) {
     await rpc("sessions.create", { key: sessionKey, agentId: "main" });
   }
@@ -307,7 +347,14 @@ try {
       ? `Turn ${windowTurn}: I just created ${liveFile} in the workspace. Use the read tool to inspect this new file and reply with its exact contents.`
       : `Synthetic prompt ${windowTurn}.`;
     const answer = `Synthetic answer ${windowTurn}.`;
-    writeFileSync(control, JSON.stringify({ text: answer }));
+    const execMarker = `SYNTHETIC_EXEC_${windowTurn}`;
+    const writeFile = `fixture-${windowTurn}.txt`;
+    const toolCall = values.exec
+      ? { name: "exec", arguments: { command: `printf '%s\\n' ${execMarker}` } }
+      : workspaceWrite
+        ? { name: "write", arguments: { path: writeFile, content: execMarker } }
+        : undefined;
+    writeFileSync(control, JSON.stringify({ text: answer, toolCall }));
     if (probePort && (!steadyMs || windowTurn === 2)) {
       const probe = new URL(`http://127.0.0.1:${probePort}/start`);
       probe.searchParams.set("delayMs", String(turn > 1 ? delayMs : 0));
@@ -332,7 +379,10 @@ try {
     assert(isRecord(started) && started.status === "started" && typeof started.runId === "string");
     const settled = await rpc("agent.wait", { runId: started.runId, timeoutMs: 100_000 });
     const end = performance.timeOrigin + performance.now();
-    assert(isRecord(settled) && settled.status === "ok");
+    assert(
+      isRecord(settled) && settled.status === "ok",
+      `Turn ${turn} returned agent.wait status ${isRecord(settled) ? String(settled.status) : "missing"}`,
+    );
     if (probePort && !steadyMs) {
       filesystem.push({
         turn,
@@ -367,6 +417,20 @@ try {
       );
       assert.equal(history.at(-1)?.role, "assistant");
       assert(history.at(-1)?.text.trim(), "The live turn must produce a final answer");
+    } else if (values.exec || workspaceWrite) {
+      assert(
+        history
+          .slice(previousHistoryLength)
+          .some(
+            (item) =>
+              item.role === "toolResult" && (workspaceWrite || item.text.includes(execMarker)),
+          ),
+        "Each synthetic tool turn must return a tool result",
+      );
+      if (workspaceWrite) {
+        assert.equal(readFileSync(path.join(workspace, writeFile), "utf8"), execMarker);
+      }
+      assert.deepEqual(history.at(-1), { role: "assistant", text: answer });
     } else {
       assert.deepEqual(history, expected);
     }
@@ -393,6 +457,28 @@ try {
         });
         writeFileSync(path.join(root, "filesystem.json"), JSON.stringify(filesystem, null, 2));
       }
+    }
+  }
+  if (values["require-no-sync-directories"]) {
+    const warmSamples = filesystem.filter(
+      (sample) => isRecord(sample) && typeof sample.turn === "number" && sample.turn > 1,
+    );
+    assert.equal(warmSamples.length, turnCount - 1);
+    for (const sample of warmSamples) {
+      assert(isRecord(sample) && typeof sample.turn === "number" && Array.isArray(sample.records));
+      assert.equal(sample.sawAgentTurn, true, `Warm turn ${sample.turn} was not observed`);
+      const offenders = sample.records.filter(
+        (record: unknown) =>
+          isRecord(record) &&
+          typeof record.directoryCount === "number" &&
+          typeof record.task === "string" &&
+          record.task.startsWith("reply.run_agent_turn"),
+      );
+      assert.equal(
+        offenders.length,
+        0,
+        `Warm turn ${sample.turn} touched directories synchronously inside reply.run_agent_turn. See evidence.json for call counts and stacks.`,
+      );
     }
   }
 } catch (error) {

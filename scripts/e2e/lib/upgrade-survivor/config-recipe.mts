@@ -124,6 +124,11 @@ const scenarioConfigSteps = new Map<string, ConfigStep[]>([
         argv: ["config", "set", "tools.allow", '["read","skill_workshop"]', "--strict-json"],
       },
       {
+        id: "workspace-only-read",
+        intent: "workspace-only-read",
+        argv: ["config", "set", "tools.fs.workspaceOnly", "true", "--strict-json"],
+      },
+      {
         id: "logging-file",
         intent: "logging",
         // Raw debug output stays in the isolated home, outside uploaded artifact roots.

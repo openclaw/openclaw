@@ -121,3 +121,21 @@ it.each([
   });
   expect(result.configPatch?.models?.providers?.fixture?.baseUrl).toBe(baseUrl);
 });
+
+it.each([
+  { modelId: "deepseek-v4-flash", reasoning: undefined, expected: true },
+  { modelId: "nemotron-3-super", reasoning: undefined, expected: true },
+  { modelId: "Qwen/Qwen2.5-7B-Instruct", reasoning: undefined, expected: false },
+  { modelId: "deepseek-v4-flash", reasoning: false, expected: false },
+])("sets interactive $modelId reasoning to $expected (override: $reasoning)", async (params) => {
+  const result = await configure({
+    ...fixtureProvider,
+    cfg: {},
+    prompter: prompts("", "key", params.modelId),
+    reasoning: params.reasoning,
+  });
+  expect(result.configPatch?.models?.providers?.fixture?.models?.[0]?.reasoning).toBe(
+    params.expected,
+  );
+  expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+});

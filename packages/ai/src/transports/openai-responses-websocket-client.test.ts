@@ -12,6 +12,7 @@ import {
   makeRegistry,
 } from "../../../../src/config/plugin-auto-enable.test-helpers.js";
 import { isRetryableAssistantError } from "../../../../src/llm/utils/retry.js";
+import type { ProviderPlugin } from "../../../../src/plugins/provider-plugin.types.js";
 import { createEmptyPluginRegistry } from "../../../../src/plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../../../../src/plugins/runtime/generation-scope.js";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
@@ -791,7 +792,9 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     expect(sse).toMatchObject(terminalFacts);
     expect(websocket.usage.cost.total).toBeCloseTo(0.000401, 10);
     expect(sse.usage.cost.total).toBeCloseTo(0.000401, 10);
-    const classifyFailoverReason = vi.fn(() => undefined);
+    const classifyFailoverReason = vi.fn<NonNullable<ProviderPlugin["classifyFailoverReason"]>>(
+      () => undefined,
+    );
     const pluginRegistry = createEmptyPluginRegistry();
     pluginRegistry.providers.push({
       pluginId: "openai",
@@ -808,6 +811,15 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       () => {
         expect(isRetryableAssistantError(websocket)).toBe(true);
         expect(isRetryableAssistantError(sse)).toBe(true);
+        // An unmatched provider hook may inspect body details too. Verify the
+        // structured code can actually stop retries on either transport instead
+        // of pinning how many diagnostic candidates the shared classifier reads.
+        classifyFailoverReason.mockImplementation(({ code }) =>
+          code === "server_error" ? "route_unavailable" : undefined,
+        );
+        classifyFailoverReason.mockClear();
+        expect(isRetryableAssistantError(websocket)).toBe(false);
+        expect(isRetryableAssistantError(sse)).toBe(false);
       },
     );
     const expectedProviderSignal = {

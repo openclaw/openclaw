@@ -30,19 +30,22 @@ mode.
 The current audited safe-deny names are:
 
 ```text
-agents_list, automations, canvas, dashboard, gateway,
+agents_list, automations, canvas, code_execution, create_goal, dashboard,
+dismiss_task, gateway, get_goal, github_identity_status, github_publish,
 image_generate, intent, memory_forget, memory_get, memory_recall, memory_search,
-memory_store, message, music_generate, openclaw,
-progress_card, session_status, show_widget, skill_library, skill_workshop, tts,
+memory_store, message, mobile_ui, music_generate, nodes, openclaw, plugins,
+portal, presence, progress_card, screen, secrets, session_status, show_widget,
+skill_library, skill_workshop, suggest_task, terminal, theme, tts, update_goal,
 video_generate, web_fetch, wiki_apply, wiki_get, wiki_lint, wiki_search, wiki_status, x_search,
-sessions_send, sessions_list, sessions_history, sessions_search, sessions_spawn,
-subagents, conversations_list, conversations_send, conversations_turn
+agents_wait, sessions, sessions_send, sessions_list, sessions_history, sessions_search,
+sessions_spawn, sessions_yield, subagents, conversations_list, conversations_send,
+conversations_turn
 ```
 
 A policy containing only those denies stays on the normal Codex native surface;
 the harness applies the named OpenClaw denial directly. Any other deny uses
-the restricted surface. For example, `tools.deny: ["nodes"]`
-restricts the native surface because `nodes` is not in the audited set.
+the restricted surface. For example, `tools.deny: ["computer"]`
+restricts the native surface because `computer` is not in the audited set.
 
 Plugin-owned names must also be present in the current plugin manifest metadata.
 For example, denying Memory Core `intent` blocks that tool without disabling
@@ -51,15 +54,40 @@ Wiki tools above; they operate on OpenClaw-owned memory stores, not Codex native
 memory. Plugin ownership alone does not make a denial safe: unknown names and
 unaudited plugin tools still use the restricted surface.
 
-OpenClaw admin and status denies alone do not remove native Codex tools.
-OpenClaw sets `agents.enabled=false` and turns off `features.multi_agent` and
-`features.multi_agent_v2` on every thread it starts or resumes, so
-`spawn_agent`, `send_input`, `resume_agent` and the v2 cross-thread tools are
-not available; delegation uses `sessions_spawn`. When a session, conversation or
-delegation-tool deny applies, managed Codex requirements or legacy managed config
-that pin `multi_agent` or `multi_agent_v2` on make the turn fail before inference
-instead of re-enabling delegation. Without such a deny, a managed pin wins and
-Codex keeps its native tools.
+OpenClaw admin, credential, UI, status, session, conversation, and delegation-tool
+denies alone do not remove native Codex tools. `screen` controls the OpenClaw
+operator UI layout. `nodes` and `mobile_ui` reach OpenClaw paired devices, and
+`presence` reads Gateway presence; Codex has no native counterpart for them.
+Desktop (`computer`) and browser (`browser`) tools remain outside the audited
+set. Denying `plugins` denies OpenClaw's plugin-management tool and enforces
+that Codex's plugin-discovery features (`tool_suggest`, `recommended_plugins`)
+stay disabled without disabling unrelated hosted apps or MCP servers. Denying
+goal tools (`get_goal`, `create_goal`, `update_goal`) enforces that Codex native
+`goals` stays disabled. When a goal or plugin-management deny applies, managed
+Codex requirements or legacy managed config that pin the corresponding Codex
+feature on make the turn fail before inference instead of re-enabling it.
+
+Denying `sessions_spawn` or `subagents` blocks those OpenClaw tools, not Codex's
+native `spawn_agent` or cross-thread tools.
+
+A hidden spawned subagent loses native delegation when its depth reaches
+`agents.defaults.subagents.maxSpawnDepth` (default: 5). The harness resolves its
+stored spawn depth against the current configuration, not its role at creation.
+At that boundary, OpenClaw sets `agents.enabled=false`, `features.multi_agent=false`,
+and `features.multi_agent_v2=false`. Native shell and file tools remain available.
+Managed requirements or legacy managed config that pin `multi_agent`,
+`multi_agent_v2`, or the `collab` alias on make a leaf turn fail before inference.
+
+This depth restriction persists across turns without making them transient.
+Leaf children keep and reuse their Codex thread binding. Hidden children below
+the cap keep native delegation. Visible spawned sessions do not get this depth
+restriction or the built-in hidden-subagent denies, though other policies can
+still restrict their native tools.
+
+Turns with an explicit native-tool deny, finite allowlist, or other unsafe
+restriction also lose native collaboration. Unrestricted turns keep Codex's own
+multi-agent default. See [Choosing subagent tools](/plugins/codex-harness#choosing-subagent-tools)
+to select native delegation, OpenClaw delegation, or both.
 
 Policy-restricted turns have no Codex environment selection or native Code Mode.
 OpenClaw disables inherited and configured MCP servers, attests that they remain

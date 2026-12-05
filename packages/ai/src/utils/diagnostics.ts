@@ -3,7 +3,11 @@ export * from "@openclaw/llm-core/diagnostics";
 export { isResponsesOutputLimitToolCallError } from "../providers/openai-responses-terminal-usage.js";
 export { resolveResponsesOutputIdentityRetry } from "../transports/openai-responses-stream-errors.js";
 export { projectDiagnosticValue, type DiagnosticProjectionPolicy } from "./credential-redaction.js";
-export { configureProviderErrorRedactor, type ProviderErrorRedactor } from "./provider-error.js";
+export {
+  configureProviderErrorRedactor,
+  LOCAL_SERVICE_ERROR_CODE,
+  type ProviderErrorRedactor,
+} from "./provider-error.js";
 export {
   hasRetryableConnectionErrorCode,
   isTransientNetworkError,

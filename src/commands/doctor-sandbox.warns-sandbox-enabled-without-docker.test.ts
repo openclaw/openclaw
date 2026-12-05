@@ -582,85 +582,114 @@ describe("sandbox health", () => {
 
   describe("sandbox setup script execution", () => {
     const dirs = useAutoCleanupTempDirTracker(afterEach);
-    const scriptRel = path.join("scripts", "sandbox-image-build.sh");
 
-    beforeEach(() => {
-      runExec.mockImplementation(async (command: string, args: string[]) => {
-        if (command === "docker" && args[0] === "image") {
-          throw Object.assign(new Error("missing image"), { stderr: "No such image" });
-        }
-        if ((command === "docker" && args[0] === "version") || command === "unshare") {
-          return { stdout: "", stderr: "" };
-        }
-        throw new Error(`Unexpected sandbox probe: ${command} ${args.join(" ")}`);
-      });
-      runCommandWithTimeout.mockResolvedValue(createCommandResult());
-      vi.mocked(mockPrompter.confirmRuntimeRepair).mockResolvedValue(true);
-    });
-
-    function mkPackage(script = false): string {
+    function mkPackage(scriptRel?: string): string {
       const root = fs.realpathSync(dirs.make("ocsbx-"));
       fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "openclaw" }));
-      if (script) {
+      if (scriptRel) {
         fs.mkdirSync(path.join(root, "scripts"));
         fs.writeFileSync(path.join(root, scriptRel), "#!/bin/sh\n");
       }
       return root;
     }
 
-    it.each(["missing", "source", "installed"])("locates setup scripts (%s)", async (location) => {
-      let argv1: string, cwd: string, expectedRoot: string | null;
-      if (location === "installed") {
-        expectedRoot = mkPackage(true);
-        argv1 = path.join(expectedRoot, "openclaw.mjs");
-        cwd = dirs.make("ocsbx-cwd-");
-      } else if (location === "source") {
-        argv1 = path.join(mkPackage(), "openclaw.mjs");
-        cwd = expectedRoot = mkPackage(true);
-      } else {
-        // Keep an enclosing checkout above TMPDIR outside package discovery.
-        cwd = path.join(fs.realpathSync(dirs.make("ocsbx-none-")), "node_modules", ".bin");
-        fs.mkdirSync(cwd, { recursive: true });
-        argv1 = path.join(cwd, "openclaw");
-        expectedRoot = null;
-      }
-      fs.writeFileSync(argv1, "");
-      const originalArgv = process.argv;
-      const argv = [...originalArgv];
-      argv[1] = argv1;
-      const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(cwd);
-      let warnings: string[];
-      try {
-        process.argv = argv;
-        warnings = await maybeRepairSandboxImages(
-          createSandboxConfig("all"),
-          mockRuntime,
-          mockPrompter,
-        );
-      } finally {
-        process.argv = originalArgv;
-        cwdSpy.mockRestore();
-      }
-      if (expectedRoot === null) {
-        expect(warnings).toHaveLength(1);
-        expect(runCommandWithTimeout).not.toHaveBeenCalled();
-        expect(note).toHaveBeenCalledWith(
-          "Unable to locate scripts/sandbox-image-build.sh. Run it from the repo root.",
-          "Sandbox",
-        );
-        expect(mockRuntime.log).not.toHaveBeenCalled();
-      } else {
-        expect(warnings).toEqual([]);
-        expect(runCommandWithTimeout).toHaveBeenCalledExactlyOnceWith(
-          ["bash", path.join(expectedRoot, scriptRel)],
-          { timeoutMs: 20 * 60 * 1000, cwd: expectedRoot },
-        );
-        expect(vi.mocked(mockRuntime.log).mock.calls).toEqual([
-          ["Running scripts/sandbox-image-build.sh..."],
-          ["Completed scripts/sandbox-image-build.sh."],
-        ]);
-      }
-      expect(mockRuntime.error).not.toHaveBeenCalled();
+    describe.each([
+      { kind: "default", image: "openclaw-sandbox:trixie-slim", script: "sandbox-image-build.sh" },
+      {
+        kind: "common",
+        image: "openclaw-sandbox-common:trixie-slim",
+        script: "sandbox-common-setup.sh",
+      },
+      {
+        kind: "browser",
+        image: "openclaw-sandbox-browser:trixie-slim",
+        script: "sandbox-browser-setup.sh",
+      },
+    ])("$kind builder", ({ kind, image, script }) => {
+      const scriptRel = path.join("scripts", script);
+
+      beforeEach(() => {
+        runExec.mockImplementation(async (command: string, args: string[]) => {
+          if (command === "docker" && args[0] === "image" && args[2] === image) {
+            throw Object.assign(new Error("missing image"), { stderr: "No such image" });
+          }
+          if (command === "docker" || command === "unshare") {
+            return { stdout: "", stderr: "" };
+          }
+          throw new Error(`Unexpected sandbox probe: ${command} ${args.join(" ")}`);
+        });
+        runCommandWithTimeout.mockResolvedValue(createCommandResult());
+        vi.mocked(mockPrompter.confirmRuntimeRepair).mockResolvedValue(true);
+      });
+
+      it.each(["missing", "cwd", "enclosing-launcher", "source", "installed"])(
+        "uses only the invoked installation (%s)",
+        async (location) => {
+          let argv1: string, cwd: string, expectedRoot: string | null;
+          if (location === "installed" || location === "source") {
+            expectedRoot = mkPackage(scriptRel);
+            argv1 = path.join(
+              expectedRoot,
+              location === "source" ? "src/entry.ts" : "openclaw.mjs",
+            );
+            fs.mkdirSync(path.dirname(argv1), { recursive: true });
+            cwd = mkPackage(scriptRel);
+          } else if (location === "cwd" || location === "enclosing-launcher") {
+            const installedEntry = path.join(mkPackage(), "openclaw.mjs");
+            fs.writeFileSync(installedEntry, "");
+            const otherPackage = mkPackage(scriptRel);
+            cwd = path.join(otherPackage, "docs", "notes");
+            fs.mkdirSync(cwd, { recursive: true });
+            argv1 = installedEntry;
+            if (location === "enclosing-launcher") {
+              argv1 = path.join(otherPackage, "openclaw.mjs");
+              fs.symlinkSync(installedEntry, argv1);
+            }
+            expectedRoot = null;
+          } else {
+            // Do not discover an enclosing checkout above the fixture directory.
+            cwd = path.join(fs.realpathSync(dirs.make("ocsbx-none-")), "node_modules", ".bin");
+            fs.mkdirSync(cwd, { recursive: true });
+            argv1 = path.join(cwd, "openclaw");
+            expectedRoot = null;
+          }
+          if (!fs.existsSync(argv1)) {
+            fs.writeFileSync(argv1, "");
+          }
+          const cfg = createSandboxConfig("all");
+          cfg.agents!.defaults!.sandbox!.docker = {
+            image: kind === "browser" ? "example/base:ready" : image,
+          };
+          cfg.agents!.defaults!.sandbox!.browser = { enabled: kind === "browser", image };
+          const originalArgv = process.argv;
+          const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(cwd);
+          let warnings: string[];
+          try {
+            process.argv = [...originalArgv];
+            process.argv[1] = argv1;
+            warnings = await maybeRepairSandboxImages(cfg, mockRuntime, mockPrompter);
+          } finally {
+            process.argv = originalArgv;
+            cwdSpy.mockRestore();
+          }
+          if (expectedRoot === null) {
+            expect(warnings).toHaveLength(1);
+            expect(runCommandWithTimeout).not.toHaveBeenCalled();
+            expect(note).toHaveBeenCalledWith(
+              `Unable to locate ${scriptRel} in this OpenClaw installation. Run it from a trusted source checkout.`,
+              "Sandbox",
+            );
+            expect(mockRuntime.log).not.toHaveBeenCalled();
+          } else {
+            expect(warnings).toEqual([]);
+            expect(runCommandWithTimeout).toHaveBeenCalledExactlyOnceWith(
+              ["bash", path.join(expectedRoot, scriptRel)],
+              { timeoutMs: 20 * 60 * 1000, cwd: expectedRoot },
+            );
+          }
+          expect(mockRuntime.error).not.toHaveBeenCalled();
+        },
+      );
     });
   });
 });

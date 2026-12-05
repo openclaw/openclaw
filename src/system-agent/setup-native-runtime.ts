@@ -101,6 +101,23 @@ export async function setupNativeRuntime(params: {
       assertCurrent: assertOwnerCurrent,
     });
     assertOwnerCurrent();
+    // Sign-in comes before the enablement write: that write locks cancellation.
+    await registration.harness.signIn?.({
+      openUrl: async (url) => {
+        assertOwnerCurrent();
+        await params.prompter.openUrl?.(url);
+      },
+      prompt: async (message, signal) => {
+        assertOwnerCurrent();
+        return await params.prompter.text({
+          message,
+          signal: signal ? AbortSignal.any([params.signal, signal]) : params.signal,
+        });
+      },
+      signal: params.signal,
+      assertCurrent: assertOwnerCurrent,
+    });
+    assertOwnerCurrent();
     await writeWizardConfigFile(consented, {
       baseSnapshot: snapshot,
       writeOptions: {

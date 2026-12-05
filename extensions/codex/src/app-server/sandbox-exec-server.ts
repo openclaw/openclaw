@@ -4,6 +4,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import type { IncomingMessage } from "node:http";
 import { isIP } from "node:net";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
@@ -278,6 +279,15 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
       connection.kind === "node"
         ? CODEX_NODE_EXEC_SERVER_MAX_MESSAGE_BYTES
         : CODEX_SANDBOX_EXEC_SERVER_MAX_INBOUND_MESSAGE_BYTES,
+    // A graceful WebSocket close still receives frames; reject before allocating its receiver.
+    verifyClient: ({ req }: { req: IncomingMessage }) => {
+      const requestUrl = URL.parse(req.url ?? "", "ws://127.0.0.1");
+      return Boolean(
+        requestUrl &&
+        isExecServerCapabilityPath(execServer, requestUrl.pathname) &&
+        (!("node" in execServer) || readClaimableCodexNodeExecServerLease(execServer, requestUrl)),
+      );
+    },
   });
   await once(server, "listening");
   const address = server.address();
@@ -320,11 +330,7 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
     });
     // URL.parse: a throw here would escape ws' synchronous upgrade handler and end the process.
     const requestUrl = URL.parse(request.url ?? "", "ws://127.0.0.1");
-    if (
-      !requestUrl ||
-      (requestUrl.pathname !== execServer.authPath &&
-        ("node" in execServer || !execServer.processAuthorities?.has(requestUrl.pathname)))
-    ) {
+    if (!requestUrl || !isExecServerCapabilityPath(execServer, requestUrl.pathname)) {
       socket.close(1008, "unauthorized");
       return;
     }
@@ -344,6 +350,16 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
     backendId: sandbox.backendId,
   });
   return execServer;
+}
+
+function isExecServerCapabilityPath(
+  execServer: OpenClawLeasedExecServer,
+  pathname: string,
+): boolean {
+  return (
+    pathname === execServer.authPath ||
+    (!("node" in execServer) && execServer.processAuthorities?.has(pathname) === true)
+  );
 }
 
 async function releaseOpenClawExecServer(execServer: OpenClawLeasedExecServer): Promise<void> {
@@ -411,14 +427,22 @@ function isWorkspaceIdentityString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.trim() === value;
 }
 
+function readClaimableCodexNodeExecServerLease(
+  execServer: OpenClawNodeExecServer,
+  requestUrl: URL,
+): CodexNodeExecServerLease | undefined {
+  const leaseId = requestUrl.searchParams.get("lease");
+  const lease = leaseId ? execServer.node.leases.get(leaseId) : undefined;
+  return lease && !lease.claimed && !lease.closed ? lease : undefined;
+}
+
 function handleNodeConnection(
   execServer: OpenClawNodeExecServer,
   socket: WebSocket,
   requestUrl: URL,
 ): void {
-  const leaseId = requestUrl.searchParams.get("lease");
-  const lease = leaseId ? execServer.node.leases.get(leaseId) : undefined;
-  if (!lease || lease.claimed || lease.closed) {
+  const lease = readClaimableCodexNodeExecServerLease(execServer, requestUrl);
+  if (!lease) {
     socket.close(1008, "execution channel unavailable");
     return;
   }

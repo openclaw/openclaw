@@ -177,7 +177,7 @@ export async function verifyWaiverPolicyCommit(
     additions.length > 0 &&
       additions.every(
         (grant) =>
-          grant.targetSha === original.request.candidateSha &&
+          (grant.targetSha === undefined || grant.targetSha === original.request.candidateSha) &&
           grant.targetVersion === original.baselinePolicy.candidateVersion &&
           original.coverage.children.some(({ key }) => key === grant.childRole),
       ),

@@ -246,7 +246,7 @@ export function createGatewayStartupOperations(): {
     scope.signal.aborted &&
     (error === scope.signal.reason ||
       (error instanceof SqliteIntegrityWorkerInterruptedError &&
-        (error.signal === "SIGTERM" || error.signal === "SIGINT")));
+        (error.signal === "SIGTERM" || error.signal === "SIGINT" || error.signal === "SIGHUP")));
   const run: GatewayStartupOperation = async (operation) => {
     if (scope.isClosing) {
       throw scope.signal.reason;

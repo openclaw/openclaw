@@ -131,7 +131,7 @@ function nodeDevice(operatorLabel = "Kitchen Mac") {
     pendingNodeSurface: {
       requestId: "node-req-1",
       revision: "revision-1",
-      displayName: "Colin's S25",
+      displayName: "Reported S25",
       remoteIp: "192.168.0.202",
       ts: 2,
     },

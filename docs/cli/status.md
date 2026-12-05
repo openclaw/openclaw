@@ -8,6 +8,10 @@ title: "openclaw status"
 
 Diagnostics for channels + sessions.
 
+If the CLI uses a separate state directory and reaches the local profile's
+Gateway, status shows both folders only when it can verify that they differ.
+Gateway reachability does not test your model. See [Multiple gateways](/gateway/multiple-gateways#isolation-checklist).
+
 JSON includes `databaseEngines.families` (configured choices) and
 `databaseEngines.stores` (available physical/admitted evidence). The retained
 `databaseEngines.experimental` boolean means an experimental engine/search

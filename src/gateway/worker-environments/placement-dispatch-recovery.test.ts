@@ -456,7 +456,7 @@ describe("worker placement restart recovery", () => {
         destroyRequestedAtMs: 1_000,
       };
       vi.mocked(harness.environments.get).mockReturnValue(environment);
-      vi.mocked(harness.environments.stopTunnel).mockRejectedValue(
+      vi.mocked(harness.environments.destroy).mockRejectedValue(
         new Error("node role revoked before stop confirmation"),
       );
       await harness.placements.seedActive(environment.ownerEpoch);
@@ -607,10 +607,6 @@ describe("worker placement restart recovery", () => {
         unrelatedEnvironment.environmentId,
       );
       if (matchingEnvironmentExists) {
-        expect(harness.environments.stopTunnel).toHaveBeenCalledWith(
-          harness.ready.environmentId,
-          harness.ready.ownerEpoch,
-        );
         expect(harness.environments.destroy).toHaveBeenCalledWith(harness.ready.environmentId);
       } else {
         expect(harness.environments.stopTunnel).not.toHaveBeenCalled();

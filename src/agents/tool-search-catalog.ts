@@ -526,9 +526,12 @@ export function resolveCatalog(ctx: ToolSearchToolContext): ToolSearchCatalogSes
   const participationCeiling = ctx.pluginExecutionAuthority?.participationCeiling;
   if (participationCeiling) {
     // Catalog refs are run-owned. Narrow exact-id dispatch as well as discovery.
-    catalog.entries = filterParticipationTools(catalog.entries, participationCeiling, (entry) =>
+    const entries = filterParticipationTools(catalog.entries, participationCeiling, (entry) =>
       getPluginToolMeta(entry.tool),
     );
+    if (entries.length < catalog.entries.length) {
+      catalog.entries = entries;
+    }
   }
   return catalog;
 }

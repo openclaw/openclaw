@@ -78,7 +78,9 @@ describe("cron view run history", () => {
     expect(failed?.getAttribute("data-tone")).toBe("danger");
     expect(failed?.textContent).toContain("Execution interrupted");
     expect(failed?.textContent).not.toContain("Premature completion");
-    expect(entryText(blocked, "status")).toBe("Blocked · Error");
+    expect(entryText(blocked, "status")).toBe("Not delivered");
+    expect(blocked?.getAttribute("data-tone")).toBe("danger");
+    expect(entryText(blocked, "facts")).toContain("Blocked");
     expect(entryText(blocked, "delivery-error")).toContain("Destination unavailable");
   });
 

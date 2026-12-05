@@ -311,7 +311,7 @@ describe("Docker E2E source and harness inputs", () => {
       ["scripts/e2e/plugin-binding-command-escape.Dockerfile"],
       true,
     ],
-    ["qr-import-docker.sh", ["scripts/e2e/Dockerfile.qr-import"], true],
+    ["qr-import-docker.sh", undefined, false, true],
     ["agents-delete-shared-workspace-docker.sh", ["Dockerfile"]],
     [
       "sandbox-browser-sidecar-docker.sh",
@@ -412,6 +412,10 @@ if (command === 'git') {
           dockerfiles.map((dockerfile) =>
             path.join(harnessDockerfile ? harness : target, dockerfile),
           ),
+        );
+      } else if (script === "qr-import-docker.sh") {
+        expect(calls.find((call) => call.args[0] === "run")?.args).toContain(
+          `${packageTgz}:/tmp/openclaw-current.tgz:ro`,
         );
       } else if (script === "compose-setup.sh") {
         expect(calls.find((call) => call.args[0] === "compose")?.args).toContain(

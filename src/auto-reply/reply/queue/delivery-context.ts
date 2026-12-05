@@ -80,6 +80,7 @@ export function resolveFollowupAuthorizationKey(run: FollowupRun): string {
     execution.senderE164 ?? "",
     execution.senderIsOwner === true,
     Boolean(run.createChannelCronAuthority),
+    Boolean(run.createPersonalCronEditor),
     execution.execOverrides?.host ?? "",
     execution.execOverrides?.security ?? "",
     execution.execOverrides?.ask ?? "",
@@ -375,6 +376,7 @@ export function collectRuntimeMetadata(items: FollowupRun[], abortSignal?: Abort
   return {
     sourceTurnId: authoritySource?.sourceTurnId,
     createChannelCronAuthority: authoritySource?.createChannelCronAuthority,
+    createPersonalCronEditor: authoritySource?.createPersonalCronEditor,
     readAdmissionConfig: authoritySource?.readAdmissionConfig,
     operatorAuthority: authoritySource?.operatorAuthority,
     personalBootstrapEligible:

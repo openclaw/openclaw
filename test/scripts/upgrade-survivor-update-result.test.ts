@@ -142,6 +142,8 @@ it.each<{
   persistedChannel?: string;
   pendingActivation?: boolean;
   settlement?: "succeeded" | "failed" | "running";
+  pluginFixture?: boolean;
+  residentRestart?: boolean;
 }>([
   {},
   { baseline: "2026.8.33", switchChannel: true },
@@ -155,7 +157,9 @@ it.each<{
   { future: true },
   { future: true, repaired: true },
   { replacement: false },
+  { residentRestart: true, replacement: false },
   { baseline: "2026.12.1-beta.1", candidate: "2026.11.12", pendingActivation: true },
+  { pendingActivation: true, pluginFixture: true },
   { pendingActivation: true, settlement: "failed" },
   { pendingActivation: true, settlement: "running" },
 ])(
@@ -171,6 +175,8 @@ it.each<{
     persistedChannel = "stable",
     pendingActivation = false,
     settlement = "succeeded",
+    pluginFixture = false,
+    residentRestart = false,
   }) => {
     const root = tempDirs.make("survivor-restart-result-");
     const state = join(root, "state");
@@ -212,10 +218,13 @@ it.each<{
       }
       writeFileSync(clock, "Date.now = (() => { let now = 0; return () => now += 720001; })();\n");
     }
-    const helper = survivorFunctions(
-      "is_extended_stable_release_version",
-      "replace_historical_mobile_pairing_candidate",
-    );
+    const helper = [
+      survivorFunctions(
+        "is_extended_stable_release_version",
+        "replace_historical_mobile_pairing_candidate",
+      ),
+      survivorFunctions("await_resident_plugin_maintenance", "assert_managed_membership_warning"),
+    ].join("\n");
     const expectedVersion = future ? "2100.1.0" : candidate;
     writeFileSync(
       join(root, "config.json"),
@@ -235,6 +244,10 @@ REPLACEMENT="$5"
 update_repair_required="$6"
 SCENARIO="$7"
 PENDING_ACTIVATION="\${11}"
+PLUGIN_FIXTURE="\${12}"
+RESIDENT_RESTART="\${13}"
+unset OPENCLAW_CLAWHUB_URL
+if [ "$PLUGIN_FIXTURE" = 1 ]; then OPENCLAW_CLAWHUB_URL=http://127.0.0.1:1; fi
 UPDATE_RESTART_MODE=auto-auth
 [ "$PENDING_ACTIVATION" != 1 ] || UPDATE_RESTART_MODE=manual
 OPENCLAW_STATE_DIR="$ARTIFACT_ROOT/state"
@@ -257,6 +270,7 @@ printf 'start\nready\n' >"$SYSTEMCTL_SHIM_LOG"
 : >"$ARTIFACT_ROOT/events"
 candidate_update_spec() { printf 'file:/fixture/candidate.tgz'; }
 read_installed_version() { printf '%s' "$EXPECTED_VERSION"; }
+systemctl() { [ "$*" = "--user is-active --quiet openclaw-gateway.service" ]; }
 openclaw_e2e_print_log() { :; }
 start_gateway() { printf 'gateway-ready\n' >>"$ARTIFACT_ROOT/events"; }
 stop_gateway() { printf 'gateway-stop\n' >>"$ARTIFACT_ROOT/events"; }
@@ -265,7 +279,13 @@ openclaw_e2e_maybe_timeout() {
     shift 3
     printf '%s-%s\n' "$1" "$2" >>"$ARTIFACT_ROOT/events"
     case "$*" in
-      "update status --json") cat "$ARTIFACT_ROOT/status-receipt.json" ;;
+      "update status --json")
+        if [ "$PLUGIN_FIXTURE" = 1 ] && [ "$(grep -c ^update-status$ "$ARTIFACT_ROOT/events")" -gt 1 ]; then
+          "$FIXTURE_NODE" -e 'const f=require("node:fs"), j=JSON.parse(f.readFileSync(process.argv[1]));j.lastRun.steps.push({step:"plugins",status:"completed"});console.log(JSON.stringify(j));' "$ARTIFACT_ROOT/status-receipt.json"
+        else
+          cat "$ARTIFACT_ROOT/status-receipt.json"
+        fi
+        ;;
       "gateway probe --url ws://127.0.0.1:18789 --token $GATEWAY_AUTH_TOKEN_REF --json") cat "$ARTIFACT_ROOT/gateway-probe.json" ;;
       *) return 90 ;;
     esac
@@ -291,7 +311,9 @@ node() {
   [ "$5" = "$last_update_observation_root" ] && [ -d "$5" ] || return 92
   case "$2" in
     assert-recoverable-update-json) [ "$6" = "$baseline_version" ] && [ "$OUTCOME" = recoverable ] ;;
-    assert-successful-update-json) [ "$OUTCOME" = success ] ;;
+    assert-successful-update-json)
+      if [ "$RESIDENT_RESTART" = 1 ]; then printf resident; fi
+      [ "$OUTCOME" = success ] ;;
     *) return 93 ;;
   esac
 }
@@ -303,6 +325,7 @@ ${helper}
 result_status=0
 update_candidate "$AFTER_REPAIR" "$8" "$EXPECTED_VERSION" || result_status=$?
 printf '\nresult:%s:%s:%s\n' "\${update_outcome:-unset}" "\${update_restart_source:-unset}" "\${update_exit_code:-unset}"
+printf 'resident-install:%s\n' "\${resident_install:-0}"
 exit "$result_status"
 `,
         "restart-result",
@@ -312,11 +335,13 @@ exit "$result_status"
         future ? "1" : "0",
         replacement ? "1" : "0",
         repaired ? "1" : "0",
-        future ? "mobile-pairing-reconnect" : "legacy-operator-state",
+        pluginFixture ? "base" : future ? "mobile-pairing-reconnect" : "legacy-operator-state",
         expectedSpec,
         baseline,
         candidate,
         pendingActivation ? "1" : "0",
+        pluginFixture ? "1" : "0",
+        residentRestart ? "1" : "0",
       ],
       {
         ...execOptions,
@@ -332,8 +357,17 @@ exit "$result_status"
     );
     const settled = !pendingActivation || settlement === "succeeded";
     expect(result.status, result.stderr).toBe(
-      settled && replacement && (!switchChannel || persistedChannel === "stable") ? 0 : 1,
+      settled &&
+        (replacement || residentRestart) &&
+        (!switchChannel || persistedChannel === "stable")
+        ? 0
+        : 1,
     );
+    if (residentRestart) {
+      expect(result.stdout).toContain("resident-install:1");
+      expect(readFileSync(join(root, "events"), "utf8")).not.toContain("replacement|");
+      return;
+    }
     if (pendingActivation && !settled) {
       expect(result.stderr).toContain(
         settlement === "running" ? "release update did not finish" : "expected finished/succeeded",
@@ -362,7 +396,13 @@ exit "$result_status"
     expect(events).toEqual([
       "update",
       ...(pendingActivation
-        ? ["gateway-ready", "update-status", "gateway-probe", "gateway-stop"]
+        ? [
+            "gateway-ready",
+            "update-status",
+            "gateway-probe",
+            ...(pluginFixture ? ["update-status"] : []),
+            "gateway-stop",
+          ]
         : []),
       ...(!future ? [`assert-recoverable-update-json|${expectedVersion}`] : []),
       ...(outcome === "success" ? [`assert-successful-update-json|${expectedVersion}`] : []),

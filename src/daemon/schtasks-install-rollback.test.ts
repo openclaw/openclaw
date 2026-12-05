@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { createServer } from "node:net";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -6,6 +7,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createNpmTarget, writePackageRoot } from "../infra/package-update-steps.test-support.js";
 import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
 import { swapStagedPackageInstall } from "../infra/package-update-swap.js";
+import { listenServer } from "../infra/ports.test-support.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import { installDurableServiceCli } from "./durable-service-entrypoint.js";
 import { installScheduledTask, stageScheduledTask } from "./schtasks-install.js";
@@ -171,6 +173,22 @@ it.each([false, true])(
     expect(f.args.warn).not.toHaveBeenCalled();
   },
 );
+
+it("leaves a running task untouched when its new port is occupied", async ({ skip }) => {
+  const f = await fixture(true);
+  native.probe.mockReturnValue({ status: "found", state: 4, enabled: true });
+  await using listener = createServer();
+  const { port } = await listenServer(skip, listener, 0, "127.0.0.1");
+  await expect(
+    installScheduledTask({
+      ...f.args,
+      env: { ...f.args.env, OPENCLAW_GATEWAY_PORT: "18789" },
+      programArguments: [...f.args.programArguments, "--port", String(port)],
+    }),
+  ).rejects.toThrow(String(port));
+  expect(native.stop).not.toHaveBeenCalled();
+  await f.assertRestored();
+});
 
 it.each(
   ["runtime", "arguments", "environment"].flatMap((change) => [

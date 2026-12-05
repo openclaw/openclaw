@@ -64,6 +64,15 @@ the limited profile because a network observer could capture and race the bearer
 bootstrap token. Configure `wss://` or Tailscale Serve, then generate a new code
 to get full access.
 
+## Gateway certificate
+
+For a direct TLS connection to a running local Gateway, `openclaw qr` checks
+that the Gateway serves the configured certificate before printing a code. If
+you replaced the certificate and key while automatic reload was off, the old
+certificate is still in use. Restart the Gateway when you're ready to use the
+replacement, then run `openclaw qr` again. When the Gateway is stopped, the CLI
+can still prepare a code using the configured certificate.
+
 ## Gateway URL resolution
 
 Mobile pairing rejects Tailscale/public `ws://` gateway URLs: use Tailscale Serve/Funnel or a `wss://` gateway URL for those. Private LAN addresses and `.local` Bonjour hosts remain supported over plain `ws://`, with limited operator access as described above.
@@ -114,10 +123,14 @@ When no CLI auth override is passed, local gateway auth SecretRefs resolve as fo
 
 ## Auth resolution (`--remote`)
 
-If effectively active remote credentials are configured as SecretRefs and neither `--token` nor `--password` is passed, the command resolves them from the active gateway snapshot. If the gateway is unavailable, the command fails fast.
+When `gateway.remote.url` is configured, `--remote` asks that Gateway to issue the setup code. The CLI must be authorized to administer it. `--url` and `--public-url` change the address printed for the phone, not where the CLI sends its credentials. If the remote Gateway refuses the request or is offline, no setup code is printed.
+
+For a configured remote Gateway, the CLI uses `--token` or `--password`, or resolves the `gateway.remote` credentials from its own configuration. It does not send the local Gateway’s credentials to the remote address.
+
+When there is no configured remote URL, the existing Tailscale Serve/Funnel flow resolves active remote SecretRefs from the active Gateway snapshot.
 
 <Note>
-This command path requires a gateway that supports the `secrets.resolve` RPC method. Older gateways return an unknown-method error.
+The configured remote Gateway must support `device.pair.setupCode`. Snapshot-based SecretRef resolution requires `secrets.resolve`.
 </Note>
 
 ## Related

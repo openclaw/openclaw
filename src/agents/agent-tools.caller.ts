@@ -95,6 +95,7 @@ export function createCodingToolsGatewayCaller(params: {
           ...(options.sourceReplyDeliveryMode === "message_tool_only"
             ? { sessionEventDelivery: false as const }
             : {}),
+          ...(options.requesterModel ? { sessionEventModel: options.requesterModel } : {}),
           receiptAdmissions: settleBatch?.receiptAdmission
             ? [settleBatch.receiptAdmission]
             : undefined,

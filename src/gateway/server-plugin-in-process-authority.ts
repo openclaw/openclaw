@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { isPersonalAutomationEditAction } from "../agents/tools/automations-tool-name.js";
 import {
   getGatewayToolCallerIdentity,
   resolveGatewayToolOperatorSelection,
@@ -21,12 +22,14 @@ import {
 } from "../plugins/runtime/gateway-request-scope.js";
 import { assertParticipationGatewayMethod } from "../security/dangerous-tools.js";
 import { intersectOperatorScopes, roleScopesAllow } from "../shared/operator-scope-compat.js";
+import { resolveCronCreatorAuthorityGrantProvenance } from "./cron-creator-authority-grant.js";
 import { readInProcessAgentRuntimeIdentity } from "./in-process-agent-runtime-identity.js";
 import {
   bindInProcessSubagentResume,
   readInProcessSubagentResume,
 } from "./in-process-subagent-resume.js";
 import { resolveLeastPrivilegeOperatorScopesForMethod } from "./method-scopes.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { captureGatewayOperatorContinuation } from "./operator-run-recovery.js";
@@ -338,6 +341,24 @@ export function resolveInProcessGatewayDispatch(
     inheritedOperatorAuthority?.operatorRunAuthority ??
     scope?.client?.internal?.operatorRunAuthority;
   assertParticipationGatewayMethod(method, operatorRunAuthority);
+  if (method.startsWith("cron.")) {
+    const ceiling = operatorRunAuthority?.participationCeiling;
+    const grant = agentRuntimeIdentity?.cronCreatorAuthorityGrant;
+    const personal =
+      grant &&
+      resolveCronCreatorAuthorityGrantProvenance(
+        grant,
+        agentRuntimeIdentity.operationalRunInstance.runId,
+      );
+    if (
+      (ceiling?.personalAutomationEdits || personal?.personalEditsOnly) &&
+      (!personal?.personalEditsOnly ||
+        !isPersonalAutomationEditAction(method.slice(5)) ||
+        (ceiling && personal.personalProfileId !== ceiling.profileId))
+    ) {
+      throw new Error(operatorRefusalText("tool-policy-denies", `call ${method}`));
+    }
+  }
   // A registered settle cohort owns its wake after the spawning tool has finished.
   // Qualify that live owner before replacing the tool lifetime at admission.
   const assertSettleWakeCurrent =

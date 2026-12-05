@@ -99,6 +99,9 @@ struct ChatMarkdownRenderer: View {
     @ScaledMetric(relativeTo: .body) private var quoteGap: CGFloat = 7
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var parentOpenURL
+    #if os(iOS)
+    @Environment(\.openClawChatPullRequestLink) private var pullRequestLink
+    #endif
     @Environment(\.openClawToastPresenter) private var toastPresenter
     /// macOS only: the iPhone confirms through its toast instead.
     @State private var copiedFilePath: String?
@@ -211,6 +214,9 @@ struct ChatMarkdownRenderer: View {
         .environment(\.openURL, OpenURLAction { url in
             // A mention names someone in the chat; there is nowhere to go.
             if ChatHumanMentions.profileID(url) != nil { return .handled }
+            #if os(iOS)
+            if let pullRequestLink, pullRequestLink(url) { return .handled }
+            #endif
             guard let file = ChatMarkdownInlineChips.fileTarget(from: url) else {
                 self.parentOpenURL(url)
                 return .handled

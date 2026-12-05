@@ -460,6 +460,8 @@ TLS certificate renewal watches the files at the running Gateway's accepted
 certificate, key, and CA paths. Valid replacement material updates existing and
 future HTTPS listeners, discovery, and pairing fingerprints without interrupting
 connections. Incomplete or invalid replacements keep the previous material serving.
+If the replacement server certificate is not valid yet, the Gateway keeps serving
+the current certificate and rechecks the files when the new certificate becomes valid.
 Reload mode `off` pauses renewal; re-enabling checks changes made while paused.
 TLS configuration and path changes still require a Gateway restart. Remote
 certificate pins remain operator-controlled; see [Gateway TLS](/gateway/config-gateway#gateway-tls).

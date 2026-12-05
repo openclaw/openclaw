@@ -44,7 +44,7 @@ function doctorConfigFlowPendingInputs(
     const snapshot = await readSnapshot();
     const { resolveStateMigrationConfigInput } =
       await import("./doctor/shared/legacy-config-state-migration-input.js");
-    const input = resolveStateMigrationConfigInput({
+    const input = await resolveStateMigrationConfigInput({
       snapshot,
       baseConfig: snapshot.sourceConfig ?? snapshot.config ?? {},
     });

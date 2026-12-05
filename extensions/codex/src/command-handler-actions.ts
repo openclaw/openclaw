@@ -498,9 +498,11 @@ export async function setConversationPreference(
   if (value && !parsed && value.trim().toLowerCase() !== "status") {
     return usage;
   }
-  // Match sessions.create/sessions.patch: full access requires operator.admin,
-  // even when the command sender is an owner.
-  if (parsed === "yolo" && !hasCodexAdminScope(ctx)) {
+  // Full access requires operator.admin in the turn's admitted grant. A Gateway client's grant is
+  // its scopes. A channel turn's grant reaches sessions.patch through setPermissionModeV1, and
+  // sessions.patch requires operator.admin for full access.
+  const grantDecides = !ctx.gatewayClientScopes && ctx.runtimeContext?.setPermissionModeV1;
+  if (parsed === "yolo" && !hasCodexAdminScope(ctx) && !grantDecides) {
     return CODEX_FULL_PERMISSIONS_AUTH_ERROR;
   }
   return await setCodexConversationPermissions({

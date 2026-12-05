@@ -37,7 +37,7 @@ function validateRetainedEnum(value: string, allowed: readonly string[], label: 
   }
 }
 
-export function normalizeCronRunTimestamps(record: CronRunRecord): CronRunRecord {
+function normalizeCronRunTimestamps(record: CronRunRecord): CronRunRecord {
   const originalCreatedAt = record.createdAt;
   let createdAt = originalCreatedAt;
   let startedAt = record.startedAt;
@@ -62,6 +62,44 @@ export function normalizeCronRunTimestamps(record: CronRunRecord): CronRunRecord
     lastEventAt = Math.max(lastEventAt, endedAt ?? startedAt ?? createdAt);
   }
   return { ...record, createdAt, startedAt, endedAt, lastEventAt };
+}
+
+type CronRunHistoryRow = Pick<
+  DB["task_runs"],
+  | "task_id"
+  | "source_id"
+  | "run_id"
+  | "agent_id"
+  | "child_session_key"
+  | "created_at"
+  | "started_at"
+  | "ended_at"
+  | "last_event_at"
+  | "status"
+  | "detail_json"
+> &
+  Partial<Pick<DB["task_runs"], "cleanup_after" | "error" | "terminal_summary">>;
+
+/** Decode the selected run facts without adding a retention marker to passive history rows. */
+export function decodeCronRunHistoryRow(row: CronRunHistoryRow): CronRunRecord {
+  return normalizeCronRunTimestamps({
+    id: row.task_id,
+    jobId: row.source_id || null,
+    runId: row.run_id || undefined,
+    agentId: row.agent_id || undefined,
+    sessionKey: row.child_session_key || undefined,
+    createdAt: normalizeSqliteNumber(row.created_at) ?? 0,
+    startedAt: normalizeSqliteNumber(row.started_at),
+    endedAt: normalizeSqliteNumber(row.ended_at),
+    lastEventAt: normalizeSqliteNumber(row.last_event_at),
+    ...(Object.hasOwn(row, "cleanup_after") && {
+      cleanupAfter: normalizeSqliteNumber(row.cleanup_after ?? null),
+    }),
+    status: row.status,
+    error: row.error || undefined,
+    summary: row.terminal_summary ?? undefined,
+    detail: row.detail_json === null ? undefined : parseCronRunDetailJson(row.detail_json),
+  });
 }
 
 /** Detail members the maintenance planner reads: `storeKey` groups rows, `kind` partitions retention. */
@@ -158,22 +196,7 @@ export function readCronRunRecordsInDatabase(
       "notify policy",
     );
 
-    return normalizeCronRunTimestamps({
-      id: row.task_id,
-      jobId: row.source_id || null,
-      runId: row.run_id || undefined,
-      agentId: row.agent_id || undefined,
-      sessionKey: row.child_session_key || undefined,
-      createdAt: normalizeSqliteNumber(row.created_at) ?? 0,
-      startedAt: normalizeSqliteNumber(row.started_at),
-      endedAt: normalizeSqliteNumber(row.ended_at),
-      lastEventAt: normalizeSqliteNumber(row.last_event_at),
-      cleanupAfter: normalizeSqliteNumber(row.cleanup_after),
-      status: row.status,
-      error: row.error || undefined,
-      summary: row.terminal_summary ?? undefined,
-      detail: row.detail_json === null ? undefined : parseCronRunDetailJson(row.detail_json),
-    });
+    return decodeCronRunHistoryRow(row);
   });
 }
 

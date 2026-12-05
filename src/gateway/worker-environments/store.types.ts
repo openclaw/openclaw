@@ -26,9 +26,20 @@ import type {
   TransitionInput,
 } from "./store-write-types.js";
 
+export type UnreadableWorkerEnvironment = {
+  kind: "unreadable";
+  environmentId: string;
+  reason: string;
+};
+
+export type WorkerEnvironmentRowResult =
+  | { kind: "readable"; record: WorkerEnvironmentRecord }
+  | UnreadableWorkerEnvironment;
+
 export type WorkerEnvironmentFacts = {
   ids: string[];
   environments: WorkerEnvironmentRecord[];
+  unreadable?: UnreadableWorkerEnvironment[];
   credentials: WorkerCredentialRecord[];
   attachments: WorkerEnvironmentAttachmentRecord[];
   placements?: WorkerSessionPlacementRecord[];

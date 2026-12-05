@@ -13,6 +13,7 @@ import {
 import { operatorRefusalText } from "../operator-refusal.js";
 import {
   cronJobMatchesCallerScope,
+  cronPersonalJobMatches,
   cronPatchSessionRefsMatchCaller,
   cronTrustedJobOwnedByCaller,
   readCronCallerScope,
@@ -60,7 +61,7 @@ export function resolveCronScopedToolEditRefusal(params: {
     job.owner?.accountId === callerScope.accountId;
   // A payload or trigger edit runs with the job's tool authority, so only the
   // recorded owner may make it; other jobs need a Gateway owner or operator.
-  if (!ownedByCaller) {
+  if (!ownedByCaller && !cronPersonalJobMatches(job, callerScope)) {
     return job.owner?.sessionKey
       ? "This automation belongs to another conversation or account. Only its owner, a Gateway " +
           "owner or an operator can change its prompt or tools; you can create a new automation here instead."
@@ -231,21 +232,24 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
     const callerScope = readCronCallerScope(client);
     const job = prepareVisibility ? context.cron.getJob(jobId) : loaded;
     const visibility = scope.checkVisibility ? visibilityRead.resolve() : undefined;
+    const personalRead = method === "cron.get" && job && cronPersonalJobMatches(job, callerScope);
     if (
       !job ||
       (isHumanCronMutation(method) && !canHumanManageCronJob(client, job)) ||
       (scope.checkVisibility &&
+        !personalRead &&
         !(
           (method === "cron.get" || method === "cron.acknowledgeFailure") &&
           isHumanCronJobOwner(client, job)
         ) &&
         !cronJobIsVisible(job, visibility, context.cron.getDefaultAgentId())) ||
-      !cronJobMatchesCallerScope({
-        job,
-        callerScope,
-        defaultAgentId: context.cron.getDefaultAgentId(),
-        allowCurrentJob: scope.allowCurrentJob,
-      })
+      (!personalRead &&
+        !cronJobMatchesCallerScope({
+          job,
+          callerScope,
+          defaultAgentId: context.cron.getDefaultAgentId(),
+          allowCurrentJob: scope.allowCurrentJob,
+        }))
     ) {
       respondCronJobNotFound(respond, jobId, scope);
       return;

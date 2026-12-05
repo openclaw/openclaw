@@ -1,6 +1,8 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { expect, it } from "vitest";
 import { parseGenerationModelRef } from "../../packages/media-generation-core/src/model-ref.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
+import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import { buildDashscopeVideoGenerationProvider } from "../plugin-sdk/video-generation.js";
 import {
   resolveCapabilityModelCandidates,
@@ -38,7 +40,7 @@ function providerConfig(id: string, apiKey: string, baseUrl: string, auth?: "api
   };
 }
 
-function candidateRequest(capability: "image" | "video", providers: string[]) {
+function candidateRequest(capability: "image" | "music" | "video", providers: string[]) {
   const [primary, ...fallbacks] = providers.map((provider) => `${provider}/model`);
   const mediaModels = { [capability]: { primary, fallbacks } };
   return { cfg: { agents: { defaults: { mediaModels } } }, autoProviderFallback: false };
@@ -214,3 +216,75 @@ it("collapses abort cascades behind the non-abort failure", () => {
     "All music generation models failed (3): google/clip: deadline too short | 2 fallback(s) aborted after the request was cancelled or timed out: minimax/music-2.6, minimax-portal/music-2.6",
   );
 });
+
+it("limits generation candidates to the requester's role model policy", async () => {
+  const operatorAuthority = createTestOperatorAuthority({
+    profileId: "guest",
+    scopes: ["operator.write"],
+    modelPolicy: prepareOperatorModelPolicy({
+      cfg: {},
+      policy: { sourceAgent: "main", allow: ["allowed/model"] },
+      manifestPlugins: [],
+    }),
+  });
+  const generated: string[] = [];
+  const generate = (providers: string[], modelOverride?: string) =>
+    runMediaGenerationCandidates({
+      request: { ...candidateRequest("image", providers), modelOverride },
+      listProviders: () => [],
+      capability: "image",
+      getProvider: (id) => ({ id }),
+      prepareCandidate: (candidate) => async () => {
+        generated.push(`${candidate.provider}/${candidate.model}`);
+        return candidate.provider;
+      },
+      operatorAuthority,
+    });
+  const refusal = "Your operator role cannot use this model.";
+
+  // The configured chain skips a primary the role denies.
+  await expect(generate(["denied", "allowed"])).resolves.toBe("allowed");
+  // A requested model the role denies, or a chain with no allowed model, is refused.
+  await expect(generate(["allowed"], "denied/model")).rejects.toThrow(refusal);
+  await expect(generate(["denied"])).rejects.toThrow(refusal);
+  await expect(generate(["denied"], "allowed/model")).resolves.toBe("allowed");
+  expect(generated).toEqual(["allowed/model", "allowed/model"]);
+});
+
+it.each(["image", "video", "music"] as const)(
+  "follows the configured %s chain under a policy without an allow list, minus deny",
+  async (capability) => {
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "guest",
+      scopes: ["operator.write"],
+      modelPolicy: prepareOperatorModelPolicy({
+        cfg: {},
+        policy: { sourceAgent: "main", deny: ["denied/model"] },
+        manifestPlugins: [],
+      }),
+    });
+    const generated: string[] = [];
+    const generate = (providers: string[], modelOverride?: string) =>
+      runMediaGenerationCandidates({
+        request: { ...candidateRequest(capability, providers), modelOverride },
+        listProviders: () => [],
+        capability,
+        getProvider: (id) => ({ id }),
+        prepareCandidate: (candidate) => async () => {
+          generated.push(`${candidate.provider}/${candidate.model}`);
+          return candidate.provider;
+        },
+        operatorAuthority,
+      });
+    const refusal = "Your operator role cannot use this model.";
+
+    // The configured chain is not among the source agent's text models; only deny limits it.
+    await expect(generate(["configured"])).resolves.toBe("configured");
+    await expect(generate(["denied", "configured"])).resolves.toBe("configured");
+    await expect(generate(["denied"])).rejects.toThrow(refusal);
+    // A requested model still needs the policy's allowed set.
+    await expect(generate(["configured"], "unlisted/model")).rejects.toThrow(refusal);
+    await expect(generate(["configured"], "denied/model")).rejects.toThrow(refusal);
+    expect(generated).toEqual(["configured/model", "configured/model"]);
+  },
+);

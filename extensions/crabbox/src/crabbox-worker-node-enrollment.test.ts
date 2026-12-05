@@ -212,6 +212,8 @@ async function enroll(
     timeoutMs?: number;
     signal?: AbortSignal;
     trustBin?: string;
+    retainedRuntimeDigests?: string[];
+    disk?: { now: number; availableBlocks: number };
     target?: CrabboxOperatingSystem;
   },
 ) {
@@ -259,6 +261,7 @@ echo 123
         nodeBootstrap,
         workerBundle: workerBundle!,
         target: options?.target,
+        retainedRuntimeDigests: options?.retainedRuntimeDigests,
       })
     : createCrabboxNodeEnrollmentSetup({
         leaseId,
@@ -282,6 +285,12 @@ echo 123
   fs.writeFileSync(
     hooks,
     `require("node:timers/promises").setTimeout = async () => {};
+${
+  options?.disk
+    ? `Date.now = () => ${options.disk.now};
+require("node:fs").statfsSync = () => ({ bavail: ${options.disk.availableBlocks}, bsize: 4096 });`
+    : ""
+}
 const childProcess = require("node:child_process");
 const spawnSync = childProcess.spawnSync;
 // The desktop OS fixture must precede even a system-wide Node directory (such as /usr/bin).
@@ -455,6 +464,12 @@ exit ${testCase.status}`,
     }
   });
 
+  it("reports why tar rejected a downloaded bundle", async () => {
+    const { nodeBootstrap } = await serveArtifact(Buffer.from("not a compressed archive"));
+    const result = await enroll(testHome().home, { ...nodeBootstrap, install: "bundle" });
+    expectFailure(result, /not in gzip format|unrecognized archive format/i);
+  });
+
   it("installs and reuses a bundle beside a retained npm runtime without rerunning npm", async () => {
     const bytes = await createNodePackageFixture(
       (prefix) => tempDirs.make(prefix),
@@ -520,6 +535,84 @@ exit ${testCase.status}`,
     );
     expectAbsent(stateDir);
   });
+
+  it.skipIf(process.platform !== "linux")(
+    "reclaims an old bundle before download only under pressure, leaving recent and rollback installs usable",
+    async () => {
+      const { home } = testHome();
+      const worker = await serveArtifact(Buffer.from("worker archive"));
+      const bundle = workerBundleFor(worker.nodeBootstrap);
+      const prepare = async (label: string) => {
+        const bytes = await createNodePackageFixture(
+          (prefix) => tempDirs.make(prefix),
+          label,
+          receipts,
+          "",
+          "bundle",
+        );
+        const artifact = await serveArtifact(bytes);
+        const bootstrap = {
+          ...artifact.nodeBootstrap,
+          install: "bundle" as const,
+          buildId: "fixture-runtime-build",
+          manifestSha256: await runtimeManifestSha256(bytes),
+        };
+        const prepared = await enroll(home, bootstrap, undefined, true, bundle);
+        expect(prepared.code, prepared.output).toBe(0);
+        return bootstrap.sha256;
+      };
+      const [old, young, rollback] = [
+        await prepare("old"),
+        await prepare("young"),
+        await prepare("rollback"),
+      ];
+      const root = runtimeRoot(home);
+      const day = 86_400_000;
+      const now = Date.now() + 31 * day;
+      const recent = new Date(now - 29 * day);
+      fs.utimesSync(path.join(root, young), recent, recent);
+      fs.writeFileSync(
+        path.join(root, ".prefetch"),
+        [path.join(root, rollback), path.dirname(process.execPath), ""].join("\n"),
+      );
+      const foreign = path.join(root, "9".repeat(64), "notes");
+      fs.mkdirSync(path.dirname(foreign));
+      fs.writeFileSync(foreign, "keep");
+      for (const pressure of [false, true]) {
+        const hold = Promise.withResolvers<void>();
+        const incoming = await serveArtifact(Buffer.from("invalid archive"), {
+          hold: hold.promise,
+        });
+        const setup = enroll(
+          home,
+          { ...incoming.nodeBootstrap, install: "bundle" },
+          undefined,
+          true,
+          bundle,
+          {
+            retainedRuntimeDigests: [rollback],
+            disk: { now, availableBlocks: pressure ? 1 : 1000000 },
+          },
+        );
+        try {
+          await incoming.requested;
+          expect(fs.existsSync(path.join(root, old))).toBe(!pressure);
+          expect(fs.existsSync(path.join(root, young))).toBe(true);
+          expect(readText(foreign)).toBe("keep");
+        } finally {
+          hold.resolve();
+          expectFailure(await setup, /archive extraction failed/);
+        }
+      }
+      expect(
+        execFileSync(
+          process.execPath,
+          [path.join(runtimePackage(home, rollback), "openclaw.mjs"), "--version"],
+          { encoding: "utf8" },
+        ).trim(),
+      ).toBe("OpenClaw 2026.8.1");
+    },
+  );
 
   it.each(["present", "absent", "rejected", "download failure"])(
     "installs a prepared runtime with a %s project lock and keeps fallback available",

@@ -84,9 +84,9 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       accountId: account.accountId,
       teamId: prepared.eventScope?.teamId,
       channelId: message.channel,
-      // Ingress records the conversation from the inbound message, while
-      // params.threadTs is only the outbound delivery target.
+      // A channel-root mention can be interrupted in the channel or under its progress card.
       threadTs: message.thread_ts,
+      deliveryThreadTs: params.threadTs,
       onInterveningMessage: () => {
         state.streamInterrupted = true;
       },

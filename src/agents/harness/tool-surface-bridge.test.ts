@@ -12,7 +12,9 @@ import { createCanonicalAgentConfigFixture } from "../../test-utils/config-roste
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
 } from "../agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import { runWithAgentRingZeroTools } from "../agent-tools.ring-zero-context.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
@@ -94,6 +96,40 @@ afterEach(() => {
 });
 
 describe("createAgentHarnessToolSurfaceRuntime", () => {
+  it.each(["direct", "catalog"] as const)(
+    "keeps refused %s definitions out of the callable guidance",
+    (mode) => {
+      const runtime = createRuntime({
+        tools: {
+          codeMode: false,
+          toolSearch:
+            mode === "catalog"
+              ? { enabled: true, mode: "tools", include: [{ name: "refused_catalog" }] }
+              : false,
+        },
+      });
+      const refused = ["refused_direct", "refused_catalog"].map((name) => {
+        const source = createStubTool(name);
+        setPluginToolMeta(source, { pluginId: "fixture", optional: false });
+        return markAgentToolExecutionUnavailable(
+          copyAgentToolMetadata(source, gateAgentToolExecution(source, "Unavailable this turn")),
+        );
+      });
+      const surface = runtime.compactTools([createStubTool("callable_direct"), ...refused]);
+      const policy = surface.promptToolPolicy.apply();
+
+      expect(policy.tools.map((tool) => tool.name)).toContain("refused_direct");
+      if (mode === "catalog") {
+        expect(catalogNames(runtime)).toContain("refused_catalog");
+      } else {
+        expect(policy.tools.map((tool) => tool.name)).toContain("refused_catalog");
+      }
+      expect(policy.callableToolNames).toContain("callable_direct");
+      expect(policy.callableToolNames).not.toContain("refused_direct");
+      expect(policy.callableToolNames).not.toContain("refused_catalog");
+    },
+  );
+
   it.each(["code-mode", "tool-search"] as const)(
     "does not count a hidden catalog behind execution-denied %s controls",
     async (mode) => {
@@ -120,11 +156,11 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       });
       const applied = policy.apply();
       expect(warn).not.toHaveBeenCalled();
-      // Diagnostic reachability must not alter stable offered definitions or prompt policy.
+      // Reachability diagnostics and guidance do not alter stable offered definitions.
       expect(applied.tools.map((tool) => tool.name)).toEqual(
         surface.tools.map((tool) => tool.name),
       );
-      expect(applied.callableToolNames).toContain("hidden_64");
+      expect(applied.callableToolNames).toEqual([]);
       expect(runtime.toolSearchCatalogRef?.current?.entries).toHaveLength(65);
     },
   );

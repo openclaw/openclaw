@@ -71,6 +71,21 @@ const buildPlan = (
 ) => buildGatewayTemplateAddPlan(source, { config, agentId, sourceMcpServers: {} });
 
 describe("Gateway Template Add plan", () => {
+  it("names the conflicting MCP server without including its local settings in the blocker", async () => {
+    const source = await readGatewayPackageFixture("incident-response");
+    const config = { agents: { entries: {} } };
+    const plan = await buildGatewayTemplateAddPlan(source, {
+      config,
+      sourceMcpServers: { statuspage: { command: "local-server" } },
+    });
+    expect(projectGatewayTemplateAddPlan(plan, source, trust, config).blockers).toContainEqual({
+      code: "mcp_server_collision",
+      path: "$.mcpServers.statuspage",
+      message:
+        'MCP server "statuspage" already exists. Use matching settings or a different server name in the Template.',
+    });
+  });
+
   it("does not load host MCP configuration for a Template with no MCP declarations", async () => {
     const source = await readGatewayPackageFixture();
     source.manifest = { ...source.manifest, mcpServers: {} };

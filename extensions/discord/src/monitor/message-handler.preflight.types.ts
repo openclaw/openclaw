@@ -36,7 +36,7 @@ type DiscordMessagePreflightSharedFields = {
   accountId: string;
   token: string;
   runtime: RuntimeEnv;
-  buildContext?: BuildChannelInboundContext;
+  buildContext: BuildChannelInboundContext;
   botUserId?: string;
   abortSignal?: AbortSignal;
   isPolicyCurrent?: () => boolean;

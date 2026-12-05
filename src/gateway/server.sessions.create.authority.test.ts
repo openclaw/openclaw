@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/io.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import {
@@ -18,6 +18,7 @@ import {
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import {
+  chatSendOwner,
   createGuestSandboxSessionConfig,
   setupSessionCreateTestHarness,
   requireNonEmptyString,
@@ -280,6 +281,62 @@ test.each(
     }
   },
 );
+
+test("sessions.create gives an initial turn in an existing session chat.send's run admission", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const send = vi
+    .spyOn(chatSendOwner, "handleDirectExternalChatSend")
+    .mockImplementation(async ({ params, respond }) => {
+      respond(true, { runId: params.idempotencyKey, status: "started" });
+    });
+  onTestFinished(() => send.mockRestore());
+  const cfg = createGuestSandboxSessionConfig(storePath, "view");
+  const context = { getRuntimeConfig: () => cfg };
+  const guest = ensureProfileForEmail("invited-guest@example.com");
+  setUserProfileRole(guest.id, "guest");
+  const guestClient = {
+    connect: gatewayConnect(["operator.read", "operator.write"]),
+    authenticatedUserProfile: gatewayProfile(guest.id, guest.displayName, guest.updatedAt),
+  } as never;
+  const hostKey = "agent:main:dashboard:invited-host";
+  const sandboxKey = "agent:main:dashboard:invited-sandbox";
+  await writeSessionStore({
+    entries: {
+      [hostKey]: sessionStoreEntry("invited-host-session", {
+        createdActor: { type: "human", source: "profile", id: "host-owner" },
+      }),
+      [sandboxKey]: sessionStoreEntry("invited-sandbox-session", {
+        createdActor: { type: "human", source: "profile", id: guest.id },
+        sandbox: "required",
+      }),
+    },
+  });
+  sessionMembers.addSessionMember(
+    { agentId: "main", sessionKey: hostKey, storePath },
+    { identityId: guest.id, addedBy: "host-owner", expectedSessionId: "invited-host-session" },
+  );
+  const adopt = (key: string, message: string) =>
+    directSessionReq<{ runStarted?: boolean; runError?: unknown }>(
+      "sessions.create",
+      { agentId: "main", key, message },
+      { client: guestClient, context },
+    );
+
+  // An invited member whose role requires a sandbox gets chat.send's refusal, not a host run.
+  expect(await adopt(hostKey, "run on the host")).toMatchObject({
+    ok: true,
+    payload: {
+      key: hostKey,
+      runStarted: false,
+      runError: { code: "FORBIDDEN", message: expect.stringContaining("sandboxed session") },
+    },
+  });
+  expect(send).not.toHaveBeenCalled();
+
+  const sandboxed = await adopt(sandboxKey, "run in the sandbox");
+  expect(sandboxed).toMatchObject({ ok: true, payload: { key: sandboxKey, runStarted: true } });
+  expect(send).toHaveBeenCalledOnce();
+});
 
 test("sessions.create revalidates parent participation before committing a fork transcript", async () => {
   const { storePath } = await createSessionStoreDir();

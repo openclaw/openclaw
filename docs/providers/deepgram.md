@@ -62,6 +62,8 @@ returns them.
 `providerOptions.deepgram` merges extra query params directly into the
 Deepgram `/listen` request, so any Deepgram-supported param name works
 (for example `detect_language`, `punctuate`, `smart_format`).
+For batch transcription, `openclaw infer audio transcribe --language en-GB`
+overrides the configured language and skips detection for that file only.
 
 Array values are sent as repeated query parameters in both batch and Flux
 requests. For example, set `providerOptions` on the audio config or a model entry

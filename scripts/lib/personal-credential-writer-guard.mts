@@ -10,6 +10,7 @@ const accounts = "src/state/user-model-accounts.ts";
 const profileMerge = "src/state/user-profiles-merge.ts";
 const profileWrites = "src/state/user-profile-writes.worker.ts";
 const profileWorker = "src/state/user-profiles.worker.ts";
+const openClawIdProfiles = "src/state/user-profile-openclaw-id.worker.ts";
 const authWorker = "src/agents/auth-profiles/store.worker.ts";
 const selectionSdk = "src/gateway/model-account-connect.ts";
 const githubSecrets = "src/secrets/store/secret-store-hidden-github.kernel.ts";
@@ -689,9 +690,16 @@ const callers = new Map<string, readonly string[]>([
     [key(profileWorker, "userProfiles.modelAccount.enrollAuthorization")],
   ],
   [key(accounts, "mergeUserModelAccounts"), [key(profileMerge, "mergeUserProfiles")]],
+  // OpenClaw ID approval folds an unlinked invite placeholder into the invitee's existing
+  // profile; the placeholder never signed in, so it holds no personal credentials of its own.
   [
     key(profileMerge, "mergeUserProfiles"),
-    ["mergeProfiles", "linkEmail", "syncGitHubIdentity"].map((name) => key(profileWrites, name)),
+    [
+      ...["mergeProfiles", "linkEmail", "syncGitHubIdentity"].map((name) =>
+        key(profileWrites, name),
+      ),
+      key(openClawIdProfiles, "linkOpenClawIdUserProfile"),
+    ],
   ],
   [key(profileWrites, "mergeProfiles"), [key(profileWorker, "userProfiles.merge")]],
   [key(profileWrites, "linkEmail"), [key(profileWorker, "userProfiles.linkEmail")]],

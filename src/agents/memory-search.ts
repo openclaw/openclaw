@@ -182,12 +182,14 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
   const provider = resolveMemorySearchProviderId(overrides?.provider ?? defaults?.provider);
   const primaryAdapter = getConfiguredMemoryEmbeddingProvider(provider, cfg);
+  const sameProvider = isSameMemorySearchProvider(provider, defaults?.provider);
+  // Model names, dimensions, and input conventions belong to the selected provider.
+  const providerDefaults = sameProvider ? defaults : undefined;
   const defaultRemote = defaults?.remote;
   const overrideRemote = overrides?.remote;
   // Auth can follow another adapter only when the shared destination follows it too.
   const inheritedRemote =
-    isSameMemorySearchProvider(provider, defaults?.provider) ||
-    (overrideRemote?.baseUrl === undefined && defaultRemote?.baseUrl?.trim())
+    sameProvider || (overrideRemote?.baseUrl === undefined && defaultRemote?.baseUrl?.trim())
       ? defaultRemote
       : undefined;
   const configuredFallback = overrides?.fallback ?? defaults?.fallback ?? "none";
@@ -217,13 +219,17 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
         },
       }
     : undefined;
-  const inputType = overrides?.inputType?.trim() || defaults?.inputType?.trim() || undefined;
+  const inputType =
+    overrides?.inputType?.trim() || providerDefaults?.inputType?.trim() || undefined;
   const queryInputType =
-    overrides?.queryInputType?.trim() || defaults?.queryInputType?.trim() || undefined;
+    overrides?.queryInputType?.trim() || providerDefaults?.queryInputType?.trim() || undefined;
   const documentInputType =
-    overrides?.documentInputType?.trim() || defaults?.documentInputType?.trim() || undefined;
-  const outputDimensionality = overrides?.outputDimensionality ?? defaults?.outputDimensionality;
-  const model = overrides?.model ?? defaults?.model ?? primaryAdapter?.defaultModel ?? "";
+    overrides?.documentInputType?.trim() ||
+    providerDefaults?.documentInputType?.trim() ||
+    undefined;
+  const outputDimensionality =
+    overrides?.outputDimensionality ?? providerDefaults?.outputDimensionality;
+  const model = overrides?.model ?? providerDefaults?.model ?? primaryAdapter?.defaultModel ?? "";
   const configuredMultimodal = normalizeMemoryMultimodalSettings({
     enabled: overrides?.multimodal?.enabled ?? defaults?.multimodal?.enabled,
     modalities: overrides?.multimodal?.modalities ?? defaults?.multimodal?.modalities,
@@ -266,10 +272,11 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
     remote,
     fallback,
     model,
-    inputFormat: overrides?.inputFormat ?? defaults?.inputFormat,
+    inputFormat: overrides?.inputFormat ?? providerDefaults?.inputFormat,
     inputType,
     queryInputType,
-    queryInstruction: (overrides?.queryInstruction ?? defaults?.queryInstruction) || undefined,
+    queryInstruction:
+      (overrides?.queryInstruction ?? providerDefaults?.queryInstruction) || undefined,
     documentInputType,
     outputDimensionality,
     local: { modelPath: overrides?.local?.modelPath ?? defaults?.local?.modelPath },

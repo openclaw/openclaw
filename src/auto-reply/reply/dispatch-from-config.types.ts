@@ -24,6 +24,7 @@ export type DispatchProcessedOptions = {
 
 export type DispatchFromConfigResult = {
   queuedFinal: boolean;
+  commandReply?: true;
   counts: Record<ReplyDispatchKind, number>;
   failedCounts?: Partial<Record<ReplyDispatchKind, number>>;
   settledReceipt?: ReplyDispatchReceipt;

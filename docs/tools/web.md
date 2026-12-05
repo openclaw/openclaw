@@ -156,24 +156,37 @@ whitespace. For example, `SearXNG` selects the existing `searxng` provider.
 
 ### Provider comparison
 
-| Provider                                         | Result style                                       | Filters                                          | API key                                                                                 |
-| ------------------------------------------------ | -------------------------------------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| [Brave](/tools/brave-search)                     | Structured snippets                                | Country, language, time, `llm-context` mode      | `BRAVE_API_KEY`                                                                         |
-| [Codex Hosted Search](/plugins/codex-harness)    | AI-synthesized + source URLs                       | Domains, context size, user location             | None; uses Codex/OpenAI sign-in                                                         |
-| [DeepSeek](/providers/deepseek#web-search)       | Structured results with model-oriented summaries   | Query operators: sites, language, dates          | `DEEPSEEK_API_KEY`                                                                      |
-| [DuckDuckGo](/tools/duckduckgo-search)           | Structured snippets                                | --                                               | None (key-free)                                                                         |
-| [Exa](/tools/exa-search)                         | Structured + extracted                             | Neural/keyword mode, date, content extraction    | `EXA_API_KEY`                                                                           |
-| [Firecrawl](/tools/firecrawl)                    | Structured snippets                                | Via `firecrawl_search` tool                      | `FIRECRAWL_API_KEY`                                                                     |
-| [Gemini](/tools/gemini-search)                   | AI-synthesized + citations                         | --                                               | `GEMINI_API_KEY`                                                                        |
-| [Grok](/tools/grok-search)                       | AI-synthesized + citations                         | --                                               | xAI OAuth, `XAI_API_KEY`, or `plugins.entries.xai.config.webSearch.apiKey`              |
-| [Kimi](/tools/kimi-search)                       | Structured results with titles, URLs, and snippets | --                                               | `KIMI_API_KEY` / `MOONSHOT_API_KEY`                                                     |
-| [MiniMax Search](/tools/minimax-search)          | Structured snippets                                | Region (`global` / `cn`)                         | `MINIMAX_CODE_PLAN_KEY` / `MINIMAX_CODING_API_KEY` / `MINIMAX_OAUTH_TOKEN`              |
-| [Ollama Web Search](/tools/ollama-search)        | Structured snippets                                | --                                               | None for signed-in local hosts; `OLLAMA_API_KEY` for direct `https://ollama.com` search |
-| [Parallel](/tools/parallel-search)               | Dense excerpts ranked for LLM context              | --                                               | `PARALLEL_API_KEY` (paid)                                                               |
-| [Parallel Search (Free)](/tools/parallel-search) | Dense excerpts ranked for LLM context              | --                                               | None (free Search MCP)                                                                  |
-| [Perplexity](/tools/perplexity-search)           | Structured snippets                                | Country, language, time, domains, content limits | `PERPLEXITY_API_KEY` / `OPENROUTER_API_KEY`                                             |
-| [SearXNG](/tools/searxng-search)                 | Structured snippets                                | Categories, language                             | None (self-hosted)                                                                      |
-| [Tavily](/tools/tavily)                          | Structured snippets                                | Via `tavily_search` tool                         | `TAVILY_API_KEY`                                                                        |
+<!-- openclaw-plugin-inventory:web-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve web search, and availability on your host depends on installation, configuration, and credentials.
+Run `openclaw infer web providers` to see providers on this host.
+
+| Provider id      | Plugin                                      | Availability                                                     |
+| ---------------- | ------------------------------------------- | ---------------------------------------------------------------- |
+| `brave`          | [brave](/plugins/reference/brave)           | [Install separately](/plugins/reference/brave#distribution)      |
+| `clawrouter`     | [clawrouter](/plugins/reference/clawrouter) | Included in OpenClaw                                             |
+| `codex`          | [codex](/plugins/reference/codex)           | [Install separately](/plugins/reference/codex#distribution)      |
+| `deepseek`       | [deepseek](/plugins/reference/deepseek)     | [Install separately](/plugins/reference/deepseek#distribution)   |
+| `duckduckgo`     | [duckduckgo](/plugins/reference/duckduckgo) | [Install separately](/plugins/reference/duckduckgo#distribution) |
+| `exa`            | [exa](/plugins/reference/exa)               | [Install separately](/plugins/reference/exa#distribution)        |
+| `firecrawl`      | [firecrawl](/plugins/reference/firecrawl)   | [Install separately](/plugins/reference/firecrawl#distribution)  |
+| `firecrawl-free` | [firecrawl](/plugins/reference/firecrawl)   | [Install separately](/plugins/reference/firecrawl#distribution)  |
+| `gemini`         | [google](/plugins/reference/google)         | Included in OpenClaw                                             |
+| `grok`           | [xai](/plugins/reference/xai)               | Included in OpenClaw                                             |
+| `kimi`           | [moonshot](/plugins/reference/moonshot)     | [Install separately](/plugins/reference/moonshot#distribution)   |
+| `minimax`        | [minimax](/plugins/reference/minimax)       | Included in OpenClaw                                             |
+| `ollama`         | [ollama](/plugins/reference/ollama)         | Included in OpenClaw                                             |
+| `parallel`       | [parallel](/tools/parallel-search)          | [Install separately](/tools/parallel-search)                     |
+| `parallel-free`  | [parallel](/tools/parallel-search)          | [Install separately](/tools/parallel-search)                     |
+| `perplexity`     | [perplexity](/plugins/reference/perplexity) | [Install separately](/plugins/reference/perplexity#distribution) |
+| `searxng`        | [searxng](/plugins/reference/searxng)       | [Install separately](/plugins/reference/searxng#distribution)    |
+| `tavily`         | [tavily](/plugins/reference/tavily)         | [Install separately](/plugins/reference/tavily#distribution)     |
+
+<!-- openclaw-plugin-inventory:web-end -->
+
+The setup guides above describe authentication and result styles for selected providers.
 
 ## Result shape
 

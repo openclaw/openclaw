@@ -359,6 +359,8 @@ export type TalkSettingsPageProps = {
   presentationRetired: () => Promise<void>;
   configObject?: Record<string, unknown>;
   mutationDisabled?: boolean;
+  /** False for read-scope callers, whose config.get omits Talk config. */
+  settingsDisclosed?: boolean;
   buildEditor?: () => JSX.Element;
   /** The Gateway's config schema; names which Talk keys this Gateway accepts. */
   schema?: unknown;
@@ -759,6 +761,7 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
         catalogScope={settings.catalogScope()}
         modelDefaultPending={settings.modelDefaultResetIntent() !== null}
         configBusy={configBusy()}
+        settingsDisclosed={props.settingsDisclosed}
         agentSettings={<TalkAgentSettings config={props.configObject} disabled={configBusy()} />}
         liveTuning={<TalkLiveTuning config={props.configObject} disabled={configBusy()} />}
         splitVoice={(catalog) => (

@@ -9,7 +9,7 @@ const {
   getNetworkRequestsViaPlaywright: readRequests,
   getPageTextViaPlaywright: readText,
 } = await import("./pw-tools-core.activity.js");
-const target = { cdpUrl: "http://127.0.0.1:18792" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792" };
 const session = harness.getPwToolsCoreSessionMocks();
 
 function installTextPage(

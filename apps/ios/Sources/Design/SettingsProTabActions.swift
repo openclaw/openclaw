@@ -614,6 +614,7 @@ extension SettingsProTab {
         case .permissions: String(localized: "Permissions")
         case .accessories: String(localized: "Accessories")
         case .chatPreferences: String(localized: "Chat")
+        case .coding: String(localized: "Coding")
         case .storage: String(localized: "Storage")
         case .sidebarPages: String(localized: "Pages")
         case .skills: String(localized: "Skills")

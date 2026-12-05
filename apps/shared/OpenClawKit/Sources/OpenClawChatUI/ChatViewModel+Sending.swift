@@ -329,12 +329,7 @@ extension OpenClawChatViewModel {
         /// An attachment-only send carries empty text, as the Control UI sends it. A reply to a recorded
         /// message is sent linked to it, with its own text only (web `chat-send-submit.ts`).
         var outgoingMessageText: String {
-            self.replyToID == nil ? self.quotedMessageText : self.trimmed
-        }
-
-        /// The reply as a quote of the original, for a send that can't carry the link.
-        var quotedMessageText: String {
-            guard let replyTarget else { return self.trimmed }
+            guard let replyTarget, self.replyToID == nil else { return self.trimmed }
             return ChatReplyQuote.prepend(message: self.trimmed, replyTarget: replyTarget)
         }
 
@@ -622,13 +617,13 @@ extension OpenClawChatViewModel {
     private func enqueueOutboxDraft(_ draft: SendDraft) async {
         let accepted = await self.enqueueOutboxCommand(
             id: draft.sendID,
-            // A queued command carries text only, so a reply keeps its quote there.
-            text: draft.quotedMessageText,
+            text: draft.outgoingMessageText,
             draftInput: draft.input,
             draftRevision: draft.composerRevision,
             draftComposerKey: draft.composerSessionKey,
             draftAttachments: draft.attachments,
             queueMode: draft.queueMode,
+            replyToId: draft.replyToID,
             session: draft.session)
         if accepted {
             self.settleOptimisticSend(draft)
@@ -888,6 +883,7 @@ extension OpenClawChatViewModel {
             let preserved = await preserveFailedLiveSend(
                 runId: attempt.runId,
                 text: attempt.draft.outgoingMessageText,
+                replyToId: attempt.draft.replyToID,
                 thinking: preparedDelivery.thinking,
                 messageID: attempt.userMessageID,
                 session: attempt.draft.session,

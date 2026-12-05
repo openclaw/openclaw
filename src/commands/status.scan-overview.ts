@@ -1,7 +1,10 @@
 // It collects config, update, gateway, channel, and local agent state before specialized callers add details.
 
+import { realpath } from "node:fs/promises";
+import { readDirectoryIdentity, sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { measureCliCommandStartup } from "../cli/command-startup-timing.js";
 import type { BestEffortConfigSnapshot } from "../config/io.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { resolveGatewayAuthTokenSourceConflict } from "../gateway/auth-token-source-conflict.js";
 import type { collectChannelStatusIssues as collectChannelStatusIssuesFn } from "../infra/channels-status-issues.js";
@@ -40,6 +43,7 @@ export type StatusScanOverviewResult = {
   tailscaleDns: string | null;
   tailscaleHttpsUrl: string | null;
   advertisedControlUiLinks?: { httpUrl: string; wsUrl: string };
+  differentGatewayFolders?: { cli: string; gateway: string };
   update: UpdateCheckResult;
   gatewaySnapshot: GatewayProbeSnapshot;
   runtimeDegradation:
@@ -68,6 +72,59 @@ export type StatusScanOverviewResult = {
   sessionStores?: PreparedStatusSessionStores;
 };
 
+async function resolveDifferentGatewayFolders(
+  env: NodeJS.ProcessEnv,
+  { gatewayReachable, gatewayConnection }: GatewayProbeSnapshot,
+  budget: StatusGatewayProbeBudget,
+) {
+  if (
+    !env.OPENCLAW_STATE_DIR?.trim() ||
+    !gatewayReachable ||
+    gatewayConnection.urlSource !== "local loopback"
+  ) {
+    return undefined;
+  }
+  const cli = resolveStateDir(env);
+  const profileEnv = { ...env, OPENCLAW_STATE_DIR: undefined, OPENCLAW_CONFIG_PATH: undefined };
+  const timeoutMs = Math.min(1000, resolveStatusGatewayProbeTimeoutMs(budget));
+  if (!timeoutMs || cli === resolveStateDir(profileEnv)) {
+    return undefined;
+  }
+  const caller = getAsyncWorkSignal();
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
+  try {
+    const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
+    const owner = await readActiveGatewayLockIdentity({ env: profileEnv, signal, timeoutMs });
+    const endpoint = new URL(gatewayConnection.url);
+    if (!owner?.stateDir || owner.port !== Number(endpoint.port)) {
+      return undefined;
+    }
+    const gateway = owner.stateDir;
+    const [left, right] = await Promise.all([
+      realpath(cli).then(readDirectoryIdentity),
+      realpath(gateway).then(readDirectoryIdentity),
+    ]);
+    if (!left.ino || !right.ino || sameFileIdentity(left, right)) {
+      return undefined;
+    }
+    const { inspectPortUsage } = await import("../infra/ports-inspect.js");
+    const { listeners } = await inspectPortUsage(owner.port, {
+      probeHosts: [endpoint.hostname],
+      knownRuntimePid: owner.pid,
+      deadlineMs: budget.gatewayProbeDeadlineMs,
+      signal,
+    });
+    if (listeners.length && listeners.every(({ pid }) => pid === owner.pid)) {
+      return { cli, gateway };
+    }
+  } catch {
+    // An unknown folder or listener is not evidence of a mismatch.
+    caller?.throwIfAborted();
+  }
+  return undefined;
+}
+
 /** Collects the common status scan data shared by text, JSON, and status-all commands. */
 export async function collectStatusScanOverview(params: {
   env?: NodeJS.ProcessEnv;
@@ -88,7 +145,7 @@ export async function collectStatusScanOverview(params: {
   gatewaySnapshot?: GatewayProbeSnapshot;
   includeChannelSetupRuntimeFallback?: boolean;
   useGatewayCallOverridesForChannelsStatus?: boolean;
-  includeAdvertisedControlUiLinks?: boolean;
+  textOverview?: boolean;
   progress?: {
     setLabel(label: string): void;
     tick(): void;
@@ -268,7 +325,7 @@ export async function collectStatusScanOverview(params: {
 
   const tailscaleHttpsUrl = await bootstrap.resolveTailscaleHttpsUrl();
   const advertisedControlUiLinks =
-    params.includeAdvertisedControlUiLinks === true && cfg.gateway?.controlUi?.enabled !== false
+    params.textOverview && cfg.gateway?.controlUi?.enabled !== false
       ? await import("../gateway/control-ui-links.js").then(
           async ({ resolveAdvertisedControlUiLinks }) =>
             resolveAdvertisedControlUiLinks({
@@ -350,6 +407,9 @@ export async function collectStatusScanOverview(params: {
     tailscaleDns,
     tailscaleHttpsUrl,
     ...(advertisedControlUiLinks ? { advertisedControlUiLinks } : {}),
+    differentGatewayFolders: params.textOverview
+      ? await resolveDifferentGatewayFolders(env, gatewaySnapshot, params.opts)
+      : undefined,
     update,
     gatewaySnapshot,
     runtimeDegradation,

@@ -529,7 +529,7 @@ describe("executeAgentTurn: provider failures", () => {
     expect(payload.text).toContain("dans 2 heures (");
     expect(payload.text).toContain("26 nov. 2026");
     expect(payload.text).toContain("11:00 UTC+9)");
-    expect(payload.text).toContain("fixture/first");
+    expect(payload.text).toContain("fixture (first)");
     const agentEvents = await import("../../infra/agent-events.js");
     expect(vi.mocked(agentEvents.emitAgentEvent)).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -570,7 +570,7 @@ describe("executeAgentTurn: provider failures", () => {
       await executeTestTurn({ sessionCtx: createDirectFailureSessionCtx() }),
     );
     expect(payload.text).toMatch(
-      /fixture\/primary is overloaded\. The provider says to retry in 2 minutes/,
+      /fixture \(primary\) is overloaded\. The provider says to retry in 2 minutes/,
     );
     expect(payload.text).not.toContain("in a moment");
   });

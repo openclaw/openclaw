@@ -135,7 +135,7 @@ export class SessionMenuActions {
   readonly loadOwners = () => {
     this.advanced.open();
     if (this.readState().selectionCount === 1) {
-      this.ownerMenu.load();
+      this.ownerMenu.open();
     }
   };
 

@@ -1,7 +1,9 @@
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { validateWorkspaceFilesystemEvidence } from "../../agents/workspace-state-guard.js";
 import { BoardValidationError } from "../../boards/board-layout.js";
 import { parseAgentSessionKey, toAgentStoreSessionKey } from "../../routing/session-key.js";
+import { emitMaintenanceWorktreeArchive } from "../../sessions/session-lifecycle-events.js";
 import { SessionGoalOperationError } from "./goals-operations.types.js";
 import type {
   SessionActor,
@@ -307,6 +309,10 @@ export function createSessionActorMemoryStorage(options: {
               committed.changes,
             );
             observer?.committed?.(structuredClone(committed));
+            if (context.archivedWorktree) {
+              // The captured incognito sentinel is inside <state>/agents/<id>/agent/.
+              await emitMaintenanceWorktreeArchive(path.resolve(options.path, "../../../.."));
+            }
           } catch (error) {
             outcome.failure = errorFacts(error);
           }

@@ -27,12 +27,6 @@ export function registerPluginSubagentRequesterLineageCase() {
 
       await registerPluginSubagentRunFromGateway({
         assertCurrent: () => sessionEntry,
-        cfg: {
-          session: { mainKey: "main", scope: "per-sender" },
-          agents: {
-            entries: { main: {}, work: {} },
-          },
-        },
         runId: "plugin-subagent-current-requester",
         childSessionKey,
         childAgentId: "work",
@@ -49,7 +43,7 @@ export function registerPluginSubagentRequesterLineageCase() {
       );
       expectRecordFields(run, {
         childSessionIdentity: { sessionId: sessionEntry.sessionId },
-        controllerSessionKey: "agent:work:main",
+        controllerSessionKey: requester.sessionKey,
         requesterSessionKey: requester.sessionKey,
         requesterAgentId: "main",
         requesterDisplayKey: requester.sessionKey,
@@ -69,10 +63,6 @@ export function registerPluginSubagentFollowupAdoptionCase() {
         const childSessionKey = "agent:work:subagent:plugin-yield-mixed-delivery";
         const sessionEntry = { sessionId: "plugin-yield-session", updatedAt: 1 };
         const originalRequester = "agent:main:telegram:direct:777";
-        const cfg = {
-          session: { mainKey: "main", scope: "per-sender" as const },
-          agents: { entries: { main: {}, work: {} } },
-        };
         await seedPersistedSubagentRunForAgentTest({
           runId: "plugin-subagent-paused",
           childSessionKey,
@@ -90,7 +80,6 @@ export function registerPluginSubagentFollowupAdoptionCase() {
         // owner, so it becomes the newest row for this session.
         await registerPluginSubagentRunFromGateway({
           assertCurrent: () => sessionEntry,
-          cfg,
           runId: "plugin-subagent-sibling",
           childSessionKey,
           childAgentId: "work",
@@ -106,7 +95,6 @@ export function registerPluginSubagentFollowupAdoptionCase() {
 
         await registerPluginSubagentRunFromGateway({
           assertCurrent: () => sessionEntry,
-          cfg,
           runId: "plugin-subagent-default-followup",
           childSessionKey,
           childAgentId: "work",

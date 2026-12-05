@@ -5,6 +5,7 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src
 import { withinTest } from "../../../test/helpers/promise.js";
 import * as events from "../../auto-reply/reply/session-event-handoff.js";
 import {
+  buildEventToolRunContext,
   configureEventState,
   openEventToolHost,
   runEventFixture,
@@ -52,7 +53,6 @@ import {
 } from "../admitted-run-context.js";
 import { wrapToolWithAbortSignal } from "../agent-tools.abort.js";
 import { SESSIONS_YIELD_ABORT_REASON } from "../embedded-agent-runner/run/attempt-sessions-yield.js";
-import { buildEmbeddedAttemptToolRunContext } from "../embedded-agent-runner/run/attempt-tool-run-context.js";
 import { runEmbeddedAgent } from "../embedded-agent.js";
 import { createAgentHarnessHostCapabilities } from "../harness/host-capability.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../harness/tool-authority.runtime.js";
@@ -509,13 +509,7 @@ it.for([
               host.capabilities.createToolSurfaceAsync,
               "tool surface",
             )({
-              ...buildEmbeddedAttemptToolRunContext({
-                ...params,
-                model:
-                  params.provider && params.model
-                    ? { provider: params.provider, id: params.model }
-                    : undefined,
-              }),
+              ...buildEventToolRunContext(params),
               config: params.config,
               agentId: params.agentId,
               sessionId: params.sessionId,

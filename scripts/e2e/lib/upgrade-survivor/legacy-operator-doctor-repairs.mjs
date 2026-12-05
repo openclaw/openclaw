@@ -10,6 +10,7 @@ const enabled = () =>
   ["2026.9.33", "2026.9.34"].includes(process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION);
 const stateDir = () => process.env.OPENCLAW_STATE_DIR;
 const source = () => path.join(stateDir(), "agents/main/agent/openclaw-agent.sqlite");
+const stoppedOutcome = JSON.stringify({ status: "error", reason: "cancelled", stopReason: "rpc" });
 const marker = () => path.join(stateDir(), "agents/main/agent/auth-state.json");
 const evidence = () =>
   path.join(
@@ -86,6 +87,11 @@ function seedLegacyOperatorDoctorRepairs() {
       .prepare("SELECT session_key, entry_json FROM session_nodes WHERE current_session_id = ?")
       .get("legacy-operator-baseline");
     assert(row, "published baseline turn did not create a session");
+    db.prepare(
+      `INSERT INTO session_input_completions
+       (session_key, session_id, idempotency_key, run_id, request_hash, outcome_json, succeeded, completed_at)
+       VALUES (?, 'legacy-operator-baseline', 'stopped-input', 'stopped-run', 'stopped-hash', ?, 0, 1)`,
+    ).run(row.session_key, stoppedOutcome);
     const entry = JSON.parse(row.entry_json);
     for (const key of ["label", "displayName", "subject", "groupChannel", "space"]) {
       delete entry[key];
@@ -117,6 +123,15 @@ function assertLegacyOperatorDoctorRepairs() {
       .prepare("SELECT entry_json FROM session_nodes WHERE session_key = ?")
       .get(before.sessionKey);
     const entry = JSON.parse(row.entry_json);
+    assert.equal(
+      db
+        .prepare(
+          "SELECT outcome_json FROM session_input_completions WHERE session_key = ? AND session_id = 'legacy-operator-baseline' AND idempotency_key = 'stopped-input'",
+        )
+        .get(before.sessionKey)?.outcome_json,
+      stoppedOutcome,
+      "Published update lost the operator Stop result",
+    );
     assert.equal(entry.displayName, "Reply with exactly OPENCLAW_E2E_LEGACY_OPERATOR_BASELINE.");
     delete entry.displayName;
     assert.deepEqual(entry, before.entry, "title repair changed other session metadata");

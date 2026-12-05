@@ -377,6 +377,10 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   const outside = (event: Event) => {
     if (!ownsEvent(event)) {
       detailsFocus = undefined;
+      // Closing Details here would move the adjacent notice before its button receives the click.
+      if (event.target instanceof Element && event.target.closest(".app-toast-lane--top-right")) {
+        return;
+      }
       if (opened() && !props.mobileHost && !docked()) {
         panel.removeAttribute("data-instant");
         close();
@@ -584,7 +588,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
               }
             };
             if (typeof requestIdleCallback === "function") {
-              const id = requestIdleCallback(start);
+              const id = requestIdleCallback(start, { timeout: 1500 });
               return () => cancelIdleCallback(id);
             }
             const timer = setTimeout(start, 1500);

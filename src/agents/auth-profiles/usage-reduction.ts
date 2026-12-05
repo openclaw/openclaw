@@ -142,6 +142,7 @@ export type AuthProfileFailureReduction = {
   observedAt: number;
   reason: AuthProfileFailureReason;
   modelId?: string;
+  sharedRateLimit?: boolean;
   retryAfterMs?: number;
   whamResult: WhamCooldownProbeResult | null;
   probeEligible: boolean;
@@ -194,6 +195,17 @@ export function reduceAuthProfileFailure(
       ? reconcileWhamBlock(stored, currentWhamResult, now)
       : (stored ?? {});
   const computed = computeNextProfileUsageStats({ existing, now, reason, modelId, retryAfterMs });
+  // One model's reply cannot disprove an overlapping, explicitly shared provider floor.
+  const previous = existing.rateLimitReset;
+  if (
+    input.sharedRateLimit !== undefined &&
+    computed !== existing &&
+    computed.rateLimitReset?.model &&
+    (input.sharedRateLimit || (previous && !previous.model && previous.at > now)) &&
+    resolveUsageWindowUntil(now, retryAfterMs ?? 0) > now
+  ) {
+    return { ...computed, rateLimitReset: { at: computed.rateLimitReset.at } };
+  }
   return currentWhamResult
     ? applyWhamCooldownResult({ existing, computed, now, reason, whamResult: currentWhamResult })
     : computed;

@@ -36,6 +36,27 @@ const WORKER_BROWSER_RUNTIME_COMPOSITION = `export default {
     return createAttachedBrowserToolRuntime(params);
   }
 };`;
+const QUICKJS_UNUSED_IMPORTS = [
+  'import { readFile } from "node:fs/promises";\n',
+  'import { createRequire } from "node:module";\n',
+  "  createPluginRuntimeProcessEntrypoint,\n  resolveRuntimeWorkerUrl,\n",
+] as const;
+const QUICKJS_WASM_LOADER = `  const resolve = createRequire(import.meta.url).resolve;
+  const sourceExecution = /\\.[cm]?ts$/u.test(new URL(import.meta.url).pathname);
+  const compile = async (asset: string, sourceSpecifier: string) => {
+    // Packaged JavaScript includes the engine; its WASM assets belong to the plugin.
+    const binary = sourceExecution
+      ? resolve(sourceSpecifier)
+      : new URL(\`../assets/\${asset}\`, codeModeWorkerUrl());
+    return WebAssembly.compile(await readFile(binary));
+  };
+  const [wasmModule, encoding] = await Promise.all([
+    compile("quickjs.wasm", "quickjs-wasi/quickjs.wasm"),
+    compile("encoding.so", "quickjs-wasi/encoding.so"),
+  ])`;
+const QUICKJS_WORKER_URL = `  return resolveRuntimeWorkerUrl(
+    createPluginRuntimeProcessEntrypoint("quickJsCodeMode", import.meta.url),
+  );`;
 const WORKER_PLAYWRIGHT_RUNTIME = `import * as playwrightCore from "playwright-core";
 import { getUserAgent } from "playwright-core/lib/coreBundle";
 export function getPlaywrightCore() { return playwrightCore; }
@@ -69,6 +90,11 @@ const FS_SAFE_NATIVE_BATCH = `    if (options.native) {
         };
     }`;
 
+function resolveQuickJsWasiAsset(rootDir: string, specifier: string): string {
+  const require = createRequire(path.resolve(rootDir, "extensions/code-mode-quickjs/package.json"));
+  return fs.realpathSync(require.resolve(specifier));
+}
+
 export function resolveWorkerDeployGeneratorInputs(rootDir = process.cwd()) {
   const playwrightRoot = fs.realpathSync(path.resolve(rootDir, "node_modules/playwright-core"));
   return [
@@ -82,6 +108,9 @@ export function resolveWorkerDeployGeneratorInputs(rootDir = process.cwd()) {
     ),
     resolveFsSafePackageManifest(rootDir),
     path.join(rootDir, "pnpm-lock.yaml"),
+    path.join(rootDir, "extensions/code-mode-quickjs/openclaw.plugin.json"),
+    resolveQuickJsWasiAsset(rootDir, "quickjs-wasi/quickjs.wasm"),
+    resolveQuickJsWasiAsset(rootDir, "quickjs-wasi/encoding.so"),
   ] as const;
 }
 
@@ -125,6 +154,12 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
   const browserRuntimeBridgePath = fs.realpathSync(
     path.resolve("src/worker/worker-deploy-browser-runtime.ts"),
   );
+  const codeModeExecutorPath = fs.realpathSync(
+    path.resolve(rootDir, "src/plugins/code-mode-executor.ts"),
+  );
+  const quickJsExecutorPath = fs.realpathSync(
+    path.resolve(rootDir, "extensions/code-mode-quickjs/src/executor.ts"),
+  );
   const facadeRuntimePath = fs.realpathSync(path.resolve("src/plugin-sdk/facade-runtime.ts"));
   const playwrightRuntimePath = fs.realpathSync(
     path.resolve("extensions/browser/src/browser/playwright-core.runtime.ts"),
@@ -153,8 +188,12 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
   const fsSafeWatchWorkerPath = fs.realpathSync(
     path.join(path.dirname(fsSafeWatchIoPath), "watch-io-worker.js"),
   );
+  const generatorInputs = resolveWorkerDeployGeneratorInputs(rootDir);
   const [packageJsonPath, browsersJsonPath, , treeSitterWasmPath, bashWasmPath, photonWasmPath] =
-    resolveWorkerDeployGeneratorInputs(rootDir);
+    generatorInputs;
+  const quickJsManifestPath = generatorInputs[8];
+  const quickJsWasmPath = generatorInputs[9];
+  const quickJsEncodingPath = generatorInputs[10];
   const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as {
     name: string;
     version: string;
@@ -179,6 +218,7 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
       fsSafeAssets.buildStart.call(this);
       const manifest = resolveFsSafePackageManifest(rootDir);
       this.addWatchFile(path.join(rootDir, "pnpm-lock.yaml"));
+      this.addWatchFile(quickJsManifestPath);
       nativeAssets = await prepareWorkerDarwinNativeAssets(rootDir, manifest);
       for (const asset of nativeAssets) {
         this.emitFile({
@@ -222,6 +262,8 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
         fsSafeWatchWorkerPath,
         sealedBootstrapPath,
         browserRuntimeBridgePath,
+        codeModeExecutorPath,
+        quickJsExecutorPath,
         fsSafeWatchIoPath,
         fsSafeWindowsSecurityPath,
         facadeRuntimePath,
@@ -287,6 +329,54 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
             );
           }
           return WORKER_BROWSER_RUNTIME_COMPOSITION;
+        }
+        if (resolvedId === codeModeExecutorPath) {
+          // The Gateway admits the bundled owner before projecting the worker's tool surface.
+          return `import type { CodeModeExecutor } from "../agents/code-mode-executor-types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isManifestPluginOwnerAllowedByControlPlanePolicy } from "./manifest-control-plane-policy.js";
+const plugin = { ...${fs.readFileSync(quickJsManifestPath, "utf8")}, origin: "bundled" as const };
+export function resolvePluginCodeModeExecutor(
+  executorId: CodeModeExecutor["id"], config?: OpenClawConfig,
+  _options?: { portableWorker?: boolean },
+): CodeModeExecutor {
+  if (!plugin.contracts.codeModeExecutors.includes(executorId) ||
+    !isManifestPluginOwnerAllowedByControlPlanePolicy({ plugin, config, allowRestrictiveAllowlistBypass: true })) {
+    throw new Error(\`Code Mode executor "\${executorId}" is unavailable or disabled. Enable its plugin or select another executor.\`);
+  }
+  return {
+    id: executorId,
+    async execute(input, options) {
+      const { codeModeExecutor } = await import("../../extensions/code-mode-quickjs/code-mode-executor-api.js");
+      return codeModeExecutor.execute(input, options);
+    },
+  };
+}`;
+        }
+        if (resolvedId === quickJsExecutorPath) {
+          if (
+            [...QUICKJS_UNUSED_IMPORTS, QUICKJS_WASM_LOADER, QUICKJS_WORKER_URL].some(
+              (fragment) => code.split(fragment).length !== 2,
+            )
+          ) {
+            this.error("QuickJS executor bootstrap changed; update the worker deploy transform");
+          }
+          let transformed = code;
+          for (const fragment of QUICKJS_UNUSED_IMPORTS) {
+            transformed = transformed.replace(fragment, "");
+          }
+          return transformed
+            .replace(
+              QUICKJS_WASM_LOADER,
+              `  const [wasmModule, encoding] = await Promise.all([
+    WebAssembly.compile(Buffer.from(${JSON.stringify(fs.readFileSync(quickJsWasmPath).toString("base64"))}, "base64")),
+    WebAssembly.compile(Buffer.from(${JSON.stringify(fs.readFileSync(quickJsEncodingPath).toString("base64"))}, "base64")),
+  ])`,
+            )
+            .replace(
+              QUICKJS_WORKER_URL,
+              '  return new URL("./code-mode-quickjs.worker.mjs", import.meta.url);',
+            );
         }
         if (resolvedId === fsSafeWatchIoPath) {
           if (code.split(FS_SAFE_WATCH_WORKER).length !== 2) {

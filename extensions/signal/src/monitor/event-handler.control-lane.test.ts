@@ -1,3 +1,5 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { GetReplyOptions, MsgContext } from "openclaw/plugin-sdk/reply-runtime";
@@ -103,18 +105,24 @@ function createHandler(debounceMs: number, config?: OpenClawConfig) {
   const dmPolicy = "allowlist";
   const allowFrom = ["+15550001111"];
   return createSignalEventHandler(
-    createBaseSignalEventHandlerDeps({
-      cfg: config ?? {
-        messages: { inbound: { debounceMs } },
-        channels: { signal: { dmPolicy, allowFrom } },
+    createBaseSignalEventHandlerDeps(
+      {
+        cfg: config ?? {
+          messages: { inbound: { debounceMs } },
+          channels: { signal: { dmPolicy, allowFrom } },
+        },
+        dmPolicy,
+        allowFrom,
+        historyLimit: 0,
+        runTrackedTask: (task) => {
+          pendingTasks.push(task());
+        },
       },
-      dmPolicy,
-      allowFrom,
-      historyLimit: 0,
-      runTrackedTask: (task) => {
-        pendingTasks.push(task());
-      },
-    }),
+      // Command classification reads the real context builder's fields.
+      createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }),
+    ),
   );
 }
 

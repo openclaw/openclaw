@@ -3,6 +3,7 @@
  * Records failures under the store lock, applies WHAM usage probes for Codex
  * subscription OAuth profiles, and exposes display helpers for unavailable profiles.
  */
+import { isDeepStrictEqual } from "node:util";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   asDateTimestampMs,
@@ -21,6 +22,9 @@ import {
 } from "../../plugin-sdk/provider-openai-chatgpt-auth.js";
 import { resolveProviderManagesOwnAvailability } from "../../plugins/provider-availability-policy.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
+import { fingerprintResolvedProviderAuth } from "../execution-auth-binding.js";
+import { hasSharedRateLimitEvidence } from "../failover/retry-evidence.js";
+import type { FailoverSignal } from "../failover/signal.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { readProviderJsonResponse } from "../provider-http-errors.js";
 import { resolveProviderRequestHeaders } from "../provider-request-config.js";
@@ -28,6 +32,7 @@ import { persistInlineAuthFailure } from "./inline-usage.js";
 import { isSettledOAuthRefreshFailure } from "./oauth-refresh-failure.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
+import { serializeAuthProfileCredential } from "./persisted-credential.js";
 import { preparePersonalAuthProfileUsage } from "./personal-usage.js";
 import { resolveAuthProfileDatabasePath } from "./sqlite.js";
 import { logDroppedAuthProfileBookkeeping } from "./state-observation.js";
@@ -57,6 +62,7 @@ import {
   isAuthCooldownBypassedForProvider,
   isBlockedWindowActiveForModel,
   isCooldownScopedToDifferentModel,
+  projectVerifiedModelCooldownRecovery,
   resolveInlineProviderApiKeyUsageId,
 } from "./usage-state.js";
 import {
@@ -111,6 +117,62 @@ async function updateOwnedAuthProfileUsage(
     store.usageStats = { ...store.usageStats, [profileId]: usage };
   }
   return updated;
+}
+
+/** Prepare a single pinned request without changing the owner's health until verified success. */
+export function prepareAuthProfileModelProbe(params: {
+  store: AuthProfileStore;
+  profileId: string;
+  modelId: string;
+  agentDir?: string;
+}) {
+  const { store, profileId, modelId, agentDir } = params;
+  const stats = store.usageStats?.[profileId];
+  const recovered = projectVerifiedModelCooldownRecovery(stats, modelId);
+  const profile = store.profiles[profileId];
+  const fingerprint = (apiKey?: string) =>
+    fingerprintResolvedProviderAuth({ mode: "token", source: profileId, apiKey });
+  const saved = fingerprint(
+    profile?.type === "oauth"
+      ? profile.access
+      : profile?.type === "token"
+        ? profile.token
+        : undefined,
+  );
+  const binding = {
+    matchesBearer: (sent: string) => saved !== undefined && fingerprint(sent) === saved,
+    async recordSharedLimit({ message, retryAfterMs }: FailoverSignal) {
+      if (retryAfterMs && hasSharedRateLimitEvidence(message)) {
+        await markAuthProfileFailure({ ...params, reason: "rate_limit", message, retryAfterMs });
+      }
+    },
+  };
+  if (!recovered || !profile) {
+    return { ...binding, authStore: store };
+  }
+  const credential = serializeAuthProfileCredential(profile);
+  return {
+    ...binding,
+    authStore: { ...store, usageStats: { ...store.usageStats, [profileId]: recovered } },
+    async settle() {
+      const updated = await updateOwnedAuthProfileUsage(store, profileId, {
+        agentDir,
+        updater(current) {
+          if (
+            !isDeepStrictEqual(current.profiles[profileId], credential) ||
+            !isDeepStrictEqual(current.usageStats?.[profileId], stats)
+          ) {
+            throw new Error("The checked account or its cooldown changed during the check.");
+          }
+          current.usageStats = { ...current.usageStats, [profileId]: recovered };
+          return true;
+        },
+      });
+      if (!updated) {
+        throw new Error("Could not save the checked account's recovery.");
+      }
+    },
+  };
 }
 
 const WHAM_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
@@ -496,6 +558,7 @@ export async function markAuthProfileFailure(params: {
   agentDir?: string;
   runId?: string;
   modelId?: string;
+  message?: string;
   retryAfterMs?: number;
 }): Promise<void> {
   const { store, profileId, reason, agentDir, modelId } = params;
@@ -533,6 +596,10 @@ export async function markAuthProfileFailure(params: {
         observedAt,
         reason,
         modelId,
+        sharedRateLimit:
+          reason === "rate_limit" && profile.provider === "anthropic"
+            ? hasSharedRateLimitEvidence(params.message)
+            : undefined,
         retryAfterMs: params.retryAfterMs,
         whamResult,
         probeEligible: shouldProbeWham,

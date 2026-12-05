@@ -6,15 +6,18 @@ import {
   loadOutboundMediaFromUrl,
   type OutboundMediaLoadOptions,
 } from "openclaw/plugin-sdk/outbound-media";
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
+import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveXAccount } from "./accounts.js";
 import { XAllowlistChangedError } from "./allowlist.js";
 import type { XApiClient, XPost } from "./api.js";
 import { getXApi } from "./client.js";
-import type { XSenderTier } from "./guest-policy.js";
+import { resolveXMentionSessionTier, type XSenderTier } from "./guest-policy.js";
 import { resolveXIngress } from "./ingress.js";
 import type { XMediaUploadParams } from "./media-api.js";
+import { readXReplyOutcome } from "./outcome.js";
 import { resolveXRecipient } from "./recipient.js";
 import { getXRuntime } from "./runtime.js";
 import { XBudgetExceededError } from "./spend.js";
@@ -188,6 +191,8 @@ export async function sendXDelivery(
     }) => Promise<void> | void;
     assertDirectAdapterHandoff?: () => void;
     sessionKey?: string | null;
+    /** Core-routed automatic reply, including queued and resumed mention turns. */
+    routedReply?: Pick<ReplyPayload, "isError" | "isStatusNotice">;
   },
 ) {
   const mediaUrls = [
@@ -225,6 +230,8 @@ export async function sendXDelivery(
   let account: ReturnType<typeof resolveXAccount>;
   let api: XApiClient;
   let mention: XPost;
+  let senderTier = params.senderTier;
+  let replyText = params.text;
   try {
     account = resolveXAccount(params.cfg, params.accountId ?? origin?.accountId);
     api = await getXApi(account.accountId, params.cfg);
@@ -257,6 +264,38 @@ export async function sendXDelivery(
         { cause: undefined, retryable: false },
       );
     }
+    const mentionTier =
+      params.routedReply && params.sessionKey
+        ? resolveXMentionSessionTier(
+            resolveAgentRoute({
+              cfg: params.cfg,
+              channel: "x",
+              accountId: account.accountId,
+              peer: { kind: "group", id: mention.conversation_id },
+            }).sessionKey,
+            params.sessionKey,
+            mention.id,
+          )
+        : undefined;
+    if (mentionTier) {
+      senderTier = mentionTier;
+      const reply = readXReplyOutcome(params.text);
+      if (
+        params.routedReply?.isError ||
+        (reply.outcome !== "success" && !params.routedReply?.isStatusNotice)
+      ) {
+        const reason = params.routedReply?.isError ? "error" : reply.outcome;
+        // Keep model text out of the separate failure-notice delivery path.
+        runtime.logging
+          .getChildLogger({ channel: "x", accountId: account.accountId })
+          .info(`reply withheld post=${mention.id} reason=${reason} route=none delivery=routed`);
+        throw new PlatformMessageNotDispatchedError(
+          "X reply withheld: only replies that declare success are posted.",
+          { cause: undefined, retryable: false },
+        );
+      }
+      replyText = reply.text;
+    }
   } catch (cause) {
     if (cause instanceof PlatformMessageNotDispatchedError) {
       throw cause;
@@ -288,7 +327,7 @@ export async function sendXDelivery(
     );
     if (
       !authorization.ingress.senderAccess.allowed ||
-      (params.senderTier && authorization.tier !== params.senderTier)
+      (senderTier && authorization.tier !== senderTier)
     ) {
       throw new PlatformMessageNotDispatchedError("X reply author is no longer allowed.", {
         cause: undefined,
@@ -380,10 +419,8 @@ export async function sendXDelivery(
     );
   }
   const logger = runtime.logging.getChildLogger({ channel: "x", accountId: account.accountId });
-  const replyText = params.text;
   const signature = account.config.replySignature;
-  const visibleWorkSessions =
-    params.senderTier === "guest" ? undefined : params.visibleWorkSessions;
+  const visibleWorkSessions = senderTier === "guest" ? undefined : params.visibleWorkSessions;
   const signal = params.signal;
   let chunks: string[];
   try {

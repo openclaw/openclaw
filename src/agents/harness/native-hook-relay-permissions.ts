@@ -21,7 +21,6 @@ import { callGatewayTool } from "../tools/gateway.js";
 import { formatNativeHookRelayApprovalPresentation } from "./native-hook-relay-approval-presentation.js";
 import {
   nativeHookRelayParamsWereRewritten,
-  normalizeNativeHookToolName,
   readCodexToolInput,
 } from "./native-hook-relay-codec.js";
 import type {
@@ -194,6 +193,7 @@ async function resolveNativeHookRelayPreToolUseApproval(
 export async function runNativeHookRelayPermissionRequest(params: {
   registration: NativeHookRelayRegistration;
   invocation: NativeHookRelayInvocation;
+  toolName: string;
 }): Promise<NativeHookRelayProcessResponse> {
   const mcpToolName = params.invocation.toolName?.startsWith("mcp__")
     ? params.invocation.toolName
@@ -209,11 +209,11 @@ export async function runNativeHookRelayPermissionRequest(params: {
     sessionId: params.registration.sessionId,
     ...(params.registration.sessionKey ? { sessionKey: params.registration.sessionKey } : {}),
     runId: params.registration.runId,
-    toolName: mcpToolName ?? normalizeNativeHookToolName(params.invocation.toolName),
+    toolName: mcpToolName ?? params.toolName,
     ...(params.invocation.toolUseId ? { toolCallId: params.invocation.toolUseId } : {}),
     ...(params.invocation.cwd ? { cwd: params.invocation.cwd } : {}),
     ...(params.invocation.model ? { model: params.invocation.model } : {}),
-    toolInput: readCodexToolInput(params.invocation.rawPayload),
+    toolInput: readCodexToolInput(params.invocation.rawPayload, params.toolName),
     ...(params.registration.signal ? { signal: params.registration.signal } : {}),
   };
   const mcpServerName = /^mcp__(.+?)__/.exec(request.toolName)?.[1];

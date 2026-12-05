@@ -667,7 +667,9 @@ App Actions availability depends on the device, Google Play Services version, an
 
 ## Notification forwarding
 
-Android can forward device notifications to the Gateway as `node.event` items. This is configured **on the device**, in the app's Settings sheet — not in Gateway/`openclaw.json` config.
+Turn on notification forwarding in **Settings > Notifications** on your phone. Unless the phone has a saved destination for this Gateway, alerts go to the main conversation of the system agent (`agents.defaults.systemAgent.agentId`). In a single-agent setup, that is your agent.
+
+In either filter mode, a forwarded notification can start an agent turn. Its title and preview may contain private information or instructions written by someone else, even from an app you trust. The agent can act on that text using tools available in the conversation. See [Prompt injection](/gateway/security/prompt-injection) for ways to limit that risk.
 
 | Setting                     | Description                                                                                                                                                                                            |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -675,7 +677,7 @@ Android can forward device notifications to the Gateway as `node.event` items. T
 | Package Filter              | **Allowlist** (only listed package IDs forwarded) or **Blocklist** (default: all packages except listed IDs). OpenClaw's own package is always excluded in Blocklist mode to prevent forwarding loops. |
 | Quiet Hours                 | Local HH:mm start/end window that suppresses forwarding. Disabled by default; defaults to `22:00`-`07:00` once enabled.                                                                                |
 | Max Events / Minute         | Per-device rate limit on forwarded notifications. Default 20.                                                                                                                                          |
-| Route Session Key           | Optional. Pins forwarded notification events into a specific session instead of the device's default notification route.                                                                               |
+| Send Alerts To              | Optional. Choose the thread that receives forwarded notifications. **Use Main Thread** sends them to the system agent's main thread again. Saved per Gateway.                                          |
 
 <Note>
 Notification forwarding requires the Android Notification Listener permission. The app prompts for this during setup.

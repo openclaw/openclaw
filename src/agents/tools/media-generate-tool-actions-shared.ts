@@ -184,6 +184,10 @@ export async function createMediaGenerateProviderListActionResult<
             kind: params.kind,
             provider,
             modes,
+            modesFromCapabilities:
+              params.kind === "video_generation"
+                ? (capabilities) => params.listModes({ ...provider, capabilities })
+                : undefined,
           }),
       };
     }),

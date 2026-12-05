@@ -1,5 +1,7 @@
-// Signal tests cover event handler.inbound context plugin behavior.
 import { expectChannelInboundContextContract as expectInboundContextContract } from "openclaw/plugin-sdk/channel-contract-testing";
+// Signal tests cover event handler.inbound context plugin behavior.
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import {
@@ -346,10 +348,16 @@ function createGroupAllowlistConfig(options: {
 
 function createTestHandler(overrides: Partial<SignalEventHandlerDeps> = {}): SignalHandler {
   return createSignalEventHandler(
-    createBaseSignalEventHandlerDeps({
-      historyLimit: 0,
-      ...overrides,
-    }),
+    createBaseSignalEventHandlerDeps(
+      {
+        historyLimit: 0,
+        ...overrides,
+      },
+      // These assertions cover the real inbound context contract.
+      createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }),
+    ),
   );
 }
 

@@ -8,14 +8,16 @@ import {
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
 import { splitShellArgs } from "../utils/shell-argv.js";
-import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { buildCommandPayloadArgvCandidates } from "./command-analysis/risks.js";
 import {
   CommandExplanationWorkLimitError,
   explainShellCommand,
 } from "./command-explainer/extract.js";
 import type { CommandExplanation } from "./command-explainer/types.js";
-import { isPathInside } from "./path-guards.js";
+import {
+  assertFsSafeFilesystemSuccess,
+  runFsSafeFilesystemTask,
+} from "./fs-safe-filesystem-worker.js";
 
 type UnsafeExecControlShellCommandKind =
   | "approve"
@@ -241,30 +243,32 @@ function expandSqliteDatabaseToken(token: string, stateDir: string): string | nu
   return expanded;
 }
 
-function targetsLiveStateSqliteDatabase(
-  argv: string[],
+async function targetsLiveStateSqliteDatabase(
+  argvCandidates: string[][],
   context: ExecControlShellCommandContext,
-): boolean {
+): Promise<boolean> {
   const stateDir = context.stateDir?.trim();
   if (!stateDir) {
     return false;
   }
   // External SQLite clients bypass OpenClaw's runtime/version guard and can join the live WAL.
-  // Resolve existing ancestors so an alias outside the state root cannot hide that ownership.
-  const canonicalStateDir = resolvePathViaExistingAncestorSync(stateDir);
-  return parseSqliteDatabaseTokens(argv).some((databaseToken) => {
+  const targets = argvCandidates.flatMap(parseSqliteDatabaseTokens).flatMap((databaseToken) => {
     const expandedTarget = expandSqliteDatabaseToken(databaseToken, stateDir);
     if (!expandedTarget) {
-      return false;
+      return [];
     }
-    const targetPath = path.isAbsolute(expandedTarget)
-      ? expandedTarget
-      : path.resolve(context.workdir ?? process.cwd(), expandedTarget);
-    const canonicalTarget = resolvePathViaExistingAncestorSync(targetPath);
-    return (
-      canonicalTarget === canonicalStateDir || isPathInside(canonicalStateDir, canonicalTarget)
-    );
+    return [
+      path.isAbsolute(expandedTarget)
+        ? expandedTarget
+        : path.resolve(context.workdir ?? process.cwd(), expandedTarget),
+    ];
   });
+  if (targets.length === 0) {
+    return false;
+  }
+  const reply = await runFsSafeFilesystemTask({ type: "exec-state-paths", stateDir, targets });
+  assertFsSafeFilesystemSuccess(reply);
+  return reply.inside;
 }
 
 export async function detectUnsafeExecControlShellCommand(
@@ -300,12 +304,9 @@ export async function detectUnsafeExecControlShellCommand(
       return "channel-login";
     }
   }
-  for (const candidateArgv of argvCandidates) {
-    if (targetsLiveStateSqliteDatabase(candidateArgv, context)) {
-      return "live-state-sqlite";
-    }
-  }
-  return null;
+  return (await targetsLiveStateSqliteDatabase(argvCandidates, context))
+    ? "live-state-sqlite"
+    : null;
 }
 
 function rejectIncompleteCommandAnalysis(

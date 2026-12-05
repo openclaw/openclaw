@@ -9,6 +9,7 @@ import type { StartupMigrationLease } from "../infra/startup-migration-checkpoin
 import { recordStartupMigrationWarnings } from "../infra/state-migrations.messages.js";
 import { RetiredStateFormatError } from "../infra/state-migrations.retired-files.js";
 import { assertNoRetiredRuntimeStateFiles } from "../infra/state-migrations.retired-runtime-files.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import {
   getPluginCache,
   getPluginMetadataSnapshotCache,
@@ -245,27 +246,18 @@ async function prepareStartupConfig(
         : HISTORICAL_WEBHOOK_CHANNELS.filter((id) => !Object.hasOwn(webhookCompletion ?? {}, id));
     if (pendingWebhookChannels.length) {
       const migration = await measureDoctorConfigPreflightStep("webhook-readiness", async () => {
-        const { applyPluginDoctorCompatibilityMigrations } =
-          await import("../plugins/doctor-contract-registry.js");
-        const { preparePluginDoctorContractModules } =
-          await import("../plugins/doctor-contract-preparation.js");
-        await preparePluginDoctorContractModules({
+        const contracts = await readPluginDoctorContracts({
           config: read.snapshot.sourceConfig,
           env,
           manifestRegistry: read.pluginMetadataSnapshot?.manifestRegistry,
           pluginIds: pendingWebhookChannels,
           historicalWebhookListeners: true,
-          surfaces: ["configRepair"],
+          surface: "configRepair",
           assertCurrent: assertLeaseCurrent,
         });
         assertLeaseCurrent();
         return withEngineStoreAdmission(() =>
-          applyPluginDoctorCompatibilityMigrations(read.snapshot.sourceConfig, {
-            config: read.snapshot.sourceConfig,
-            env,
-            manifestRegistry: read.pluginMetadataSnapshot?.manifestRegistry,
-            pluginIds: pendingWebhookChannels,
-            historicalWebhookListeners: true,
+          contracts.applyCompatibilityMigrations(read.snapshot.sourceConfig, {
             historicalWebhookCompletion: { marker: webhookCompletion },
             startup: true,
           }),

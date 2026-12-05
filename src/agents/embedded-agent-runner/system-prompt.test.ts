@@ -103,9 +103,9 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         tools: surface === "absent" ? [] : [message],
       });
 
-      expect(
-        prompt.includes("For explicit plugin/skill search/install or missing capability"),
-      ).toBe(surface === "available");
+      expect(prompt.includes("follow the ClawHub skill when available")).toBe(
+        surface === "available",
+      );
       expect(prompt.includes('message(action="send", clawhub={query:"capability"})')).toBe(
         surface === "available",
       );

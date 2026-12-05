@@ -176,7 +176,8 @@ native settings; per-account overrides may differ. Text-only surfaces keep the h
 
 <ParamField path="commands.bash" type="boolean" default="false">
   Enables `! <cmd>` to run host shell commands (`/bash <cmd>` alias). Requires
-  `tools.elevated` allowlists.
+  `tools.elevated` allowlists. Sessions that require a sandbox refuse every bash
+  command, including `!poll` and `!stop`.
 </ParamField>
 
 <ParamField path="commands.bashForegroundMs" type="number" default="2000">

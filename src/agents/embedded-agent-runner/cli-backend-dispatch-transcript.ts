@@ -15,6 +15,7 @@ import type { ToolResultMessage } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
+import { boundToolResult } from "./tool-result-bound.js";
 
 const log = createSubsystemLogger("agents/embedded-cli-dispatch");
 
@@ -76,11 +77,12 @@ export function createCliDispatchTranscriptRecorder(params: {
   // Attach a handler now; the FIFO reports acquisition failure with append failures.
   void selected.catch(() => {});
 
-  const enqueue = (build: () => AgentMessage) => {
+  const enqueue = (build: () => AgentMessage | Promise<AgentMessage>) => {
     tail = tail.then(async () => {
+      const message = await build();
       const append = () =>
         appendTranscriptMessage(scope, {
-          message: build(),
+          message,
           config: params.config,
           cwd: params.cwd,
         });
@@ -174,17 +176,24 @@ export function createCliDispatchTranscriptRecorder(params: {
         return;
       }
       turnTainted ||= hostResultTainted || event.resultContentSource !== undefined;
-      enqueue(() =>
+      // Later turns replay this row: bound it like a live result, with the full text in a file.
+      enqueue(async () =>
         withToolResultContentSource(
-          {
-            role: "toolResult",
-            toolCallId,
-            toolName: event.toolName,
-            content: normalizeToolResultContent(event.result),
-            details: asOptionalObjectRecord(asOptionalObjectRecord(event.result)?.details),
-            isError: event.isError === true,
-            timestamp: Date.now(),
-          },
+          await boundToolResult(
+            {
+              role: "toolResult",
+              toolCallId,
+              toolName: event.toolName,
+              content: normalizeToolResultContent(event.result),
+              details: asOptionalObjectRecord(asOptionalObjectRecord(event.result)?.details),
+              isError: event.isError === true,
+              timestamp: Date.now(),
+            } satisfies ToolResultMessage,
+            undefined,
+            params.agentId
+              ? { owner: { agentId: params.agentId, sessionId: params.sessionId } }
+              : undefined,
+          ),
           event.resultContentSource,
         ),
       );

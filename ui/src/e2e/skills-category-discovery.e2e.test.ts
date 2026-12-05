@@ -68,7 +68,9 @@ async function expectSearch(
   match: Record<string, unknown>,
   after?: number,
 ) {
-  expect((await gateway.waitForRequest("skills.search", { match, after })).params).toEqual(match);
+  expect(
+    (await gateway.waitForRequest("skills.search", { match, after, exactParams: true })).params,
+  ).toEqual(match);
 }
 const row = (page: Page, name: string) => page.getByRole("heading", { name, exact: true });
 
@@ -272,6 +274,8 @@ suite.define(() => {
         results: [atlas],
         nextCursor: "research:page-2",
       });
+      const next = { category: "research", limit: 20, cursor: "research:page-2" };
+      await gateway.deferNext("skills.search", next);
       await shelf(page, "Research").getByRole("button", { name: "View all", exact: true }).click();
       const category = { category: "research", limit: 20 };
       await expectSearch(gateway, category);
@@ -280,9 +284,7 @@ suite.define(() => {
       await capture(page, "research-skills", atlas.displayName);
 
       const more = button(page, "Load more");
-      const next = { ...category, cursor: "research:page-2" };
-      await gateway.deferNext("skills.search", next);
-      await more.click();
+      expect(await more.count()).toBe(0);
       await expectSearch(gateway, next);
       const failure = { code: "UNAVAILABLE", message: "Next page unavailable" };
       await gateway.rejectDeferred("skills.search", failure, { match: next });
@@ -295,6 +297,7 @@ suite.define(() => {
       await row(page, ledger.displayName).waitFor();
       expect(await row(page, atlas.displayName).isVisible()).toBe(true);
       expect(await more.count()).toBe(0);
+      await capture(page, "research-skills-filled", ledger.displayName);
       await page.getByRole("link", { name: "Open Source Ledger details", exact: true }).click();
       const detail = await gateway.waitForRequest("skills.detail");
       expect(detail.params).toEqual({ slug: ledger.installRef });

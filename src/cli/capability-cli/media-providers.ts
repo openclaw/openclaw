@@ -6,7 +6,6 @@ import {
 import { parseGenerationModelRef } from "../../../packages/media-generation-core/src/model-ref.js";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { providerHasGenericConfig } from "./shared.js";
 
 async function listRuntimeGenerationProviders(
   kind: "image" | "video" | "music",
@@ -89,19 +88,51 @@ export async function listGenerationProviders(
     });
 }
 
+/**
+ * Renders the runner's own attempt list: providers in the order it tries them, `available` when
+ * its readiness check passes, `selected` for the provider of the first usable attempt (none when
+ * that attempt is a local command).
+ */
 export async function listUnderstandingProviders(
   kind: "audio" | "video",
   cfg: OpenClawConfig,
   agentId: string,
 ) {
-  const { buildMediaUnderstandingRegistry } =
-    await import("../../media-understanding/provider-registry.js");
-  return [...buildMediaUnderstandingRegistry(undefined, cfg).values()]
+  const [
+    { buildMediaUnderstandingRegistry, getMediaUnderstandingProvider },
+    { listMediaUnderstandingAttempts },
+  ] = await Promise.all([
+    import("../../media-understanding/provider-registry.js"),
+    import("../../media-understanding/runner.js"),
+  ]);
+  const providerRegistry = buildMediaUnderstandingRegistry(undefined, cfg);
+  const usable = (
+    await listMediaUnderstandingAttempts({
+      cfg,
+      agentId,
+      agentDir: resolveAgentDir(cfg, agentId),
+      capability: kind,
+      providerRegistry,
+    })
+  )
+    .filter((attempt) => attempt.available)
+    .map(({ entry }) =>
+      entry.provider
+        ? getMediaUnderstandingProvider(entry.provider, providerRegistry)?.id
+        : undefined,
+    );
+  const order = [...new Set(usable.filter((id) => id !== undefined))];
+  const rank = (id: string) => {
+    const index = order.indexOf(id);
+    return index === -1 ? order.length : index;
+  };
+  return [...providerRegistry.values()]
     .filter((provider) => provider.capabilities?.includes(kind))
+    .toSorted((a, b) => rank(a.id) - rank(b.id))
     .map((provider) => ({
-      available: true,
-      configured: providerHasGenericConfig({ cfg, providerId: provider.id, agentId }),
-      selected: false,
+      available: order.includes(provider.id),
+      configured: order.includes(provider.id),
+      selected: usable[0] === provider.id,
       id: provider.id,
       capabilities: provider.capabilities,
       defaultModels: provider.defaultModels,

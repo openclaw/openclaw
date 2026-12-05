@@ -58,7 +58,8 @@ struct StaleGatewayServiceReplacement {
 
     static func detect(
         previous: GatewayLaunchAgentManager.InstalledServiceCLI?,
-        bundle: Bundle = .main, profile: AppProfile = .current) async -> Self?
+        bundle: Bundle = .main,
+        profile: AppProfile = .current) async -> Self?
     {
         let app = AppStateStore.shared
         let hostsLocalGateway = app.hostsLocalGatewayWithRemotePrimary

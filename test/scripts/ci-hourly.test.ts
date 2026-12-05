@@ -145,9 +145,10 @@ describe("hourly main CI admission", () => {
       step.run?.includes("ui:check-performance"),
     );
     const baseSha = "a".repeat(40);
-    const command = 'pnpm() { echo "$*"; [[ "$1" != ui:check-performance ]]; }\n' + check.run;
+    const command =
+      'pnpm() { echo "$*"; [[ "${OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS:-}" != 1 ]]; }\n' + check.run;
     for (const [event, calls, status] of [
-      ["schedule", ["ui:build", "ui:check-performance"], 1],
+      ["schedule", ["ui:build"], 1],
       ["pull_request", [`ui:check-performance:base ${baseSha}`], 0],
     ] as const) {
       const result = runWorkflowShellScript(command, {

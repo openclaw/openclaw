@@ -29,7 +29,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")("CDP network m
     try {
       const page = context.pages()[0]!;
       const targetId = await readTargetId(page);
-      await getPageForTargetId({ cdpUrl, targetId });
+      await getPageForTargetId({ cdpPolicy: {}, cdpUrl, targetId });
       await page.goto(`http://127.0.0.1:${port}/`);
       await page.evaluate(
         () =>
@@ -48,7 +48,11 @@ describe.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")("CDP network m
       await page.goto(`http://127.0.0.1:${port}/empty`).catch(() => {});
       await expect
         .poll(async () => {
-          const { requests } = await getNetworkRequestsViaPlaywright({ cdpUrl, targetId });
+          const { requests } = await getNetworkRequestsViaPlaywright({
+            cdpPolicy: {},
+            cdpUrl,
+            targetId,
+          });
           return requests
             .filter(
               (request) => request.url.endsWith("/worker-post") || request.url.endsWith("/empty"),

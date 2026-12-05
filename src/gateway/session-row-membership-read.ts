@@ -21,6 +21,7 @@ import {
 } from "../infra/sqlite-worker-identity.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
+import { readSessionMemberProfile } from "./session-member-profile.js";
 import type { createSessionMembershipProjection } from "./session-membership-projection.js";
 import { withReadySessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
 import { readSessionRowEntry as readStoredSessionRowEntry } from "./session-row-projection-materialize.js";
@@ -237,9 +238,12 @@ export function createSessionRowMembershipReadAccess(params: {
       }
       return { status: "ready" as const, target };
     },
-    memberAccess: membership.access,
+    memberAccess: (storePath: string, key: string, identity: string) =>
+      readSessionMemberProfile(identity, membership.membership(storePath, key), (id) =>
+        membership.access(storePath, key, id),
+      ).access,
     hasMembership: (storePath: string, key: string, identity: string) =>
-      membership.membership(storePath, key)?.includes(identity) ?? false,
+      readSessionMemberProfile(identity, membership.membership(storePath, key)).present,
     needsExactMembershipPreparation(
       this: void,
       queries: (config: OpenClawConfig) => readonly records.Lookup[],

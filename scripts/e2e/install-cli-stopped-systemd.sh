@@ -9,8 +9,14 @@ field() { systemctl --user show "$unit" --property="$1" --value; }
 if [[ $(id -un) != openclaw-e2e || -e "$HOME/.openclaw" || $(field LoadState) != not-found ]]; then
   echo 'Expected a fresh disposable openclaw-e2e account with no Gateway.' >&2; exit 1
 fi
-reinstall() { bash "$installer" --no-onboard --version "$pkg"; }
-reinstall
+install=(bash "$installer" --no-onboard)
+if [[ ${installer##*/} == install.sh ]]; then
+  export npm_config_prefix="$HOME/.local" PATH="$HOME/.local/bin:$PATH"
+  claw="$HOME/.local/bin/openclaw"
+  install=(setsid --wait bash "$installer")
+fi
+reinstall() { "${install[@]}" --version "${1:-$pkg}" </dev/null; }
+reinstall "${3:-$pkg}"
 "$claw" config set gateway.mode local
 "$claw" gateway install --force --port 28789
 "$claw" gateway start

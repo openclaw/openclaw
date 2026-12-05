@@ -617,11 +617,12 @@ export const captureOpenClawStateIntegrityAdmission = asyncResources.integrity;
 export function publishOpenClawStateDatabaseWorkerAdmission(
   admission: OpenClawStateDatabaseReadAdmission,
   preparedIdentity?: DatabasePathIdentity,
+  createdIdentity?: DatabasePathIdentity,
 ): void {
   if (preparedIdentity) {
     admission.assertCurrent();
   }
-  asyncResources.publish(admission.databasePath, preparedIdentity);
+  asyncResources.publish(admission.databasePath, preparedIdentity, createdIdentity);
   admission.assertCurrent();
   observeSqliteDatabaseAdmissionLocation(admission.databasePath, admission.identity);
 }

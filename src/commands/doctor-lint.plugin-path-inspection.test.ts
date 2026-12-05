@@ -81,9 +81,9 @@ function writePlugin(
   writeFixtureJsonSync(path.join(directory, "openclaw.plugin.json"), manifest);
   fs.writeFileSync(path.join(directory, "index.js"), source);
 }
-function expectUninspectedConfig(config: OpenClawConfig) {
+async function expectUninspectedConfig(config: OpenClawConfig) {
   expect(maybeRepairStalePluginConfig(config).config).toEqual(config);
-  expect(maybeRepairInvalidPluginConfig(config).config).toEqual(config);
+  expect((await maybeRepairInvalidPluginConfig(config)).config).toEqual(config);
   expect(applyPluginAutoEnable({ config }).config).toEqual(config);
 }
 function expectIncludes(values: unknown[], fields: object) {
@@ -278,7 +278,7 @@ it.each(pathFailures)("preserves custom settings through a %s load path", async 
           source: missingPath,
           ...failure,
         });
-        expectUninspectedConfig(config);
+        await expectUninspectedConfig(config);
         expect(repairStaleAgentModelRefs(config).config).toEqual(config);
         const reportText = await lintFinalConfig();
         const report = parseUpdateDoctorLintReport(reportText);

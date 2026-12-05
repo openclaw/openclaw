@@ -179,6 +179,18 @@ export function resolveUsageCostTranscriptSourcePath(
     : resolveSessionArchiveReadPath(source.sourcePath, source.stats);
 }
 
+/** Whether retained transcript files beside the store count toward usage since `minMtimeMs`. */
+export async function hasUsageCountedTranscriptFiles(
+  agentId: string,
+  params: { minMtimeMs: number; storePath: string } & UsageCostCollectionAccess,
+): Promise<boolean> {
+  const files = await listUsageCountedTranscriptFileSources(normalizeAgentId(agentId), {
+    ...params,
+    sessionsDir: resolveSessionArtifactDirectory(params.storePath),
+  });
+  return files.length > 0;
+}
+
 /** Discovery reads identities and mutation times; only refresh expands selected statistics. */
 export async function listUsageCountedTranscriptSources(
   agentId: string,

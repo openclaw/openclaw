@@ -98,7 +98,7 @@ suite.define(() => {
           const messages = historyMessages.slice();
           if (activity) {
             const sourceSessionKey = "agent:main:activity-source";
-            // A multi-update disclosure centers its row before scrolling to the chosen bubble.
+            // A group of previews centers its row before scrolling to the chosen bubble.
             for (let seq = 24; seq <= (moving ? 29 : 24); seq++) {
               messages[seq - 1] = chatMessage(
                 "assistant",
@@ -108,6 +108,7 @@ suite.define(() => {
                   provenance: {
                     kind: "inter_session",
                     sourceTool: "sessions_send",
+                    sourceSummary: `Verification update ${seq}`,
                     sourceSessionKey,
                   },
                   senderSession: {
@@ -193,10 +194,12 @@ suite.define(() => {
           }
           await search.waitFor({ state: "hidden" });
           await waitForTranscriptScrollIdle(thread);
-          const restored = activity
-            ? thread.locator(".chat-session-activity:not([open]) summary")
-            : selected;
-          await browserExpect(restored).toBeInViewport();
+          if (activity) {
+            await browserExpect(selected.getByRole("button", { expanded: false })).toBeVisible();
+          }
+          await browserExpect(
+            activity ? selected.getByText("Verification update 24", { exact: true }) : selected,
+          ).toBeInViewport();
         },
       );
     },

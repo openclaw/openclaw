@@ -11,6 +11,7 @@ import { resolveToolSearchConfig, type ToolSearchToolContext } from "../agents/t
 import { jsonResult, type AnyAgentTool } from "../agents/tools/common.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
+import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 function completed(value: unknown): CodeModeHeadlessResult {
@@ -159,3 +160,26 @@ it("keeps concurrent invocations independent while sharing prepared tools", asyn
     await Promise.all([first, second]);
   }
 });
+
+it.each([undefined, "required"] as const)(
+  "runs scripts of a child whose parent sandbox is %s only off the host",
+  async (sandbox) => {
+    const { runtime, prepare, input } = fixture(async () => jsonResult("ran"));
+    const occurrence = {
+      ...TEST_SCHEDULED_OCCURRENCE,
+      childParent: { ...(sandbox ? { sandbox } : {}), assertCurrent() {} },
+    };
+    for (const run of [runtime.executePayload, runtime.evaluateTrigger]) {
+      const result = await run({ ...input, occurrence });
+      if (sandbox) {
+        expect(result).toMatchObject({
+          kind: "error",
+          error: expect.stringContaining("restricted environment"),
+        });
+      } else {
+        expect(result.kind).not.toBe("error");
+      }
+    }
+    expect(prepare).toHaveBeenCalledTimes(sandbox ? 0 : 1);
+  },
+);

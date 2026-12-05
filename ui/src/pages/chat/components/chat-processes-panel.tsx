@@ -345,7 +345,7 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
                     presentation="desktop"
                     icon={<Icon name="terminal" />}
                     heading={t("chat.processesPanel.noOutputTitle")}
-                    description={t("chat.processesPanel.noOutput")}
+                    description=""
                   />
                 </div>
               }

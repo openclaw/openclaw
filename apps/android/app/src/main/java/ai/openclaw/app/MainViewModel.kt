@@ -935,6 +935,10 @@ class MainViewModel internal constructor(
 
   fun setNotificationForwardingPackages(packages: List<String>): Unit = ensureRuntime().setNotificationForwardingPackages(packages)
 
+  fun notificationForwardingSessionKey(): String? = ensureRuntime().notificationForwardingSessionKey()
+
+  fun setNotificationForwardingSessionKey(value: String?): Unit = ensureRuntime().setNotificationForwardingSessionKey(value)
+
   fun setNotificationForwardingQuietHours(
     enabled: Boolean,
     start: String,

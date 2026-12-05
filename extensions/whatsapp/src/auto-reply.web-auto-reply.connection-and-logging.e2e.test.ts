@@ -1,10 +1,13 @@
-import "./test-helpers.js";
 import assert from "node:assert/strict";
+import "./test-helpers.js";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as waitForLogTick } from "node:timers/promises";
-import { formatEnvelopeTimestamp } from "openclaw/plugin-sdk/channel-test-helpers";
+import {
+  createPluginRuntimeMock,
+  formatEnvelopeTimestamp,
+} from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { extractErrorCode, toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { getChildLogger, setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
@@ -181,7 +184,7 @@ async function openOnce(
     resolver,
     undefined,
     undefined,
-    tuning,
+    { channelRuntime: createPluginRuntimeMock().channel, ...tuning },
   );
   return capture.getLastOptions();
 }

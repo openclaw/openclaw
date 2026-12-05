@@ -246,13 +246,34 @@ const catalog = {
       empty: "No people found",
       truncated: "Keep typing to find more people.",
       online: "Online",
+      invitePending: "Invited · pending",
+      inviteNew: "Invite someone new…",
+      inviteTitle: "Invite someone new",
+      inviteBody:
+        "They get a link to join this claw. Once you approve them, they see this conversation and your mention.",
+      inviteOwnerOnly: "Only an owner browser can invite people. Use an approved owner browser.",
+      inviteEmail: "Email address to invite",
+      inviteEmailPlaceholder: "name@example.com",
+      inviteCreate: "Create invite link",
+      inviteConfirmAdmin: "Invite as administrator",
+      inviteExistingMember:
+        "{name} is already a member of this claw. Close this and mention them from the list instead, or create a new link anyway.",
+      inviteAnyway: "Create a new link anyway",
+      inviteCreated: "Invite link for {email}",
+      inviteCopy: "Copy link",
+      inviteShare:
+        "Send this link privately. Anyone with it can request access, but only you can approve them. It expires in 7 days.",
+      inviteMention: "Mention them",
+      inviteNotMentionable:
+        "The invite is ready, but they can't be mentioned in this conversation. Their role or this conversation doesn't allow invited people.",
       unavailable: "Could not load people. Try again.",
       accessDenied: "Mention access denied. Sign in or contact an admin.",
       profileUnavailable: "Profile unverified. Reconnect or contact an admin.",
       rejected: "Mention search rejected. Check access or use another session.",
       limit: "You can mention up to 10 people per message.",
       selectedLabel: "Notify or invite",
-      invite: "Guest invitations require the session creator or an admin.",
+      invite:
+        "Mentioned people are notified when you send. If you created this session or are an admin, mentioning someone outside it invites them.",
       remove: "Remove mention",
       restoreFailed:
         "Mention selection could not be restored. Edit this message and select its recipients again.",

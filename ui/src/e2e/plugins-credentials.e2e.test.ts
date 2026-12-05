@@ -120,6 +120,14 @@ suite.define(() => {
             },
           });
           await page.goto(`${suite.server.baseUrl}settings/plugins/workboard?view=settings`);
+          if (readOnly) {
+            // A read-scope config.get carries no plugin config, so no credential form of defaults.
+            await page.getByText("These settings are managed by Gateway operators.").waitFor();
+            expect(await page.locator("openclaw-plugin-settings-editor").count()).toBe(0);
+            expect(await gateway.getRequests("plugins.credentials.inspect")).toHaveLength(0);
+            expect(await gateway.getRequests("config.set")).toHaveLength(0);
+            return;
+          }
           await page.locator("openclaw-plugin-settings-editor").waitFor();
           if (missing) {
             const input = page.getByLabel("Search API key", { exact: true });
@@ -176,12 +184,6 @@ suite.define(() => {
           expect(await page.locator('input[aria-label$="Search mode"]').inputValue()).toBe("web");
           expect(await reference.count()).toBe(1);
           expect(await page.locator("body").textContent()).not.toContain(REDACTED_SENTINEL);
-          if (readOnly) {
-            expect(await reference.isDisabled()).toBe(true);
-            expect(await gateway.getRequests("plugins.credentials.inspect")).toHaveLength(0);
-            expect(await gateway.getRequests("config.set")).toHaveLength(0);
-            return;
-          }
           await expect.poll(() => reference.isEnabled()).toBe(true);
           await reference.click();
           await page

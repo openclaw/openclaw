@@ -298,7 +298,7 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
     },
     postStartCheck: async ({ fail, warnings }) => {
       const { deadlineMs } = resolveGatewayStartupTiming();
-      const port = expectedPort ?? context.port;
+      const { port } = context;
       const deadlineAt = performance.now() + deadlineMs;
       const attempts = Math.ceil(deadlineMs / DEFAULT_RESTART_HEALTH_DELAY_MS);
       const healthDeadline = createGatewayRestartDeadline({

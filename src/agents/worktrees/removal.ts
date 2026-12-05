@@ -95,6 +95,8 @@ export type RemoveWorktreeParams = Pick<CreateManagedWorktreeParams, "signal" | 
   rollbackGuard?: () => void;
   runEndCleanup?: ManagedWorktreeRunEndCleanup;
   withOwnerMutation?: WorktreeCleanupMutation;
+  /** Signals the acknowledged removal before resource cleanup finishes. */
+  onRemovalRecorded?: () => void;
 };
 
 export async function removeManagedWorktreeWithAllocation(
@@ -465,6 +467,7 @@ async function removeSettledManagedWorktree(
         });
       await (withOwnerMutation ? withOwnerMutation(publish, { settle: true }) : publish());
       exactFinalized = true;
+      params.onRemovalRecorded?.();
       try {
         if (deletionOptions) {
           await finalizeGit(record.repoRoot, ["branch", "-d", "--", record.branch], {

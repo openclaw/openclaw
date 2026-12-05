@@ -1117,6 +1117,7 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
             "client-state-watch-message-legacy-receipts-v1",
             "client-state-outbox-queue-mode-v10",
             "client-state-composer-drafts-v11",
+            "client-state-outbox-reply-v12",
         ])
     }
 }
@@ -1209,6 +1210,40 @@ final class ClientDatabaseLegacyImportTests: TemporaryDatabaseTestSuite, @unchec
             try ["composer_drafts", "composer_draft_attachments"].filter { try db.tableExists($0) }
         }
         #expect(draftTables == ["composer_drafts", "composer_draft_attachments"])
+    }
+
+    @Test func `v11 upgrade keeps queued quoted replies and composer drafts`() async throws {
+        let stateURL = directory.appendingPathComponent(OpenClawClientDatabases.clientStateFilename)
+        let legacy = try DatabaseQueue(path: stateURL.path)
+        var migrator = DatabaseMigrator()
+        OpenClawClientDatabases.registerClientStateMigrationsV1ThroughV5(&migrator)
+        OpenClawClientDatabases.registerClientStateMigrationsV6ThroughV8(&migrator)
+        OpenClawClientDatabases.registerWatchMessageJournalMigration(&migrator)
+        OpenClawClientDatabases.registerOutboxQueueModeMigration(&migrator)
+        OpenClawClientDatabases.registerComposerDraftsMigration(&migrator)
+        try migrator.migrate(legacy)
+        let quoted = "> **main:** 1. Seed\n\nI will start today."
+        try await legacy.write { db in
+            try db.execute(sql: """
+            INSERT INTO outbox_commands(
+                gateway_id, client_uuid, session_key, delivery_session_key, routing_contract,
+                agent_id, text, thinking, created_at, status, queue_mode
+            ) VALUES ('gw-a', 'v11-reply', 'main', 'agent:main:main', 'per-sender|main|main',
+                'main', ?, 'off', ?, 'queued', 'followup')
+            """, arguments: [quoted, Date().timeIntervalSince1970])
+            try db.execute(sql: """
+            INSERT INTO composer_drafts(gateway_id, draft_key, text, revision, updated_at)
+            VALUES ('gw-a', 'agent:main:main', 'half typed', 3, 1)
+            """)
+        }
+        try legacy.close()
+
+        let upgraded = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? upgraded.close() }
+        let store = upgraded.store(gatewayID: "gw-a")
+        let command = try #require(await store.loadCommands().first)
+        #expect(command.text == quoted && command.queueMode == .followup && command.replyToId == nil)
+        #expect(await store.loadComposerDraft(key: "agent:main:main")?.text == "half typed")
     }
 
     @Test func `legacy v1 cache is discarded`() async throws {

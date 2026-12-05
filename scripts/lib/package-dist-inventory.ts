@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { listDirectoryTreeStrict } from "../../src/infra/directory-walk.ts";
 import { hasErrnoCode } from "../../src/infra/errno.ts";
 import { writeJson } from "../../src/infra/json-files.ts";
 import {
@@ -9,7 +11,11 @@ import {
   PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH,
   collectPackageDistInventory,
 } from "../../src/infra/package-dist-inventory.ts";
-import { PACKAGE_DIST_INVENTORY_RELATIVE_PATH } from "./package-dist-inventory-contract.mts";
+import { listBundleDependencies } from "./package-bundle-dependencies.mts";
+import {
+  PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH,
+  PACKAGE_DIST_INVENTORY_RELATIVE_PATH,
+} from "./package-dist-inventory-contract.mts";
 import { PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH } from "./package-lifecycle-marker.mjs";
 
 export { PACKAGE_DIST_INVENTORY_RELATIVE_PATH } from "./package-dist-inventory-contract.mts";
@@ -84,8 +90,61 @@ async function writePackageDistInventoryFile(
   return inventory;
 }
 
+// Packers place transitive dependencies differently (npm nests them, pnpm hoists them), so
+// only each bundled package's own files have the same tarball path everywhere.
+async function writeBundledContentInventory(packageRoot: string): Promise<void> {
+  const inventoryPath = path.join(packageRoot, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH);
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(await fs.readFile(path.join(packageRoot, "package.json"), "utf8"));
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT")) {
+      throw error;
+    }
+  }
+  const files: { path: string; sha256: string }[] = [];
+  for (const name of listBundleDependencies(manifest)) {
+    const relativeRoot = `node_modules/${name}`;
+    let packageDir: string;
+    try {
+      // pnpm's isolated linker links the package from its store.
+      packageDir = await fs.realpath(path.join(packageRoot, relativeRoot));
+    } catch (error) {
+      if (hasErrnoCode(error, "ENOENT")) {
+        continue;
+      }
+      throw error;
+    }
+    const entries = await listDirectoryTreeStrict(packageDir, {
+      skipDirectory: (entry) => entry.dirent.name === "node_modules",
+    });
+    for (const { relativePath, dirent } of entries) {
+      if (dirent.isFile()) {
+        files.push({
+          path: `${relativeRoot}/${normalizeRelativePath(relativePath)}`,
+          sha256: createHash("sha256")
+            .update(await fs.readFile(path.join(packageDir, relativePath)))
+            .digest("hex"),
+        });
+      }
+    }
+  }
+  if (files.length === 0) {
+    await fs.rm(inventoryPath, { force: true });
+    return;
+  }
+  await fs.mkdir(path.dirname(inventoryPath), { recursive: true });
+  await writeJson(
+    inventoryPath,
+    files.toSorted((left, right) => left.path.localeCompare(right.path)),
+    { mode: 0o644, trailingNewline: true },
+  );
+}
+
 export async function writePackageDistInventory(packageRoot: string): Promise<string[]> {
   await assertNoLegacyPluginDependencyStagingDebris(packageRoot);
+  // Written first so both dist inventories cover it.
+  await writeBundledContentInventory(packageRoot);
   return writePackageDistInventoryFile(packageRoot, await collectPackageDistInventory(packageRoot));
 }
 

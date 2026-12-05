@@ -22,7 +22,7 @@ import type { GroupKeyResolution, SessionEntry, SessionOrigin } from "./types.js
 
 type SessionMetaSource = Pick<
   SessionEntry,
-  "delivery" | "subject" | "topicName" | "groupChannel" | "space"
+  "delivery" | "displayName" | "label" | "subject" | "topicName" | "groupChannel" | "space"
 >;
 
 export type PreparedSessionMetaPatch = {
@@ -31,6 +31,7 @@ export type PreparedSessionMetaPatch = {
   group: {
     resolution: GroupKeyResolution;
     nextSubject: string | undefined;
+    openingTitle?: string;
     nextGroupChannel: string | undefined;
     topicName: string | undefined;
     space: string | undefined;
@@ -143,6 +144,24 @@ function projectGroupSessionPatch(
   }
   if (topicName) {
     patch.topicName = topicName;
+  }
+
+  if (resolution.channel === "x") {
+    // The root is the thread subject. Only an opening request initializes its separate name.
+    if (!existing?.label && !existing?.displayName && group.openingTitle) {
+      patch.displayName = group.openingTitle;
+    }
+    // A previously missing root can arrive later. Refresh only the exact old compact token;
+    // otherwise replacing its source subject would make it look like a saved name.
+    if (
+      !existing?.subject ||
+      !nextSubject ||
+      nextSubject === existing.subject ||
+      existing.displayName !==
+        buildGroupDisplayName({ ...existing, provider: resolution.channel, key: sessionKey })
+    ) {
+      return patch;
+    }
   }
 
   const displayName = buildGroupDisplayName({

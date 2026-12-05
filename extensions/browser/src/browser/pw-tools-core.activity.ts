@@ -1,3 +1,4 @@
+import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe, withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import { DEFAULT_AI_SNAPSHOT_MAX_CHARS, DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS } from "./constants.js";
 import type {
@@ -12,6 +13,7 @@ import { awaitActionWithAbort } from "./pw-tools-core.interactions.navigation.js
 /** Returns visible page text without evaluating caller-provided JavaScript. */
 export async function getPageTextViaPlaywright(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
   selector?: string;
   maxChars?: number;
@@ -70,6 +72,7 @@ export async function getPageTextViaPlaywright(opts: {
 
 export async function getPageErrorsViaPlaywright(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
   clear?: boolean;
 }): Promise<{ errors: BrowserPageError[] }> {
@@ -84,6 +87,7 @@ export async function getPageErrorsViaPlaywright(opts: {
 
 export async function getNetworkRequestsViaPlaywright(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
   filter?: string;
   clear?: boolean;
@@ -110,6 +114,7 @@ function consolePriority(level: string) {
 
 export async function getConsoleMessagesViaPlaywright(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
   level?: string;
 }): Promise<BrowserConsoleMessage[]> {

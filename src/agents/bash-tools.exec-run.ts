@@ -75,6 +75,7 @@ import { bindShellProcess, markShellCallResult } from "./shell-call-receipt.js";
 import { resolveStoredSubagentCapabilities } from "./subagents/spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
+import { resolveExecTitle } from "./tool-display-exec.js";
 import type { AgentToolWithMeta } from "./tools/common.js";
 import { withoutGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
@@ -495,6 +496,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           return finish(
             await executeNodeHostCommand({
               ...hostApprovalParams(),
+              pty: params.pty,
               workdir,
               executionContext,
               requestedNode: params.node?.trim(),
@@ -538,9 +540,11 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           },
         ]);
 
+        const title = resolveExecTitle(params);
         if (host === "gateway" && !bypassApprovals) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
+            title,
             legacyScratchRequestedEnv,
             workdir,
             secretEgressBindings,
@@ -585,6 +589,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         await admitShellDispatch?.();
         run = await runExecProcess({
           command: params.command,
+          title,
           spillOwner: defaults?.spillOwner,
           execCommand: execCommandOverride,
           workdir,

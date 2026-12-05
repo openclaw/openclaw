@@ -50,6 +50,7 @@ export async function prepareCrabboxWorkerRuntime(params: {
   context: Omit<Parameters<typeof runProvisionSetup>[0], "phase" | "setup">;
   prepareNodeRuntime: NonNullable<Parameters<WorkerProvider["provision"]>[2]>["prepareNodeRuntime"];
   leaseId: string;
+  retainedRuntimeDigests?: readonly string[];
   preparationSignal?: AbortSignal;
   assertCurrent: () => void;
   onSetupFailure: () => void;
@@ -65,6 +66,7 @@ export async function prepareCrabboxWorkerRuntime(params: {
     workerBundle: runtime.workerBundle,
     leaseId: params.leaseId,
     target: params.context.profile.target,
+    retainedRuntimeDigests: params.retainedRuntimeDigests,
   });
   const timeoutMs = resolveCrabboxNodeEnrollmentTimeoutMs(runtime.bootstrapTimeoutMs);
   return {

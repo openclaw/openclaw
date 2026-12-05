@@ -2,7 +2,11 @@ import type { ContentBlock } from "@modelcontextprotocol/client";
 
 /** Bubbling event handled by the owning chat pane through its normal send path. */
 export const WIDGET_PROMPT_EVENT = "openclaw-widget-prompt";
-export type WidgetPromptEventDetail = { text: string };
+export type WidgetPromptEventDetail = {
+  text: string;
+  /** Marks the text as an agent-authored widget prompt; the server never interprets it as a command. */
+  widgetPrompt?: true;
+};
 
 /** The normal conversation/file owner must acknowledge custody; dispatch alone is not acceptance. */
 export const MCP_APP_MESSAGE_EVENT = "openclaw-mcp-app-message";

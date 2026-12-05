@@ -170,6 +170,15 @@ free space separately. Shared storage pools and volumes whose independence canno
 be established use a combined reserve.
 Custom embedding models may need more memory and disk space than these budgets.
 
+Before measuring free space, setup removes managed download and extraction
+leftovers that have not been modified for more than ten minutes. In the model cache,
+this preflight checks only partials for built-in chat, embedding, and media artifacts.
+A custom download checks partials for its own destination when it starts; a shared
+cache is not swept by a generic filename suffix. Recent files
+are left alone so another active download can continue. Interrupted downloads
+restart from the beginning; they are not resumed. Cleanup failures produce a
+warning without stopping setup.
+
 ### Execution backends
 
 | Gateway host                                         | Managed backend           |
@@ -193,9 +202,7 @@ or when reusing a runtime. Setup remains cancellable during validation.
 
 The verified macOS builds require macOS 13.3 or later, and setup stops before
 downloading on older releases. To keep managed chat and local embeddings there,
-build `llama-server` on that Mac and set
-`models.providers.llama-cpp.localService.command` to its absolute path; see
-[Local model services](/gateway/local-model-services).
+[configure a compatible build](/plugins/llama-cpp#use-your-own-llama-server-build) instead.
 
 Managed Linux builds require glibc 2.34 or later on x64 and 2.38 or later on
 arm64. They also load OpenMP (`libgomp1` on Debian/Ubuntu) and OpenSSL 3
@@ -262,6 +269,59 @@ If the llama.cpp provider has any configured chat models, embedding-only setup
 leaves it unchanged. Move any chat routes to another provider and remove those
 model entries before retrying. An existing external llama.cpp server config
 must also be removed before OpenClaw can manage embeddings.
+
+### Use your own llama-server build
+
+Guided setup checks the verified installation, not the path in `localService.command`.
+To have OpenClaw start your own build on demand, configure the whole provider
+entry at once, not just the executable path.
+
+Use a build that supports router presets (`--models-preset`) and reloading them
+with `GET /models?reload=1`. Replace the paths with absolute paths on the Gateway
+host. Choose a free loopback port and a new, writable preset path. Set
+`contextTokens` to a context size your model and host can handle; OpenClaw uses
+it for both chat and the server preset.
+
+```json5
+{
+  models: {
+    providers: {
+      "llama-cpp": {
+        baseUrl: "http://127.0.0.1:19432/v1",
+        api: "openai-completions",
+        localService: {
+          command: "/path/to/llama-server",
+          args: [
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "19432",
+            "--models-preset",
+            "/path/to/models.ini",
+          ],
+          healthUrl: "http://127.0.0.1:19432/health",
+        },
+        models: [
+          {
+            id: "my-model",
+            name: "My model",
+            contextTokens: 32768,
+            maxTokens: 1024,
+            params: { modelPath: "/path/to/chat.gguf" },
+          },
+        ],
+      },
+    },
+  },
+}
+```
+
+Save the example as a JSON5 file and apply it with `openclaw config patch --file <file>`.
+Test chat with `openclaw infer model run --model llama-cpp/my-model --prompt "Hello"`.
+For local memory embeddings, set `memory.search.provider` to `local` and
+`memory.search.local.modelPath` to your embedding GGUF's absolute path, then run
+`openclaw memory status --deep`. Neither route needs another managed setup run.
+If you start the server yourself instead, choose [Existing llama-server](/plugins/llama-cpp#existing-llama-server) for chat.
 
 ### Use another managed GGUF
 
@@ -459,13 +519,10 @@ Setting it to `false` disables private-network and configured-origin trust
 for both discovery and inference. Discovery has no separate retry or redirect
 exception.
 
-Reasoning output and reasoning-effort controls are separate capabilities.
-Automatic discovery advertises effort selection only when the server reports
-chat-template support for reasoning effort. A missing or false value does not
-establish that the model cannot produce reasoning output. Automatic
-thinking-control metadata still uses that effort capability; this integration
-does not add independent reasoning detection. Explicit configured reasoning and
-compatibility overrides remain authoritative, without model-name inference.
+Discovery offers scalar thinking levels only when the server reports effort
+support. Without it, a discovered template that directly switches a thinking
+marker with `enable_thinking` offers `off` (the default) and `low` (on).
+Configured model rows keep their existing controls and defaults.
 
 When both limits are reported, OpenClaw keeps the model's native capacity in
 `contextWindow` and the effective serving limit in `contextTokens`.
@@ -633,11 +690,11 @@ model.
 Local inference does not mean setup is offline. Managed setup downloads separate
 artifacts on the **Gateway host**:
 
-| Stage                                                                          | Source                                                                  | Existing offline alternative                                                                               |
-| ------------------------------------------------------------------------------ | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Chat, embeddings, OCR models, and vision projectors                            | Hugging Face model repositories and their download redirects            | Provide local GGUF paths; image models also need their matching local projector                            |
-| Pinned `llama-server` and CUDA libraries                                       | `ggml-org/llama.cpp` GitHub release assets and their download redirects | Install a compatible server and set `models.providers.llama-cpp.localService.command` to its absolute path |
-| Windows Visual C++ runtime, when the installed runtime cannot start the server | Microsoft download service                                              | Install the required runtime on the host or provide a working custom server                                |
+| Stage                                                                          | Source                                                                  | Existing offline alternative                                                       |
+| ------------------------------------------------------------------------------ | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Chat, embeddings, OCR models, and vision projectors                            | Hugging Face model repositories and their download redirects            | Provide local GGUF paths; image models also need their matching local projector    |
+| Pinned `llama-server` and CUDA libraries                                       | `ggml-org/llama.cpp` GitHub release assets and their download redirects | [Configure a compatible build](/plugins/llama-cpp#use-your-own-llama-server-build) |
+| Windows Visual C++ runtime, when the installed runtime cannot start the server | Microsoft download service                                              | Install the required runtime on the host or provide a working custom server        |
 
 Access to a repository page alone does not prove access to its redirected model
 or release download. Check each failing stage from the Gateway host, including
@@ -672,8 +729,8 @@ an ONNX model download.
   when a custom server omits `--metrics`; this does not make the runtime failed.
 - Existing server: inspect `/health`, `/models`, and `/props`. HTTP 503 means
   the model is still loading.
-- Missing tools: verify both tool capability flags in `/props` and use a
-  tool-capable Jinja chat template.
+- No tools: use a tool-capable Jinja template (`/props`:
+  `chat_template_caps.supports_tool_calls: true`).
 - Managed Linux builds require glibc 2.34 on x64 or 2.38 on arm64. Windows
   builds require the Microsoft Visual C++ 2015-2022 Redistributable.
 - If a Linux upgrade removes a shared library, setup and embedding diagnostics

@@ -144,8 +144,12 @@ export {
   runChannelFeedbackReflection,
   type ChannelFeedbackReflectionResult,
 } from "../channels/feedback-reflection.js";
+/**
+ * @deprecated Bundled channels build contexts through `runtime.channel.inbound.buildContext`.
+ * Third-party plugins should move to that host builder.
+ */
+export { buildChannelInboundEventContext };
 export {
-  buildChannelInboundEventContext,
   // @deprecated Prefer `buildChannelInboundEventContext`.
   finalizeChannelInboundContext,
   filterChannelInboundQuoteContext,

@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import * as executorRuntime from "./code-mode-executor.js";
 import { controlledTool } from "./code-mode.controlled-tool.test-support.js";
 import {
   createCatalogCodeModeHarness,
+  expectFailure,
   jsonTool,
   pluginToolWithExecute,
   resultDetails,
@@ -310,18 +311,24 @@ describe("QuickJS retained allocation limits", () => {
         for (let i = 0; i < 32; i++) {
           const bytes = new Uint8Array(1024 * 1024);
           bytes.fill(i); buffers.push(bytes);
+          json({ count: buffers.length, retained: retained[0] });
         }
-        return { bounded: false };
-      } catch (error) {
-        return { bounded: /out of memory/.test(error.message), count: buffers.length, retained: retained[0] };
+      } catch {
+        return "caught in guest";
       }
     `);
       if (checkpoint) {
         expect(first.status).toBe("waiting");
       }
       const result = await waitUntilCompleted({ details: first, waitTool: h.tools[1]! });
-      expect(result).toMatchObject({ status: "completed", value: { bounded: true, retained: 7 } });
-      expect((result.value as { count: number }).count).toBeLessThan(16);
+      expectFailure(result, "host", "internal_error", {
+        error: expect.stringContaining("InternalError: out of memory"),
+      });
+      const { output } = result;
+      assert(Array.isArray(output));
+      expect(output.at(-1)).toEqual({ type: "json", value: { count: output.length, retained: 7 } });
+      expect(output.length).toBeLessThan(16);
+      expect(testing.activeRuns.size).toBe(0);
       expect(await h.complete("return 42;")).toMatchObject({ status: "completed", value: 42 });
       expect(testing.activeRuns.size).toBe(0);
     },

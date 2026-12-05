@@ -1,9 +1,26 @@
+import type { RESTPostAPIChannelMessageJSONBody } from "discord-api-types/v10";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { redactIdentifier, redactSensitiveFieldValue } from "openclaw/plugin-sdk/logging-core";
 import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtime";
 import { parseRetryAfterHeaderSeconds } from "openclaw/plugin-sdk/retry-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parseDiscordRetryAfterBodySeconds } from "../retry-after.js";
+
+// Only these public request field names may appear in a caller's validation diagnostic.
+const DISCORD_MESSAGE_FORM_FIELDS = [
+  "allowed_mentions",
+  "attachments",
+  "components",
+  "content",
+  "embeds",
+  "enforce_nonce",
+  "flags",
+  "message_reference",
+  "nonce",
+  "poll",
+  "sticker_ids",
+  "tts",
+] satisfies (keyof RESTPostAPIChannelMessageJSONBody)[];
 
 const DISCORD_UNKNOWN_MESSAGE = 10008;
 const DISCORD_UNKNOWN_VOICE_STATE = 10065;
@@ -189,30 +206,40 @@ export class DiscordError extends Error {
   readonly statusCode: number;
   readonly rawBody: unknown;
   readonly retryAfterSeconds: number | undefined;
+  readonly isInvalidFormBody: boolean;
   discordCode?: number;
 
   constructor(response: Response, body: unknown) {
+    // Classification must not depend on depth/node truncation of the sanitized body.
+    const discordCode = readDiscordCode(body);
+    const isInvalidFormBody = response.status === 400 && discordCode === 50035;
+    const payload = asOptionalObjectRecord(body);
     // Sanitize all user-visible/raw string fields at the shared boundary while
     // preserving numeric metadata consumed by retry and voice-state handling.
-    const fallbackMessage = `Discord API request failed (${response.status})`;
-    const redactedMessage = redactSensitiveFieldValue(
-      "message",
-      readDiscordMessage(body, fallbackMessage),
-    );
-    const redactedBody = redactDiscordErrorBody(body);
-    super(redactedMessage);
+    const fallbackMessage = isInvalidFormBody
+      ? "Discord API request failed"
+      : `Discord API request failed (${response.status})`;
+    let message = redactSensitiveFieldValue("message", readDiscordMessage(body, fallbackMessage));
+    if (isInvalidFormBody) {
+      const errors = asOptionalObjectRecord(payload?.errors);
+      const fields = errors
+        ? DISCORD_MESSAGE_FORM_FIELDS.filter((key) => Object.hasOwn(errors, key))
+        : [];
+      const fieldDetail = fields.length ? `, fields=${fields.join(",")}` : "";
+      message += ` (status=${response.status}, code=${discordCode}${fieldDetail})`;
+    }
+    super(message);
     this.name = "DiscordError";
     this.status = response.status;
     this.statusCode = response.status;
-    this.rawBody = redactedBody;
-    // Classification consumes only a parsed non-negative integer and must not
-    // depend on diagnostic depth/node truncation in the sanitized raw body.
-    this.discordCode = readDiscordCode(body);
+    this.rawBody = redactDiscordErrorBody(body);
+    this.discordCode = discordCode;
+    this.isInvalidFormBody = isInvalidFormBody;
     // Non-429 throttles (e.g. DM-open 40003) report their cooldown in the body
     // or only in the Retry-After header. Keep the parsed seconds without the
     // readRetryAfter fallback so unrelated errors invent no cooldown.
     this.retryAfterSeconds =
-      parseDiscordRetryAfterBodySeconds(asOptionalObjectRecord(body)?.retry_after) ??
+      parseDiscordRetryAfterBodySeconds(payload?.retry_after) ??
       parseRetryAfterHeaderSeconds(response.headers.get("Retry-After"));
   }
 }

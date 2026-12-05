@@ -22,6 +22,7 @@ import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { prepareOpenClawAgentDatabaseRegistrySnapshotRead } from "../state/openclaw-agent-db-registry-listing.js";
 import { SessionRowFactsPending } from "./session-row-prepared-read.js";
 import * as records from "./session-row-projection-record.js";
+import { isSelectionRowInScope, selectUniqueSessionRow } from "./session-row-selection.js";
 
 type SessionRowScopeTarget = Pick<records.Row, "agentId" | "storeTarget">;
 type SessionRowScopeQuery = { agentId?: string; storePath?: string };
@@ -405,8 +406,9 @@ export function prepareSessionRowScopes(
 
 type SessionRowEntrySelection = {
   cfg: OpenClawConfig;
-  scope: SessionRowScope;
+  scope: ReturnType<typeof prepareSessionRowScopes>;
   byAgent: ReadonlyMap<string, ReadonlySet<string>>;
+  byKey: ReadonlyMap<string, ReadonlySet<string>>;
   byParent: ReadonlyMap<string, ReadonlySet<string>>;
   rows: ReadonlyMap<string, records.Row>;
   dirty: ReadonlySet<string>;
@@ -424,20 +426,23 @@ export function createSessionRowEntrySelector(owner: {
   state: () => SessionRowEntrySelection;
 }) {
   const noDirtyRows = new Set<string>();
-  return (query: records.Query = {}, metadataPrepared = false) => {
-    if (!owner.isActive() || query.candidateSessionIdsOrKeys?.size === 0) {
-      return [];
-    }
-    const task = getMainThreadTaskName();
-    const selected = owner.runAsOwner(() => {
+  function withSelection<T>(consume: (state: SessionRowEntrySelection) => T) {
+    return owner.runAsOwner(() => {
       if (!owner.prepare()) {
         throw new Error("Session row topology changed; prepare current facts before reading");
       }
       const state = owner.state();
-      return withAgentRosterFactsBatch(state.cfg, () =>
-        selectSessionRowEntries(state, query, metadataPrepared ? noDirtyRows : state.dirty),
-      );
+      return withAgentRosterFactsBatch(state.cfg, () => consume(state));
     });
+  }
+  function selectEntries(query: records.Query = {}, metadataPrepared = false) {
+    if (!owner.isActive() || query.candidateSessionIdsOrKeys?.size === 0) {
+      return [];
+    }
+    const task = getMainThreadTaskName();
+    const selected = withSelection((state) =>
+      selectSessionRowEntries(state, query, metadataPrepared ? noDirtyRows : state.dirty),
+    );
     recordSessionRowSelection(
       query.candidateSessionIdsOrKeys
         ? "running-candidate"
@@ -456,7 +461,41 @@ export function createSessionRowEntrySelector(owner: {
       task,
     );
     return selected;
-  };
+  }
+  /** Read clean singleton keys directly; dirty rows and collisions keep selection's acquisition rules. */
+  function withExactEntrySelection<T>(
+    consume: (select: (key: string) => records.SelectionRow | undefined) => T,
+  ) {
+    const task = getMainThreadTaskName();
+    const state = withSelection((current) => current);
+    const scope = state.scope.select({});
+    let selected = 0;
+    const result = consume((key) => {
+      const ids = state.byKey.get(`key:${key}`);
+      if (!ids) {
+        return undefined;
+      }
+      if (ids.size === 1) {
+        const id = expectDefined(ids.values().next().value, "indexed row");
+        const row = state.rows.get(id);
+        if (!state.dirty.has(id) && row?.unresolvedDatabaseFacts !== "category") {
+          if (!records.hasEntry(row)) {
+            return undefined;
+          }
+          selected++;
+          return isSelectionRowInScope(state.cfg, scope, row) ? row : undefined;
+        }
+      }
+      const rows = withSelection((current) =>
+        selectSessionRowEntries(current, { key, sortBy: null }, current.dirty),
+      );
+      selected += rows.length;
+      return selectUniqueSessionRow(state.cfg, scope, rows);
+    });
+    recordSessionRowSelection("exact", selected, task);
+    return result;
+  }
+  return { selectEntries, withExactEntrySelection };
 }
 
 /** Select metadata before federation, visibility, and reader-only materialization. */

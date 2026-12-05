@@ -291,7 +291,7 @@ async function stopDurableProcess(label: string, options: StopOptions = {}): Pro
 }
 
 /** The registry records the real result before the job and its files are released. */
-async function cleanupDurableProcess(label: string, options?: StopOptions): Promise<void> {
+async function cleanupDurableProcess(label: string, options?: StopOptions): Promise<boolean> {
   assertLabel(label);
   const reply = await command(["launchctl", "bootout", `${domain()}/${label}`], options);
   if (reply.exitCode !== 0 && (await listJob(label))) {
@@ -300,6 +300,7 @@ async function cleanupDurableProcess(label: string, options?: StopOptions): Prom
   for (const suffix of [".plist", ".spec.json", ".status.json", ".status.json.tmp"]) {
     await rm(file(label, suffix), { force: true });
   }
+  return true;
 }
 
 export const launchdDurableSupervisor: DurableProcessSupervisor = {

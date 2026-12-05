@@ -28,6 +28,8 @@ Open **Plugins** in the Control UI, or use `/plugins` relative to the configured
 Control UI base path. For example, a base path of `/openclaw` uses
 `/openclaw/plugins`.
 
+When browsing a plugin category, scroll toward the end of the list to load the next page. If a page fails to load, choose **Try again** to continue from the same place.
+
 Catalog detail links use `/plugins/<owner>/<plugin-name>`, such as
 `/plugins/openclaw/linear`. Existing encoded catalog links redirect to the readable
 URL while preserving query parameters and fragments. Local-only and unscoped

@@ -215,15 +215,14 @@ struct ChatComposerPlaceholder: View {
             if let compactText {
                 ViewThatFits(in: .horizontal) {
                     Text(self.text)
-                        .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                     Text(compactText)
-                        .lineLimit(1)
                 }
             } else {
                 Text(self.text)
             }
         }
+        .lineLimit(1)
         .font(OpenClawChatTypography.body)
         #if os(iOS)
         .foregroundStyle(OpenClawChatTheme.placeholder)

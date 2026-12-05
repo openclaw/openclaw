@@ -203,6 +203,23 @@ Global tool allow/deny policy (deny wins). Case-insensitive, supports `*` wildca
 }
 ```
 
+### Turning off a built-in tool
+
+To turn off one built-in tool, deny it by name:
+
+```json5
+{
+  tools: { deny: ["secrets", "github_publish", "nodes", "presence"] },
+}
+```
+
+On the Codex harness, a deny of tools in the
+[audited safe-deny set](/plugins/codex-harness-reference/restricted-turns#restricted-turns),
+for example `secrets`, `terminal`, `github_publish`, `plugins`, `get_goal`,
+`nodes`, `mobile_ui`, or `presence`, removes only those tools. Codex keeps its
+native shell, exec, and code tools. A deny of other tools, such as `computer` or
+`browser`, puts the turn on the restricted native surface.
+
 <Note>
 `allow` and `alsoAllow` cannot both be set in the same scope (`tools`, `tools.byProvider.<id>`, `agents.entries.*.tools`) — config validation rejects it. Merge `alsoAllow` entries into `allow`, or drop `allow` and use `profile` + `alsoAllow` instead.
 </Note>

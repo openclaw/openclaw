@@ -105,6 +105,18 @@ export function handleMarkdownCodeBlockClick(event: Event): void {
   );
 }
 
+/** Opens a collapsed fence through its own Expand control, which also resumes deferred highlighting. */
+export function expandMarkdownCodeBlock(viewport: Element): void {
+  // Both fence renderers place the Expand control directly after the viewport.
+  const expand = viewport.nextElementSibling;
+  if (
+    expand instanceof HTMLElement &&
+    expand.matches(".code-block-expand[aria-expanded='false']")
+  ) {
+    expand.click();
+  }
+}
+
 function handleCodeBlockDisclosure(target: Element): void {
   const wrapper = target.closest<HTMLElement>(".code-block-wrapper");
   if (!wrapper) {

@@ -617,7 +617,6 @@ export function createSlackCommandHandler(params: {
       const channelName = channelInfo?.name;
       const roomLabel = channelName ? `#${channelName}` : `#${command.channel_id}`;
       const {
-        buildChannelInboundEventContext,
         deliverSlackSlashReplies,
         dispatchChannelInboundTurn,
         isChannelPartialDeliveryError,
@@ -642,7 +641,7 @@ export function createSlackCommandHandler(params: {
         : isRoom
           ? `slack:channel:${routeTarget.peerId}`
           : `slack:group:${routeTarget.peerId}`;
-      const ctxPayload = (ctx.buildContext ?? buildChannelInboundEventContext)({
+      const ctxPayload = ctx.buildContext({
         channelIngress: slashIngress,
         channel: "slack",
         accountId: route.accountId,

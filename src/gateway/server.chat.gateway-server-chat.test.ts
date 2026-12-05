@@ -473,9 +473,9 @@ describe("gateway server chat", () => {
           interruptedActiveRun: true,
         },
       });
-      await waitForFast(() => expect(getSessionControllerWorkCount()).toBe(0));
       await gatewaySuite.requestExecution.waitForCompletion("idem-chat-interrupt-throw-old");
       await gatewaySuite.requestExecution.waitForCompletion("idem-chat-interrupt-throw-new");
+      expect(getSessionControllerWorkCount()).toBe(0);
       expect(getActiveGatewayRootWorkCount()).toBe(0);
 
       const reset = await rpcReq(ws, "sessions.reset", { key: "main", reason: "new" });

@@ -438,9 +438,7 @@ async function postEmbeddingRequest(params: {
       },
     });
   } catch (error) {
-    throw callOptions?.signal?.aborted
-      ? error
-      : attachLocalServiceDiagnostics(error, localServiceLease);
+    throw await attachLocalServiceDiagnostics(error, localServiceLease, callOptions?.signal);
   } finally {
     localServiceLease?.release();
   }

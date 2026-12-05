@@ -4,6 +4,7 @@ import { FailoverError } from "../agents/failover/error.js";
 import { isRateLimitErrorMessage } from "../agents/failover/message-patterns.js";
 import {
   hasOrganizationTpmRateLimitEvidence,
+  hasSharedRateLimitEvidence,
   resolveRetryAfterMs,
 } from "../agents/failover/retry-evidence.js";
 import { AsyncContext } from "../shared/async-context.js";
@@ -37,6 +38,15 @@ type Gate = {
   expiresAt: number;
   queue: Waiter[];
   timer?: ReturnType<typeof setTimeout>;
+  // Unknown scope permits one check in flight; known shared scope never does.
+  probe?: "checking" | "superseded" | "shared";
+};
+
+type TargetedProbe = {
+  matchesBearer: (sent: string) => boolean;
+  // One reservation per check, including nested transports and redirects.
+  admission?: "waiting" | { scope: string } | "sent" | "closed";
+  observed?: { key: string; gate: Gate };
 };
 
 // Source and built SDK consumers can coexist in one process.
@@ -46,17 +56,56 @@ const state = resolveGlobalSingleton(Symbol.for("openclaw.providerRateLimit"), (
 }));
 const { gates } = state;
 const admittedAccount = Symbol.for("openclaw.providerRateLimit.admittedAccount");
-const retryDeadlineContext = new AsyncContext<{ pendingUntil?: number }>(
+const admissionContext = new AsyncContext<{ pendingUntil?: number; probe?: TargetedProbe }>(
   Symbol.for("openclaw.providerRateLimit.retryDeadline"),
 );
+
+function hasActiveQueue(gate: Gate): boolean {
+  return gate.queue.length > 0 || gate.nextAt > monotonicNow();
+}
+
+/** Run one pinned completion. The caller resolves only after verifying its target and visible text. */
+export async function withTargetedRateLimitProbe<T>(
+  target: Pick<TargetedProbe, "matchesBearer"> & { settle?: () => Promise<void> },
+  run: () => Promise<T>,
+): Promise<T> {
+  const probe: TargetedProbe = { matchesBearer: target.matchesBearer };
+  try {
+    const result = await admissionContext.run({ ...admissionContext.getStore(), probe }, run);
+    const held = probe.observed;
+    if (held && held.gate.probe !== "checking") {
+      throw new Error("The provider reported a new limit during the account check.");
+    }
+    if (probe.admission !== "sent") {
+      throw new Error("The account check did not reach the provider.");
+    }
+    await target.settle?.();
+    if (
+      held &&
+      held.gate.probe === "checking" &&
+      gates.get(held.key) === held.gate &&
+      !hasActiveQueue(held.gate)
+    ) {
+      clearTimeout(held.gate.timer);
+      gates.delete(held.key);
+    }
+    return result;
+  } finally {
+    probe.admission = "closed";
+    const held = probe.observed?.gate;
+    if (held && held.probe !== "shared") {
+      held.probe = undefined;
+    }
+  }
+}
 
 /** Bound only the next admission with a monotonic deadline, not useful responses or later tools. */
 export function withProviderRateLimitRetryDeadline<T>(
   deadline: number | undefined,
   run: () => T,
 ): T {
-  return retryDeadlineContext.run(
-    deadline === undefined ? undefined : { pendingUntil: deadline },
+  return admissionContext.run(
+    { probe: admissionContext.getStore()?.probe, pendingUntil: deadline },
     run,
   );
 }
@@ -195,6 +244,34 @@ function merge(gate: Gate, other: Gate) {
   gate.queue.sort((a, b) => a.order - b.order);
 }
 
+function requestScope(model: Pick<Model, "id" | "provider" | "baseUrl">): string {
+  return sha256Hex(JSON.stringify([model.provider, model.baseUrl, model.id]));
+}
+
+/** A provider-internal replay or redirect cannot spend the pinned admission twice. */
+export function claimTargetedProbeFetch(
+  model: Pick<Model, "id" | "provider" | "baseUrl">,
+  headers: HeadersInit | undefined,
+): void {
+  const probe = admissionContext.getStore()?.probe;
+  if (probe) {
+    if (typeof probe.admission !== "object" || probe.admission.scope !== requestScope(model)) {
+      throw new Error("A targeted account check cannot send an unadmitted provider request.");
+    }
+    const physical = new Headers(headers);
+    const bearer = physical.get("authorization")?.match(/^Bearer (\S+)$/iu)?.[1];
+    if (
+      !bearer ||
+      !probe.matchesBearer(bearer) ||
+      physical.has("x-api-key") ||
+      physical.has("api-key")
+    ) {
+      throw new Error("The account check did not select the saved bearer credential.");
+    }
+    probe.admission = "sent";
+  }
+}
+
 function requestIdentity(
   model: Pick<Model, "id" | "provider" | "baseUrl" | "headers">,
   options?: Pick<SimpleStreamOptions, "apiKey" | "headers">,
@@ -204,7 +281,7 @@ function requestIdentity(
       ([name, value]) => [name.toLowerCase(), value] as const,
     ),
   );
-  const scope = sha256Hex(JSON.stringify([model.provider, model.baseUrl, model.id]));
+  const scope = requestScope(model);
   const organization = headers.get("openai-organization");
   const credential = headers.get("authorization") ?? options?.apiKey;
   // Explicit organization selection can put the same credential in different buckets.
@@ -213,7 +290,7 @@ function requestIdentity(
     : credential
       ? `${scope}:credential:${sha256Hex(credential.replace(/^Bearer\s+/i, ""))}`
       : undefined;
-  return { scope, key };
+  return { scope, key, organization };
 }
 
 /** Known rate limits remain saturated through the gate's recovery window. */
@@ -242,10 +319,10 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
   model: Pick<Model, "id" | "provider" | "baseUrl" | "headers">,
   options: T & { [admittedAccount]?: string },
 ) {
-  const { scope, key } = requestIdentity(model, options);
+  const { scope, key, organization } = requestIdentity(model, options);
   const signal = options?.signal;
   const inherited = key !== undefined && options?.[admittedAccount] === key;
-  const retryDeadline = retryDeadlineContext.getStore();
+  const retryDeadline = admissionContext.getStore();
 
   return {
     // Delegating transports carry one admission to the physical request. A different
@@ -257,7 +334,28 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
     ): Promise<void> {
       signal?.throwIfAborted();
       const gate = key && !inherited ? gates.get(key) : undefined;
-      if (!gate) {
+      const probe = !inherited ? retryDeadline?.probe : undefined;
+      if (probe) {
+        if (probe.admission !== undefined) {
+          throw new Error("A targeted account check cannot send a second provider request.");
+        }
+        probe.admission = "waiting";
+        if (
+          key &&
+          gate &&
+          !organization &&
+          gate.keys.size === 1 &&
+          !gate.probe &&
+          !hasActiveQueue(gate)
+        ) {
+          gate.probe = "checking";
+          probe.observed = { key, gate };
+        }
+      }
+      if (!gate || probe?.observed?.gate === gate) {
+        if (probe) {
+          probe.admission = { scope };
+        }
         if (retryDeadline && !inherited) {
           retryDeadline.pendingUntil = undefined;
         }
@@ -291,6 +389,9 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
           schedule(gate);
         }
       });
+      if (probe?.admission === "waiting") {
+        probe.admission = { scope };
+      }
       if (retryDeadline) {
         retryDeadline.pendingUntil = undefined;
       }
@@ -308,6 +409,16 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   if (!sharedTpm && !isRateLimitErrorMessage(message.errorMessage ?? "")) {
     return;
   }
+  // Explicit organization limits are not candidates for early checks, even when they
+  // don't qualify for the short-window TPM queue or identify an organization to merge.
+  const sharedScope = hasSharedRateLimitEvidence(message.errorMessage);
+  const existing = gates.get(key);
+  // Even a new 429 below the ordinary gate threshold contradicts an in-flight check.
+  if (existing && sharedScope) {
+    existing.probe = "shared";
+  } else if (existing?.probe === "checking") {
+    existing.probe = "superseded";
+  }
   const delay =
     message.retryAfterMs ??
     resolveRetryAfterMs(message.errorMessage, Date.now(), message.errorBody) ??
@@ -317,7 +428,7 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   }
   const org = message.errorMessage?.match(/\bin organization\s+(\S+)\s+on tokens per min/i)?.[1];
   const orgKey = org ? `${scope}:org:${sha256Hex(org)}` : undefined;
-  const gate = gates.get(key) ?? {
+  const gate: Gate = existing ?? {
     keys: new Set([key]),
     retryAt: 0,
     nextAt: 0,
@@ -332,6 +443,9 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   if (orgKey) {
     gate.keys.add(orgKey);
     gates.set(orgKey, gate);
+  }
+  if (sharedScope || orgKey) {
+    gate.probe = "shared";
   }
   gate.retryAt = Math.max(gate.retryAt, monotonicNow() + Math.max(0, delay));
   // Successful traffic must not perpetuate recovery pacing indefinitely.

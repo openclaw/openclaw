@@ -78,7 +78,7 @@ function mockExternalShadow(enabledByDefault = false) {
 }
 
 describe("doctor-contract-registry module loader", () => {
-  it.each([false, undefined, true])("gates config-repair artifacts: %s", (configRepair) => {
+  it.each([false, undefined, true])("gates config-repair artifacts: %s", async (configRepair) => {
     const count = configRepair === false ? 0 : 1;
     const pluginRoot = mockContract(
       {
@@ -92,21 +92,32 @@ describe("doctor-contract-registry module loader", () => {
       },
     );
 
-    expect(
-      doctor.listPluginDoctorLegacyConfigRules({ workspaceDir: pluginRoot, env: {} }),
-    ).toHaveLength(count);
-    expect(doctor.resolvePluginDoctorProviderRenames({ pluginIds: ["old"], env: {} })).toHaveLength(
-      count,
-    );
+    const rules = await doctor.readPluginDoctorContracts({
+      workspaceDir: pluginRoot,
+      env: {},
+      surface: "configRepair",
+    });
+    expect(rules.legacyConfigRules()).toHaveLength(count);
+    const renames = await doctor.readPluginDoctorContracts({
+      pluginIds: ["old"],
+      env: {},
+      surface: "configRepair",
+    });
+    expect(renames.providerRenames).toHaveLength(count);
     expect(mocks.createJiti).toHaveBeenCalledTimes(count);
   });
 
-  it("rejects provider renames outside the plugin's declared providers", () => {
+  it("rejects provider renames outside the plugin's declared providers", async () => {
     const root = mockContract(
       { providerRenames },
       { id: "owner", providers: ["old"], doctorContract: { configRepair: true } },
     );
-    expect(doctor.resolvePluginDoctorProviderRenames({ pluginIds: ["old"], env: {} })).toEqual([]);
+    const contracts = await doctor.readPluginDoctorContracts({
+      pluginIds: ["old"],
+      env: {},
+      surface: "configRepair",
+    });
+    expect(contracts.providerRenames).toEqual([]);
     expect(doctorContractWarnMock).toHaveBeenCalledWith(
       expect.stringContaining(
         `failed to load doctor contract for owner from ${path.join(root, "doctor-contract-api.ts")}: Provider renames must belong to the plugin's declared providers.`,
@@ -114,7 +125,7 @@ describe("doctor-contract-registry module loader", () => {
     );
   });
 
-  it("defers declared provider renames during compatibility preflight", () => {
+  it("defers declared provider renames during compatibility preflight", async () => {
     mockContract(
       { providerRenames },
       {
@@ -133,15 +144,18 @@ describe("doctor-contract-registry module loader", () => {
       auth: { profiles: { "old:default": { provider: "old", mode: "api_key" } } },
     };
     const original = structuredClone(config);
-    const result = doctor.applyPluginDoctorCompatibilityMigrations(config, {
+    const contracts = await doctor.readPluginDoctorContracts({
+      config,
+      surface: "configRepair",
       env: {},
       pluginIds: ["old"],
     });
+    const result = contracts.applyCompatibilityMigrations(config);
     expect([result.config, result.changes]).toEqual([original, []]);
     expect(config).toEqual(original);
   });
 
-  it.each(["repair", "throw", "warning"])("isolates a normalizer-only config %s", (mode) => {
+  it.each(["repair", "throw", "warning"])("isolates a normalizer-only config %s", async (mode) => {
     mockContract(
       {
         normalizeCompatibilityConfig: ({ cfg }: { cfg: Record<string, unknown> }) => {
@@ -158,7 +172,13 @@ describe("doctor-contract-registry module loader", () => {
     );
 
     const config = {};
-    const result = doctor.applyPluginDoctorCompatibilityMigrations(config, { env: {} });
+    const contracts = await doctor.readPluginDoctorContracts({
+      config,
+      env: {},
+      pluginIds: ["normalizer-only"],
+      surface: "configRepair",
+    });
+    const result = contracts.applyCompatibilityMigrations(config);
     expect(config).toEqual({});
     expect(result.config).toEqual(mode === "repair" ? { repaired: true } : {});
     expect(result.changes).toEqual(mode === "repair" ? ["repaired config"] : []);
@@ -177,7 +197,7 @@ describe("doctor-contract-registry module loader", () => {
 
   it.each(["js", "ts"])(
     "loads Windows %s contracts through their compatible boundary",
-    (extension) => {
+    async (extension) => {
       const legacyConfigRules = [
         { path: ["plugins", "entries", "demo", "legacy"], message: "legacy demo key" },
       ];
@@ -188,9 +208,15 @@ describe("doctor-contract-registry module loader", () => {
       const pluginRoot = writeContract(source, `contract-api.${extension}`);
       mocks.createJiti.mockImplementation(() => () => ({ legacyConfigRules }));
       mockDoctorPlugins({ id: "test-plugin", rootDir: pluginRoot });
-      withMockedPlatform("win32", () => {
+      await withMockedPlatform("win32", async () => {
         expect(
-          doctor.listPluginDoctorLegacyConfigRules({ workspaceDir: pluginRoot, env: {} }),
+          (
+            await doctor.readPluginDoctorContracts({
+              workspaceDir: pluginRoot,
+              env: {},
+              surface: "configRepair",
+            })
+          ).legacyConfigRules(),
         ).toEqual(legacyConfigRules);
       });
       expect(mocks.createJiti).toHaveBeenCalledTimes(extension === "ts" ? 1 : 0);
@@ -203,7 +229,7 @@ describe("doctor-contract-registry module loader", () => {
     },
   );
 
-  it("loads config-derived session-store agent IDs from doctor contract modules", () => {
+  it("loads config-derived session-store agent IDs from doctor contract modules", async () => {
     const pluginRoot = writeContract(
       "module.exports = { resolveSessionStoreAgentIds: ({ cfg }) => [cfg.plugins.entries.demo.config.agentId, 'voice', ' '] };\n",
       "doctor-contract-api.cjs",
@@ -211,7 +237,8 @@ describe("doctor-contract-registry module loader", () => {
     mockDoctorPlugins({ id: "test-plugin", packageName: "@openclaw/demo", rootDir: pluginRoot });
 
     expect(
-      doctor.listPluginDoctorSessionStoreAgentIds({
+      await doctor.readPluginDoctorContracts({
+        surface: "resolveSessionStoreAgentIds",
         config: { plugins: { entries: { demo: { config: { agentId: "cards" } } } } },
         workspaceDir: pluginRoot,
         env: {},
@@ -220,7 +247,7 @@ describe("doctor-contract-registry module loader", () => {
     ).toEqual(["cards", "voice"]);
   });
 
-  it("deduplicates manifest owners by first id and sorts them by id", () => {
+  it("deduplicates manifest owners by first id and sorts them by id", async () => {
     mockDoctorPlugins(
       ...(
         [
@@ -236,7 +263,8 @@ describe("doctor-contract-registry module loader", () => {
     );
 
     expect(
-      doctor.listPluginDoctorSessionRouteStateOwners({
+      await doctor.readPluginDoctorContracts({
+        surface: "sessionRouteStateOwners",
         workspaceDir: "/workspace",
         env: {},
         pluginIds: ["anthropic", "google", "google-shadow"],
@@ -248,7 +276,7 @@ describe("doctor-contract-registry module loader", () => {
     expect(mocks.createJiti).not.toHaveBeenCalled();
   });
 
-  it("reads doctor contracts from the current manifest registry on each call", () => {
+  it("reads doctor contracts from the current manifest registry on each call", async () => {
     for (const id of ["first", "second"]) {
       const rootDir = writeContract(
         `module.exports = { legacyConfigRules: [{ path: ['plugins', 'entries', '${id}'], message: '${id} contract' }] };\n`,
@@ -260,7 +288,13 @@ describe("doctor-contract-registry module loader", () => {
     }
     for (const id of ["first", "second"]) {
       expect(
-        doctor.listPluginDoctorLegacyConfigRules({ workspaceDir: "/workspace", env: {} }),
+        (
+          await doctor.readPluginDoctorContracts({
+            workspaceDir: "/workspace",
+            env: {},
+            surface: "configRepair",
+          })
+        ).legacyConfigRules(),
       ).toEqual([{ path: ["plugins", "entries", id], message: `${id} contract` }]);
     }
   });
@@ -344,7 +378,7 @@ describe("doctor-contract-registry selection", () => {
       ownerId: "custom-feishu",
       pins: false,
     },
-  ])("preserves historical webhook ownership for $name", (scenario) => {
+  ])("preserves historical webhook ownership for $name", async (scenario) => {
     const { ownerId, trusted, restricted, warning, explicit = false, pins } = scenario;
     const config: OpenClawConfig = {
       meta: { migrations: { webhookListeners: { telegram: [] } } },
@@ -393,14 +427,18 @@ describe("doctor-contract-registry selection", () => {
       });
     }
     const inspected = vi.fn();
-    const result = doctor.withDeferredPluginDoctorMigrations([ownerId ?? "feishu"], () =>
-      doctor.applyPluginDoctorCompatibilityMigrations(config, {
-        config,
-        env: {},
-        pluginIds: ["feishu"],
-        historicalWebhookListeners: true,
-        onInspectedPlugin: inspected,
-      }),
+    const result = await doctor.withDeferredPluginDoctorMigrations(
+      [ownerId ?? "feishu"],
+      async () => {
+        const contracts = await doctor.readPluginDoctorContracts({
+          config,
+          env: {},
+          pluginIds: ["feishu"],
+          historicalWebhookListeners: true,
+          surface: "configRepair",
+        });
+        return contracts.applyCompatibilityMigrations(config, { onInspectedPlugin: inspected });
+      },
     );
 
     expect(config).toEqual(original);
@@ -470,14 +508,19 @@ describe("doctor-contract-registry selection", () => {
       const raw = { legacyRoots: { "store.with.dots": { root: "/legacy/documents" } } };
       const { findDoctorLegacyConfigIssues } =
         await import("../commands/doctor/shared/legacy-config-issues.js");
-      expect(findDoctorLegacyConfigIssues(raw, raw, touchedPaths)).toEqual(
+      expect(await findDoctorLegacyConfigIssues(raw, raw, touchedPaths)).toEqual(
         expected ? [{ path: rule.path.join("."), message: rule.message }] : [],
       );
       expect(mocks.createJiti).toHaveBeenCalledTimes(expected ? 1 : 0);
       // Config migration declarations must not select new session-store owners.
       const pluginIds = doctor.collectRelevantDoctorPluginIds(raw);
       expect(pluginIds).toEqual([]);
-      expect(doctor.listPluginDoctorSessionStoreAgentIds({ pluginIds })).toEqual([]);
+      expect(
+        await doctor.readPluginDoctorContracts({
+          pluginIds,
+          surface: "resolveSessionStoreAgentIds",
+        }),
+      ).toEqual([]);
     },
   );
 
@@ -604,7 +647,7 @@ describe("doctor-contract-registry selection", () => {
     ).toEqual(expected);
   });
 
-  it("loads a plugin doctor contract when scoped by a contributed provider alias", () => {
+  it("loads a plugin doctor contract when scoped by a contributed provider alias", async () => {
     const pluginRoot = writeContract();
     const unrelatedRoot = writeContract();
     const config = {
@@ -640,11 +683,13 @@ describe("doctor-contract-registry selection", () => {
       },
     );
 
-    const result = doctor.applyPluginDoctorCompatibilityMigrations(config, {
+    const contracts = await doctor.readPluginDoctorContracts({
+      surface: "configRepair",
       config,
       env: {},
       pluginIds: ["ollama-cloud"],
     });
+    const result = contracts.applyCompatibilityMigrations(config);
 
     expect(result.changes).toEqual(["normalized ollama cloud provider endpoint"]);
     expect(result.config.models?.providers?.["ollama-cloud"]).toEqual(
@@ -652,7 +697,7 @@ describe("doctor-contract-registry selection", () => {
     );
   });
 
-  it("selects a mixed-case manifest Doctor owner from its canonical config entry", () => {
+  it("selects a mixed-case manifest Doctor owner from its canonical config entry", async () => {
     mockContract(
       {
         normalizeCompatibilityConfig: ({ cfg }: { cfg: OpenClawConfig }) => ({
@@ -663,11 +708,13 @@ describe("doctor-contract-registry selection", () => {
       { id: "MiXeD-upgrade-proof", doctorContract: { configRepair: true } },
     );
     const config = { plugins: { entries: { "mixed-upgrade-proof": { enabled: true } } } };
-    const result = doctor.applyPluginDoctorCompatibilityMigrations(config, {
+    const contracts = await doctor.readPluginDoctorContracts({
+      surface: "configRepair",
       config,
       env: {},
       pluginIds: doctor.collectRelevantDoctorPluginIds(config),
     });
+    const result = contracts.applyCompatibilityMigrations(config);
     expect(result.changes).toEqual(["mixed-case owner repaired config"]);
     expect(result.config).toHaveProperty("repairedBy", "MiXeD-upgrade-proof");
   });
@@ -677,7 +724,7 @@ const channelConfig = () => ({
   channels: { discord: { dm: { enabled: true, policy: "allowlist" } } },
 });
 
-it("repairs retained channel config before installation without selecting state owners", () => {
+it("repairs retained channel config before installation without selecting state owners", async () => {
   const rule = { path: ["channels", "discord", "dm", "policy"], message: "retired DM policy" };
   const config = { ...channelConfig(), plugins: { allow: [] } };
   retainedConfigDoctorMock.mockReturnValue({
@@ -691,8 +738,13 @@ it("repairs retained channel config before installation without selecting state 
     },
   });
 
-  expect(doctor.listPluginDoctorLegacyConfigRules({ config, env: {} })).toEqual([rule]);
-  expect(doctor.applyPluginDoctorCompatibilityMigrations(config, { env: {} })).toEqual({
+  const contracts = await doctor.readPluginDoctorContracts({
+    config,
+    env: {},
+    surface: "configRepair",
+  });
+  expect(contracts.legacyConfigRules()).toEqual([rule]);
+  expect(contracts.applyCompatibilityMigrations(config)).toEqual({
     config: { channels: { discord: { dmPolicy: "allowlist" } }, plugins: { allow: [] } },
     changes: ["moved DM policy"],
   });
@@ -704,13 +756,17 @@ it("repairs retained channel config before installation without selecting state 
   });
   retainedConfigDoctorMock.mockClear();
   expect([
-    doctor.listPluginDoctorSessionStoreAgentIds({ config, env: {} }),
-    doctor.listPluginDoctorSessionRouteStateOwners({ config, env: {} }),
+    await doctor.readPluginDoctorContracts({
+      config,
+      env: {},
+      surface: "resolveSessionStoreAgentIds",
+    }),
+    await doctor.readPluginDoctorContracts({ config, env: {}, surface: "sessionRouteStateOwners" }),
   ]).toEqual([[], []]);
   expect(retainedConfigDoctorMock).not.toHaveBeenCalled();
 });
 
-it.each([false, true])("keeps installed owner (configRepair=%s)", (configRepair) => {
+it.each([false, true])("keeps installed owner (configRepair=%s)", async (configRepair) => {
   mocks.loadPluginManifestRegistry.mockReturnValue({
     plugins: [
       {
@@ -724,20 +780,35 @@ it.each([false, true])("keeps installed owner (configRepair=%s)", (configRepair)
     diagnostics: [],
   });
   const config = channelConfig();
-  expect(doctor.listPluginDoctorLegacyConfigRules({ config, env: {} })).toEqual([]);
-  const result = doctor.applyPluginDoctorCompatibilityMigrations(config, { env: {} });
+  const contracts = await doctor.readPluginDoctorContracts({
+    config,
+    env: {},
+    surface: "configRepair",
+  });
+  expect(contracts.legacyConfigRules()).toEqual([]);
+  const result = contracts.applyCompatibilityMigrations(config);
   expect(result).toEqual({ config, changes: [] });
   expect(retainedConfigDoctorMock).not.toHaveBeenCalled();
 });
 
-it("does not probe retained modules outside the selected known channel scope", () => {
+it("does not probe retained modules outside the selected known channel scope", async () => {
   const scopes = [
     { config: { channels: { discord: {}, "../outside": {}, defaults: {} } }, pluginIds: ["slack"] },
     { config: { channels: { "../outside": {} } } },
   ];
-  expect(
-    scopes.map((scope) => doctor.listPluginDoctorLegacyConfigRules({ ...scope, env: {} })),
-  ).toEqual([[], []]);
+  const rules = [];
+  for (const scope of scopes) {
+    rules.push(
+      (
+        await doctor.readPluginDoctorContracts({
+          ...scope,
+          env: {},
+          surface: "configRepair",
+        })
+      ).legacyConfigRules(),
+    );
+  }
+  expect(rules).toEqual([[], []]);
   expect(retainedConfigDoctorMock).not.toHaveBeenCalled();
 });
 it.each([

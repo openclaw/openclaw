@@ -979,18 +979,10 @@ span.new-session-page__select {
   --oc-overlay-max-width: min(320px, calc(100dvw - 24px));
 }
 
-.new-session-page__environment-option {
-  min-height: 28px;
-  gap: 8px;
-  padding: 3px 8px;
-}
-
 .new-session-page__device-icon {
   display: inline-flex;
 }
 
-.new-session-page__environment-option .session-menu__icon,
-.new-session-page__environment-option .session-menu__icon svg,
 .new-session-page__card-icon svg,
 .new-session-page__submenu-chevron svg {
   width: 14px;

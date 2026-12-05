@@ -379,7 +379,7 @@ async function runDoctorConfigPreflightOperation(
     // Core migrations use the validated runtime projection; plugins retain source locators.
     postConvergenceStateConfig = automaticConfigRepair?.snapshot.config;
   }
-  const stateMigrationInput = resolveStateMigrationConfigInput({
+  const stateMigrationInput = await resolveStateMigrationConfigInput({
     snapshot,
     baseConfig,
     postConvergenceConfig: postConvergenceStateConfig,
@@ -560,8 +560,9 @@ async function runDoctorConfigPreflightOperation(
     // This single-file write would invalidate the exact hash that proves the historical writer.
     const { repairSnapshotModelMetadata } =
       await import("./doctor/shared/model-metadata-corruption-repair.js");
+    const { writeConfig } = automaticConfigRepair;
     const metadata = pluginMetadata.run({ config: baseConfig }, () =>
-      repairSnapshotModelMetadata(baseConfig, snapshot),
+      repairSnapshotModelMetadata(baseConfig, snapshot, writeConfig),
     );
     if (metadata.changes.length > 0) {
       inheritLegacyDefaultAgentId(baseConfig, metadata.config);

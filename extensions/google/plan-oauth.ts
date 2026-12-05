@@ -62,9 +62,10 @@ const SIGN_IN_NOTE =
 // Google shows this page, and never redirects, for an account the plan sign-in does not serve.
 const ACCESS_BLOCKED_NOTE =
   'If Google shows an "Access blocked" page for this app, this Google account is not enabled for the Google AI Ultra plan sign-in yet: close that page and choose "Gemini API key" instead.';
-const PASTE_NOTE =
-  "After you select Continue, the browser opens a 127.0.0.1 page that can't load. That is expected: copy that page's full address and paste it here.";
-const PASTE_PROMPT = "Paste the address of the page that can't load";
+const TIMED_OUT_NOTE =
+  'Sign-in timed out. If Google showed an "Access blocked" page, this Google account is not enabled for the Google AI Ultra plan sign-in yet: choose "Gemini API key" instead.';
+const PASTE_PROMPT =
+  "Approve sign-in in your browser. If the browser then shows a page that can't load, paste that page's address here";
 const UNPAID_SERVICES_NOTE =
   "Requests run under the Gemini API Unpaid Services Terms (https://aistudio.google.com/docs/terms#unpaid-services): Google may use prompts and responses to improve its products. For Paid Services data terms, use a Gemini API key.";
 
@@ -426,22 +427,19 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
   const redirectUri = server?.redirectUrl ?? `http://127.0.0.1:${LOOPBACK_PORT}/oauth2callback`;
   const port = new URL(redirectUri).port;
   await ctx.prompter.note(
-    [
-      chatLogin
-        ? 'Keep "Use your Google Account to access generative AI capabilities" checked. After you allow access, the browser shows a page that can\'t load. That is expected.'
-        : SIGN_IN_NOTE,
-      chatLogin
-        ? "Send that page's full address (it starts with http://127.0.0.1:8787) here."
-        : PASTE_NOTE,
-      ...(ctx.isRemote
-        ? [
-            `Or finish without pasting: on the computer with the browser, run ssh -L ${port}:127.0.0.1:${port} <this host> before you open the link.`,
-          ]
-        : []),
-      ACCESS_BLOCKED_NOTE,
-    ].join("\n"),
+    chatLogin
+      ? [
+          'Keep "Use your Google Account to access generative AI capabilities" checked. After you allow access, the browser shows a page that can\'t load. That is expected.',
+          "Send that page's full address (it starts with http://127.0.0.1:8787) here.",
+        ].join("\n")
+      : SIGN_IN_NOTE,
     "Sign in with Google (AI Ultra)",
   );
+  // A terminal on another host: the browser's computer can forward the callback instead.
+  const pastePrompt =
+    ctx.isRemote && !ctx.prompter.openUrl
+      ? `${PASTE_PROMPT}\nOr, before you approve, run ssh -L ${port}:127.0.0.1:${port} <this host> on the browser's computer.`
+      : PASTE_PROMPT;
   let progress = ctx.prompter.progress("Starting Google sign-in…");
   const pasteAbort = new AbortController();
   const url = authorizeUrl(redirectUri);
@@ -506,7 +504,7 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
               );
             };
             const input = await ctx.prompter.text({
-              message: PASTE_PROMPT,
+              message: pastePrompt,
               placeholder: `${redirectUri}?code=...&state=...`,
               signal: pasteSignal,
               validate: (value) => {
@@ -654,7 +652,13 @@ export const googlePlanAuthMethod: ProviderAuthMethod = {
   label: "Sign in with Google (AI Ultra)",
   hint: "Use your Google AI Ultra plan",
   kind: "oauth",
-  run: signIn,
+  // Google's "Access blocked" page never returns to OpenClaw, so that sign-in can only time out.
+  run: async (ctx) =>
+    await signIn(ctx).catch((error: unknown) => {
+      throw error instanceof ProviderAuthFailure && error.reason === "timed_out"
+        ? new ProviderAuthFailure("timed_out", { providerDetail: TIMED_OUT_NOTE, cause: error })
+        : error;
+    }),
   // A sign-in to the same Google account (`sub`) keeps the account's saved name.
   matchesSharedAccount: (credential, existing) =>
     credential.type === "oauth" &&

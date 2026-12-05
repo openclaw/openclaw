@@ -17,6 +17,7 @@ const routeState = vi.hoisted(() => ({
       driver: "openclaw" as "extension" | "openclaw",
       name: "openclaw",
       cdpUrl: "http://127.0.0.1:18800",
+      cdpHost: "127.0.0.1",
       cdpIsLoopback: true,
       headless: false,
     },
@@ -213,6 +214,7 @@ describe("local-managed browser snapshot routes", () => {
     );
     expect(pw.storeSnapshotRefsViaPlaywright).toHaveBeenCalledWith({
       ...target,
+      cdpPolicy: { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
       expectedDocumentIdentity: "pw:test-document",
       refs: { e1: { role: "link", name: "private" } },
       signal: expect.any(AbortSignal),
@@ -275,6 +277,7 @@ describe("local-managed browser snapshot routes", () => {
     expect(response.statusCode).toBe(200);
     expect(snapshotRoleViaPlaywright).toHaveBeenCalledWith({
       ...target,
+      cdpPolicy: { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
       refsMode: "aria",
       signal: expect.any(AbortSignal),
       ssrfPolicy: { dangerouslyAllowPrivateNetwork: false },

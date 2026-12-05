@@ -14,6 +14,7 @@ import {
 import * as historyWorker from "../../config/sessions/session-history-worker-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
+import { performGatewaySessionReset } from "../session-reset-service.js";
 import {
   expectHistoryError,
   expectHistoryPayload,
@@ -91,6 +92,37 @@ async function seed(agentId: string, sessionKey: string, sessionId: string, cont
   }
   return scope;
 }
+
+it("reads a linked predecessor across two resets and refuses a detached same-key transcript", async () => {
+  await withHistoryState(async () => {
+    await captureRuntimeConfigAsyncReader()();
+    const key = "agent:main:field-notes";
+    const first = await seed("main", key, "first", "Original note");
+    const detached = await seed("main", key, "detached", "Separate note");
+    const middle = await seed("main", key, "middle");
+    await upsertSessionEntryCore(middle, { previousSessionId: first.sessionId });
+    await seed("main", key, "current");
+    const reset = await performGatewaySessionReset({
+      key,
+      reason: "reset",
+      commandSource: "gateway:sessions.reset",
+    });
+    expect(reset.ok).toBe(true);
+    const request = historyRpc(await createHistoryReadContext(), key);
+    const client = identifiedClient("field-reader");
+    client.connect.scopes = ["operator.read"];
+    const read = (sessionId: string) =>
+      request("chat.history", { sessionId, messageId: `${sessionId}-message` }, { client });
+    expectHistoryPayload(await read(first.sessionId), {
+      sessionId: first.sessionId,
+      sessionInfo: expect.objectContaining({ sessionId: "current" }),
+      historyOrigin: "historical",
+      messages: [expect.objectContaining({ content: "Original note" })],
+    });
+    expectWrongSession(await read(detached.sessionId));
+  });
+});
+
 it.each(["retained", " global ", " unknown "])(
   "keeps the retained legacy-key reader available for %s",
   async (storedKey) => {

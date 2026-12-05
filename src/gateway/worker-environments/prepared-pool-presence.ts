@@ -24,6 +24,8 @@ type StandingImageDemand = {
   retireAtMs: null;
 };
 type EffectivePreparedDemand = PreparedPoolPresenceDemand | StandingImageDemand;
+// undefined is confirmed absence; null is unavailable validation.
+type PreparedDemandObservation = EffectivePreparedDemand | undefined | null;
 
 export function preparedDemandSourceKey(demand: EffectivePreparedDemand): string {
   return "sourceKey" in demand ? demand.sourceKey : demand.project.key;
@@ -31,7 +33,7 @@ export function preparedDemandSourceKey(demand: EffectivePreparedDemand): string
 
 export function matchingPreparedPoolPresenceDemand(
   record: WorkerEnvironmentRecord,
-  demand: EffectivePreparedDemand | undefined,
+  demand: PreparedDemandObservation,
 ): EffectivePreparedDemand | undefined {
   return demand?.profileId === record.profileId &&
     demand.preparationKey === record.preparation?.key &&
@@ -42,7 +44,7 @@ export function matchingPreparedPoolPresenceDemand(
 
 export function isSupersededPresenceReserve(
   record: WorkerEnvironmentRecord,
-  demand: EffectivePreparedDemand | undefined,
+  demand: PreparedDemandObservation,
 ): boolean {
   // Only managed demand admission grants an unbounded reserve deadline.
   if (
@@ -51,7 +53,7 @@ export function isSupersededPresenceReserve(
   ) {
     return false;
   }
-  return !matchingPreparedPoolPresenceDemand(record, demand);
+  return demand !== null && !matchingPreparedPoolPresenceDemand(record, demand);
 }
 
 export type PreparedPoolPresenceOptions = {
@@ -370,7 +372,7 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
     return state;
   };
 
-  const currentDemand = (): EffectivePreparedDemand | undefined => {
+  const currentDemand = (): PreparedDemandObservation => {
     try {
       if (getRepositoryIntegration()?.preparedCapacity === "image") {
         return readStanding();
@@ -387,7 +389,7 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
     } catch {
       // Unavailable policy refuses demand, never inventory expiry or physical cleanup.
       // maintain still reports the admission failure and owns its retry/settlement.
-      return undefined;
+      return null;
     }
   };
 

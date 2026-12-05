@@ -204,6 +204,7 @@ struct RootSearchScreen: View {
             (.accessories, String(localized: "Accessories"), "applewatch"),
             (.storage, String(localized: "Storage"), "internaldrive"),
             (.chatPreferences, String(localized: "Chat"), "bubble.left"),
+            (.coding, String(localized: "Coding"), "chevron.left.forwardslash.chevron.right"),
             (.sidebarPages, String(localized: "Sidebar"), "sidebar.left"),
             (.skills, String(localized: "Skills"), "book"),
             (.plugins, String(localized: "Plugins"), "shippingbox"),

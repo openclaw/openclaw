@@ -1,13 +1,20 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { prepareSessionEventInput } from "../auto-reply/reply/session-event-context.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { decideChannelOwnerPrincipal } from "./operator-admission.js";
+import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
+import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
+import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import {
@@ -29,8 +36,25 @@ it.for([
   "interrupted",
 ] as const)("recovers a parked dashboard root from its recorded wake source (%s)", (source) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const cfg = { agents: { entries: { main: {} } } };
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      commands: { ownerAllowFrom: ["discord:111"] },
+    };
     setRuntimeConfigSnapshot(cfg);
+    const principal = expectDefined(
+      decideChannelOwnerPrincipal(cfg, {
+        channelId: "discord",
+        accountId: "default",
+        senderId: "111",
+      }),
+      "configured requester",
+    );
+    const requesterSource = expectDefined(
+      captureQueuedOperatorRecoverySource(
+        captureChannelOperatorRunAuthority({ ...principal, getRuntimeConfig: () => cfg }),
+      ),
+      "captured requester",
+    );
     const target = {
       agentId: "main",
       sessionKey: "agent:main:dashboard:parked-root",
@@ -75,6 +99,11 @@ it.for([
         event: { ...event, runId, sessionId: target.sessionId },
       });
     }
+    // A current-version graceful snapshot already captured this admitted requester's source.
+    replaceSessionEntrySync(target, {
+      ...loadExactSessionEntry(target)!.entry,
+      resumeAfterRestart: { sourceRunId: runId, operatorSource: requesterSource },
+    });
     const childRunId = "parked-child-run";
     const childSessionKey = "agent:main:dashboard:parked-child";
     const childSessionId = "parked-child";
@@ -95,6 +124,7 @@ it.for([
       childSessionIdentity: { sessionId: childSessionId, lifecycleRevision: childRevision },
       requesterSessionKey: target.sessionKey,
       requesterAgentId: target.agentId,
+      requesterOperatorSource: requesterSource,
       completionRequesterSessionId: target.sessionId,
       completionRequesterLifecycleRevision: lifecycleRevision,
       expectsCompletionMessage: true,
@@ -131,6 +161,7 @@ it.for([
           childAgentId: "main",
           requesterSessionKey: childSessionKey,
           requesterAgentId: "main",
+          requesterOperatorSource: requesterSource,
           completionRequesterSessionId: childSessionId,
           completionRequesterLifecycleRevision: childRevision,
           expectsCompletionMessage: true,
@@ -150,15 +181,32 @@ it.for([
         subagentRuns.retireCompletionAuthority(subagentRuns.get(grandchildRunId)!);
       }
     }
-    const resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
-      accepted: Promise.resolve({ ok: true }),
-      id: "restart-input",
-      settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
-      cancel: () => false,
-    });
+    const resumedSources: Array<QueuedOperatorRecoverySource | undefined> = [];
+    const resume = vi
+      .spyOn(sessionEvents, "enqueueSessionEventForHost")
+      .mockImplementation((text, options) => {
+        resumedSources.push(
+          captureQueuedOperatorRecoverySource(
+            prepareSessionEventInput(text, options).operatorAuthority,
+          ),
+        );
+        return {
+          accepted: Promise.resolve({ ok: true }),
+          id: "restart-input",
+          settled: Promise.resolve({
+            status: "completed",
+            executionStarted: true,
+            delivered: false,
+          }),
+          cancel: () => false,
+        };
+      });
     try {
       await persistRunningSessionsForRestart({ cfg });
-      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({});
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({
+        sourceRunId: runId,
+        operatorSource: requesterSource,
+      });
       if (source === "lost") {
         subagentRuns.delete(childRunId);
       }
@@ -195,6 +243,7 @@ it.for([
         expect(restored.lastRunError).toBeUndefined();
       }
       expect(resume).toHaveBeenCalledTimes(recovery ? 1 : 0);
+      expect(resumedSources).toEqual(recovery ? [requesterSource] : []);
       if (recovery) {
         expect(resume.mock.calls[0]?.[1]).toMatchObject({
           sessionKey: target.sessionKey,

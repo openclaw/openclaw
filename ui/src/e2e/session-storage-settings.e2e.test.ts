@@ -222,14 +222,15 @@ suite.define(() => {
     });
   });
 
-  it("keeps storage inspection and configuration disabled for a read-only operator", async () => {
+  it("shows storage settings as Gateway-managed for a read-only operator", async () => {
     await suite.withPage({}, async ({ page }) => {
       const gateway = await openStorage(page, {
         operatorScopes: ["operator.read"],
       });
-      await page.getByText("You need admin access to inspect session storage.").waitFor();
-      expect(await ageInput(page).isDisabled()).toBe(true);
-      expect(await archiveSwitch(page).isDisabled()).toBe(true);
+      // A read-scope config.get carries no session maintenance config: no form of defaults.
+      await page.getByText("These settings are managed by Gateway operators.").first().waitFor();
+      expect(await ageInput(page).count()).toBe(0);
+      expect(await archiveSwitch(page).count()).toBe(0);
       for (const method of ["sessions.storage.status", "config.set"]) {
         expect(await gateway.getRequests(method)).toHaveLength(0);
       }

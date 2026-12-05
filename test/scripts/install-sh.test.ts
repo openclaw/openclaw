@@ -1503,7 +1503,7 @@ EOF
       if [[ ${verifyExit} == 0 ]]; then
         refresh_gateway_service_if_loaded() { printf 'gateway-refresh-called\\n'; }
         run_doctor() { printf 'doctor-called\\n'; return 0; }
-        is_gateway_daemon_loaded() { printf 'gateway-probe-called\\n'; return 1; }
+        gateway_service_refresh_plan() { printf 'gateway-probe-called\\n'; return 1; }
       fi
       resolve_openclaw_version() { printf 'test-version\\n'; }
       maybe_open_dashboard() { :; }
@@ -1682,7 +1682,7 @@ EOF
           has_openclaw_config() { [[ "$SCENARIO_CONFIGURED" == 1 ]]; }
           refresh_gateway_service_if_loaded() { printf 'event:service-refresh-mocked\\n'; }
           has_controlling_tty() { return 1; }
-          is_gateway_daemon_loaded() { return 1; }
+          gateway_service_refresh_plan() { echo unloaded; }
           is_promptable() {
             printf 'event:onboarding-handoff-probe\\n'
             return 1
@@ -1931,9 +1931,8 @@ EOF
       executable: "openclaw",
       timeout: "0.01",
       fixture: 'if [[ "$1 $2 $3" == "daemon status --json" ]]; then sleep 2; exit 0; fi\nexit 1',
-      invoke:
-        'if is_gateway_daemon_loaded "$FIXTURE_COMMAND"; then printf "loaded\\n"; else printf "not-loaded\\n"; fi',
-      expected: "not-loaded",
+      invoke: 'gateway_service_refresh_plan "$FIXTURE_COMMAND"',
+      expected: "unknown",
     },
   ])(
     "bounds finalization probe $name",
@@ -3101,7 +3100,7 @@ EOF
       OPENCLAW_BIN=${JSON.stringify(openclawBin)}
       ORIGINAL_PATH=${JSON.stringify(`${staleBin}:${currentBin}:/usr/bin:/bin`)}
       VERIFY_INSTALL=1
-      is_gateway_daemon_loaded() { return 0; }
+      gateway_service_refresh_plan() { echo restart; }
       run_quiet_step() {
         case "$1" in
           "Checking gateway service") return 1 ;;
@@ -3118,6 +3117,28 @@ EOF
     expect(result.stdout).toContain(`Run: ${quotedBin} gateway status --deep`);
   });
 
+  it.runIf(process.platform === "linux").each([true, false])(
+    "keeps an inactive service offline (CLI supports offline refresh: %s)",
+    (canStage) => {
+      const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      OPENCLAW_BIN=fixture_claw
+      fixture_claw() {
+        case "$*" in
+          'daemon status --json') echo '{"service":{"loaded":true,"runtime":{"state":"inactive"}},"gateway":{"port":28789,"portSource":"service args"}}' ;;
+          'gateway install --stage-only --update-executor check') return ${canStage ? 0 : 1} ;;
+          'gateway install --force --stage-only --port 28789') ${canStage ? 'touch "$HOME/refreshed"' : "return 1"} ;;
+          'gateway install '*) touch "$HOME/started" ;;
+        esac
+      }
+      refresh_gateway_service_if_loaded
+      [[ ${canStage ? "-e" : "! -e"} "$HOME/refreshed" && ! -e "$HOME/started" ]]
+    `);
+      expect(result.status, result.stderr || result.stdout).toBe(0);
+      expect(result.stdout + result.stderr).not.toContain("Could not refresh");
+    },
+  );
+
   it.each(["none", "unsupported", "missing"])(
     "reports a successful runtime replacement (%s) without restarting again",
     (replaced) => {
@@ -3129,7 +3150,8 @@ EOF
         [
           "#!/bin/sh",
           'printf "%s\\n" "$*" >> "$COMMAND_LOG"',
-          'if [ "$*" = "gateway install --force" ]; then',
+          `if [ "$*" = "daemon status --json" ]; then echo '{"service":{"loaded":true,"runtime":{"state":"active"}},"gateway":{"port":28789,"portSource":"service args"}}'; fi`,
+          'if [ "$1 $2" = "gateway install" ]; then',
           '  printf "%s\\n" "incidental-output-canary"',
           '  if [ "$REPLACED" = unsupported ]; then printf "%s\\n" "Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install."; fi',
           '  if [ "$REPLACED" = missing ]; then printf "%s\\n" "Replacing missing Gateway service Node (/old/node) with /new/node; refreshing the install."; fi',
@@ -3143,7 +3165,6 @@ EOF
         set -euo pipefail
         source "${SCRIPT_PATH}"
         OPENCLAW_BIN=${JSON.stringify(openclawBin)}
-        is_gateway_daemon_loaded() { return 0; }
         run_quiet_step() {
           local title="$1"
           shift
@@ -3162,7 +3183,8 @@ EOF
       expect(result.stdout + result.stderr).not.toContain("/old/node");
       expect(result.stdout + result.stderr).not.toContain("/new/node");
       expect(readFileSync(commandLog, "utf8").trim().split("\n")).toEqual([
-        "gateway install --force",
+        "daemon status --json",
+        "gateway install --force --port 28789",
         "gateway status --deep",
       ]);
     },
@@ -3197,7 +3219,7 @@ EOF
         "set -euo pipefail",
         `source ${JSON.stringify(SCRIPT_PATH)}`,
         `OPENCLAW_BIN=${JSON.stringify(openclaw)}`,
-        "is_gateway_daemon_loaded() { return 0; }",
+        "gateway_service_refresh_plan() { echo restart; }",
         "set -x",
         "refresh_gateway_service_if_loaded",
         "printf 'INSTALL_COMPLETE\\n'",

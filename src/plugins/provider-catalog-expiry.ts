@@ -1,6 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import type { ModelServingContextLimit } from "../agents/model-serving-context.js";
+import {
+  recordModelServingContextLimit,
+  type ModelServingContextLimit,
+} from "../agents/model-serving-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 type CatalogExpiryCapture = {
@@ -129,9 +132,16 @@ export function consumeLiveCatalogRefresh(key: string): boolean {
   return true;
 }
 
-/** Hook-local observations publish only when the catalog owner accepts the hook result. */
-export function recordLiveServingContextLimit(limit: ModelServingContextLimit): void {
-  capture.getStore()?.observedServingLimits?.push(limit);
+/** Discovery publishes with its accepted catalog; request observations live only in this process. */
+export function recordLiveServingContextLimit(
+  limit: ModelServingContextLimit,
+  provider?: string,
+): void {
+  if (provider === undefined) {
+    capture.getStore()?.observedServingLimits?.push(limit);
+    return;
+  }
+  recordModelServingContextLimit(limit, provider);
 }
 
 /** Carry the cache's original deadline; a cache hit must not extend inventory freshness. */

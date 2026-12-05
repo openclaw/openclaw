@@ -630,9 +630,9 @@ describe("createFollowupRunner", () => {
     const run = createRunner({
       typingMode: "instant",
       opts: {
-        onQueuedFollowupSettled: () => {
+        onQueuedFollowupSettled: (outcome) => {
           presentation = (async () => {
-            order.push("presentation-settling");
+            order.push(`presentation-settling:${outcome}`);
             presentationStarted.resolve();
             await presentationGate.promise;
             order.push("presentation-settled");
@@ -645,7 +645,7 @@ describe("createFollowupRunner", () => {
     const settledRun = Promise.allSettled([run]);
     try {
       await Promise.race([presentationStarted.promise, run]);
-      expect(order).toContain("presentation-settling");
+      expect(order).toContain("presentation-settling:failed");
       expect(state.completeLifecycle).not.toHaveBeenCalled();
       expect(turn.operation.complete).not.toHaveBeenCalled();
       expect(endCorrelation).not.toHaveBeenCalled();
@@ -664,7 +664,7 @@ describe("createFollowupRunner", () => {
       "decision",
       "delivered",
       "completion",
-      "presentation-settling",
+      "presentation-settling:failed",
       "presentation-settled",
       "lifecycle-complete",
       "operation-complete",

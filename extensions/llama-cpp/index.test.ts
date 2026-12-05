@@ -89,6 +89,16 @@ function registerTextProvider() {
   return expectDefined(providers[0], "llama.cpp provider");
 }
 
+it.each([
+  "Model is not cached at /models/chat.gguf.",
+  "HTTP 500: Model is not cached at /models/chat.gguf. Run openclaw models auth login --provider llama-cpp --method local to download and verify the model.",
+  "Connection refused",
+])("leaves unrecognized errors to the host: %s", (errorMessage) => {
+  const provider = registerTextProvider();
+  expect(provider.classifyFailoverReason?.({ errorMessage })).toBeUndefined();
+  expect(provider.formatUserFacingError?.({ errorMessage })).toBeUndefined();
+});
+
 function createFixture() {
   const definition = {
     id: "gemma-4-e4b-it-q4_k_m",

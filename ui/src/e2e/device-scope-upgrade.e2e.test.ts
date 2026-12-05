@@ -98,7 +98,7 @@ suite.define(() => {
     await panel.getByText("No requests or alerts yet.", { exact: true }).waitFor();
     expect(await panel.getByText("Limited access", { exact: true }).count()).toBe(0);
     expect(await page.locator(".sidebar-issues-button:visible").getAttribute("aria-label")).toBe(
-      "0 inbox items",
+      "0 notifications",
     );
     expect(await gateway.getRequests("device.scopes.requestUpgrade")).toHaveLength(0);
   });

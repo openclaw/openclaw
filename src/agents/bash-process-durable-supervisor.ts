@@ -46,9 +46,9 @@ export type DurableProcessSupervisor = {
   stop(unit: string, options?: DurableStopOptions): Promise<void>;
   /**
    * Release the retained job; the registry records its real result first. Never stops
-   * what the command left running: a job that still holds such processes stays retained.
+   * what the command left running. Returns false when the job must stay retained.
    */
-  cleanup(unit: string, options?: DurableStopOptions): Promise<void>;
+  cleanup(unit: string, options?: DurableStopOptions): Promise<boolean>;
 };
 const MAX_OUTPUT = 256_000;
 

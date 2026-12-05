@@ -12,7 +12,10 @@ import type {
 import type { PluginStateSequencedJournalParams } from "./plugin-state-store.journal.js";
 import type { PluginStateReadRow } from "./plugin-state-store.kernel.js";
 import type { PluginStateMoveEntriesParams } from "./plugin-state-store.moves.worker.js";
-import type { PluginStateRegisterEntryParams } from "./plugin-state-store.retention.js";
+import type {
+  PluginStateNamespaceReplacement,
+  PluginStateRegisterEntryParams,
+} from "./plugin-state-store.retention.js";
 import type {
   PluginStateCompareResult,
   PluginStateEntry,
@@ -64,9 +67,7 @@ export type PluginStateWorkerRequests = {
   "pluginState.register": { input: Register; output: void };
   "pluginState.replaceEntry": { input: Register; output: void };
   "pluginState.replace": {
-    input: Omit<Register, "key" | "valueJson" | "ttlMs"> & {
-      entries: readonly Pick<Register, "key" | "valueJson" | "ttlMs">[];
-    };
+    input: PluginStateNamespaceReplacement;
     output: void;
   };
   "pluginState.registerIfAbsent": {

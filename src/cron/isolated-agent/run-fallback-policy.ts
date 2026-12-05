@@ -137,7 +137,7 @@ export function resolveCronPreflightCandidates(params: {
 
 /** Selects the reachable candidate and retains only its remaining fallback chain. */
 export async function resolveCronPreflight(
-  params: Parameters<typeof resolveCronPreflightCandidates>[0],
+  params: Parameters<typeof resolveCronPreflightCandidates>[0] & { manualRun?: boolean },
 ) {
   const modelPreflightRuntime = await cronModelPreflightRuntimeLoader.load();
   const preflightCandidates = resolveCronPreflightCandidates(params);
@@ -147,6 +147,7 @@ export async function resolveCronPreflight(
       cfg: params.cfg,
       provider: candidate.provider,
       model: candidate.model,
+      manualRun: params.manualRun,
     });
     if (candidatePreflight.status === "unavailable") {
       firstUnavailableReason ??= candidatePreflight.reason;

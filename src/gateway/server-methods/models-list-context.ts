@@ -37,6 +37,8 @@ export type BuildModelsListResultParams = {
   >;
   preparationAuthority?: CurrentReadAuthority;
   params: ModelsListParams;
+  /** Internal setup callers need a completed listing; public picker reads can return pending. */
+  waitForCatalogRefresh?: true;
   includeManualSelection?: boolean;
   preloadedCatalog?: {
     agentId: string;

@@ -1,3 +1,4 @@
+import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import type { BrowserContext } from "playwright-core";
 import { getPageForTargetId } from "./pw-session.js";
 import { withPageScopedCdpClient } from "./pw-session.page-cdp.js";
@@ -129,6 +130,7 @@ type StorageKind = "local" | "session";
 
 export async function storageGetViaPlaywright(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
   kind: StorageKind;
   key?: string;

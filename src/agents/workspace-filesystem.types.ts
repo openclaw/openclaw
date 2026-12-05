@@ -8,6 +8,16 @@ import type { WorkspaceFilesystemEvidence } from "./workspace-state-guard.js";
 export type WorkspaceFilesystemMutation =
   | { kind: "mkdir"; dir: string }
   | {
+      kind: "tool-file";
+      dir: string;
+      workspace: string;
+      filePath: string;
+      relativePath: string;
+      strictWorkspaceRoot?: boolean;
+      boundary: "workspace" | "sandbox";
+      effect: { type: "write" | "create"; content: string } | { type: "remove" | "mkdir" };
+    }
+  | {
       kind: "publish" | "seed" | "purpose";
       dir: string;
       name: string;

@@ -11,7 +11,10 @@ import { GatewayTransportError } from "../../gateway/transport-error.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
 import { finalizeAgentTools } from "../agent-tools.finalize.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
-import { createSessionsSearchTool } from "./sessions-search-tool.js";
+import {
+  createSessionsSearchTool,
+  SESSIONS_SEARCH_NO_MATCH_WARNING,
+} from "./sessions-search-tool.js";
 
 const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock("../../logging/subsystem.js", async (importOriginal) => {
@@ -351,6 +354,20 @@ describe("sessions_search tool", () => {
     expect(Value.Check(createTool({}).outputSchema!, result.details)).toBe(true);
   });
 
+  it("warns that deleted-session history is outside search when nothing matches", async () => {
+    const empty = await createTool({ results: [] }).execute("empty-warning", { query: "text" });
+    const hit1 = await createTool({ results: [hit()] }).execute("hit-no-warning", {
+      query: "text",
+    });
+
+    expect(empty.details).toMatchObject({
+      results: [],
+      warning: SESSIONS_SEARCH_NO_MATCH_WARNING,
+    });
+    expect(hit1.details).not.toHaveProperty("warning");
+    expect(Value.Check(createTool({}).outputSchema!, empty.details)).toBe(true);
+  });
+
   it("rejects empty queries and invalid limits", async () => {
     const tool = createTool({});
     expect(Value.Check(tool.parameters, { query: "" })).toBe(false);
@@ -451,6 +468,15 @@ describe("sessions_search tool", () => {
       results: [expect.objectContaining({ messageId: "canonical-main", sessionKey: "main" })],
     });
     expect(JSON.stringify(result.details)).not.toContain("wrong-agent");
+  });
+
+  it("keeps a late matching phrase in the bounded tool excerpt", async () => {
+    const snippet = `cafeteria noir; café latte. ${"x".repeat(320)} CAFÉ noir.`;
+    const tool = createTool({ results: [hit({ snippet })] });
+    const { details } = await search(tool, { query: "cafe-noir" });
+    const [result] = (details as { results: { snippet: string }[] }).results;
+    expect(result?.snippet).toContain("CAFÉ noir");
+    expect(result?.snippet.length).toBeLessThanOrEqual(301);
   });
 
   it("preserves and truncates snippets, limits rows, and caps bytes", async () => {

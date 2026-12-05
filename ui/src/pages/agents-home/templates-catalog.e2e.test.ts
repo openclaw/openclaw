@@ -462,6 +462,7 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     expect(await page.locator("[data-templates-featured]").count()).toBe(0);
     const categoryCards = page.locator("[data-templates-results] [data-templates-entry]");
     expect(await categoryCards.count()).toBe(2);
+    expect(await page.getByRole("button", { name: "Load more", exact: true }).count()).toBe(0);
     expect(await categoryCards.first().textContent()).toContain("Release Scout");
     expect(await categoryCards.nth(1).textContent()).toContain("Workflow Operator");
   });

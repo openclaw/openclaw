@@ -13,9 +13,9 @@ type ResolveQuestionParams = Parameters<typeof questionGatewayRuntime.resolveOpt
 export function createDiscordQuestionButton(params: {
   cfg: ResolveQuestionParams["cfg"];
   accountId: string;
-  authContext?: AgentComponentContext;
+  authContext: AgentComponentContext;
 }): BaseMessageInteractiveComponent {
-  const authContext = params.authContext ?? { cfg: params.cfg, accountId: params.accountId };
+  const authContext = params.authContext;
   return {
     type: ComponentType.Button,
     customId: "ocq:id=seed;i=0",

@@ -181,6 +181,7 @@ export async function prepareFollowupRunOperatorAuthority(
         : restoreGatewayQueuedOperatorRecovery;
     const restored = await restore({
       context,
+      requiredQueuedStartScope: run.run.internalEventExecution?.requiredQueuedStartScope,
       agentId: run.run.agentId,
       source: captureQueuedOperatorRecoverySource(run.operatorAuthority) ?? { kind: "unavailable" },
       liveAuthority: run.operatorAuthority,

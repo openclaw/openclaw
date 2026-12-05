@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestWebInboundMessage } from "../../inbound/test-message.test-helper.js";
 
@@ -182,6 +183,7 @@ function callProcessMessage({
   replyLoggerInfo?: () => void;
 } = {}) {
   return processMessage({
+    buildContext: buildChannelInboundEventContext,
     ...createMonitorContext(replyLoggerInfo),
     cfg: {},
     msg: makeBaseMsg(),
@@ -351,6 +353,23 @@ describe("processMessage inbound context", () => {
 
     expect(buildContextMock.mock.calls[0]?.[0].combinedBody).toContain("quiet pending context");
     expect(groupHistories.get(historyKey)).toEqual([later]);
+  });
+
+  it("keeps pending messages for the next agent turn after a command reply", async () => {
+    const key = "whatsapp:default:group:123@g.us";
+    const pending = { sender: "Alice", body: "The dispatch code is TULIP-4729" };
+    const groupHistories = new Map([[key, [pending]]]);
+    await callProcessMessage({
+      msg: makeBaseMsg({ body: "/help" }),
+      groupHistories,
+      dispatchReplyFromConfig: async () => ({
+        commandReply: true,
+        queuedFinal: true,
+        counts: { tool: 0, block: 0, final: 1 },
+      }),
+    });
+    await callProcessMessage({ groupHistories });
+    expect(buildContextMock.mock.lastCall?.[0].combinedBody).toContain(pending.body);
   });
 
   it.each([true, false])(

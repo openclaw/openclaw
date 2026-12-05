@@ -97,7 +97,7 @@ suite.define(() => {
             routeId: "model-providers",
           });
           const row = page.locator('[data-provider-id="' + customProvider + '"]');
-          const label = stage === "after" ? "Workstation" : "Rtx Pro Workstation";
+          const label = stage === "after" ? "Workstation" : customProvider;
           await row.getByText(label, { exact: true }).waitFor({ state: "visible" });
           await expect.poll(() => page.locator(".provider-row[data-provider-id]").count()).toBe(4);
           if (stage === "after") {

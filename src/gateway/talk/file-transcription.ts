@@ -64,7 +64,7 @@ export async function resolveTalkFileTranscriptionConfig(
     agentDir: resolveAgentDir(cfg, resolvedAgentId),
     workspaceDir: resolveAgentWorkspaceDir(cfg, resolvedAgentId),
   };
-  const { isAudioModelEntryAvailable } =
+  const { isMediaModelEntryAvailable } =
     await import("../../media-understanding/provider-execution.js");
   const providers = new Map<string, { models: string[]; configured: boolean }>();
   const providerId = (id: string) => registry.get(normalizeMediaProviderId(id))?.id ?? id;
@@ -76,7 +76,8 @@ export async function resolveTalkFileTranscriptionConfig(
       maxBytes,
       resolveMaxBytes({ cfg, capability: "audio", config: cfg.tools.media.audio, entry }),
     );
-    const configured = await isAudioModelEntryAvailable({
+    const configured = await isMediaModelEntryAvailable({
+      capability: "audio",
       cfg,
       ...scope,
       entry,

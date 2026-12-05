@@ -54,6 +54,21 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertEqual(cold.displayedSidebarPins?.positions.sorted { $0.value < $1.value }.map(\.key), order)
         XCTAssertEqual(Set(drawer.sessions.map(\.key)), Set((Array(rows.suffix(50)) + [rows[0], rows[1]]).map(\.key)))
         XCTAssertFalse(drawer.isSessionRosterComplete, "A restored subset is not a full Gateway roster")
+        cold.apply(.connected(.init(profileID: "viewer")), to: .operator, route: nil)
+        let retained = drawer.sessions.map(\.key)
+        let newOrder = [rows[2].key] + order + [rows[3].key]
+        let updatedPins = IOSSidebarPins(entries: newOrder.map { "session:\($0)" })
+        drawer.testRosterLoad = { .init(sessions: [rows[2]], isCached: false, isComplete: false) }
+        await drawer.refresh(appModel: cold) { _ in updatedPins }
+        XCTAssertEqual(drawer.sessions.map(\.key), retained + [rows[2].key])
+        let saved = await cold.loadConfirmedSidebar()
+        XCTAssertEqual(saved?.pins.orderedKeys, newOrder)
+        XCTAssertEqual(saved?.snapshot.sessions.map(\.key), retained + [rows[2].key])
+
+        drawer.testRosterLoad = { .init(sessions: [rows[2], rows[3]], isCached: false, isComplete: false) }
+        await drawer.refreshSessions(appModel: cold)
+        let repaired = await cold.loadConfirmedSidebar()
+        XCTAssertEqual(repaired?.snapshot.sessions.map(\.key), retained + [rows[2].key, rows[3].key])
         XCTAssertTrue(GatewaySettingsStore.saveGatewayCredentials(
             token: UUID().uuidString,
             bootstrapToken: nil,
@@ -411,7 +426,7 @@ final class SidebarStartupPinsTests: XCTestCase {
 
         let changedPins = IOSSidebarPins(entries: ["session:\(fresh.key)"])
         await model.refresh(appModel: app) { _ in changedPins }
-        XCTAssertEqual(model.sessions.map(\.key), [row.key], "Keep the confirmed roster after a page fails")
+        XCTAssertEqual(model.sessions.map(\.key), [row.key, fresh.key], "Keep the confirmed row and add the new pin")
         XCTAssertEqual(app.displayedSidebarPins, changedPins, "Apply the confirmed unpin even when page two fails")
 
         model.testRosterLoad = { .init(sessions: [fresh, row], isCached: false) }

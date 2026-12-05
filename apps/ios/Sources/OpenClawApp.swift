@@ -607,6 +607,7 @@ struct OpenClawApp: App {
         UserDefaults.standard.removeObject(forKey: "gateway.setupCode")
         // Retired unattended deep-link key; no build reads it.
         UserDefaults.standard.removeObject(forKey: "deeplink.agent.key")
+        OpenClawPullRequestPillFilter.migrateLegacySwitch()
         OpenClawType.installUIKitAppearance()
         // Tips stay hidden until the store is configured; closing one is remembered across launches.
         try? Tips.configure()
@@ -628,6 +629,9 @@ struct OpenClawApp: App {
             UserDefaults.standard.set(true, forKey: "onboarding.quickSetupDismissed")
             // A run that turned task progress off must not hide it from the next fixture.
             UserDefaults.standard.removeObject(forKey: OpenClawChatTaskProgress.showKey)
+            UserDefaults.standard.removeObject(forKey: OpenClawPullRequestOpenTarget.defaultsKey)
+            UserDefaults.standard.removeObject(forKey: OpenClawPullRequestPillFilter.defaultsKey)
+            UserDefaults.standard.removeObject(forKey: OpenClawPullRequestPillFilter.legacySwitchKey)
             appModel.enterScreenshotFixtureMode()
             if let state = Self.talkFixtureState {
                 appModel.talkMode.enterChatFixture(state)

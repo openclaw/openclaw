@@ -275,6 +275,14 @@ export async function applyNonInteractiveAuthChoice(params: {
           );
         }
       }
+      const assumedCount = result.assumedTextInputCount;
+      if (assumedCount > 0) {
+        const models = assumedCount === 1 ? "model" : "models";
+        const reportAssumption = opts.json ? runtime.error : runtime.log;
+        reportAssumption(
+          `Warning: Assumed text-only input for ${assumedCount} custom ${models} with unknown image support. Use --custom-model-id with --custom-image-input for an image-capable model.`,
+        );
+      }
       return result.config;
     } catch (err) {
       if (err instanceof ExitError) {

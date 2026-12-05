@@ -308,9 +308,9 @@ export abstract class AgentSessionBase {
     if (event.type === "message_end" || this.currentExtensionRunner.hasHandlers(event.type)) {
       return this.runWithSessionWriteSettlement(() =>
         this.handleAgentEventUnlocked(event, prepareToolResult),
-      ).then(() => {
+      ).then(async () => {
         // Supported callbacks can replace the current result.
-        prepareToolResult();
+        await prepareToolResult?.();
       });
     }
     return this.handleAgentEventUnlocked(
@@ -322,7 +322,7 @@ export abstract class AgentSessionBase {
 
   private async handleAgentEventUnlocked(
     event: AgentEvent,
-    prepareToolResult: () => boolean,
+    prepareToolResult: (() => Promise<boolean>) | undefined,
     hasExtensionHandlers?: boolean,
   ): Promise<void> {
     if (event.type === "agent_start") {
@@ -345,8 +345,10 @@ export abstract class AgentSessionBase {
     if (event.type === "turn_end") {
       this.turnIndex++;
     }
-    // Extensions can replace the final result. Apply the size cap before publishing it.
-    messageChanged = prepareToolResult() || messageChanged;
+    // Extensions can replace the final result. Bound it before publishing it.
+    if (prepareToolResult) {
+      messageChanged = (await prepareToolResult()) || messageChanged;
+    }
     const publishAfterPersistence = event.type === "message_end" && event.message.role === "user";
 
     if (event.type === "agent_end") {
@@ -358,8 +360,10 @@ export abstract class AgentSessionBase {
     } else if (!publishAfterPersistence) {
       this.emit(event);
     }
-    // Persist the same prepared bytes after synchronous listener changes.
-    messageChanged = prepareToolResult() || messageChanged;
+    // Persist the same bounded bytes after synchronous listener changes.
+    if (prepareToolResult) {
+      messageChanged = (await prepareToolResult()) || messageChanged;
+    }
 
     if (event.type === "message_end") {
       if (event.message.role === "custom") {

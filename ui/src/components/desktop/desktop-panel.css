@@ -144,9 +144,16 @@ openclaw-desktop-panel {
     border-bottom: 1px solid var(--border);
   }
   .desktop-toolbar--connection {
+    container-type: inline-size;
     flex-wrap: wrap;
     min-height: 42px;
     gap: 12px;
+  }
+  @container (max-width: 640px) {
+    .desktop-toolbar--connection .desktop-app-button__label,
+    .desktop-toolbar--connection .desktop-audio-label {
+      display: none;
+    }
   }
   .desktop-toolbar__spacer {
     flex: 1;

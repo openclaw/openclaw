@@ -8,6 +8,7 @@ export type CurrentUserProfileDisplay =
       profileId: string;
       label?: string;
       avatarUrl: string;
+      invitePending?: true;
     }
   | { kind: "unresolved" };
 
@@ -28,6 +29,7 @@ export function resolveCurrentUserProfileDisplay(
       profileId: profile.id,
       ...(label ? { label } : {}),
       avatarUrl: buildControlUiUserAvatarPath(profile.id, profile.avatarRevision),
+      ...(profile.invitePending ? { invitePending: true as const } : {}),
     };
   } catch {
     // A missing or deleted profile remains unresolved; raw senders never reach this lookup.

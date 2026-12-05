@@ -209,6 +209,9 @@ it("continues only sparse shelves without blocking the overview or replacing a f
   const healthy = Array.from({ length: 8 }, (_, index) =>
     entry(index + 1, { categories: ["tools"] }),
   );
+  // A visible installed category pin occupies a preview slot; no continuation is needed.
+  healthy[0]!.catalog.categoryRanks = { tools: 0 };
+  healthy[0]!.local = { ...disabled.local };
   const extra = entry(9, { categories: ["models"], featured: true });
   const reserve = Array.from({ length: 9 }, (_, index) =>
     entry(10 + index, { categories: ["models"] }),
@@ -477,7 +480,7 @@ it("loads bounded pages only on expansion and preserves category pin ordering", 
   ]);
   await discovery.selectCategory("tools");
   expect(read().result?.items).toHaveLength(100);
-  expect(read().result?.items.slice(0, 3)).toEqual([pinned, popular, official]);
+  expect(read().result?.items.slice(0, 3)).toEqual([pinned, official, popular]);
   expect(request).toHaveBeenCalledExactlyOnceWith(
     "plugins.catalog.browse",
     { intent: "all", category: "tools", pageSize: 100 },
@@ -485,7 +488,7 @@ it("loads bounded pages only on expansion and preserves category pin ordering", 
   );
   await discovery.loadMore();
   expect(read().result?.items).toHaveLength(101);
-  expect(read().result?.items.slice(0, 4)).toEqual([pinned, promoted, popular, official]);
+  expect(read().result?.items.slice(0, 4)).toEqual([pinned, promoted, official, popular]);
   expect(request).toHaveBeenCalledTimes(2);
   expect(request).toHaveBeenLastCalledWith(
     "plugins.catalog.browse",

@@ -34,6 +34,7 @@ import {
 } from "../infra/agent-run-registry.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import * as workerStores from "../infra/sqlite-worker-store.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import {
   persistProviderAuthProfileBatch,
   stageProviderAuthProfileBatch,
@@ -735,7 +736,10 @@ describe("agent roster persistence", () => {
       let config: OpenClawConfig = { gateway: { mode: "local" } };
       if (migrate) {
         config = expectDefined(
-          migrateLegacyConfig(legacyRoster, { sourceConfigBeforeMigrations: legacyRoster }).config,
+          migrateLegacyConfig(legacyRoster, {
+            sourceConfigBeforeMigrations: legacyRoster,
+            pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+          }).config,
           "Doctor migrated roster",
         );
       }

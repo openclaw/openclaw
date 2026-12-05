@@ -1,5 +1,6 @@
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
+import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { Frame, Page } from "playwright-core";
 import { BROWSER_ACTION_NAVIGATION_GRACE_MS } from "./act-policy.js";
@@ -23,6 +24,8 @@ import { toAIFriendlyError } from "./pw-tools-core.shared.js";
 
 export type InteractionTargetOptions = {
   cdpUrl: string;
+  /** The profile's CDP policy; a reconnect of this connection runs under it. */
+  cdpPolicy: SsrFPolicy;
   browserFilesystemLocal?: boolean;
   /**
    * Extension-backed uploads take the byte-payload branch because Store-installed

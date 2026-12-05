@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { describe, expect, it, vi } from "vitest";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
@@ -136,6 +138,28 @@ describe("memory index", () => {
     expect(probe.ok).toBe(true);
     expect(status.provider).toBe("mock");
     expect(status.custom?.providerState).toMatchObject({ mode: "active" });
+  });
+
+  it("publishes a new file when incremental CLI indexing switches to fallback", async () => {
+    const params = { fallback: "fallback-provider" } as const;
+    await publish(params);
+    await fs.writeFile(path.join(fixture.paths.memory, "new.md"), "Beta memory line.");
+    const manager = await getFreshManager(createCfg(params), "cli", true);
+    providerFixture.beforeEmbedBatch = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(providerFixture.createLocalWorkerExitError())
+      .mockResolvedValue(undefined);
+
+    await manager.sync({ reason: "cli" });
+
+    expect(manager.status()).toMatchObject({
+      provider: "fallback-provider",
+      files: 2,
+      dirty: false,
+    });
+    await expect(manager.search("beta")).resolves.toEqual(
+      expect.arrayContaining([expect.objectContaining({ path: "memory/new.md" })]),
+    );
   });
 
   it("rebuilds with fallback provider during explicit identity repair", async () => {

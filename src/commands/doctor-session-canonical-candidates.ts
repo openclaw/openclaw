@@ -53,6 +53,7 @@ export type CanonicalSessionCandidateFact = Omit<
 };
 
 type CanonicalSessionRepairGroup = {
+  groupKey: string;
   candidates: CanonicalSessionCandidateFact[];
   removedRows: number;
 };
@@ -236,7 +237,7 @@ export function collectCanonicalSessionRepairPlan(
   // Keep only delivery-proven legacy spellings. The shared placement must independently
   // match the same agent, current session ID and folded key before Doctor changes it.
   const placementKeys = new Map<string, CanonicalPlacementKey | null>();
-  const groups: CanonicalSessionRepairGroup[] = [...byCanonicalKey.values()].flatMap((group) => {
+  const groups: CanonicalSessionRepairGroup[] = [...byCanonicalKey].flatMap(([groupKey, group]) => {
     const first = group[0]!;
     const destination = resolveCanonicalSessionDestination({
       canonicalKey: first.canonicalKey,
@@ -278,7 +279,9 @@ export function collectCanonicalSessionRepairPlan(
         isSameDatabasePath(candidate.sqlitePath, destination.sqlitePath) &&
         candidate.sessionKey === candidate.canonicalKey,
     );
-    return [{ candidates: group, removedRows: group.length - (canonicalRowSurvives ? 1 : 0) }];
+    return [
+      { groupKey, candidates: group, removedRows: group.length - (canonicalRowSurvives ? 1 : 0) },
+    ];
   });
   return { groups, placementKeys };
 }

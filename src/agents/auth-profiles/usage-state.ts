@@ -29,6 +29,7 @@ const [blockedFields, cooldownFields, disabledFields] = [
   ["disabledUntil", "disabledReason"],
 ] as const;
 const expiryWindows = [cooldownFields, blockedFields, disabledFields];
+const clearedCooldown = Object.fromEntries(cooldownFields.map((field) => [field, undefined]));
 const clearedWindows = Object.fromEntries(
   [...blockedFields, ...cooldownFields, ...disabledFields].map((field) => [field, undefined]),
 );
@@ -91,14 +92,7 @@ export function readAuthProfileUsageStats(
   ) {
     return stats;
   }
-  return {
-    ...stats,
-    cooldownUntil: undefined,
-    cooldownReason: undefined,
-    cooldownClassification: undefined,
-    cooldownModel: undefined,
-    rateLimitReset: undefined,
-  };
+  return { ...stats, ...clearedCooldown };
 }
 
 export function resolveInlineProviderApiKeyUsageId(provider: string): string {
@@ -162,6 +156,27 @@ export function isBlockedWindowActiveForModel(
     !isBlockScopedToDifferentModel(stats, forModel) &&
     isActiveUnusableWindow(stats.blockedUntil, now)
   );
+}
+
+/** One model reply can disprove only its own transient window, never a shared or disabled floor. */
+export function projectVerifiedModelCooldownRecovery(
+  stats: ProfileUsageStats | undefined,
+  modelId: string,
+  now = Date.now(),
+): ProfileUsageStats | undefined {
+  if (
+    stats?.cooldownReason !== "rate_limit" ||
+    stats.cooldownModel !== modelId ||
+    stats.cooldownClassification ||
+    (stats.rateLimitReset && stats.rateLimitReset.model !== modelId) ||
+    !isActiveUnusableWindow(stats.cooldownUntil, now) ||
+    isBlockedWindowActiveForModel(stats, now, modelId) ||
+    isActiveUnusableWindow(stats.disabledUntil, now)
+  ) {
+    return undefined;
+  }
+  // A session pinned to a fallback uses lastRateLimitAt to return to a recovered primary.
+  return { ...stats, ...clearedCooldown };
 }
 
 function isBlockScopedToDifferentModel(

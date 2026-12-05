@@ -222,10 +222,6 @@ export function createGitHubPublishTool(
   const tool: AnyAgentTool = {
     label: options.observationOnly ? "GitHub Publication Readiness" : "GitHub Publish",
     name: githubPublishToolDefinition.name,
-    getExecutionTimeoutMs: (args) =>
-      isRecord(args) && args.action === "create_comment"
-        ? GITHUB_PUBLISH_TOOL_TIMEOUT_MS
-        : undefined,
     // An unbound sandboxed preparation yields this turn. Like sessions_yield, it runs only as a
     // direct call: a Code Mode exec cannot carry a turn handoff. On-demand keeps every call
     // direct without sending this definition before the session first uses it.

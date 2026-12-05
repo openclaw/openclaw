@@ -88,8 +88,14 @@ import {
   CDP_READY_AFTER_LAUNCH_MIN_TIMEOUT_MS,
   CDP_READY_AFTER_LAUNCH_POLL_MS,
 } from "./server-context.constants.js";
+import { withExactHostnamePolicy } from "./ssrf-policy-helpers.js";
 
 const log = createSubsystemLogger("browser").child("chrome");
+// The managed Chrome's own CDP port: the same named local grant as its profile's control policy.
+const MANAGED_CHROME_CDP_POLICY = withExactHostnamePolicy(
+  { allowPrivateNetwork: true },
+  "127.0.0.1",
+);
 const CHROME_GRACEFUL_CLOSE_COMMAND_TIMEOUT_MS = 500;
 
 function resolveOwnedManagedChromeIdentity(params: {
@@ -1090,7 +1096,6 @@ export async function isChromeCdpOwnedByPid(
 async function requestGracefulChromeClose(
   running: Pick<RunningChrome, "pid" | "cdpPort">,
   timeoutMs: number,
-  ssrfPolicy?: SsrFPolicy,
   ownsCurrentProcess?: () => boolean,
 ): Promise<boolean> {
   const commandTimeoutMs = Math.max(
@@ -1102,7 +1107,7 @@ async function requestGracefulChromeClose(
     const endpoint = await getChromeWebSocketEndpoint(
       `http://127.0.0.1:${running.cdpPort}`,
       Math.min(commandTimeoutMs, CHROME_STOP_PROBE_TIMEOUT_MS),
-      ssrfPolicy,
+      MANAGED_CHROME_CDP_POLICY,
     );
     if (!endpoint) {
       return false;
@@ -1226,7 +1231,6 @@ async function stopOwnedOpenClawChromeLocked(
   const gracefulCloseRequested = await requestGracefulChromeClose(
     { pid, cdpPort: profile.cdpPort },
     timeoutMs,
-    resolved.ssrfPolicy,
     () => {
       const current = readOwnedManagedChromeIdentity({ pid, exe, profile, userDataDir });
       return current !== null && sameManagedChromeIdentity(identity, current);

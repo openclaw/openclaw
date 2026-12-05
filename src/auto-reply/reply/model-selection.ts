@@ -47,6 +47,7 @@ import {
 } from "../../config/sessions/session-snapshot-merge.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { admitOperatorTurnModel } from "../../gateway/operator-admission.js";
 import { isDiagnosticFlagEnabled } from "../../infra/diagnostic-flags.js";
 import { shouldPreserveUnavailableSessionAuthProfileOverride } from "../../sessions/auth-profile-preservation.js";
 import { applyModelOverrideToSessionEntry } from "../../sessions/model-overrides.js";
@@ -515,10 +516,8 @@ export async function createModelSelectionState(params: {
           model: { provider, model },
           allows: visibilityPolicy.allows,
         });
+    admitOperatorTurnModel(operatorAuthority, selection);
     assertOperatorModelAllowed(operatorAuthority, selection);
-    if (!selection) {
-      throw new Error("No model is available for this operator role and agent.");
-    }
     operatorModelOverride = selection.provider !== provider || selection.model !== model;
     ({ provider, model } = selection);
   }

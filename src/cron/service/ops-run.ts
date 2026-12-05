@@ -116,6 +116,7 @@ export async function enqueueRun(
       let eventTransferred = false;
       const result = await requestManualCronRun(state, id, mode, {
         ...opts,
+        manualRun: !opts?.event,
         onEventTransferred: (receipt) => {
           eventTransferred = true;
           opts?.onEventTransferred?.(receipt);

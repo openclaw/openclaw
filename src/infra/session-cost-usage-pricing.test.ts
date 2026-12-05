@@ -73,6 +73,31 @@ it.each([
   ).toMatchObject({ toolNames, toolResultCounts });
 });
 
+it("counts a Code Mode inner call as its own tool, not the exec wrapper", () => {
+  const wrapper = parseUsageCostTranscriptRecord({
+    message: {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "c1", name: "exec", arguments: { code: "await read()" } },
+        { type: "toolCall", id: "c2", name: "exec", arguments: { command: "ls" } },
+      ],
+    },
+  });
+  const inner = parseUsageCostTranscriptRecord({
+    message: {
+      role: "custom",
+      customType: "openclaw.nested-tool.v1",
+      details: { toolName: "read", toolCallId: "n1", parentToolCallId: "c1" },
+      timestamp: 1,
+    },
+  });
+  expect([wrapper?.toolNames, inner?.toolNames, inner?.role]).toEqual([
+    ["exec"],
+    ["read"],
+    undefined,
+  ]);
+});
+
 function estimate(usage: Record<string, unknown>, cost: typeof flatPricing) {
   const entry = parseUsageCostTranscriptRecord({ message: { role: "assistant", usage } });
   if (!needsUsageCostEstimate(entry)) {

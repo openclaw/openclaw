@@ -220,6 +220,32 @@ export async function assertBrowserNavigationResultAllowed(
   }
 }
 
+/**
+ * Assert that every frame a page-wide read can reach is policy-allowed. A read
+ * returns the content of each frame, not only the tab's own document, so the
+ * tab URL alone does not authorize it. Frames sharing a host share one check.
+ */
+export async function assertBrowserFramesAllowed(
+  opts: {
+    urls: Iterable<string>;
+    lookupFn?: LookupFn;
+    signal?: AbortSignal;
+  } & BrowserNavigationPolicyOptions,
+): Promise<void> {
+  const { urls, ...policy } = opts;
+  const byHost = new Map<string, string>();
+  for (const url of urls) {
+    const parsed = URL.parse(url.trim());
+    byHost.set(
+      parsed && NETWORK_NAVIGATION_PROTOCOLS.has(parsed.protocol) ? parsed.host : url,
+      url,
+    );
+  }
+  await Promise.all(
+    [...byHost.values()].map((url) => assertBrowserNavigationResultAllowed({ url, ...policy })),
+  );
+}
+
 /** Assert that every URL in a browser redirect chain is policy-allowed. */
 export async function assertBrowserNavigationRedirectChainAllowed(
   opts: {

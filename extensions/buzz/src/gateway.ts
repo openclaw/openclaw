@@ -64,8 +64,8 @@ function resolveBuzzProfileName(params: {
 }
 
 export async function startBuzzGatewayAccount(ctx: ChannelGatewayContextV2<ResolvedBuzzAccount>) {
-  const channelRuntime = ctx.channelRuntime as PluginRuntime["channel"] | undefined;
-  const buildContext = channelRuntime?.inbound.buildContext;
+  const channelRuntime = ctx.channelRuntime as PluginRuntime["channel"];
+  const buildContext = channelRuntime.inbound.buildContext;
   const account = ctx.account;
   assertBuzzAccountAvailable(account);
   if (!account.configured) {

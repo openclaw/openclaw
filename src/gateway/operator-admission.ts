@@ -91,10 +91,19 @@ export type OperatorAdmissionContext = Pick<
   | "sharedGatewaySessionGenerationState"
 >;
 
-/** Finish start admission against the selected row, using only the frozen requester facts. */
+/**
+ * Finish start admission against the selected row, using only the frozen requester facts. Work
+ * without an admitted operator (an automation) brings its owner's requirement in its creation stamp.
+ */
 export function admitOperatorSessionTarget(
   authority: AdmittedRunOperatorAuthority | undefined,
-  target: { agentId: string; sessionKey: string; entry?: SessionEntry; sandbox?: "required" },
+  target: {
+    agentId: string;
+    sessionKey: string;
+    entry?: SessionEntry;
+    sandbox?: "required";
+    creationSandbox?: "required";
+  },
 ): void {
   const policy = authority?.rolePolicy;
   const invited = Boolean(
@@ -110,8 +119,27 @@ export function admitOperatorSessionTarget(
     throw new OperatorRefusalError("agent-not-in-role");
   }
   // Source admission already binds the invitation and any independently restricted child.
-  if (policy?.sandboxRequired && !invited && target.sandbox !== "required") {
+  // A new row receives the creation stamp; an existing row must already carry it.
+  const sandboxRequired = authority
+    ? policy?.sandboxRequired && !invited
+    : target.entry && target.creationSandbox === "required";
+  if (sandboxRequired && target.sandbox !== "required") {
     throw new OperatorRefusalError("sandbox-required");
+  }
+}
+
+/**
+ * The turn's model must be one its role allows: no permitted model, or a locked model the role
+ * denies, is a decision about the person, not a transient failure. Refuse the turn once so the
+ * channel settles it.
+ */
+export function admitOperatorTurnModel<Model extends { provider: string; model: string }>(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  selection: Model | undefined,
+): asserts selection is Model {
+  const policy = authority?.modelPolicy;
+  if (!selection || (policy && !policy.allows(selection))) {
+    throw new OperatorRefusalError("role-denies");
   }
 }
 

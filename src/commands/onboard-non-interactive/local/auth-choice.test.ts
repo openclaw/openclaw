@@ -396,6 +396,37 @@ describe("applyNonInteractiveAuthChoice", () => {
   });
 
   it.each([
+    [undefined, false, ["text"]],
+    [undefined, true, ["text"]],
+    [true, false, ["text", "image"]],
+    [false, false, ["text"]],
+  ] as const)(
+    "reports only inferred text-only input (%s, json=%s)",
+    async (override, json, input) => {
+      const modelId = "mistral-small-3.2-24b-instruct-2506";
+      const result = await applyCustom({
+        customModelId: modelId,
+        customNoAuth: true,
+        customImageInput: override,
+        json,
+      });
+
+      expect(provider(result)?.models).toEqual([expect.objectContaining({ id: modelId, input })]);
+      const notice = expect.stringMatching(/text-only input.*--custom-image-input/);
+      if (override === undefined) {
+        expect(json ? runtime.error : runtime.log).toHaveBeenCalledWith(notice);
+      }
+      if (override !== undefined || json) {
+        expect(runtime.log).not.toHaveBeenCalledWith(notice);
+      }
+      if (override !== undefined || !json) {
+        expect(runtime.error).not.toHaveBeenCalledWith(notice);
+      }
+      expect(runtime.exit).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
     ["openai", undefined, ["text", "image"]],
     ["openai-responses", false, ["text"]],
   ] as const)(
@@ -448,7 +479,11 @@ describe("applyNonInteractiveAuthChoice", () => {
     );
     const request = authenticateDiscovery();
     const result = await applyCustom(
-      { customProviderId: "local", customNoAuth: !persisted },
+      {
+        customProviderId: "local",
+        customNoAuth: !persisted,
+        customBaseUrl: `${customBaseUrl}/`,
+      },
       localConfig({ apiKey, ...(persisted ? { auth: "none" } : {}) }),
     );
     expect(
@@ -459,9 +494,41 @@ describe("applyNonInteractiveAuthChoice", () => {
       models: [expect.objectContaining({ id: "discovered-chat" })],
     });
     expect(provider(result, "local")?.apiKey).toEqual(persisted ? apiKey : undefined);
+    expect(provider(result, "local")?.baseUrl).toBe(customBaseUrl);
+    expect(Object.keys(result?.models?.providers ?? {})).toEqual(["local"]);
+    expect(resolveAgentModelPrimaryValue(result?.agents?.defaults?.model)).toBe(
+      "local/discovered-chat",
+    );
     expect(resolveApiKey).not.toHaveBeenCalled();
     expect(runtime.error).not.toHaveBeenCalled();
+    expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("different base URL"));
   });
+
+  it.each(["?route=team", "#route"])(
+    "keeps a trailing slash inside %s distinct from a path slash",
+    async (suffix) => {
+      const storedUrl = customBaseUrl + suffix;
+      const baseUrl = storedUrl + "/";
+      const original = localConfig({ baseUrl: storedUrl, apiKey: unresolvedKey });
+      const result = await applyManual(
+        { customProviderId: "local", customBaseUrl: baseUrl },
+        original,
+      );
+      expect(provider(result, "local-2")?.baseUrl).toBe(baseUrl);
+      expect(provider(result, "local-2")?.apiKey).toBeUndefined();
+      expect(provider(result, "local")).toEqual(provider(original, "local"));
+      expect(resolveAgentModelPrimaryValue(result?.agents?.defaults?.model)).toBe(
+        "local-2/local-large",
+      );
+
+      const rerun = await applyManual(
+        { customProviderId: "local-2", customBaseUrl: customBaseUrl + "/" + suffix + "/" },
+        result!,
+      );
+      expect(Object.keys(rerun?.models?.providers ?? {})).toEqual(["local", "local-2"]);
+      expect(provider(rerun, "local-2")?.baseUrl).toBe(baseUrl);
+    },
+  );
 
   const existingRef = { source: "exec", provider: "vault", id: "custom-provider" } as const;
   it.each([

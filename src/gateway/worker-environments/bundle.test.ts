@@ -34,9 +34,11 @@ type WorkerBundleArtifact = Extract<WorkerInstallationArtifact, { install: "bund
 const ARTIFACTS = {
   "client-credential.worker.mjs": "export const clientCredentials = true;\n",
   "code-mode-node.worker.mjs": "export const codeModeNode = true;\n",
+  "code-mode-quickjs.worker.mjs": "export const codeModeQuickJs = true;\n",
   "file-log.worker.mjs": "export const fileLog = true;\n",
   "file-tool-planning.worker.mjs": "export const fileToolPlanning = true;\n",
   "file-tool-read.worker.mjs": "export const fileToolRead = true;\n",
+  "fs-safe-copy.worker.mjs": "export const fsSafeCopy = true;\n",
   "fs-safe-darwin-arm64.node": "arm64-native-fixture",
   "fs-safe-darwin-x64.node": "x64-native-fixture",
   "gateway-state-owner-heartbeat.worker.mjs": "export const heartbeat = true;\n",

@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
-import type {
-  EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
-  resolveSandboxContext,
+import {
+  isSubagentSessionKey,
+  resolveSubagentCapabilities,
+  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
+  type resolveSandboxContext,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   resolveAgentConfig,
@@ -28,6 +30,8 @@ type ExecHostOverride = {
 /** Effective execution-host policy for the Codex app-server native tool surface. */
 export type CodexNativeExecutionPolicy = {
   nativeToolSurfaceAllowed: boolean;
+  /** Hidden-child scope resolved from the captured depth and the current configured cap. */
+  subagentControlScope?: "children" | "none";
   sandboxed: boolean;
   requestedExecHost: ExecTarget;
   effectiveExecHost: ExecHost;
@@ -249,6 +253,14 @@ export function resolveCodexNativeExecutionPolicy(params: {
     params.execOverrides?.node ?? sessionEntry?.execNode ?? agentExec?.node ?? globalExec?.node;
   return {
     nativeToolSurfaceAllowed: effectiveExecHost !== "node",
+    ...(sessionKey && isSubagentSessionKey(sessionKey)
+      ? {
+          subagentControlScope: resolveSubagentCapabilities({
+            depth: sessionEntry?.spawnDepth ?? 1,
+            maxSpawnDepth: config.agents?.defaults?.subagents?.maxSpawnDepth,
+          }).controlScope,
+        }
+      : {}),
     sandboxed,
     requestedExecHost,
     effectiveExecHost,

@@ -14,18 +14,14 @@ import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 // process, opens no sockets and contacts no OpenClaw ID, Discovery or relay
 // service. Everything heavier is imported only after the switch turns on.
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
-import type {
-  LinkCommit,
-  LinkPreparation,
-  DeviceTokenRef,
-  OpenClawIdAuthority,
-} from "./authority.js";
+import type { LinkCommit, LinkPreparation, OpenClawIdAuthority } from "./authority.js";
 import type { ClawNameRequest } from "./claw-name-check.js";
 import type { OpenClawIdAccount, StoredClaw } from "./claw-store.js";
 import { createOpenClawIdConnectionAccess } from "./connection-identity.js";
 import { setDeviceTokenBindingOwner } from "./device-token-binding.js";
 import { createEndpointKeyPin } from "./endpoint-key-pin.js";
 import type { TunnelApiHandler } from "./ingress-listener.js";
+import type { InviteRegistration } from "./invite-profile.js";
 import { linkSummaryOf } from "./link-summary.js";
 import type { OpenClawIdPeerActivity } from "./member-activity.js";
 import { publishMemberProfileRoleChanges } from "./member-role-change.js";
@@ -44,6 +40,7 @@ import { openClawIdTunnelStatus, type OpenClawIdStatus } from "./service-status.
 import { createTokenBindingPublisher } from "./service-token-bindings.js";
 import { createTunnelPrincipalPublisher } from "./service-tunnel-principals.js";
 import { createServiceUnlink } from "./service-unlink.js";
+import type { DeviceTokenRef } from "./token-binding-operations.js";
 import {
   isOpenClawIdTunnelPrincipalAdmitted,
   notifyOpenClawIdTunnelPrincipalsChanged,
@@ -819,10 +816,7 @@ export function createOpenClawIdService(params: {
      * Registers an owner-signed InviteCap with its proof key. Only directly from an
      * owner device (tunnel or loopback); Discovery never sees the proof key.
      */
-    async registerInvite(
-      channel: Channel | undefined,
-      input: { cap: unknown; proofKey: Uint8Array; existingProfileId?: string },
-    ): Promise<AuthorityAccepted | AuthorityRefusal> {
+    async registerInvite(channel: Channel | undefined, input: InviteRegistration) {
       if (!channel) {
         return refusal("not_direct", "invites are registered from an owner device on this claw");
       }

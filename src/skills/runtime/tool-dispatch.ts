@@ -1,3 +1,4 @@
+import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { applyToolAvailabilityDescriptions } from "../../agents/agent-tools.deferred-followup.js";
 import { resolveEffectiveToolPolicy } from "../../agents/agent-tools.policy.js";
 import type { AnyAgentTool } from "../../agents/agent-tools.types.js";
@@ -233,12 +234,13 @@ export async function resolveSkillDispatchTools(params: {
       toolDenylist: explicitDenylist,
     }),
   });
+  const callableTools = policyFiltered.filter(isAgentToolExecutionAvailable);
   if (explicitPolicyList.some(hasRestrictiveAllowPolicy)) {
-    replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, policyFiltered);
+    replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, callableTools);
   }
   replaceWithEffectiveCronCreatorToolAllowlist(
     cronCreatorToolAllowlist,
-    policyFiltered,
+    callableTools,
     getPluginToolMeta,
   );
   return applyToolAvailabilityDescriptions(

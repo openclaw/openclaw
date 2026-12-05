@@ -1,6 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { gateAgentToolExecution } from "../../agents/agent-tool-availability.js";
+import * as agentTools from "../../agents/agent-tools.async.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import {
   listSessionChildEntriesReadOnly,
@@ -168,6 +170,35 @@ describe("requester-admitted scheduled commands", () => {
           maxRuns: original.maxRuns,
         },
       });
+    });
+  });
+  it("stores only the tools the requester may call as the schedule's ceiling", async () => {
+    const original = agentTools.createOpenClawCodingToolsInternalAsync;
+    const required = new Set(["automations", "sessions_spawn", "agents_wait"]);
+    let refused: string | undefined;
+    // A listed tool this turn refuses must not become authority stored for later runs.
+    using _ = vi
+      .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
+      .mockImplementation(async (...args) => {
+        const surface = await original(...args);
+        refused ??= surface.find((tool) => !required.has(tool.name))?.name;
+        return surface.map((tool) =>
+          tool.name === refused ? gateAgentToolExecution(tool, "refused on this turn") : tool,
+        );
+      });
+    await withCommandPlugin(async (fixture) => {
+      fixture.handler.mockImplementation(async (ctx) => {
+        await expectDefined(ctx.runtimeContext?.scheduledTurns, "schedule capability").schedule(
+          scheduleRequest(),
+        );
+        return { text: "scheduled" };
+      });
+      expect((await commandInvocation(fixture).run())?.reply?.text).toBe("scheduled");
+      const [job] = await fixture.readJobs();
+      const payload = expectDefined(job, "scheduled job").payload;
+      const toolsAllow = payload.kind === "agentTurn" ? payload.toolsAllow : undefined;
+      expect(toolsAllow).toContain("automations");
+      expect(toolsAllow).not.toContain(expectDefined(refused, "a refused listed tool"));
     });
   });
   it("does not expose schedules to ordinary commands", async () => {

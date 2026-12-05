@@ -36,13 +36,15 @@ struct ChatPRSheetActions: ViewModifier {
     func body(content: Content) -> some View {
         content.toolbar {
             let linked = self.viewModel.linkedPullRequests
-            if let pr = linked.first(where: { $0.id == self.id }),
-               let url = URL(string: pr.url)
-            {
+            let pr = linked.first(where: { $0.id == self.id })
+            // A PR opened from a link in a message has no pill to hide.
+            if let url = (pr ?? ChatActivityPullRequest.unlinked(id: self.id)).flatMap({ URL(string: $0.url) }) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        ChatPRHideActions(id: pr.id, linked: linked, scope: self.viewModel.prVisibilityScope) {
-                            self.dismiss()
+                        if let pr {
+                            ChatPRHideActions(id: pr.id, linked: linked, scope: self.viewModel.prVisibilityScope) {
+                                self.dismiss()
+                            }
                         }
                         Button { UIPasteboard.general.url = url } label: { Label("Copy link", systemImage: "link") }
                         ShareLink(item: url) { Label("Share…", systemImage: "square.and.arrow.up") }

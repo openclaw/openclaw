@@ -13,7 +13,7 @@ export function resolveRequestedExecTarget(params: { host?: unknown; node?: unkn
   if (params.host != null && host !== "node") {
     throw markToolExecutionNotStarted(
       new Error(
-        `exec node=${JSON.stringify(node)} conflicts with host=${JSON.stringify(params.host)}; omit host or use host="node" to run on this node.`,
+        `exec node=${JSON.stringify(node)} conflicts with host=${JSON.stringify(params.host)}; omit node to run on the configured host, or omit host or use host="node" to run on this node.`,
       ),
     );
   }

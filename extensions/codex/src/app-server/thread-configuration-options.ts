@@ -1,5 +1,6 @@
 import type { buildAgentRuntimePlan } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { CodexAppServerRuntimeOptions } from "./config-contracts.js";
+import type { CodexNativeExecutionPolicy } from "./native-execution-policy.js";
 import type {
   CodexConfigReadResponse,
   CodexDynamicToolSpec,
@@ -32,6 +33,8 @@ export type CodexThreadConfigurationOptions = {
   refreshableInstructions?: string;
   config?: JsonObject;
   nativeCodeModeEnabled?: boolean;
+  /** Durable hidden-child depth policy; does not make the turn transient. */
+  nativeExecutionPolicy?: CodexNativeExecutionPolicy;
   nativeProviderWebSearchSupport?: CodexNativeWebSearchSupport;
   nativeCodeModeOnlyEnabled?: boolean;
   webSearchAllowed?: boolean;

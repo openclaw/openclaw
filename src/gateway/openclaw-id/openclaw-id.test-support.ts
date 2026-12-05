@@ -2,7 +2,7 @@
 // linked claw with root R pinned and owner device D1 (tunnel key W1) admitted.
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, expect, vi } from "vitest";
+import { afterAll, expect, onTestFinished, vi } from "vitest";
 import {
   computeRedemptionProof,
   deriveInviteProofKey,
@@ -30,6 +30,7 @@ import { serializePluginStoreJson } from "../../plugin-state/plugin-store-valida
 import { createOpenClawIdAuthority } from "./authority.js";
 import type { LinkCommit } from "./authority.js";
 import type { StoredClaw } from "./claw-store.js";
+import type { PreparedMemberRole } from "./member-profile-role-contract.js";
 import type { OpenClawIdMemberProfiles } from "./member-profiles.js";
 import { createOpenClawIdService, type OpenClawIdEffects } from "./service.js";
 
@@ -46,9 +47,26 @@ export const nowSeconds = () => Math.floor(Date.now() / 1000);
 export function memoryStore() {
   let record: StoredClaw | undefined;
   const profiles = new Map<string, Awaited<ReturnType<OpenClawIdMemberProfiles["read"]>>[string]>();
+  const placeholders = new Map<string, { displayName: string; role: string }>();
   return {
+    placeholders,
     profiles: {
       inviteProfiles: async () => [],
+      ensureInvitePlaceholder: async (input: {
+        name: string;
+        role: string;
+        reuseProfileIds: readonly string[];
+      }) => {
+        const reused = input.reuseProfileIds.find((id) => placeholders.has(id));
+        const id = reused ?? `placeholder:${placeholders.size + 1}`;
+        placeholders.set(id, { displayName: input.name, role: input.role });
+        return { id, displayName: placeholders.get(id)!.displayName };
+      },
+      deleteInvitePlaceholders: async (profileIds: readonly string[]) => {
+        for (const id of profileIds) {
+          placeholders.delete(id);
+        }
+      },
       link: async () => ({ ok: false, code: "profile_changed" }) as const,
       save: async (input: { accountId: string; name?: string | null; email?: string | null }) => {
         const previous = profiles.get(input.accountId);
@@ -59,11 +77,27 @@ export function memoryStore() {
           effectiveRole: previous?.effectiveRole,
         });
       },
-      setRole: async (accountId: string, role: string, onlyIfUnassigned: boolean) => {
+      prepareRole: async (
+        accountId: string,
+        role: string,
+        onlyIfUnassigned: boolean,
+        _membership: Parameters<OpenClawIdMemberProfiles["prepareRole"]>[3],
+        isCurrent = () => true,
+      ): Promise<PreparedMemberRole | undefined> => {
         const profile = profiles.get(accountId);
-        if (profile && (!onlyIfUnassigned || !profile.effectiveRole)) {
-          profile.effectiveRole = role;
+        if (!profile || (onlyIfUnassigned && profile.effectiveRole)) {
+          return undefined;
         }
+        return {
+          assignment: { accountId, profileId: profile.id, role, onlyIfUnassigned },
+          assertCurrent() {
+            if (!isCurrent()) {
+              throw new Error("Member profile changed; retry the role assignment.");
+            }
+          },
+          onRoleCommitted() {},
+          async settle() {},
+        };
       },
       read: async (accountIds: readonly string[]) =>
         Object.fromEntries(
@@ -74,7 +108,12 @@ export function memoryStore() {
         ),
     },
     read: async () => record,
-    write: async (next: StoredClaw, assertCurrent?: () => void) => {
+    write: async (
+      next: StoredClaw,
+      assertCurrent?: () => void,
+      roles: readonly PreparedMemberRole[] = [],
+      onCommitted?: () => void,
+    ) => {
       assertCurrent?.();
       // Match the durable store's strict JSON contract, including absent optional fields.
       serializePluginStoreJson({
@@ -85,7 +124,17 @@ export function memoryStore() {
           limit: (message) => new Error(message),
         },
       });
+      for (const role of roles) {
+        role.assertCurrent();
+      }
+      for (const { assignment } of roles) {
+        const profile = profiles.get(assignment.accountId);
+        if (profile && (!assignment.onlyIfUnassigned || !profile.effectiveRole)) {
+          profile.effectiveRole = assignment.role;
+        }
+      }
       record = structuredClone(next);
+      onCommitted?.();
     },
   };
 }
@@ -94,7 +143,12 @@ export function memoryStore() {
 export async function linkedClaw(
   store: {
     read: () => Promise<StoredClaw | undefined>;
-    write: (record: StoredClaw, assertCurrent?: () => void) => Promise<void>;
+    write: (
+      record: StoredClaw,
+      assertCurrent?: () => void,
+      roles?: readonly PreparedMemberRole[],
+      onCommitted?: () => void,
+    ) => Promise<void>;
     profiles?: OpenClawIdMemberProfiles;
   } = memoryStore(),
   // Commits the link another way (through a service) instead of the authority directly.
@@ -221,6 +275,9 @@ export function serviceFor(
     ...options,
   });
   service.bindEffects(async () => effects);
+  // Link-status reads arm local expiry timers. Retire those writers before the
+  // next test installs a different canonical state directory.
+  onTestFinished(() => service.stop());
   return { service, effects, log };
 }
 

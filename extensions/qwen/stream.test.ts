@@ -181,7 +181,7 @@ describe("Qwen streams", () => {
   });
 
   it.each(
-    ["qwen3.8-max", "qwen4-max"].flatMap((id) =>
+    ["qwen3.8-max", "qwen3.8-flash", "qwen4-max"].flatMap((id) =>
       (["in-place mutation", "sync replacement", "async replacement"] as const).map(
         (mode) => [id, mode] as const,
       ),

@@ -242,7 +242,7 @@ suite.define(() => {
             const panel = page.locator("#sidebar-issues-panel");
             await panel.getByRole("tab", { name: /System/u }).click();
             await capture("guest-inbox.png", "#sidebar-issues-panel");
-            await expect.poll(() => inbox.getAttribute("aria-label")).toBe("0 inbox items");
+            await expect.poll(() => inbox.getAttribute("aria-label")).toBe("0 notifications");
             expect(await panel.locator('[data-attention-kind="scopeUpgrade"]').count()).toBe(0);
             expect(await page.locator(".sidebar-issues-button__count").count()).toBe(0);
             await page.goto(new URL("settings/profile", suite.server.baseUrl).href);

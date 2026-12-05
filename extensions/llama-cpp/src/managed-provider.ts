@@ -9,6 +9,7 @@ import { llamaCppProviderDiscovery } from "../provider-discovery.js";
 import { LLAMA_CPP_PROVIDER_ID, LLAMA_CPP_PROVIDER_LABEL } from "./defaults.js";
 import { LLAMA_CPP_SERVER, LLAMA_SERVER_DEFAULT_ORIGIN } from "./external-server/defaults.js";
 import { createLlamaServerAuthMethod } from "./external-server/registration.js";
+import { isLlamaCppModelCacheError } from "./runtime-error.js";
 
 function wrapLlamaCppStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefined {
   const providerConfig = ctx.config?.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
@@ -84,6 +85,10 @@ export function registerLlamaCppProvider(
     },
     reconcileLocalService: async (ctx) =>
       (await import("./managed-server.js")).reconcileManagedLlamaServer(ctx),
+    classifyFailoverReason: ({ errorMessage }) =>
+      isLlamaCppModelCacheError(errorMessage) ? "model_not_found" : undefined,
+    formatUserFacingError: ({ errorMessage }) =>
+      isLlamaCppModelCacheError(errorMessage) ? errorMessage : undefined,
     wrapSimpleCompletionStreamFn: wrapLlamaCppStream,
     wrapStreamFn: wrapLlamaCppStream,
     ...buildProviderToolCompatFamilyHooks("llamacpp-gbnf"),

@@ -158,7 +158,7 @@ export function parseGitPluginSpec(raw: string): ParsedGitPluginSpec | null {
 
   const localPath = isLocalGitPath(base);
   let normalized: { url: string; label: string };
-  if (looksLikeGitHubRepoShorthand(base) || looksLikeGitHubHostPath(base)) {
+  if (!localPath && (looksLikeGitHubRepoShorthand(base) || looksLikeGitHubHostPath(base))) {
     const repo = stripGitSuffix(base.replace(/^github\.com\//i, ""));
     normalized = { url: `https://github.com/${repo}.git`, label: repo };
   } else if (hasHttpUrlPrefix(base) || isGitUrl(base) || localPath) {

@@ -13,7 +13,7 @@ const session = harness.getPwToolsCoreSessionMocks();
 const complete = session.assertPageNavigationCompletedSafely;
 const checkFrame =
   harness.getPwToolsCoreNavigationGuardMocks().assertBrowserNavigationResultAllowed;
-const target = { cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
 const strict = () => ({ ...target, ssrfPolicy: { allowPrivateNetwork: false } });
 const privateFrameUrl = "http://169.254.169.254/latest/meta-data/";
 const localPageUrl = "http://127.0.0.1:9222/json/version";
@@ -39,10 +39,20 @@ function installAt(url: string, locator: Record<string, unknown>) {
   return page;
 }
 function expectComplete(page: Record<string, unknown>) {
-  expect(complete).toHaveBeenCalledWith({ ...strict(), page, response: null });
+  expect(complete).toHaveBeenCalledWith({
+    cdpUrl: target.cdpUrl,
+    targetId: target.targetId,
+    ssrfPolicy: strict().ssrfPolicy,
+    page,
+    response: null,
+  });
 }
 function expectQuarantine(page: Record<string, unknown>) {
-  expect(session.quarantineBlockedNavigationTarget).toHaveBeenCalledWith({ ...target, page });
+  expect(session.quarantineBlockedNavigationTarget).toHaveBeenCalledWith({
+    cdpUrl: target.cdpUrl,
+    targetId: target.targetId,
+    page,
+  });
 }
 function captureDownloads(
   drain: ReturnType<typeof session.beginActionDownloadCaptureOnPage>["drain"],

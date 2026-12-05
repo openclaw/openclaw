@@ -83,9 +83,8 @@ export function computeOneShotNextRunAtMs(job: CronJob, lastRunStatus: CronRunSt
     return preserved;
   }
   const atMs = job.schedule.kind === "at" ? parseAbsoluteTimeMs(job.schedule.at) : null;
-  // One-shot jobs stay due until they successfully finish, but if the
-  // schedule was updated to a time after the last run, re-arm the job.
-  if (lastRunStatus === "ok" && job.state.lastRunAtMs) {
+  // A consumed occurrence stays ended unless the schedule was moved past the last run.
+  if ((job.state.oneShotEnded || lastRunStatus === "ok") && job.state.lastRunAtMs !== undefined) {
     if (atMs !== null && Number.isFinite(atMs) && atMs > job.state.lastRunAtMs) {
       return atMs;
     }

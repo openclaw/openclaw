@@ -55,6 +55,34 @@ it.each(["published", "other-provider", "offline"])(
   },
 );
 
+it("reports model findings on a multi-agent roster without a system agent", async () => {
+  vi.spyOn(gateway, "callGateway").mockResolvedValue({
+    models: [],
+    utilityModel: { modelRef: "doctor-missing-provider/primary", source: "provider-default" },
+    providerOutcomes: [{ provider: "xai", profileId: "xai:work", status: "auth-rejected" }],
+  });
+  const ref = "doctor-missing-provider/primary";
+  const findings = await detect({
+    agents: {
+      ownership: "explicit",
+      entries: { main: {}, ops: {} },
+      defaults: { model: ref },
+    },
+  });
+  expect(findings).toEqual([
+    expect.objectContaining({
+      severity: "warning",
+      target: ref,
+      message: expect.stringContaining("unknown provider"),
+    }),
+    expect.objectContaining({
+      severity: "warning",
+      target: "xai",
+      message: expect.stringContaining("authentication was rejected"),
+    }),
+  ]);
+});
+
 it("uses only prepared Gateway warnings in Doctor", async () => {
   const call = vi.spyOn(gateway, "callGateway").mockResolvedValue({
     models: [],

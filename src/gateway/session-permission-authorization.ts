@@ -10,6 +10,7 @@ import { ADMIN_SCOPE } from "./operator-scopes.js";
 import type { SessionMutationAuthorization } from "./server-methods/types.js";
 import type { GatewaySessionResetParams } from "./session-create-service.types.js";
 import { isSessionCreatorProfile } from "./session-creator.js";
+import { prepareSessionMemberProfile } from "./session-member-profile.js";
 import { sessionMutationTargetChanged } from "./session-sharing-authorization.js";
 import { prepareSessionMutationFacts } from "./session-sharing-preparation.js";
 
@@ -85,7 +86,7 @@ function authorizeSessionPermissionModeChange(params: {
     return undefined;
   }
   authority.assertCurrent?.();
-  if (!params.isMember(authority.profileId)) {
+  if (!prepareSessionMemberProfile(authority.profileId)(params.isMember).present) {
     return undefined;
   }
   return errorShape(

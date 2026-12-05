@@ -6,6 +6,7 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { ExecApprovalDecision, SystemRunApprovalPlan } from "../infra/exec-approvals.js";
+import { NODE_SYSTEM_RUN_PTY_CAPABILITY } from "../infra/node-commands.js";
 import {
   buildSystemRunApprovalBinding,
   missingSystemRunApprovalBinding,
@@ -201,6 +202,7 @@ function resolveForwardedRawCommand(plan: SystemRunApprovalPlan): string {
  */
 export async function sanitizeSystemRunParamsForForwarding(opts: {
   nodeId?: string | null;
+  caps?: readonly string[];
   rawParams: unknown;
   client: ApprovalClient | null;
   execApprovalManager?: ApprovalLookup;
@@ -235,6 +237,9 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
   // Always strip control fields from user input. If the override is allowed,
   // we re-add trusted fields based on the gateway approval record.
   const next = pickSystemRunParams(p);
+  if (p.pty === true && opts.caps?.includes(NODE_SYSTEM_RUN_PTY_CAPABILITY)) {
+    next.pty = true;
+  }
 
   if (!wantsApprovalOverride) {
     const cmdTextResolution = resolveSystemRunCommandRequest({

@@ -467,9 +467,15 @@ async function handleDiscordModelPickerInteraction(
       await showNotice("Sorry, /model is unavailable right now.");
       return;
     }
+    // Catalog IDs are data; quoting keeps scope, runtime, and profile syntax literal.
+    const modelArgument = /^[A-Za-z0-9][A-Za-z0-9_.:-]*(?:\/[A-Za-z0-9_.:-]+)*$/.test(
+      resolvedModelRef,
+    )
+      ? resolvedModelRef
+      : JSON.stringify(resolvedModelRef);
     const commandArgs: CommandArgs = {
       values: { model: resolvedModelRef },
-      raw: selectedRuntime ? `${resolvedModelRef} --runtime ${selectedRuntime}` : resolvedModelRef,
+      raw: selectedRuntime ? `${modelArgument} --runtime ${selectedRuntime}` : modelArgument,
     };
     const prompt = buildCommandTextFromArgs(commandDefinition, commandArgs);
 
@@ -484,7 +490,7 @@ async function handleDiscordModelPickerInteraction(
     }
     const settleMs = ctx.postApplySettleMs ?? 250;
     const noticeMessage = await (async () => {
-      const failureNotice = `❌ Failed to apply ${resolvedModelRef}. Try /model ${resolvedModelRef} directly.`;
+      const failureNotice = `❌ Failed to apply ${resolvedModelRef}. Try /model ${modelArgument} directly.`;
       try {
         const dispatchResult = await withTimeout(
           params.dispatchCommandInteraction({

@@ -299,7 +299,10 @@ export function createCrabboxWorkerProvider(
       }
       // Completed setup can survive a crash before its capture requirement returns.
       // Sample before allocate creates the first-call record; enrolled replay stays closed.
-      const priorAllocation = project?.preparation && (await warmImages.lookupLease(leaseId));
+      const priorAllocation =
+        project?.preparation || (!project && parsed.warmImage)
+          ? await warmImages.lookupLease(leaseId)
+          : undefined;
       const preparedReplay = priorAllocation && priorAllocation.phase !== "enrolled";
       const allocationChoice = await warmImages.allocate({
         ...context,
@@ -443,9 +446,10 @@ export function createCrabboxWorkerProvider(
         }
         let runtimePrepared = false;
         let runtimeSetupFailed = false;
-        const prepareRuntime = async () => {
+        const prepareRuntime = async (retainedRuntimeDigests?: readonly string[]) => {
           const plan = await prepareCrabboxWorkerRuntime({
             context: inspectedParams,
+            retainedRuntimeDigests,
             prepareNodeRuntime: options?.prepareNodeRuntime,
             leaseId,
             preparationSignal,
@@ -542,20 +546,23 @@ export function createCrabboxWorkerProvider(
         try {
           // A fork of an image captured for this exact runtime already holds it. Enrollment still
           // verifies the runtime, and the node fetches a missing worker bundle from the Gateway.
-          const forkHasRuntime =
-            allocationChoice.kind === "checkpoint" &&
-            isDeepStrictEqual(
-              await warmImages.checkpointRuntimeIdentity(allocationChoice.checkpointId),
-              nodeRuntimeIdentity,
-            );
+          const fork =
+            allocationChoice.kind === "checkpoint"
+              ? await warmImages.checkpointRuntimes(allocationChoice.checkpointId)
+              : undefined;
+          const forkHasRuntime = fork && isDeepStrictEqual(fork.identity, nodeRuntimeIdentity);
           if (
             options?.prepareNodeRuntime &&
             !runtimePrepared &&
-            priorAllocation?.phase !== "enrolled" &&
+            !(project?.preparation && priorAllocation?.phase === "enrolled") &&
             !forkHasRuntime &&
             (!project || allocationChoice.kind === "checkpoint")
           ) {
-            await (await prepareRuntime()).run();
+            await (
+              await prepareRuntime(
+                !options.project && !priorAllocation ? fork?.retained : undefined,
+              )
+            ).run();
           }
           enrollment = await beginNodeEnrollment();
           signal?.throwIfAborted();
@@ -700,6 +707,18 @@ export function createCrabboxWorkerProvider(
     supportsCleanupAcceptance: true,
     provisionBeforeInstallation: true,
     requiresNodeEnrollment: true,
+    resolveNodeRuntimeTarget: (profile, machineClass, os) => {
+      const { profile: parsed } = resolveCrabboxProvisionProfile(profile, machineClass, os);
+      // Native Crabbox configuration can select the CPU; do not guess it from the Gateway.
+      return {
+        platform:
+          parsed.target === "macos"
+            ? "darwin"
+            : parsed.target === "windows/normal"
+              ? "win32"
+              : "linux",
+      };
+    },
     resumeNode: createCrabboxNodeResumer({ resolveBinary, signal: providerAbort.signal }),
     supportsProjectPreparation: supportsCrabboxProjectPreparation,
     resolvePreparedIdleTimeoutMs: resolveCrabboxPreparedIdleTimeoutMs,

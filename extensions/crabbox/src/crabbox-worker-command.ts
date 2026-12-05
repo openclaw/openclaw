@@ -11,6 +11,8 @@ import { crabboxResourceIdentityArgs } from "./crabbox-worker-resource-receipt.j
 import { CRABBOX_STOP_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
 
 const MAX_OUTPUT_BYTES = 64 * 1024;
+// Structured responses must retain complete fleet records, rather than diagnostic tails.
+const MAX_JSON_OUTPUT_BYTES = 16 * 1024 * 1024;
 const MAX_COMMAND_DETAIL_CHARS = 512;
 
 export function sanitizeCrabboxNotice(text: string): string {
@@ -65,11 +67,13 @@ export async function runCrabboxCommand(params: {
 }): Promise<SpawnResult> {
   params.signal?.throwIfAborted();
   params.assertCurrent?.();
+  const json = params.args.includes("--json");
+  const maxStdoutBytes = json ? MAX_JSON_OUTPUT_BYTES : MAX_OUTPUT_BYTES;
   let result: SpawnResult;
   try {
     result = await runCrabboxProcess([params.binary, ...params.args], {
       timeoutMs: params.timeoutMs,
-      maxOutputBytes: MAX_OUTPUT_BYTES,
+      maxOutputBytes: { stdout: maxStdoutBytes, stderr: MAX_OUTPUT_BYTES },
       killProcessTree: true,
       ...(params.killGraceMs === undefined ? {} : { killGraceMs: params.killGraceMs }),
       ...(params.env === undefined ? {} : { env: params.env }),
@@ -82,6 +86,11 @@ export async function runCrabboxCommand(params: {
   }
   // The runner owns child/tree settlement; cancellation must not release that custody early.
   params.signal?.throwIfAborted();
+  if (json && result.stdoutTruncatedBytes) {
+    throw new Error(
+      `Crabbox ${params.action} output was truncated at ${maxStdoutBytes} bytes. Run the Crabbox command directly to inspect the complete output.`,
+    );
+  }
   return result;
 }
 

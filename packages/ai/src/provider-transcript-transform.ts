@@ -19,6 +19,7 @@ export function transformProviderMessages<TApi extends Api>(
     model: CanonicalModel<TApi>,
     source: AssistantHistoryMessage,
   ) => string,
+  toolResultOrder?: "adjacent" | "recorded",
 ): Message[] {
   const target: CanonicalModel<TApi> = {
     ...model,
@@ -61,5 +62,6 @@ export function transformProviderMessages<TApi extends Api>(
     }),
     target,
     normalizeToolCallId,
+    toolResultOrder,
   );
 }

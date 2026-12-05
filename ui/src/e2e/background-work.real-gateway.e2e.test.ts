@@ -317,6 +317,7 @@ suite.define(() => {
         expect(processList.processes).toHaveLength(1);
         const processRow = processList.processes[0]!;
         expect(processRow).toMatchObject({ status: "running", canStop: true, truncated: false });
+        expect(processRow.name).toBe(fixture.processName);
         const processOpen = processes.getByRole("button", { name: processRow.name, exact: true });
         await processOpen.click();
         await processes.getByLabel("Recent output", { exact: true }).waitFor();

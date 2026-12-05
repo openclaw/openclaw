@@ -3,6 +3,82 @@
     <channel>
         <title>OpenClaw</title>
         <item>
+            <title>2026.12.2</title>
+            <pubDate>Fri, 04 Dec 2026 00:21:52 +0000</pubDate>
+            <link>https://raw.githubusercontent.com/openclaw/openclaw/main/appcast-arm64.xml</link>
+            <sparkle:version>2612000290</sparkle:version>
+            <sparkle:shortVersionString>2026.12.2</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.2</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<h2>OpenClaw 2026.12.2</h2>
+<h3>Highlights</h3>
+<ul>
+<li><strong>Updates finish on tight disks and service installs.</strong> In-place updates no longer demand a full copy of your state, plugin advisories can no longer stall update finalization, and service-account installs get safe ownership guidance. (#207448, #207563, #207640, #210253) Thanks @obviyus.</li>
+<li><strong>The Gateway stays responsive.</strong> Long provider error messages, missing-file reads in very large folders, and a full worktree cap no longer stall the Gateway or hang new sessions. (#197547, #210181, #209871) Authored by @steipete. Thanks @LeizhenZhang and @obviyus.</li>
+<li><strong>Long chats keep going after compaction.</strong> Chats in small context windows can resume after compaction, first requests are no longer mistaken for overflows, and CLI sessions compact on a model they can use. (#209731, #209786, #210185) Thanks @ArcueidMP, @obviyus, and @xtimor.</li>
+<li><strong>Windows Gateways come back after reinstall and repair.</strong> Reinstalling a login-item Gateway on a new port works, a failed reinstall restores the previous launcher, and Doctor restarts and settles repaired Gateways. (#208440, #210055, #209288, #208774) Thanks @daniel-lxs.</li>
+<li><strong>Sign-ins stay correct.</strong> A first OpenClaw ID account links from a device sign-in only when its verified email matches, paired iPhones keep their identity over Tailscale, and shared provider sign-ins reconnect after the main agent is removed. (#206978, #209538, #195876) Thanks @etzelm, @jalehman, @TheAngryPit, and @obviyus.</li>
+</ul>
+<h3>Changes</h3>
+<ul>
+<li><strong>First-run model setup.</strong> The Control UI opens the Models page in setup mode when the Gateway has no configured model. The old <code>/settings/model-setup</code> route redirects there. (#210165) Thanks @obviyus.</li>
+</ul>
+<h3>Fixes</h3>
+<ul>
+<li><strong>Updates and installs.</strong> Keep the Gateway port when rerunning the private installer, and let an update recognize a leftover Windows Startup entry as its own Gateway. (#210051, #205827) Thanks @RomneyDa and @daniel-lxs.</li>
+<li><strong>Agents and tools.</strong> Keep a nested tool's real result when recording it fails, accept long provider tool-call IDs, release child results when a queued turn ends with a pending tool, and keep subagent cleanup running when one requester transcript is archived. (#209967, #209816, #210102, #209887) Thanks @obviyus, @tempest2023, and @vincentkoc.</li>
+<li><strong>Gateway reliability.</strong> Channel health recovery waits for plugin startup during reloads, startup model publication no longer reuses a closed SQLite reader, and the reply dispatcher no longer retains finished reply contexts. (#210037, #182615, #197960, #184256) Authored by @steipete. Thanks @RomneyDa, @devinhuang2001, @daniel-lxs, @clemenshelm, @dankarization, and @sallyom.</li>
+<li><strong>Sandboxes.</strong> Sandbox commands keep working when the workspace scratch folder is not writable. (#208005) Thanks @daniel-lxs.</li>
+<li><strong>Codex.</strong> Remote Codex workers are kept when only the OpenClaw version changes, so this update does not rotate them. (#206231) Thanks @freeqaz-openai.</li>
+<li><strong>Providers.</strong> Z.AI detects Coding Plan endpoints, applies GLM-5.4 default thinking, and recovers from 1261 context overflows. ClawRouter preserves hosted-search JSON replies and keeps chats running on known models when its catalog is unreachable. (#210230, #210029, #210479) Thanks @fuller-stack-dev and @daniel-lxs.</li>
+</ul>
+<h3>Complete contribution record</h3>
+This audited record covers the complete v2026.12.1..6ccae0ec8e0ab46572514c20de2f45b9df1a5631 history: 37 in-range PRs + 0 retained seed-only PRs = 37 unique PRs. The generation manifest also supplies direct commits as editorial input; the grouped notes above prioritize user impact.
+<h4>Pull requests</h4>
+<ul>
+<li><strong>PR #207448</strong> Thanks @obviyus.</li>
+<li><strong>PR #207563</strong> Thanks @obviyus.</li>
+<li><strong>PR #207640</strong> Thanks @obviyus.</li>
+<li><strong>PR #210253</strong> Thanks @obviyus.</li>
+<li><strong>PR #209456</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #210051</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #208440</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #210055</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #209288</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #208774</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #209786</strong> Thanks @obviyus.</li>
+<li><strong>PR #209731</strong> Thanks @ArcueidMP.</li>
+<li><strong>PR #210185</strong> Related #210168. Thanks @obviyus and @xtimor.</li>
+<li><strong>PR #197547</strong> Thanks @LeizhenZhang.</li>
+<li><strong>PR #182615</strong> Authored by @steipete.</li>
+<li><strong>PR #197960</strong> Thanks @dankarization and @sallyom.</li>
+<li><strong>PR #209887</strong> Thanks @obviyus.</li>
+<li><strong>PR #209916</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #209816</strong> Related #209776. Thanks @obviyus and @tempest2023.</li>
+<li><strong>PR #209967</strong> Thanks @obviyus.</li>
+<li><strong>PR #210102</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #206978</strong> Thanks @etzelm.</li>
+<li><strong>PR #209538</strong> Thanks @jalehman.</li>
+<li><strong>PR #195876</strong> Related #195867. Thanks @TheAngryPit and @obviyus.</li>
+<li><strong>PR #210230</strong> Thanks @fuller-stack-dev.</li>
+<li><strong>PR #210029</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #209871</strong> Thanks @obviyus.</li>
+<li><strong>PR #206231</strong> Thanks @freeqaz-openai.</li>
+<li><strong>PR #208005</strong> Thanks @daniel-lxs.</li>
+<li><strong>PR #210037</strong> Related #209974. Thanks @daniel-lxs and @clemenshelm.</li>
+<li><strong>PR #210181</strong> Authored by @steipete.</li>
+<li><strong>PR #210165</strong> Thanks @obviyus.</li>
+<li><strong>PR #210103</strong> Thanks @obviyus.</li>
+<li><strong>PR #210048</strong> Thanks @vincentkoc.</li>
+<li><strong>PR #204452</strong> Thanks @obviyus.</li>
+<li><strong>PR #208902</strong> Thanks @obviyus.</li>
+<li><strong>PR #210479</strong> Thanks @fuller-stack-dev.</li>
+</ul>
+<p><a href="https://github.com/openclaw/openclaw/blob/main/CHANGELOG.md">View full changelog</a></p>
+]]></description>
+            <enclosure url="https://github.com/openclaw/openclaw/releases/download/v2026.12.2/OpenClaw-2026.12.2-arm64.zip" length="340616308" type="application/octet-stream" sparkle:edSignature="aUgKi8ZdB/V6RoRdlS/+84DVQmUv2cpCOH3J/rLhIGTqch9ZU7n84vGvB8eERSh2Yx8U8NijpwrRVoBhuL7jAQ=="/>
+        </item>
+        <item>
             <title>2026.12.1</title>
             <pubDate>Wed, 02 Dec 2026 08:29:51 +0000</pubDate>
             <link>https://raw.githubusercontent.com/openclaw/openclaw/main/appcast-arm64.xml</link>
@@ -1600,211 +1676,6 @@ Canonical main history: 0dd4e0a2a83e5fec767e4030639d33e8b96111e6.
 <p><a href="https://github.com/openclaw/openclaw/blob/main/CHANGELOG.md">View full changelog</a></p>
 ]]></description>
             <enclosure url="https://github.com/openclaw/openclaw/releases/download/v2026.11.13/OpenClaw-2026.11.13-arm64.zip" length="335918632" type="application/octet-stream" sparkle:edSignature="e84kLiM1igwRdgejxtDaFRbSl8ypkN2xL9UEW356SpgOP1JQJTJj5nE0Fk6JUeEG3Kcsr0+iAk0Ewt31m4rsDg=="/>
-        </item>
-        <item>
-            <title>2026.11.12</title>
-            <pubDate>Mon, 30 Nov 2026 04:02:07 +0000</pubDate>
-            <link>https://raw.githubusercontent.com/openclaw/openclaw/main/appcast-arm64.xml</link>
-            <sparkle:version>2611001290</sparkle:version>
-            <sparkle:shortVersionString>2026.11.12</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>26.2</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description><![CDATA[<h2>OpenClaw 2026.11.12</h2>
-<h3>Highlights</h3>
-<ul>
-<li><strong>Live chats keep their place:</strong> If you send another message while an agent is working, the first request can still get its answer after the agent replies to the second. (#206412) Related #202669 Thanks @obviyus and @Davidnovarro.</li>
-<li><strong>Codex keeps replying across turns:</strong> Reused Codex workers deliver later answers without letting a late notification from an older turn finish the new one. (#206014, #206080) Thanks @freeqaz-openai.</li>
-<li><strong>Encrypted messaging:</strong> Matrix delivers the first encrypted message after a Gateway restart, and WhatsApp keeps running if it cannot decrypt an attachment. (#206491, #206815) Related #206168, #206776 Thanks @imshirka, @obviyus, and @davidzuluaga5.</li>
-<li><strong>Gateway updates behind Tailscale:</strong> Update health checks work when the Gateway is exposed through Tailscale Serve or Funnel. (#205443) Related #205405 Thanks @e-jung.</li>
-<li><strong>Safer Git updates:</strong> Git-based updates can capture older databases during a 9.37 upgrade and reject incomplete backup commits instead of treating them as recoverable backups. (#205945, #206200) Related #205939, #206186 Thanks @daniel-lxs.</li>
-<li><strong>Scheduled tasks report real outcomes:</strong> A scheduled task no longer reports success when the model only prints the requested tool call without executing it. (#206441).</li>
-</ul>
-<h3>Changes</h3>
-<ul>
-<li><strong>OpenAI models:</strong> GPT-6.1 Terra is now supported in the OpenClaw runtime. (#207047) Thanks @vincentkoc.</li>
-<li><strong>Install channels:</strong> A Git installation can switch back to the npm package using the supported updater. (#204835) Authored by @steipete. Thanks @RomneyDa.</li>
-</ul>
-<h3>Fixes</h3>
-<ul>
-<li><strong>Credential and network boundaries:</strong> Match the authenticated IMAP From mailbox against the sender allowlist, apply credential limits to assistant media URLs, reject special-use IPv6 destinations consistently, and keep explicitly scoped device pairing within its authorized session scopes. (#206758, #204154, #204027, #204802) Thanks @RomneyDa, @daniel-lxs, @mmaps, @pgondhi987, and @vincentkoc.</li>
-<li><strong>Trusted proxies and Slack routing:</strong> Keep configured CA trust through nested secret-egress proxies and reject Slack system events when the conversation type cannot be resolved. (#206439, #204444) Related #135955 Thanks @JD8855122 and @pgondhi987.</li>
-<li><strong>Voice configuration:</strong> Swabble no longer replaces an unreadable config with defaults. (#194845) Related #194842 Thanks @thejesh23.</li>
-<li><strong>Session archives and cleanup:</strong> Doctor restores cold archives before reimporting sessions, scope cleanup preserves DMs routed through a binding, and deleting sessions across agents no longer leaves an unbounded number of workers behind. (#205011, #190813, #197409) Related #204834, #190460, #197331 Thanks @SunnyShu0925, @yasharne, @zhangguiping-xydt, @yetval, @1052326311, @vincentkoc, and @609NFT.</li>
-<li><strong>Fallbacks and transcript history:</strong> Allow a fallback when a dispatched turn has no projection, while retaining the transcript text for that turn. (#206969) Thanks @RomneyDa and @obviyus.</li>
-<li><strong>Interrupted runs:</strong> Parent runs get notified when a child dies in a Gateway crash, and Doctor can recover interrupted heartbeat runs on multi-agent installs. (#206437, #205934) Related #206422, #205901 Thanks @valkyriweb.</li>
-<li><strong>Automation delivery:</strong> Goals continue after background-command completion, native cron completion no longer waits on its own session cleanup, and signed MCP Events callbacks can use delivery IDs that differ from event IDs. (#204327, #180877, #206614) Related #204319 Thanks @obviyus, @yinx65588-boop, and @leggetter.</li>
-<li><strong>Automation silence and approvals:</strong> Honor intentional <code>NO_REPLY</code>, including when reasoning closes first, suppress stray silent placeholders and fabricated final replies, and preserve existing command approvals across updates. (#203432, #170534, #168571, #206456) Related #203424, #206440 Authored by @steipete. Thanks @obviyus, @nousclawds4, and @liwenjie200543.</li>
-<li><strong>Code Mode and durable commands:</strong> Cancel pending user questions and secret requests when their turn ends, and mark a durable exec complete when its root command exits. (#197108, #206403, #205097) Related #197024 Thanks @RomneyDa, @harjothkhara, @obviyus, and @migelizaga-rgb.</li>
-<li><strong>Attachments in chat:</strong> Telegram sends attachments from the selected agent, and Teams resolves reply attachments using that agent’s media roots. (#202868, #204026) Related #202794 Thanks @moonbow0407, @rogerallen1, and @pgondhi987.</li>
-<li><strong>Interactive channel replies:</strong> Signal approvals can be answered while the requesting turn waits, and Mattermost buttons work with Chinese text, spaces, and agent callback values. (#194034, #206228) Related #194029, #206226 Thanks @RomneyDa, @JGSphaela, @hannnnn-l, and @obviyus.</li>
-<li><strong>Apple Gateway connections and pairing:</strong> Connect through hostname-routed HTTPS proxies, and get secure-access setup guidance when Connect a device cannot generate a code. (#143648, #202071) Related #202045 Thanks @kramerc, @daniel-lxs, and @Solvely-Colin.</li>
-<li><strong>Android and macOS voice and chat:</strong> Android Talk retains finalized phrases across speech-recognition segments, macOS handles speech authorization callbacks correctly, and typing works reliably in the Mac chat composer. (#195894, #198869, #204705) Related #195844, #197806 Thanks @saariuslystoned, @RomneyDa, @lhw0292, and @jalehman.</li>
-<li><strong>Dashboard and Control UI:</strong> Touch dashboard panels scroll correctly, active chats open without the extra wait and show saved replies, idle tabs stop repeatedly listing models, and removing an agent fallback takes effect. (#196797, #203938, #206122, #205191) Related #206097, #205122 Thanks @PollyBot13, @vyctorbrzezowski, @DonnieFi, @obviyus, and @daniel-lxs.</li>
-<li><strong>Independent sessions:</strong> Reports stay visible when independent sessions finish or update near one another. (#202343) Related #202292 Thanks @jalehman.</li>
-<li><strong>Credentials and CLI sign-in:</strong> Keep a signed-in account’s models visible while OAuth refreshes, recover model runs after credential refresh failures without restarting, honor explicit CLI auth profiles, and restore local TUI provider sign-in via <code>/auth</code>. (#206806, #206782, #206399, #200605) Related #206121, #200558, #201751 Thanks @VACInc, @daniel-lxs, @alexph-dev, @ArcueidMP, and @jtmyershp.</li>
-<li><strong>Codex recovery and sign-in:</strong> Saved conversations can recover from a remote failure, sign-in links work in chats without buttons, and supported API-key routes honor thinking off, including bounded turns. (#201621, #204900, #206881, #132276) Related #204846, #132253 Authored by @steipete. Thanks @freeqaz-openai, @shu-chen-dot-ca, @obviyus, and @DougButdorf.</li>
-<li><strong>Model discovery and routing:</strong> Read restored model catalogs with comments on first discovery, keep valid model entries when another provider omits its API type, route decisions to configured custom model IDs, and recover utility tasks when automatically selected models are unavailable. (#206650, #206390, #206455, #191199) Thanks @vincentkoc, @obviyus, and @jacobtomlinson.</li>
-<li><strong>ClawRouter:</strong> Keep sibling chat routes and provider metadata when the model picker refreshes, and let healthy models remain available when another model is rate-limited. (#206672, #205871) Thanks @vincentkoc and @fuller-stack-dev.</li>
-<li><strong>OpenAI Access selection:</strong> Outside the Control UI, use the account’s only advertised Access program when none is configured, without changing entitlement checks. (#204325) Authored by @steipete.</li>
-<li><strong>Chat Completions and Ollama:</strong> Omit empty tool definitions from Chat Completions requests and use an output budget that uncurated Ollama cloud models can accept. (#206988, #199930) Related #199928 Thanks @obviyus and @kybrcore.</li>
-<li><strong>Repeated model output:</strong> Stop runaway whitespace in streamed tool-call arguments across providers and excessive repetition from small models, while preserving intended polling-tool exemptions from repeat detection. (#206754, #177659, #179233, #173844, #206801) Authored by @steipete. Thanks @obviyus.</li>
-<li><strong>Provider media:</strong> Installed builds send attached videos to Gemini again; Bedrock retains tool-returned images on supported routes, including non-Claude models; and image handoffs honor the configured maximum dimension. (#204415, #186834, #149336, #205663) Related #204386, #186753, #149332, #205642 Thanks @obviyus, @withlightsg, @yousan, @beezly, @dclosefuturex, and @solarwinds95.</li>
-<li><strong>Vydra video:</strong> Kling motion control requires separate reference media. (#192028) Thanks @vincentkoc.</li>
-<li><strong>Memory search and indexing:</strong> Keep long notes searchable with small LM Studio contexts, avoid oversized chunks from heading-only files, and keep memory scope hashes stable across locales. (#205968, #198996, #201865) Related #201808 Thanks @vincentkoc, @RileyJJY, @sunlit-deng, and @mmm7053455-tech.</li>
-<li><strong>Memory Wiki:</strong> Publish dashboard snapshots, stop searches on deadline or cancellation, and keep searches and snapshot recovery responsive during large imports. (#132296, #166329, #188256, #187429) Related #132077, #166303 Thanks @obviyus, @etzelm, and @Baumus.</li>
-<li><strong>LanceDB plugin:</strong> Restore native bindings on macOS, Linux arm64, and Windows, and keep optional codecs working when string compilation is disabled. (#203539, #182335) Authored by @steipete. Thanks @wr-web.</li>
-<li><strong>Gateway and plugin lifecycle:</strong> Keep Gateway readiness during post-update plugin draining, reload installed plugins after a preparation worker exits, and bound shutdown when a browser operation hangs while giving workers time to finish. (#206299, #206687, #206905, #206527) Related #206524 Thanks @obviyus, @vincentkoc, and @daniel-lxs.</li>
-<li><strong>Installation and recovery:</strong> Let piped CLI installs proceed to onboarding, show the working recovery when a pnpm update leaves the Gateway stopped, and refuse root updates of system services that run under another account. (#201430, #203406, #206343) Related #201388 Thanks @LiuwqGit, @vincentkoc, @anmol0b, and @fuller-stack-dev.</li>
-<li><strong>Exec memory budgets:</strong> Count shared pages once so processes that share memory are not charged repeatedly against the host budget. (#206396) Related #206082 Thanks @obviyus and @jzmudzinski.</li>
-</ul>
-<h3>Upcoming deprecations</h3>
-These are compatibility review dates, not removals in this release. Doctor migrations and Plugin SDK shims marked removal-pending remain available until their documented conditions are met.
-<ul>
-<li><code>plugin-sdk-plugin-config-runtime-public-demotion</code> — 2026-12-01: <code>api.pluginConfig</code>, runtime tool context config, and focused <code>config-contracts</code>, <code>runtime-config-snapshot</code>, or <code>config-mutation</code> subpaths; retain the public subpath through the 2026-12-01 window while official plugin consumers migrate (<a href="https://docs.openclaw.ai/plugins/sdk-runtime">migration guide</a>). Authored by @steipete. Thanks @vincentkoc and @RomneyDa.</li>
-<li><code>plugin-sdk-session-agent-resolution-aliases</code> — 2026-11-29: <code>resolveSessionAgentIdsStrict</code> and <code>resolveSessionAgentIdStrict</code> with an explicit agent, agent-scoped session key, prepared fallback, or persisted owner (<a href="https://docs.openclaw.ai/plugins/compatibility#session-agent-resolution-aliases">migration guide</a>). Authored by @steipete. Thanks @RomneyDa and @vincentkoc.</li>
-<li><code>agent-harness-credential-prompt-string-argument</code> — 2026-11-30: options object <code>{ controlToolsAvailable }</code> (<a href="https://docs.openclaw.ai/plugins/sdk-migration/removed-surfaces#credential-prompt-builder">migration guide</a>).</li>
-<li><code>doctor-pre-july-retired-state</code> — 2026-11-29: canonical SQLite state and byte-preserving archives for obsolete sources (<a href="https://docs.openclaw.ai/cli/doctor/state-migrations">migration guide</a>).</li>
-<li><code>doctor-context-budget-one-knob</code> — 2026-11-29: models.providers.<provider>.models[].contextTokens active-input caps and per-model contextWindow metadata (<a href="https://docs.openclaw.ai/concepts/model-providers">migration guide</a>).</li>
-<li><code>doctor-cli-backends-plugin-registration</code> — 2026-11-29: registerCliBackend plugin registrations and model-scoped agentRuntime.id (<a href="https://docs.openclaw.ai/plugins/cli-backend-plugins">migration guide</a>).</li>
-<li><code>doctor-model-compat-catalog-ownership</code> — 2026-11-29: provider catalog compat metadata, with config compat reserved for custom routes (<a href="https://docs.openclaw.ai/gateway/config-tools">migration guide</a>). Thanks @vincentkoc.</li>
-<li><code>doctor-tier-eval-tranche</code> — 2026-11-29: canonical config owners, shared SQLite state, built-in defaults, and plugin hooks (<a href="https://docs.openclaw.ai/gateway/doctor">migration guide</a>). Thanks @RomneyDa.</li>
-<li><code>doctor-final-layout-polish</code> — 2026-11-29: canonical final layout and built-in defaults (<a href="https://docs.openclaw.ai/gateway/doctor">migration guide</a>).</li>
-<li><code>doctor-phase4-product-config-retirements</code> — 2026-11-29: built-in rescue, marketplace, banner, and retired commitments behavior (<a href="https://docs.openclaw.ai/gateway/doctor">migration guide</a>).</li>
-<li><code>doctor-media-models-consolidation</code> — 2026-11-29: capability-tagged tools.media.models plus per-capability policy and defaults (<a href="https://docs.openclaw.ai/nodes/media-understanding">migration guide</a>).</li>
-<li><code>doctor-runtime-tuning-knobs-purge</code> — 2026-11-29: built-in runtime and channel defaults (<a href="https://docs.openclaw.ai/gateway/doctor">migration guide</a>).</li>
-<li><code>doctor-phase2-channel-dm-aliases</code> — 2026-11-29: dmPolicy and allowFrom at the same channel or account level (<a href="https://docs.openclaw.ai/cli/doctor">migration guide</a>).</li>
-<li><code>doctor-phase1-retired-runtime-config</code> — 2026-11-29: canonical channel, media providerOptions, crossContext, and speakerVoice settings (<a href="https://docs.openclaw.ai/cli/doctor">migration guide</a>). Thanks @RomneyDa.</li>
-<li><code>doctor-root-default-model</code> — 2026-11-29: agents.defaults.model (<a href="https://docs.openclaw.ai/gateway/doctor">migration guide</a>).</li>
-<li><code>doctor-session-prune-reset-aliases</code> — 2026-11-29: session.maintenance.pruneAfter; session.resetByType.direct (<a href="https://docs.openclaw.ai/gateway/configuration-reference">migration guide</a>).</li>
-<li><code>doctor-mcp-timeout-aliases</code> — 2026-11-29: connectionTimeoutMs; requestTimeoutMs (<a href="https://docs.openclaw.ai/cli/mcp">migration guide</a>).</li>
-<li><code>doctor-cron-webhook-fallback</code> — 2026-11-29: per-job delivery.to or delivery.completionDestination (<a href="https://docs.openclaw.ai/automation/cron-jobs">migration guide</a>).</li>
-<li><code>doctor-canvas-host-root</code> — 2026-11-29: plugins.entries.canvas.config.host (<a href="https://docs.openclaw.ai/plugins">migration guide</a>).</li>
-<li><code>doctor-phase1-channel-noops-aliases</code> — 2026-11-29: canonical channel settings or removal (<a href="https://docs.openclaw.ai/channels/channel-routing">migration guide</a>).</li>
-<li><code>doctor-memory-search-owner-consolidation</code> — 2026-11-29: memory.search; agents.list[].memory.search (<a href="https://docs.openclaw.ai/reference/memory-config">migration guide</a>).</li>
-<li><code>doctor-session-typing-mode-owner</code> — 2026-11-29: agents.defaults.typingMode or agents.list[].typingMode (<a href="https://docs.openclaw.ai/concepts/typing-indicators">migration guide</a>). Thanks @RomneyDa and @vincentkoc.</li>
-<li><code>doctor-mcp-server-type-alias</code> — 2026-11-29: mcp.servers.*.transport (<a href="https://docs.openclaw.ai/cli/mcp">migration guide</a>).</li>
-<li><code>doctor-gateway-bind-host-aliases</code> — 2026-11-29: gateway.bind.mode values such as lan, loopback, custom, tailnet, and auto (<a href="https://docs.openclaw.ai/gateway/configuration">migration guide</a>).</li>
-<li><code>doctor-audio-transcription-command</code> — 2026-11-29: capability-tagged tools.media.models (<a href="https://docs.openclaw.ai/tools/media-overview">migration guide</a>).</li>
-<li><code>doctor-channel-thread-binding-ttl</code> — 2026-11-29: threadBindings.idleHours (<a href="https://docs.openclaw.ai/channels/channel-routing">migration guide</a>).</li>
-<li><code>doctor-channel-dm-aliases</code> — 2026-11-29: channels.<id>.dmPolicy and channels.<id>.allowFrom (<a href="https://docs.openclaw.ai/channels/channel-routing">migration guide</a>).</li>
-<li><code>doctor-channel-streaming-aliases</code> — 2026-11-29: channels.<id>.streaming.* (<a href="https://docs.openclaw.ai/channels/channel-routing">migration guide</a>).</li>
-<li><code>doctor-tts-top-level-owner</code> — 2026-11-29: top-level tts (<a href="https://docs.openclaw.ai/tools/tts">migration guide</a>).</li>
-<li><code>doctor-tts-provider-aliases</code> — 2026-11-29: tts.providers.<provider> and microsoft instead of edge (<a href="https://docs.openclaw.ai/tools/tts">migration guide</a>).</li>
-<li><code>doctor-tts-enabled-auto-mode</code> — 2026-11-29: supported top-level/agents/channels/plugins TTS auto mode, for example auto: "always" or auto: "off" (<a href="https://docs.openclaw.ai/tools/tts">migration guide</a>).</li>
-<li><code>doctor-tts-speaker-selection-fields</code> — 2026-11-29: speakerVoice and speakerVoiceId (<a href="https://docs.openclaw.ai/tools/tts">migration guide</a>).</li>
-<li><code>doctor-bundled-plugin-load-paths</code> — 2026-11-29: packaged bundled plugins and the persisted plugin registry (<a href="https://docs.openclaw.ai/cli/plugins#registry">migration guide</a>).</li>
-<li><code>doctor-bundled-provider-discovery-allowlist</code> — 2026-11-29: plugins.bundledDiscovery allowlist mode plus explicit plugin/provider entries (<a href="https://docs.openclaw.ai/cli/plugins#registry">migration guide</a>).</li>
-<li><code>doctor-codex-supervisor-plugin-config</code> — 2026-11-29: plugins.entries.codex.config.supervision (<a href="https://docs.openclaw.ai/plugins/codex-supervision">migration guide</a>). Thanks @RomneyDa.</li>
-<li><code>doctor-web-search-plugin-config</code> — 2026-11-29: plugins.entries.<plugin>.config.webSearch (<a href="https://docs.openclaw.ai/tools/web">migration guide</a>). Thanks @RomneyDa.</li>
-<li><code>doctor-web-fetch-plugin-config</code> — 2026-11-29: plugins.entries.firecrawl.config.webFetch (<a href="https://docs.openclaw.ai/tools/web-fetch">migration guide</a>). Thanks @RomneyDa.</li>
-<li><code>doctor-x-search-plugin-config</code> — 2026-11-29: plugins.entries.xai.config.webSearch.apiKey (<a href="https://docs.openclaw.ai/tools/grok-search">migration guide</a>). Thanks @RomneyDa.</li>
-<li><code>doctor-talk-provider-shape</code> — 2026-11-29: talk.providers.<provider> (<a href="https://docs.openclaw.ai/tools/tts">migration guide</a>).</li>
-<li><code>doctor-legacy-tools-by-sender</code> — 2026-11-29: typed id:, e164:, username:, or name: sender keys (<a href="https://docs.openclaw.ai/tools/exec-approvals">migration guide</a>).</li>
-<li><code>doctor-agent-llm-timeout</code> — 2026-11-29: models.providers.<id>.timeoutSeconds (<a href="https://docs.openclaw.ai/gateway/config-agents">migration guide</a>).</li>
-<li><code>doctor-top-level-heartbeat</code> — 2026-11-29: agents.defaults.heartbeat and channels.defaults.heartbeat (<a href="https://docs.openclaw.ai/automation">migration guide</a>).</li>
-<li><code>doctor-webchat-channel-config</code> — 2026-11-29: chat.history maxChars per-request override when a custom client needs it (<a href="https://docs.openclaw.ai/web/webchat">migration guide</a>).</li>
-</ul>
-<h3>Complete contribution record</h3>
-This audited record covers the complete v2026.11.11..4cbfa25e672b5ce114120bf5994c1abee8e353ed history: 93 in-range PRs + 0 retained seed-only PRs = 93 unique PRs. The generation manifest also supplies direct commits as editorial input; the grouped notes above prioritize user impact.
-<h4>Pull requests</h4>
-<ul>
-<li><strong>PR #196797</strong> Thanks @PollyBot13.</li>
-<li><strong>PR #202071</strong> Related #202045. Thanks @daniel-lxs and @Solvely-Colin.</li>
-<li><strong>PR #203406</strong> Thanks @fuller-stack-dev.</li>
-<li><strong>PR #203432</strong> Related #203424. Thanks @obviyus and @nousclawds4.</li>
-<li><strong>PR #170534</strong> Thanks @obviyus.</li>
-<li><strong>PR #168571</strong> Authored by @steipete. Thanks @liwenjie200543.</li>
-<li><strong>PR #204154</strong> Thanks @mmaps.</li>
-<li><strong>PR #204327</strong> Related #204319. Thanks @obviyus.</li>
-<li><strong>PR #204415</strong> Related #204386. Thanks @obviyus and @withlightsg.</li>
-<li><strong>PR #204026</strong> Thanks @pgondhi987.</li>
-<li><strong>PR #204027</strong> Thanks @pgondhi987.</li>
-<li><strong>PR #204444</strong> Thanks @pgondhi987.</li>
-<li><strong>PR #204802</strong> Thanks @vincentkoc.</li>
-<li><strong>PR #204900</strong> Related #204846. Thanks @shu-chen-dot-ca, @obviyus, and @DougButdorf.</li>
-<li><strong>PR #203938</strong> Thanks @vyctorbrzezowski.</li>
-<li><strong>PR #205191</strong> Related #205122. Thanks @daniel-lxs.</li>
-<li><strong>PR #198869</strong> Related #197806. Thanks @RomneyDa and @lhw0292.</li>
-<li><strong>PR #197409</strong> Related #197331. Thanks @1052326311, @vincentkoc, and @609NFT.</li>
-<li><strong>PR #194034</strong> Related #194029. Thanks @JGSphaela.</li>
-<li><strong>PR #206014</strong> Thanks @freeqaz-openai.</li>
-<li><strong>PR #206228</strong> Related #206226. Thanks @hannnnn-l and @obviyus.</li>
-<li><strong>PR #199930</strong> Related #199928. Thanks @kybrcore and @obviyus.</li>
-<li><strong>PR #173844</strong> Authored by @steipete.</li>
-<li><strong>PR #206122</strong> Related #206097. Thanks @DonnieFi and @obviyus.</li>
-<li><strong>PR #206491</strong> Related #206168. Thanks @imshirka.</li>
-<li><strong>PR #206754</strong> Thanks @obviyus.</li>
-<li><strong>PR #177659</strong> Authored by @steipete.</li>
-<li><strong>PR #179233</strong> Authored by @steipete.</li>
-<li><strong>PR #206782</strong> Thanks @VACInc.</li>
-<li><strong>PR #206815</strong> Related #206776. Thanks @obviyus and @davidzuluaga5.</li>
-<li><strong>PR #206614</strong> Thanks @leggetter.</li>
-<li><strong>PR #205011</strong> Related #204834. Thanks @SunnyShu0925 and @yasharne.</li>
-<li><strong>PR #206881</strong> Thanks @obviyus.</li>
-<li><strong>PR #132276</strong> Related #132253. Authored by @steipete.</li>
-<li><strong>PR #191199</strong> Thanks @jacobtomlinson.</li>
-<li><strong>PR #202868</strong> Related #202794. Thanks @moonbow0407 and @rogerallen1.</li>
-<li><strong>PR #206969</strong> Thanks @obviyus.</li>
-<li><strong>PR #198996</strong> Thanks @RileyJJY.</li>
-<li><strong>PR #194845</strong> Related #194842. Thanks @thejesh23.</li>
-<li><strong>PR #201430</strong> Related #201388. Thanks @LiuwqGit, @vincentkoc, and @anmol0b.</li>
-<li><strong>PR #195894</strong> Related #195844. Thanks @saariuslystoned.</li>
-<li><strong>PR #206758</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #205443</strong> Related #205405. Thanks @e-jung.</li>
-<li><strong>PR #204705</strong> Thanks @jalehman.</li>
-<li><strong>PR #201621</strong> Thanks @freeqaz-openai.</li>
-<li><strong>PR #205871</strong> Thanks @fuller-stack-dev.</li>
-<li><strong>PR #143648</strong> Thanks @kramerc.</li>
-<li><strong>PR #206200</strong> Related #206186. Thanks @daniel-lxs.</li>
-<li><strong>PR #205945</strong> Related #205939. Thanks @daniel-lxs.</li>
-<li><strong>PR #197108</strong> Related #197024. Thanks @harjothkhara, @obviyus, and @migelizaga-rgb.</li>
-<li><strong>PR #206412</strong> Related #202669. Thanks @obviyus and @Davidnovarro.</li>
-<li><strong>PR #206399</strong> Related #206121. Thanks @daniel-lxs and @alexph-dev.</li>
-<li><strong>PR #206390</strong> Thanks @obviyus.</li>
-<li><strong>PR #192028</strong> Thanks @vincentkoc.</li>
-<li><strong>PR #206439</strong> Related #135955. Thanks @JD8855122.</li>
-<li><strong>PR #206441</strong></li>
-<li><strong>PR #206456</strong> Related #206440.</li>
-<li><strong>PR #206563</strong> Thanks @vincentkoc.</li>
-<li><strong>PR #206527</strong> Related #206524.</li>
-<li><strong>PR #186834</strong> Related #186753. Thanks @yousan, @obviyus, and @beezly.</li>
-<li><strong>PR #149336</strong> Related #149332. Thanks @dclosefuturex and @obviyus.</li>
-<li><strong>PR #206650</strong> Thanks @vincentkoc.</li>
-<li><strong>PR #206672</strong> Thanks @vincentkoc.</li>
-<li><strong>PR #206455</strong></li>
-<li><strong>PR #188256</strong> Thanks @Baumus and @obviyus.</li>
-<li><strong>PR #187429</strong> Thanks @Baumus and @obviyus.</li>
-<li><strong>PR #132296</strong> Related #132077. Thanks @obviyus and @etzelm.</li>
-<li><strong>PR #166329</strong> Related #166303. Thanks @obviyus and @etzelm.</li>
-<li><strong>PR #190813</strong> Related #190460. Thanks @zhangguiping-xydt and @yetval.</li>
-<li><strong>PR #206905</strong> Thanks @daniel-lxs.</li>
-<li><strong>PR #203539</strong> Authored by @steipete. Thanks @wr-web.</li>
-<li><strong>PR #182335</strong> Authored by @steipete.</li>
-<li><strong>PR #201865</strong> Related #201808. Thanks @sunlit-deng, @vincentkoc, and @mmm7053455-tech.</li>
-<li><strong>PR #204325</strong> Authored by @steipete.</li>
-<li><strong>PR #204835</strong> Authored by @steipete. Thanks @RomneyDa.</li>
-<li><strong>PR #205097</strong> Thanks @obviyus.</li>
-<li><strong>PR #205663</strong> Related #205642. Thanks @obviyus and @solarwinds95.</li>
-<li><strong>PR #205968</strong> Thanks @vincentkoc.</li>
-<li><strong>PR #206080</strong> Thanks @freeqaz-openai.</li>
-<li><strong>PR #206299</strong> Thanks @obviyus.</li>
-<li><strong>PR #180877</strong> Thanks @yinx65588-boop and @obviyus.</li>
-<li><strong>PR #206403</strong> Thanks @obviyus.</li>
-<li><strong>PR #202343</strong> Related #202292. Thanks @jalehman.</li>
-<li><strong>PR #200605</strong> Related #200558, #201751. Thanks @ArcueidMP and @jtmyershp.</li>
-<li><strong>PR #206437</strong> Related #206422.</li>
-<li><strong>PR #206343</strong> Thanks @fuller-stack-dev.</li>
-<li><strong>PR #206687</strong> Thanks @vincentkoc.</li>
-<li><strong>PR #205934</strong> Related #205901. Thanks @valkyriweb.</li>
-<li><strong>PR #206806</strong> Thanks @VACInc.</li>
-<li><strong>PR #206801</strong> Thanks @obviyus.</li>
-<li><strong>PR #206988</strong> Thanks @obviyus.</li>
-<li><strong>PR #207047</strong> Thanks @vincentkoc.</li>
-<li><strong>PR #206396</strong> Related #206082. Thanks @obviyus and @jzmudzinski.</li>
-</ul>
-<p><a href="https://github.com/openclaw/openclaw/blob/main/CHANGELOG.md">View full changelog</a></p>
-]]></description>
-            <enclosure url="https://github.com/openclaw/openclaw/releases/download/v2026.11.12/OpenClaw-2026.11.12-arm64.zip" length="336530884" type="application/octet-stream" sparkle:edSignature="Wy3S/DpAKCHcEMb8SILwbxMG062K31QL7h5npY9079qfxt15J0qcBI8jCKo1Pf2etm13pJNtU1Q64s79PZaqCg=="/>
         </item>
         <item>
             <title>2026.10.9</title>

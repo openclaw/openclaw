@@ -778,6 +778,21 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
   width: min(360px, calc(100vw - 24px));
 }
 
+/* Keep arrivals at the right edge unless the open Details panel occupies it. */
+@supports (position-try-fallbacks: --before-chat-details) {
+  .app-toast-lane--top-right {
+    position-anchor: --openclaw-chat-details;
+    left: calc(anchor(right, 0px) + 8px);
+    margin-left: auto;
+    position-try-fallbacks: --before-chat-details;
+  }
+
+  @position-try --before-chat-details {
+    left: auto;
+    right: calc(anchor(left) + 8px);
+  }
+}
+
 /* An action stays beside the text only while the title and description fit one line
  * next to it. The body's flex basis is its single-line width, so anything longer
  * wraps the action onto its own row, right aligned. */
@@ -950,6 +965,7 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
     right: auto;
     width: auto;
     max-width: none;
+    margin-left: 0;
     translate: none;
   }
 }
@@ -3804,6 +3820,12 @@ select.data-table-pagination__size {
 
 .provider-brand-icon[data-provider-icon="gemini"] {
   color: var(--brand-google);
+}
+
+/* Full-color mark: render as an image, not the currentColor mask of monochrome icons. */
+.provider-brand-icon[data-provider-icon="llmman"] {
+  background: var(--provider-icon-url) center / contain no-repeat;
+  mask: none;
 }
 
 .provider-brand-icon[data-provider-icon="llamacpp"],

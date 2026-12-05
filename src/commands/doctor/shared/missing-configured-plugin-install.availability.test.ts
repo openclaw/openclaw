@@ -67,7 +67,7 @@ vi.mock("../../../plugins/provider-policy-surface.js", async (importOriginal) =>
   ).openaiPolicySurface,
 }));
 
-const { testEnv: isolatedEnv, tempDirs } = setupPluginInstallTestState();
+const { testEnv: isolatedEnv, tempDirs } = await setupPluginInstallTestState();
 const testEnv: NodeJS.ProcessEnv = {
   ...isolatedEnv,
   OPENCLAW_COMPATIBILITY_HOST_VERSION: "2026.9.4",

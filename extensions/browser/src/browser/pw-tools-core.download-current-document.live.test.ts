@@ -124,6 +124,7 @@ describe.skipIf(!isLiveTestEnabled())("current-document downloads (real Chromium
   function save(expectedUrl: string, signal?: AbortSignal) {
     return downloadCurrentDocumentViaPlaywright({
       cdpUrl,
+      cdpPolicy: {},
       targetId,
       expectedUrl,
       rootDir: path.join(rootDir, "downloads"),

@@ -100,7 +100,7 @@ describe("approved exec continuation producer", () => {
   it.runIf(process.platform !== "win32")(
     "preserves real multiline output beyond the legacy 16k boundary",
     async () => {
-      const spillOwner = { agentId: "main", sessionKey: randomUUID() };
+      const spillOwner = { agentId: "main", sessionId: randomUUID() };
       const handle = await runExecProcess({
         command:
           "/usr/bin/printf '%0200000d\\n' 0; /usr/bin/printf 'first line\\n\\tindented\\n\\n'; /usr/bin/printf '%017000d' 0",

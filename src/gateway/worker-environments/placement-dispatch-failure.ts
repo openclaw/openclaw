@@ -255,18 +255,12 @@ export function createPlacementFailureActions(deps: {
 
   const cleanupEnvironment = async (params: {
     environmentId: string;
-    ownerEpoch: number | null;
     authorize?: WorkerPlacementAuthorization;
   }): Promise<string[]> => {
     const teardownErrors: string[] = [];
     params.authorize?.();
     try {
-      await environments.stopTunnel(params.environmentId, params.ownerEpoch ?? undefined);
-    } catch (error) {
-      teardownErrors.push(`tunnel stop: ${boundedError(error)}`);
-    }
-    params.authorize?.();
-    try {
+      // Destruction owns transport shutdown and can prove a disconnected dedicated worker stopped.
       await environments.destroy(params.environmentId);
     } catch (error) {
       teardownErrors.push(`environment destroy: ${boundedError(error)}`);
@@ -277,14 +271,12 @@ export function createPlacementFailureActions(deps: {
   const teardownEnvironment = async (params: {
     placement: WorkerDispatchPlacement;
     environmentId: string | null;
-    ownerEpoch: number | null;
     primaryError: unknown;
   }): Promise<WorkerDispatchPlacement> => {
     const environmentId = params.environmentId;
     const teardownErrors = environmentId
       ? await cleanupEnvironment({
           environmentId,
-          ownerEpoch: params.ownerEpoch,
         })
       : [];
     try {
@@ -329,7 +321,6 @@ export function createPlacementFailureActions(deps: {
     }
     const teardownErrors = await cleanupEnvironment({
       environmentId: placement.environmentId,
-      ownerEpoch: placement.activeOwnerEpoch,
       ...(authorize ? { authorize } : {}),
     });
     // Forced abandonment is a committed decision used by Continue on Gateway. Retrying
@@ -408,7 +399,6 @@ export function createPlacementFailureActions(deps: {
     const reconciling = await startReconcile(current);
     const teardownErrors = await cleanupEnvironment({
       environmentId: current.environmentId,
-      ownerEpoch: current.activeOwnerEpoch,
     });
     await updateFailure(reconciling, error, teardownErrors);
   };
@@ -453,7 +443,6 @@ export function createPlacementFailureActions(deps: {
     // Reclaim is complete only after the pending teardown succeeds.
     const teardownErrors = await cleanupEnvironment({
       environmentId: placement.environmentId,
-      ownerEpoch: placement.activeOwnerEpoch,
     });
     if (teardownErrors.length > 0) {
       await updateFailure(

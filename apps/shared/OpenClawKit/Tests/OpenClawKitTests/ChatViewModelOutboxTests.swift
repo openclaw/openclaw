@@ -189,6 +189,7 @@ actor OutboxTransportState {
     var historyRequestAgentIDs: [String?] = []
     var sentThinkingLevels: [String] = []
     var sentQueueModes: [OpenClawChatQueueMode?] = []
+    var sentReplyToIds: [String?] = []
     var sentAttachmentFileNames: [[String]] = []
     var sentSessionSettings: [OpenClawChatSessionSettingsExpectation?] = []
 
@@ -217,8 +218,10 @@ actor OutboxTransportState {
         idempotencyKey: String,
         thinking: String,
         expectedSessionSettings: OpenClawChatSessionSettingsExpectation? = nil,
-        queueMode: OpenClawChatQueueMode? = nil)
+        queueMode: OpenClawChatQueueMode? = nil,
+        replyToId: String? = nil)
     {
+        self.sentReplyToIds.append(replyToId)
         self.sentSessionKeys.append(sessionKey)
         self.sentAgentIDs.append(agentID)
         self.sentMessages.append(message)
@@ -451,6 +454,7 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         idempotencyKey: String,
         expectedSessionSettings: OpenClawChatSessionSettingsExpectation?,
         queueMode: OpenClawChatQueueMode? = nil,
+        replyToId: String? = nil,
         expectedRoute: Int?) async throws -> OpenClawChatSendResponse
     {
         if let expectedRoute, await state.routeGeneration != expectedRoute {
@@ -522,7 +526,8 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
             idempotencyKey: idempotencyKey,
             thinking: thinking,
             expectedSessionSettings: expectedSessionSettings,
-            queueMode: queueMode)
+            queueMode: queueMode,
+            replyToId: replyToId)
         if await self.state.sendFailsAfterRecording {
             throw OutboxSendError()
         }
@@ -565,6 +570,7 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
                     idempotencyKey: idempotencyKey,
                     expectedSessionSettings: target.expectedSessionSettings,
                     queueMode: target.queueMode,
+                    replyToId: target.replyToId,
                     expectedRoute: expectedRoute)
             },
             requestHistoryWithReceipts: { sessionKey, agentID, ids in
@@ -1329,6 +1335,25 @@ struct ChatViewModelBusySendTests {
         #expect(await transport.state.sentQueueModes == [nil, .followup])
         #expect(await Set(transport.state.sentIdempotencyKeys).count == 2)
         #expect(await store.loadCommands().isEmpty)
+    }
+
+    @Test @MainActor
+    func `a reply queued during a run is sent linked to the original`() async throws {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        vm.load()
+        await vm.bootstrapTask?.value
+        await waitForObservedState { vm.hasRestoredOutboxMessages }
+        vm.hasActiveSessionRunWithoutChatSnapshot = true
+        vm.setReplyTarget(messageID: UUID(), text: "1. Seed\n2. Water", senderLabel: "main", sourceMessageID: "a-1")
+        vm.input = "I will start today."
+        let send = try #require(vm.send(queueMode: .followup))
+        await send.value
+        if let flush = vm.outboxFlushTask { await flush.value }
+        #expect(await transport.state.sentMessages == ["I will start today."])
+        #expect(await transport.state.sentReplyToIds == ["a-1"])
     }
 }
 

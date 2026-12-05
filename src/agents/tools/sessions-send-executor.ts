@@ -65,7 +65,7 @@ import {
   resolveConfiguredAgentMainSessionKey,
 } from "./sessions-send-tool.delivery.js";
 import {
-  readSessionsSendMessage,
+  readSessionsSendContent,
   readSessionsSendMode,
   readSessionsSendTarget,
 } from "./sessions-send-tool.input.js";
@@ -94,7 +94,7 @@ export async function executeSessionsSend(
   const promptedAt = Date.now();
   const gatewayCall = opts?.callGateway ?? callAgentToolGatewayRequest;
   const sendGatewayCall = opts?.callGateway ?? callSessionsSendGateway;
-  const message = readSessionsSendMessage(params);
+  const { message, description } = readSessionsSendContent(params);
   const resumeCaller =
     mode === undefined || mode === "resume"
       ? captureSessionsSendResumeCaller(opts?.retainedReplay ? opts.assertSourceCurrent : undefined)
@@ -451,6 +451,7 @@ export async function executeSessionsSend(
         sourceSessionKey: requesterSessionKey,
         sourceChannel: opts?.agentChannel,
         sourceTool: "sessions_send",
+        ...(description ? { sourceSummary: description } : {}),
         ...(requesterIsSubagent ? { sourceRole: "subagent" as const } : {}),
         ...visibleParentInputProvenance(requesterSessionKey, resolvedKey, targetSessionEntry),
       };
@@ -485,7 +486,7 @@ export async function executeSessionsSend(
         sessionKey: resolvedKey,
         targetAgentId,
         requesterParentOwned: requesterIsSubagent,
-        args: { message, timeoutSeconds, watch: params.watch === true },
+        args: { message, description, timeoutSeconds, watch: params.watch === true },
         readTarget: targetEndpoint,
         toolCallId,
       });

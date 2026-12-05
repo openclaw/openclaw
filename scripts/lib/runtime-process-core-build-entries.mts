@@ -94,9 +94,10 @@ const sharedWorkerHostBuildEntries = createRuntimeProcessBuildEntries([
   runtimeProcessEntrypoints.sessionTranscript,
 ]);
 
-// Both resources attach inside the broker isolate. One private graph keeps their
+// These resources attach inside the broker isolate. One private graph keeps their
 // module identities intact without loading shared Gateway chunks with the first claim.
 export const brokerNativeResourceBuildEntries = createRuntimeProcessBuildEntries([
+  runtimeProcessEntrypoints.containerEnvFileResource,
   runtimeProcessEntrypoints.pluginCaptureNativeResource,
   runtimeProcessEntrypoints.sqliteReadOnlyNativeResource,
 ]);

@@ -1,7 +1,11 @@
 import net from "node:net";
 import os from "node:os";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import pMap from "p-map";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { buildPortHints } from "./ports-format.js";
@@ -286,14 +290,11 @@ async function resolveProcessInfo(
   signal?: AbortSignal,
 ): Promise<Pick<PortListener, "command" | "commandLine" | "user" | "ppid">> {
   if (process.platform === "win32") {
-    const [command, commandLine] = await Promise.all([
+    const [command, details] = await Promise.all([
       resolveWindowsImageName(pid, signal),
-      resolveWindowsCommandLine(pid, signal),
+      resolveWindowsProcessDetails(pid, signal),
     ]);
-    return {
-      ...(command ? { command } : {}),
-      ...(commandLine ? { commandLine } : {}),
-    };
+    return { ...(command ? { command } : {}), ...details };
   }
   // Keep usernames separate: native ps pads them by bytes on macOS and display
   // columns on Linux, and directory-service names can themselves contain spaces.
@@ -423,25 +424,32 @@ async function resolveWindowsImageName(
   return undefined;
 }
 
-async function resolveWindowsCommandLine(
+async function resolveWindowsProcessDetails(
   pid: number,
   signal?: AbortSignal,
-): Promise<string | undefined> {
+): Promise<Pick<PortListener, "commandLine" | "ppid">> {
   signal?.throwIfAborted();
   const powershell = await runCommandSafe(
     [
       getWindowsPowerShellExePath(),
       "-NoProfile",
       "-Command",
-      `(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" | Select-Object -ExpandProperty CommandLine)`,
+      [
+        `$child = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}"`,
+        // A Windows parent PID can be reused while its child is still listening.
+        "$parent = if ($child.ParentProcessId -gt 0) { Get-Process -Id $child.ParentProcessId -ErrorAction SilentlyContinue }",
+        "$ppid = if ($parent.StartTime -and $child.CreationDate -and $parent.StartTime.ToUniversalTime() -le $child.CreationDate.ToUniversalTime()) { $parent.Id }",
+        "@{ commandLine = $child.CommandLine; ppid = $ppid } | ConvertTo-Json -Compress",
+      ].join("; "),
     ],
     signal,
   );
-  if (powershell.code === 0) {
-    const value = powershell.stdout.trim();
-    if (value) {
-      return value;
-    }
+  const row = powershell.code === 0 ? safeParseJsonRecord(powershell.stdout.trim()) : undefined;
+  const commandLine = normalizeOptionalString(row?.commandLine);
+  const ppid = parseStrictPositiveInteger(row?.ppid);
+  const details = ppid ? { ppid } : {};
+  if (commandLine) {
+    return { ...details, commandLine };
   }
 
   const wmic = await runCommandSafe(
@@ -457,7 +465,7 @@ async function resolveWindowsCommandLine(
     signal,
   );
   if (wmic.code !== 0) {
-    return undefined;
+    return details;
   }
   for (const rawLine of wmic.stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -465,9 +473,9 @@ async function resolveWindowsCommandLine(
       continue;
     }
     const value = line.slice("commandline=".length).trim();
-    return value || undefined;
+    return value ? { ...details, commandLine: value } : details;
   }
-  return undefined;
+  return details;
 }
 
 async function readWindowsNetstatEntries<T extends PortListener>(

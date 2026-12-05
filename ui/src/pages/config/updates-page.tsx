@@ -35,6 +35,11 @@ export function UpdatesPage(props: {
       update={overlays().read()}
       statusRead={props.statusRead}
       commandScope={snapshot().client ?? props.context.overlays}
+      historyClient={
+        canCallGatewayMethod(snapshot(), "update.runs.list", "operator.admin")
+          ? snapshot().client
+          : null
+      }
       captureCommandPresentation={props.captureCommandPresentation}
       nativeDeviceSettings={props.context.nativeDeviceSettings}
       configObject={props.configObject}

@@ -13,6 +13,7 @@ import {
   prepareSessionTranscriptProjection,
 } from "../../config/sessions/session-transcript-projection-rebuild.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "../../config/sessions/transcript-payload.js";
+import { SESSION_USAGE_TABLES } from "../../state/openclaw-agent-session-usage-schema.js";
 import type { PortEndpoint } from "./port-types.js";
 
 export const AGENT_PORT_PROJECTION_TABLES = [
@@ -28,6 +29,8 @@ export const AGENT_PORT_PROJECTION_TABLES = [
       table !== MEMORY_INDEX_META_TABLE &&
       table !== "memory_index_chunks",
   ),
+  // SQLite-only usage report rows; a SQLite destination rebuilds them from usage partitions.
+  ...SESSION_USAGE_TABLES,
 ] as const;
 
 /** Navigation rows stay exact; hot search is rebuilt and active facts remain unknown. */

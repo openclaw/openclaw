@@ -178,6 +178,51 @@ function mountRows(
   }, mobile);
 }
 
+const nextFrame = () =>
+  new Promise<void>((resolve) => {
+    requestAnimationFrame(() => resolve());
+  });
+
+it("leaves mobile child history with the embedded transcript", async () => {
+  const rows = Array.from({ length: 7 }, (_, i) => child(`mobile-${i}`));
+  const getHistory = vi.fn(() => history(rows.at(-1)!.sessionId));
+  const f = mountRows(() => rows, true, { history: getHistory });
+  await f.waitForCount(".chat-subagents-mobile__open", 7);
+  f.panel.querySelectorAll<HTMLButtonElement>(".chat-subagents-mobile__open")[6]!.click();
+  await waitForSolid(() =>
+    expect(f.panel.querySelector("openclaw-chat-pane")?.sessionKey).toBe(rows[6]!.key),
+  );
+  await f.panel.updateComplete;
+  await nextFrame();
+  expect(getHistory).not.toHaveBeenCalled();
+  f.panel.mobile = false;
+  await waitForSolid(() => expect(getHistory).toHaveBeenCalledTimes(1));
+  expect(f.panel.querySelector("openclaw-chat-pane")?.sessionKey).toBe(rows[6]!.key);
+});
+
+it("leaves a warm roster on mobile without re-reading a finished detail", async () => {
+  const row = {
+    ...child("finished"),
+    status: "done" as const,
+    activeRunIds: [],
+    hasActiveRun: false,
+  };
+  const read = vi.fn(() => history(row.sessionId));
+  const f = mountRows(() => [row], false, { history: read });
+  await f.waitForCount(openSelector(false), 1);
+  const warm = f.sessions.observeList(childSessionListQuery(parentKey), () => {});
+  onTestFinished(() => warm.dispose());
+  f.find(openSelector(false))!.click();
+  await waitForSolid(() => expect(read).toHaveBeenCalledTimes(1));
+  await nextFrame();
+  f.panel.mobile = true;
+  await waitForSolid(() =>
+    expect(f.panel.querySelector("openclaw-chat-pane")?.viewport?.mergedChrome).toBe(true),
+  );
+  await nextFrame();
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
 it.each([false, true])(
   "files a child paused on sessions_yield as waiting on what it waits for (mobile=%s)",
   async (mobile) => {

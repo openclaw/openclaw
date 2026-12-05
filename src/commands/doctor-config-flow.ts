@@ -17,8 +17,7 @@ import { withDoctorProgress } from "../flows/doctor-health-startup.js";
 import { formatDoctorProgressPhase } from "../infra/doctor-progress.js";
 import type { PreparedAgentDatabaseMigrationDiscovery } from "../infra/state-migrations.media-persistence-targets.js";
 import type { LegacyStateMigrationStepReceipt } from "../infra/state-migrations.types.js";
-import { preparePluginDoctorContractModules } from "../plugins/doctor-contract-preparation.js";
-import { resolvePluginDoctorProviderRenames } from "../plugins/doctor-contract-registry.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createPluginCapabilityConsentPrompter } from "../wizard/plugin-capability-consent.js";
 import type { AutomaticHeartbeatRepairAdmission } from "./doctor-automatic-heartbeat-repair.js";
@@ -163,14 +162,12 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     });
   };
   const finalizeMigrationResult = prepareDoctorConfigMigrationResult(preflight, snapshot);
-  await runWithCurrentPluginMetadata(state.candidate, () =>
-    preparePluginDoctorContractModules({ config: state.candidate, surfaces: ["configRepair"] }),
+  const contracts = await runWithCurrentPluginMetadata(state.candidate, () =>
+    readPluginDoctorContracts({ config: state.candidate, surface: "configRepair" }),
   );
-  const plannedProviderRenames = runWithCurrentPluginMetadata(state.candidate, () =>
-    planProviderRenames(
-      snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
-      resolvePluginDoctorProviderRenames({ config: state.candidate }),
-    ),
+  const plannedProviderRenames = planProviderRenames(
+    snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
+    contracts.providerRenames,
   );
 
   const sourceRosterConfig = snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig;
@@ -180,6 +177,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     (baseCfg.agents?.ownership === undefined && listAgentEntries(baseCfg).length > 1);
   const legacyStep = runWithCurrentPluginMetadata(state.candidate, () =>
     applyLegacyCompatibilityStep({
+      contracts,
       snapshot,
       state,
       shouldRepair,
@@ -626,9 +624,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       referenceSource?.installedPluginIdRecovery,
     );
 
-  await runWithCurrentPluginMetadata(cfg, () =>
-    preparePluginDoctorContractModules({ config: cfg, surfaces: ["configRepair"] }),
-  );
   await noteConfigAdvisories(cfg, runWithCurrentPluginMetadata);
 
   const migrationResult = await finalizeMigrationResult({

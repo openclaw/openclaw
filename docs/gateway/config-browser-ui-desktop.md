@@ -293,6 +293,12 @@ or logs. `openclaw doctor` can offer an explicitly confirmed `sudo launchctl`
 repair when Screen Sharing is off; enabling the macOS system service may expose
 it on other network interfaces according to macOS Sharing settings.
 
+While you have control, click inside the desktop and use your usual copy and paste
+shortcuts to transfer plain text. If you copied a link using a menu or a button
+inside the desktop, choose **Copy to my computer** in the viewer controls (under
+**More actions** in the side panel) to put it on your computer’s clipboard.
+Right-click opens the remote app’s menu. Viewing alone does not share a clipboard.
+
 ### Desktop audio
 
 Managed Linux Gateway desktops can send their application audio to the browser.
