@@ -17,7 +17,7 @@ import { createSessionConversationTestRegistry } from "../test-utils/session-con
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
-import { createOpenClawCodingTools } from "./agent-tools.js";
+import { createOpenClawCodingTools, createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import {
   applyCodeModeCatalog,
   buildCodeModeCatalogPrompt,
@@ -766,8 +766,9 @@ it("keeps one owner list across a participant turn in a shared session", async (
     sessionKey,
   });
   const ownerBefore = createOpenClawCodingTools(operator);
-  const guestTurn = createOpenClawCodingTools({
+  const guestTurn = createOpenClawCodingToolsInternal({
     ...operator,
+    unverifiedExecutionPolicy: true,
     senderId: "guest",
     senderIsOwner: false,
     pluginExecutionAuthority: participant.pluginExecutionAuthority,

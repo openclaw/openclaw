@@ -107,9 +107,11 @@ export function createWorkerGatewayToolRuntime(params: {
           callableNames.add(tool.name);
         }
       }
-      preparedSurface.tools = preparedSurface.tools.map((tool) =>
-        refusedIds.has(tool.id) ? { ...tool, execution: "gateway" as const } : tool,
-      );
+      for (const tool of preparedSurface.tools) {
+        if (refusedIds.has(tool.id)) {
+          tool.execution = "gateway";
+        }
+      }
       modelTools = undefined;
       return [...callableNames];
     },
