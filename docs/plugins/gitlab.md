@@ -49,7 +49,8 @@ Point the plugin at your server's HTTPS address:
 ```
 
 Only HTTPS server addresses without a path are accepted. Project URLs must be
-on the same server.
+on the same server. Search requires a host that resolves to public addresses;
+private-network GitLab servers are not supported.
 
 ## Current limits
 

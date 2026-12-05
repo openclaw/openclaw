@@ -135,7 +135,11 @@ async function cleanupRun(
 
 vi.mock("../../projects/project-clone.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../projects/project-clone.js")>();
-  return { ...actual, materializeProjectClone: projectCloneMocks.materialize };
+  return {
+    ...actual,
+    materializeProjectClone: (...args: Parameters<typeof actual.materializeProjectClone>) =>
+      args[2] ? actual.materializeProjectClone(...args) : projectCloneMocks.materialize(...args),
+  };
 });
 
 afterEach(async () => {
@@ -399,7 +403,7 @@ test("sessions.create refreshes a reused custom source after its remote default 
   const { publisher, upstream, projectRoot } = await cloneFixture(root);
   const url = "https://forge.example.invalid/team/project.git";
   await git(projectRoot, "remote", "set-url", "origin", url);
-  const project = await registerClonedProjectRegistry({
+  await registerClonedProjectRegistry({
     path: projectRoot,
     name: "Custom source",
     originUrl: url,
@@ -410,13 +414,11 @@ test("sessions.create refreshes a reused custom source after its remote default 
   const expectedCommit = (await git(publisher, "rev-parse", "HEAD")).stdout.trim();
   await git(publisher, "push", upstream, "HEAD:refs/heads/next");
   await git(upstream, "symbolic-ref", "HEAD", "refs/heads/next");
-  const resolveBase = vi.fn(async (assertCurrent: () => void) => {
-    assertCurrent();
+  const resolveBase = vi.fn(async () => {
     // This source's real transport differs from its canonical, non-routable origin.
     const advertised = (await git(upstream, "symbolic-ref", "HEAD")).stdout.trim();
     const branch = advertised.slice("refs/heads/".length);
     await git(projectRoot, "fetch", upstream, `+${advertised}:refs/remotes/origin/${branch}`);
-    assertCurrent();
     return {
       commit: (await git(projectRoot, "rev-parse", `refs/remotes/origin/${branch}`)).stdout.trim(),
       ref: `origin/${branch}`,
@@ -425,14 +427,10 @@ test("sessions.create refreshes a reused custom source after its remote default 
   const source = createRepositorySourceFixture({
     id: "custom",
     resolve: (candidate) => (candidate === url ? { url, name: "project" } : undefined),
-    async prepare(input) {
-      input.assertCurrent();
-      return {
-        project,
-        assertCurrent: input.assertCurrent,
-        resolveBase: () => resolveBase(input.assertCurrent),
-      };
+    async clone() {
+      throw new Error("Existing managed project must not clone again");
     },
+    resolveBase,
   });
   const context = runContext();
   const created = await source.run(() =>
@@ -463,8 +461,11 @@ test("sessions.create keeps plugin repository sources off cloud repository works
   const source = createRepositorySourceFixture({
     id: "custom",
     resolve: () => ({ url, name: "project" }),
-    async prepare() {
-      throw new Error("A rejected request must not prepare a checkout");
+    async clone() {
+      throw new Error("A rejected request must not clone");
+    },
+    async resolveBase() {
+      throw new Error("A rejected request must not resolve a base");
     },
   });
   const response = await source.run(() =>

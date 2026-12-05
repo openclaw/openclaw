@@ -10,11 +10,12 @@ export function createRepositorySourceRegistrar(state: PluginRegistryState) {
       !instance ||
       !record.repositorySources?.some((declared) => declared.id === source.id) ||
       typeof source.resolve !== "function" ||
-      typeof source.prepare !== "function"
+      typeof source.clone !== "function" ||
+      typeof source.resolveBase !== "function"
     ) {
       state.reportRegistrationError(
         record,
-        "repository source requires its declared ID and managed preparer",
+        "repository source requires its declared ID and transport operations",
       );
       return;
     }
@@ -26,7 +27,6 @@ export function createRepositorySourceRegistrar(state: PluginRegistryState) {
       state.reportRegistrationError(record, `repository source already registered: ${source.id}`);
       return;
     }
-    instance.admitFactory(source.prepare, ["assertCurrent", "resolveBase"]);
     state.registry.repositorySources.push(
       state.createRegistration(record, { provider: source, assertCurrent() {} }),
     );

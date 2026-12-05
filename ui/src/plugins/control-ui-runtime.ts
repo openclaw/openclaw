@@ -38,7 +38,6 @@ import type {
   ControlUiRegistration,
   LoadedSettingsView,
 } from "./control-ui-capability.ts";
-import { repositorySources } from "./control-ui-metadata.ts";
 
 export type ControlUiPluginOwner = {
   descriptor: PluginControlUiModule;
@@ -103,7 +102,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
 
   get repositorySources() {
     const current = this.getContext().gateway.snapshot.client === this.catalogClient;
-    return repositorySources(current ? this.catalogRepositorySources : []);
+    return current ? this.catalogRepositorySources : [];
   }
 
   get errors(): readonly PluginControlUiDiagnostic[] {

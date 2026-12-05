@@ -1,18 +1,10 @@
-import type { ManagedProjectBaseV1 } from "../projects/managed-project-source.js";
-/** Vendor-neutral repository facts; credentials remain with the source implementation. */
-export type RepositorySourceProject = {
-  id: string;
-  repoRoot: string;
-  source: "cloned" | "registered" | "workspace";
-};
+/** Git in the host-selected directory, bound to one checkout effect and its cancellation. */
+export type RepositorySourceGitRunner = (
+  args: readonly string[],
+  options: { errorMessage: string; input?: string },
+) => Promise<string>;
 
-export type RepositorySourcePreparation = {
-  project: RepositorySourceProject;
-  assertCurrent: () => void;
-  /** Without a ref, observe and hydrate the current remote default through source transport. */
-  resolveBase: (ref?: string) => Promise<ManagedProjectBaseV1>;
-};
-
+/** Remote facts and transport; OpenClaw owns checkout storage and worktree preparation. */
 export type RepositorySourceV1 = {
   /** Local contribution ID declared by this plugin's manifest. */
   id: string;
@@ -20,15 +12,14 @@ export type RepositorySourceV1 = {
     | {
         url: string;
         name: string;
-        /** Read-safe presentation only; source selection never grants repository access. */
+        /** Presentation only; never grants repository access. */
         display?: Readonly<{ identity: string; host?: string }>;
       }
     | undefined;
-  prepare: (input: {
-    url: string;
-    agentId: string;
-    requiredCommit?: string;
-    signal?: AbortSignal;
-    assertCurrent: () => void;
-  }) => Promise<RepositorySourcePreparation>;
+  clone: (input: { url: string; target: string }, git: RepositorySourceGitRunner) => Promise<void>;
+  /** Without a ref, resolve and hydrate the current remote default. */
+  resolveBase: (
+    input: { url: string; ref?: string },
+    git: RepositorySourceGitRunner,
+  ) => Promise<{ commit: string; ref: string }>;
 };

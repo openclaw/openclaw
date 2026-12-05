@@ -200,6 +200,8 @@ const enNewSessionSetup = {
     remoteCredentialHint: "Connect {source} in Settings to search repositories.",
     repositorySourceUnavailable:
       "This repository source is no longer available. Choose another repository.",
+    repositorySourceLocalOnly:
+      "This repository source runs on the Gateway only. Choose a local placement or another repository.",
     githubTokenHint:
       "No GitHub account is configured for the web app or Gateway. Only public GitHub results are shown.",
     cloneProject: "Clone",

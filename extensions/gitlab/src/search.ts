@@ -1,3 +1,4 @@
+import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 
 const MAX_SEARCH_BYTES = 512 * 1024;
@@ -62,7 +63,7 @@ export async function searchGitLabProjects(params: {
   url.searchParams.set("order_by", "star_count");
   url.searchParams.set("per_page", String(MAX_RESULTS));
   const host = new URL(params.origin).hostname;
-  const { response, release } = await fetchWithSsrFGuard({
+  const { response, release, signal } = await fetchWithSsrFGuard({
     url: url.href,
     requireHttps: true,
     timeoutMs: 15_000,
@@ -76,11 +77,11 @@ export async function searchGitLabProjects(params: {
     if (!response.ok) {
       throw new Error(`GitLab search failed (HTTP ${response.status}). Try again later.`);
     }
-    const text = await response.text();
-    if (text.length > MAX_SEARCH_BYTES) {
-      throw new Error("GitLab returned an oversized search result.");
-    }
-    const parsed: unknown = JSON.parse(text);
+    const body = await readResponseWithLimit(response, MAX_SEARCH_BYTES, {
+      signal: signal ?? params.signal,
+      onOverflow: () => new Error("GitLab returned an oversized search result."),
+    });
+    const parsed: unknown = JSON.parse(body.toString("utf8"));
     const projects = (Array.isArray(parsed) ? parsed : [])
       .map((entry) => toRemoteProject(entry, params.origin))
       .filter((project): project is GitLabRemoteProject => project !== undefined)

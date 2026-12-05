@@ -115,38 +115,7 @@ export async function resolveWorktreeBase(
   idleIoPriority?: boolean,
 ): Promise<ResolvedWorktreeBase> {
   if (baseRef) {
-    const verified = await runGit(
-      repoRoot,
-      [
-        "-c",
-        "core.warnAmbiguousRefs=true",
-        "rev-parse",
-        "--verify",
-        "--end-of-options",
-        `${baseRef === "-" ? "@{-1}" : baseRef}^{commit}`,
-      ],
-      { signal, beforeRun: assertCurrent, env: { GIT_NO_LAZY_FETCH: "1" } },
-    );
-    signal?.throwIfAborted();
-    if (
-      verified.termination === "exit" &&
-      typeof verified.code === "number" &&
-      verified.code !== 0
-    ) {
-      throw new InvalidWorktreeBaseRefError({
-        cause: commandError("git rev-parse --verify", verified),
-      });
-    }
-    const commit = requireGitCommandOutput("git rev-parse --verify", verified).trim();
-    if (!commit || commit.includes("\n") || verified.stderr.trim()) {
-      throw new InvalidWorktreeBaseRefError({
-        cause: commandError("git rev-parse --verify", verified),
-      });
-    }
-    // `worktree add -b` forwards its start point to `git branch`, which parses
-    // options again without another `--`; pass the verified commit for dashed refs.
-    const gitOperand = baseRef !== "-" && baseRef.startsWith("-") ? commit : baseRef;
-    return { commit, gitOperand, recordRef: baseRef };
+    return await resolveExplicitWorktreeBase(repoRoot, baseRef, signal, assertCurrent);
   }
   const options = {
     idleIoPriority,
@@ -172,6 +141,48 @@ export async function resolveWorktreeBase(
   );
 }
 
+/** Plugin transports, not the local verifier, hydrate missing plugin checkout refs. */
+export async function resolveExplicitWorktreeBase(
+  repoRoot: string,
+  baseRef: string,
+  signal?: AbortSignal,
+  assertCurrent?: () => void,
+  localOnly = false,
+): Promise<ResolvedWorktreeBase> {
+  const verified = await runGit(
+    repoRoot,
+    [
+      "-c",
+      "core.warnAmbiguousRefs=true",
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      `${baseRef === "-" ? "@{-1}" : baseRef}^{commit}`,
+    ],
+    {
+      signal,
+      beforeRun: assertCurrent,
+      ...(localOnly ? { env: { GIT_NO_LAZY_FETCH: "1" } } : {}),
+    },
+  );
+  signal?.throwIfAborted();
+  if (verified.termination === "exit" && typeof verified.code === "number" && verified.code !== 0) {
+    throw new InvalidWorktreeBaseRefError({
+      cause: commandError("git rev-parse --verify", verified),
+    });
+  }
+  const commit = requireGitCommandOutput("git rev-parse --verify", verified).trim();
+  if (!commit || commit.includes("\n") || verified.stderr.trim()) {
+    throw new InvalidWorktreeBaseRefError({
+      cause: commandError("git rev-parse --verify", verified),
+    });
+  }
+  // `worktree add -b` forwards its start point to `git branch`, which parses
+  // options again without another `--`; pass the verified commit for dashed refs.
+  const gitOperand = baseRef !== "-" && baseRef.startsWith("-") ? commit : baseRef;
+  return { commit, gitOperand, recordRef: baseRef };
+}
+
 /** A source owns remote transport; this owner verifies and advances only local Git state. */
 export async function resolvePreparedWorktreeBase(
   repoRoot: string,
@@ -179,7 +190,13 @@ export async function resolvePreparedWorktreeBase(
   signal?: AbortSignal,
   assertCurrent?: () => void,
 ) {
-  const verified = await resolveWorktreeBase(repoRoot, base.commit, signal, assertCurrent);
+  const verified = await resolveExplicitWorktreeBase(
+    repoRoot,
+    base.commit,
+    signal,
+    assertCurrent,
+    true,
+  );
   const branch = /^origin\/(.+)$/u.exec(base.ref)?.[1];
   if (branch) {
     const options = {

@@ -69,6 +69,7 @@ import {
   resolveSessionCreateProjectSelection,
   resolveSessionRepositoryCreation,
   validateSessionProjectPreparation,
+  validateSessionWorktreeSelection,
 } from "./session-create-project.js";
 import {
   assertRequiredWorkerSessionCreateCurrent,
@@ -119,11 +120,15 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return respond(false, undefined, uploadError);
     }
     const p = structuredClone(params);
-    const repositorySelection = resolveSessionCreateProjectSelection(p);
+    const config = context.getRuntimeConfig();
+    const repositorySelection = resolveSessionCreateProjectSelection(
+      p,
+      config.cloudWorkers?.requiredProfile,
+    );
     if (!repositorySelection.ok) {
       return respond(false, undefined, repositorySelection.error);
     }
-    const requiredWorker = prepareRequiredWorkerSessionCreate(p, context.getRuntimeConfig());
+    const requiredWorker = prepareRequiredWorkerSessionCreate(p, config);
     if (requiredWorker.error) {
       return respond(false, undefined, requiredWorker.error);
     }
@@ -135,6 +140,10 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       ? { ...client.internal.operatorRoleActor }
       : undefined;
     const emptyWorkspace = p.worktreeSource === "empty";
+    const worktreeSelectionError = validateSessionWorktreeSelection(p);
+    if (worktreeSelectionError) {
+      return respond(false, undefined, worktreeSelectionError);
+    }
     const parentSessionKey = normalizeOptionalString(p.parentSessionKey);
     const creation = resolveOperatorSessionCreation(client, { allowTrustedHint: true });
     if (p.surface && creation.via !== "operator") {

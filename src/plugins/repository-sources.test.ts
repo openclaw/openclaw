@@ -3,39 +3,30 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
-import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
-import { createManagedProjectCheckoutV1 } from "../plugin-sdk/repository-sources.js";
 import { withTempHomeCore as withTempHome } from "../plugin-sdk/test-helpers/temp-home.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
+import { materializeProjectClone, resolveProjectCloneBase } from "../projects/project-clone.js";
 import { listProjectRegistry } from "../projects/project-registry.js";
+import type { RepositorySourceGitRunner, RepositorySourceV1 } from "./repository-source-types.js";
 import { createRepositorySourceFixture } from "./repository-source.test-support.js";
 import { resolvePluginRepositorySource } from "./repository-sources.js";
-import { bindGatewayContextResolver } from "./runtime/gateway-request-scope.js";
 
 const url = "https://git.example/team/project.git";
+const error = { errorMessage: "Fixture Git failed" };
 
-it("admits only the manifest-owned source and retires retained checkout callbacks", async () => {
+it("admits only the manifest-owned source and retires retained transport calls", async () => {
   const resolveBase = vi.fn(async () => ({ commit: "a".repeat(40), ref: "origin/main" }));
   const display = { identity: "team/subgroup/project", host: "git.example" };
-  const fixture = createRepositorySourceFixture({
+  const transport: RepositorySourceV1 = {
     id: "remote",
     resolve: (candidate) => (candidate === url ? { url, name: "project", display } : undefined),
-    async prepare({ assertCurrent }) {
-      assertCurrent();
-      return {
-        project: { id: "example-project", repoRoot: "/synthetic/project", source: "registered" },
-        assertCurrent() {},
-        resolveBase,
-      };
+    async clone() {
+      throw new Error("No checkout in selection test");
     },
-  });
-  fixture.api.registerRepositorySource({
-    id: "undeclared",
-    resolve: () => undefined,
-    prepare: async () => {
-      throw new Error("must not run");
-    },
-  });
+    resolveBase,
+  };
+  const fixture = createRepositorySourceFixture(transport);
+  fixture.api.registerRepositorySource({ ...transport, id: "undeclared" });
   expect(fixture.registry.repositorySources).toHaveLength(1);
   expect(fixture.registry.diagnostics).toContainEqual(
     expect.objectContaining({ message: expect.stringContaining("declared ID") }),
@@ -44,8 +35,8 @@ it("admits only the manifest-owned source and retires retained checkout callback
   expect(source.display).toEqual({ identity: "team/subgroup/project", host: "git.example" });
   display.identity = "team/renamed/project";
   expect(source.display?.identity).toBe("team/subgroup/project");
-  const prepared = await source.prepare({ agentId: "main", assertCurrent() {} });
-  await prepared.resolveBase();
+  const git = vi.fn(async () => "");
+  await source.transport.resolveBase({ url }, git);
   expect(resolveBase).toHaveBeenCalledTimes(1);
   expect(() => resolvePluginRepositorySource("other/remote", url, fixture.registry)).toThrow(
     "unavailable",
@@ -55,7 +46,7 @@ it("admits only the manifest-owned source and retires retained checkout callback
   ).toThrow("supported repository URL");
   await fixture.instance.dispose();
   expect(() => source.assertCurrent()).toThrow("reloaded or disabled");
-  await expect(prepared.resolveBase()).rejects.toThrow("reloaded or disabled");
+  expect(() => source.transport.resolveBase({ url }, git)).toThrow("reloaded or disabled");
   expect(resolveBase).toHaveBeenCalledTimes(1);
 });
 
@@ -81,77 +72,43 @@ it.each(["failure", "canceled", "uncertain"] as const)(
       ]);
       const commit = (await git("git", ["-C", remote, "rev-parse", "HEAD"])).stdout.trim();
       const clone = vi.fn(
-        async (input: { target: string }, options: { assertCurrent?: () => void }) => {
-          options.assertCurrent?.();
-          await git("git", ["clone", "--no-local", remote, input.target]);
-          options.assertCurrent?.();
+        async ({ target }: { target: string }, run: RepositorySourceGitRunner) => {
+          await run(["clone", "--no-local", remote, target], error);
         },
       );
       const controller = new AbortController();
       let failedTarget = "";
-      // Exercise a settled failure and cancellation after Git populated the directory.
-      clone.mockImplementationOnce(async (input, options) => {
-        failedTarget = input.target;
-        await git("git", ["clone", "--no-local", remote, input.target]);
+      let retainedGit: RepositorySourceGitRunner | undefined;
+      clone.mockImplementationOnce(async ({ target }, run) => {
+        failedTarget = target;
+        await run(["clone", "--no-local", remote, target], error);
         if (failure === "uncertain") {
           throw new CommandProcessCleanupError();
         }
         if (failure === "canceled") {
           controller.abort(new Error("clone setup failed"));
-          options.assertCurrent?.();
+          await run(["rev-parse", "HEAD"], error);
         }
         throw new Error("clone setup failed");
       });
-      const refresh = vi.fn(
-        async (input: { target: string }, options: { assertCurrent?: () => void }) => {
-          options.assertCurrent?.();
-          await git("git", ["-C", input.target, "fetch", remote, "main"]);
-          options.assertCurrent?.();
-        },
-      );
-      const checkout = createManagedProjectCheckoutV1({
-        resolveUrl: (candidate) => (candidate === url ? { url, name: "project" } : null),
-        invalidUrlMessage: "Select the fixture source",
-        clone,
-        ensureCommit: async (input, options) => {
-          options.assertCurrent?.();
-          await git("git", ["-C", input.target, "cat-file", "-e", `${input.commit}^{commit}`]);
-          options.assertCurrent?.();
-        },
-        refresh,
-        async resolveBase(input, options) {
-          await refresh(input, options);
-          return { commit, ref: "origin/main" };
-        },
+      const resolveBase = vi.fn(async (_input, run: RepositorySourceGitRunner) => {
+        retainedGit = run;
+        const resolved = await run(["rev-parse", "HEAD"], error);
+        return { commit: resolved.trim(), ref: "origin/main" };
       });
       const fixture = createRepositorySourceFixture({
         id: "remote",
         resolve: (candidate) => (candidate === url ? { url, name: "project" } : undefined),
-        async prepare(input) {
-          const project = await checkout.materialize(
-            { gitUrl: input.url, requiredCommit: input.requiredCommit },
-            input,
-          );
-          return {
-            project,
-            assertCurrent: input.assertCurrent,
-            resolveBase: (ref) => checkout.resolveBase(project, ref, input),
-          };
-        },
+        clone,
+        resolveBase,
       });
-      const config = { agents: { entries: { main: { workspace: path.join(home, "workspace") } } } };
-      const context = createContext([], () => config);
-      bindGatewayContextResolver(fixture.registry, () => context);
+      const cfg = { agents: { entries: { main: { workspace: path.join(home, "workspace") } } } };
       await fixture.run(async () => {
         const source = resolvePluginRepositorySource(fixture.id, url);
-        await expect(
-          source.prepare({
-            agentId: "main",
-            requiredCommit: commit,
-            signal: controller.signal,
-            assertCurrent() {},
-          }),
-        ).rejects.toThrow();
+        const options = { assertCurrent: source.assertCurrent };
+        const materialize = (signal?: AbortSignal) =>
+          materializeProjectClone({ cfg, gitUrl: url }, { ...options, signal }, source.transport);
+        await expect(materialize(controller.signal)).rejects.toThrow();
         expect(
           await fs.stat(failedTarget).then(
             () => true,
@@ -159,42 +116,30 @@ it.each(["failure", "canceled", "uncertain"] as const)(
           ),
         ).toBe(failure === "uncertain");
         expect(
-          (await listProjectRegistry(config)).filter((project) => project.source === "cloned"),
+          (await listProjectRegistry(cfg)).filter((project) => project.source === "cloned"),
         ).toEqual([]);
-        const prepared = await source.prepare({
-          agentId: "main",
-          requiredCommit: commit,
-          assertCurrent() {},
-        });
-        expect(prepared.project.repoRoot).toContain(path.join(home, ".openclaw", "projects"));
-        expect(await listProjectRegistry(config)).toContainEqual(
-          expect.objectContaining({ id: prepared.project.id, originUrl: url }),
+        const project = await materialize();
+        expect(project.repoRoot).toContain(path.join(home, ".openclaw", "projects"));
+        expect(await listProjectRegistry(cfg)).toContainEqual(
+          expect.objectContaining({ id: project.id, originUrl: url }),
         );
-        expect(
-          (await source.prepare({ agentId: "main", requiredCommit: commit, assertCurrent() {} }))
-            .project.id,
-        ).toBe(prepared.project.id);
+        expect((await materialize()).id).toBe(project.id);
         expect(clone).toHaveBeenCalledTimes(2);
-        await prepared.resolveBase();
-        expect(refresh).toHaveBeenCalledTimes(1);
+        await expect(
+          resolveProjectCloneBase(project, undefined, options, source.transport),
+        ).resolves.toEqual({
+          commit,
+          ref: "origin/main",
+        });
+        await expect(retainedGit?.(["rev-parse", "HEAD"], error)).rejects.toThrow(
+          "Git operation ended",
+        );
         await fixture.instance.dispose();
-        await expect(prepared.resolveBase()).rejects.toThrow("reloaded or disabled");
-        expect(refresh).toHaveBeenCalledTimes(1);
+        await expect(
+          resolveProjectCloneBase(project, undefined, options, source.transport),
+        ).rejects.toThrow("reloaded or disabled");
+        expect(resolveBase).toHaveBeenCalledTimes(1);
       });
     });
   },
 );
-
-it("resolves an unambiguous source without overriding an explicit selection", () => {
-  const fixture = createRepositorySourceFixture({
-    id: "remote",
-    resolve: (candidate) => (candidate === url ? { url, name: "project" } : undefined),
-    async prepare() {
-      throw new Error("No checkout");
-    },
-  });
-  expect(resolvePluginRepositorySource(undefined, url, fixture.registry).id).toBe(fixture.id);
-  expect(() => resolvePluginRepositorySource("missing/remote", url, fixture.registry)).toThrow(
-    "unavailable",
-  );
-});

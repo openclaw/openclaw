@@ -12,7 +12,7 @@ export default definePluginEntry({
     api.registerRepositorySource(createGitLabRepositorySource(origin));
     api.registerGatewayMethod(
       "gitlab.repositories.search",
-      async ({ params, respond }) => {
+      async ({ params, respond, signal }) => {
         const query = typeof params.query === "string" ? params.query.trim() : "";
         if (query.length < 2 || query.length > 200) {
           respond(true, { credential: "configured", projects: [] });
@@ -20,7 +20,7 @@ export default definePluginEntry({
         }
         const { searchGitLabProjects } = await import("./src/search.js");
         try {
-          respond(true, await searchGitLabProjects({ origin, query }));
+          respond(true, await searchGitLabProjects({ origin, query, signal }));
         } catch (error) {
           respond(
             false,

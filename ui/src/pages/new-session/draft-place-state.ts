@@ -222,7 +222,16 @@ export class DraftPlaceState {
   }
 
   get currentCheckoutUnavailableReason(): string | undefined {
+    if (this.pluginRepositoryNeedsLocalPlacement) {
+      return t("newSession.repositorySourceLocalOnly");
+    }
     return this.repositoryState.checkoutUnavailableReason(this.browser.repositorySourceStatus);
+  }
+
+  private get pluginRepositoryNeedsLocalPlacement(): boolean {
+    return Boolean(
+      this.browser.remoteProject?.sourceId && (this.remotePlacement || this.hostedEnvironment),
+    );
   }
 
   get checkoutVisible(): boolean {
@@ -242,7 +251,7 @@ export class DraftPlaceState {
   }
 
   get remoteRepository(): SessionCreateParams["repository"] {
-    return this.requiredPlacement || this.deviceFolder
+    return this.requiredPlacement || this.deviceFolder || this.pluginRepositoryNeedsLocalPlacement
       ? undefined
       : this.repositoryState.remoteRepository;
   }
@@ -385,6 +394,9 @@ export class DraftPlaceState {
   }
 
   folderSubmissionBlocked(): boolean {
+    if (this.pluginRepositoryNeedsLocalPlacement) {
+      return true;
+    }
     if (this.deviceFolder) {
       return !this.deviceFolderAvailable || !isAbsolutePath(this.deviceFolder.path.trim());
     }
@@ -531,7 +543,6 @@ export class DraftPlaceState {
         project: {
           identity: params.repository.url,
           cloneUrl: params.repository.url,
-          sourceId: params.repositorySource,
         },
       });
       this.repositoryState.setDetail("baseRef", params.repository.ref ?? "", false);

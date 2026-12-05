@@ -566,7 +566,6 @@ export function loadPluginManifest(
       : {}),
     manifest: {
       ...manifestBeforeDashboard,
-      ...(raw.securityAuditConfig === true ? { securityAuditConfig: true } : {}),
       dashboard: dashboardResult.dashboard,
       controlUi: controlUiResult.value,
       repositorySources: repositorySources.value,

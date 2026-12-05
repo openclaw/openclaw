@@ -16,6 +16,7 @@ import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
 import { pathDisplayName } from "../../lib/path-display.ts";
 import { projectsForGateway, type ProjectCatalog } from "../../lib/projects.ts";
+import { repositorySources } from "../../plugins/control-ui-metadata.ts";
 import type { DraftGatewayState } from "./draft-gateway-state.ts";
 import { isAbsolutePath, isKnownWorkspacePath } from "./path.ts";
 import { PICKER_INPUT_DEBOUNCE_MS, PlaceBrowserState } from "./place-browser-state.ts";
@@ -226,7 +227,7 @@ export class DraftPlaceBrowser {
 
   get repositorySources() {
     const context = this.read().context;
-    return (context?.plugins?.repositorySources ?? []).filter(
+    return repositorySources(context?.plugins?.repositorySources ?? []).filter(
       (source) =>
         source.searchMethod !== "projects.searchRemote" &&
         canCallGatewayMethod(context?.gateway.snapshot, source.searchMethod, "operator.read"),

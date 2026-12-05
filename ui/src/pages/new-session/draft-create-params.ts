@@ -109,7 +109,7 @@ export function buildSelectedSessionCreateParams(
     ...(projectId ? { projectId } : {}),
     ...(projectGitUrl ? { projectGitUrl } : {}),
     ...(repository ? { repository: { ...repository } } : {}),
-    ...((projectGitUrl || repository) && draft.repositorySource
+    ...(projectGitUrl && draft.repositorySource
       ? { repositorySource: draft.repositorySource }
       : {}),
     ...(deviceFolder ? { deviceFolder: { ...deviceFolder, path: deviceFolder.path.trim() } } : {}),

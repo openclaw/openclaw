@@ -50,7 +50,7 @@ export type PreparedGatewaySessionLifecycle = {
   sessionRoot?: string;
   worktree?: NonNullable<InternalSessionEntry["worktree"]>;
   repositoryWorkspaceId?: string;
-  /** Inherited from a repository parent; selects the same plugin source at worker dispatch. */
+  /** Preserve the selected plugin source when forking a local repository session. */
   repositorySourceId?: string;
   pendingWorktree?: InternalSessionEntry["pendingWorktree"];
   /** Reacquire source custody only around the final persistence operation. */

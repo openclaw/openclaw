@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { err, ok, type Result } from "@openclaw/normalization-core/result";
+import { ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -32,6 +32,7 @@ import {
   materializeProjectClone,
   prepareProjectCloneDefaultBase,
   refreshProjectClone,
+  resolveProjectCloneBase,
 } from "../../projects/project-clone.js";
 import { parseConfiguredProjectGitUrl } from "../../projects/project-git-url.runtime.js";
 import {
@@ -118,15 +119,12 @@ export async function resolveRequestedSessionProject(
 
 export function resolveSessionCreateProjectSelection(
   params: SessionsCreateParams,
+  requiredWorkerProfile?: string,
 ): Result<ReturnType<typeof resolvePluginRepositorySource> | undefined, ErrorShape> {
-  const selectionError = validateSessionWorktreeSelection(params);
-  if (selectionError) {
-    return err(selectionError);
-  }
   if (!params.repositorySource) {
     return ok(undefined);
   }
-  if (params.repository) {
+  if (params.repository || requiredWorkerProfile) {
     return invalidSessionRequest(
       "Plugin repository sources run sessions on this Gateway; cloud workers do not support them yet. Choose a local placement.",
     );
@@ -179,7 +177,9 @@ export function resolveSessionRepositoryCreation(
   return ok({ url, ...(ref ? { ref } : {}) });
 }
 
-function validateSessionWorktreeSelection(params: SessionsCreateParams): ErrorShape | undefined {
+export function validateSessionWorktreeSelection(
+  params: SessionsCreateParams,
+): ErrorShape | undefined {
   if (
     params.worktreeSource === "empty" &&
     (params.worktree !== true ||
@@ -474,7 +474,7 @@ export async function prepareSessionWorkspaceForRun(params: {
             })
           : undefined;
       const projectToken = configuredToken ?? projectIdentity?.token;
-      const assertNativeProjectCurrent = () => {
+      const assertProjectCurrent = () => {
         assertRunOwnership();
         if (metadata) {
           assertSavedWorkspaceIntent(metadata.readCurrent());
@@ -482,26 +482,15 @@ export async function prepareSessionWorkspaceForRun(params: {
         projectIdentity?.assertSelected();
         selectedSource?.assertCurrent();
       };
-      const preparedSource = await selectedSource?.prepare({
-        agentId,
-        signal,
-        assertCurrent: assertNativeProjectCurrent,
-      });
-      const assertProjectCurrent = () => {
-        assertNativeProjectCurrent();
-        preparedSource?.assertCurrent();
-      };
       const cloneOptions = {
         signal,
         token: projectToken,
         assertCurrent: assertProjectCurrent,
         startRun: projectIdentity?.start,
       };
-      const nativeProject =
-        !preparedSource && gitUrl
-          ? await materializeProjectClone({ cfg, gitUrl }, cloneOptions)
-          : undefined;
-      const project = preparedSource?.project ?? nativeProject;
+      const project = gitUrl
+        ? await materializeProjectClone({ cfg, gitUrl }, cloneOptions, selectedSource?.transport)
+        : undefined;
       projectIdentity?.assertSelected();
       assertRunOwnership();
       const directory = project
@@ -519,14 +508,25 @@ export async function prepareSessionWorkspaceForRun(params: {
       // saved before project sessions stopped binding directly to the shared clone.
       pending ??= { titleSource: "" };
       let acceptedBase: { baseRef?: string; baseCommit: string } | undefined;
-      if (!pending.baseCommit && !pending.baseRef && nativeProject?.source === "cloned") {
-        acceptedBase = await prepareProjectCloneDefaultBase(nativeProject, cloneOptions);
+      if (
+        !pending.baseCommit &&
+        !pending.baseRef &&
+        !selectedSource &&
+        project?.source === "cloned"
+      ) {
+        acceptedBase = await prepareProjectCloneDefaultBase(project, cloneOptions);
       }
       // A plugin source resolves its own default base; native projects pinned theirs above.
-      if (!pending.baseCommit && (pending.baseRef || preparedSource)) {
+      if (!pending.baseCommit && (pending.baseRef || selectedSource)) {
         let selectedRef = pending.baseRef;
         let resolved = selectedRef
-          ? await resolveSessionWorktreeBase(directory, selectedRef, signal, assertProjectCurrent)
+          ? await resolveSessionWorktreeBase(
+              directory,
+              selectedRef,
+              signal,
+              assertProjectCurrent,
+              Boolean(selectedSource),
+            )
           : undefined;
         if (
           !resolved ||
@@ -534,8 +534,13 @@ export async function prepareSessionWorkspaceForRun(params: {
             resolved.error.code === ErrorCodes.INVALID_REQUEST &&
             project?.source === "cloned")
         ) {
-          if (preparedSource) {
-            const base = await preparedSource.resolveBase(selectedRef);
+          if (selectedSource && project) {
+            const base = await resolveProjectCloneBase(
+              project,
+              selectedRef,
+              cloneOptions,
+              selectedSource.transport,
+            );
             assertProjectCurrent();
             const commit = selectedRef
               ? await resolveSessionWorktreeBase(
@@ -543,6 +548,7 @@ export async function prepareSessionWorkspaceForRun(params: {
                   base.commit,
                   signal,
                   assertProjectCurrent,
+                  true,
                 )
               : ok<string, ErrorShape>(
                   await withProjectCheckoutLifecycle(
@@ -553,7 +559,7 @@ export async function prepareSessionWorkspaceForRun(params: {
                         lease.assertCurrent();
                         assertProjectCurrent();
                       };
-                      const current = await resolveProjectRegistry(cfg, preparedSource.project.id);
+                      const current = await resolveProjectRegistry(cfg, project.id);
                       const currentRoot =
                         current?.source === "workspace"
                           ? await resolveProjectDirectory(current.repoRoot)
@@ -563,7 +569,7 @@ export async function prepareSessionWorkspaceForRun(params: {
                       if (
                         !current ||
                         currentRoot !== directory ||
-                        current.source !== preparedSource.project.source
+                        current.source !== project.source
                       ) {
                         throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
                       }
@@ -578,8 +584,8 @@ export async function prepareSessionWorkspaceForRun(params: {
                 );
             selectedRef ??= base.ref;
             resolved = commit;
-          } else if (nativeProject && pending.baseRef) {
-            await refreshProjectClone(nativeProject, cloneOptions);
+          } else if (project && pending.baseRef) {
+            await refreshProjectClone(project, cloneOptions);
             assertProjectCurrent();
             resolved = await resolveSessionWorktreeBase(
               directory,

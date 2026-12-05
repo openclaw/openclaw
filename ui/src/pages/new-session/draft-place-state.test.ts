@@ -254,7 +254,7 @@ describe("DraftPlaceState repository selection", () => {
     expect(f.state).toMatchObject({ baseRef: "", worktreeName: "" });
   });
 
-  it("preserves an explicit contributed repository owner in local and hosted creation", () => {
+  it("preserves an explicit contributed repository owner locally without falling back on cloud", () => {
     const { state, browser } = createRepositoryFixture();
     onTestFinished(() => browser.disconnect());
     state.selectRemoteProject({ ...REMOTE_PROJECT, sourceId: "forge/repositories" });
@@ -263,10 +263,11 @@ describe("DraftPlaceState repository selection", () => {
       repositorySource: "forge/repositories",
     });
     state.selectCloudProfile("aws");
-    expect(createParams(state, "Create hosted")).toMatchObject({
-      repository: { url: REMOTE_PROJECT.cloneUrl },
-      repositorySource: "forge/repositories",
-    });
+    expect(state.folderSubmissionBlocked()).toBe(true);
+    expect(state.currentCheckoutUnavailableReason).toContain("Choose a local placement");
+    const params = createParams(state, "Create hosted");
+    expect(params).not.toHaveProperty("repositorySource");
+    expect(params).not.toHaveProperty("repository");
   });
 
   it("remembers a remote project and restores its default branch", () => {

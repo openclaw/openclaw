@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import {
   collectNestedErrorCandidates,
@@ -10,7 +11,12 @@ import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { sha256HexPrefixCore } from "../infra/crypto-digest.js";
+import { executeGitCommand, requireGitCommandOutput } from "../infra/git-exec.js";
 import type { GitOperationStarter } from "../infra/git-network-retry.js";
+import type {
+  RepositorySourceGitRunner,
+  RepositorySourceV1,
+} from "../plugins/repository-source-types.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import {
@@ -18,7 +24,10 @@ import {
   type OpenClawStateAsyncLeaseContext,
 } from "../state/openclaw-state-lease.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
-import type { ManagedProjectOptions, ManagedProjectSourceV1 } from "./managed-project-source.js";
+import {
+  projectCheckoutGitEnvironment,
+  runProjectGitCommand,
+} from "./project-checkout-maintenance.js";
 import { resolveProjectDirectory, withProjectCheckoutLifecycle } from "./project-checkout.js";
 import { warnIfProjectCloneShallow } from "./project-clone-preparation.runtime.js";
 import {
@@ -70,19 +79,19 @@ async function existingCanonicalProject(
   cfg: OpenClawConfig,
   canonicalUrl: string,
   options: OpenClawStateDatabaseOptions,
-  source?: Pick<ManagedProjectSourceV1, "resolveUrl">,
+  source?: Pick<RepositorySourceV1, "resolve">,
 ): Promise<ProjectRegistryRecord | undefined> {
   return (await listProjectRegistry(cfg, options)).find((project) => {
     const origin = project.originUrl
       ? source
-        ? source.resolveUrl(project.originUrl)
+        ? source.resolve(project.originUrl)
         : parseProjectGitUrl(project.originUrl, resolveConfiguredGitHubHost(cfg))
       : null;
     return origin?.url === canonicalUrl;
   });
 }
 
-/** Materializes and registers a project from an accepted GitHub remote. */
+/** Materializes and registers a project from an admitted remote. */
 export async function materializeProjectClone(
   input: { cfg: OpenClawConfig; gitUrl: string; name?: string; requiredCommit?: string },
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
@@ -92,21 +101,25 @@ export async function materializeProjectClone(
     assertCurrent?: () => void;
     startRun?: GitOperationStarter;
   } = {},
-  source?: Pick<
-    ManagedProjectSourceV1,
-    "resolveUrl" | "invalidUrlMessage" | "clone" | "ensureCommit"
-  >,
+  source?: Pick<RepositorySourceV1, "resolve" | "clone">,
 ): Promise<ProjectRegistryRecord> {
   const { cfg, gitUrl, name, requiredCommit } = input;
   const { signal, timeoutMs, token, assertCurrent, startRun } = options;
+  if (source && requiredCommit) {
+    throw new ProjectCloneError(
+      "clone_failed",
+      "Resolve pinned plugin commits through the repository source.",
+    );
+  }
   const parsed = source
-    ? source.resolveUrl(gitUrl)
+    ? source.resolve(gitUrl)
     : parseProjectGitUrl(gitUrl, resolveConfiguredGitHubHost(cfg));
   if (!parsed) {
     throw new ProjectCloneError(
       "invalid_url",
-      source?.invalidUrlMessage ??
-        "Use a GitHub HTTPS or git@github.com repository URL. Local paths and file URLs are not accepted.",
+      source
+        ? "The selected repository source does not accept this URL. Reselect the repository and retry."
+        : "Use a GitHub HTTPS or git@github.com repository URL. Local paths and file URLs are not accepted.",
     );
   }
   const env = cloneEnvWithPlatformSemantics(options.env ?? process.env);
@@ -167,7 +180,7 @@ export async function materializeProjectClone(
               });
             }
             if (requiredCommit) {
-              await (source?.ensureCommit ?? ensureProjectCheckoutCommit)(
+              await ensureProjectCheckoutCommit(
                 { url: parsed.url, target: current.repoRoot, commit: requiredCommit },
                 {
                   env,
@@ -223,7 +236,10 @@ export async function materializeProjectClone(
         let cleanupUncertain = false;
         try {
           const checkout = path.join(staging, "checkout");
-          await source.clone({ ...cloneInput, target: checkout }, cloneOptions);
+          await withRepositorySourceGit(staging, cloneOptions, (git) =>
+            source.clone({ url: parsed.url, target: checkout }, git),
+          );
+          await configureProjectCheckoutMaintenance(checkout, cloneOptions);
           await lease.assertOwned();
           assertCloneCurrent();
           await fs.rename(checkout, target);
@@ -291,14 +307,13 @@ export async function materializeProjectClone(
 export async function refreshProjectClone(
   project: ProjectRegistryRecord,
   options: ProjectCloneOperationOptions = {},
-  source?: ManagedProjectSourceV1,
 ): Promise<void> {
   if (project.source !== "cloned") {
     return;
   }
   const { token } = options;
   await withCurrentProjectClone(project, options, (input, admitted) =>
-    (source?.refresh ?? refreshProjectCheckout)(input, { ...admitted, token }),
+    refreshProjectCheckout(input, { ...admitted, token }),
   );
 }
 
@@ -318,11 +333,78 @@ export async function resolveProjectCloneBase(
   project: ProjectRegistryRecord,
   ref: string | undefined,
   options: ProjectCloneOperationOptions,
-  source: ManagedProjectSourceV1,
+  source: Pick<RepositorySourceV1, "resolve" | "resolveBase">,
 ) {
-  return await withCurrentProjectClone(project, options, (input, admitted) =>
-    source.resolveBase({ ...input, ref }, admitted),
-  );
+  return await withCurrentProjectClone(project, options, async (input, admitted) => {
+    if (source.resolve(input.url)?.url !== input.url) {
+      throw new ProjectCloneError(
+        "invalid_url",
+        "This repository source does not manage the saved clone.",
+      );
+    }
+    const base = await withRepositorySourceGit(input.target, admitted, (git) =>
+      source.resolveBase({ url: input.url, ref }, git),
+    );
+    if (
+      typeof base?.commit !== "string" ||
+      !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(base.commit) ||
+      typeof base.ref !== "string" ||
+      !base.ref ||
+      /[\0\r\n]/u.test(base.ref)
+    ) {
+      throw new ProjectCloneError(
+        "clone_failed",
+        "Repository source returned an invalid base; reselect the repository.",
+      );
+    }
+    return base;
+  });
+}
+
+async function withRepositorySourceGit<T>(
+  cwd: string,
+  options: ProjectCloneOperationOptions & { env: NodeJS.ProcessEnv },
+  run: (git: RepositorySourceGitRunner) => Promise<T>,
+): Promise<T> {
+  let active = true;
+  const assertCurrent = () => {
+    if (!active) {
+      throw new Error("Repository source Git operation ended.");
+    }
+    options.signal?.throwIfAborted();
+    options.assertCurrent?.();
+  };
+  const env = { ...projectCheckoutGitEnvironment(options.env), GIT_NO_LAZY_FETCH: "1" };
+  try {
+    return await run(async (args, { errorMessage, input }) => {
+      assertCurrent();
+      const result = await runProjectGitCommand(() =>
+        executeGitCommand(
+          cwd,
+          ["-c", `core.hooksPath=${os.devNull}`, "-c", "core.fsmonitor=false", ...args],
+          {
+            operation: "project.clone",
+            env,
+            input,
+            signal: options.signal,
+            timeoutMs: options.timeoutMs ?? 10 * 60_000,
+            killProcessTree: true,
+            maxOutputBytes: 256 * 1024,
+            beforeRun: assertCurrent,
+            startRun: options.startRun,
+          },
+        ),
+      );
+      assertCurrent();
+      return requireGitCommandOutput(
+        "repository source Git",
+        result,
+        () => new Error(errorMessage),
+      );
+    });
+  } finally {
+    active = false;
+  }
 }
 
 async function withCurrentProjectClone<T>(
@@ -330,7 +412,7 @@ async function withCurrentProjectClone<T>(
   options: ProjectCloneOperationOptions,
   run: (
     input: { target: string; url: string },
-    options: ManagedProjectOptions & {
+    options: Pick<ProjectCloneOperationOptions, "signal" | "timeoutMs"> & {
       env: NodeJS.ProcessEnv;
       assertCurrent: () => void;
       startRun: GitOperationStarter;

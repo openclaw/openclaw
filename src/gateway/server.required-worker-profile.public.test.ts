@@ -31,12 +31,17 @@ test("public required sessions.create publishes an owned non-main session before
       sessionId: string;
       runStarted: boolean;
       runError?: { message: string };
-    }>(ws, "sessions.create", { key, agentId: "main", message: "" });
+    }>(ws, "sessions.create", {
+      key,
+      agentId: "main",
+      message: "",
+      worktreeName: "required-named",
+    });
     expect(created.ok, JSON.stringify(created.error)).toBe(true);
     expect(created.payload).toMatchObject({ key, runStarted: false });
     expect(created.payload?.runError?.message).toBeTruthy();
     const workspace = await managedWorktrees.findLiveByOwner("session", key);
-    expect(workspace).toBeDefined();
+    expect(workspace).toMatchObject({ name: "required-named" });
     expect(await fs.readdir(workspace!.path)).toEqual([".git"]);
     const described = await rpcReq(ws, "sessions.describe", { key });
     expect(described.ok, JSON.stringify(described.error)).toBe(true);
@@ -54,5 +59,33 @@ test("public required sessions.create publishes an owned non-main session before
         allowSnapshotLoss: true,
       });
     }
+  }
+});
+
+test("public sessions.create rejects a plugin repository when worker placement is required", async () => {
+  const { dir } = await createSessionStoreDir();
+  const config = await getGatewayConfigModule();
+  await config.writeConfigFile({ cloudWorkers: { requiredProfile: "unavailable-native" } });
+  const { ws } = await openClient({
+    scopes: ["operator.write", "operator.read"],
+    deviceIdentityPath: path.join(dir, "required-plugin-writer", "client", "credentials.sqlite"),
+  });
+  const key = "agent:main:dashboard:required-plugin-repository";
+  try {
+    const created = await rpcReq(ws, "sessions.create", {
+      key,
+      agentId: "main",
+      message: "Inspect the public repository",
+      projectGitUrl: "https://gitlab.com/example/project.git",
+      repositorySource: "gitlab/repositories",
+    });
+    expect(created.ok).toBe(false);
+    expect(created.error).toMatchObject({
+      code: "INVALID_REQUEST",
+      message: expect.stringContaining("Choose a local placement"),
+    });
+    expect(await managedWorktrees.findLiveByOwner("session", key)).toBeUndefined();
+  } finally {
+    ws.close();
   }
 });

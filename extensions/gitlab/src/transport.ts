@@ -1,18 +1,5 @@
-import fs from "node:fs/promises";
-import path from "node:path";
-import {
-  configureProjectCheckoutMaintenance,
-  executeGitCommand,
-  projectCheckoutGitEnvironment,
-  requireGitCommandOutput,
-  runProjectGitCommand,
-} from "openclaw/plugin-sdk/process-runtime";
-import type {
-  ManagedProjectSourceV1,
-  ManagedProjectTransportOptions,
-} from "openclaw/plugin-sdk/repository-sources";
+import type { RepositorySourceGitRunner } from "openclaw/plugin-sdk/repository-sources";
 
-const GIT_TIMEOUT_MS = 10 * 60_000;
 const COMMIT = /^[a-f0-9]{40}$/u;
 const BRANCH = /^(?!-)[A-Za-z0-9._/-]{1,255}$/u;
 
@@ -28,47 +15,26 @@ const TRANSPORT_CONFIG = [
   "http.followRedirects=false",
 ];
 
-async function git(
-  cwd: string,
+async function runGitLab(
+  git: RepositorySourceGitRunner,
   args: string[],
-  options: ManagedProjectTransportOptions,
   label: string,
   input?: string,
-): Promise<string> {
-  const start = options.startRun ?? (async <T>(run: () => T) => await run());
-  const env = {
-    ...projectCheckoutGitEnvironment(options.env),
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_ALLOW_PROTOCOL: "https",
-  };
-  const result = await start(() =>
-    runProjectGitCommand(() =>
-      executeGitCommand(cwd, [...TRANSPORT_CONFIG, ...args], {
-        env,
-        timeoutMs: options.timeoutMs ?? GIT_TIMEOUT_MS,
-        signal: options.signal,
-        input,
-        beforeRun: options.assertCurrent,
-        killProcessTree: true,
-      }),
-    ),
-  );
-  options.assertCurrent();
-  // Remote output can echo URLs; report the failed step, not the transport payload.
-  return requireGitCommandOutput(
-    label,
-    result,
-    () => new Error(`GitLab ${label} failed. Check that the repository is public and try again.`),
+) {
+  return (
+    await git([...TRANSPORT_CONFIG, ...args], {
+      errorMessage: `GitLab ${label} failed. Check that the repository is public and try again.`,
+      input,
+    })
   ).trim();
 }
 
-async function hasCommit(target: string, commit: string, options: ManagedProjectTransportOptions) {
+async function hasCommit(commit: string, git: RepositorySourceGitRunner) {
   // Batch lookup reports a missing object on stdout without turning Git failures into misses.
   return (
-    (await git(
-      target,
+    (await runGitLab(
+      git,
       ["cat-file", "--batch-check=%(objecttype)"],
-      options,
       "commit lookup",
       `${commit}\n`,
     )) === "commit"
@@ -76,54 +42,29 @@ async function hasCommit(target: string, commit: string, options: ManagedProject
 }
 
 async function ensureCommit(
-  input: { url: string; target: string; commit: string },
-  options: ManagedProjectTransportOptions,
+  input: { url: string; commit: string },
+  git: RepositorySourceGitRunner,
 ): Promise<void> {
   if (!COMMIT.test(input.commit)) {
     throw new Error("GitLab checkout requires an exact commit.");
   }
-  if (await hasCommit(input.target, input.commit, options)) {
+  if (await hasCommit(input.commit, git)) {
     return;
   }
-  await git(
-    input.target,
+  await runGitLab(
+    git,
     ["fetch", "--quiet", "--no-tags", "--", input.url, input.commit],
-    options,
     "commit fetch",
   );
-  if (!(await hasCommit(input.target, input.commit, options))) {
+  if (!(await hasCommit(input.commit, git))) {
     throw new Error("GitLab did not supply the pinned commit.");
   }
 }
 
-async function refresh(
-  input: { url: string; target: string },
-  options: ManagedProjectTransportOptions,
-): Promise<void> {
-  await git(
-    input.target,
-    [
-      "fetch",
-      "--quiet",
-      "--prune",
-      "--no-tags",
-      "--",
-      input.url,
-      "+refs/heads/*:refs/remotes/origin/*",
-    ],
-    options,
-    "refresh",
-  );
-}
-
-async function remoteDefaultBranch(
-  input: { url: string; target: string },
-  options: ManagedProjectTransportOptions,
-): Promise<string> {
-  const output = await git(
-    input.target,
-    ["ls-remote", "--symref", "--", input.url, "HEAD"],
-    options,
+async function remoteDefaultBranch(url: string, git: RepositorySourceGitRunner): Promise<string> {
+  const output = await runGitLab(
+    git,
+    ["ls-remote", "--symref", "--", url, "HEAD"],
     "default branch lookup",
   );
   const branch = /^ref: refs\/heads\/(\S+)\tHEAD$/mu.exec(output)?.[1];
@@ -133,29 +74,33 @@ async function remoteDefaultBranch(
   return branch;
 }
 
-async function resolveBase(
-  input: { url: string; target: string; ref?: string },
-  options: ManagedProjectTransportOptions,
+export async function resolveGitLabBase(
+  input: { url: string; ref?: string },
+  git: RepositorySourceGitRunner,
 ): Promise<{ commit: string; ref: string }> {
   const requested = input.ref?.trim();
   if (requested && COMMIT.test(requested)) {
-    await ensureCommit({ ...input, commit: requested }, options);
+    await ensureCommit({ url: input.url, commit: requested }, git);
     return { commit: requested, ref: requested };
   }
   let remoteRef: string;
   if (requested) {
-    const name = requested.replace(/^origin\//u, "");
+    const namespace = /^(?:refs\/heads\/|refs\/tags\/|origin\/)/u.exec(requested)?.[0];
+    const name = namespace ? requested.slice(namespace.length) : requested;
     if (!BRANCH.test(name) || name.includes("..")) {
       throw new Error("Use a branch name, tag or commit for the GitLab base.");
     }
-    // Clones skip tags, so ask GitLab whether the name is a branch or a tag.
-    const listed = await git(
-      input.target,
-      ["ls-remote", "--", input.url, `refs/heads/${name}`, `refs/tags/${name}`],
-      options,
+    // Explicit namespaces must not select the other ref with the same short name.
+    const branchRef = `refs/heads/${name}`;
+    const tagRef = `refs/tags/${name}`;
+    const candidates =
+      namespace === "refs/tags/" ? [tagRef] : namespace ? [branchRef] : [branchRef, tagRef];
+    const listed = await runGitLab(
+      git,
+      ["ls-remote", "--", input.url, ...candidates],
       "base lookup",
     );
-    const found = [`refs/heads/${name}`, `refs/tags/${name}`].find((candidate) =>
+    const found = candidates.find((candidate) =>
       listed.split("\n").some((line) => line.endsWith(`\t${candidate}`)),
     );
     if (!found) {
@@ -166,59 +111,26 @@ async function resolveBase(
     remoteRef = found;
   } else {
     // Observe the current remote default, including a renamed default branch.
-    remoteRef = `refs/heads/${await remoteDefaultBranch(input, options)}`;
+    remoteRef = `refs/heads/${await remoteDefaultBranch(input.url, git)}`;
   }
   const branch = remoteRef.startsWith("refs/heads/") ? remoteRef.slice("refs/heads/".length) : "";
   const localRef = branch ? `refs/remotes/origin/${branch}` : remoteRef;
-  await git(
-    input.target,
+  await runGitLab(
+    git,
     ["fetch", "--quiet", "--no-tags", "--", input.url, `+${remoteRef}:${localRef}`],
-    options,
     "base fetch",
   );
-  const commit = await git(
-    input.target,
+  const commit = await runGitLab(
+    git,
     ["rev-parse", "--verify", "--end-of-options", `${localRef}^{commit}`],
-    options,
     "base lookup",
   );
   return { commit, ref: branch ? `origin/${branch}` : localRef };
 }
 
-async function clone(
-  input: { url: string; target: string; requiredCommit?: string },
-  options: ManagedProjectTransportOptions,
+export async function cloneGitLabProject(
+  input: { url: string; target: string },
+  git: RepositorySourceGitRunner,
 ): Promise<void> {
-  await fs.mkdir(path.dirname(input.target), { recursive: true });
-  await git(
-    path.dirname(input.target),
-    ["clone", "--quiet", "--no-tags", "--", input.url, input.target],
-    options,
-    "clone",
-  );
-  await configureProjectCheckoutMaintenance(input.target, {
-    env: options.env,
-    signal: options.signal,
-    timeoutMs: options.timeoutMs,
-    assertCurrent: options.assertCurrent,
-    startRun: options.startRun,
-  });
-  if (input.requiredCommit) {
-    await ensureCommit({ ...input, commit: input.requiredCommit }, options);
-  }
-}
-
-/** Anonymous HTTPS transport for host-managed GitLab clones. */
-export function createGitLabTransport(
-  resolveUrl: ManagedProjectSourceV1["resolveUrl"],
-): ManagedProjectSourceV1 {
-  return {
-    resolveUrl,
-    invalidUrlMessage:
-      "Use an HTTPS GitLab project URL on the configured server, such as https://gitlab.com/group/project.",
-    clone,
-    ensureCommit,
-    refresh,
-    resolveBase,
-  };
+  await runGitLab(git, ["clone", "--quiet", "--no-tags", "--", input.url, input.target], "clone");
 }

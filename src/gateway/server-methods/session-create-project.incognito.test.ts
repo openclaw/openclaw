@@ -21,7 +21,7 @@ import { memorySessionActorOwners } from "../../config/sessions/session-actor-me
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createRepositorySourceFixture } from "../../plugins/repository-source.test-support.js";
-import { registerProjectRegistry } from "../../projects/project-registry.js";
+import { registerClonedProjectRegistry } from "../../projects/project-registry.test-support.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
@@ -108,19 +108,19 @@ it("materializes and commits an unbound first-turn worktree without host session
 it("materializes an explicitly selected plugin source through the first-turn workspace owner", async () => {
   const session = await createPendingSession("plugin-source");
   const url = "https://git.example/team/project.git";
-  const project = await registerProjectRegistry({ path: workspace });
+  const project = await registerClonedProjectRegistry({
+    path: workspace,
+    name: "Fixture project",
+    originUrl: url,
+  });
   const fixture = createRepositorySourceFixture({
     id: "remote",
     resolve: (candidate) => (candidate === url ? { url, name: "project" } : undefined),
-    prepare: async ({ assertCurrent }) => {
-      assertCurrent();
-      return {
-        project,
-        assertCurrent,
-        resolveBase: async () => {
-          throw new Error("Existing explicit refs must resolve locally");
-        },
-      };
+    async clone() {
+      throw new Error("Existing managed project must not clone again");
+    },
+    async resolveBase() {
+      throw new Error("Existing explicit refs must resolve locally");
     },
   });
   await patchSessionEntryCore(session.target, () => ({

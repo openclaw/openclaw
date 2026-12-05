@@ -7,7 +7,7 @@ export type ControlUiRepositorySourceContribution = ControlUiRepositorySource & 
 };
 /** Only admitted backend metadata supplies source selection, never browser registration. */
 export function repositorySources(
-  sources: NonNullable<PluginsControlUiCatalog["repositorySources"]>,
+  sources: Readonly<NonNullable<PluginsControlUiCatalog["repositorySources"]>>,
 ): ControlUiRepositorySourceContribution[] {
   return sources
     .map((source) => ({ ...source, key: `${source.pluginId}/${source.id}` }))
