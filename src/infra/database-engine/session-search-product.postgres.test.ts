@@ -348,16 +348,21 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
   it("previews the source phrase after PostgreSQL runs out of word positions", async () => {
     const polls = "INFO worker poll completed\n".repeat(4_100);
     const filename = `${"x".repeat(235)}/${"y".repeat(235)}/server.py`;
-    await append("log", "log-hit", `${polls}Final result: open ${filename}${" z".repeat(300)}`);
-    for (const match of ["exact", "prefix"] as const) {
-      const { hits } = await search(match === "exact" ? filename : "server.p", {
+    const tail = Array<string>(60).fill("go");
+    await append("log", "log-hit", `${polls}${"🚀".repeat(18)} ${filename} ${tail.join(" ")}`);
+    for (const [query, match, expected] of [
+      [filename, "exact", filename],
+      ["server.p", "prefix", "server.py"],
+      [tail.join("."), "exact", "go go"],
+    ] as const) {
+      const { hits } = await search(query, {
         sessionId: "log",
         includeMatchLines: true,
         match,
       });
       expect(hits).toMatchObject([
         {
-          snippet: expect.stringContaining(match === "exact" ? filename : "server.py"),
+          snippet: expect.stringContaining(expected),
           matchLines: [4100],
         },
       ]);

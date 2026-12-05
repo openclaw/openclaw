@@ -268,15 +268,16 @@ export function bindPostgresSearch(
                   SELECT ':' || string_agg(word, ':' ORDER BY n) || ':' AS words,
                     array_agg(int4range(stop - width + 1, stop + 1) ORDER BY n) AS spans
                   FROM offsets WHERE word IS NOT NULL
-                ) SELECT ARRAY[greatest(lower(spans[greatest(1, least(first_word, last_word - ${words} + 1))]),
-                    lower(spans[first_word]) - ${lead}, least(lower(spans[first_word]), upper(spans[last_word]) - ${chars})),
-                    upper(spans[last_word])] FROM doc
+                ) SELECT ARRAY[greatest(lower(spans[greatest(1, last_word - ${words} + 1)]),
+                    -- Each source character can occupy two UTF-16 units in the displayed preview.
+                    lower(spans[first_word]) - CASE WHEN upper(spans[last_word]) - lower(spans[first_word])
+                      + ${lead} <= ${Math.floor(chars / 2)} THEN ${lead} ELSE 0 END), upper(spans[last_word])] FROM doc
                   CROSS JOIN LATERAL (SELECT pattern, CASE WHEN strpos(pattern, '?') > 0
                     THEN regexp_instr(words COLLATE "C", replace(pattern, '?', '[^:]*')) ELSE strpos(words, pattern) END AS hit
                     FROM unnest(${phrasePatterns(clauses, searchText)}) AS p(pattern)
                   ) AS found
                   CROSS JOIN LATERAL (SELECT 1 + regexp_count(left(words, hit - 1), ':') AS first_word) AS start_at
-                  CROSS JOIN LATERAL (SELECT first_word + regexp_count(rtrim(pattern, ':'), ':') - 1 AS last_word) AS end_at
+                  CROSS JOIN LATERAL (SELECT first_word + least(${words}, regexp_count(rtrim(pattern, ':'), ':')) - 1 AS last_word) AS end_at
                   WHERE hit > 0 ORDER BY hit LIMIT 1
               ) END`
               : sql`NULL::int[]`;
