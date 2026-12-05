@@ -73,8 +73,8 @@ type SessionsUsageCacheKeyParams = {
   /** Overview rows fold quarter summaries; detail rows carry per-quarter arrays. */
   projection: "overview" | "detail";
   includeAllContext: boolean;
-  /** Rows the summed overview reads for its page (`offset + limit`); others read every row. */
-  summedPageSize?: number;
+  /** The summed overview's page order and end; per-session snapshots read every row. */
+  summedPage?: string;
 };
 
 // Revisions replace the value for a stable query instead of retaining every rollup.
@@ -91,7 +91,7 @@ function sessionsUsageCacheKey(params: SessionsUsageCacheKeyParams): string {
     params.creatorKey,
     params.projection,
     params.includeAllContext,
-    params.summedPageSize,
+    params.summedPage,
     ...(params.visibilityIdentity ? [params.visibilityIdentity] : []),
   ]);
 }

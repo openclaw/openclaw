@@ -22,7 +22,6 @@ import { buildDisabledCommandReply } from "./command-gates.js";
 import { formatElevatedUnavailableMessage } from "./elevated-unavailable.js";
 import { stripMentions } from "./mentions.js";
 import type { resolveElevatedPermissions } from "./reply-elevated.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 
 const CHAT_BASH_SCOPE_KEY = "chat:bash";
 const DEFAULT_FOREGROUND_MS = 2000;
@@ -105,6 +104,7 @@ export async function handleBashChatCommand(params: {
   cfg: OpenClawConfig;
   agentId?: string;
   sessionKey: string;
+  runtimePolicySessionKey: string;
   isGroup: boolean;
   elevated: ReturnType<typeof resolveElevatedPermissions>;
 }): Promise<ReplyPayload> {
@@ -127,12 +127,7 @@ export async function handleBashChatCommand(params: {
     cfg: params.cfg,
     agentId,
     sessionKey: params.sessionKey,
-    classificationSessionKey: resolveRuntimePolicySessionKey({
-      agentId,
-      cfg: params.cfg,
-      ctx: params.ctx,
-      sessionKey: params.sessionKey,
-    }),
+    classificationSessionKey: params.runtimePolicySessionKey,
   });
   // The chat bash command runs on the Gateway host, which a required sandbox never falls back to.
   // Refuse every action, including poll and stop of the process-wide host job.
