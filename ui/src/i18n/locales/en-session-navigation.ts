@@ -25,7 +25,8 @@ const enSessionNavigation = {
       deleteSessionTitle: "Delete this external session?",
       deleteSessionConfirm:
         "Make sure it isn’t in use elsewhere. Beamed sessions are deleted permanently. Sessions kept by another tool, such as Codex, are archived there and may be restorable.",
-      terminalUnavailable: "Terminal opening is unavailable for this session.",
+      terminalUnavailable:
+        "You can’t open this session in a terminal from this menu. Choose Open in OpenClaw instead.",
     },
     sessionSuggestions: {
       suggest: "Suggest",
