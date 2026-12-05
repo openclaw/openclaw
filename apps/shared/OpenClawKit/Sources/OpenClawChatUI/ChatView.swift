@@ -28,6 +28,8 @@ public struct OpenClawChatView: View {
     @State private var hasPerformedInitialScroll = false
     @State private var lastTurnStartID: UUID?
     #if os(iOS)
+    @Environment(\.openClawEmbeddedBrowserUnavailableReason) private var browserUnavailableReason
+    @State private var widgetPages = ChatInlineWidgetPageRegistry()
     @State private var projectedHistory = ChatTranscriptPresentation.History()
     @State private var listHistory = ChatAssistantListCell.History()
     @State private var readerHistorySnapshot: ChatReaderHistorySnapshot?
@@ -210,6 +212,13 @@ public struct OpenClawChatView: View {
 }
 
 extension OpenClawChatView {
+    private var inlineWidgetScope: ChatInlineWidgetScope {
+        ChatInlineWidgetScope(
+            modelID: ObjectIdentifier(self.viewModel),
+            sessionTarget: self.viewModel.currentSessionTarget,
+            sessionGeneration: self.viewModel.sessionGeneration)
+    }
+
     private var content: some View {
         let transcript = self.transcriptPresentation
         let column = self.columnLayout
@@ -264,6 +273,10 @@ extension OpenClawChatView {
         // Leaves read these; rows never take them as inputs, so a change redraws only the leaves.
         .environment(\.openClawChatGateway, self.gatewayResources)
         #if os(iOS)
+        .environment(\.chatWidgetPages, self.widgetPages)
+        .onChange(
+            of: self.isOnScreen && self.browserUnavailableReason == nil ? self.inlineWidgetScope : nil,
+            initial: true) { _, scope in self.widgetPages.scope = scope }
         .environment(\.chatInlineVideos, self.viewModel.inlineVideos)
         #endif
         .environment(\.openClawChatUserAccent, self.userAccent)
@@ -527,11 +540,22 @@ extension OpenClawChatView {
                 .modifier(ChatScrollFollowAnchorModifier(scroll: self.scroll))
                 // Lazy row sizing can cross the threshold repeatedly within one layout. Observe the
                 // distance so a coalesced update still reconciles the stored live-edge state.
+                #if os(iOS)
+                .onScrollGeometryChange(for: ChatWidgetReaderPosition.self) { geometry in
+                    ChatWidgetReaderPosition(
+                        distanceFromEnd: geometry.contentSize.height - geometry.visibleRect.maxY,
+                        viewportHeight: geometry.visibleRect.height)
+                } action: { _, position in
+                    self.handleTranscriptDistanceChange(position.distanceFromEnd)
+                    self.widgetPages.readerMoved(to: position)
+                }
+                #else
                 .onScrollGeometryChange(for: CGFloat.self) { geometry in
                     geometry.contentSize.height - geometry.visibleRect.maxY
                 } action: { _, distanceFromBottom in
                     self.handleTranscriptDistanceChange(distanceFromBottom)
                 }
+                #endif
                 .onScrollPhaseChange { _, phase in self.handleTranscriptScrollPhase(phase) }
                 .chatBehaviorProbeScroll()
                 #if os(iOS)
@@ -600,6 +624,9 @@ extension OpenClawChatView {
         }
         .onDisappear {
             self.isOnScreen = false
+            #if os(iOS)
+            self.widgetPages.scope = nil
+            #endif
             self.viewModel.setComposerPresentationActive(false)
             self.speech?.stop()
             self.scrollCommand.cancel()
@@ -1020,10 +1047,7 @@ extension OpenClawChatView {
                     self.expandedUserMessageIDs.insert(msg.id)
                 }
             },
-            inlineWidgetScope: ChatInlineWidgetScope(
-                modelID: ObjectIdentifier(self.viewModel),
-                sessionTarget: self.viewModel.currentSessionTarget,
-                sessionGeneration: self.viewModel.sessionGeneration),
+            inlineWidgetScope: self.inlineWidgetScope,
             mediaPlaybackAllowed: self.mediaPlaybackAllowed), actionMessage: actionMessage)
         let row = VStack(alignment: isOwn ? .trailing : .leading, spacing: 4) {
             ChatReplyAttributionLine(

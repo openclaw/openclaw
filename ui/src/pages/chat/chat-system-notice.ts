@@ -1,5 +1,6 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { readPluginNoticeView } from "../../../../src/shared/plugin-notice.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { readSkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
@@ -7,7 +8,10 @@ import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
 import type { ChatItem, NormalizedMessage } from "../../lib/chat/chat-types.ts";
-import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
+import {
+  readChatThreadMessageIdentity,
+  userTurnRunId,
+} from "../../lib/chat/history-message-identity.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { optionalBoundaryIdentity } from "./chat-thread-run-identity.ts";
@@ -239,6 +243,23 @@ export function projectChatSystemNotice(
       },
       ...pendingItems,
     ];
+  }
+  const pluginNotice = readPluginNoticeView(raw);
+  if (pluginNotice) {
+    const identity = readChatThreadMessageIdentity(item.message);
+    const text = extractTextCached(item.message);
+    if (identity?.id && !identity.isImported && text?.trim()) {
+      return [
+        {
+          kind: "notice",
+          key: item.key,
+          text,
+          timestamp: (normalized ?? safeNormalizeMessage(item.message))?.timestamp ?? 0,
+          pluginNotice: { ...pluginNotice, messageId: identity.id },
+        },
+        ...pendingItems,
+      ];
+    }
   }
   if (provenance?.kind !== "internal_system") {
     return [item, ...pendingItems];

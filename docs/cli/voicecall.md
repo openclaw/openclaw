@@ -233,9 +233,11 @@ way and exits with status 0.
 
 ### `latency`
 
-Summarize turn-latency and listen-wait metrics from SQLite or an existing custom
-log selected with `--file`. Output is JSON with `recordsScanned`, `turnLatency`,
-and `listenWait` summaries.
+Summarize turn-latency and listen-wait metrics from SQLite or a custom JSONL log
+selected with `--file`. A path named `calls.jsonl` selects SQLite history in that
+directory. Other paths must point to an existing log file; a missing file is an
+error, not an empty summary. Successful output is JSON with `recordsScanned`,
+`turnLatency`, and `listenWait` summaries.
 
 Custom logs are scanned incrementally without a byte cap on requested history.
 `latency` selects the last N nonempty records, skips malformed JSON, and accepts
@@ -243,10 +245,10 @@ a final JSON record without a newline. It parses one selected record at a time;
 memory still scales with the largest selected JSON record and the requested
 number of metric samples.
 
-| Flag            | Default                    | Description                          |
-| --------------- | -------------------------- | ------------------------------------ |
-| `--file <path>` | resolved from plugin store | Path to `calls.jsonl`.               |
-| `--last <n>`    | `200` (minimum 1)          | Number of recent records to analyze. |
+| Flag            | Default                    | Description                                       |
+| --------------- | -------------------------- | ------------------------------------------------- |
+| `--file <path>` | resolved from plugin store | Custom JSONL log path or SQLite history selector. |
+| `--last <n>`    | `200` (minimum 1)          | Number of recent records to analyze.              |
 
 ## Exposing webhooks
 

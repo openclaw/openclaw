@@ -172,8 +172,10 @@ describe("qwen provider plugin", () => {
     { owner: "qwen", modelId: "qwen3.8-flash", level: "xhigh", requested: "xhigh" },
     { owner: "qwen", modelId: " QWEN3.8-FLASH ", level: "low", requested: "low" },
     { owner: "qwen", modelId: "qwen3.8-flash", level: undefined, requested: undefined },
-    { owner: "qwen", modelId: "qwen3.8-max", level: "low", requested: undefined },
+    { owner: "qwen", modelId: "qwen3.8-max", level: "xhigh", requested: "xhigh" },
+    { owner: "qwen", modelId: " QWEN3.8-MAX ", level: "low", requested: "low" },
     { owner: TOKEN_PLAN, modelId: "qwen3.8-flash", level: "low", requested: undefined },
+    { owner: TOKEN_PLAN, modelId: "qwen3.8-max", level: "low", requested: undefined },
   ] as const)("keeps $owner/$modelId default ownership", ({ owner, modelId, level, requested }) => {
     const resolve = getProvider(owner).resolveThinkingProfile;
     assert(resolve, "Missing Qwen thinking policy");
@@ -181,6 +183,17 @@ describe("qwen provider plugin", () => {
       levels: ["off", "low", "medium", "xhigh"].map((id) => ({ id })),
       defaultLevel: "xhigh",
       ...(requested === undefined ? {} : { requestedDefaultLevel: requested }),
+    });
+  });
+
+  it("keeps Qwen4 Max outside the Qwen 3.8 profile defaults", () => {
+    const resolve = getProvider().resolveThinkingProfile;
+    assert(resolve, "Missing Qwen thinking policy");
+    expect(
+      resolve({ provider: "qwen", modelId: "qwen4-max", modelProfileDefaultThinkingLevel: "low" }),
+    ).toEqual({
+      levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"].map((id) => ({ id })),
+      defaultLevel: "high",
     });
   });
 

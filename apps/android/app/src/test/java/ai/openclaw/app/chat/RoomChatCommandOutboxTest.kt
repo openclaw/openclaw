@@ -1206,6 +1206,20 @@ class RoomChatCommandOutboxTest {
     }
 
   @Test
+  fun retryingTwoExpiredMessagesInOrderKeepsTheirSendOrder() =
+    runTest {
+      store.enqueueQueued("A", nowMs = 10)
+      store.enqueueQueued("B", nowMs = 20)
+      val now = 20 + OUTBOX_EXPIRY_MS
+      store.expireStale("gateway-a", nowMs = now)
+      val (a, b) = store.load("gateway-a")
+      assertEquals(1, store.requeueCurrent(a, nowMs = now))
+      assertEquals(1, store.requeueCurrent(b, nowMs = now + 1))
+
+      assertEquals(listOf("A", "B"), store.load("gateway-a").filter { it.status == ChatOutboxStatus.Queued }.map { it.text })
+    }
+
+  @Test
   fun requeueForRetryKeepsSameSessionQueuedSuccessorsBehindTheRetriedRow() =
     runTest {
       val head = store.enqueueQueued("head", nowMs = 10)

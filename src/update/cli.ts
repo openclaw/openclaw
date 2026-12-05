@@ -584,7 +584,7 @@ async function requestGatewayUpdate(
           );
         }
       },
-      timeoutMs: 30_000,
+      timeoutMs: requireUpdateBudget(requestDeadline),
     });
     if (!response.runId) {
       if (opts.channel && !consentRetry) {
@@ -597,6 +597,9 @@ async function requestGatewayUpdate(
     }
     return { runId: response.runId, supportsConsent, connection };
   } catch (error) {
+    if (isGatewayTransportError(error) && error.requestDispatched === true) {
+      throw new Error(UPDATE_TIMEOUT_MESSAGE, { cause: error });
+    }
     if (
       !consentRetry &&
       (isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error))

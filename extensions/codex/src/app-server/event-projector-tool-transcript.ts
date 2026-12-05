@@ -7,11 +7,11 @@ import {
   embeddedAgentLog,
   runAgentHarnessAfterToolCallHook,
   type AgentMessage,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { withToolResultContentSource } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   codeModeCommandFailed,
   readCodeModeNativeCall,
@@ -105,7 +105,7 @@ export class CodexToolTranscriptProjection {
   >();
 
   constructor(
-    private readonly params: EmbeddedRunAttemptParams,
+    private readonly params: CodexRunAttemptParams,
     private readonly threadId: string,
     private readonly turnId: string,
     private readonly progress: CodexToolProgressProjection,

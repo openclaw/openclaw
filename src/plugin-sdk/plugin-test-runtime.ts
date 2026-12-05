@@ -1,7 +1,7 @@
 // Focused public test helpers for plugin runtime, registry, and setup fixtures.
 
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import type { AgentHarness } from "../agents/harness/types.js";
+import type { AgentHarnessImplementation } from "../agents/harness/types.js";
 import type {
   IsolatedCompletionBoundaryFixture,
   IsolatedCompletionBoundaryFixtureParams,
@@ -253,7 +253,7 @@ export async function runInHarnessToolAuthorityForTest<
   run: (
     attempt: Omit<Attempt, "replyOperation"> & { toolAuthorityFingerprint?: string },
   ) => Promise<T>,
-  options?: { registeredHarness: AgentHarness },
+  options?: { registeredHarness: AgentHarnessImplementation },
 ): Promise<T> {
   if (attempt.toolAuthorityFingerprint) {
     throw new Error("The tool-authority boundary derives its own fingerprint");

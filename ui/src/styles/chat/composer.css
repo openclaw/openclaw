@@ -223,7 +223,6 @@
     420px,
     var(--chat-composer-popover-max-height, calc(100dvh - 116px))
   );
-  width: 330px;
   min-width: min(330px, calc(100vw - 24px));
   max-width: min(330px, calc(100vw - 24px));
   padding: 6px;
@@ -254,6 +253,7 @@
 
 /* Plugin lists shrink to their rows when drilling in, but still scroll at the panel limit. */
 .chat-plugin-menu-scroll {
+  flex-grow: 0;
   overflow: auto;
 }
 

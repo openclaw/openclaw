@@ -32,6 +32,7 @@ import {
   resolveCrabboxPreparationTarget,
   resolveCrabboxPreparedIdleTimeoutMs,
   supportsCrabboxProjectPreparation,
+  supportsResolvedCrabboxProjectPreparation,
 } from "./crabbox-worker-profile.js";
 import {
   createCrabboxPreparedProjectRefresh,
@@ -218,7 +219,7 @@ export function createCrabboxWorkerProvider(
       ? CRABBOX_DESKTOP_WARMUP_TIMEOUT_MS
       : CRABBOX_WARMUP_TIMEOUT_MS;
     const protectedSetup = Object.keys(parsed.setupSecrets ?? {}).length > 0;
-    const project = supportsCrabboxProjectPreparation(profile, options?.machineClass, options?.os)
+    const project = supportsResolvedCrabboxProjectPreparation(parsed)
       ? options?.project
       : undefined;
     if (options?.project?.preparation && !project) {
@@ -234,7 +235,7 @@ export function createCrabboxWorkerProvider(
     const allocation = await resolveAllocation(profile, operationId);
     signal?.throwIfAborted();
     const { binary, version: cliVersion } = await resolveBinary(parsed.binary, preparationSignal);
-    preparationSignal?.throwIfAborted();
+    preparationSignal.throwIfAborted();
     if (retention) {
       await assertCrabboxRetentionSupport({ binary, signal: preparationSignal });
       assertCurrent();
@@ -437,7 +438,7 @@ export function createCrabboxWorkerProvider(
               timeoutMs: () => remainingProvisionTimeout(setupDeadline, CRABBOX_SETUP_TIMEOUT_MS),
             });
           } catch (error) {
-            preparationSignal?.throwIfAborted();
+            preparationSignal.throwIfAborted();
             return await failProvisionAfterCleanup(
               { ...context, id: leaseId, stopLease: stopProvisionLease },
               error,
@@ -478,7 +479,7 @@ export function createCrabboxWorkerProvider(
               timeoutMs: () => remainingProvisionTimeout(setupDeadline, CRABBOX_SETUP_TIMEOUT_MS),
               recordRecipePreparation: (metadata) =>
                 warmImages.noteRecipePreparation(leaseId, metadata, () => {
-                  preparationSignal?.throwIfAborted();
+                  preparationSignal.throwIfAborted();
                   assertCurrent();
                 }),
               setupSecrets: parsed.setupSecrets,
@@ -489,7 +490,7 @@ export function createCrabboxWorkerProvider(
               leaseId,
               project.baseCommit,
               () => {
-                preparationSignal?.throwIfAborted();
+                preparationSignal.throwIfAborted();
                 assertCurrent();
               },
               preparedProject,
@@ -583,10 +584,9 @@ export function createCrabboxWorkerProvider(
           target: parsed.target,
           leaseId,
         });
-        const enrollmentSignal =
-          preparationSignal && enrollment.signal
-            ? AbortSignal.any([preparationSignal, enrollment.signal])
-            : (preparationSignal ?? enrollment.signal);
+        const enrollmentSignal = enrollment.signal
+          ? AbortSignal.any([preparationSignal, enrollment.signal])
+          : preparationSignal;
         // These owned scripts do not restart SSH; authenticated enrollment proves node readiness.
         await runProvisionSetup({
           ...inspectedParams,
@@ -614,7 +614,7 @@ export function createCrabboxWorkerProvider(
           const evidence = await collectCrabboxNodeEnrollmentEvidence({
             ...leaseContext,
             target: parsed.target,
-            ...(enrollmentSignal ? { signal: enrollmentSignal } : {}),
+            signal: enrollmentSignal,
           });
           signal?.throwIfAborted();
           enrollment.signal?.throwIfAborted();
