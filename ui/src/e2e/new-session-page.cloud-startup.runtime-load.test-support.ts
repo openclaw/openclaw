@@ -155,16 +155,17 @@ async function recoverStartup(
     expect(await gateway.waitForRequest("sessions.create")).toMatchObject({
       params: { incognito: true, message: "" },
     });
+    const blockedAlert = pane.getByRole("alert").filter({ has: button(page, discardStarts) });
     for (const selectedKey of [privateKey, sessionKey]) {
       await navigateToControlUiSession(page, selectedKey);
       await expect
-        .poll(() => alert.locator(".app-toast__message").textContent())
-        .toBe("Couldn’t start this session.");
+        .poll(() => blockedAlert.locator(".app-toast__message").textContent())
+        .toBe("Recovery needs a reload.");
       await expect
-        .poll(() => alert.locator(".app-toast__description").textContent())
-        .toContain("Recovery needs a reload. Unsaved starts will be lost.");
-      expect(await button(alert, "Retry").count()).toBe(0);
-      expect(await alert.locator("details").count()).toBe(0);
+        .poll(() => blockedAlert.locator(".app-toast__description").textContent())
+        .toBe("Unsaved starts will be lost.");
+      expect(await button(blockedAlert, "Retry").count()).toBe(0);
+      expect(await blockedAlert.locator("details").count()).toBe(0);
     }
     // Restored connectivity must not bypass the live unsaved-start owner.
     documentReachable = true;
@@ -172,7 +173,7 @@ async function recoverStartup(
     // The resize event schedules the shell's mobile layout after the viewport RPC.
     await expect
       .poll(() =>
-        alert.evaluate((element) => {
+        blockedAlert.evaluate((element) => {
           const text = element.querySelector(".app-toast__description")!.getBoundingClientRect();
           const action = element.querySelector(".chat-error__discard")!.getBoundingClientRect();
           return action.top >= text.bottom && action.right <= innerWidth && action.left >= 0;
@@ -254,7 +255,7 @@ async function recoverStartup(
       await button(dialog, "Discard this draft and refresh").click();
     } else {
       await navigateToControlUiSession(page, sessionKey);
-      await button(alert, discardStarts).click();
+      await button(blockedAlert, discardStarts).click();
     }
   } else {
     // Keep automatic recovery from replacing the document before Retry receives the click.

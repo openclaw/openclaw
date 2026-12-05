@@ -179,7 +179,7 @@ it("offers an explicit discard action with the full warning when unsaved starts 
   const retry = vi.fn();
   const { container } = publishedComposer({
     placementStartup: {
-      ...failedPlacement("Recovery needs a reload. Unsaved starts will be lost."),
+      ...failedPlacement("Page stayed open. A private start is still pending."),
       discardAndReload,
     },
     onRetrySessionPlacementStartup: retry,
@@ -187,7 +187,14 @@ it("offers an explicit discard action with the full warning when unsaved starts 
   await waitForSolid(() => expect(container.querySelector('[role="alert"]')).not.toBeNull());
   const alert = container.querySelector('[role="alert"]');
   expect(alert?.querySelector("details")).toBeNull();
-  expect(alert?.textContent).toContain("Recovery needs a reload. Unsaved starts will be lost.");
+  expect(alert?.querySelector(".app-toast__message")?.textContent).toBe("Page stayed open.");
+  expect(alert?.querySelector(".app-toast__description")?.textContent).toBe(
+    "A private start is still pending.",
+  );
+  expect(alert?.textContent).toContain("Report a bug");
+  expect(
+    Array.from(alert?.querySelectorAll("button") ?? [], (button) => button.textContent?.trim()),
+  ).toEqual(["Discard unsaved starts and reload"]);
   const action = container.querySelector<HTMLButtonElement>(".chat-error__discard");
   expect(action?.textContent?.trim()).toBe("Discard unsaved starts and reload");
   expect(discardAndReload).not.toHaveBeenCalled();
