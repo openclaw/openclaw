@@ -231,6 +231,7 @@ export function defineFeaturePlugin<C extends FeatureContract>(
         });
         if (operation.tool) {
           const tool = operation.tool;
+          // SAFETY: toolRoutes[name] maps operation names to adapters for this input; entries erases the key type.
           const routes = Object.entries(definition.toolRoutes?.[name] ?? {}) as [
             FeatureOperationName<C>,
             (input: FeatureInput<C, typeof name>) => unknown,
