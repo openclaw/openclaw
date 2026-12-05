@@ -182,6 +182,9 @@ describeLive("progress refresh through the live embedded runtime", () => {
             },
             tools: {
               allow: ["exec", "process", "progress_card", "read"],
+              // This fixture prompts for native exec/process calls and checks their
+              // receipts. Code Mode can suspend a wrapped poll when refresh steers it.
+              codeMode: { enabled: false },
               exec: { host: "gateway", security: "full", ask: "off", notifyOnExit: false },
             },
             secrets: { providers: { default: { source: "env" } } },
