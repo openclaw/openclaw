@@ -170,7 +170,7 @@ export function buildOpenAIRealtimeTranscriptionProvider(
       const failTerminal = (error: Error, transport: RealtimeTranscriptionWebSocketTransport) => {
         resetTranscriptionState();
         try {
-          config.onError?.(error);
+          config.onError?.(error, { terminal: true });
         } catch {
           // The provider terminal owns this outcome; observer failures must not
           // re-enter shared error dispatch or duplicate the terminal callback.
