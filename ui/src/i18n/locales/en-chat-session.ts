@@ -75,7 +75,8 @@ const enChatSession = {
       guestWelcomeRetry: "Try again",
       publicIndicator: "Public",
       worldReadable: "Public — anyone can read without signing in.",
-      publicUnavailable: "Public access requires a saved, non-incognito session.",
+      publicUnavailable:
+        "You can only turn on public access for a saved session that isn’t incognito.",
     },
     reactions: {
       add: "Add reaction",
