@@ -39,7 +39,7 @@ export function captureCliMcpStartup(
     ctx.params.cliToolAvailability?.discovery?.length ||
     !Array.isArray(tools)
   ) {
-    return;
+    return undefined;
   }
   const names = new Set(report.tools.entries.map(({ name }) => `mcp__openclaw__${name}`));
   if (
@@ -47,7 +47,7 @@ export function captureCliMcpStartup(
     tools.length !== names.size ||
     !tools.every((name) => typeof name === "string" && names.delete(name))
   ) {
-    return;
+    return undefined;
   }
   const stamp = {
     digest: cliMcpCatalogDigest(sessionId, report),
@@ -78,7 +78,7 @@ export function readCliMcpReplay(
     !matchesSessionTranscriptRef(report, handoff.targetSessionKey, handoff.targetSessionId) ||
     report.provider !== backend
   ) {
-    return;
+    return undefined;
   }
   const child = latestSubagentRun(getSubagentChildSessionCandidates(handoff.sourceSessionKey));
   const stamp =

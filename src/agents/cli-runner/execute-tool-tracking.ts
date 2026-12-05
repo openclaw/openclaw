@@ -685,7 +685,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   });
   return {
     beginGatewayCapture,
-    onNativeTools(tools: unknown, sessionId?: string) {
+    onNativeTools(this: void, tools: unknown, sessionId?: string) {
       context.preparedBackend.mcpClientGrantCapture?.captureNativeTools?.(tools);
       bindStartup = captureCliMcpStartup(context, tools, sessionId);
     },
