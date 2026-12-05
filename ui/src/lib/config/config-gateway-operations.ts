@@ -80,6 +80,8 @@ export type ConfigPatchOptions = {
   replacePaths?: string[];
   /** Caller-owned lifecycle/access guard, rechecked at the final dispatch boundary. */
   canDispatch?: () => boolean;
+  /** Called only for a correlated validation rejection before publication. */
+  onValidationRejected?: () => void;
 };
 
 export type ConfigPatchBuildResult = { options: ConfigPatchOptions } | { error: string };
@@ -735,6 +737,9 @@ export async function patchConfig(
       const outcome = configMutationFailure(state, err);
       state.lastError = outcome.message;
       state.configAutoSaveStatus = persisted?.deferred ? "deferred" : outcome.status;
+      if (outcome.status === "rejected") {
+        options.onValidationRejected?.();
+      }
     }
     return false;
   }

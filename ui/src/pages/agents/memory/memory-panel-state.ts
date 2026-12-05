@@ -390,14 +390,18 @@ export function createAgentMemory(
       isTaskScopeCurrent(scope) &&
       context.runtimeConfig === runtimeConfig &&
       canCallDreamingMethod(scope.state, "config.patch", "operator.admin");
-    const updated = await runDreamingTask(
+    const outcome = await runDreamingTask(
       (dreamingState) => updateDreamingEnabled(dreamingState, runtimeConfig, enabled, canDispatch),
       scope,
     );
     if (!isTaskScopeCurrent(scope) || context.runtimeConfig !== runtimeConfig) {
       return;
     }
-    if (!updated) {
+    if (outcome === "validation-rejected") {
+      showToast({ severity: "error", message: t("dreaming.toggleConfirmation.failed") });
+      return;
+    }
+    if (outcome !== "updated") {
       throw new Error(dreaming.dreamingStatusError ?? t("dreaming.toggleConfirmation.failed"));
     }
     await runtimeConfig.refresh();

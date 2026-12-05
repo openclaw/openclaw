@@ -231,11 +231,12 @@ describe("dreaming controller", () => {
     };
     const config = createConfig(state);
 
-    await expect(updateDreamingEnabled(state, config, false)).resolves.toBe(true);
+    await expect(updateDreamingEnabled(state, config, false)).resolves.toBe("updated");
     expect(config.patch).toHaveBeenCalledWith({
       note: "Dreaming settings updated from the Dreaming tab.",
       raw: expect.any(Object),
       canDispatch: expect.any(Function),
+      onValidationRejected: expect.any(Function),
     });
     expect(vi.mocked(config.patch).mock.calls[0]?.[0]?.raw).toEqual({
       plugins: {
@@ -261,7 +262,7 @@ describe("dreaming controller", () => {
       children: [],
     });
 
-    await expect(update).resolves.toBe(false);
+    await expect(update).resolves.toBe("not-updated");
     expect(config.patch).not.toHaveBeenCalled();
   });
 
@@ -281,9 +282,7 @@ describe("dreaming controller", () => {
     request.mockResolvedValue({ ok: true });
     const config = createConfig(state);
 
-    const ok = await updateDreamingEnabled(state, config, true);
-
-    expect(ok).toBe(true);
+    await expect(updateDreamingEnabled(state, config, true)).resolves.toBe("updated");
     expect(vi.mocked(config.patch).mock.calls[0]?.[0]?.raw).toEqual({
       plugins: {
         entries: {
@@ -314,7 +313,7 @@ describe("dreaming controller", () => {
       ],
     });
 
-    await expect(updateDreamingEnabled(state, config, true)).resolves.toBe(false);
+    await expect(updateDreamingEnabled(state, config, true)).resolves.toBe("not-updated");
     expect(config.lookupSchemaPath).toHaveBeenCalledWith("plugins.entries.memory-lancedb.config");
     expect(config.patch).not.toHaveBeenCalled();
     expect(state.dreamingStatusError).toBe(
@@ -391,7 +390,7 @@ describe("dreaming controller", () => {
     state.configSnapshot = {};
     const config = createConfig(state);
 
-    await expect(updateDreamingEnabled(state, config, true)).resolves.toBe(false);
+    await expect(updateDreamingEnabled(state, config, true)).resolves.toBe("not-updated");
     expect(config.patch).not.toHaveBeenCalled();
     expect(config.lookupSchemaPath).not.toHaveBeenCalled();
     expect(state.dreamingStatusError).toBe("Couldn’t save settings. Refresh and try again.");
