@@ -45,6 +45,7 @@ export type GoogleChatAnnotation = {
 export type GoogleChatMessage = {
   name?: string;
   text?: string;
+  formattedText?: string;
   argumentText?: string;
   sender?: GoogleChatUser;
   thread?: {
