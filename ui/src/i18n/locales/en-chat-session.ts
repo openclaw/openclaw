@@ -195,7 +195,7 @@ const enChatSession = {
       showEarlier: "Show earlier",
       retryEarlier: "Retry earlier messages",
       earlierUnavailable: "Couldn’t load earlier messages. Try again.",
-      earlierInterrupted: "Loading earlier messages was interrupted. Try again.",
+      earlierInterrupted: "Loading earlier messages was interrupted.",
       earlierHint: "Scroll up for earlier messages",
       noMatches: "No matches in the messages loaded so far.",
       noMessages: "No messages yet",
