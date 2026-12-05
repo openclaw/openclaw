@@ -8,6 +8,7 @@ import {
   formatUsd,
   formatTimeMs,
 } from "../../lib/format.ts";
+import type { UsageTotals } from "./types.ts";
 
 registerUsageEnglish();
 
@@ -37,6 +38,13 @@ function formatUsageCost(n: number, decimals: 2 | 4 | 6 = 2): string {
 // Usage with no known price is unpriced, never free; a genuine zero stays $0.00.
 export function unpricedCostLabel(cost: number, missingCostEntries: number): string | undefined {
   return cost === 0 && missingCostEntries > 0 ? t("usage.overview.unpriced") : undefined;
+}
+
+function formatHeadlineCost(totals: UsageTotals): string {
+  return (
+    unpricedCostLabel(totals.totalCost, totals.missingCostEntries) ??
+    formatUsageCost(totals.totalCost)
+  );
 }
 
 export function formatAnalysisCost(value: number): string {
@@ -139,5 +147,6 @@ export {
   formatUsageCost,
   formatDayLabel,
   formatFullDate,
+  formatHeadlineCost,
   formatUsageTokens,
 };

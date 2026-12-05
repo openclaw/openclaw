@@ -1809,10 +1809,8 @@
     padding: 10px;
   }
 
-  /* Narrow cells wrap a lower bound ("at least $50,123") rather than truncating its number. */
   .usage-metric-badge strong {
     font-size: 1.0625rem;
-    white-space: normal;
   }
 }
 

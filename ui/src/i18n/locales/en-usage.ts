@@ -14,7 +14,6 @@ const enUsage = {
     metrics: {
       tokens: "Tokens",
       cost: "Cost",
-      atLeast: "at least {value}",
     },
     heatmap: {
       cellTokens: "{tokens} tokens",
