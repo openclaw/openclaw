@@ -46,12 +46,12 @@ const enSessionPlacement = {
     repositoryWorkerRequiredPrompt:
       "Choose a device before sending another message in this repository session.",
     moveSessionRequiredProfile:
-      "This Gateway requires its configured cloud profile and device defaults.",
+      "This Gateway only allows the required cloud profile with its default device settings.",
     moveToCloud: "Move to cloud…",
     retrySessionMove: "Retry move",
     moveLocalSessionBusy: "Wait for the current reply to finish before moving this session.",
     moveSessionWorkspaceRequired:
-      "Moving requires a session-owned worktree or repository workspace.",
+      "To move to a device, this session needs its own Git worktree or a repository workspace.",
     stoppingSession: "Stopping session…",
     finishingSessionMove: "Finishing session move…",
     syncingCloudFiles: "Device · syncing files",
