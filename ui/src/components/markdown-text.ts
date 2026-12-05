@@ -1,12 +1,5 @@
-import { escapeMarkdownText } from "../../../src/shared/text/escape-markdown.ts";
-
 const BLOCK_ART_LINE_RE = /^[\t \u00a0▀▄█]+$/u;
 const BLOCK_ART_GLYPH_RE = /[▀▄█]/u;
-
-export function escapeControlUiMarkdownText(value: string): string {
-  // Backslash-escaped opening brackets and parentheses are math delimiters here.
-  return escapeMarkdownText(value).replaceAll("\\[", "&#91;").replaceAll("\\(", "&#40;");
-}
 
 export function normalizeMarkdownLineBreaks(value: string): string {
   // Most streamed text already uses LF. Avoid allocating a second full string
