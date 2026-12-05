@@ -91,6 +91,9 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     fs.mkdirSync(path.join(root("old"), "node_modules"));
     fs.writeFileSync(path.join(root("old"), "node_modules", "fixture"), "ignored build dependency");
     fs.writeFileSync(path.join(root("old"), "untracked-build-output"), "existing release artifact");
+    const legacyAlias = path.join(releasePrefix("old"), "lib", "node_modules", "openclaw");
+    fs.mkdirSync(path.dirname(legacyAlias), { recursive: true });
+    fs.symlinkSync(root("old"), legacyAlias);
     git("worktree", "lock", root("locked"));
 
     const outside = path.join(dir, "outside");

@@ -58,7 +58,7 @@ async function removeReleaseContainer(
 ): Promise<void> {
   const physicalPrefix = await fs.realpath(releasePrefix);
   const owner = (await fs.stat(selected.prefix)).uid;
-  const worktrees: { originalRoot: string; commonDir: string }[] = [];
+  const worktrees = new Map<string, { originalRoot: string; commonDir: string }>();
   for (const root of packageRootsIn(releasePrefix, selected)) {
     const physicalRoot = await fs.realpath(root).catch(ignoreMissingPath);
     // Package aliases only own their link, never an outside checkout.
@@ -104,12 +104,12 @@ async function removeReleaseContainer(
     if (await fs.lstat(path.join(metadata.gitDir, "locked")).catch(ignoreMissingPath)) {
       throw new Error(`Git release worktree is locked: ${originalRoot}.`);
     }
-    worktrees.push({ originalRoot, commonDir: metadata.commonDir });
+    worktrees.set(metadata.gitDir, { originalRoot, commonDir: metadata.commonDir });
   }
   if (releasePrefix !== doomed) {
     await fs.rename(releasePrefix, doomed);
   }
-  for (const { originalRoot, commonDir } of worktrees) {
+  for (const { originalRoot, commonDir } of worktrees.values()) {
     // Git must retire administration only; a replacement checkout is never ours to delete.
     if (await fs.lstat(originalRoot).catch(ignoreMissingPath)) {
       throw new Error(`Git release path was recreated during collection: ${originalRoot}.`);
