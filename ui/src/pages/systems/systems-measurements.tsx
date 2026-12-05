@@ -107,22 +107,21 @@ export function SystemMeasurements(props: {
     retained().length ? retained() : [{ at: observedAt() ?? 0, stats: stats()! }];
   const volumes = createMemo(() => (stats() ? sortedVolumes(stats()!) : []));
   // Keyboard focus follows the strip between its chevron and the collapsed line.
+  let stripButton: HTMLButtonElement | undefined;
+  const setStripButton = (el: HTMLButtonElement) => {
+    stripButton = el;
+  };
   const setCollapsed = (collapsed: boolean, event: MouseEvent) => {
-    const button = event.currentTarget as HTMLElement;
-    const focused = button === document.activeElement;
-    const strip = button.closest(".systems-overview");
+    const focused = event.currentTarget === document.activeElement;
     props.onCollapsedChange?.(collapsed);
     if (focused) {
-      requestAnimationFrame(() =>
-        strip
-          ?.querySelector<HTMLElement>(collapsed ? ".systems-strip-line" : ".systems-strip__toggle")
-          ?.focus(),
-      );
+      requestAnimationFrame(() => stripButton?.focus());
     }
   };
   const collapseToggle = () =>
     props.onCollapsedChange ? (
       <button
+        ref={setStripButton}
         type="button"
         class="systems-strip__toggle"
         aria-expanded="true"
@@ -135,6 +134,7 @@ export function SystemMeasurements(props: {
     ) : null;
   const collapsedLine = (content: JSX.Element) => (
     <button
+      ref={setStripButton}
       type="button"
       class="systems-strip-line"
       aria-expanded="false"

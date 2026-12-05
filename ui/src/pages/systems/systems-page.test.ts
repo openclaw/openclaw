@@ -27,6 +27,7 @@ import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { cleanupSolid as cleanup, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { createStorageMock } from "../../test-helpers/storage.ts";
 import { renderSidebar, renderSolid } from "./systems-route-view.tsx";
 import { createSystems, type Systems, type SystemsRouteData } from "./systems-state.ts";
 import "./systems-sidebar.tsx";
@@ -167,6 +168,26 @@ async function mount(controller: Systems, presented = () => true) {
 }
 
 describe("Systems workspace", () => {
+  it("remembers the collapsed health strip and keeps focus on its toggle", async () => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    const first = await mount(harness().controller);
+    const expanded = (page: HTMLElement) =>
+      page.querySelector<HTMLButtonElement>('.systems-strip__toggle[aria-expanded="true"]');
+    const collapsed = (page: HTMLElement) =>
+      page.querySelector<HTMLButtonElement>('.systems-strip-line[aria-expanded="false"]');
+    await waitForSolid(() => expect(expanded(first.page)).not.toBeNull());
+    expanded(first.page)!.focus();
+    expanded(first.page)!.click();
+    await waitForSolid(() => expect(collapsed(first.page)).toBe(document.activeElement));
+    first.unmount();
+
+    const reopened = await mount(harness().controller);
+    await waitForSolid(() => expect(collapsed(reopened.page)).not.toBeNull());
+    collapsed(reopened.page)!.focus();
+    collapsed(reopened.page)!.click();
+    await waitForSolid(() => expect(expanded(reopened.page)).toBe(document.activeElement));
+  });
+
   it.each(["system.info", "node.list"])(
     "shows the device inventory while %s is pending",
     async (method) => {
