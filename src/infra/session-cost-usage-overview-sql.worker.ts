@@ -9,6 +9,7 @@ import {
   encodeSqliteStringSet,
   executeSqliteQuerySync,
   getNodeSqliteKysely,
+  sqliteStringSet,
   sqliteStringSetEntries,
 } from "./kysely-sync.js";
 import {
@@ -482,7 +483,8 @@ UNION ALL SELECT ${columns({
     rest: sql`0 AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, 0 AS stale, ps.updated_at AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
   })} FROM ps LEFT JOIN bound ON 1
   WHERE bound.metric IS NULL OR ${pageMetric} ${pageBeyond} bound.metric
-    OR (${pageMetric} = bound.metric AND ps.updated_at ${pageThrough} bound.updated_at)`;
+    OR (${pageMetric} = bound.metric AND ps.updated_at ${pageThrough} bound.updated_at)
+    OR ps.session_key IN ${sqliteStringSet(params.page.selected)}`;
   const rows = run(report);
   const totalsOf = (row: ReportRow): UsageTotalsColumns => {
     // SAFETY: every TOTAL_COLUMNS key is assigned below before the record is read.
@@ -576,6 +578,8 @@ export type UsageOverviewSqlPageOrder = {
   size: number;
   sort: "recent" | "tokens" | "cost" | "messages" | "errors";
   ascending: boolean;
+  /** Session keys the request selects; their rows return wherever they sort. */
+  selected: string[];
 };
 
 type UsageOverviewSqlPageRow = {

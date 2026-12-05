@@ -207,7 +207,7 @@ export const usageHandlers: GatewayRequestHandlers = {
     const groupingMode: UsageGroupingMode =
       p.groupBy === "family" || p.includeHistorical === true ? "family" : "instance";
     // The overview of everything the operator may see sums its population in SQL and reads
-    // rows only for the table page; filters keep per-session rows.
+    // rows only for the table page and the selected sessions; filters keep per-session rows.
     const sqlOverview: UsageOverviewSqlPageOrder | undefined =
       p.projection === "overview" &&
       groupingMode === "instance" &&
@@ -217,12 +217,12 @@ export const usageHandlers: GatewayRequestHandlers = {
       !p.query?.trim() &&
       !p.selectedDays?.length &&
       !p.selectedHours?.length &&
-      !p.selectedSessions?.length &&
       p.recentKeys === undefined
         ? {
             size: Math.max(0, p.offset ?? 0) + limit,
             sort: p.sort ?? "recent",
             ascending: p.sortDirection === "asc",
+            selected: p.selectedSessions ?? [],
           }
         : undefined;
 

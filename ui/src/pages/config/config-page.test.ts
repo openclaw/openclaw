@@ -47,6 +47,7 @@ beforeAll(() =>
     preloadConfigPage("notifications"),
     preloadConfigPage("advanced"),
     preloadConfigPage("security"),
+    preloadConfigPage("talk"),
   ]),
 );
 

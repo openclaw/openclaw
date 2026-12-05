@@ -18,7 +18,9 @@ openclaw update status
 The next version is prepared beside the serving installation, not over it.
 Git installs build a detached worktree. For package installs under Node, npm
 installs the downloaded package into a private staging directory, preserving
-the dependencies bundled in the release.
+the dependencies bundled in the release. Before staging, the updater checks for
+npm beside the Node.js executable it will use. If that npm is missing, install
+it at the path shown and retry. An npm on your shell’s `PATH` does not replace it.
 For a Git release, local-change checks apply to the selected release worktree.
 Changes in its shared repository's original checkout stay untouched.
 An updater running from another worktree keeps the selected release as the
