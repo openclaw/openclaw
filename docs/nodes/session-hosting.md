@@ -58,6 +58,8 @@ verified with the artifact, and cold workers complete admission before loading
 the turn runtime. Installation belongs to the session request and receives its
 cancellation signal.
 
+If the node reaches the Gateway through an HTTP or HTTPS forward proxy, native worker processes use the node’s route for their Gateway WebSocket. Proxy credentials stay on the node host. The node verifies the Gateway certificate or configured fingerprint before sending the worker upgrade. This does not proxy worker tools or change networking inside container-isolated workers.
+
 Once installed, persistent nodes retain one current worker artifact per Gateway
 namespace, even with no sessions. Prefetched archives use the same bounded retention.
 Older builds remain only while a live or recoverable placement needs them;
