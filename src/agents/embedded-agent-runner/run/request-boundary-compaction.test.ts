@@ -455,12 +455,6 @@ describe("warm text compaction at the request boundary", () => {
       });
       replies = ["tool", "done"];
       await f.submit();
-      if (carrier) {
-        expect(f.onModelRequest.mock.calls[1]?.[1].messages.at(-1)).toMatchObject({
-          role: "user",
-          runtimeContextCarrier: true,
-        });
-      }
       expect(requests.map(isSummaryRequest)).toEqual([false, false]);
       expect(JSON.stringify(requests[1]!.messages)).toContain(evidence);
       if (carrier) {

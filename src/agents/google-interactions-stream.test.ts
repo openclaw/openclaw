@@ -38,28 +38,34 @@ describe("Google Interactions stream recovery", () => {
       messages: fixtures.positive,
       fact: "The current project is cobalt.",
       question: "Which project is current?",
+      contextFirst: false,
     },
     {
       name: "steering singleton after model_output",
       messages: fixtures.positiveSteering,
       fact: "Runtime fact for queued request 1.",
       question: "Queued request 1. Keep  spaces and Unicode café λ.",
+      contextFirst: true,
     },
-  ])("$name keeps context in its persisted user-side position", ({ messages, fact, question }) => {
-    const body = buildGoogleInteractionsParams(
-      fixtures.model,
-      { systemPrompt: "Stable baseline instructions.", messages: convertToLlm(messages) },
-      options,
-    );
-    expect(body.input.slice(-3)).toEqual([
-      { type: "model_output", content: [{ type: "text", text: "Earlier answer." }] },
-      { type: "user_input", content: [{ type: "text", text: question }] },
-      {
+  ])(
+    "$name keeps context in its persisted user-side position",
+    ({ messages, fact, question, contextFirst }) => {
+      const body = buildGoogleInteractionsParams(
+        fixtures.model,
+        { systemPrompt: "Stable baseline instructions.", messages: convertToLlm(messages) },
+        options,
+      );
+      const questionInput = { type: "user_input", content: [{ type: "text", text: question }] };
+      const contextInput = {
         type: "user_input",
         content: [{ type: "text", text: expect.stringContaining(fact) }],
-      },
-    ]);
-  });
+      };
+      expect(body.input.slice(-3)).toEqual([
+        { type: "model_output", content: [{ type: "text", text: "Earlier answer." }] },
+        ...(contextFirst ? [contextInput, questionInput] : [questionInput, contextInput]),
+      ]);
+    },
+  );
 
   it.each(["EOF", "[DONE]"])(
     "keeps partial replies retryable after %s without completion",

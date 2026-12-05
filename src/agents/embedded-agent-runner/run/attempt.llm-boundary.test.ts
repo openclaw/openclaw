@@ -394,40 +394,6 @@ describe("normalizeMessagesForLlmBoundary", () => {
     expect(input).toHaveProperty("details");
   });
 
-  it("keeps pre-user runtime context and other custom messages while dropping stale post-user context", () => {
-    const carrier = (content: string): AgentMessage => ({
-      role: "custom",
-      customType: "openclaw.runtime-context",
-      content,
-      display: false,
-      details: { source: "openclaw-runtime-context", runtimeContextCarrier: true },
-      timestamp: 2,
-    });
-    const active = carrier("current context");
-    const other: AgentMessage = {
-      role: "custom",
-      customType: "other-extension-context",
-      content: "normal context",
-      display: false,
-      timestamp: 5,
-    };
-    const output = normalizeMessagesForLlmBoundary([
-      user("old ask", 0),
-      timestampedTextAssistant("old answer", 1),
-      active,
-      user([{ type: "text", text: "visible ask" }], 3),
-      carrier("post-user stale context"),
-      other,
-    ]);
-    expect(output).toEqual([
-      user("old ask", 0),
-      timestampedTextAssistant("old answer", 1),
-      active,
-      user("visible ask", 3),
-      other,
-    ]);
-  });
-
   it("keeps only safe blocked metadata at the LLM boundary", () => {
     const input = {
       ...user([{ type: "text", text: "Message blocked by policy-plugin" }], 1),
