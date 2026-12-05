@@ -71,9 +71,12 @@ const cleanupWith = (...actions: Array<() => void>) => ({
   },
 });
 function rejectMarkedLegacyRegistration(legacy: AgentHarnessV2, native: AgentHarnessV3): void {
-  const markedRun = { ...native, runAttempt: legacy.runAttempt };
-  const markedClassify = { ...native, classify: legacy.classify };
-  const markedFinalize = { ...native, finalizeSettledTurn: legacy.finalizeSettledTurn };
+  const markedRun = { ...native, runAttempt: legacy.runAttempt.bind(legacy) };
+  const markedClassify = { ...native, classify: legacy.classify?.bind(legacy) };
+  const markedFinalize = {
+    ...native,
+    finalizeSettledTurn: legacy.finalizeSettledTurn?.bind(legacy),
+  };
   const markedLegacy = { ...legacy, attemptContractVersion: native.attemptContractVersion };
   // @ts-expect-error A predeclared marker cannot admit a narrow legacy run callback.
   registerAgentHarness(markedRun);
@@ -261,7 +264,7 @@ describe("agent harness runtime SDK facade", () => {
         runAttempt: async (params) => {
           expectTypeOf(params).toEqualTypeOf<AttemptV3>();
           // @ts-expect-error The actual callback cannot accept arbitrary properties.
-          params.unknownNativeAttemptField;
+          void params.unknownNativeAttemptField;
           throw new Error("type-only V3 attempt");
         },
         classify: (_result, params) => {
