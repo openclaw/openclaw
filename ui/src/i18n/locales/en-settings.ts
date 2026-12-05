@@ -1182,7 +1182,7 @@ const enSettings = {
       setupDescription:
         "Choose how to connect. Setup can also verify and select a model for this agent.",
       done: "Provider credentials saved.",
-      statusRefreshFailed: "Sign-in saved, but refreshing status failed. Retry",
+      statusRefreshFailed: "Couldn’t refresh provider status. Select Retry to check again.",
       startChat: "Start a new chat with {model}",
       modelReady: "{model} is ready for your agent.",
       missingSelection:
