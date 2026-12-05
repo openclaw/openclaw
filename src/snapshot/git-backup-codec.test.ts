@@ -3,6 +3,7 @@ import path from "node:path";
 import type { SQLInputValue } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createSessionTranscriptFtsInserter } from "../config/sessions/session-transcript-fts.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { ensureOpenClawAgentSchema } from "../state/openclaw-agent-db-schema.js";
 import { dumpGitBackupDatabase, restoreGitBackupDirectory } from "./git-backup-codec.js";
@@ -63,16 +64,19 @@ it("restores an agent Git backup without restoring derived CJK postings", async 
   const identity = { role: "agent", agentId: "main" } as const;
   withDatabase(sourcePath, (source) => {
     ensureOpenClawAgentSchema(source, "main", sourcePath, OPENCLAW_AGENT_SCHEMA_VERSION);
+    createSessionTranscriptFtsInserter(
+      source,
+      "snapshot-search",
+    )([{ messageId: "m", text: "前東京後", role: "user", timestamp: 1 }]);
     expect(
-      source
-        .prepare("SELECT name FROM sqlite_schema WHERE name = ?")
-        .get("session_transcript_fts_cjk_postings"),
-    ).toBeDefined();
+      source.prepare("SELECT count(*) AS n FROM session_transcript_fts_cjk_postings").get()?.n,
+    ).toBeGreaterThan(0);
   });
-  await dump(identity);
+  const manifest = await dump(identity);
+  expect(manifest.tables).not.toHaveProperty("session_transcript_fts_cjk_postings");
   await restore(identity);
   expectDatabaseRows(targetPath, {
-    "SELECT name FROM sqlite_schema WHERE name GLOB '*cjk*'": [],
+    "SELECT count(*) n FROM session_transcript_fts_cjk_postings": [{ n: 0 }],
     "PRAGMA integrity_check": [{ integrity_check: "ok" }],
   });
 });

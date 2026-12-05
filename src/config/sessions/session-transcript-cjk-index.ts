@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { sql, type Kysely, type ColumnType, type Expression } from "kysely";
+import { sql, type Kysely, type Expression } from "kysely";
 import { jsonArrayElements } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
@@ -10,11 +10,11 @@ import {
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { TRANSCRIPT_CJK_POSTINGS } from "../../state/openclaw-agent-search-schema.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { TRANSCRIPT_CJK_RUN } from "./session-transcript-search-policy.js";
 
 export type CjkDatabase = DB & {
   session_transcript_fts: DB["session_transcript_fts"] & { rowid: number };
-  session_transcript_fts_cjk_postings: { gram: number; id: ColumnType<number, bigint, never> };
 };
 
 // The checkpoint is outside both gram ranges. Each pair is an exact integer
@@ -124,7 +124,7 @@ export function indexTranscriptCjkRows(
 
 /** Publish at most one bounded keyset page with its checkpoint in the maintenance transaction. */
 export function maintainTranscriptCjkIndex(db: EngineConnection, readinessOnly: boolean): boolean {
-  if (isPostgresSqlConnection(db)) {
+  if (isPostgresSqlConnection(db) || !tableExists(db, TRANSCRIPT_CJK_POSTINGS)) {
     return false;
   }
   // Preflight needs only the first pending identity, never its potentially large FTS text.

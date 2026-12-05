@@ -29,6 +29,7 @@ export const AGENT_SCHEMA_COMPATIBILITY = {
   allowCompatibleAdditiveColumns: true,
   allowedMissingTables: [
     "session_reactions",
+    "session_transcript_fts_cjk_postings",
     "memory_entry_origins",
     "memory_session_tombstones",
     MEMORY_INDEX_CHUNK_PROVENANCE_TABLE,

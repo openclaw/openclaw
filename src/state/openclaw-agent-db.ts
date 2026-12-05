@@ -124,6 +124,7 @@ import {
 } from "./openclaw-agent-db-validation-cache.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 import { registerOpenClawAgentWalMaintenance } from "./openclaw-agent-db.wal.js";
+import { ensureTranscriptCjkIndex } from "./openclaw-agent-transcript-fts-schema.js";
 import {
   clearOpenClawDatabaseQuarantine,
   readOpenClawDatabaseQuarantineFailure,
@@ -479,6 +480,9 @@ function* openOpenClawAgentDatabaseSteps(
             false,
             integrityCheck,
           );
+        }
+        if (ensureTranscriptCjkIndex(db)) {
+          reusedSchema = false;
         }
         finishPhase("schema");
         selected = openAgentEngineStore(db, agentId, pathname);

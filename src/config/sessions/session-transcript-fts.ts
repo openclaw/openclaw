@@ -13,7 +13,11 @@ import {
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
-import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
+import {
+  agentTranscriptSearchSchema,
+  TRANSCRIPT_CJK_POSTINGS,
+} from "../../state/openclaw-agent-search-schema.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { indexTranscriptCjkRows } from "./session-transcript-cjk-index.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "./transcript-payload.js";
 
@@ -263,10 +267,15 @@ export function createSessionTranscriptFtsInserter(
         );
       },
     );
+    // Offline ports also rebuild the word index against historical SQLite descriptors.
+    const indexCjk = tableExists(db, TRANSCRIPT_CJK_POSTINGS);
     return (entries: readonly TranscriptFtsEntry[]) => {
       const { insertId } = insertIdentities(entries);
       if (insertId !== undefined) {
         insertContent(entries);
+        if (!indexCjk) {
+          return;
+        }
         const first = insertId - BigInt(entries.length - 1);
         indexTranscriptCjkRows(
           db,

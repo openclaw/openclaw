@@ -73,6 +73,7 @@
 - column `session_transcript_fts.timestamp`: Parent table omitted; pendingCapability: search. Source: ``
 - column `session_transcript_fts.session_transcript_fts`: Parent table omitted; pendingCapability: search. Source: ``
 - column `session_transcript_fts.rank`: Parent table omitted; pendingCapability: search. Source: ``
+- sqliteSearchProjection `session_transcript_fts_cjk_postings.session_transcript_fts_cjk_postings`: SQLite-only derived transcript search postings. Source: `CREATE TABLE session_transcript_fts_cjk_postings (   gram INTEGER NOT NULL,   id INTEGER NOT NULL REFERENCES session_transcript_fts_rows(id) ON DELETE CASCADE,   PRIMARY KEY (gram, id),   UNIQUE (id, gram) ) STRICT, WITHOUT ROWID`
 - internalTable `session_transcript_fts_config.session_transcript_fts_config`: SQLite-owned storage is not translated; pendingCapability: search. Source: `CREATE TABLE 'session_transcript_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID`
 - column `session_transcript_fts_config.k`: Parent table omitted; pendingCapability: search. Source: ``
 - column `session_transcript_fts_config.v`: Parent table omitted; pendingCapability: search. Source: ``

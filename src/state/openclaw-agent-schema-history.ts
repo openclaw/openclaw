@@ -328,10 +328,12 @@ function withLegacyAgentWriteLayout(schema: string): string {
     );
 }
 
+// CJK postings are a SQLite-only additive companion on current v45; shipped historical
+// schemas predate both the companion and the archive-undo marker.
 const AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO = OPENCLAW_AGENT_SCHEMA_SQL.replace(
-  ",\n  archive_undo_marker TEXT\n",
-  "\n",
-);
+  `\n${extractSqliteTableSchema(OPENCLAW_AGENT_SCHEMA_SQL, "session_transcript_fts_cjk_postings")}\n`,
+  "",
+).replace(",\n  archive_undo_marker TEXT\n", "\n");
 const AGENT_SCHEMA_BEFORE_MEMBER_ACCESS = withoutAgentMemberAccess(
   AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO,
 );

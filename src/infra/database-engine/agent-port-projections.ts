@@ -21,7 +21,6 @@ export const AGENT_PORT_PROJECTION_TABLES = [
   "session_transcript_active_event_facts",
   "session_transcript_fts_rows",
   "session_transcript_fts",
-  "session_transcript_fts_cjk_postings",
   "standing_intents_fts",
   // Keep chunk vectors and their identity in the verified copy, even when the cache evicted them.
   ...MEMORY_INDEX_DERIVED_TABLES.filter(

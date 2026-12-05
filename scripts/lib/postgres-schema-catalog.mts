@@ -935,9 +935,22 @@ function mapTable(ctx: Context, row: Row): void {
   }
 }
 
-export function catalog(db: DatabaseSync, schema: string): Catalog {
+export function catalog(db: DatabaseSync, schema: string, sqliteSearchTable?: string): Catalog {
   const ctx = createContext(db, schema);
   for (const row of ctx.rows.filter((item) => item.type === "table")) {
+    if (sqliteSearchTable !== undefined && row.name === sqliteSearchTable) {
+      // The agent's companion belongs to SQLite FTS; it is rebuilt at a SQLite destination.
+      // Record the physical source definition without adding it to PostgreSQL's sealed catalog.
+      ctx.record(
+        "sqliteSearchProjection",
+        sqliteSearchTable,
+        sqliteSearchTable,
+        String(row.sql),
+        null,
+        "SQLite-only derived transcript search postings",
+      );
+      continue;
+    }
     mapTable(ctx, row);
   }
   reportNonTableObjects(ctx);

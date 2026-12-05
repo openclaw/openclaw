@@ -27,8 +27,6 @@ import {
 import { hasAgentDatabaseApplicationSchema } from "./openclaw-agent-db-schema-read.js";
 import { setOpenClawAgentDatabaseValidation } from "./openclaw-agent-db-validation-cache.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
-import { TRANSCRIPT_CJK_POSTINGS } from "./openclaw-agent-search-schema.js";
-import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db.js";
 import { resolveSchemaMigrationIntegrityCheck } from "./schema-migration-backup-scope.js";
 
@@ -82,7 +80,7 @@ export function* agentDatabaseIntegrityBeforeMutationSteps(
     if (diagnostics) {
       diagnostics.integrityGateOutcome = "cached";
     }
-    return !tableExists(database, TRANSCRIPT_CJK_POSTINGS);
+    return false;
   }
   setSqliteBusyTimeout(database, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
   const userVersion =
@@ -163,11 +161,5 @@ export function* agentDatabaseIntegrityBeforeMutationSteps(
     // Pending migrations cannot inherit an earlier runtime verification.
     yield* sqliteIntegrityCheckSteps(database, pathname, diagnostics, integrity);
   }
-  // A missing optional search projection needs writable setup, not a new integrity check
-  // or a refusal to read or export the old store.
-  return (
-    hasPendingCurrentVersionMigration ||
-    (userVersion >= OPENCLAW_AGENT_SCHEMA_VERSION &&
-      !tableExists(database, TRANSCRIPT_CJK_POSTINGS))
-  );
+  return hasPendingCurrentVersionMigration;
 }

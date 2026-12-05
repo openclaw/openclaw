@@ -944,3 +944,10 @@ CREATE TABLE IF NOT EXISTS session_input_completions (
 
 CREATE INDEX IF NOT EXISTS idx_agent_session_input_completions_session_key
   ON session_input_completions(session_key);
+
+CREATE TABLE IF NOT EXISTS session_transcript_fts_cjk_postings (
+  gram INTEGER NOT NULL,
+  id INTEGER NOT NULL REFERENCES session_transcript_fts_rows(id) ON DELETE CASCADE,
+  PRIMARY KEY (gram, id),
+  UNIQUE (id, gram)
+) STRICT, WITHOUT ROWID;

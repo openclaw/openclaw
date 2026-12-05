@@ -358,6 +358,14 @@ schema version is unchanged.
 
 Matching numeric versions are necessary but not sufficient. A release can add a lazy or startup-repairable table, column, index, or trigger without advancing `user_version`, so two databases at the same version can still have different shapes. OpenClaw validates the required table definitions, constraints, indexes, triggers, virtual tables, and table options owned by the running release.
 
+The SQLite CJK search index is an additive, derived table in the current agent
+schema (45). Fresh stores have it; writable startup prepares it for compatible
+stores that do not. A read-only search does not create it. Until its backfill
+catches up, search keeps the previous word-first results. Git backups omit the
+postings: restore can create an empty table from the current schema, and older
+codecs can leave it absent. Neither changes the stored transcript or reader
+floor. PostgreSQL keeps its own search catalog and does not store these postings.
+
 The per-agent companion table `session_reactions` stores message reaction rows
 at the same schema version. The shared database-open additive schema installs it on
 existing databases without changing `user_version`; older readers ignore the

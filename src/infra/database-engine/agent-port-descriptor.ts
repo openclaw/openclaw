@@ -58,7 +58,11 @@ import {
 } from "../../state/openclaw-agent-pending-input-endings-schema.js";
 import { withoutAgentPostgresArchiveUndo } from "../../state/openclaw-agent-postgres-migrations.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
-import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
+import {
+  agentTranscriptSearchSchema,
+  TRANSCRIPT_CJK_POSTINGS,
+  TRANSCRIPT_CJK_POSTINGS_SINCE,
+} from "../../state/openclaw-agent-search-schema.js";
 import {
   AGENT_TOOL_USAGE_SCHEMA_VERSION,
   withoutAgentPostgresToolUsage,
@@ -278,6 +282,10 @@ export async function loadAgentPortDescriptor(
       checks.value = 0;
     }
   }
+  const sqliteTables = metadata.sqliteTables.filter(
+    ({ name }) =>
+      name !== TRANSCRIPT_CJK_POSTINGS || sourceVersion >= TRANSCRIPT_CJK_POSTINGS_SINCE,
+  );
   const columns = catalog.filter(isColumn);
   const keys = catalog.filter(
     (fact): fact is typeof fact & { value: string[] } => fact.kind === "primaryKey",
@@ -304,7 +312,7 @@ export async function loadAgentPortDescriptor(
             .map((fact) => ({ name: fact.value.name, type: fact.value.type })),
           pk: keys.find((fact) => fact.table === name)?.value ?? [],
         })),
-      ...metadata.sqliteTables,
+      ...sqliteTables,
     ],
     triggers: metadata.triggers.map(({ name, table, range }) => ({
       name,
@@ -352,7 +360,7 @@ export async function loadAgentPortDescriptor(
       {
         tables: [
           ...AGENT_PORT_PROJECTION_TABLES,
-          ...metadata.sqliteTables.map((table) => table.name),
+          ...sqliteTables.map((table) => table.name),
           ...AGENT_PORT_PROJECTION_TABLES.flatMap((name) =>
             // FTS5 and the single-column sqlite-vec accelerator own these auxiliary tables.
             [

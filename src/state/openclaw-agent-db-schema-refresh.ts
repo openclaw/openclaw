@@ -29,6 +29,7 @@ import {
   invalidateOpenClawAgentDatabaseValidation,
   setOpenClawAgentDatabaseValidation,
 } from "./openclaw-agent-db-validation-cache.js";
+import { ensureTranscriptCjkIndex } from "./openclaw-agent-transcript-fts-schema.js";
 
 /** Re-admit the retained connection without replacing its native generation or lease. */
 export function refreshOpenClawAgentDatabaseSchema(
@@ -73,6 +74,7 @@ export function refreshOpenClawAgentDatabaseSchema(
     if (convergence) {
       ensureOpenClawAgentSchema(db, agentId, pathname);
     }
+    ensureTranscriptCjkIndex(db);
     // Integrity admission or same-version repair already checked the runtime schema.
     const checkedSchema = runSqliteSchemaReadSnapshotSync(db, () => {
       admitSqliteSchema(db);

@@ -244,6 +244,24 @@
   ],
   "sqliteTables": [
     {
+      "name": "session_transcript_fts_cjk_postings",
+      "columns": [
+        {
+          "name": "gram",
+          "type": "INTEGER"
+        },
+        {
+          "name": "id",
+          "type": "INTEGER"
+        }
+      ],
+      "pk": [
+        "gram",
+        "id"
+      ],
+      "identities": []
+    },
+    {
       "name": "session_transcript_fts_content",
       "columns": [
         {
