@@ -732,6 +732,7 @@ describe("qa suite runtime agent session helpers", () => {
       state,
       api: {
         ...sessionApi,
+        startAgentRun: async () => ({ runId: "seeded-run" }),
         fs,
         path,
         transport,
