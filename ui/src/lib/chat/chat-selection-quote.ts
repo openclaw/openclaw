@@ -1,4 +1,4 @@
-import { escapeMarkdownText } from "../../../../src/shared/text/escape-markdown.ts";
+import { escapeControlUiMarkdownText } from "../../components/markdown-text.ts";
 import type { ChatSelectionAnnotation } from "./chat-types.ts";
 
 /** Quotes a transcript selection, followed by its comment, as message text. */
@@ -18,7 +18,7 @@ export function formatChatSelectionQuote(annotation: ChatSelectionAnnotation): s
         return `>     ${line.slice(indent[0].length)}`;
       }
       paragraph = true;
-      return `> ${escapeMarkdownText(line, { escapeMathDelimiters: true })}`;
+      return `> ${escapeControlUiMarkdownText(line)}`;
     })
     .join("\n");
   const comment = annotation.comment.trim();
