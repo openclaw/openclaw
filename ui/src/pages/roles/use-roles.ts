@@ -1,9 +1,10 @@
-import { action, createMemo, createOptimistic, createSignal, mapArray, onSettled } from "solid-js";
+import { action, createMemo, createOptimistic, createSignal, onSettled } from "solid-js";
 import {
   GATEWAY_OWNER_PROFILE_ID,
   type UserProfile,
 } from "../../../../packages/gateway-protocol/src/schema/users.js";
 import { resolveEditableSnapshotConfig } from "../../lib/config/config-state-model.ts";
+import { SettingsDrafts } from "../../lib/config/settings-drafts.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
@@ -73,25 +74,11 @@ export function useRoles() {
     void gateway.snapshot;
     return lifetime;
   });
-  const config = createMemo(() =>
-    resolveEditableSnapshotConfig(runtime.read().state.configSnapshot),
-  );
-  const catalog = createMemo(() => readRoleCatalog(config()));
   const presentation = createMemo(() => {
     const retired = presentationLifetime().promise;
     const [saving, setSaving] = createOptimistic(false);
-    // A role owns its draft while it is in this catalog, even when the list is showing.
-    const editors = mapArray(
-      () => catalog().roles,
-      (role) => ({
-        role,
-        draft: createSignal<{ base: RoleDefinition; value: RoleDefinition } | null>(null, {
-          ownedWrite: true,
-        }),
-      }),
-      { keyed: (role) => role.name },
-    );
-    return { retired, saving, setSaving, editors };
+    const drafts = new SettingsDrafts<RoleDefinition>(() => setRevision((value) => value + 1));
+    return { retired, saving, setSaving, drafts };
   });
   const present = action(function* (
     current: ReturnType<typeof presentation>,
@@ -104,6 +91,10 @@ export function useRoles() {
   });
   const busy = () => presentation().saving() || state().busy;
   const canAdmin = () => canCallGatewayMethod(gateway.snapshot, "config.patch", "operator.admin");
+  const config = createMemo(() =>
+    resolveEditableSnapshotConfig(runtime.read().state.configSnapshot),
+  );
+  const catalog = createMemo(() => readRoleCatalog(config()));
   const profiles = createMemo<readonly RoleProfile[]>(
     // Roles never apply to the gateway owner, so it is not someone to show or assign here.
     () =>
@@ -142,10 +133,10 @@ export function useRoles() {
     loadError: () =>
       runtime.read().state.configSnapshot ? null : (runtime.read().state.lastError ?? null),
     catalog,
-    editorFor: (name: string) =>
-      presentation()
-        .editors()
-        .find((entry) => entry.role().name === name),
+    get drafts() {
+      revision();
+      return presentation().drafts;
+    },
     profiles,
     people,
     peopleLoaded: () => Boolean(directory.read().result),

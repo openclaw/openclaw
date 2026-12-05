@@ -236,6 +236,7 @@ suite.define(() => {
       await access.selectOption("view");
       await page.getByRole("region", { name: "Unsaved changes" }).waitFor();
       await page.goBack();
+      await collaborator.getByText("Unsaved changes", { exact: true }).waitFor();
       await page
         .locator(".settings-row--nav")
         .filter({ hasText: /^operator/ })
@@ -250,6 +251,10 @@ suite.define(() => {
       await collaborator.click();
       await page.getByRole("region", { name: "Unsaved changes" }).waitFor();
       expect(await access.inputValue()).toBe("view");
+      await page.getByRole("button", { name: "Discard", exact: true }).click();
+      await page.goBack();
+      await collaborator.waitFor();
+      expect(await collaborator.getByText("Unsaved changes").count()).toBe(0);
     });
   });
 

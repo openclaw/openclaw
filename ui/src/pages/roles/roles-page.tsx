@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Match, onSettled, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import {
   RetryAction,
@@ -37,6 +37,8 @@ export function RolesPage() {
       search: name ? "?" + new URLSearchParams({ role: name }).toString() : "",
     });
   };
+  const definition = () =>
+    roles.catalog().roles.find((role) => role.name === selected())?.definition;
   return (
     <SettingsPage>
       <Show when={!selected()}>
@@ -63,16 +65,22 @@ export function RolesPage() {
               </InlineAlert>
             )}
           </Match>
-          <Match when={roles.editorFor(selected())} keyed>
-            {(editor) => (
-              <RoleEditor
-                roles={roles}
-                editor={editor}
-                onBack={() => open("")}
-                onDuplicate={() => setDialog({ kind: "duplicate", role: selected() })}
-                onAssign={() => setDialog({ kind: "assign", role: selected() })}
-                onDelete={() => setDialog({ kind: "delete", role: selected() })}
-              />
+          <Match when={selected() ? definition() : undefined}>
+            {(current) => (
+              // Keep each editor bound to the role its pending actions were opened for.
+              <For each={[selected()]}>
+                {(name) => (
+                  <RoleEditor
+                    roles={roles}
+                    name={name}
+                    definition={current()}
+                    onBack={() => open("")}
+                    onDuplicate={() => setDialog({ kind: "duplicate", role: selected() })}
+                    onAssign={() => setDialog({ kind: "assign", role: selected() })}
+                    onDelete={() => setDialog({ kind: "delete", role: selected() })}
+                  />
+                )}
+              </For>
             )}
           </Match>
           <Match when={true}>

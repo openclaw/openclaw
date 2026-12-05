@@ -1,5 +1,4 @@
 import { createMemo, For, Show } from "solid-js";
-import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -12,6 +11,7 @@ import {
   SettingsSegmented,
   SettingsToggleRow,
 } from "../../components/solid/settings-ui.tsx";
+import { settingsDraftFor } from "../../lib/config/settings-drafts.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -75,7 +75,8 @@ function toggle(list: readonly string[], id: string, on: boolean) {
 
 export function RoleEditor(props: {
   roles: RolesState;
-  editor: NonNullable<ReturnType<RolesState["editorFor"]>>;
+  name: string;
+  definition: RoleDefinition;
   onBack: () => void;
   onDuplicate: () => void;
   onAssign: () => void;
@@ -90,32 +91,25 @@ export function RoleEditor(props: {
   };
   // Untouched, the editor shows the Gateway's definition. The first edit copies it as the base
   // that Save checks the Gateway still holds.
-  const {
-    role,
-    draft: [draft, setDraft],
-  } = props.editor;
-  const view = () => draft()?.value ?? role().definition;
+  const draft = () => settingsDraftFor(props.roles.drafts.edits, props.name);
+  const base = () => settingsDraftFor(props.roles.drafts.bases, props.name);
+  const view = () => draft() ?? props.definition;
   const edit = (change: (role: RoleDefinition) => void) => {
-    setDraft((previous) => {
-      const base = previous?.base ?? structuredClone(role().definition);
-      const value = structuredClone(previous?.value ?? base);
-      change(value);
-      return { base, value };
-    });
+    const from = base() ?? structuredClone(props.definition);
+    const next = structuredClone(view());
+    change(next);
+    if (sameDefinition(normalizeRoleDefinition(next), from)) {
+      props.roles.drafts.replace(props.name);
+    } else {
+      props.roles.drafts.replace(props.name, next, from);
+    }
   };
-  const dirty = createMemo(() => {
-    const current = draft();
-    return (
-      current !== null && !sameDefinition(normalizeRoleDefinition(current.value), current.base)
-    );
-  });
-  const changedElsewhere = createMemo(() => {
-    const current = draft();
-    return current !== null && !sameDefinition(role().definition, current.base);
-  });
+  const changedElsewhere = createMemo(
+    () => base() !== undefined && !sameDefinition(props.definition, base()),
+  );
   const issues = createMemo(() => roleIssues(view()));
-  const people = () => props.roles.people().get(role().name) ?? [];
-  const isDefault = () => props.roles.catalog().defaultRole === role().name;
+  const people = () => props.roles.people().get(props.name) ?? [];
+  const isDefault = () => props.roles.catalog().defaultRole === props.name;
   const editable = () => props.roles.editable();
   const tools = () => participantTools(view());
   const reconnectMessage = () =>
@@ -125,19 +119,20 @@ export function RoleEditor(props: {
         ? t("rolesPage.unsavedReconnectOne")
         : t("rolesPage.unsavedReconnect", { count: String(people().length) });
   const discard = () => {
-    setDraft(null);
+    props.roles.drafts.replace(props.name);
     props.roles.clearMessages();
   };
   const save = async () => {
     const current = draft();
-    if (!current) {
+    const from = base();
+    if (!current || !from) {
       return;
     }
-    const name = role().name;
-    const next = normalizeRoleDefinition(current.value);
+    const name = props.name;
+    const next = normalizeRoleDefinition(current);
     if (
       await props.roles.patch(
-        (config) => buildRoleEdit(config, name, current.base, next),
+        (config) => buildRoleEdit(config, name, from, next),
         "Edit role " + name,
         t("rolesPage.saved"),
       )
@@ -145,29 +140,15 @@ export function RoleEditor(props: {
       discard();
     }
   };
-  const back = async () => {
-    if (
-      !dirty() ||
-      (await showConfirmDialog({
-        title: t("rolesPage.unsaved"),
-        message: t("rolesPage.discardConfirm"),
-        confirmLabel: t("rolesPage.discard"),
-        danger: true,
-      }))
-    ) {
-      setDraft(null);
-      props.onBack();
-    }
-  };
   return (
     <div class="roles-editor">
-      <button type="button" class="roles-back" onClick={() => void back()}>
+      <button type="button" class="roles-back" onClick={() => props.onBack()}>
         <Icon name="arrowLeft" /> {t("rolesPage.back")}
       </button>
       <SettingsPageHeader
         stacked
-        title={role().name}
-        subtitle={<RawId>{"gateway.roles.definitions." + role().name}</RawId>}
+        title={props.name}
+        subtitle={<RawId>{"gateway.roles.definitions." + props.name}</RawId>}
         actions={
           <>
             <button
@@ -189,7 +170,7 @@ export function RoleEditor(props: {
           </>
         }
       />
-      <Show when={changedElsewhere() && dirty()}>
+      <Show when={changedElsewhere()}>
         <InlineAlert
           tone="warning"
           action={
@@ -593,7 +574,7 @@ export function RoleEditor(props: {
           }
         />
       </SettingsSection>
-      <Show when={dirty()}>
+      <Show when={draft()}>
         <div class="roles-savebar" role="region" aria-label={t("rolesPage.unsaved")}>
           <div class="roles-savebar__text">
             <strong>{t("rolesPage.unsaved")}</strong>

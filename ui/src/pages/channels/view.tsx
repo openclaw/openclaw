@@ -20,6 +20,7 @@ import {
   type ChannelRead,
   type ChannelsState,
 } from "../../lib/channels/index.ts";
+import { settingsDraftFor } from "../../lib/config/settings-drafts.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import "../../components/modal-dialog.tsx";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -242,7 +243,7 @@ function ConnectedRow(params: { channelId: string; props: ChannelsProps }) {
   );
   const description = createMemo(() => {
     const issue = statusIssue() ? formatUiExternalText(statusIssue()?.message) : null;
-    if (params.props.configEdits[params.channelId]) {
+    if (settingsDraftFor(params.props.configEdits, params.channelId)) {
       // Unsaved edits never hide what is wrong with the channel.
       return issue
         ? t("channels.config.unsavedWithDetail", { detail: issue })
@@ -286,7 +287,7 @@ function AvailableRow(params: { channelId: string; props: ChannelsProps }) {
   const plugin = createMemo(() => resolveChannelPlugin(params.props, params.channelId));
   const label = createMemo(() => resolveChannelLabel(params.props, params.channelId));
   const description = createMemo(() =>
-    params.props.configEdits[params.channelId]
+    settingsDraftFor(params.props.configEdits, params.channelId)
       ? t("channels.config.unsaved")
       : (plugin()?.description ??
         resolveChannelDetailLabel(params.props, params.channelId) ??
