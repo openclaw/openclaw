@@ -3569,8 +3569,6 @@
 ["src/commands/model-picker.test.ts","../agents/auth-profiles.js","5f31e6850b4bef471e89ba78c2d9da8ffdad7375b2003da74519221a1dae06ec",1]
 ["src/commands/model-picker.test.ts","../agents/prepared-model-catalog.js","e02075a7719842ca583dc4b2e8250a2e3d388c8053ec7726ce6388330eab930a",1]
 ["src/commands/models/accounts.test.ts","../../infra/browser-open.js","2707e054cbc3bbf04c8f34ddf4a751d7ba67c1f1a8c68175e5cd832f75ba37b4",1]
-["src/commands/models/aliases.test.ts","../../config/config.js","b1c321e90bdc07bbfd52f75a479e0b7937eb2bd49de433c0b19e5efdbbbe857c",1]
-["src/commands/models/aliases.test.ts","./load-config.js","1379962b3ee320bcccdbfcc07451c7c133f734ef0b7826f5caf7d7d3a210ce0d",1]
 ["src/commands/models/aliases.test.ts","./model-selection.runtime.js","d4e97d7b8d131cc219e2a43577f0fb212ca314a38beaa294f7a59d43d149cb3d",1]
 ["src/commands/models/auth-activate.test.ts","../../gateway/call.js","4100c6124b85fef537dc8d5d1c1feea0a7f41f500e42812c84653d8d50ac587a",1]
 ["src/commands/models/auth-activate.test.ts","../../system-agent/setup-inference.js","5f129589523e3d8fadf9e28fbeb472b3f474667f947ea447d9c33047b5eec2ba",1]
