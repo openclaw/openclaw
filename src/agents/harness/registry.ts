@@ -17,6 +17,7 @@ import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-re
 import { AgentHarnessSessionCleanupError } from "./errors.js";
 import type { ReplyQueueInputAdapter } from "./host-private-capabilities.js";
 import type {
+  AgentHarness,
   AgentHarnessImplementation,
   AgentHarnessNativeCompaction,
   AgentHarnessRegistrationOptions,
@@ -46,6 +47,14 @@ function getAgentHarnesses() {
   return registry.agentHarnesses;
 }
 
+export function registerAgentHarness(
+  harness: AgentHarness,
+  options?: AgentHarnessRegistrationOptions & { ownerPluginId?: string },
+): void;
+export function registerAgentHarness(
+  harness: AgentHarnessImplementation,
+  options?: AgentHarnessRegistrationOptions & { ownerPluginId?: string },
+): void;
 export function registerAgentHarness(
   harness: AgentHarnessImplementation,
   options?: AgentHarnessRegistrationOptions & { ownerPluginId?: string },

@@ -160,6 +160,41 @@ declare const currentHarness: AgentHarnessV2;
 pluginApi.registerAgentHarness(legacyHarness);
 pluginApi.registerAgentHarness(currentHarness);
 
+// Unannotated inline callbacks retain the legacy context, not any or a union.
+pluginApi.registerAgentHarness({
+  id: "inline-harness-type-check",
+  label: "Inline harness type check",
+  supports: () => ({ supported: true }),
+  runAttempt: async (params) => {
+    type InferredAttempt = RequireTrue<Equal<typeof params, HarnessAttempt>>;
+    // @ts-expect-error Unrecognized fields must not be accepted through any.
+    params.unknownAttemptField;
+    // @ts-expect-error Thinking remains the declared finite level union.
+    params.thinkLevel = "unknown-thinking-level";
+    return legacyHarness.runAttempt(params);
+  },
+  classify: (_result, params) => {
+    type InferredClassification = RequireTrue<Equal<typeof params, HarnessAttempt>>;
+    // @ts-expect-error Classification retains the legacy attempt shape.
+    params.unknownClassificationField;
+    return undefined;
+  },
+  finalizeSettledTurn: async (params) => {
+    type LegacyFinalization = Parameters<NonNullable<AgentHarness["finalizeSettledTurn"]>>[0];
+    type InferredFinalization = RequireTrue<Equal<typeof params, LegacyFinalization>>;
+    // @ts-expect-error Finalization retains the declared attempt shape.
+    params.attempt.unknownFinalizationField;
+    return Promise.reject(new Error("compile-only finalization callback"));
+  },
+  runSideQuestion: async (params) => {
+    type LegacySideQuestion = Parameters<NonNullable<AgentHarness["runSideQuestion"]>>[0];
+    type InferredSideQuestion = RequireTrue<Equal<typeof params, LegacySideQuestion>>;
+    // @ts-expect-error Side questions retain their declared shape.
+    params.unknownSideQuestionField;
+    return { text: "compile-only side question" };
+  },
+});
+
 type PrivateQueueContextKeys =
   | "conversationDeliveryTarget"
   | "deliveryQueueStateContext"
