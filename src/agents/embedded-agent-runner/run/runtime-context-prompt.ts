@@ -1,5 +1,9 @@
 import { z } from "zod";
-import type { RuntimeContextDataRange, UserMessage } from "../../../llm/types.js";
+import {
+  setRuntimeContextDataRanges,
+  type RuntimeContextDataRange,
+  type UserMessage,
+} from "../../../llm/types.js";
 import {
   isOpenClawSystemUpdateMessage,
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
@@ -193,7 +197,7 @@ const systemUpdateDetailsSchema = z.object({
     .optional(),
 });
 
-/** Replay stored system updates with stable runtime-carrier or operator provenance. */
+/** Preserve shipped system-update rows as operator messages on every replay. */
 export function projectSystemUpdateMessage(message: AgentMessage): AgentMessage | undefined {
   if (message.role !== "custom" || !isOpenClawSystemUpdateMessage(message)) {
     return undefined;
@@ -202,20 +206,16 @@ export function projectSystemUpdateMessage(message: AgentMessage): AgentMessage 
   if (!details.success) {
     return undefined;
   }
-  const { kind, turnScoped } = details.data;
-  if (kind === "runtime-context") {
-    return {
-      ...message,
-      customType: OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
-      details: { source: "openclaw-runtime-context", runtimeContextCarrier: true },
-    };
-  }
+  const { kind, turnScoped, dataRanges } = details.data;
   const projected: UserMessage = {
     role: "user",
     content: message.content,
     timestamp: message.timestamp,
   };
   projected.operatorMessage = { turnScoped };
+  if (kind === "runtime-context" && dataRanges?.length) {
+    setRuntimeContextDataRanges(projected, dataRanges);
+  }
   return projected;
 }
 

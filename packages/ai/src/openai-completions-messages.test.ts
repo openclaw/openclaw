@@ -174,7 +174,7 @@ describe("convertMessages assistant text replay", () => {
     expect(normalizedToolResultId).toBe(prefix);
   });
 
-  it("keeps text result data boundaries and later cache opt-outs append-only", () => {
+  it("keeps text result data boundaries and later context append-only", () => {
     const output = 'first line\n"quoted" text\nlast line';
     const messages: Context["messages"] = [
       user("Check the forecast"),
@@ -209,7 +209,7 @@ describe("convertMessages assistant text replay", () => {
       { role: "developer", content: "OpenClaw runtime context:\nfresh context" },
       { role: "user", content: "Thanks" },
     ]);
-    expect(options.cacheOptOutIndexes).toEqual(new Set([prefix.length]));
+    expect(options.cacheOptOutIndexes).toEqual(new Set());
   });
 });
 
@@ -306,7 +306,7 @@ describe("convertMessages relocatable region", () => {
         wireUser([text("Image(s) from tool result #1 (read):"), wireImage, text("Runtime facts")]),
         { role: "developer", content: "OpenClaw runtime context:\nlater context" },
       ],
-      [],
+      [3],
     ],
     [
       "preserves mixed-media shipped carriers without excluding them from caching",

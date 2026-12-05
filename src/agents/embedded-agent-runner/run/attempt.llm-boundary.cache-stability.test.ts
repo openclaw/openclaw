@@ -154,6 +154,53 @@ describe("prompt-cache boundary regressions", () => {
   describe("in-history prompt updates", () => {
     registerParityHostLifecycle();
 
+    it("preserves saved native runtime updates before signed thinking", async () => {
+      const manager = SessionManager.inMemory();
+      const savedUpdate = buildSystemUpdateMessage("Saved runtime facts", "runtime-context", true);
+      const savedThinking = makeAgentAssistantMessage({
+        api: "anthropic-messages",
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        content: [
+          { type: "thinking", thinking: "Saved reasoning", thinkingSignature: "saved-signature" },
+          { type: "text", text: "Saved answer" },
+        ],
+      });
+      for (const message of [
+        user("Original question"),
+        savedUpdate,
+        savedThinking,
+        user("Continue"),
+      ]) {
+        manager.appendMessage(message);
+      }
+      const restored = await manager[sessionManagerReadInitialContext]();
+      const { payload } = await captureAnthropicRequest("transport", {
+        model: { id: "claude-opus-5-5" },
+        cacheRetention: "none",
+        context: {
+          systemPrompt: "Stable system prompt",
+          messages: convertToLlm(
+            normalizeMessagesForLlmBoundary(restored.messages, { ...options, sessionVersion: 4 }),
+          ),
+        },
+      });
+      expect(payload.messages).toEqual([
+        expect.objectContaining({ role: "user" }),
+        expect.objectContaining({
+          role: "system",
+          content: [{ type: "text", text: savedUpdate.content }],
+        }),
+        expect.objectContaining({
+          role: "assistant",
+          content: expect.arrayContaining([
+            { type: "thinking", thinking: "Saved reasoning", signature: "saved-signature" },
+          ]),
+        }),
+        expect.objectContaining({ role: "user" }),
+      ]);
+    });
+
     it.each(["anthropic-messages", "openai-responses"] as const)(
       "%s preserves the request prefix across fresh attempts and refreshed prompt sections",
       async (api) => {

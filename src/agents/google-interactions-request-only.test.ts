@@ -42,7 +42,7 @@ describe("Google Interactions request-only eligibility", () => {
       // Dispatched fallbacks append context without duplicating the committed user.
       const fallbackContext = expectDefined(
         projectSystemUpdateMessage(
-          buildSystemUpdateMessage("Current runtime context.", "runtime-context", true, "append"),
+          buildSystemUpdateMessage("Refreshed runtime context.", "runtime-context", true, "append"),
         ),
         "fallback context",
       );
@@ -57,19 +57,28 @@ describe("Google Interactions request-only eligibility", () => {
           { systemPrompt: "Stable instructions.", messages: convertToLlm(messages) },
           { maxTokens: 128, temperature: 0 },
         );
-      const positive = serialize([...history, currentUser, currentContext]);
-      const emptySuccessful = serialize([...history, currentUser, empty, fallbackContext]);
+      const positive = serialize([...history, currentUser, currentContext, fallbackContext]);
+      const emptySuccessful = serialize([
+        ...history,
+        currentUser,
+        currentContext,
+        empty,
+        fallbackContext,
+      ]);
       const emptyUnsuccessful = serialize([
         ...history,
         currentUser,
+        currentContext,
         { ...empty, stopReason },
         fallbackContext,
       ]);
 
       expect(JSON.stringify(emptySuccessful)).toBe(JSON.stringify(positive));
       expect(JSON.stringify(emptyUnsuccessful)).toBe(JSON.stringify(positive));
+      expect(JSON.stringify(positive)).toContain("Current runtime context.");
+      expect(JSON.stringify(positive)).toContain("Refreshed runtime context.");
       expect(positive.input.slice(-3).map((step) => step.type)).toEqual([
-        "model_output",
+        "user_input",
         "user_input",
         "user_input",
       ]);
