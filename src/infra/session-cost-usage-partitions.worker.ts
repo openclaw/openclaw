@@ -1,5 +1,5 @@
 import { isMainThread } from "node:worker_threads";
-import type { Generated } from "kysely";
+import type { ExpressionBuilder, Generated } from "kysely";
 import { sql } from "kysely";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
@@ -30,6 +30,7 @@ import {
   usageCostRollupFactColumns,
 } from "./session-cost-usage-rollup-codec.js";
 import {
+  MESSAGE_COLUMNS,
   TOTAL_COLUMNS,
   UNTIMESTAMPED_USAGE_QUARTER,
   type SessionUsageRows,
@@ -40,7 +41,7 @@ import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection
 type CacheDatabase = Pick<DB, "cache_entries">;
 type Owned<T> = T & { source_id: number };
 /** First-use SQLite tables outside the generated agent schema (`ensureSessionUsageTables`). */
-type UsageTablesDatabase = CacheDatabase & {
+export type UsageTablesDatabase = CacheDatabase & {
   session_usage_sources: {
     source_id: Generated<number>;
     rollup_key: string;
@@ -209,7 +210,7 @@ export function writeSessionUsageRowsInDatabase(
 }
 
 /** Whether this store holds report usage rows yet (SQLite, after the first usage write). */
-function hasSessionUsageTables(db: EngineConnection): boolean {
+export function hasSessionUsageTables(db: EngineConnection): boolean {
   return (
     !isPostgresSqlConnection(db) && SESSION_USAGE_TABLES.every((table) => tableExists(db, table))
   );
@@ -348,6 +349,111 @@ export function readSessionUsageSourceStatesInDatabase(
     mutationMs: row.mutation_ms,
     state: states[row.state]!,
   }));
+}
+
+/** Report rows summed for one fold: quarter rows with their models and tools. */
+export type SessionUsageGroupedRows = {
+  quarters: Array<SessionUsageRows["quarters"][number]>;
+  models: Array<SessionUsageRows["models"][number]>;
+  tools: Array<SessionUsageRows["tools"][number]>;
+};
+
+const QUARTER_SUMS = [
+  ...TOTAL_COLUMNS,
+  ...MESSAGE_COLUMNS,
+  "latency_count",
+  "latency_sum",
+  "timed_ms",
+  "timed_tokens",
+  "timed_cost",
+] as const;
+
+/**
+ * Report rows of the selected sources from `startMs` through `endMs`, summed per quarter
+ * across sources; untimestamped rows (when asked) sum into their own `quarter_time` -1 row.
+ * Latency extremes keep their bounds over rows with timed turns.
+ */
+export function readSessionUsageGroupedRowsInDatabase(
+  db: EngineConnection,
+  params: {
+    sources: SessionUsageSourceSelection;
+    startMs: number;
+    endMs: number;
+    includeUntimestamped: boolean;
+  },
+): SessionUsageGroupedRows {
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  const filter = selectionFilter(params.sources);
+  type Rows = "session_usage_quarters" | "session_usage_models" | "session_usage_tools";
+  const selected = (eb: ExpressionBuilder<UsageTablesDatabase, Rows>) =>
+    eb.and([
+      eb.or([
+        eb.and([eb("quarter_time", ">=", params.startMs), eb("quarter_time", "<=", params.endMs)]),
+        ...(params.includeUntimestamped
+          ? [eb("quarter_time", "=", UNTIMESTAMPED_USAGE_QUARTER)]
+          : []),
+      ]),
+      ...(filter ? [eb(eb.cast<string>("source_id", "text"), filter.op, filter.ids)] : []),
+    ]);
+  return {
+    quarters: executeSqliteQuerySync(
+      db,
+      kysely
+        .selectFrom("session_usage_quarters")
+        .select((eb) => [
+          "quarter_time",
+          ...QUARTER_SUMS.map((column) => eb.fn.sum<number>(column).as(column)),
+          eb.fn.min<number>("first_offset_ms").as("first_offset_ms"),
+          eb.fn.max<number>("last_offset_ms").as("last_offset_ms"),
+          eb.fn
+            .coalesce(
+              eb.fn.min<number>(
+                eb.case().when("latency_count", ">", 0).then(eb.ref("latency_min")).end(),
+              ),
+              eb.val(0),
+            )
+            .as("latency_min"),
+          eb.fn.max<number>("latency_max").as("latency_max"),
+          eb.fn.max<number>("latency_p95").as("latency_p95"),
+        ])
+        .where(selected)
+        .groupBy("quarter_time"),
+    ).rows,
+    models: executeSqliteQuerySync(
+      db,
+      kysely
+        .selectFrom("session_usage_models")
+        .select((eb) => [
+          "quarter_time",
+          "provider",
+          "model",
+          eb.fn.sum<number>("calls").as("calls"),
+          ...TOTAL_COLUMNS.map((column) => eb.fn.sum<number>(column).as(column)),
+        ])
+        .where(selected)
+        .groupBy(["quarter_time", "provider", "model"]),
+    ).rows,
+    tools: executeSqliteQuerySync(
+      db,
+      kysely
+        .selectFrom("session_usage_tools")
+        .select((eb) => ["quarter_time", "tool", eb.fn.sum<number>("calls").as("calls")])
+        .where(selected)
+        .groupBy(["quarter_time", "tool"]),
+    ).rows,
+  };
+}
+
+/** Every source id that has report rows. */
+export function readSessionUsageSourceIdsInDatabase(db: EngineConnection): number[] {
+  return hasSessionUsageTables(db)
+    ? executeSqliteQuerySync(
+        db,
+        getNodeSqliteKysely<UsageTablesDatabase>(db)
+          .selectFrom("session_usage_sources")
+          .select("source_id"),
+      ).rows.map((row) => row.source_id)
+    : [];
 }
 
 /**
