@@ -133,7 +133,7 @@ const enOpenClawId = {
     keysMissing: "Remote access is off: a key file is missing",
     keysMismatch: "Remote access is off: a key file has the wrong key",
     keysRefusedDetail:
-      "Restore the original key files and restart, or move this claw to new keys with your recovery kit.",
+      "If you have the original key files, restore them on the computer running OpenClaw and restart the Gateway. Or use your recovery kit to move to new keys on that computer.",
     bindingSuperseded: "Newer keys are in use for this claw",
     bindingSupersededDetail:
       "Its keys were moved on another computer, or a restored backup is older. If you didn't move them, move to new keys now with your recovery kit.",

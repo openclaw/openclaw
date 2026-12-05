@@ -76,6 +76,29 @@ it("shows the live counts, the address and the retired name before unlinking", a
   });
 });
 
+it("shows host recovery guidance when the Gateway key cannot sign the unlink", async () => {
+  const { client: gateway, actions } = client((action) => {
+    if (action === "unlink_preview") {
+      return preview;
+    }
+    throw Object.assign(new Error("Fixture: the Gateway key cannot sign"), {
+      details: { code: "keys_refused" },
+    });
+  });
+  const result = showUnlinkDialog({ client: gateway, hostname: preview.hostname });
+  await click("Unlink");
+  await vi.waitFor(() => expect(document.querySelector('[role="alert"]')).not.toBeNull());
+  const alert = document.querySelector('[role="alert"]');
+  expect(alert?.firstElementChild?.textContent).toBe(
+    "If you have the original key files, restore them on the computer running OpenClaw and restart the Gateway. Or use your recovery kit to move to new keys on that computer.",
+  );
+  expect(alert?.querySelector("details")?.open).toBe(false);
+  expect(alert?.querySelector("button, a")).toBeNull();
+  await click("Cancel");
+  await expect(result).resolves.toBe(false);
+  expect(actions).toEqual(["unlink_preview", `unlink:${preview.claw_id}`]);
+});
+
 it("unlinks nothing when cancelled, and says when Discovery still needs the unlink", async () => {
   const notice = vi.spyOn(toast, "showToast").mockReturnValue(true);
   const first = client(() => preview);
