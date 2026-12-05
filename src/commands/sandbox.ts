@@ -25,12 +25,13 @@ function displayStatus(container: SandboxContainerInfo, runtime: RuntimeEnv): vo
 }
 
 function displayUsage(container: SandboxContainerInfo, runtime: RuntimeEnv): void {
-  runtime.log(
-    `    Age:     ${formatDurationCompact(Date.now() - container.createdAtMs, { spaced: true }) ?? "0s"}`,
-  );
-  runtime.log(
-    `    Idle:    ${formatDurationCompact(Date.now() - container.lastUsedAtMs, { spaced: true }) ?? "0s"}`,
-  );
+  const now = Date.now();
+  const elapsed = (timestamp: number) =>
+    Number.isFinite(timestamp) && timestamp > 0
+      ? (formatDurationCompact(now - timestamp, { spaced: true }) ?? "0s")
+      : "unknown";
+  runtime.log(`    Age:     ${elapsed(container.createdAtMs)}`);
+  runtime.log(`    Idle:    ${elapsed(container.lastUsedAtMs)}`);
   runtime.log(`    Session: ${container.sessionKey}`);
   runtime.log("");
 }
