@@ -11,7 +11,8 @@ vi.mock("../cron/active-jobs.js", () => ({
   getActiveCronJobCount: vi.fn(() => 2),
 }));
 
-vi.mock("../cron/service/active-run-cancellation.js", () => ({
+vi.mock("../cron/service/active-run-cancellation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cron/service/active-run-cancellation.js")>()),
   getSuspensionVisibleCronTaskRunCount: vi.fn(() => 4),
   listCronRunHolders: vi.fn(() => ["job=a", "job=b"]),
 }));
