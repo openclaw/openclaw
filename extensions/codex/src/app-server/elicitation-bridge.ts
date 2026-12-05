@@ -2,7 +2,6 @@ import {
   embeddedAgentLog,
   type CodexBundleMcpThreadConfig,
   type ExecApprovalDecision,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   formatMcpCodexApprovalRemedy,
@@ -13,6 +12,7 @@ import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { formatCodexDisplayText } from "../command-formatters.js";
 import { codexAppIdentityKey } from "./app-identity.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   createCodexElicitationResponse,
   type CodexElicitationResponse,
@@ -85,7 +85,7 @@ const DISPLAY_TEXT_SCAN_MAX_LENGTH = 4096;
 
 export async function routeCodexAppServerElicitationRequest(params: {
   requestParams: JsonValue | undefined;
-  paramsForRun: EmbeddedRunAttemptParams;
+  paramsForRun: CodexRunAttemptParams;
   threadId: string;
   turnId: string;
   pluginAppPolicyContext?: PluginAppPolicyContext;
@@ -371,7 +371,7 @@ function normalizePluginIdentityText(value: string): string {
 async function buildPluginPolicyElicitationResponse(params: {
   entry: CodexAppPolicyContextEntry;
   requestParams: JsonObject;
-  paramsForRun: EmbeddedRunAttemptParams;
+  paramsForRun: CodexRunAttemptParams;
   signal?: AbortSignal;
 }): Promise<CodexElicitationResponse> {
   const mode =
