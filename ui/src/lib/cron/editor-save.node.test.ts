@@ -141,6 +141,7 @@ describe("automation save editor ownership", () => {
       });
       expect(stored.delivery?.to).toBeUndefined();
       expect(stored.delivery?.threadId).toBeUndefined();
+      expect(stored.delivery?.bestEffort).toBeUndefined();
     }
   });
 

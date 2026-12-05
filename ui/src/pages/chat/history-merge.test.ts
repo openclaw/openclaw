@@ -18,6 +18,7 @@ import {
   setChatRunOwner,
   publishChatSessionProjection as publish,
   publishChatSessionProjectionMessages as publishMessages,
+  retireChatPrivateDisplay,
 } from "./history-merge.ts";
 import type { CompactionStatus } from "./tool-stream-contract.ts";
 import { buildInitialChatSubmission } from "./user-message-content.ts";
@@ -154,6 +155,29 @@ function authoritativeMessage() {
     },
   };
 }
+
+it("retains a private command through canonical history only in its requesting connection", () => {
+  const owner = emptyPane();
+  const scope = branchScope("reply");
+  const canonical = persistedMessage("assistant", "Setup code: [login code redacted]", "reply", 2);
+  const privateMessage = {
+    ...canonical,
+    content: [{ type: "text", text: "Setup code: synthetic-requester-code" }],
+    openclawPrivateCommand: {
+      content: canonical.content,
+      text: "Setup code: [login code redacted]",
+    },
+  };
+  projectLiveMessage(owner, privateMessage, scope);
+  snapshot(owner, [canonical], { scope });
+  expect(JSON.stringify(owner.chatMessages)).toContain("synthetic-requester-code");
+  const otherReader = emptyPane();
+  snapshot(otherReader, [canonical], { scope });
+  expect(JSON.stringify(otherReader.chatMessages)).not.toContain("synthetic-requester-code");
+  retireChatPrivateDisplay(owner);
+  snapshot(owner, [canonical], { scope });
+  expect(owner.chatMessages).toEqual([canonical]);
+});
 
 it.each(["message", "user", "imported", "session", "agent", "lifecycle"])(
   "does not transfer a pairing QR across a different %s identity",

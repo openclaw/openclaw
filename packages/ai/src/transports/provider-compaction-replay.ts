@@ -36,7 +36,7 @@ export {
 
 type ReplayPressureEstimator = {
   text(value: string): number;
-  image(): number;
+  image(block: Record<string, unknown>): number;
   json(value: unknown): number;
   toolResult?(value: string): number;
 };
@@ -141,7 +141,7 @@ function estimateResponsesContent(
       const { image_url: url, ...metadata } = block;
       return (
         tokens +
-        estimate.image() +
+        estimate.image(block) +
         estimate.json(typeof url === "string" && url.startsWith("data:") ? metadata : block)
       );
     }

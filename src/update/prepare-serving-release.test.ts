@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as serviceFiles from "../daemon/systemd-service-files.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { isolateGitIdentity } from "../infra/update-runner-git-candidate.test-support.js";
@@ -71,6 +72,75 @@ afterEach(async () => {
 });
 
 describe("preparing the selected Git release", () => {
+  it.each(["committed", "rolled-back"] as const)(
+    "settles a %s trial before replacing its only receipt",
+    async (phase) => {
+      const fixture = await selectedRelease();
+      const committed = phase === "committed";
+      const previous = await createUpdateRunAsync({
+        trigger: "cli",
+        after: { version: committed ? servingVersion : targetVersion, buildId: "candidate-build" },
+      });
+      await writeTrial({
+        v: 2,
+        runId: previous.runId,
+        phase,
+        target: path.relative(fixture.prefix, committed ? fixture.serving : fixture.updater),
+        previous: path.relative(fixture.prefix, fixture.serving),
+        version: committed ? servingVersion : targetVersion,
+        buildId: committed ? "serving-build" : "candidate-build",
+        createdAt: 0,
+        attempts: 1,
+        reported: true,
+        outcome: {
+          status: committed ? "succeeded" : "rolled-back",
+          reason: committed ? undefined : "candidate failed to start",
+          stderrTail: committed ? undefined : "candidate startup failed",
+          at: Date.now(),
+        },
+      });
+      const run = await createUpdateRunAsync({ trigger: "cli" });
+
+      expect(
+        await prepareUpdate({
+          runId: run.runId,
+          runningRoot: fixture.updater,
+          runningVersion: targetVersion,
+          channel: "dev",
+          sha: fixture.targetSha,
+          node,
+        }),
+      ).toMatchObject({ status: "pending" });
+
+      expect(await readTrial()).toMatchObject({ runId: run.runId, phase: "pending" });
+      const finished = await getUpdateRunAsync(previous.runId);
+      expect(finished).toMatchObject({
+        status: committed ? "succeeded" : "failed",
+        phase: "finished",
+        after: {
+          version: committed ? servingVersion : targetVersion,
+          buildId: committed ? "serving-build" : "candidate-build",
+        },
+      });
+      expect(finished?.verification.booted).toBeUndefined();
+      expect(finished?.verification.serviceRunning).toBeUndefined();
+      expect(finished?.verification.coreReady).toBeUndefined();
+      if (!committed) {
+        expect(finished?.reason).toContain("candidate failed to start");
+        expect(finished?.steps).toContainEqual(
+          expect.objectContaining({
+            step: "diagnostic:startup",
+            detail: "candidate startup failed",
+          }),
+        );
+      }
+      expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.serving);
+      expect(await fs.readFile(path.join(fixture.checkout, "local-work.txt"), "utf8")).toBe(
+        "uncommitted owner work\n",
+      );
+    },
+  );
+
   it.each(["implicit", "merge", "conflicting tip", "pinned"] as const)(
     "prepares the %s dev target without rewriting local branches",
     async (selection) => {
@@ -267,6 +337,84 @@ describe("preparing the selected Git release", () => {
       const worktrees = (await fixture.git("worktree", "list", "--porcelain")).stdout;
       expect(worktrees).toContain(`worktree ${fixture.serving}\n`);
       expect(worktrees).toContain(`worktree ${fixture.updater}\n`);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "refuses a release-pinned systemd ExecStart before preparing until the launcher is restored",
+    async () => {
+      const { prefix, serving, updater, targetSha } = await selectedRelease();
+      const stateAlias = path.join(root, "state-alias");
+      await fs.symlink(path.dirname(prefix), stateAlias);
+      vi.stubEnv("OPENCLAW_STATE_DIR", stateAlias);
+      const launcher = path.join(resolvePrefix(), "openclaw-launcher.mjs");
+      await fs.writeFile(launcher, "// resident launcher fixture\n");
+      const current = path.relative(prefix, serving);
+      await writeTrial({
+        v: 2,
+        runId: "prior",
+        phase: "committed",
+        target: current,
+        previous: current,
+        version: servingVersion,
+        createdAt: 1,
+        attempts: 1,
+      });
+      const previousTrial = await readTrial();
+      const releases = path.join(prefix, "releases");
+      const previousReleases = await fs.readdir(releases);
+      const pinned = path.join(serving, "dist", "index.js");
+      await fs.writeFile(pinned, "");
+      const alias = path.join(root, "gateway-entry");
+      await fs.symlink(pinned, alias);
+      const sourcePath = path.join(root, ".config/systemd/user/openclaw-gateway.service");
+      const dropIn = sourcePath + ".d/operator.conf";
+      const override = `[Service]\nExecStart=\nExecStart=${node} ${alias} gateway\n`;
+      await fs.mkdir(path.dirname(dropIn), { recursive: true });
+      const baseUnit = `[Service]\nExecStart=${node} ${launcher} gateway\n`;
+      await fs.writeFile(sourcePath, baseUnit);
+      await fs.writeFile(dropIn, override);
+      const readLocation = vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation");
+      const update = async (entry: string) => {
+        readLocation.mockResolvedValue({
+          kind: "command",
+          command: { sourcePath, programArguments: [node, entry, "gateway"] },
+        });
+        const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+        const result = await prepareUpdate({
+          runId,
+          runningRoot: updater,
+          runningVersion: targetVersion,
+          channel: "dev",
+          sha: targetSha,
+          node,
+        });
+        return { result, record: await getUpdateRunAsync(runId) };
+      };
+      const blocked = await update(alias);
+      expect(blocked.result).toMatchObject({ status: "failed", reason: "service-pins-release" });
+      expect(blocked.record).toMatchObject({
+        status: "failed",
+        phase: "finished",
+        origin: { nextAction: expect.stringContaining("ExecStart") },
+      });
+      expect(blocked.result).toMatchObject({ message: expect.stringContaining(launcher) });
+      expect(blocked.record?.origin.nextAction).toContain(
+        "~/state-alias/git-install/openclaw-launcher.mjs",
+      );
+      expect(blocked.record?.origin.nextAction).toContain("drop-in");
+      expect(blocked.record?.steps.filter(({ step }) => step.startsWith("prepare:"))).toEqual([]);
+      expect(await fs.readdir(releases)).toEqual(previousReleases);
+      expect(await readTrial()).toEqual(previousTrial);
+      expect(await fs.readFile(sourcePath, "utf8")).toBe(baseUnit);
+      expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(serving);
+      expect(await fs.readFile(dropIn, "utf8")).toBe(override);
+      expect((await update(launcher)).result.status).toBe("pending");
+      expect(await readTrial()).toMatchObject({
+        phase: "pending",
+        attempts: 0,
+        version: targetVersion,
+      });
     },
   );
 

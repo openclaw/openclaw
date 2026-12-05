@@ -99,7 +99,16 @@ it("waits before falling back to the remaining Macs after primary failure", asyn
     calls()
       .map((call) => call.nodeId)
       .toSorted(),
-  ).toEqual(["desk", "laptop", "new-node"]);
+  ).toEqual(["desk", "laptop"]);
+});
+
+it("never alerts the Mac that connected about its own connection", async () => {
+  const onlyMac = fixture([node("new-node", 300)]);
+  const activeHere = fixture([node("this-mac", 300), node("desk", 100)]);
+
+  await clock.advanceBy(PRIMARY_DELAY_MS + FALLBACK_DELAY_MS);
+
+  expect([...onlyMac.calls(), ...activeHere.calls()]).toEqual([]);
 });
 
 it("delays fanout without activity and keeps later reconnects silent", async () => {
@@ -110,11 +119,11 @@ it("delays fanout without activity and keeps later reconnects silent", async () 
   await clock.advanceBy(FALLBACK_DELAY_MS - 1);
   expect(invoke).not.toHaveBeenCalled();
   await clock.advanceBy(1);
-  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke.mock.calls.map(([params]) => params.nodeId)).toEqual(["desk"]);
 
   schedule(registryValue, source, false);
   await clock.advanceBy(PRIMARY_DELAY_MS + FALLBACK_DELAY_MS);
-  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenCalledTimes(1);
 });
 
 it.each([true, false])(

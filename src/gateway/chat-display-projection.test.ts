@@ -19,6 +19,34 @@ import { sanitizeChatHistoryMessages } from "./chat-display-projection.sanitize.
 
 const text = (value: string) => ({ type: "text", text: value });
 
+it("retains the inline view as the last history row when the assistant ends with NO_REPLY", () => {
+  const invocation = { toolCallId: "show-card", toolName: "show_connection" };
+  const view = {
+    pluginId: "fixture",
+    viewId: "connection",
+    version: 1,
+    payload: {},
+    summary: "Connection controls.",
+  };
+  const result = {
+    role: "toolResult",
+    ...invocation,
+    content: [text(view.summary)],
+    details: {
+      pluginInlineView: view,
+      pluginInlineViewInvocation: { pluginId: view.pluginId, ...invocation },
+    },
+  };
+  expect(
+    projectChatDisplayMessages([
+      result,
+      { role: "assistant", stopReason: "stop", content: [text("NO_REPLY")] },
+    ]),
+  ).toEqual([
+    { ...result, details: { pluginView: { ...view, ...invocation, type: "plugin_view" } } },
+  ]);
+});
+
 it("keeps size recovery in text fallback without adding prose to the rich card", () => {
   const card = {
     type: "attachment_error",
@@ -154,6 +182,21 @@ function projectStable(
   }
   return projected;
 }
+
+it.each([38, undefined, 0, -1, Infinity, "38"])(
+  "projects only a positive finite model generation rate (%s)",
+  (generationTokensPerSecond) => {
+    expectSanitized(
+      assistant("Done.", { usage: { output: 190, generationTokensPerSecond } }),
+      assistant("Done.", {
+        usage: {
+          output: 190,
+          ...(generationTokensPerSecond === 38 ? { generationTokensPerSecond } : {}),
+        },
+      }),
+    );
+  },
+);
 
 it("hides private yield inputs without changing canonical arguments", () => {
   const publicInput = { acknowledgment: "Waiting." };
@@ -774,7 +817,7 @@ it.each([
   [{ errorCode: "misalignment_policy_violation" }, legacyGuidance],
   [
     { diagnostics: [{ type: "provider_refusal", details: { category: "misalignment" } }] },
-    "Chat stopped as a precaution. Review the findings in chat before continuing.",
+    "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
   ],
 ] as const)("preserves guidance with empty and partial replies (%j)", (error, expected) => {
   for (const content of [[], [text("Partial reply")]]) {

@@ -32,10 +32,12 @@ type EnglishCatalog = TranslationMap & {
       "allowedHosts" | "allowedHostsPlaceholder" | "protectedSecret" | "agentReadable" | "hint",
       string
     >;
-  pluginsPage: TranslationMap & Record<"installed" | "official" | "install", string>;
+  pluginsPage: TranslationMap &
+    Record<"installed" | "official" | "install" | "needsAttention", string>;
   mcpApp: TranslationMap;
   linkReader: TranslationMap;
   openclawId: TranslationMap;
+  accessPage: TranslationMap;
   agentTools: TranslationMap;
   githubPublication: TranslationMap & Record<"newAction" | "capacity", string>;
   githubConnections: TranslationMap & Record<"title" | "mine" | "system", string>;
@@ -1015,6 +1017,7 @@ const startupEnglish = {
     portals: "Portals",
     approvals: "Approvals",
     roles: "Roles",
+    access: "Remote access",
     workboard: "Workboard",
     worktrees: "Worktrees",
     projects: "Projects",
@@ -1150,6 +1153,7 @@ const startupEnglish = {
     installed: "Installed",
     official: "Official",
     install: "Install",
+    needsAttention: "Needs attention",
   },
   labsPage: {
     sectionDescription: "Changes save without restarting the Gateway.",
@@ -1216,6 +1220,7 @@ const startupEnglish = {
       loadFailed: "Could not open details. Try again, or open this person’s Activity page.",
       ariaLabel: "Activity for {name}",
       person: "Person",
+      guest: "Guest",
       idleFor: "Idle for",
       localTime: "{time} local time",
       viewingNow: "Viewing now",
@@ -1385,9 +1390,9 @@ const startupEnglish = {
       copyCommandAria: "Copy command: {command}",
     },
   },
-  // The Inbox loader renders before its diagnostics catalog loads.
+  // The Notifications loader renders before its diagnostics catalog loads.
   attention: {
-    issues: "Inbox",
+    issues: "Notifications",
   },
   standingGrants: {},
   approvalHistory: {},
@@ -1722,6 +1727,7 @@ const startupEnglish = {
       panePosition: "Column {column}, row {row} ({pane})",
       dropSplit: "Split",
       dropOpenHere: "Open here",
+      dropReference: "Add to message",
     },
     sidebar: {
       mySessions: "My sessions",
@@ -1945,6 +1951,8 @@ const startupEnglish = {
   },
 
   openclawId: {},
+
+  accessPage: {},
 } satisfies TranslationMap;
 
 export const en: typeof startupEnglish & EnglishCatalog = startupEnglish;

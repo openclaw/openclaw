@@ -67,7 +67,10 @@ import {
   parseWorkerConnectionEndpoint,
   type WorkerConnectionEndpoint,
 } from "../worker/worker-connection-endpoint.js";
-import { parseNodeWorkerProcessInput } from "../worker/worker-process-observation.js";
+import {
+  parseNodeWorkerProcessInput,
+  type WorkerProcessRequestersResult,
+} from "../worker/worker-process-observation.js";
 import { invokeNodeWorkerDesktopStream } from "./desktop-stream-command.js";
 import { runNodeStreamTransport } from "./node-stream-transport.js";
 import type { NodeWorkerBundleInstallerControl } from "./node-worker-bundle-installer.js";
@@ -86,6 +89,7 @@ const DESKTOP_LAUNCH_TIMEOUT_MS = 30_000;
 type NodeWorkerSupervisorCommandPayload =
   | SessionsProcessesListResult
   | SessionsProcessesStopResult
+  | WorkerProcessRequestersResult
   | NodeWorkerBundleInstallResult
   | NodeWorkerSupervisorReceipt
   | NodeWorkerWorkspaceExecResult

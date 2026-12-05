@@ -301,6 +301,11 @@ openclaw models list
     in the discovery results, the profile inherits its full capability set;
     otherwise safe defaults apply.
 
+    For Amazon Ergo 1.0, select `amazon-bedrock/us.amazon.ergo-1.0` (US) or
+    `amazon-bedrock/global.amazon.ergo-1.0` (global), not the bare model ID.
+    Both are text-only and always reason. Choose `low`, `medium`, `high`,
+    `xhigh`, or `max`; the selected profile determines the token prices.
+
     No extra configuration is needed. As long as discovery is enabled and the IAM
     principal has `bedrock:ListInferenceProfiles`, profiles appear alongside
     foundation models in `openclaw models list`.

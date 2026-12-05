@@ -1110,5 +1110,3 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
       createEmbeddedRunsTestApi(detachActiveEmbeddedRun),
   });
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

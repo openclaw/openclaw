@@ -1,5 +1,6 @@
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
+import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import { pruneMapToMaxSize } from "./map-size.js";
 
 type CacheEntry<T> = { expiresAt: number } & (
@@ -22,8 +23,9 @@ export function createStaleWhileRevalidateCache<T>(options: {
     async read(
       key: string,
       load: (previous: T | undefined) => Promise<T>,
-      readOptions: { allowStale?: boolean; refresh?: boolean } = {},
+      readOptions: { allowStale?: boolean; refresh?: boolean; signal?: AbortSignal } = {},
     ): Promise<{ value: T; stale: boolean }> {
+      readOptions.signal?.throwIfAborted();
       const entries = values;
       const loads = pending;
       const cached = entries.get(key);
@@ -96,7 +98,15 @@ export function createStaleWhileRevalidateCache<T>(options: {
         void refresh.catch(() => {});
         return { value: stale.value, stale: true };
       }
-      return { value: await refresh, stale: false };
+      const value = await racePromiseWithAbortSignal(refresh, readOptions.signal, (signal) => {
+        // Existing readers can still finish; a retry must not join the abandoned load.
+        if (loads.get(key) === refresh) {
+          loads.delete(key);
+          entries.delete(key);
+        }
+        return signal.reason;
+      });
+      return { value, stale: false };
     },
     delete(key: string) {
       values.delete(key);

@@ -33,51 +33,46 @@ final class SidebarAttentionUITests: XCTestCase {
                 .allElementsBoundByIndex.first { $0.isHittable && abs($0.frame.midY - review.frame.midY) < 2 },
             "The inactive Pending review row must expose its own question details button")
         let historyBefore = try await historyRequests(fixture)
-        let parentQuestion = try XCTUnwrap(
-            app.buttons.matching(identifier: "sidebar-attention-question")
-                .allElementsBoundByIndex.first { $0.isHittable && abs($0.frame.midY - parent.frame.midY) < 2 },
-            "The Website refresh parent row must expose pending questions from its child")
-        XCTAssertTrue(parentQuestion.label.contains("Which draft should we review first?"))
-        XCTAssertTrue(parentQuestion.label.contains("2 more questions"))
+        let badges = app.buttons.matching(identifier: "sidebar-attention-question")
+        XCTAssertEqual(badges.count, 1, "Headers and ancestor rows must not repeat the child's question")
         try await self.changeFixture(fixture, path: "questions/add-parent")
-        let parentPreview = XCTNSPredicateExpectation(
-            predicate: NSPredicate(
-                format: "label CONTAINS %@ AND label CONTAINS %@",
-                "Which page should we refresh first?",
-                "3 more questions"), object: parentQuestion)
-        XCTAssertEqual(XCTWaiter.wait(for: [parentPreview], timeout: 10), .completed)
-        XCTAssertTrue(threadQuestion.label.contains("Which draft should we review first?"))
-        XCTAssertTrue(threadQuestion.label.contains("2 more questions"))
+        let parentQuestion = badges.matching(NSPredicate(
+            format: "label CONTAINS %@", "Which page should we refresh first?")).firstMatch
+        XCTAssertTrue(parentQuestion.waitForExistence(timeout: 10))
+        XCTAssertEqual(parentQuestion.frame.midY, parent.frame.midY, accuracy: 2)
+        XCTAssertFalse(parentQuestion.label.contains("more question"))
+        let childQuestion = badges.matching(NSPredicate(
+            format: "label CONTAINS %@", "Which draft should we review first?")).firstMatch
+        XCTAssertTrue(childQuestion.label.contains("2 more questions"))
         parentQuestion.tap()
         XCTAssertTrue(app.staticTexts["Which page should we refresh first?"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["3 more questions"].exists)
         self.capture(app, named: "parent-question-details")
         try await self.changeFixture(fixture, path: "questions/cancel-parent")
-        XCTAssertTrue(
-            app.staticTexts["Waiting for answer"].waitForNonExistence(timeout: 10),
-            "Cancelling the parent's oldest request must dismiss its popup")
-        XCTAssertTrue(parentQuestion.label.contains("Which draft should we review first?"))
-        XCTAssertTrue(parentQuestion.label.contains("2 more questions"))
+        XCTAssertTrue(app.staticTexts["Waiting for answer"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(parentQuestion.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(childQuestion.label.contains("2 more questions"))
         threadQuestion.tap()
         XCTAssertTrue(app.staticTexts["Waiting for answer"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Which draft should we review first?"].exists)
         XCTAssertTrue(app.staticTexts["2 more questions"].exists)
         self.capture(app, named: "question-details")
         self.dismissPopover(app)
+        self.openSidebar(app)
         let historyAfter = try await historyRequests(fixture)
         XCTAssertEqual(
             historyAfter,
             historyBefore,
             "Opening attention details must not navigate to the inactive conversation")
-        app.buttons["RootTabs.Sidebar.Destination.settings"].tap()
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10), app.debugDescription)
+        // Settings is a modal sheet; use a destination that leaves the sidebar reachable.
+        app.buttons["RootTabs.Sidebar.Destination.sessions"].tap()
+        XCTAssertTrue(app.buttons["Sessions.StatusScope"].waitForExistence(timeout: 10), app.debugDescription)
         self.openSidebar(app)
         XCTAssertTrue(
             question.waitForExistence(timeout: 10),
             "Questions must stay available after navigating away from Chat")
         question.tap()
         XCTAssertTrue(app.staticTexts["Which draft should we review first?"].waitForExistence(timeout: 5))
-        self.capture(app, named: "settings-question-details")
+        self.capture(app, named: "sessions-question-details")
         let priorReadbacks = try await self.approvalReadbackCount(fixture, id: "attention-approval-6")
         try await self.changeFixture(fixture, path: "approvals/expire-last")
         try await self.waitForApprovalReadback(fixture, id: "attention-approval-6", after: priorReadbacks)

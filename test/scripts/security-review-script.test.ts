@@ -40,6 +40,7 @@ const rollout = {
 };
 const run = {
   id: 10,
+  run_number: 20,
   run_attempt: 1,
   event: "pull_request",
   path: ".github/workflows/ci.yml",
@@ -92,7 +93,7 @@ function evaluate(
   routes: Record<string, unknown> = {},
   mode = "enforce",
   deadline?: number,
-  completedCi?: { id: number; attempt: number },
+  completedCi?: { id: number; number: number; attempt: number },
 ) {
   const root = tempDirs.make("security-review-");
   const logPath = path.join(root, "requests.jsonl");
@@ -149,6 +150,7 @@ function evaluate(
         ...(completedCi
           ? {
               OPENCLAW_SECURITY_REVIEW_CI_RUN_ID: String(completedCi.id),
+              OPENCLAW_SECURITY_REVIEW_CI_RUN_NUMBER: String(completedCi.number),
               OPENCLAW_SECURITY_REVIEW_CI_RUN_ATTEMPT: String(completedCi.attempt),
             }
           : {}),
@@ -1115,7 +1117,7 @@ describe("combined security review entry point", () => {
     expect(result.requests.some((entry) => entry.method !== "GET")).toBe(false);
   });
 
-  const skippedRun = { ...run, id: 12, conclusion: "skipped" };
+  const skippedRun = { ...run, id: 12, run_number: 22, conclusion: "skipped" };
   const skippedJobs = { ...jobs, jobs: [{ ...jobs.jobs[0], conclusion: "skipped" }] };
   const skippedRunRoutes = {
     [`GET ${actions}/runs/12`]: skippedRun,
@@ -1132,7 +1134,7 @@ describe("combined security review entry point", () => {
   });
 
   describe("completion reconciliation", () => {
-    const completedCi = { id: 10, attempt: 1 };
+    const completedCi = { id: run.id, number: run.run_number, attempt: 1 };
     const reconcile = (routes: Record<string, unknown>) =>
       evaluate(routes, "enforce", undefined, completedCi);
     const pending = { ...run, status: "in_progress" };
@@ -1140,11 +1142,14 @@ describe("combined security review entry point", () => {
       total_count: workflow_runs.length,
       workflow_runs,
     });
+    const older = { ...run, id: 11, run_number: 19 };
     it.each([
       {
-        name: "missing completed run",
+        name: "stale listing with a higher ID",
         routes: {
-          [runsPath]: { responses: [listed([]), listed([run])] },
+          [runsPath]: { responses: [listed([older]), listed([run])] },
+          [`GET ${actions}/runs/11`]: older,
+          [`GET ${actions}/runs/11/attempts/1/jobs`]: jobs,
         },
       },
       {
@@ -1165,6 +1170,24 @@ describe("combined security review entry point", () => {
       expect(result.stderr).toContain("completed CI run is missing");
     });
 
+    it.each([
+      { runNumber: 19, state: "success" },
+      { runNumber: 21, state: "failure" },
+    ])("publishes $state when the cancelled run is #$runNumber", ({ runNumber, state }) => {
+      const cancelled = { ...run, id: 11, run_number: runNumber, conclusion: "cancelled" };
+      const result = evaluate(
+        {
+          ...listedRuns([cancelled, run]),
+          [`GET ${actions}/runs/11`]: cancelled,
+          [`GET ${actions}/runs/11/attempts/1/jobs`]: { total_count: 0, jobs: [] },
+        },
+        "enforce",
+        undefined,
+        { id: cancelled.id, number: cancelled.run_number, attempt: 1 },
+      );
+      expectReview(result, ["pending", state]);
+    });
+
     it("settles a completed run without waiting for the pending listing to refresh", () => {
       const result = evaluate(
         listedRuns([{ ...run, status: "in_progress" }]),
@@ -1178,7 +1201,7 @@ describe("combined security review entry point", () => {
     });
 
     it.each([
-      { name: "run", newer: { ...run, id: 11, status: "in_progress" } },
+      { name: "run", newer: { ...run, id: 9, run_number: 21, status: "in_progress" } },
       { name: "attempt", newer: { ...run, run_attempt: 2, status: "in_progress" } },
     ])("keeps a newer active $name pending", ({ newer }) => {
       expectReview(
@@ -1206,6 +1229,7 @@ describe("combined security review entry point", () => {
 
   it.each([
     { field: "id", value: 11 },
+    { field: "run_number", value: 21 },
     { field: "head_sha", value: "d".repeat(40) },
     { field: "head_branch", value: "other-branch" },
     { field: "path", value: ".github/workflows/other.yml" },
@@ -1271,7 +1295,7 @@ describe("combined security review entry point", () => {
       { status: "completed", conclusion: "failure", outcome: "failure" },
     ].flatMap(({ status, conclusion, outcome }) => {
       const rerun = { ...skippedRun, run_attempt: 2, status, conclusion };
-      const newer = { ...run, id: 11, status, conclusion };
+      const newer = { ...run, id: 11, run_number: 21, status, conclusion };
       const currentJobs = { ...jobs, jobs: [{ ...jobs.jobs[0], status, conclusion }] };
       return [
         ciCase(
@@ -1317,8 +1341,8 @@ describe("combined security review entry point", () => {
       { name: "stale head", runs: [{ ...run, head_sha: "d".repeat(40) }] },
       {
         name: "newer unfinished CI",
-        runs: [run, { ...run, id: 11, status: "queued" }],
-        current: { ...run, id: 11, status: "queued" },
+        runs: [run, { ...run, id: 11, run_number: 21, status: "queued" }],
+        current: { ...run, id: 11, run_number: 21, status: "queued" },
       },
     ].map(({ name, runs, current }) =>
       ciCase(name, {
@@ -1411,6 +1435,7 @@ describe("combined security review entry point", () => {
   it.each([
     ...[
       { field: "status", value: "unknown" },
+      { field: "run_number", value: undefined },
       { field: "run_attempt", value: undefined },
       { field: "run_attempt", value: 0 },
       { field: "id", value: undefined },

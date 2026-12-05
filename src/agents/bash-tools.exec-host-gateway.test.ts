@@ -687,17 +687,14 @@ describe("processGatewayAllowlist", () => {
     await configurePlanBackedCommand({ command });
     const autoReviewer = vi.fn<ExecAutoReviewer>(() => new Promise(() => {}));
     const abortController = new AbortController();
-    const reviewStatuses: string[] = [];
+    const reviews: unknown[] = [];
     const unsubscribe = onAgentEvent((event) => {
       if (
         event.runId === "run-cancelled-review" &&
         event.stream === "tool" &&
         event.data.phase === "review"
       ) {
-        const review = event.data.review as { status?: unknown } | undefined;
-        if (typeof review?.status === "string") {
-          reviewStatuses.push(review.status);
-        }
+        reviews.push(event.data.review);
       }
     });
 
@@ -719,7 +716,10 @@ describe("processGatewayAllowlist", () => {
     } finally {
       unsubscribe();
     }
-    expect(reviewStatuses).toEqual(["in_progress", "aborted"]);
+    expect(reviews).toMatchObject([
+      { id: "guardian:tool-cancelled-review", status: "in_progress" },
+      { id: "guardian:tool-cancelled-review", status: "aborted" },
+    ]);
     expect(approvalRouteMock).not.toHaveBeenCalled();
   });
 
@@ -1331,4 +1331,3 @@ describe("processGatewayAllowlist", () => {
     expect(commitAuthorizationMock).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

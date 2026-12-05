@@ -10,7 +10,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 it.each([true, false])(
   "preserves retired AgentsAPI ownership through Doctor repair when enabled=%s",
-  (enabled) => {
+  async (enabled) => {
     vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", path.resolve("extensions"));
     vi.stubEnv("OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR", "1");
     vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", undefined);
@@ -26,8 +26,8 @@ it.each([true, false])(
       },
     };
     const before = structuredClone(config);
-    withPluginCache(createPluginCache(), () => {
-      expect(findDoctorLegacyConfigIssues(config)).toContainEqual(
+    await withPluginCache(createPluginCache(), async () => {
+      expect(await findDoctorLegacyConfigIssues(config)).toContainEqual(
         expect.objectContaining({
           path: "plugins.entries.agentsapi.config.executorController",
           message: expect.stringContaining("previous OpenClaw version"),
@@ -36,7 +36,7 @@ it.each([true, false])(
       if (enabled) {
         expect(validateConfigObjectWithPlugins(config).ok).toBe(false);
       }
-      expect(maybeRepairInvalidPluginConfig(config)).toEqual({ config: before, changes: [] });
+      expect(await maybeRepairInvalidPluginConfig(config)).toEqual({ config: before, changes: [] });
     });
     expect(config).toEqual(before);
   },

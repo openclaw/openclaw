@@ -4,6 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { collectNestedErrorCandidates } from "./error-graph-internal.js";
 import { formatErrorMessage } from "./errors.js";
@@ -15,6 +16,7 @@ import type {
   UpdateDatabaseGenerations,
   UpdateDatabaseWriteReceipt,
 } from "./update-database-generations.js";
+import { resolveUpdateSqlitePath } from "./update-database-path.js";
 import {
   getUpdateDoctorConfigCapture,
   runWithUpdateDoctorConfigCapture,
@@ -28,6 +30,7 @@ import {
 import type { DoctorConfigCapture, DoctorConfigWriteAuthority } from "./update-doctor-config.js";
 import { UpdateDoctorLintFindingSchema } from "./update-doctor-lint-schema.js";
 import { runWithUpdateDoctorMigrationCapture } from "./update-doctor-migration-attribution.js";
+import type { UpdateDoctorMigrationCapture } from "./update-doctor-migration-context.js";
 import {
   createUpdateDoctorHistoricalScanCapture,
   UpdateDoctorHistoricalScansSchema,
@@ -221,7 +224,7 @@ export function createUpdateDoctorDatabaseWriteCapture(
   }
   let expectedGenerations: UpdateDatabaseGenerations | undefined = { ...input };
   let fromGenerations: UpdateDatabaseGenerations | undefined;
-  let physical = false;
+  let legacyLedger: UpdateDoctorMigrationCapture["legacyLedger"];
   let admitted = false;
   let unchanged = true;
   let receipt: UpdateDatabaseWriteReceipt | undefined;
@@ -292,6 +295,7 @@ export function createUpdateDoctorDatabaseWriteCapture(
     run<T>(operation: () => T): T {
       return runWithUpdateDoctorMigrationCapture(
         {
+          legacyLedger,
           openedSqlitePaths,
           expected: (pathname) => expectedGenerations?.[pathname],
           rebuiltIndex: (pathname) => rebuiltIndexes[pathname],
@@ -338,14 +342,17 @@ export function createUpdateDoctorDatabaseWriteCapture(
           !isDeepStrictEqual(observation.committed, expectedGenerations) &&
           isDeepStrictEqual(observation.physical, expectedGenerations)
         ) {
-          physical = true;
+          legacyLedger = {
+            path: resolveUpdateSqlitePath(resolveOpenClawStateSqlitePath(options.env)),
+            readerPinned: false,
+          };
           expectedGenerations = observation.committed;
         }
         const first = !admitted;
         admitted = true;
         const generations = observation.committed;
         historicalScans.admit(generations);
-        const incoming = physical ? observation.physical : { ...expectedGenerations };
+        const incoming = legacyLedger ? observation.physical : { ...expectedGenerations };
         acceptNoWriteTransitions(observation);
         const matches = isDeepStrictEqual(generations, expectedGenerations);
         fromGenerations ??= matches ? incoming : generations;
@@ -379,7 +386,7 @@ export function createUpdateDoctorDatabaseWriteCapture(
         cleanScans = historicalScans.settle(generations);
       }
       if (generations && expectedGenerations) {
-        // Like the native close receipt (#177831), this can absorb raw outside writes
+        // Like the native close receipt, this can absorb raw outside writes
         // during the update window only for databases this Doctor itself opened.
         for (const [pathname, generation] of Object.entries(generations)) {
           if (openedSqlitePaths.has(pathname)) {
@@ -391,7 +398,7 @@ export function createUpdateDoctorDatabaseWriteCapture(
         receipt = {
           unchanged,
           fromGenerations,
-          generations: physical ? observation!.physical : generations,
+          generations: legacyLedger ? observation!.physical : generations,
           ...(cleanScans.length ? { historicalScans: cleanScans } : {}),
         };
       }

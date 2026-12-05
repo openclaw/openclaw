@@ -348,6 +348,33 @@ test.each([
   },
 );
 
+test("visible worktree spawns keep the parent's project", async () => {
+  const project = await registerProjectRegistry({ path: repository });
+  const parent = await createSession({ ...parentCreateParams, projectId: project.id });
+  expect(parent.entry.projectId).toBe(project.id);
+  const { context, spawn } = await createVisibleSpawnTool();
+  mockDispatch();
+  let childKey: string | undefined;
+  try {
+    const result = await spawn({
+      label: "Project child",
+      worktree: true,
+      worktreeName: "project-child",
+    });
+    expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
+    if (isRecord(result.details) && typeof result.details.childSessionKey === "string") {
+      childKey = result.details.childSessionKey;
+    }
+    await settleWorkspaceRuns(context, storePath, childKey!);
+    expect(readEntry(childKey!)?.projectId).toBe(project.id);
+  } finally {
+    if (childKey) {
+      await settleWorkspaceRuns(context, storePath, childKey, true);
+    }
+    dispatchInboundMessageMock.mockReset();
+  }
+});
+
 test("worktree spawns inherit the managed parent when the default workspace is unavailable", async () => {
   const { entry: parent } = await createManagedProjectParent(true);
   const defaultWorkspace = path.join(state.root, "non-git-workspace");

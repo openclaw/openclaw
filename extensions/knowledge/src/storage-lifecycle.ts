@@ -11,7 +11,6 @@ import {
   CorrectInput,
   correctInputErrors,
   WithdrawInput,
-  type WriteInput,
   type Receipt,
   MergeInput,
   UnmergeInput,
@@ -42,8 +41,7 @@ export class StorageLifecycle extends StorageEdits {
         requestId: input.requestId,
         expectedVaultId: input.expectedVaultId,
         expectedOntologyFingerprint: input.expectedOntologyFingerprint,
-        // SAFETY: CorrectInput validated the replacement as a write of its declared kind.
-      } as WriteInput,
+      },
       kind,
       access,
       actor,

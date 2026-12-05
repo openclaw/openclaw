@@ -292,7 +292,12 @@ describe("normalizeMessagesForLlmBoundary", () => {
         ],
         undefined,
       ),
-    ).toEqual([transcriptB, transcriptA]);
+    ).toEqual(
+      new Map([
+        [0, transcriptB],
+        [1, transcriptA],
+      ]),
+    );
   });
 
   it("injects media-only text before timestamping without changing persisted facts", () => {
