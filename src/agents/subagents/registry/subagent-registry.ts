@@ -612,7 +612,7 @@ export async function adoptRestartRetainedSubagentRun(params: {
   assertCurrent?: () => void;
 }): Promise<boolean> {
   const retained = findRestartRetainedSubagentRun(params.childSessionKey);
-  if (!retained || retained.runId === params.runId) {
+  if (!retained) {
     return false;
   }
   return subagentRunManager.replaceSubagentRunAfterSteer({
