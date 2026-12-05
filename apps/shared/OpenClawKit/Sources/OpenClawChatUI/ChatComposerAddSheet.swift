@@ -77,6 +77,10 @@ struct ChatComposerAddSheet: View {
         case branches
     }
 
+    static func showsCloseButton(for path: [Route]) -> Bool {
+        path.isEmpty
+    }
+
     @State private var path: [Route] = []
     @State private var detent: PresentationDetent?
     @State private var library = ChatRecentPhotosLibrary()
@@ -209,7 +213,9 @@ struct ChatComposerAddSheet: View {
                         .accessibilityIdentifier("chat-composer-add-marked")
                     }
                 }
-                OpenClawSheetCloseItem(identifier: "chat-composer-add-close") { self.onClose(nil) }
+                if Self.showsCloseButton(for: self.path) {
+                    OpenClawSheetCloseItem(identifier: "chat-composer-add-close") { self.onClose(nil) }
+                }
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
