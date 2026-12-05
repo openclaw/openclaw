@@ -129,7 +129,7 @@ struct ControlChannelCompatibilityAlerts {
 @MainActor
 @Observable
 final class ControlChannel {
-    static let shared = ControlChannel()
+    static let shared = ControlChannel(gatewayProcessManager: .shared)
 
     enum ConnectionState: Equatable {
         case disconnected
@@ -173,6 +173,7 @@ final class ControlChannel {
     private let logger = Logger(subsystem: "ai.openclaw", category: "control")
     let gateway: GatewayConnection
     private let endpointRevision: @Sendable () -> UInt64
+    private let gatewayProcessManager: GatewayProcessManager?
 
     private var eventTask: Task<Void, Never>?
     private var recoveryTask: Task<Void, Never>?
@@ -243,10 +244,12 @@ final class ControlChannel {
 
     init(
         gateway: GatewayConnection = .shared,
-        endpointRevision: @escaping @Sendable () -> UInt64 = { GatewayEndpointStore.shared.routeRevision })
+        endpointRevision: @escaping @Sendable () -> UInt64 = { GatewayEndpointStore.shared.routeRevision },
+        gatewayProcessManager: GatewayProcessManager? = nil)
     {
         self.gateway = gateway
         self.endpointRevision = endpointRevision
+        self.gatewayProcessManager = gatewayProcessManager
         self.startEventStream()
     }
 
@@ -296,6 +299,7 @@ final class ControlChannel {
             let authSource = await self.gateway.authSource()
             guard !Task.isCancelled, generation == self.synchronizeRouteGeneration(),
                   self.gateway.serverLeaseMatchesCurrentState(lease) else { return }
+            await self.gatewayProcessManager?.reconcileSuccessfulLocalGatewayProbe(route: lease.route)
             self.authSourceLabel = Self.formatAuthSource(authSource, isRemote: CommandResolver.connectionModeIsRemote())
             PresenceReporter.shared.sendImmediate(reason: "connect")
         } catch {

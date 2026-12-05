@@ -470,15 +470,29 @@ struct GatewayProcessManagerTests {
 
     private func makeGatewayReadinessFixture(
         url: URL,
+        endpointRevision: UInt64? = nil,
         clock: any Clock<Duration> = ContinuousClock(),
         childSupervisor: GatewayChildSupervisor = GatewayChildSupervisor(),
         taskFactory: @escaping GatewayTestWebSocketSession.TaskFactory)
         -> (session: GatewayTestWebSocketSession, connection: GatewayConnection, manager: GatewayProcessManager)
     {
         let session = GatewayTestWebSocketSession(taskFactory: taskFactory)
-        let connection = GatewayConnection(
-            configProvider: { (url: url, token: nil, password: nil) },
-            sessionBox: WebSocketSessionBox(session: session))
+        let connection: GatewayConnection
+        if let endpointRevision {
+            connection = GatewayConnection(
+                endpointProvider: {
+                    GatewayConnection.EndpointSnapshot(
+                        config: (url: url, token: nil, password: nil),
+                        routeAuthority: nil,
+                        revision: endpointRevision)
+                },
+                currentEndpointRevision: { endpointRevision },
+                sessionBox: WebSocketSessionBox(session: session))
+        } else {
+            connection = GatewayConnection(
+                configProvider: { (url: url, token: nil, password: nil) },
+                sessionBox: WebSocketSessionBox(session: session))
+        }
         // Keep fixture dependencies private for the manager's whole lifetime;
         // late probe cleanup must not fall back to shared app services.
         let manager = GatewayProcessManager(readinessClock: clock, childSupervisor: childSupervisor)
@@ -2429,6 +2443,72 @@ struct GatewayProcessManagerTests {
 
             await first.connection.shutdown()
             await second.connection.shutdown()
+            await PortGuardian.shared.setTestingDescriptor(nil, forPort: port)
+        }
+    }
+
+    @Test func `authenticated probe after readiness timeout clears stale gateway failure`() async throws {
+        let port = try self.availableGatewayPort()
+        let url = try #require(URL(string: "ws://127.0.0.1:\(port)"))
+        let firstHealthRequest = AsyncTestGate()
+        let healthMaySucceed = Mutex(false)
+        let healthRequests = Mutex(0)
+        let (_, connection, manager) = self.makeGatewayReadinessFixture(
+            url: url,
+            endpointRevision: 1)
+        {
+            GatewayTestWebSocketTask(sendHook: { task, message, sendIndex in
+                guard sendIndex > 0,
+                      let id = GatewayWebSocketTestSupport.requestID(from: message)
+                else { return }
+                if GatewayWebSocketTestSupport.requestMethod(from: message) == "health" {
+                    healthRequests.withLock { $0 += 1 }
+                    guard healthMaySucceed.withLock({ $0 }) else {
+                        firstHealthRequest.open()
+                        return
+                    }
+                }
+                task.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id)))
+            })
+        }
+
+        try await self.withLaunchAgentEnvironment(
+            port: port,
+            statusPayload: self.loadedGatewayStatus(port: port, pid: 4242))
+        {
+            let descriptor = self.gatewayDescriptor(pid: 4242)
+            await PortGuardian.shared.setTestingDescriptor(descriptor, forPort: port)
+            defer {
+                manager.desiredActive = false
+                manager.lastFailureReason = nil
+                manager._testClearLaunchAgentReadinessFailure()
+                manager._testSetLastObservedGatewayPID(nil)
+            }
+
+            manager._testStartLaunchdGatewayReadiness(
+                port: port,
+                pid: 4242,
+                firstInstallReadinessBudget: 0.1)
+            await firstHealthRequest.wait()
+            await manager.waitForStartupAttempt()
+            healthMaySucceed.withLock { $0 = true }
+
+            #expect(manager.status == .failed("Gateway did not start in time"))
+            #expect(manager.lastFailureReason == "launchd start timeout")
+            #expect(manager._testHasLaunchAgentReadinessFailure())
+
+            let control = ControlChannel(
+                gateway: connection,
+                endpointRevision: { 1 },
+                gatewayProcessManager: manager)
+            await control.refreshEndpoint(reason: "post-timeout authenticated probe")
+
+            #expect(healthRequests.withLock { $0 } >= 2)
+            #expect(manager.status == .running(details: "pid 4242"))
+            #expect(manager.lastFailureReason == nil)
+            #expect(!manager._testHasLaunchAgentReadinessFailure())
+
+            await control.disconnect()
             await PortGuardian.shared.setTestingDescriptor(nil, forPort: port)
         }
     }

@@ -718,6 +718,50 @@ final class GatewayProcessManager {
         self.lastFailureReason = nil
     }
 
+    private var hasRecoverableReadinessFailure: Bool {
+        self.lastFailureReason == "launchd start timeout" ||
+            self.lastFailureReason == "gateway readiness timeout" ||
+            self.lastFailureReason == "gateway readiness deadline elapsed"
+    }
+
+    func reconcileSuccessfulLocalGatewayProbe(route: GatewayConnection.Route) async {
+        guard !CommandResolver.connectionModeIsRemote(),
+              self.desiredActive,
+              case .failed = self.status,
+              self.hasRecoverableReadinessFailure,
+              let port = route.url.port,
+              port == GatewayEnvironment.gatewayPort()
+        else { return }
+
+        let generation = self.gatewayStartGeneration
+        guard let instance = await PortGuardian.shared.describe(port: port) else { return }
+        guard self.isCurrentGatewayStart(generation),
+              case .failed = self.status,
+              self.hasRecoverableReadinessFailure
+        else { return }
+        if let failure = self.launchAgentReadinessFailure,
+           failure.port != port || failure.pid != instance.pid
+        {
+            return
+        }
+
+        let installed = self.launchAgentInstallGeneration == generation
+        self.setLaunchAgentReadinessState(candidate: nil, failure: nil)
+        self.clearLastFailure()
+        if installed {
+            self.gatewayOwnership = nil
+        }
+        self.gatewayOwnership = (
+            port,
+            self.installation(for: port, whenMissing: installed ? .managed : .external))
+        self.status = .running(details: "pid \(instance.pid)")
+        self.lastObservedGatewayPID = instance.pid
+        self.clearCompletedLaunchAgentInstall(generation: generation)
+        self.refreshLog()
+        self.childSupervisor.markHealthy(pid: instance.pid)
+        self.appendLog("[gateway] authenticated probe recovered gateway readiness\n")
+    }
+
     func fail(_ reason: String) {
         self.status = .failed(reason)
         self.lastFailureReason = reason
