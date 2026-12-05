@@ -29,7 +29,7 @@ import {
   recordModelFallbackStop,
   resolveFailoverStatus,
 } from "../../failover-error.js";
-import { inferSignalStatus } from "../../failover/classification-rules.js";
+import { inferSignalStatus, isRefusedProviderRoute } from "../../failover/classification-rules.js";
 import { MODEL_CHAT_REJECTED_CODE, MODEL_CHAT_REJECTED_TEXT } from "../../failover/error.js";
 import { isTimeoutErrorMessage } from "../../failover/message-patterns.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
@@ -398,7 +398,10 @@ export async function handleEmbeddedAssistantFailure(input: {
       ...details,
       ...(errorCopy?.providerAuthored
         ? { userMessage: errorCopy.text, providerAuthoredUserMessage: true }
-        : {}),
+        : // The reply surface would otherwise read the synthetic 503 as a provider error.
+          errorCopy && isRefusedProviderRoute(assistantFailoverReason, assistantSignal)
+          ? { userMessage: errorCopy.text }
+          : {}),
     });
     if (decision.action === "surface_error" && error.reason === "format") {
       // A different model cannot repair a rejected request. Context overflow
