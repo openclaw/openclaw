@@ -445,7 +445,7 @@ process.exitCode = 0;\n`,
   const cacheRoots = ["default", "explicit"];
   it.for(cacheRoots)("checks source prerequisites with %s cache", async (cacheRoot, { signal }) => {
     // Preload module URLs must preserve spaces and URL fragment characters.
-    const root = fs.realpathSync(tempDirs.make("openclaw-ui-required-cache #"));
+    const root = fs.realpathSync(fixtureLifetime.createTempDir("openclaw-ui-required-cache #"));
     const build = prepareBuildFixture(root, signal, [
       "scripts/lib/build-artifact-cache.mts",
       "scripts/lib/bundled-plugin-build-entries.mjs",
@@ -585,7 +585,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const retiredOnly = scenario.startsWith("interrupted");
     const publishDenials = scenario.startsWith("EPERM") ? 100 : 0;
     const viteExit = scenario.startsWith("Vite") || retiredOnly ? 1 : 0;
-    const root = fs.realpathSync(tempDirs.make("openclaw-ui-publication-"));
+    const root = fs.realpathSync(fixtureLifetime.createTempDir("openclaw-ui-publication-"));
     const build = prepareBuildFixture(root, signal);
     const output = path.join(root, "dist/control-ui");
     const deadPid = 2_147_483_647;
