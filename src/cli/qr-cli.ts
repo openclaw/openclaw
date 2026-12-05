@@ -152,7 +152,7 @@ async function printQrSetup(
     if (resolved.accessDowngraded) {
       defaultRuntime.error(theme.warn(LIMITED_TRANSPORT_WARNING));
     }
-    defaultRuntime.log(setupCode);
+    defaultRuntime.writeStdout(setupCode);
     return;
   }
 
@@ -181,7 +181,7 @@ async function printQrSetup(
     `  ${theme.command(formatCliCommand("openclaw devices approve <requestId>"))}`,
   );
 
-  defaultRuntime.log(lines.join("\n"));
+  defaultRuntime.writeStdout(lines.join("\n"));
 }
 
 export function registerQrCli(program: Command) {
