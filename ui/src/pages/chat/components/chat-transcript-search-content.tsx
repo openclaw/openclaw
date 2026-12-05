@@ -107,16 +107,13 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                       const box = bubble.getBoundingClientRect();
                       if (box.bottom > viewport.top && box.top < viewport.bottom) {
                         shown = true;
-                        const entry = matcher.matchBlock(bubble).nodes[0];
-                        const match = entry?.matches[0];
-                        if (entry && match) {
-                          const range = document.createRange();
-                          range.setStart(entry.node, match.from);
-                          range.setEnd(entry.node, match.to);
+                        const match = matcher.firstMatch(bubble);
+                        if (match) {
+                          const { range, clip } = match;
                           const rect = range.getBoundingClientRect();
                           hidden ||= !rect.height;
                           if (rect.height && (!first || rect.top < first.rect.top)) {
-                            first = { rect, range, clip: entry.clip };
+                            first = { rect, range, clip };
                           }
                         }
                       }

@@ -60,6 +60,7 @@ export type WorkerProviderLifecycleInputOptions = {
     assertAuthorized: () => void;
   }) => Promise<WorkerSshIdentity>;
   ensureNodeWorkerBundle?: GatewayNodeWorkerBundleInstall;
+  checkNodeRuntimeTarget?: (record: WorkerEnvironmentRecord, signal?: AbortSignal) => Promise<void>;
   prepareNodeBootstrap?: (record: WorkerEnvironmentRecord, signal?: AbortSignal) => Promise<string>;
   prepareNodeRuntime?: (
     record: WorkerEnvironmentRecord,

@@ -319,7 +319,7 @@ If the opening page has no visible messages, or a restored transcript does not f
 
 Earlier history is offered only when the Gateway provides a cursor or a loaded transcript entry can anchor the request. Tool activity summaries do not prevent loading older messages. If neither boundary exists, the control stays hidden and automatic loading stops without an error.
 
-GitHub item URLs and repository-qualified references such as `owner/repo#126` render as compact links. Use `PR owner/repo#126` for a pull request or `issue owner/repo#126` for an issue. References identified by keywords, such as `PR #126`, remain plain text without a repository qualifier. Project display names, the checkout, the project catalog, and other messages do not supply a destination. A standalone hash token that is also a valid hexadecimal color, such as `#126`, retains its color preview without a GitHub link.
+GitHub item URLs and repository-qualified references such as `owner/repo#126` render as compact links. Use `PR owner/repo#126` for a pull request or `issue owner/repo#126` for an issue. References identified by keywords, such as `PR #126`, remain plain text without a repository qualifier. Project display names, the checkout, the project catalog, and other messages do not supply a destination. If a chat message contains a six-digit hex color with a letter, such as `#aabbcc`, all standalone six-digit colors in its prose show a swatch, including `#178969`. A message with only numeric values shows no swatches. Code and links stay unchanged.
 
 GitHub polling uses conditional requests when GitHub supplies an ETag. Unchanged responses reuse parsed metadata without downloading the body again. Reuse is bounded and isolated by API endpoint and credential; every refresh still checks GitHub and the current access rules. Authenticated `304 Not Modified` responses do not consume GitHub’s primary REST rate limit.
 
@@ -562,9 +562,11 @@ a fallback wait indicator instead of named child activity, its clock measures
 the current idle interval from the parent’s latest recorded run end, independently
 of loaded handoff history. Active children alone do not invent a wait for a
 parent that has never run.
-The panel loads all child pages automatically and groups running and finished
-work, keeping children waiting on their own
-descendants under **Running**. It shows elapsed time and available tool activity,
+The panel requests working and finished children separately. Each parent initially
+shows up to 100 working children and ten finished children. Children waiting on
+their own descendants stay in the working group. Use **Show more working agents**
+or **Show more finished agents** to load another page. The count shows how many
+rows are loaded. It shows elapsed time and available tool activity,
 and opens each child's existing view-only transcript beside the parent. Running
 rows show public tool progress when available, otherwise the current tool step's
 purpose (such as an exec call's title) or the run's latest status summary, along
@@ -818,7 +820,7 @@ refresh is pending or fails.
 To discover official Templates, open the agent switcher from the avatar at the top
 of the left rail, choose **New agent**, then select **Browse templates**
 next to the dialog’s Close button. You can also open
-**ClawHub → Templates** (find **ClawHub** in **Pages** if it is not pinned)
+**Customize → Templates** (find **Customize** in **Pages** if it is not pinned)
 or visit `/templates`.
 Templates are available by default, without a Labs switch. An explicit
 `gateway.controlUi.experimental.templates: false` hides the Templates entries and

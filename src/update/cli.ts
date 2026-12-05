@@ -115,7 +115,11 @@ export type ReleaseUpdateOptions = {
   /** The invoking operator's environment, before selecting the managed service's state. */
   operatorEnv?: NodeJS.ProcessEnv;
   /** Only check prepared-update options when the winner belongs to the resident. */
-  firstDevSwitch?: { devTarget?: DevUpdateTarget; assertOptions?: () => void };
+  firstDevSwitch?: {
+    devTarget?: DevUpdateTarget;
+    reapplyLocalOverrides?: boolean;
+    assertOptions?: () => void;
+  };
   /** Requested with --channel; persisted before the update. */
   channel?: UpdateChannel;
   /** The saved `update.channel`, used when nothing was requested. */
@@ -461,6 +465,12 @@ export async function runReleaseUpdateCli(
   } else if (!record || (record.status === "running" && !isPendingActivation(record))) {
     defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
   } else if (isPendingActivation(record)) {
+    const overrideWarning = record.steps.find(
+      (step) => step.step === "local-overrides" && step.status === "failed",
+    )?.detail;
+    if (overrideWarning) {
+      defaultRuntime.error(overrideWarning);
+    }
     defaultRuntime.log(
       !opts.restart
         ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
@@ -621,7 +631,7 @@ async function requestGatewayUpdate(
           );
         }
       },
-      timeoutMs: 30_000,
+      timeoutMs: requireUpdateBudget(requestDeadline),
     });
     if (!response.runId) {
       if (opts.channel && !consentRetry) {
@@ -634,6 +644,9 @@ async function requestGatewayUpdate(
     }
     return { runId: response.runId, supportsConsent, connection };
   } catch (error) {
+    if (isGatewayTransportError(error) && error.requestDispatched === true) {
+      throw new Error(UPDATE_TIMEOUT_MESSAGE, { cause: error });
+    }
     if (
       !consentRetry &&
       (isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error))
@@ -729,6 +742,7 @@ async function updateWithoutGateway(
     runningRoot: opts.runningRoot,
     firstDevSwitch: opts.firstDevSwitch && {
       devTarget: opts.firstDevSwitch.devTarget,
+      reapplyLocalOverrides: opts.firstDevSwitch.reapplyLocalOverrides,
       start: async () => {
         requireUpdateBudget(deadline);
         opts.firstDevSwitch?.assertOptions?.();

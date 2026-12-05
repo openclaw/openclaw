@@ -725,6 +725,10 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 styles.add("ui/src/pages/chat/components/chat-pane-mobile-composition.css");
                 styles.add("ui/src/styles/chat/context-breakdown.css");
                 styles.add("ui/src/pages/chat/components/chat-session-activity.css");
+                // The child reader's styles compress better in the existing chat sheet.
+                styles.add("ui/src/pages/chat/components/chat-subagents-mobile.css");
+                styles.add("ui/src/pages/chat/components/chat-subagents-panel-desktop.css");
+                styles.add("ui/src/pages/chat/components/chat-subagents-working.css");
                 styles.add("ui/src/pages/chat/components/chat-details-processes.css");
               }
               return {

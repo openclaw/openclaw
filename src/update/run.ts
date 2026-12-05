@@ -101,7 +101,11 @@ export async function prepareUpdate(params: {
   tag?: string;
   sha?: string;
   /** The installer switches to its first Git release using the existing dev candidate walk. */
-  firstDevSwitch?: { devTarget?: DevUpdateTarget; start: () => Promise<void> };
+  firstDevSwitch?: {
+    devTarget?: DevUpdateTarget;
+    reapplyLocalOverrides?: boolean;
+    start: () => Promise<void>;
+  };
   node?: string;
   env?: NodeJS.ProcessEnv;
   /** The operator's overall budget (`--timeout`); without it, the default preparation deadline. */
@@ -378,6 +382,32 @@ export async function prepareUpdate(params: {
         prepared = built;
         await beginRun();
         await recordTarget(target);
+        if (firstSwitch.reapplyLocalOverrides) {
+          const { captureLocalPackageOverrides, applyLocalPackageOverrides } =
+            await import("../infra/package-local-overrides.js");
+          const plan = await captureLocalPackageOverrides({ packageRoot: serving.root, env });
+          const replay = await applyLocalPackageOverrides({
+            packageRoot: built.releaseRoot,
+            plan,
+            reapply: true,
+            builtWorktree: true,
+          });
+          const detail = [
+            ...(replay.recoveryDir ? [`Recovery bundle: ${replay.recoveryDir}`] : []),
+            ...(replay.status === "applied"
+              ? [`Local changes reapplied: ${replay.applied}.`]
+              : replay.warnings),
+            ...(replay.conflicts[0] ? [`File not reapplied: ${replay.conflicts[0].path}.`] : []),
+          ].join(" ");
+          if (replay.status === "error") {
+            return await fail("local-overrides-failed", detail);
+          }
+          await recordStep({
+            step: "local-overrides",
+            status: replay.warnings.length ? "failed" : "completed",
+            detail: detail || "No local changes to reapply.",
+          });
+        }
       } else {
         staging = await allocateStaging({ kind: install.kind }, prefix);
         gitCheckout = install.kind === "git" ? install.checkout : undefined;

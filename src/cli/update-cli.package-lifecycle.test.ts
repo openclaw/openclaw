@@ -92,14 +92,21 @@ describe("update-cli", () => {
         .mockResolvedValue(undefined);
       const runRelease = vi.spyOn(release, "runReleaseUpdateCli").mockResolvedValue(undefined);
 
-      await updateCommand({ yes: true, channel: explicit ? "dev" : undefined });
+      await updateCommand({
+        yes: true,
+        channel: explicit ? "dev" : undefined,
+        reapplyLocalOverrides: true,
+      });
 
       expect(runRelease).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           runningRoot: root,
           channel: explicit ? "dev" : undefined,
           storedChannel: explicit ? undefined : "dev",
-          firstDevSwitch: expect.objectContaining({ devTarget: undefined }),
+          firstDevSwitch: expect.objectContaining({
+            devTarget: undefined,
+            reapplyLocalOverrides: true,
+          }),
         }),
       );
       expectNoSideEffects(resolveLegacyTarget, updateGitRelease);

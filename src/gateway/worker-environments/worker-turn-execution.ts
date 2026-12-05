@@ -400,7 +400,6 @@ export async function executeWorkerTurn(
                 ? undefined
                 : localMcpNodeId,
             config: turn.config,
-            agentId: placement.agentId,
             runPrepared,
           });
           callableToolNames = new Set(

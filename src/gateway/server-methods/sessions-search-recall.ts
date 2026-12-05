@@ -92,7 +92,11 @@ export async function searchRecallSessionTranscripts(params: {
       sharing?.identity &&
       requesterRow?.entry &&
       isPrivateSessionAudience(requesterRow.entry)
-        ? { visibility: resolveSessionToolsVisibility(cfg), privateAudience: true }
+        ? {
+            visibility: resolveSessionToolsVisibility(cfg),
+            privateAudience: true,
+            config: cfg,
+          }
         : undefined;
     const checker = (
       visibility: typeof context.sessionVisibility,
@@ -160,7 +164,6 @@ export async function searchRecallSessionTranscripts(params: {
         requesterCreated:
           creatorReads !== undefined &&
           sharing?.roleForTarget(toProjectedSessionSharingTarget(row)) === "owner",
-        visibility: row.entry.visibility,
         chatType: row.entry.chatType,
       };
       // Rows the requester created reach the owner's creator check instead of the spawn-tree filter.
