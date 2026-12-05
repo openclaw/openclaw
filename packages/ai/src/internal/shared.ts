@@ -6,6 +6,7 @@ export * from "../providers/tool-result-text.js";
 export { hasMediaPayload, isImageWithMediaPayload } from "../media-payload.js";
 export * from "../providers/transform-messages.js";
 export * from "../replay-turn-classification.js";
+export { boundToolCallArgumentsForReplay } from "../tool-arguments-replay.js";
 export {
   projectPreparedDiagnosticValue,
   isCredentialFieldName,

@@ -5,6 +5,7 @@ import {
   FAILED_ASSISTANT_REPLAY_TEXT,
   resolveFailedAssistantReplay,
 } from "./replay-turn-classification.js";
+import { boundToolCallArgumentsForReplay } from "./tool-arguments-replay.js";
 import { OPENAI_RESPONSES_APIS } from "./transports/openai-responses-contracts.js";
 import type {
   Api,
@@ -66,7 +67,13 @@ function transformAssistant<TApi extends Api>(
     typeof message.content === "string"
       ? [{ type: "text" as const, text: message.content }]
       : message.content;
-  const content = blocks.flatMap((block) => {
+  // Responses selects and bounds exact saved bytes in its request serializer.
+  const boundsNormalizedArguments = !OPENAI_RESPONSES_APIS.has(model.api);
+  const content = blocks.flatMap((sourceBlock) => {
+    const block =
+      sourceBlock.type === "toolCall" && boundsNormalizedArguments
+        ? boundToolCallArgumentsForReplay(sourceBlock)
+        : sourceBlock;
     if (block.type === "thinking") {
       if (replayMode === "drop") {
         return [];

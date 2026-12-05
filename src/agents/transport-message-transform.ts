@@ -7,6 +7,7 @@ import type { AiTransformTransportMessages } from "@openclaw/ai";
 import { prepareModelBoundThinkingReplay } from "@openclaw/ai/internal/anthropic";
 import { OPENAI_RESPONSES_APIS } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import {
+  boundToolCallArgumentsForReplay,
   FAILED_ASSISTANT_REPLAY_TEXT,
   isReasoningOnlyLengthAssistantTurn,
   resolveFailedAssistantReplay,
@@ -37,9 +38,9 @@ export function transformTransportMessages(
   normalizeToolCallId?: Parameters<AiTransformTransportMessages>[2],
   options?: Parameters<AiTransformTransportMessages>[3],
 ): Context["messages"] {
-  const syntheticToolResultText = OPENAI_RESPONSES_APIS.has(model.api)
-    ? "aborted"
-    : DEFAULT_MISSING_TOOL_RESULT_TEXT;
+  // Responses selects and bounds exact saved bytes in its request serializer.
+  const isResponses = OPENAI_RESPONSES_APIS.has(model.api);
+  const syntheticToolResultText = isResponses ? "aborted" : DEFAULT_MISSING_TOOL_RESULT_TEXT;
   const toolCallIdMap = new Map<string, string>();
   const thinkingReplay = prepareModelBoundThinkingReplay(model);
   let hasCrossModelAsyncCalls = false;
@@ -109,7 +110,7 @@ export function transformTransportMessages(
         content.push(block);
         continue;
       }
-      let normalizedToolCall = block;
+      let normalizedToolCall = isResponses ? block : boundToolCallArgumentsForReplay(block);
       if (!isSameModel && block.async) {
         hasCrossModelAsyncCalls = true;
         normalizedToolCall = { ...normalizedToolCall };

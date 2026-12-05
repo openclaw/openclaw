@@ -3,6 +3,11 @@ import { assert, expect, it, onTestFinished, vi } from "vitest";
 import { transformTransportMessages } from "../../../../src/agents/transport-message-transform.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
+import { makeOpenAIProviderModel } from "../providers/openai-provider.test-support.js";
+import {
+  convertResponsesMessages,
+  createResponsesAssistantOutput,
+} from "../providers/openai-responses-shared.js";
 import { streamOpenAIResponses } from "../providers/openai-responses.js";
 import { cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
@@ -287,6 +292,137 @@ it.each([
     expect(server.requests[2]?.input).toContainEqual(
       expect.objectContaining({ type: "function_call", arguments: '{"n":2}' }),
     );
+  },
+);
+
+it.each([
+  ["openai", 0],
+  ["openai", 1],
+  ["opencode", 1],
+] as const)(
+  "bounds %s Responses replay at the Unicode character limit (+%s)",
+  (provider, extra) => {
+    const args = { text: "🦞" + "x".repeat(1_048_576 - '{"text":""}'.length - 1 + extra) };
+    const raw = JSON.stringify(args);
+    const model = makeOpenAIProviderModel("openai-responses", {
+      provider,
+      contextWindow: 200_000,
+      maxTokens: 8192,
+    });
+    const message = {
+      ...createResponsesAssistantOutput(model),
+      stopReason: "toolUse" as const,
+      content: [
+        {
+          type: "thinking" as const,
+          thinking: "",
+          thinkingSignature: JSON.stringify({ type: "reasoning", id: "rs_limit", summary: [] }),
+        },
+        { type: "toolCall" as const, id: "call_limit|fc_limit", name: "record", arguments: args },
+      ],
+    };
+    const input = convertResponsesMessages(
+      model,
+      {
+        messages: [
+          message,
+          makeTextToolResult("call_limit|fc_limit", "record", "recorded", false, 2),
+        ],
+      },
+      new Set(["openai", "opencode"]),
+      { replayResponsesItemIds: true },
+    );
+    const item = input.find((entry) => entry.type === "function_call");
+    expect(item).toBeDefined();
+    if (extra === 0) {
+      expect(item?.arguments === raw).toBe(true);
+      expect(item?.id).toBe("fc_limit");
+    } else {
+      expect(item?.arguments).toContain("[Saved tool arguments omitted");
+      expect(item?.id).toBeUndefined();
+    }
+  },
+);
+
+it.each([
+  ["transport", "formatting"],
+  ["transport", "content"],
+  ["provider", "formatting"],
+  ["provider", "content"],
+  ["default-host", "formatting"],
+  ["default-host", "content"],
+] as const)(
+  "continues a cold chat with oversized saved arguments (%s, %s)",
+  async (route, sizeSource) => {
+    const host = getAiTransportHost();
+    configureAiTransportHost(route === "transport" ? { transformTransportMessages } : {});
+    onTestFinished(() => configureAiTransportHost(host));
+    const compact = String.raw`{"n":9007199254740993,"text":"keep  \"this\"  space"}`;
+    const raw =
+      sizeSource === "formatting"
+        ? compact.replace(",", "," + " \r\n\t".repeat(300_000))
+        : JSON.stringify({ text: "x".repeat(1_178_636) });
+    const call = wireCall("oversized", "record_value", raw);
+    const server = await createResponsesLoopbackServer((turn) => {
+      if (turn === 1) {
+        return [completedResponse("resp_saved", [reasoning, call])];
+      }
+      const input = server.requests.at(-1)?.input;
+      assert(Array.isArray(input));
+      const replay = input.find((item) => item.type === "function_call");
+      if (replay.arguments.length > 1_048_576) {
+        return { status: 400, body: { error: { message: "input.arguments: string too long" } } };
+      }
+      // Saved provider items are immutable, even when the call/result ID is retained.
+      if (replay.id) {
+        return { status: 400, body: { error: conflict.response.error } };
+      }
+      return [completedResponse(`resp_${turn}`, [wireMessage(`msg_${turn}`, "Continued.")])];
+    });
+    onTestFinished(() => server.close());
+    const respond = async (messages: Context["messages"]) =>
+      (
+        await (
+          route === "provider" ? streamOpenAIResponses : createOpenAIResponsesTransportStreamFn()
+        )(
+          responsesLoopbackModel,
+          { messages },
+          { apiKey: "synthetic-replay-key", transport: "sse", replayResponsesItemIds: true },
+        )
+      ).result();
+    const messages: Context["messages"] = [userMessage("Record a value.")];
+    const first = await respond(messages);
+    const tool = first.content.find((block) => block.type === "toolCall");
+    assert(tool);
+    messages.push(first, makeTextToolResult(tool.id, tool.name, "recorded once", false, 2));
+    const stored = JSON.stringify(messages);
+    let transcript = stored;
+    for (const followup of ["Continue.", "Continue again."]) {
+      cleanupSessionResources();
+      const reopened: Context["messages"] = JSON.parse(transcript);
+      reopened.push(userMessage(followup));
+      const reply = await respond(reopened);
+      expect(reply.errorMessage).toBeUndefined();
+      expect(reply.stopReason).toBe("stop");
+      const input = server.requests.at(-1)?.input;
+      assert(Array.isArray(input));
+      const replay = input.find((item) => item.type === "function_call");
+      expect(replay).toMatchObject({ call_id: call.call_id, name: call.name });
+      expect(replay).not.toHaveProperty("id");
+      if (sizeSource === "formatting") {
+        expect(replay.arguments).toBe(compact);
+      } else {
+        expect(replay.arguments).toContain("[Saved tool arguments omitted");
+        expect(replay.arguments.length).toBeLessThan(1_024);
+      }
+      expect(input.filter((item) => item.type === "function_call_output")).toEqual([
+        { type: "function_call_output", call_id: call.call_id, output: "recorded once" },
+      ]);
+      expect(JSON.stringify(reopened.slice(0, 3)) === stored).toBe(true);
+      reopened.push(reply);
+      transcript = JSON.stringify(reopened);
+    }
+    expect(server.requests).toHaveLength(3);
   },
 );
 

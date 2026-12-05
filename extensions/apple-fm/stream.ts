@@ -2,6 +2,7 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { validateJsonSchemaValue } from "openclaw/plugin-sdk/json-schema-runtime";
 import { quoteUnsafeIntegerLiterals } from "openclaw/plugin-sdk/json-unsafe-integers";
 import { createAssistantMessageEventStream, type AssistantMessage } from "openclaw/plugin-sdk/llm";
+import { boundToolCallArgumentsForReplay } from "openclaw/plugin-sdk/provider-stream-shared";
 import {
   applyProviderPayloadHook,
   buildAssistantMessage,
@@ -27,7 +28,16 @@ export function createAppleFmStream(native: Pick<AppleFmNative, "run">): StreamF
         const responseFormat = options?.responseFormat;
         const request = {
           systemPrompt: context.systemPrompt,
-          messages: context.messages,
+          messages: context.messages.map((historyMessage) =>
+            historyMessage.role === "assistant"
+              ? {
+                  ...historyMessage,
+                  content: historyMessage.content.map((block) =>
+                    block.type === "toolCall" ? boundToolCallArgumentsForReplay(block) : block,
+                  ),
+                }
+              : historyMessage,
+          ),
           tools: context.tools ?? [],
           maxTokens: options?.maxTokens ?? model.maxTokens,
           temperature: options?.temperature,

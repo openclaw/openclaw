@@ -208,6 +208,21 @@ Implementation:
 
 ---
 
+## Global rule: oversized saved tool arguments
+
+OpenClaw bounds each saved tool call's replayed arguments to 1,048,576 Unicode characters across model providers.
+This changes only the outbound model context. Saved chat history and call/result pairing stay intact.
+
+Responses replay first compacts oversized JSON formatting and string escapes, preserving number literals and whitespace inside strings.
+If the arguments still exceed the limit, OpenClaw replaces them with a visible `[Saved tool arguments omitted ...]` marker.
+The marker tells the model to use the paired tool result and avoid repeating completed actions.
+You can continue the same chat without resetting it. The original arguments remain in saved chat history.
+Rewritten Responses calls omit their immutable provider item ID while retaining the call ID and its result.
+
+Implementation: `packages/ai/src/tool-arguments-replay.ts`, shared by the library and host replay projections.
+
+---
+
 ## Global rule: tool result pairing
 
 The live runner rewrites a provider ID that repeats an earlier call, keeping IDs
@@ -284,7 +299,7 @@ inter-session user turns that only have provenance metadata.
 
 **OpenAI / OpenAI Codex**
 
-- Image sanitization only.
+- Image sanitization and the global saved-argument bound above.
 - Drop orphaned reasoning signatures (standalone reasoning items without a
   following content block) for OpenAI Responses/Codex transcripts, and drop
   replayable OpenAI reasoning after a model route switch.
@@ -430,7 +445,7 @@ inter-session user turns that only have provenance metadata.
 
 **Everything else**
 
-- Image sanitization only.
+- Image sanitization and the global saved-argument bound above.
 
 ---
 
