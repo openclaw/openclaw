@@ -667,7 +667,7 @@ describe("slack delivery trace goldens", () => {
           channel,
           channel_type: threadTs && replyToMode === "all" ? undefined : channelType,
           user: USER_ID,
-          text: threadTs && replyToMode === "all" ? text : `<@B1> ${text}`,
+          text: threadTs === INBOUND_TS ? text : `<@B1> ${text}`,
           ts,
           thread_ts: threadTs,
         },
@@ -700,6 +700,9 @@ describe("slack delivery trace goldens", () => {
         expect(replyThread).toBe(replyToMode === "all" ? INBOUND_TS : null);
         rootTs = replyThread ?? root!.ts;
         await send("One clarification", "1767225602.000001", rootTs);
+        if (channelType === "mpim" && replyToMode === "off") {
+          await send("Correction under my request", "1767225602.000002", INBOUND_TS);
+        }
         await turn.delivery.deliver({ text: COMPACT_FINAL_TEXT }, { kind: "final" });
       }
       return { queuedFinal: original, counts: { tool: 0, block: 0, final: Number(original) } };
@@ -709,8 +712,8 @@ describe("slack delivery trace goldens", () => {
     });
     try {
       await send("Start work", INBOUND_TS);
-      if (replyToMode === "all") {
-        await send("After the task", "1767225603.000001", rootTs);
+      if (channelType === "mpim") {
+        await send("After the task", "1767225603.000001", INBOUND_TS);
       }
     } finally {
       vi.useRealTimers();
@@ -723,7 +726,8 @@ describe("slack delivery trace goldens", () => {
       .toEqual([
         channelSession,
         channelSession,
-        ...(replyToMode === "all" ? [`${channelSession}:thread:${INBOUND_TS}`] : []),
+        ...(channelType === "mpim" && replyToMode === "off" ? [channelSession] : []),
+        ...(channelType === "mpim" ? [`${channelSession}:thread:${INBOUND_TS}`] : []),
       ]);
     expect
       .soft(requests.some((r) => r.method === "chat.delete" && r.body.get("ts") === rootTs))
