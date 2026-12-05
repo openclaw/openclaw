@@ -102,19 +102,6 @@ describe("anthropic stream wrappers", () => {
     expect(captured.payload).toMatchObject({ service_tier: "auto" });
   });
 
-  it.each([
-    { name: "the model is not documented for compaction", modelId: "claude-opus-4-5" },
-    { name: "OAuth auth is used", apiKey: "sk-ant-oat01-test-token" },
-  ])("skips server compaction when $name", (params) => {
-    const captured = captureStream({
-      model: makeModel(params.modelId ?? "claude-sonnet-4-6"),
-      options: { apiKey: params.apiKey ?? "sk-ant-api03-test-key" },
-    });
-
-    expect(captured.headers?.["anthropic-beta"] ?? "").not.toContain("compact-2026-01-12");
-    expect(captured.payload).not.toHaveProperty("context_management");
-  });
-
   it("strips legacy context-1m beta from comma-separated string config", () => {
     expect(
       resolveAnthropicBetas(

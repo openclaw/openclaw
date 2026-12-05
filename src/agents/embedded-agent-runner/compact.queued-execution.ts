@@ -440,16 +440,7 @@ export async function executeQueuedContextEngineCompaction(input: {
           }
         }
       }
-      const compactionKind: "context-engine" | "server-endpoint" =
-        committedCompaction?.compactionKind ??
-        (isRecord(result.result?.details) &&
-        result.result.details.compactionKind === "server-endpoint" &&
-        typeof tokensAfter === "number"
-          ? "server-endpoint"
-          : "context-engine");
-      const hostCommit = successor.entry
-        ? { entry: successor.entry, tokensAfter, compactionKind }
-        : undefined;
+      const hostCommit = successor.entry ? { entry: successor.entry, tokensAfter } : undefined;
       if (hostCommit) {
         await host.onHostCompactionCommitted?.(hostCommit);
       }
@@ -622,16 +613,12 @@ export async function executeQueuedContextEngineCompaction(input: {
       return {
         ok: result.ok,
         compacted: result.compacted,
-        compactionKind,
+        compactionKind: "context-engine",
         reason: result.reason,
         result: result.result
           ? {
-              ...(compactionKind === "server-endpoint"
-                ? { kind: "server-endpoint" as const }
-                : {
-                    summary: result.result.summary ?? "",
-                    firstKeptEntryId: result.result.firstKeptEntryId ?? "",
-                  }),
+              summary: result.result.summary ?? "",
+              firstKeptEntryId: result.result.firstKeptEntryId ?? "",
               tokensBefore: result.result.tokensBefore,
               tokensAfter,
               details,

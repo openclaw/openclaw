@@ -329,7 +329,7 @@ function providerCatalogModelMatches(
   return normalizeString(normalizedId) === normalizeString(modelId);
 }
 
-export function normalizeDefaultProviderModelRef(
+function normalizeDefaultProviderModelRef(
   modelRef: string,
   defaultProvider = DEFAULT_PROVIDER,
 ): string {

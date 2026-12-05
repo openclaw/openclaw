@@ -443,10 +443,7 @@ describe("model chat and native model ownership", () => {
           defaults: {
             models: {
               [`${provider}/fixture-model`]: {
-                params: {
-                  responsesServerCompaction: true,
-                  responsesCompactThreshold: 42_000,
-                },
+                params: { fastMode: true },
               },
             },
           },

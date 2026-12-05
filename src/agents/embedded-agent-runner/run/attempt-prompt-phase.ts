@@ -117,7 +117,6 @@ export async function runEmbeddedAttemptPromptPhase(
   let skipPromptSubmission = false;
   let requestBoundaryCompacted = false;
   const requestBoundaryOwns = requestBoundaryOwnsCompaction({
-    config: attempt.config,
     compactionEnabled,
     contextEngineOwnsCompaction: activeContextEngine?.info.ownsCompaction,
     operation: attempt.operation,
@@ -444,7 +443,6 @@ export async function runEmbeddedAttemptPromptPhase(
           ? {
               compactBeforeRequest: createRequestBoundaryCompaction({
                 session: activeSession,
-                config: attempt.config,
                 contextTokenBudget: promptContext.contextTokenBudget,
                 reserveTokens,
                 maxOutputTokens: resolveMaxTokensParam(effectiveExtraParams),

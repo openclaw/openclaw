@@ -1,29 +1,14 @@
 import { zstdDecompressSync } from "node:zlib";
-import type {
-  Api,
-  AssistantMessage,
-  Context,
-  Model,
-  ProviderReplayState,
-  UserMessage,
-} from "@openclaw/llm-core";
+import type { Api, AssistantMessage, Context, Model, UserMessage } from "@openclaw/llm-core";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { createZeroUsage } from "../usage.test-support.js";
 import { OPENAI_RESPONSES_REASONING_REPLAY_META_KEY } from "./openai-responses-contracts.js";
 import { buildOpenAIResponsesReasoningReplayMetadata as replayMetadata } from "./provider-replay-context.js";
 
-export const SDK_FULL_HISTORY_PREFIX = "full history";
+const SDK_FULL_HISTORY_PREFIX = "full history";
 export const SDK_REASONING_CIPHERTEXT = "opaque-sdk-reasoning";
 export const createReplayModel = () =>
   createModel({ id: "gpt-5.6-luna", name: "GPT-5.6 Luna", contextWindow: 1_000_000 });
-export function createReplayState(
-  model: Model,
-  identity: { sessionId: string },
-  state: Pick<ProviderReplayState, "type" | "data"> & Partial<ProviderReplayState>,
-): ProviderReplayState {
-  const { source: _source, ...metadata } = replayMetadata(model, identity);
-  return { ...metadata, ...state };
-}
 
 export const responseUsage = { input_tokens: 5, output_tokens: 3, total_tokens: 8 };
 export const userMessage = <T extends UserMessage["content"]>(

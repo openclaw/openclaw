@@ -10,7 +10,7 @@ import { sanitizeContentBlocksImages } from "../tool-images.js";
 
 type AssistantContent = Extract<AgentMessage, { role: "assistant" }>["content"];
 type ContentBlock = AssistantContent[number] | AgentToolResult<unknown>["content"][number];
-export const EMPTY_CONTENT_PLACEHOLDER = "[empty content omitted]";
+const EMPTY_CONTENT_PLACEHOLDER = "[empty content omitted]";
 // Weak content roots survive rebuilt tool-result envelopes without retaining sessions.
 // Image outcomes remain owned by tool-images: backend failures must stay retryable.
 const imageFreeReplayContent: WeakMap<ContentBlock[], ContentBlock[]>[] = [];
@@ -47,7 +47,7 @@ export type ReplayImageOptions = {
   };
 } & ImageSanitizationLimits;
 
-export function prepareAssistantReplayImageContent<T>(
+function prepareAssistantReplayImageContent<T>(
   content: T[],
   preserveSignatures: boolean,
   options?: ReplayImageOptions,
@@ -83,7 +83,7 @@ function prepareReplayImageContent(
     : content;
 }
 
-export function finishReplayImageContentWithAdapter<T, B>(
+function finishReplayImageContentWithAdapter<T, B>(
   message: T,
   sanitized: B[],
   adapter: {

@@ -54,6 +54,11 @@ const INDEX_PREVIEW_CHARS = 100;
 const QUOTE_PREFIX = "  > ";
 /** Quoted text above this is rendered as its head and a transcript pointer, not verbatim. */
 const QUOTE_MAX_TOKENS = 2_000;
+/**
+ * Verbatim quote text per summary, cited quotes first: later quotes render as head and pointer so
+ * citations cannot refill the context. Replayed maximum was 13.4k (39 compactions, 2026-12-05).
+ */
+const QUOTES_MAX_TOKENS = 16_000;
 const QUOTE_HEAD_CHARS = 300;
 
 /** Human and inter-session inputs are citable; cron, internal and synthetic inputs are not. */
@@ -186,7 +191,7 @@ function formatIndexLine(message: CheckpointMessage): string {
 }
 
 /** The one summary instruction, shared by the warm and cold requests. */
-export function buildCheckpointInstruction(params: {
+function buildCheckpointInstruction(params: {
   /** Citable messages ordered by ref: the previous entry's and this region's. */
   index: readonly CheckpointMessage[];
   previous?: Pick<PreviousCheckpoint, "checkpoint" | "legacy">;
@@ -231,7 +236,7 @@ export function buildCheckpointInstruction(params: {
 }
 
 /** Structural problems only; `complete` means every section is present. */
-export function validateCheckpoint(
+function validateCheckpoint(
   text: string,
   refs: ReadonlySet<number>,
 ): { problems: string[]; complete: boolean } {
@@ -260,9 +265,18 @@ export function validateCheckpoint(
   return { problems, complete: missing.length === 0 };
 }
 
-/** A message's text as quoted: verbatim up to the cap, else its head and a transcript pointer. */
-function quoteText(message: CheckpointMessage, historyTools: boolean): string {
-  if (estimateTokensFromChars(estimateStringChars(message.text)) <= QUOTE_MAX_TOKENS) {
+/**
+ * A message's text as quoted: verbatim while it fits the per-quote cap and the summary's remaining
+ * quote allowance, else its head and a transcript pointer.
+ */
+function quoteText(
+  message: CheckpointMessage,
+  historyTools: boolean,
+  allowance: { tokens: number },
+): string {
+  const tokens = estimateTokensFromChars(estimateStringChars(message.text));
+  if (tokens <= QUOTE_MAX_TOKENS && tokens <= allowance.tokens) {
+    allowance.tokens -= tokens;
     return message.text;
   }
   const pointer =
@@ -272,8 +286,12 @@ function quoteText(message: CheckpointMessage, historyTools: boolean): string {
   return `${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`;
 }
 
-function formatQuote(message: CheckpointMessage, historyTools: boolean): string {
-  return quoteText(message, historyTools)
+function formatQuote(
+  message: CheckpointMessage,
+  historyTools: boolean,
+  allowance: { tokens: number },
+): string {
+  return quoteText(message, historyTools, allowance)
     .split("\n")
     .map(
       (line, index) =>
@@ -285,9 +303,10 @@ function formatQuote(message: CheckpointMessage, historyTools: boolean): string 
 /**
  * The stored summary: the checkpoint with each cited message after its first citation, every
  * other human message of the region newest first, and the recovery footer when the session can
- * search its own transcript. Every quote over the cap is its head and a pointer.
+ * search its own transcript. A quote over the per-quote cap, or past the summary's quote allowance,
+ * is its head and a pointer.
  */
-export function renderCheckpointSummary(params: {
+function renderCheckpointSummary(params: {
   checkpoint: string;
   /** Every citable message by ref, the previous entry's included. */
   messages: ReadonlyMap<number, CheckpointMessage>;
@@ -297,6 +316,7 @@ export function renderCheckpointSummary(params: {
 }): string {
   const historyTools =
     params.toolNames.has("sessions_search") && params.toolNames.has("sessions_history");
+  const allowance = { tokens: QUOTES_MAX_TOKENS };
   const quoted = new Set<number>();
   const lines: string[] = [];
   for (const line of params.checkpoint.trim().split("\n")) {
@@ -306,7 +326,7 @@ export function renderCheckpointSummary(params: {
       const message = params.messages.get(ref);
       if (message && !quoted.has(ref)) {
         quoted.add(ref);
-        lines.push(formatQuote(message, historyTools));
+        lines.push(formatQuote(message, historyTools, allowance));
       }
     }
   }
@@ -316,7 +336,9 @@ export function renderCheckpointSummary(params: {
   for (const message of params.region.toReversed()) {
     if (message.origin === "User" && !rendered.has(message.text)) {
       rendered.add(message.text);
-      recent.push(`[m:${message.ref} ${message.origin}] ${quoteText(message, historyTools)}`);
+      recent.push(
+        `[m:${message.ref} ${message.origin}] ${quoteText(message, historyTools, allowance)}`,
+      );
     }
   }
   const sections = [

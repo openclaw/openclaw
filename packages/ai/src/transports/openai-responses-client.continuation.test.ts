@@ -552,7 +552,7 @@ describe("native OpenAI Responses SSE continuation", () => {
   it.each([
     "model",
     "mode",
-    "server compaction",
+    "context management",
     "compacted history",
     "edited history",
     "request settings",
@@ -586,7 +586,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         onPayload: (payload) => ({
           ...onPayload(payload),
           ...(change === "mode" ? { reasoning: { effort: "medium", mode: "pro" } } : {}),
-          ...(change === "server compaction"
+          ...(change === "context management"
             ? { context_management: [{ type: "compaction", compact_threshold: 1000 }] }
             : {}),
           ...(change === "request settings" ? { max_output_tokens: 512 } : {}),

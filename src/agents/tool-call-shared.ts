@@ -54,7 +54,7 @@ export function createCompletedToolCallPredicate(
     completed.has(block) && isAllowedToolCallName(block.name, null);
 }
 
-export type ReplayToolBlockFacts = {
+type ReplayToolBlockFacts = {
   /** Contract calls include snake_case aliases; ID rewriting uses only the camelCase types. */
   toolCall: boolean;
   idToolCall: boolean;
@@ -121,7 +121,7 @@ export function hasReplayToolCallInput(block: {
 }
 
 /** Derive once while a source row is decoded; none of the returned fields retains payloads. */
-export function collectReplayToolBlockFacts(
+function collectReplayToolBlockFacts(
   message: { role?: unknown; stopReason?: unknown },
   block: unknown,
 ): ReplayToolBlockFacts {
@@ -164,7 +164,7 @@ export function collectReplayToolBlockFacts(
   };
 }
 
-export function collectReplayToolResultFacts(message: object): ReplayToolResultFacts {
+function collectReplayToolResultFacts(message: object): ReplayToolResultFacts {
   const record = asOptionalObjectRecord(message)!;
   const ids: ReplayToolResultFacts["ids"] = {};
   for (const field of TOOL_RESULT_ID_FIELDS) {

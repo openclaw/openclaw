@@ -81,7 +81,7 @@ export function createCheckpointCasePlan(caseId: string): CheckpointCasePlan {
   };
 }
 
-export function checkpointSentinel(caseId: string, generation: number) {
+function checkpointSentinel(caseId: string, generation: number) {
   return `QA-CKPT-END-${caseId}-${generation}`;
 }
 
@@ -127,7 +127,7 @@ function parseSections(text: string) {
  * A valid checkpoint: every heading, each index ref cited under Pending asks, and an
  * end sentinel. A previous checkpoint is updated in place: its items stay word for word.
  */
-export function buildProofCheckpoint(params: {
+function buildProofCheckpoint(params: {
   previous?: string;
   refs: readonly number[];
   caseId: string;

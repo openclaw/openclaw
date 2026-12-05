@@ -149,7 +149,6 @@ export type CompactEmbeddedAgentSessionRuntimeParams = Omit<
 type QueuedCompactionHostCommit = {
   entry: AcceptedCompactionSuccessor["entry"];
   tokensAfter?: number;
-  compactionKind: "context-engine" | "server-endpoint";
 };
 
 /** Host-only bookkeeping, deliberately separate from plugin compaction parameters. */

@@ -26,7 +26,7 @@ it.each([
     blocked: true,
   },
 ])(
-  "checks $name after a safeguard no-op",
+  "checks $name after a no-op compaction",
   async ({ rows, pendingRows, historyRows, blocked, name }) => {
     const model = { ...testModel, contextWindow: 4_096, maxTokens: 256 };
     const sessionManager = SessionManager.inMemory();
