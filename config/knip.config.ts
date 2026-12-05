@@ -308,6 +308,7 @@ const repositoryScriptEntries = [
   "scripts/perf/github-detail-retention.ts!",
   "scripts/perf/tool-result-lifecycle-measure.ts!",
   "scripts/perf/tool-search-retention.ts!",
+  "scripts/perf/code-mode-mcp-catalog-measure.ts!",
   "scripts/perf/tool-catalog-rewrap-measure.ts!",
   "scripts/perf/workspace-reconciliation-measure.ts!",
   "scripts/perf/workspace-snapshot-read-measure.ts!",
@@ -1661,6 +1662,10 @@ const config = {
       "test/journal-allocation-probe.mjs!",
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/copilot-proxy`]: bundledPluginWorkspace(),
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/crabbox`]: bundledPluginWorkspace([
+      // crabbox-apps/SKILL.md has agents run this bundled script by path.
+      "skills/crabbox-apps/scripts/direct-portal.mjs!",
+    ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/codex`]: bundledPluginWorkspace([
       // Provider runtime and harness surfaces are reached through plugin
       // registration contracts rather than static imports from the entrypoint.

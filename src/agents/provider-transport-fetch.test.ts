@@ -106,6 +106,27 @@ async function parseSse(response: Response) {
 describe("buildGuardedModelFetch", () => {
   installProviderTransportFetchTestHooks();
 
+  it.each([
+    ["arbitrary loopback proxy", "http://127.0.0.1:7799", undefined],
+    ["non-loopback capture endpoint", "http://openclaw-capture:fixture@proxy.test:7799", undefined],
+    ["managed mode", "http://openclaw-capture:fixture@127.0.0.1:7799", "1"],
+  ])("does not exempt %s from existing routing", async (_name, proxyUrl, managed) => {
+    vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", "1");
+    vi.stubEnv("OPENCLAW_DEBUG_PROXY_REQUIRE", "1");
+    vi.stubEnv("OPENCLAW_DEBUG_PROXY_URL", proxyUrl);
+    vi.stubEnv("OPENCLAW_PROXY_ACTIVE", managed);
+    try {
+      await (await request()).text();
+      expect(resolveProviderRequestPolicyConfigMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: { proxy: { mode: "explicit-proxy", url: new URL(proxyUrl).origin } },
+        }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("waits for local reconciliation and releases its lease after consuming the body", async () => {
     vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", "1");
     vi.stubEnv("OPENCLAW_DEBUG_PROXY_URL", "http://127.0.0.1:7799");

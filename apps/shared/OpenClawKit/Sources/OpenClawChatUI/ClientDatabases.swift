@@ -505,6 +505,7 @@ extension OpenClawClientDatabases {
         self.registerWatchMessageJournalMigration(&migrator)
         self.registerOutboxQueueModeMigration(&migrator)
         self.registerComposerDraftsMigration(&migrator)
+        self.registerOutboxReplyMigration(&migrator)
         try migrator.migrate(queue)
         return queue
     }

@@ -565,6 +565,29 @@ describe("proxy routing and trust", () => {
     },
   );
 
+  it.each(["trusted_env_proxy", "configured"] as const)(
+    "uses the scoped upstream proxy on each %s hop without opening the relay",
+    async (mode) => {
+      clearProxyEnv();
+      vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:7799");
+      installRuntime();
+      const lookupFn = createPublicLookup();
+      const fetchImpl = redirectFetch("https://cdn.example/asset");
+      const result = await guardedRequest(fetchImpl, {
+        lookupFn,
+        ...(mode === "configured" ? { dispatcherPolicy: { mode: "env-proxy" } } : { mode }),
+        proxyEnv: { HTTPS_PROXY: "http://upstream.example.test:8080" },
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(proxyAgentCtor).toHaveBeenCalledTimes(2);
+      for (const [options] of proxyAgentCtor.mock.calls) {
+        expect(options).toMatchObject({ uri: "http://upstream.example.test:8080" });
+      }
+      expect(lookupFn).toHaveBeenCalledTimes(mode === "configured" ? 2 : 0);
+      await result.release();
+    },
+  );
+
   it("rechecks redirect destinations before managed-proxy dispatch", async () => {
     managedProxy();
     const fetchImpl = vi.fn().mockResolvedValueOnce(redirectResponse("http://127.0.0.1/internal"));

@@ -241,17 +241,20 @@ export function bindPostgresSearch(
             if (textSearchVersion !== 2) {
               return /* kysely-allow-raw: The native headline is bounded text from the admitted field. */ sql<string>`left(ts_headline(${sql.lit(config)}::regconfig, ${column}, ${requireQuery(index, query)}, ${options}), ${chars})`;
             }
-            // Replacing each punctuation character with one space preserves source offsets
-            // and makes @ unambiguous as a match marker. Crop an oversized headline around
+            const coverOptions = `StartSel='@', StopSel='', MinWords=1, MaxWords=${words}, MaxFragments=0`;
+            // Replacing punctuation with spaces preserves offsets and reserves @ for marks.
+            // For an oversized fragment, find the native query cover and crop around
             // its first marked word before restoring the original punctuation.
             const split = sql`regexp_replace(${column}, '[[:punct:]]', ' ', 'g')`;
             return /* kysely-allow-raw: The native headline locates bounded text inside the admitted field. */ sql<string>`(
-              WITH input AS MATERIALIZED (SELECT ${split} AS normalized),
-              headline AS MATERIALIZED (SELECT normalized, ts_headline(${sql.lit(config)}::regconfig,
-                normalized, ${requireQuery(index, query)}, ${options}) AS marked FROM input),
-              passage AS (SELECT normalized, marked, replace(marked, '@', '') AS fragment FROM headline)
+              WITH input AS MATERIALIZED (SELECT ${split} AS normalized, ${requireQuery(index, query)} AS q),
+              headline AS MATERIALIZED (SELECT normalized, q, ts_headline(${sql.lit(config)}::regconfig,
+                normalized, q, ${options}) AS marked FROM input),
+              passage AS (SELECT normalized, q, marked, replace(marked, '@', '') AS fragment FROM headline)
               SELECT substr(substr(${column}, strpos(normalized, fragment), length(fragment)),
-                CASE WHEN length(fragment) > ${chars} THEN greatest(1, strpos(marked, '@') - ${Math.min(32, Math.floor(chars / 4))}) ELSE 1 END,
+                CASE WHEN length(fragment) > ${chars} THEN greatest(1, 1 + length(replace(split_part(marked,
+                  ts_headline(${sql.lit(config)}::regconfig, fragment, q, ${coverOptions}), 1), '@', ''))
+                  - ${Math.min(32, Math.floor(chars / 4))}) ELSE 1 END,
                 ${chars}) FROM passage
             )`;
           },

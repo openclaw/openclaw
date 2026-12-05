@@ -287,9 +287,9 @@ describe("prepareWorkerGitHubEnvironment", () => {
     expect(prepared?.localIdentityEnv).toMatchObject({
       GH_CONFIG_DIR: expect.stringContaining(path.join(root, "state", "github-profiles")),
       GIT_CONFIG_COUNT: "4",
-      GIT_CONFIG_KEY_0: "credential.helper",
+      GIT_CONFIG_KEY_0: "credential.https://github.com.helper",
       GIT_CONFIG_VALUE_0: "",
-      GIT_CONFIG_KEY_1: "credential.helper",
+      GIT_CONFIG_KEY_1: "credential.https://github.com.helper",
       GIT_CONFIG_VALUE_1: "!gh auth git-credential",
       GIT_AUTHOR_NAME: binding.gitAuthor.name,
       GIT_AUTHOR_EMAIL: binding.gitAuthor.email,
@@ -328,6 +328,39 @@ describe("prepareWorkerGitHubEnvironment", () => {
     }
     await disposeWorkerGitHubEnvironment(path.join(root, "state"), "turn");
     await expect(fs.access(profileDir)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("keeps non-GitHub credential helpers while overriding inherited GitHub credentials", async () => {
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", "");
+    const inheritedHelper = "!f() { printf '%s\\n' username=device password=synthetic-device; }; f";
+    await git(cwd, "config", "--global", "credential.helper", inheritedHelper);
+    await git(cwd, "config", "credential.https://github.com.helper", inheritedHelper);
+    await fs.writeFile(
+      path.join(root, "gh"),
+      "#!/bin/sh\nprintf '%s\\n' username=managed-github password=synthetic-github\n",
+      { mode: 0o755 },
+    );
+    const prepared = await prepare();
+    if (!prepared) {
+      throw new Error("Expected a managed GitHub environment");
+    }
+    const baseEnv = {
+      ...process.env,
+      ...prepared.localIdentityEnv,
+      ...prepared.credentialScrubEnv,
+      PATH: `${root}${path.delimiter}${process.env.PATH ?? ""}`,
+      GIT_TERMINAL_PROMPT: "0",
+    };
+    for (const host of ["gitlab.com", "forgejo.example", "github.com.example", "github.com"]) {
+      const { stdout } = await exec.runExec("git", ["-C", cwd, "credential", "fill"], {
+        baseEnv,
+        input: `protocol=https\nhost=${host}\n\n`,
+        logOutput: false,
+      });
+      const managed = host === "github.com";
+      expect(stdout).toContain(`username=${managed ? "managed-github" : "device"}\n`);
+      expect(stdout).toContain(`password=${managed ? "synthetic-github" : "synthetic-device"}\n`);
+    }
   });
 
   it("rotates the retained profile and refuses writes after cancellation", async () => {
