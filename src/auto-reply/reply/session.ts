@@ -49,7 +49,6 @@ import {
   noteActiveSessionForShutdown,
 } from "../../gateway/active-sessions-shutdown-tracker.js";
 import { admitOperatorSessionTarget } from "../../gateway/operator-admission.js";
-import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import {
   captureSessionMemoryTranscript,
   type SessionMemoryTranscript,
@@ -389,17 +388,8 @@ async function initSessionStateAttemptLocked(
     sessionKey,
     entry,
     sandbox: entry?.sandbox ?? creationSandbox,
+    creationSandbox: ctx.SessionCreation?.sandbox,
   });
-  // Work without an admitted operator (an automation) carries its owner's requirement in the
-  // creation stamp. It never runs in an existing row that lacks it.
-  if (
-    !params.operatorAuthority &&
-    entry &&
-    entry.sandbox !== "required" &&
-    ctx.SessionCreation?.sandbox === "required"
-  ) {
-    throw new OperatorRefusalError("sandbox-required");
-  }
   const parentSessionKey = normalizeOptionalString(ctx.ParentSessionKey);
   assertReplySessionInitializationAllowed(sessionKey, entry, params, resetTriggered);
   // Locked model selection is coupled to the current native session id. Reject before
