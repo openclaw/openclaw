@@ -19,10 +19,12 @@ import * as sessionReads from "../config/sessions/session-entry-read-runtime.js"
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
 import type { OpenClawPluginToolFactory } from "../plugins/tool-types.js";
+import * as owedResults from "../sessions/owed.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -519,6 +521,12 @@ test.for([
 test.for([
   { label: "share the next turn", runIds: ["run-0", "run-0", "run-0"], turns: [[1], [2, 3]] },
   {
+    label: "share their live output when the owed store is unavailable",
+    runIds: ["live", "live", "live"],
+    turns: [[1], [2, 3]],
+    storeUnavailable: true,
+  },
+  {
     label: "keep separate launch runs apart",
     runIds: ["run-0", "run-0", "run-1"],
     turns: [[1], [2], [3]],
@@ -532,6 +540,11 @@ test.for([
   },
 ])("completions pending behind a completion turn $label", async (testCase, { signal }) => {
   const { runIds } = testCase;
+  if (testCase.storeUnavailable) {
+    const unavailable = new Error("Owed result store is unavailable");
+    vi.spyOn(owedResults, "owe").mockRejectedValue(unavailable);
+    vi.spyOn(owedResults, "fold").mockRejectedValue(unavailable);
+  }
   const sessionKey = `agent:main:dashboard:batched-${runIds.join("-")}`;
   await seedOrigin(sessionKey);
   const gate = createDeferredCore();
@@ -916,7 +929,7 @@ test("reports manual collection after destination capture fails, then recovers o
   }
 });
 
-test.for(["completed", "revoked", "missing"] as const)(
+test.for(["completed", "retry", "revoked", "missing"] as const)(
   "keeps the original guest review authority through exec completion: %s",
   async (scenario, { signal }) => {
     const sessionKey = `agent:main:guest-review-${scenario}`;
@@ -928,6 +941,9 @@ test.for(["completed", "revoked", "missing"] as const)(
       scopes: ["operator.write"],
       signal: revoked.signal,
       retain() {
+        if (references === 0) {
+          throw new Error("Guest requester was already released");
+        }
         references++;
         return () => {
           references--;
@@ -946,7 +962,17 @@ test.for(["completed", "revoked", "missing"] as const)(
       { agentId: "main", sessionKey, operatorAuthority: admin },
       () =>
         AsyncLocalStorage.bind((...args: Parameters<typeof enqueue>) => {
-          const receipt = enqueue(...args);
+          const [text, options] = args;
+          const interruptFirstWake = scenario === "retry" && receipts.length === 0;
+          const receipt = enqueue(text, {
+            ...options,
+            assertAcceptanceCurrent: () => {
+              options.assertAcceptanceCurrent?.();
+              if (interruptFirstWake && receipts.length > 0) {
+                throw new GatewayOperatorAccessUnavailableError();
+              }
+            },
+          });
           receipts.push(receipt);
           return receipt;
         }),
@@ -1030,7 +1056,8 @@ test.for(["completed", "revoked", "missing"] as const)(
       } else {
         await completion(signal);
       }
-      expect(references).toBe(0);
+      // The stored retry releases its requester after reconciling the last settled receipt.
+      await vi.waitFor(() => expect(references).toBe(0));
     } finally {
       proceed.resolve();
       await withinTest(waitForExecScope(sessionKey), signal);

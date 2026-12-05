@@ -309,6 +309,7 @@ export function enqueueSessionEventForHost(
         occurrenceId,
         ownership: input.claim.ownership,
         retry,
+        privateExec: options.source === "exec" && !delivery.channelRoute,
         waitingProvider,
         facts: () => ({
           source: options.source,
