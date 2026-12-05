@@ -180,8 +180,10 @@ describe("subagent session-effect ownership", () => {
   });
 });
 
+// Detached lifecycle work runs on real timers; vi.waitFor's 1s default is shorter than a
+// loaded CI shard can take to reach the next settled state. A missing effect still fails.
 function waitForLifecycleState<T>(assertion: () => T | Promise<T>): Promise<T> {
-  return vi.waitFor(assertion, { interval: 1 });
+  return vi.waitFor(assertion, { interval: 1, timeout: 10_000 });
 }
 
 const completionDeliveryMocks = vi.hoisted(() => ({
