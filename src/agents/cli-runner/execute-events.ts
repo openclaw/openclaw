@@ -202,13 +202,19 @@ export function createCliEventHandlers(params: {
     if (typeof args?.file_path !== "string") {
       return undefined;
     }
+    const preparedSkills = context.mcpSkillReadContext;
+    const skillsSnapshot = preparedSkills?.skillsSnapshot ?? runParams.skillsSnapshot;
     return findSkillUsageMatch({
       toolName: "read",
       toolParams: { path: args.file_path },
       ctx: {
-        ...(context.cwd ? { cwd: context.cwd } : {}),
+        cwd: context.cwd ?? context.workspaceDir,
         workspaceDir: context.workspaceDir,
-        ...(runParams.skillsSnapshot ? { skillsSnapshot: runParams.skillsSnapshot } : {}),
+        ...(preparedSkills?.skillUsagePaths
+          ? { skillUsagePaths: preparedSkills.skillUsagePaths }
+          : skillsSnapshot
+            ? { skillsSnapshot }
+            : {}),
       },
     });
   };
