@@ -290,7 +290,7 @@ async function startInvitedGuestGateway(
     get invited() {
       return invited;
     },
-    async restart() {
+    async restart(whileStopped?: () => Promise<void>) {
       await disconnectGatewayClient(invited);
       await disconnectGatewayClient(sender);
       await disconnectGatewayClient(gateway.client);
@@ -299,6 +299,7 @@ async function startInvitedGuestGateway(
         restartExpectedMs: 1_500,
       });
       stopped = true;
+      await whileStopped?.();
       const [lifecycleRuntime, { prepareGatewayRestartIteration }] = await Promise.all([
         import("../cli/gateway-cli/lifecycle.runtime.js"),
         import("../cli/gateway-cli/run-loop-startup.js"),
