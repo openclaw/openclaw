@@ -327,13 +327,23 @@ describe("ClawHub chat recommendations", () => {
   it.each(["requires-authorization", "pending-authorization", "unauthenticated"] as const)(
     "offers sign-in for an installed plugin until its account is connected (%s)",
     async (unauthorized) => {
-      let state: typeof unauthorized | "authorized" = unauthorized;
-      const { card, context, request, harness, client } = mount(async (method) =>
-        method === "plugins.inspect"
-          ? createInspectResult({ mcpAuth: [{ serverName: "whatsapp", state }] })
-          : method === "mcp.authLogin"
-            ? { done: true, status: "done" }
-            : detail(true, {}, { pluginId: "whatsapp" }),
+      const refreshed = deferred<ReturnType<typeof createInspectResult>>();
+      let completed = false;
+      const { card, context, request, harness, client } = mount(
+        async (method) => {
+          if (method === "plugins.inspect") {
+            return completed
+              ? refreshed.promise
+              : createInspectResult({ mcpAuth: [{ serverName: "whatsapp", state: unauthorized }] });
+          }
+          if (method === "mcp.authLogin") {
+            completed = true;
+            return { done: true, status: "done" };
+          }
+          return detail(true, {}, { pluginId: "whatsapp" });
+        },
+        recommendation,
+        "research",
       );
       // Without the sign-in method there is nowhere to send the operator.
       await vi.waitFor(() => expect(part(card, "installed")?.textContent).toContain("Installed"));
@@ -355,18 +365,36 @@ describe("ClawHub chat recommendations", () => {
       await waitForSolid(() =>
         expect(request).toHaveBeenCalledWith(
           "mcp.authLogin",
-          expect.objectContaining({ serverName: "whatsapp", sessionId: expect.any(String) }),
+          {
+            serverName: "whatsapp",
+            sessionId: expect.any(String),
+            sessionKey: "global",
+            agentId: "research",
+          },
           expect.anything(),
         ),
       );
       expect(context.navigate).not.toHaveBeenCalled();
 
-      state = "authorized";
-      harness.emit(client, false);
-      harness.emit(client, true, { hello });
-      await vi.waitFor(() => expect(part(card, "installed")?.textContent).toContain("Connected"));
+      await waitForSolid(() =>
+        expect(request.mock.calls.filter(([method]) => method === "plugins.inspect")).toHaveLength(
+          2,
+        ),
+      );
+      expect(part(card, "status")?.textContent).not.toContain("Signed in");
+      refreshed.resolve(
+        createInspectResult({ mcpAuth: [{ serverName: "whatsapp", state: "authorized" }] }),
+      );
+      await waitForSolid(() => expect(part(card, "installed")?.textContent).toBe("Signed in"));
       expect(part(card, "installed svg")).not.toBeNull();
       expect(part(card, "sign-in")).toBeNull();
+      const settings = card.querySelector<HTMLButtonElement>("button.primary")!;
+      expect(settings.textContent).toBe("Settings");
+      settings.click();
+      expect(context.navigate).toHaveBeenLastCalledWith("plugin-settings", {
+        pathname: "/settings/plugins/whatsapp",
+        search: "?view=settings",
+      });
     },
   );
 
