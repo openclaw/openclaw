@@ -111,8 +111,7 @@ export async function startOneShotDiagnosticsExporters(params: {
     return stopping;
   };
   try {
-    // The scope-piggyback loader rules (e.g. dreaming sidecars) can widen a
-    // scoped load, so re-filter to the flush-safe exporter allowlist.
+    // Flush only allowlisted exporters.
     const services = acquired.registry.services.filter((entry) =>
       ONE_SHOT_DIAGNOSTICS_SERVICE_IDS.has(entry.id),
     );

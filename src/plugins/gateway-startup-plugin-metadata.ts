@@ -13,7 +13,6 @@ import {
   collectValidationConfiguredRefs,
   collectValidationConfiguredShorthandModelIds,
   readStartupBundledDiscoveryMode,
-  resolveAuthorizedGatewayStartupDreamingPluginIds,
   resolveMemorySlotStartupPluginId,
 } from "./gateway-startup-plugin-config.js";
 import { sortUniquePluginIds } from "./gateway-startup-plugin-contracts.js";
@@ -69,31 +68,12 @@ export function resolveGatewayStartupMetadataPluginIds(params: {
     addPluginConfigEntryIds(scope, plugins, lookup.normalizePluginId);
   }
 
-  const memorySlotStartupPluginId = resolveMemorySlotStartupPluginId({
-    activationSourceConfig,
-    activationSourcePlugins,
-    normalizePluginId: lookup.normalizePluginId,
-  });
   addConfiguredSlotPluginIds(scope, {
     index: params.index,
     activationSourceConfig,
     activationSourcePlugins,
     lookup,
   });
-  for (const pluginId of resolveAuthorizedGatewayStartupDreamingPluginIds({
-    config: params.config,
-    pluginsConfig,
-    activationSource: {
-      plugins: activationSourcePlugins,
-      rootConfig: activationSourceConfig,
-    },
-    activationSourcePlugins,
-    selectedMemoryPluginId: memorySlotStartupPluginId,
-    index: params.index,
-    platform: params.platform,
-  })) {
-    scope.add(pluginId);
-  }
   if (!lookup.hasCompleteConfigPathActivationMetadata()) {
     return undefined;
   }

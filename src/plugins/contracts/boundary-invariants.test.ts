@@ -22,10 +22,6 @@ const BUNDLED_LIVE_CONFIG_HOOK_GUARDS = {
     '"diffs"',
     "api.runtime.config.current()",
   ],
-  "extensions/memory-core/src/dreaming.ts": [
-    "resolveMemoryDreamingPluginConfig(startupCfg)",
-    "api.runtime.config?.current?.() ?? api.config",
-  ],
   "extensions/memory-lancedb/index.ts": ["resolveLivePluginConfigObject(", '"memory-lancedb"'],
   "extensions/onepassword/index.ts": [
     "resolveLivePluginConfigObject(",

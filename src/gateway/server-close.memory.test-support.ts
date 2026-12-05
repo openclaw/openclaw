@@ -3,11 +3,6 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { createPluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
-import type {
-  OpenKeyedStoreOptions,
-  PluginStateKeyedStore,
-} from "../plugin-state/plugin-state-store.types.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import type { MemoryPluginRuntime } from "../plugins/registry-contribution-types.js";
@@ -20,13 +15,10 @@ import {
 import { deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 
 // Load the real plugin fixture during collection, outside individual test deadlines.
-const { createMemoryRuntime, configureMemoryCoreDreamingState } = await vi.importActual<{
+const { createMemoryRuntime } = await vi.importActual<{
   createMemoryRuntime: (host: {
     runInBackgroundContext: <T>(run: () => T) => T;
   }) => MemoryPluginRuntime;
-  configureMemoryCoreDreamingState: (
-    open: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>,
-  ) => void;
 }>(
   resolveRelativeBundledPluginPublicModuleId({
     fromModuleUrl: import.meta.url,
@@ -44,7 +36,6 @@ export function createGatewayMemoryCloseRegistryFactory(config: OpenClawConfig) 
   // The enclosing Gateway/state fixture owns restoration of these selectors.
   deleteTestEnvValue("OPENCLAW_DISABLE_BUNDLED_PLUGINS");
   setTestEnvValue("OPENCLAW_BUNDLED_PLUGINS_DIR", path.dirname(path.dirname(workerApi)));
-  const env = { ...process.env };
   const registry = (close: () => Promise<void>, beforeEmbedBatch?: () => Promise<void>) => {
     const builder = createPluginRegistry({
       logger: { info() {}, warn() {}, error() {}, debug() {} },
@@ -63,13 +54,6 @@ export function createGatewayMemoryCloseRegistryFactory(config: OpenClawConfig) 
     builder.registry.plugins.push(memory);
     const api = builder.createApi(memory, { config });
     assert(api.lifecycle.runInBackgroundContext);
-    // Dreaming state is instance-owned: configure it where the memory
-    // registration runs, as Memory Core's own register() does.
-    api.lifecycle.runInBackgroundContext(() =>
-      configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) =>
-        createPluginStateKeyedStore<T>("memory-core", { ...options, env }),
-      ),
-    );
     api.registerMemoryCapability({
       runtime: createMemoryRuntime({
         runInBackgroundContext: api.lifecycle.runInBackgroundContext,
