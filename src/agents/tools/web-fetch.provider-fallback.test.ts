@@ -665,6 +665,21 @@ describe("web_fetch", () => {
       expect((await fetchContract("download")).text).toContain(csv);
     });
 
+    it("recognizes a document from the requested URL after a generic redirect", async () => {
+      fetchWithWebToolsNetworkGuardMock.mockResolvedValue({
+        response: new Response("%PDF-1.6", {
+          headers: { "content-type": "application/octet-stream" },
+        }),
+        finalUrl: "https://example.com/download/42",
+        release: async () => {},
+      });
+
+      const tool = createContractTool();
+      await expect(
+        tool?.execute("redirected-pdf", { url: "https://example.com/report.pdf" }),
+      ).rejects.toThrow(/document/i);
+    });
+
     it("preserves literal HTML text in HTTP failure diagnostics", async () => {
       mockHttpResponse("<title># Error</title><p>Use <code>[report](draft)</code>.</p>", {
         status: 500,
