@@ -383,8 +383,13 @@ it("retains the focused capability row and management link through catalog refre
     },
   );
   await waitForSolid(() => {
-    expect(connector.closest('[data-value="server:docs"]')?.textContent).toContain("Failing");
-    expect(view.getByText(message, { exact: true })).toBeTruthy();
+    expect(connector.closest('[data-value="server:docs"]')?.textContent).toContain(
+      "Needs attention",
+    );
+    expect(view.getByText("docs couldn't start.", { exact: true })).toBeTruthy();
+    const details = view.getByText("Show details", { exact: true }).closest("details");
+    expect(details?.open).toBe(false);
+    expect(details?.querySelector("code")?.textContent).toBe(message);
   });
 });
 

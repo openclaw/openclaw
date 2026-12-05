@@ -1,5 +1,6 @@
 import { createMemo, Show } from "solid-js";
 import { pathForRoute } from "../../../app-route-paths.ts";
+import { ErrorDetails } from "../../../components/config-error.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import type { MenuControls, MenuEntry, MenuItemBindings } from "../../../components/solid/menu.tsx";
@@ -63,7 +64,16 @@ function pluginTools(
     ];
   }
   const warnings = diagnostic
-    ? [renderCapabilityMenuState("server-diagnostic", diagnostic, "status")]
+    ? [
+        renderCapabilityMenuState(
+          "server-diagnostic",
+          <>
+            {t("chat.composer.menu.serverStartFailed", { name: serverName })}
+            <ErrorDetails error={diagnostic} />
+          </>,
+          "status",
+        ),
+      ]
     : [];
   if (!tools.length) {
     if (warnings.length) {
@@ -120,7 +130,7 @@ function ServerRow(props: {
     );
   const failing = createMemo(() =>
     enabled() && mcpServerDiagnostic(props.menu.toolsEffectiveResult, props.name)
-      ? t("mcpServers.statusFailing")
+      ? t("pluginsPage.needsAttention")
       : undefined,
   );
   return (
@@ -253,7 +263,7 @@ export function connectorItems(
     {
       kind: "group",
       id: "connectors-list",
-      class: "agent-chat__capability-menu-scroll",
+      class: "agent-chat__capability-menu-scroll chat-plugin-menu-scroll",
       items: entries,
     },
     { kind: "group", id: "connectors-footer-group", items: footer },

@@ -254,6 +254,7 @@
 
 /* Plugin lists shrink to their rows when drilling in, but still scroll at the panel limit. */
 .chat-plugin-menu-scroll {
+  flex-grow: 0;
   overflow: auto;
 }
 
