@@ -29,6 +29,7 @@ import {
   pathEntryExists as pathExists,
   resolveIdentityPathViaExistingAncestorSync,
 } from "../infra/path-existence.js";
+import { retireFileLogForStateRemoval } from "../logging/logger.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { prepareOpenClawStateDatabaseRemoval } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -563,6 +564,7 @@ export async function removeStateAndLinkedPaths(
         );
       }
     }
+    await retireFileLogForStateRemoval(requestedStateDir, stateDir);
     admission.assertCurrent();
     const stateRemoval = await removePathPreserving(
       stateDir,
