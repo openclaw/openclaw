@@ -39,7 +39,6 @@ import {
   sanitizeToolCallInputsWithAdapter,
   sanitizeToolUseResultPairingWithAdapter,
 } from "../session-transcript-repair.js";
-import { stripStaleThinkingSignatures } from "../thinking-signatures.js";
 import {
   rewriteToolResultIdsWithAdapter,
   sanitizeToolCallIdsForCloudCodeAssistWithAdapter,
@@ -71,7 +70,11 @@ import {
 } from "./replay-history-sanitization.js";
 import type { PreparedCompactionReplayOptions } from "./replay-history.types.js";
 import { joinReplayTextFingerprints } from "./replay-text-facts.js";
-import { transformThinkingReplay, type ThinkingReplayAdapter } from "./thinking-replay.js";
+import {
+  dropStaleThinkingWithAdapter,
+  transformThinkingReplay,
+  type ThinkingReplayAdapter,
+} from "./thinking-replay.js";
 export {
   collectExactReplaySourceFact,
   resolveExactReplaySourcePolicy,
@@ -506,22 +509,8 @@ export async function prepareExactCompactionReplay<S>(
         return images;
       },
       preserveLatestThinking: () => false,
-      staleSignatures: (rows) =>
-        stripStaleThinkingSignatures(rows, {
-          role: (message) => message.role,
-          timestamp: (message) => message.parsedTimestamp,
-          strip: (message) =>
-            message.content
-              ? withContent(
-                  message,
-                  message.content.map((block) =>
-                    block.tool.thinking
-                      ? { ...block, thinkingSignature: false, staleOpenAIReasoning: false }
-                      : block,
-                  ),
-                )
-              : message,
-        }),
+      staleThinking: (rows) =>
+        dropStaleThinkingWithAdapter(rows, thinking, (message) => message.parsedTimestamp),
       invalidSignatures: (rows, preserveLatest) =>
         transformThinkingReplay(rows, thinking, "invalid-signatures", preserveLatest),
       reasoning: (rows) => transformThinkingReplay(rows, thinking, "drop-reasoning"),

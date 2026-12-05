@@ -1,6 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { isPersonalAutomationEditAction } from "../agents/tools/automations-tool-name.js";
+import { isPersonalAutomationAction } from "../agents/tools/automations-tool-name.js";
 import {
   getGatewayToolCallerIdentity,
   resolveGatewayToolOperatorSelection,
@@ -346,7 +346,7 @@ export function resolveInProcessGatewayDispatch(
     inheritedOperatorAuthority?.operatorRunAuthority ??
     scope?.client?.internal?.operatorRunAuthority;
   assertParticipationGatewayMethod(method, operatorRunAuthority);
-  if (method.startsWith("cron.")) {
+  if (method.startsWith("cron.") || method === "wake") {
     const ceiling = operatorRunAuthority?.participationCeiling;
     const grant = agentRuntimeIdentity?.cronCreatorAuthorityGrant;
     const personal =
@@ -355,12 +355,26 @@ export function resolveInProcessGatewayDispatch(
         grant,
         agentRuntimeIdentity.operationalRunInstance.runId,
       );
-    if (
-      (ceiling?.personalAutomationEdits || personal?.personalEditsOnly) &&
-      (!personal?.personalEditsOnly ||
-        !isPersonalAutomationEditAction(method.slice(5)) ||
-        (ceiling && personal.personalProfileId !== ceiling.profileId))
-    ) {
+    const personalCall =
+      personal?.personalEditsOnly &&
+      (!ceiling || personal.personalProfileId === ceiling.profileId) &&
+      isPersonalAutomationAction(method.slice(5), personal.callerScopedCreation === true);
+    // An occurrence uses its signed current-job claim, never its originating speaker’s edit grant.
+    const selfCall =
+      ceiling &&
+      !ceiling.personalAutomationEdits &&
+      !personal?.personalEditsOnly &&
+      agentRuntimeIdentity?.cronSelfManagementContext &&
+      [
+        "cron.status",
+        "cron.list",
+        "cron.get",
+        "cron.runs",
+        "cron.remove",
+        "cron.scratch.get",
+        "cron.scratch.set",
+      ].includes(method);
+    if ((ceiling || personal?.personalEditsOnly) && !personalCall && !selfCall) {
       throw new Error(operatorRefusalText("tool-policy-denies", `call ${method}`));
     }
   }
@@ -511,7 +525,7 @@ export function resolveInProcessGatewayDispatch(
     allowOwnSessionScope: context.getGatewayMethodRegistry?.().getSessionAccess?.(method)
       ?.allowOwnSessionScope,
     clientScopes: scope?.client?.connect.scopes,
-    agentRuntime: Boolean(agentRuntimeIdentity),
+    agentRuntimeIdentity,
   });
   const hostApprovalRequestEligible =
     options?.allowHostPluginApprovalRequest === true &&
