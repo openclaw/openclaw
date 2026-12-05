@@ -556,6 +556,11 @@ describe("openclaw-board-view", () => {
     });
 
     await vi.waitFor(() => expect(testId(view, "board-mcp-app-stale")).not.toBeNull());
+    const notice = testId(view, "board-mcp-app-stale");
+    expect(notice?.querySelector("strong")?.textContent).toBe("Couldn’t load this pinned app");
+    expect(notice?.querySelector("span")?.textContent).toBe(
+      "Select Retry to check if the app is available.",
+    );
     const buttons = view.querySelectorAll<HTMLButtonElement>(
       '[data-test-id="board-mcp-app-stale"] button',
     );
