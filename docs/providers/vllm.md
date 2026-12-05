@@ -55,16 +55,10 @@ vLLM serves open-source (and some custom) models through an **OpenAI-compatible*
     ```
 
   </Step>
-  <Step title="Verify the model is available">
-    Refresh the catalog to discover the models advertised by your server:
-
+  <Step title="Check available models">
     ```bash
-    openclaw models list --provider vllm --refresh
+    openclaw models list --refresh --provider vllm
     ```
-
-    Without `--refresh`, this command shows the cached catalog. A running Gateway
-    can refresh it in the background, but a fresh local profile may still be empty.
-
   </Step>
 </Steps>
 

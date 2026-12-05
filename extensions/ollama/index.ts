@@ -23,10 +23,7 @@ import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import {
-  buildOpenAICompatibleReplayPolicy,
-  buildSelfHostedProviderAuthHint,
-} from "openclaw/plugin-sdk/provider-model-shared";
+import { buildOpenAICompatibleReplayPolicy } from "openclaw/plugin-sdk/provider-model-shared";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
 import { coerceSecretRef } from "openclaw/plugin-sdk/secret-input";
 import { ollamaProviderDiscovery } from "./provider-discovery.js";
@@ -717,13 +714,11 @@ export default definePluginEntry({
           entries: ctx.entries,
           resolveProviderApiKey: ctx.resolveProviderApiKey,
         }),
-      buildUnknownModelHint: (ctx) =>
-        buildSelfHostedProviderAuthHint(
-          ctx,
-          "Ollama Cloud requires an API key. " +
-            'Set OLLAMA_API_KEY or run "openclaw onboard --auth-choice ollama-cloud". ' +
-            "See: https://docs.openclaw.ai/providers/ollama",
-        ),
+      buildUnknownModelHint: ({ env }) =>
+        readConcreteOllamaApiKey(env.OLLAMA_API_KEY)
+          ? undefined
+          : "Ollama Cloud requires an API key. If needed, set OLLAMA_API_KEY (not ollama-local). " +
+            "Check IDs: `openclaw models list --refresh --provider ollama-cloud`.",
     });
     api.registerProvider({
       id: OLLAMA_PROVIDER_ID,
@@ -975,13 +970,23 @@ export default definePluginEntry({
           ? { ...preparedModel, thinkingLevelMap: configuredModel.thinkingLevelMap }
           : preparedModel;
       },
-      buildUnknownModelHint: (ctx) =>
-        buildSelfHostedProviderAuthHint(
-          ctx,
-          "Ollama requires authentication to be registered as a provider. " +
-            'Set OLLAMA_API_KEY="ollama-local" (any value works) or run "openclaw configure". ' +
-            "See: https://docs.openclaw.ai/providers/ollama",
-        ),
+      buildUnknownModelHint: ({ config, provider, env }) => {
+        const entry = resolveConfiguredOllamaProviderConfig({ config, providerId: provider });
+        const local = isLocalOllamaBaseUrl(readProviderBaseUrl(entry));
+        if (
+          local
+            ? env.OLLAMA_API_KEY?.trim() || shouldUseSyntheticOllamaAuth(entry)
+            : readConcreteOllamaApiKey(env.OLLAMA_API_KEY)
+        ) {
+          return undefined;
+        }
+        return (
+          "Check the model ID with `openclaw models list --refresh --provider ollama`. " +
+          (local
+            ? "If discovery is not configured, set OLLAMA_API_KEY=ollama-local for a keyless server."
+            : "If the server requires a key, check its configured credentials.")
+        );
+      },
     });
   },
 });
