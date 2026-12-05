@@ -12,6 +12,7 @@ import { hasPackageScript, readPackageVersion } from "../infra/package-json.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
 import {
+  classifyPreflightFailure,
   gitCandidateWorktreeArgv,
   prepareCandidateCommandEnv,
   shouldInstallWithoutScriptsOnWindows,
@@ -22,8 +23,8 @@ import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 
 export type PrepareResult =
-  | { ok: true; releaseRoot: string; buildId?: string; version: string }
-  | { ok: false; reason: string; stderrTail: string };
+  | { ok: true; releaseRoot: string; buildId?: string; version: string | null }
+  | { ok: false; reason: string; stderrTail: string; tryOlder?: true };
 
 const IROH_CRATE = "crates/openclaw-iroh-node";
 const IROH_BUILD_STEP = "build:iroh";
@@ -84,21 +85,24 @@ export async function prepareGit(params: {
   staging: string;
   replayedRoot?: string;
   node: string;
+  env?: NodeJS.ProcessEnv;
   timeoutMs: number;
   onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
 }): Promise<PrepareResult> {
   const releaseRoot = params.replayedRoot ?? path.join(params.staging, "openclaw");
   const deadline = Date.now() + params.timeoutMs;
+  const baseEnv = params.env ?? process.env;
   const env = {
-    ...process.env,
+    ...baseEnv,
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
     OPENCLAW_UPDATE_RESTART_CMD: "",
     sourceRuntimePrepared: "false", // Detached candidates do not prepare installed-source artifacts.
     GIT_COMMIT: params.sha,
-    PATH: `${path.dirname(params.node)}${path.delimiter}${process.env.PATH ?? ""}`,
+    PATH: `${path.dirname(params.node)}${path.delimiter}${baseEnv.PATH ?? ""}`,
   };
   const steps: UpdateStepResult[] = [];
   let reason = "fetch-failed";
+  let tryOlder = false;
   let cleanupManager: (() => Promise<void>) | undefined;
   let restoreWorkspace: (() => Promise<void>) | undefined;
   const remaining = () => {
@@ -147,6 +151,20 @@ export async function prepareGit(params: {
       await params.onStep?.(name, "in_progress");
       const result = await runCommand(argv, { cwd, env: commandEnv, timeoutMs: remaining() });
       if (result.code !== 0 || result.killed || result.signal) {
+        if (
+          classifyPreflightFailure({ stdoutTail: result.stdout, stderrTail: result.stderr }) ===
+          "insufficient-space"
+        ) {
+          reason = "preflight-insufficient-space";
+        } else {
+          tryOlder =
+            (name === "install" || name === "build" || name === IROH_BUILD_STEP) &&
+            result.termination === "exit" &&
+            !result.killed &&
+            !result.signal &&
+            result.code !== 130 &&
+            result.code !== 143;
+        }
         throw new Error(result.stderr || result.stdout || `${name} exited ${result.code}`);
       }
       await params.onStep?.(name, "completed");
@@ -267,13 +285,15 @@ export async function prepareGit(params: {
     }
     reason = "metadata-failed";
     const version = await readPackageVersion(releaseRoot);
-    if (!version) {
-      throw new Error("Prepared release has no package version.");
-    }
     const buildId = await readBuiltGatewayBuildId(releaseRoot);
     return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
   } catch (error) {
-    return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
+    return {
+      ok: false,
+      reason,
+      stderrTail: formatErrorMessage(error).slice(-8192),
+      ...(tryOlder ? { tryOlder: true } : {}),
+    };
   } finally {
     try {
       await restoreWorkspace?.();

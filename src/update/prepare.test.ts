@@ -194,6 +194,57 @@ describe("release preparation", () => {
       },
     );
 
+    it.each(["plain", "detached", "tracked"] as const)(
+      "publishes the first buildable worktree only for plain dev (%s)",
+      async (mode) => {
+        const { source, git, remote } = await repository(
+          false,
+          ">=24.0.0",
+          true,
+          schemas,
+          undefined,
+          "2099.1.1",
+        );
+        const script = path.join(source, "build.cjs");
+        const builds = path.join(root, "builds.txt");
+        const recordBuild = `require('node:fs').appendFileSync(${JSON.stringify(builds)}, process.env.GIT_COMMIT + " " + require('node:child_process').execFileSync('git', ['rev-parse', '--absolute-git-dir'], {encoding: 'utf8'}));`;
+        const original = await fs.readFile(script, "utf8");
+        await fs.writeFile(script, recordBuild + original);
+        await git("commit", "-am", "buildable parent");
+        const parent = (await git("rev-parse", "HEAD")).stdout.trim();
+        await fs.writeFile(script, recordBuild + "throw new Error('broken tip');");
+        await git("commit", "-am", "broken build with compatible Node");
+        await git("push", remote, "HEAD:main");
+        const tip = (await git("rev-parse", "HEAD")).stdout.trim();
+        const prepared = await prepareUpdateCommand(opts);
+        if (mode !== "plain") {
+          prepared.devTarget =
+            mode === "detached"
+              ? { mode, ref: tip }
+              : { mode, upstreamRef: "origin/main", upstreamSha: tip };
+        }
+        await tryRunReleaseUpdateCommand(opts, prepared);
+        const attempts = (await fs.readFile(builds, "utf8")).trim().split("\n");
+        const trial = await readTrial();
+        if (mode !== "plain") {
+          expect(attempts).toHaveLength(1);
+          expect(attempts[0]).toContain(tip);
+          expect(trial).toBeNull();
+          return;
+        }
+        expect(trial).toMatchObject({ phase: "pending", buildId: "fixture-build" });
+        const release = path.resolve(resolvePrefix(), trial!.target);
+        const adminDir = (
+          await exec("git", ["-C", release, "rev-parse", "--absolute-git-dir"])
+        ).stdout.trim();
+        expect(attempts).toEqual([`${tip} ${adminDir}`, `${parent} ${adminDir}`]);
+        expect((await getUpdateRunAsync(trial!.runId))?.target).toMatchObject({
+          kind: "git",
+          sha: parent,
+        });
+      },
+    );
+
     it.runIf(process.platform === "linux")(
       "refuses a checkout that became package-owned after admission",
       async () => {

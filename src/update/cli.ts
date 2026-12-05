@@ -678,9 +678,6 @@ async function updateWithoutGateway(opts: ReleaseUpdateOptions, deadline: Releas
   const { firstDevSwitch } = opts;
   const runId = randomUUID();
   const start = async () => {
-    if (firstDevSwitch?.refusal) {
-      throw new Error(firstDevSwitch.refusal);
-    }
     requireUpdateBudget(deadline);
     if (firstDevSwitch && opts.channel) {
       await writeUpdateChannel(opts.channel);

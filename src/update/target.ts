@@ -153,6 +153,7 @@ export async function resolveTarget(params: {
   timeoutMs?: number;
   /** The release worktree or package archive lives here through preparation. */
   staging?: string;
+  buildDevCandidate?: (target: GitUpdateTarget) => Promise<boolean>;
   onReplaySkipped?: (message: string) => Promise<void>;
 }): Promise<UpdateTarget> {
   const timeoutMs = params.timeoutMs ?? 120_000;
@@ -273,8 +274,29 @@ export async function resolveTarget(params: {
     }
     throw new Error(steps.findLast(isFailedUpdateStep)?.stderrTail || "Git target fetch failed.");
   }
-  let revision: { sha: string; replayedRoot?: string };
+  const readTarget = async (sha: string, replayedRoot?: string): Promise<GitUpdateTarget> => {
+    const manifest = await readGitTargetSchemaVersions({
+      runCommand,
+      root: checkout,
+      revision: sha,
+      timeoutMs,
+    });
+    if (manifest.status === "unreadable") {
+      throw new Error(manifest.reason);
+    }
+    return {
+      kind: "git",
+      checkout,
+      sha,
+      replayedRoot,
+      version: manifest.version,
+      engines: { node: manifest.nodeEngine ?? undefined },
+      schemaVersions: manifest.schemaVersions,
+    };
+  };
   if (!params.sha && !params.tag && params.channel === "dev") {
+    const build = params.buildDevCandidate;
+    let builtTarget: GitUpdateTarget | undefined;
     const selected = await selectGitCandidate({
       gitRoot: checkout,
       artifactRoot: checkout,
@@ -288,7 +310,17 @@ export async function resolveTarget(params: {
       steps,
       step,
       workStep: step,
-      selection: { staging: params.staging, git, onReplaySkipped: params.onReplaySkipped },
+      selection: {
+        staging: params.staging,
+        git,
+        onReplaySkipped: params.onReplaySkipped,
+        build:
+          build &&
+          (async (sha, worktree) => {
+            builtTarget = await readTarget(sha, worktree);
+            return build(builtTarget);
+          }),
+      },
     });
     if (selected.status !== "ok") {
       const failed = steps.findLast(isFailedUpdateStep);
@@ -299,34 +331,16 @@ export async function resolveTarget(params: {
           : failed?.failureFacts?.[0]?.message || failed?.stderrTail || selected.reason,
       );
     }
-    revision = { sha: selected.candidateSha, replayedRoot: selected.replayedRoot };
-  } else {
-    const ref =
-      params.sha ??
-      params.tag ??
-      (params.channel === "dev"
-        ? null
-        : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel));
-    if (!ref) {
-      throw new Error("No Git release is available for this channel.");
-    }
-    revision = { sha: await git(["rev-parse", "--verify", `${ref}^{commit}`]) };
+    return builtTarget ?? (await readTarget(selected.candidateSha, selected.replayedRoot));
   }
-  const manifest = await readGitTargetSchemaVersions({
-    runCommand,
-    root: checkout,
-    revision: revision.sha,
-    timeoutMs,
-  });
-  if (manifest.status === "unreadable") {
-    throw new Error(manifest.reason);
+  const ref =
+    params.sha ??
+    params.tag ??
+    (params.channel === "dev"
+      ? null
+      : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel));
+  if (!ref) {
+    throw new Error("No Git release is available for this channel.");
   }
-  return {
-    kind: "git",
-    checkout,
-    ...revision,
-    version: manifest.version,
-    engines: { node: manifest.nodeEngine ?? undefined },
-    schemaVersions: manifest.schemaVersions,
-  };
+  return readTarget(await git(["rev-parse", "--verify", `${ref}^{commit}`]));
 }

@@ -134,7 +134,9 @@ export async function resetPreflightCandidateWorktree(worktreeDir: string, step:
   return !isFailedUpdateStep(cleanStep);
 }
 
-export function classifyPreflightFailure(step: UpdateStepResult): "failed" | "insufficient-space" {
+export function classifyPreflightFailure(
+  step: Pick<UpdateStepResult, "stdoutTail" | "stderrTail">,
+): "failed" | "insufficient-space" {
   // pnpm reports filesystem errors on stdout by default. Require the storage
   // diagnostic: ENOSPC also covers inotify limits.
   const output = stripAnsi(`${step.stdoutTail ?? ""}\n${step.stderrTail ?? ""}`);

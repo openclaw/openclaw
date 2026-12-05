@@ -83,8 +83,15 @@ async function testPreflightCandidate(
     mergeLocalHistory: boolean;
   },
 ): Promise<PreflightCandidateResult> {
+  const worktreeFailure = "selection" in params ? "stopped" : "failed";
   if (!(await resetPreflightCandidateWorktree(params.worktreeDir, params.workStep))) {
-    return { status: "failed" };
+    const failed = params.steps.at(-1);
+    return {
+      status:
+        failed && classifyPreflightFailure(failed) === "insufficient-space"
+          ? "insufficient-space"
+          : worktreeFailure,
+    };
   }
   const runCandidateCheck = async (
     name: string,
@@ -104,13 +111,20 @@ async function testPreflightCandidate(
     params.sha,
   ]);
   if (checkout) {
-    return { status: classifyPreflightFailure(checkout) };
+    return {
+      status:
+        classifyPreflightFailure(checkout) === "insufficient-space"
+          ? "insufficient-space"
+          : worktreeFailure,
+    };
   }
   if (params.rebaseFrom) {
     const rebaseFrom = params.rebaseFrom;
     const replay = await replayLocalCommits({ ...params, rebaseFrom });
     if (replay) {
-      return replay;
+      return replay.status === "failed" && !replay.replayConflictPaths?.length
+        ? { status: worktreeFailure }
+        : replay;
     }
   }
   const candidateHead = await params.runCommand(
@@ -121,7 +135,7 @@ async function testPreflightCandidate(
     },
   );
   if (candidateHead.code !== 0 || !candidateHead.stdout.trim()) {
-    return { status: "failed" };
+    return { status: worktreeFailure };
   }
   const candidateSha = candidateHead.stdout.trim();
   // A local rebase can change package metadata from the fetched base revision.
@@ -142,6 +156,12 @@ async function testPreflightCandidate(
     return { status: "node-runtime-incompatible" };
   }
   if ("selection" in params) {
+    if (
+      params.selection.build &&
+      !(await params.selection.build(candidateSha, params.worktreeDir))
+    ) {
+      return { status: "failed" };
+    }
     return { status: "ok", candidateSha };
   }
   if (params.referenceSource) {
@@ -322,9 +342,10 @@ type GitBuildOptions = {
 };
 
 type GitCandidateSelection = Omit<GitBuildOptions, "beforeCandidate" | "validateCandidate"> & {
-  /** The release owner builds only after selection and owns the replay worktree's cleanup. */
+  /** The release owner keeps the selected worktree until it publishes or discards it. */
   selection: {
     staging?: string;
+    build?: (sha: string, worktree: string) => Promise<boolean>;
     git: (args: string[], allowMissing?: boolean) => Promise<string>;
     onReplaySkipped?: (message: string) => Promise<void>;
   };
@@ -544,11 +565,11 @@ export async function selectGitCandidate(
     return { status: "skipped", reason: "already-current" };
   }
 
-  if (selection && !rebaseFrom) {
+  if (selection && !selection.build && !rebaseFrom) {
     return { status: "ok", candidateSha: preflightBaseSha };
   }
   if (selection && !selection.staging) {
-    throw new Error("Replaying local main requires a candidate worktree.");
+    throw new Error("Preparing the Git candidate requires a worktree.");
   }
   // Worktree checkout can execute filters, and subsequent checks run target code.
   // Admit its metadata before either operation, then admit each distinct fallback.
@@ -642,14 +663,6 @@ export async function selectGitCandidate(
           runLint: !params.targetRevision && shouldRunDevPreflightLint(),
         });
       let candidate = await testCandidate();
-      if (
-        candidate.status === "stopped" ||
-        (selection && candidate.status === "failed" && !candidate.replayConflictPaths?.length)
-      ) {
-        onlyReplayConflicts = false;
-        tested = { status: "failed" };
-        break;
-      }
       if (candidate.status === "replay-timeout") {
         await selection?.onReplaySkipped?.(
           "Local commit replay timed out; preparing upstream. Local branches are unchanged.",
@@ -657,6 +670,11 @@ export async function selectGitCandidate(
         // Retry only this candidate clean, then keep the original walk-back order.
         rebaseFrom = undefined;
         candidate = await testCandidate();
+      }
+      if (candidate.status === "stopped") {
+        onlyReplayConflicts = false;
+        tested = { status: "failed" };
+        break;
       }
       if (candidate.status === "failed" && candidate.replayConflictPaths) {
         replayConflict = mergeLocalHistory
