@@ -5,6 +5,7 @@
  * Nothing here calls a tool or the model.
  */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { escapeRegExp } from "../shared/regexp.js";
 import { hashCronJobDefinition } from "./definition-hash.js";
 import type { CronRunLogEntry } from "./run-log-types.js";
 import type { CronScriptEvidence } from "./types.js";
@@ -163,16 +164,18 @@ function runChoice(entry: CronRunLogEntry): "alert" | "quiet" | undefined {
 }
 
 type Limit = { operator: ">" | ">=" | "<" | "<="; value: number };
-type Rule = { args: Record<string, unknown>; limit: Limit };
+type AlertText = [literal: string] | [prefix: string, suffix: string];
+type Rule = { args: Record<string, unknown>; limit: Limit; unit: string; alert?: AlertText };
 
 /**
  * A command or reply example can contain numbers without being a decision. An unrecognized
  * instruction, even in a separate sentence, could be another one.
  */
-function instructedLimit(message: string, args: Record<string, unknown>): Limit | undefined {
+function instructedRule(message: string, args: Record<string, unknown>): Rule | undefined {
   let comparison: RegExpExecArray | undefined;
   let hasCommand = false;
-  let field: RegExpExecArray | null | undefined;
+  let field: RegExpExecArray | null = null;
+  let alert: AlertText | undefined;
   for (const part of message.trim().split(/(?<=\.)\s+|;\s+|[\r\n]+/)) {
     const sentence = part.trim().replace(/\.$/, "");
     const command =
@@ -212,11 +215,20 @@ function instructedLimit(message: string, args: Record<string, unknown>): Limit 
         sentence,
       );
     if (format) {
-      if (field !== undefined) {
+      const literal = format[1] ?? format[2]!;
+      if (alert || !literal.trim()) {
         return undefined;
       }
-      const literal = format[1] ?? format[2]!;
-      field = format[3] ? ALERT_FIELD.exec(literal) : null;
+      if (format[3]) {
+        const [prefix, suffix, extra] = literal.split(/\bN\b/);
+        if (suffix === undefined || extra !== undefined) {
+          return undefined;
+        }
+        alert = [prefix!, suffix];
+        field = ALERT_FIELD.exec(literal);
+      } else {
+        alert = [literal];
+      }
       continue;
     }
     const decision = sentence
@@ -254,19 +266,19 @@ function instructedLimit(message: string, args: Record<string, unknown>): Limit 
       return undefined;
     }
   }
-  if (field && unit) {
-    const fieldUnit = field[2] ? `USD${field[3] ?? ""}` : field[4]?.trim();
-    if (fieldUnit && unit.trim().toLowerCase() !== fieldUnit.toLowerCase()) {
-      return undefined;
-    }
+  const boundUnit = unit?.trim().toLowerCase() ?? "";
+  const readingUnit = field?.[2] ? `USD${field[3] ?? ""}` : field?.[4]?.trim();
+  // A bare number does not carry a scale. A unitful comparison must explicitly display the
+  // unmodified reading in that unit; the recorded alert texts must corroborate it below.
+  if (boundUnit && readingUnit?.toLowerCase() !== boundUnit) {
+    return undefined;
   }
-  return { operator: LIMIT_OPERATORS[operator!.toLowerCase()] ?? ">", value: Number(bound) };
-}
-
-function readValue(run: RunFacts, rule: Pick<Rule, "args">): number | undefined {
-  return run.reading && JSON.stringify(run.reading.args) === JSON.stringify(rule.args)
-    ? run.reading.value
-    : undefined;
+  return {
+    args,
+    limit: { operator: LIMIT_OPERATORS[operator!.toLowerCase()] ?? ">", value: Number(bound) },
+    unit: boundUnit,
+    alert,
+  };
 }
 
 function decide(limit: Limit, value: number): "alert" | "quiet" {
@@ -282,24 +294,28 @@ function decide(limit: Limit, value: number): "alert" | "quiet" {
   return alert ? "alert" : "quiet";
 }
 
-/** Reuses the agent's latest alert wording when it shows the reading as a number of its own. */
-function alertTemplate(runs: RunFacts[], rule: Rule, jobName: string): string {
+/** A value can also occur in a fixed part of the message, such as the limit. Find an unambiguous
+ * example; the caller still checks it against every alert, including ambiguous examples. */
+function observedAlertTemplate(runs: RunFacts[]): AlertText | undefined {
   for (const run of runs) {
-    const value = readValue(run, rule);
-    const summary = run.summary?.trim();
-    if (run.choice === "alert" && value !== undefined && summary) {
-      const parts = summary.split(
-        new RegExp(`(?<![\\d.])${String(value).replace(".", "\\.")}(?![\\d.])`),
-      );
-      if (parts.length === 2) {
-        return `${JSON.stringify(parts[0])} + value + ${JSON.stringify(parts[1])}`;
-      }
+    if (run.choice !== "alert" || !run.reading || !run.summary) {
+      continue;
+    }
+    const parts = run.summary.split(
+      new RegExp(`(?<![\\d.])${escapeRegExp(String(run.reading.value))}(?![\\d.])`),
+    );
+    if (parts.length === 2) {
+      return [parts[0]!, parts[1]!];
     }
   }
-  return `${JSON.stringify(`${jobName}: `)} + value`;
+  return undefined;
 }
 
-function buildScript(rule: Rule, runs: RunFacts[], jobName: string): string {
+function buildScript(rule: Rule, alert: AlertText): string {
+  const notify =
+    alert[1] === undefined
+      ? JSON.stringify(alert[0])
+      : `${JSON.stringify(alert[0])} + value + ${JSON.stringify(alert[1])}`;
   return [
     `const result = await exec(${JSON.stringify(rule.args)});`,
     `if (result.status !== "completed" || result.exitCode !== 0) {`,
@@ -311,7 +327,7 @@ function buildScript(rule: Rule, runs: RunFacts[], jobName: string): string {
     `  throw new Error("The check command didn’t print the number this automation compares.");`,
     `}`,
     `const value = Number(match[1]);`,
-    `return value ${rule.limit.operator} ${rule.limit.value} ? { notify: ${alertTemplate(runs, rule, jobName)} } : {};`,
+    `return value ${rule.limit.operator} ${rule.limit.value} ? { notify: ${notify} } : {};`,
   ].join("\n");
 }
 
@@ -328,7 +344,6 @@ function runTokens(entry: CronRunLogEntry): number | undefined {
 /** Newest-first history in, an offer when every checkable run agrees with the script. */
 export function compareCronJobWithScript(
   job: {
-    name: string;
     sessionTarget: string;
     message: string;
     toolsAllow?: string[];
@@ -354,17 +369,33 @@ export function compareCronJobWithScript(
   // Every run must have used the same command. Bind any literal command/arguments in the prompt
   // to that call, not to a command guessed from the wording.
   const args = runs.at(-1)?.reading?.args;
-  const limit = args && instructedLimit(job.message, args);
-  if (!args || !limit || job.sessionTarget !== "isolated") {
+  const rule = args && instructedRule(job.message, args);
+  if (!rule || job.sessionTarget !== "isolated") {
     return undefined;
   }
-  const rule = { args, limit };
+  const alert = rule.alert ?? observedAlertTemplate(runs);
+  if (!alert) {
+    return undefined;
+  }
+  const replayArgs = JSON.stringify(rule.args);
+  const alertValues = new Set<number>();
   const earlierChoices = new Set<RunFacts["choice"]>();
   const checked: RunFacts[] = [];
   for (const run of runs.toReversed()) {
-    const value = readValue(run, rule);
-    if (value === undefined || decide(limit, value) !== run.choice) {
+    const reading = run.reading;
+    if (
+      !reading ||
+      JSON.stringify(reading.args) !== replayArgs ||
+      decide(rule.limit, reading.value) !== run.choice
+    ) {
       return undefined;
+    }
+    const { value } = reading;
+    if (run.choice === "alert") {
+      if (run.summary !== (alert[1] === undefined ? alert[0] : alert[0] + value + alert[1])) {
+        return undefined;
+      }
+      alertValues.add(value);
     }
     // Only count a run as held out once earlier readings demonstrated both outcomes.
     if (earlierChoices.size === 2) {
@@ -372,12 +403,12 @@ export function compareCronJobWithScript(
     }
     earlierChoices.add(run.choice);
   }
-  if (checked.length < MIN_CHECKED_RUNS) {
+  if (checked.length < MIN_CHECKED_RUNS || ((rule.unit || !rule.alert) && alertValues.size < 2)) {
     return undefined;
   }
   const tokens = checked.flatMap((run) => (run.tokens === undefined ? [] : [run.tokens]));
   return {
-    script: buildScript(rule, runs, job.name),
+    script: buildScript(rule, alert),
     configRevision: job.configRevision,
     checkedRuns: checked.length,
     ...(tokens.length > 0
