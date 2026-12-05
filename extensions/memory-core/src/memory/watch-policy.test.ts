@@ -117,3 +117,30 @@ it("bounds an extra path's watched tree by its pattern depth", async () => {
   expect(depths.get(p("shallow"))).toBe(2);
   expect(depths.get(p("deep"))).toBe(128);
 });
+
+it("prunes provably irrelevant extra-path directories and files while preserving selection identity", async () => {
+  const extra = p("patterned");
+  const ownerA = policy([
+    { path: extra, pattern: "project-a/MASTER.md" },
+    { path: extra, pattern: "notes/**/*.md" },
+  ]);
+  const ownerB = policy([{ path: extra, pattern: "project-b/MASTER.md" }]);
+  const groupA = (await observe(ownerA)).find((entry) =>
+    entry.selections.some((selection) => selection.lexical === extra),
+  )!;
+  const groupB = (await observe(ownerB)).find((entry) =>
+    entry.selections.some((selection) => selection.lexical === extra),
+  )!;
+  const rel = (name: string) => path.relative(groupA.root.rootDir, path.join(extra, name));
+
+  expect(ownerA.exclude(groupA, { path: rel("project-a"), kind: "directory" })).toBe(false);
+  expect(ownerA.exclude(groupA, { path: rel("project-a/MASTER.md"), kind: "file" })).toBe(false);
+  expect(ownerA.exclude(groupA, { path: rel("project-a/other.md"), kind: "file" })).toBe(true);
+  expect(ownerA.exclude(groupA, { path: rel("project-a/deep"), kind: "directory" })).toBe(true);
+  expect(ownerA.exclude(groupA, { path: rel("unrelated"), kind: "directory" })).toBe(true);
+  expect(ownerA.exclude(groupA, { path: rel("notes"), kind: "directory" })).toBe(false);
+  expect(ownerA.exclude(groupA, { path: rel("notes/sub"), kind: "directory" })).toBe(false);
+  expect(ownerA.exclude(groupA, { path: rel("notes/sub/keep.md"), kind: "file" })).toBe(false);
+
+  expect(ownerA.selectionKeys(groupA)).not.toEqual(ownerB.selectionKeys(groupB));
+});

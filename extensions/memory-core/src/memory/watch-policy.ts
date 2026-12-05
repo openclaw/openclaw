@@ -176,13 +176,20 @@ export class MemoryWatchPolicy {
   }
 
   selectionKeys(group: MemoryObservation): string[] {
-    // Exclusion depends on selections and enabled file kinds, not indexing limits or globs.
+    // Exclusion depends on selections, extra-path patterns, and enabled file kinds, not indexing limits.
     const modalities = this.settings.multimodal.enabled ? this.settings.multimodal.modalities : [];
-    return group.selections.flatMap(({ scope, resolved, lexical, alias }) =>
-      ["text", ...modalities].map((modality) =>
-        JSON.stringify([scope, resolved, lexical, alias, modality]),
-      ),
-    );
+    return group.selections.flatMap(({ scope, resolved, lexical, core, alias }) => {
+      const patterns = core
+        ? []
+        : this.extras
+            .filter(
+              (extra) => isPathInside(lexical, extra.path) || isPathInside(extra.path, lexical),
+            )
+            .map((extra) => [extra.path, extra.pattern ?? null]);
+      return ["text", ...modalities].map((modality) =>
+        JSON.stringify([scope, resolved, lexical, alias, patterns, modality]),
+      );
+    });
   }
 
   private ignored(relative: string, file: string, kind: WatchEntry["kind"]): boolean {
@@ -203,6 +210,18 @@ export class MemoryWatchPolicy {
     );
   }
 
+  private matchesExtra(lexical: string, kind: WatchEntry["kind"]): boolean {
+    return this.extras.some(
+      (extra) =>
+        isPathInside(extra.path, lexical) &&
+        matchesExtraMemoryPathEntry(
+          extra,
+          lexical,
+          kind === "directory" ? { directory: true } : undefined,
+        ),
+    );
+  }
+
   exclude(group: MemoryObservation, entry: WatchEntry): boolean {
     const absolute = path.resolve(group.root.rootDir, entry.path);
     for (const selection of group.selections) {
@@ -216,7 +235,10 @@ export class MemoryWatchPolicy {
         }
         const relative = path.relative(selected, absolute);
         const lexical = path.join(selection.lexical, relative);
-        if (!this.ignored(relative, lexical, entry.kind)) {
+        if (
+          !this.ignored(relative, lexical, entry.kind) &&
+          (selection.core || this.matchesExtra(lexical, entry.kind))
+        ) {
           return false;
         }
       } else if (isPathInside(absolute, selected)) {
