@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { PluginsInspectResult } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import { mergeConfiguredBundleMcpServers } from "../agents/bundle-mcp-config.js";
@@ -88,6 +89,50 @@ export function resolveOperatorMcpOAuthConnection(params: {
     : params.config.mcp?.servers?.[params.serverName];
   const config = resolveOperatorMcpOAuthConfig(params.serverName, server);
   return config && server ? { config, server } : undefined;
+}
+
+/** A configured entry (even the same URL) is operator-owned and cannot be invoked by a plugin. */
+export function resolvePluginOwnedMcpConnection(params: {
+  config: OpenClawConfig;
+  metadata: PluginMetadataSnapshot;
+  record: Pick<PluginManifestRecord, "id" | "source" | "mcpServers">;
+  serverName: string;
+}) {
+  const { config, metadata, record, serverName } = params;
+  if (
+    Object.hasOwn(config.mcp?.servers ?? {}, serverName) ||
+    !Object.hasOwn(record.mcpServers ?? {}, serverName)
+  ) {
+    return undefined;
+  }
+  const owner = metadata.manifestRegistry.plugins.find((entry) => entry.id === record.id);
+  const declaration = owner?.mcpServers?.[serverName];
+  if (
+    !declaration ||
+    owner?.source !== record.source ||
+    !isDeepStrictEqual(declaration, record.mcpServers?.[serverName])
+  ) {
+    return undefined;
+  }
+  const { bundled } = resolvePluginMcpAuthDeclarations(config, metadata);
+  if (
+    bundled.pluginIdsByServer[serverName] !== record.id ||
+    bundled.conflictedServerNames?.includes(serverName)
+  ) {
+    return undefined;
+  }
+  const server = bundled.config.mcpServers[serverName];
+  const transport = resolveOperatorMcpOAuthConfig(serverName, server);
+  // No aliases, substituted endpoints, per-person auth or arbitrary credential profiles.
+  return transport &&
+    server &&
+    transport.url === declaration.url &&
+    !Object.keys(transport.headers ?? {}).length &&
+    !transport.clientCert &&
+    !transport.clientKey &&
+    transport.sslVerify !== false
+    ? { server, identity: operatorMcpOAuthIdentity(serverName, transport.url, config) }
+    : undefined;
 }
 
 /** A plugin-declared HTTP MCP endpoint whose stored sign-in belongs to that plugin. */

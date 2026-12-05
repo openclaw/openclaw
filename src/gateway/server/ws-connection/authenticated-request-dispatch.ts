@@ -33,6 +33,7 @@ import {
   isGatewayAuthPolicyCurrent,
 } from "../../auth-policy.js";
 import { captureGatewayDeviceRevocation } from "../../device-revocation.js";
+import { bindDirectGatewayRequest } from "../../direct-request-authority.js";
 import { errorShapeFromError } from "../../error-shape.js";
 import { createExpectedProfileBinding } from "../../expected-profile.js";
 import { hasCurrentRemoteControlUiIngress } from "../../ingress-attribution.js";
@@ -570,7 +571,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           await runOutsideGatewayRootWorkAdmission(() =>
             handleGatewayRequest(
               {
-                req,
+                req: bindDirectGatewayRequest(req),
                 respond,
                 acceptsSerializedJson: true,
                 acceptsDeflatedSegments: params.handler.socket.acceptsDeflatedSegments,

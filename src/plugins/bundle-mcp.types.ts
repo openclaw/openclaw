@@ -19,4 +19,6 @@ export type EnabledBundleMcpConfigResult = {
   diagnostics: BundleMcpDiagnostic[];
   prepareDataDirsByServer: Record<string, BundleMcpDataDirOwnership>;
   pluginIdsByServer: Record<string, string>;
+  /** Agent merge precedence is unchanged; plugin-scoped access requires exclusive ownership. */
+  conflictedServerNames?: string[];
 };

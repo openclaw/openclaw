@@ -221,6 +221,25 @@ export type RuntimeAgentMessageResult = { messageId: string; replayed: boolean }
 
 /** Trusted in-process runtime surface injected into native plugins. */
 export type PluginRuntime = PluginRuntimeCore & {
+  /** Both operations require this plugin’s directly authenticated administrator Gateway method. */
+  mcp?: {
+    /** Read live tool names from this plugin's own signed-in HTTP MCP server; never calls a tool. */
+    listTools: (
+      serverName: string,
+      options?: { signal?: AbortSignal },
+    ) => Promise<readonly string[]>;
+    /** Call a listed tool from an admitted admin Gateway method. Returns untrusted MCP data. */
+    callTool: (
+      serverName: string,
+      toolName: string,
+      args: Record<string, unknown>,
+      options?: { signal?: AbortSignal },
+    ) => Promise<{
+      content: readonly unknown[];
+      structuredContent?: Record<string, unknown>;
+      isError?: boolean;
+    }>;
+  };
   gateway: {
     /** Whether this process owns an active Gateway request context. */
     isAvailable: () => Promise<boolean>;
