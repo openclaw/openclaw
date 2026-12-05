@@ -143,7 +143,7 @@ function AttachmentTile(props: {
       when={att().browserAnnotation}
       fallback={
         <Show
-          when={isPastedTextAttachment(att())}
+          when={!att().workContext && isPastedTextAttachment(att())}
           fallback={
             <div
               class={[
