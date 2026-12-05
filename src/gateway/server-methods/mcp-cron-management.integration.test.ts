@@ -28,7 +28,9 @@ vi.mock("../../agents/node-exec-availability.js", () => ({
 
 installRequesterCronAuthorityTestHooks();
 
-it("retains an admitted owner's automation management through CLI construction, not later callers", async () => {
+it("retains an admitted owner's automation management through CLI construction, not later callers", async ({
+  signal,
+}) => {
   const config: OpenClawConfig = {
     ...cfg,
     agents: { ...cfg.agents, defaults: { workspace: stateDir } },
@@ -74,6 +76,8 @@ it("retains an admitted owner's automation management through CLI construction, 
         try {
           const tools = await createCreatorTransportTools({
             transport: "cli",
+            // Cold tool construction is part of this test, not a per-request latency check.
+            signal,
             config,
             admitted,
             creator,
@@ -100,7 +104,7 @@ it("retains an admitted owner's automation management through CLI construction, 
           const rejected = await request(
             runtime(),
             toolCall(AUTOMATIONS_TOOL_NAME, { action: "get", jobId: job.id }),
-            grant,
+            { ...grant, signal },
           );
           expect(rejected.status).toBe(401);
         } finally {
@@ -117,6 +121,7 @@ it("retains an admitted owner's automation management through CLI construction, 
       try {
         const tools = await createCreatorTransportTools({
           transport: "cli",
+          signal,
           config,
           admitted,
           senderIsOwner: true,

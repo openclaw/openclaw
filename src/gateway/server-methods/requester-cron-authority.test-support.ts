@@ -209,6 +209,7 @@ export type CreatorTransportTools = {
 
 export async function createCreatorTransportTools(params: {
   transport: "cli" | "embedded";
+  signal?: AbortSignal;
   requesterOrigin?: RequesterOrigin;
   config: OpenClawConfig;
   admitted: runContext.AdmittedRunContext;
@@ -273,7 +274,7 @@ export async function createCreatorTransportTools(params: {
         {
           token: grant.token,
           captureKey: mcpCapture.captureKey,
-          signal: AbortSignal.timeout(15_000),
+          signal: params.signal ?? AbortSignal.timeout(15_000),
         },
       );
       const message = (await json(response)) as {
