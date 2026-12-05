@@ -6,6 +6,11 @@ import {
   type AdmittedRunContext,
 } from "../../agents/admitted-run-context.js";
 import { runEmbeddedAgent as runEmbeddedAgentCore } from "../../agents/embedded-agent.js";
+import {
+  getPreparedModelRuntimeBorrowedSnapshot,
+  getPreparedModelRuntimePluginGeneration,
+  runOutsidePreparedModelRuntimePluginGenerationScope,
+} from "../../agents/prepared-model-runtime-generation-scope.js";
 import { recordRuntimeActionDecision } from "../../audit/runtime-action-decision.js";
 import {
   getReplyPayloadMetadata,
@@ -19,6 +24,7 @@ import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-pa
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { delegateMemoryAudience, isHostMemoryAudience } from "../memory-audience.js";
 import { getPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
+import { runOutsidePluginRuntimeGenerationScope } from "./generation-scope.js";
 import type { PluginRuntime } from "./types.js";
 
 export const runPluginEmbeddedAgent: PluginRuntime["agent"]["runEmbeddedAgent"] = async (
@@ -48,11 +54,27 @@ export const runPluginEmbeddedAgent: PluginRuntime["agent"]["runEmbeddedAgent"] 
   params.abortSignal?.throwIfAborted();
   // Plugin turns can outlive both the triggering request root and its async work scope.
   return runWithGatewayDetachedWorkContinuation(
-    () => runPluginEmbeddedAgentTurn(pluginId, params),
+    () => runOutsideClosedTurnGeneration(() => runPluginEmbeddedAgentTurn(pluginId, params)),
     `plugin:${pluginId}:run-embedded-agent`,
     params.abortSignal,
   );
 };
+
+/**
+ * A timer or retry a plugin starts during a turn keeps that turn's async frame, including its
+ * plugin generation. Once the turn's lease has closed, nothing keeps that generation current:
+ * after a reload every later run in the chain would be refused as superseded. Such work selects
+ * the current generation, as activity recaps do. Runs nested in a live turn keep its generation.
+ */
+function runOutsideClosedTurnGeneration<T>(run: () => T): T {
+  const generation = getPreparedModelRuntimePluginGeneration();
+  if (!generation || getPreparedModelRuntimeBorrowedSnapshot(generation)) {
+    return run();
+  }
+  return runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+    runOutsidePluginRuntimeGenerationScope(run),
+  );
+}
 
 async function runPluginEmbeddedAgentTurn(
   pluginId: string,
