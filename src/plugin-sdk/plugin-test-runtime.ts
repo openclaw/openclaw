@@ -280,7 +280,9 @@ export async function runInHarnessToolAuthorityForTest<
     attempt.hostCapabilities && harnessHostAdmissionsForTest.get(attempt.hostCapabilities);
   const admission = hostAdmission ?? (await admitPluginHarnessRunForTest({ attempt, pluginId }));
   try {
-    const { replyOperation, ...pluginAttempt } = attempt;
+    const pluginAttempt = { ...attempt, agentId };
+    const replyOperation = pluginAttempt.replyOperation;
+    delete pluginAttempt.replyOperation;
     return await withPreparedEmbeddedRunToolAuthority(
       {
         admittedRunContext: admission.admittedRunContext,
@@ -289,7 +291,7 @@ export async function runInHarnessToolAuthorityForTest<
         sessionPersistence: attempt.sessionPersistence,
         queueInputAdapter,
       },
-      { ...pluginAttempt, agentId },
+      pluginAttempt,
       undefined,
       async (prepared) => {
         attempt.toolAuthorityFingerprint = prepared.toolAuthorityFingerprint;
