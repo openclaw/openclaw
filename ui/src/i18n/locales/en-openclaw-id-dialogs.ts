@@ -122,7 +122,7 @@ const enOpenClawIdDialogs = {
     done: "Done",
     setupRetrying: "This claw will keep trying to finish remote access setup.",
     publicationStopped:
-      "Remote access setup could not finish. Check this claw’s remote access settings on the computer that runs it.",
+      "OpenClaw couldn’t publish this Claw’s address. Check the remote access settings on the computer running OpenClaw.",
     securityDetails: "Security details",
     moveKeysBody:
       "This computer gets new keys for {host}. Signed-in devices, people, nodes and invites stay. Connected devices disconnect for a moment and reconnect by themselves.",

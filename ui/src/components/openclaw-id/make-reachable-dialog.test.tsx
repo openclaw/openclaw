@@ -97,6 +97,9 @@ describe("Make reachable publication outcome", () => {
     window.dispatchEvent(new StorageEvent("storage", { key: "openclaw.openclawId.account" }));
   });
 
+  const publicationStopped =
+    "OpenClaw couldn’t publish this Claw’s address. Check the remote access settings on the computer running OpenClaw.";
+
   it.each([
     { code: "unavailable", retryable: true, expected: "will keep trying", online: true },
     { code: "internal", retryable: true, expected: "will keep trying", online: true },
@@ -109,7 +112,13 @@ describe("Make reachable publication outcome", () => {
     {
       code: "unavailable",
       retryable: false,
-      expected: "Remote access setup could not finish",
+      expected: publicationStopped,
+      online: true,
+    },
+    {
+      code: "registration_unavailable",
+      retryable: false,
+      expected: publicationStopped,
       online: true,
     },
   ])(
