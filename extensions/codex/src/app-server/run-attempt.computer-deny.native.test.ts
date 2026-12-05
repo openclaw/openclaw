@@ -139,12 +139,12 @@ function deferredNamespaces(body: JsonObject | undefined): string[] {
   const blocks = JSON.stringify(body).matchAll(
     /(Deferred|Added deferred|Removed deferred) tool namespaces:((?:\\n- [^\\]*)+)/g,
   );
-  for (const [, kind, list] of blocks) {
+  for (const [, kind, list = ""] of blocks) {
     if (kind === "Deferred") {
       visible.clear();
     }
     for (const entry of list.split("\\n- ").filter(Boolean)) {
-      const namespace = entry.split(":")[0];
+      const [namespace = entry] = entry.split(":");
       if (kind === "Removed deferred") {
         visible.delete(namespace);
       } else {
@@ -185,7 +185,7 @@ describe("native Codex computer deny", () => {
     const serverScript = path.join(native.tmp, "mcp-fixture.mjs");
     await fs.writeFile(serverScript, MCP_SERVER);
     for (const plugin of PLUGINS) {
-      const [name, marketplace] = plugin.id.split("@");
+      const [name = "", marketplace = ""] = plugin.id.split("@");
       const root = path.join(native.codexHome, "plugins/cache", marketplace, name, "local");
       await fs.mkdir(path.join(root, ".codex-plugin"), { recursive: true });
       await fs.writeFile(path.join(root, ".codex-plugin/plugin.json"), JSON.stringify({ name }));
