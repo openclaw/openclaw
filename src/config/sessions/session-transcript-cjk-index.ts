@@ -10,7 +10,7 @@ import {
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { TRANSCRIPT_CJK_POSTINGS } from "../../state/openclaw-agent-search-schema.js";
-import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
+import { hasTranscriptCjkIndex } from "../../state/openclaw-agent-transcript-fts-schema.js";
 import { TRANSCRIPT_CJK_RUN } from "./session-transcript-search-policy.js";
 
 export type CjkDatabase = DB & {
@@ -71,6 +71,7 @@ export function unindexedTranscriptRows(q: Kysely<CjkDatabase>) {
     .where("gram", "=", sql.lit(CHECKPOINT));
   return q
     .selectFrom("session_transcript_fts_rows as mapped")
+    .where("mapped.cjk_known_empty", "is", null)
     .where((eb) => eb("mapped.id", ">", eb.fn.coalesce(checkpoint, eb.lit(-1e20))));
 }
 
@@ -109,11 +110,14 @@ export function indexTranscriptCjkRows(
   db: DatabaseSync,
   rows: readonly { id: bigint; text: string | null }[],
 ): void {
+  const checkpoint = rows.at(-1)?.id;
+  if (checkpoint === undefined) {
+    return;
+  }
   const insert = insertGrams(db);
-  const last = rows.at(-1)?.id;
   for (const { id, text } of rows) {
     const grams = cjkGrams(text ?? "", false);
-    if (id === last) {
+    if (id === checkpoint) {
       grams.add(CHECKPOINT);
     }
     if (grams.size) {
@@ -124,7 +128,7 @@ export function indexTranscriptCjkRows(
 
 /** Publish at most one bounded keyset page with its checkpoint in the maintenance transaction. */
 export function maintainTranscriptCjkIndex(db: EngineConnection, readinessOnly: boolean): boolean {
-  if (isPostgresSqlConnection(db) || !tableExists(db, TRANSCRIPT_CJK_POSTINGS)) {
+  if (isPostgresSqlConnection(db) || !hasTranscriptCjkIndex(db)) {
     return false;
   }
   // Preflight needs only the first pending identity, never its potentially large FTS text.

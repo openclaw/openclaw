@@ -368,6 +368,16 @@ postings: restore can create an empty table from the current schema, and older
 codecs can leave it absent. Neither changes the stored transcript or reader
 floor. PostgreSQL keeps its own search catalog and does not store these postings.
 
+The SQLite word-index row map also has a nullable INTEGER column,
+`cjk_known_empty`, with no declared default. The writer sets it to 1 in its existing
+mapping insert only for text with no indexable CJK characters. Historical rows,
+new CJK text, and rows inserted by older writers remain NULL. The partial index
+`idx_session_transcript_fts_rows_cjk_pending` covers `session_transcript_fts_rows(id)`
+where `cjk_known_empty IS NULL`. Writable upgrade builds this index once over the
+existing map; later searches seek past the last live checkpoint. An ordinary
+non-CJK append requires no postings write. Git backups omit the row map and its
+index together; restore rebuilds them from transcripts.
+
 The per-agent companion table `session_reactions` stores message reaction rows
 at the same schema version. The shared database-open additive schema installs it on
 existing databases without changing `user_version`; older readers ignore the

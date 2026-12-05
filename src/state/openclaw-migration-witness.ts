@@ -31,6 +31,7 @@ import { AGENT_JSON_PREDICATE_COLUMNS } from "./openclaw-agent-json-predicate-sc
 import { LEGACY_MEMORY_REVISION_TRIGGER_NAMES } from "./openclaw-agent-memory-revision-migration.js";
 import { withoutOutboxEnqueueSequence } from "./openclaw-agent-outbox-sequence-migration.js";
 import {
+  TRANSCRIPT_CJK_PENDING_INDEX,
   TRANSCRIPT_CJK_POSTINGS,
   TRANSCRIPT_CJK_POSTINGS_SINCE,
 } from "./openclaw-agent-search-schema.js";
@@ -72,6 +73,7 @@ const derivedMigrationColumns = new Map<string, ReadonlySet<string>>(
     trajectory_runtime_events: ["event_utf8_bytes", "event_payload", "event_codec"],
     session_pending_inputs: ["end_cause", "origin_source_json"],
     session_members: ["access"],
+    session_transcript_fts_rows: ["cjk_known_empty"],
   }).map(([table, columns]) => [table, new Set<string>(columns)]),
 );
 
@@ -532,7 +534,9 @@ export function captureOpenClawMigrationWitness(
             object.type === "trigger" &&
             LEGACY_MEMORY_REVISION_TRIGGER_NAMES.includes(object.name)) ||
           (object.type === "index" &&
-            (indexKey === "session_windows.idx_agent_session_windows_conversation" ||
+            ((schemaVersion >= TRANSCRIPT_CJK_POSTINGS_SINCE &&
+              indexKey === `session_transcript_fts_rows.${TRANSCRIPT_CJK_PENDING_INDEX}`) ||
+              indexKey === "session_windows.idx_agent_session_windows_conversation" ||
               indexKey === "trajectory_runtime_events.idx_agent_trajectory_runtime_run" ||
               (schemaVersion >= 39 &&
                 (indexKey ===

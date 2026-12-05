@@ -233,6 +233,30 @@ describe("searchSessionTranscripts", () => {
     ]);
   });
 
+  it("keeps a verified empty tail ready without skipping a reused older-writer identity", async () => {
+    const request = { agentId: "main", env: env(), query: "東京" };
+    await appendUserMessage("word", "agent:main:word", "東京");
+    await appendUserMessage("sentence", "agent:main:sentence", "西東京市");
+    await appendUserMessage("tail", "agent:main:tail", "plain text");
+    const ready = () => searchSessionTranscriptsReadOnlySync(request);
+    expect(ready().hits.map((hit) => hit.sessionId)).toEqual(["word", "sentence"]);
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      // The release writer allocates a new identity without the candidate's optional column.
+      db.exec(`DELETE FROM session_transcript_fts_rows WHERE session_id = 'tail';
+        INSERT INTO session_transcript_fts_rows(session_id, message_id) VALUES ('tail', 'reused');
+        INSERT INTO session_transcript_fts(rowid, session_id, message_id, text, role)
+          VALUES(last_insert_rowid(), 'tail', 'reused', '東京都庁', 'user');`);
+    }, request);
+    await appendUserMessage("live", "agent:main:live", "東京駅");
+    expect(ready()).toMatchObject({ cjkPending: true, hits: [{ sessionId: "word" }] });
+    runOpenClawAgentWriteTransaction(({ db }) => maintainTranscriptCjkIndex(db, false), request);
+    expect(
+      ready()
+        .hits.map((hit) => hit.sessionId)
+        .toSorted(),
+    ).toEqual(["live", "sentence", "tail", "word"]);
+  });
+
   it("uses word-first search until all historical CJK postings are committed", async () => {
     await appendUserMessage("word", "agent:main:word", "東京");
     await appendUserMessage("sentence", "agent:main:sentence", "明日は東京で会議を開きます");

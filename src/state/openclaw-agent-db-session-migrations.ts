@@ -9,13 +9,16 @@ import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../infra/k
 import { captureSqliteSchemaFacts } from "../infra/sqlite-schema-admission.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
+import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { normalizeAccountId } from "../routing/account-id.js";
 import { buildConversationRef, normalizeConversationPeerId } from "../routing/conversation-ref.js";
 import { deriveSessionChatTypeFromKey } from "../sessions/session-chat-type-shared.js";
 import { migrateLegacySessionCreator } from "./creator-namespace-migration.js";
 import { STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS } from "./openclaw-agent-db-additive-columns.js";
+import { CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
 import type { DB } from "./openclaw-agent-db.generated.js";
 import { migrateAgentMemberAccessInTransaction } from "./openclaw-agent-member-access-schema.js";
+import { TRANSCRIPT_CJK_POSTINGS_SINCE } from "./openclaw-agent-search-schema.js";
 import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
   AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
@@ -27,6 +30,14 @@ export function migrateSessionAccessVersionSteps(
   db: DatabaseSync,
   crossesVersion: (version: number) => boolean,
 ): void {
+  // Pre-v25 rebuilds install the target's canonical indexes in this transaction.
+  // Later version-only steps must not touch the map; writable startup installs the projection.
+  if (
+    crossesVersion(CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION) &&
+    crossesVersion(TRANSCRIPT_CJK_POSTINGS_SINCE)
+  ) {
+    ensureColumn(db, "session_transcript_fts_rows", "cjk_known_empty INTEGER");
+  }
   if (crossesVersion(AGENT_MEMBER_ACCESS_SCHEMA_VERSION)) {
     migrateAgentMemberAccessInTransaction(db);
   }
@@ -400,6 +411,10 @@ export function ensureSessionAdditiveColumns(db: DatabaseSync): void {
   // NULL leaves derived projections for their owning reconcilers, without parsing rows here.
   for (const { tableName, columnName, dataType } of STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS) {
     ensureColumn(db, tableName, `${columnName} ${dataType}`);
+  }
+  // Earlier targets retain their original map. Only current index repair depends on this column.
+  if (readSqliteUserVersion(db) >= TRANSCRIPT_CJK_POSTINGS_SINCE) {
+    ensureColumn(db, "session_transcript_fts_rows", "cjk_known_empty INTEGER");
   }
   if (
     tableExists(db, "session_conversations") &&

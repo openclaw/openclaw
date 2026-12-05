@@ -2,6 +2,17 @@ import type { SearchSchema } from "../infra/database-engine/contract.js";
 
 export const TRANSCRIPT_CJK_POSTINGS = "session_transcript_fts_cjk_postings";
 export const TRANSCRIPT_CJK_POSTINGS_SINCE = 47;
+export const TRANSCRIPT_CJK_PENDING_INDEX = "idx_session_transcript_fts_rows_cjk_pending";
+
+/** Earlier SQLite row maps and all PostgreSQL catalogs keep their original shape. */
+export function withoutTranscriptCjkRowCoverage(schema: string): string {
+  return schema
+    .replace(",\n  cjk_known_empty INTEGER", "")
+    .replace(
+      /\nCREATE INDEX IF NOT EXISTS idx_session_transcript_fts_rows_cjk_pending\b[^;]*;\n/u,
+      "",
+    );
+}
 
 export const agentTranscriptSearchSchema: SearchSchema = {
   text: {

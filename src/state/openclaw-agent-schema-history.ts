@@ -37,6 +37,7 @@ import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import {
   TRANSCRIPT_CJK_POSTINGS,
   TRANSCRIPT_CJK_POSTINGS_SINCE,
+  withoutTranscriptCjkRowCoverage,
 } from "./openclaw-agent-search-schema.js";
 import {
   SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION,
@@ -333,7 +334,9 @@ function withLegacyAgentWriteLayout(schema: string): string {
 }
 
 // SQLite schemas 45 and 46 already had archive undo, but not CJK postings.
-const AGENT_SCHEMA_BEFORE_CJK_POSTINGS = OPENCLAW_AGENT_SCHEMA_SQL.replace(
+const AGENT_SCHEMA_BEFORE_CJK_POSTINGS = withoutTranscriptCjkRowCoverage(
+  OPENCLAW_AGENT_SCHEMA_SQL,
+).replace(
   `\n${extractSqliteTableSchema(OPENCLAW_AGENT_SCHEMA_SQL, TRANSCRIPT_CJK_POSTINGS)}\n`,
   "",
 );

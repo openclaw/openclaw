@@ -337,7 +337,10 @@ export async function loadAgentPortDescriptor(
     preData: agentPostgresRuntime.sql.slice(...metadata.preData) + agentSearchPostgresRuntime.sql,
     // The floor travels in engine metadata (PostgreSQL) or `schema_meta.min_reader` (SQLite), never
     // as a copied column. `check:schema-reader-floor` requires exactly these two owner functions.
-    sqliteSourceOnlyColumns: { schema_meta: ["min_reader"] },
+    sqliteSourceOnlyColumns: {
+      schema_meta: ["min_reader"],
+      ...(!historical && { session_transcript_fts_rows: ["cjk_known_empty"] }),
+    },
     readMinReader: readAgentPortMinReader,
     writeSqliteMinReader: writeAgentSqliteMinReader,
     omittedSqliteTriggers: AGENT_SCHEMA_COMPATIBILITY.optionalCanonicalTriggerGroups.flatMap(

@@ -18,6 +18,7 @@ import {
   SESSION_INPUT_COMPLETIONS_TABLE,
 } from "./openclaw-agent-pending-inputs-schema.js";
 import { SESSION_PROGRESS_CARDS_TABLE } from "./openclaw-agent-progress-card-schema.js";
+import { TRANSCRIPT_CJK_PENDING_INDEX } from "./openclaw-agent-search-schema.js";
 import { SESSION_TRANSCRIPT_ARCHIVES_TABLE } from "./openclaw-agent-session-transcript-archive-schema.js";
 import {
   STANDING_INTENTS_FTS_SHADOW_TABLES,
@@ -47,6 +48,7 @@ export const AGENT_SCHEMA_COMPATIBILITY = {
     ...STANDING_INTENTS_FTS_SHADOW_TABLES,
   ],
   allowedMissingColumns: [
+    "session_transcript_fts_rows.cjk_known_empty",
     ...STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS.map(
       ({ columnName, tableName }) => `${tableName}.${columnName}`,
     ),
@@ -61,6 +63,7 @@ export const AGENT_SCHEMA_COMPATIBILITY = {
     "conversations.delivery_target": ["delivery_target TEXT NOT NULL DEFAULT ''"],
   },
   allowedMissingIndexes: [
+    TRANSCRIPT_CJK_PENDING_INDEX,
     "idx_agent_transcript_context_pending",
     "idx_agent_session_nodes_label",
     "idx_agent_session_nodes_entry_not_valid",

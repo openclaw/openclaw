@@ -496,8 +496,8 @@
       "name": "session_transcript_fts_rows_after_delete",
       "table": "session_transcript_fts_rows",
       "range": [
-        33546,
-        33729
+        33713,
+        33896
       ]
     },
     {

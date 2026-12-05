@@ -26,11 +26,8 @@ import {
   type OpenClawAgentReadOnlyDatabase,
 } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
-import {
-  agentTranscriptSearchSchema,
-  TRANSCRIPT_CJK_POSTINGS,
-} from "../../state/openclaw-agent-search-schema.js";
-import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
+import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
+import { hasTranscriptCjkIndex } from "../../state/openclaw-agent-transcript-fts-schema.js";
 import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import {
   unindexedTranscriptRows,
@@ -272,7 +269,7 @@ function* readSessionTranscriptSearch(
   // Until this snapshot covers every mapped row, use the word-first search and its scan on a miss.
   const useCjkIndex =
     sqliteCjk &&
-    tableExists(connection, TRANSCRIPT_CJK_POSTINGS) &&
+    hasTranscriptCjkIndex(connection) &&
     !executeSqliteQueryTakeFirstSync(
       connection,
       unindexedTranscriptRows(db).select(sql.lit(1).as("pending")).limit(1),

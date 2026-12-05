@@ -32,6 +32,7 @@ import { extractSqliteTableSchema } from "../src/infra/sqlite-schema-sql.ts";
 import {
   AGENT_TRANSCRIPT_SEARCH_POSTGRES_SQL,
   TRANSCRIPT_CJK_POSTINGS,
+  withoutTranscriptCjkRowCoverage,
 } from "../src/state/openclaw-agent-search-schema.ts";
 import { DOCTOR_OWNED_STATE_TABLES } from "../src/state/openclaw-state-db-contract.ts";
 import {
@@ -255,7 +256,11 @@ export async function generatePostgresSchemas(
   for (const name of ["state", "agent"]) {
     const db = new DatabaseSync(":memory:");
     try {
-      db.exec(fs.readFileSync(path.join(root, `src/state/openclaw-${name}-schema.sql`), "utf8"));
+      const schema = fs.readFileSync(
+        path.join(root, `src/state/openclaw-${name}-schema.sql`),
+        "utf8",
+      );
+      db.exec(name === "agent" ? withoutTranscriptCjkRowCoverage(schema) : schema);
       if (name === "state") {
         for (const fragment of fragments) {
           db.exec(fragment.sql());
