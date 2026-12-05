@@ -265,6 +265,127 @@ suite.define(() => {
       },
     );
   });
+  it("keeps the clipboard on stationary clicks, including link clicks, and copies drags in full", async () => {
+    await suite.withPage(
+      {
+        serviceWorkers: "block",
+        viewport: { width: 1280, height: 900 },
+        permissions: ["clipboard-read", "clipboard-write"],
+      },
+      async ({ page }) => {
+        await observeTerminalControllers(page);
+        const url = "https://example.com/docs/terminal?tab=links";
+        const output = `$ echo ${url}\r\n${url}\r\n$ `;
+        const gateway = await installMockGateway(page, {
+          terminalEnabled: true,
+          featureMethods: [...defaultControlUiFeatureMethods, "terminal.open"],
+          methodResponses: {
+            "terminal.list": {
+              sessions: [{ ...terminalSession("link-terminal"), attached: true, createdAtMs: 1 }],
+            },
+            "terminal.input": { ok: true },
+            "terminal.resize": { ok: true },
+            "terminal.attach": {
+              agentId: "main",
+              confined: false,
+              cwd: "/workspace",
+              sessionId: "link-terminal",
+              shell: "/bin/bash",
+              buffer: output,
+              seq: output.length,
+            },
+            "terminal.open": terminalSession("link-terminal"),
+          },
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        await waitForControlUiGatewayReady(page);
+        await page.locator(".agent-chat__composer-combobox textarea").waitFor();
+        await page.keyboard.press("Control+Backquote");
+        const panel = page
+          .locator("openclaw-terminal-panel")
+          .filter({ has: page.locator(".tp-host") });
+        const canvas = panel.locator("canvas");
+        await canvas.waitFor();
+        await gateway.waitForRequest("terminal.open");
+        await gateway.emitGatewayEvent("terminal.data", {
+          sessionId: "link-terminal",
+          seq: output.length,
+          data: output,
+        });
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const bounds = await canvas.boundingBox();
+        if (!bounds) {
+          throw new Error("Terminal canvas is not visible");
+        }
+        const metrics = await readTerminalCanvasState(canvas);
+        const cell = (col: number, row: number) => ({
+          x: bounds.x + metrics.cellWidth * (col + 0.5),
+          y: bounds.y + metrics.cellHeight * (row + 0.5),
+        });
+        const toast = page.locator('.app-toast[role="status"]');
+        const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+        // Copies settle asynchronously; give a wrongful copy time to land.
+        const settle = () =>
+          page.evaluate(
+            () =>
+              new Promise<void>((resolve) => {
+                setTimeout(resolve, 150);
+              }),
+          );
+        const sentinel = "clipboard before terminal clicks";
+        await page.evaluate((text) => navigator.clipboard.writeText(text), sentinel);
+
+        // A plain click inside a URL is not a selection and must not replace the clipboard.
+        const onLink = cell(10, 1);
+        await page.mouse.click(onLink.x, onLink.y);
+        await settle();
+        expect(await clipboard()).toBe(sentinel);
+        expect(await toast.count()).toBe(0);
+
+        // Neither must a plain click on ordinary text.
+        const onPrompt = cell(0, 0);
+        await page.mouse.click(onPrompt.x, onPrompt.y);
+        await settle();
+        expect(await clipboard()).toBe(sentinel);
+        expect(await toast.count()).toBe(0);
+
+        // Ctrl/Cmd-click still opens the full link, without touching the clipboard.
+        await page.evaluate(() => {
+          const opened: string[] = [];
+          Object.assign(window, { openedLinks: opened });
+          window.open = (target?: string | URL) => {
+            opened.push(String(target));
+            return null;
+          };
+        });
+        await page.mouse.move(onLink.x, onLink.y);
+        await page.keyboard.down("Control");
+        await page.mouse.down();
+        await page.mouse.up();
+        await page.keyboard.up("Control");
+        await settle();
+        expect(
+          await page.evaluate(
+            () => (window as typeof window & { openedLinks: string[] }).openedLinks,
+          ),
+        ).toEqual([url]);
+        expect(await clipboard()).toBe(sentinel);
+        expect(await toast.count()).toBe(0);
+
+        // Dragging across the link still copies all of it.
+        const start = cell(0, 1);
+        const end = cell(url.length - 1, 1);
+        await page.mouse.move(bounds.x + 1, start.y);
+        await page.mouse.down();
+        await page.mouse.move(end.x, end.y, { steps: 8 });
+        await page.mouse.up();
+        await settle();
+        expect(await clipboard()).toBe(url);
+        expect(await toast.textContent()).toContain("Copied to clipboard");
+      },
+    );
+  });
+
   it("keeps app-handled keys out of terminal input without suppressing terminal controls", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       await loadRuntime(page);
