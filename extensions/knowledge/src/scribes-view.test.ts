@@ -839,7 +839,10 @@ it("recovers a conversation whose start never arrived or whose once turn stopped
   await vi.waitFor(() => expect(calls.at(-1)![1]!.sessionKey).toBe("s-mem-stopped"));
 });
 
-it("shows a Run now the scheduler refused instead of reporting it running", async () => {
+it.each([
+  ["ownerless", "Couldn’t start the run because the automation no longer has an owner."],
+  ["invalid-spec", "OpenClaw couldn’t start the run with this automation’s current settings."],
+])("shows a %s Run now refusal instead of reporting it running", async (reason, copy) => {
   const { render, ui, request, load } = fixture({
     sessions: reviewSession,
     jobs: [reviewJob],
@@ -848,14 +851,10 @@ it("shows a Run now the scheduler refused instead of reporting it running", asyn
   const view = await render();
   const answer = request.getMockImplementation()!;
   request.mockImplementation(async (method: string, params?: Record<string, unknown>) =>
-    method === "cron.run" ? { ok: true, ran: false, reason: "ownerless" } : answer(method, params),
+    method === "cron.run" ? { ok: true, ran: false, reason } : answer(method, params),
   );
   buttonNamed(view, "Run now").click();
-  await vi.waitFor(() =>
-    expect(view.querySelector(".knowledge-error")?.textContent).toContain(
-      "the automation no longer has an owner",
-    ),
-  );
+  await vi.waitFor(() => expect(view.querySelector(".knowledge-error")?.textContent).toBe(copy));
   expect(ui.announce).not.toHaveBeenCalledWith("Run requested for Knowledge Consolidation.");
   expect(load).not.toHaveBeenCalled();
 });
