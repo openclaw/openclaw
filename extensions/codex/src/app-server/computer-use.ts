@@ -23,7 +23,9 @@ import {
   hasLegacyCodexComputerUseMcpPolicy,
   isLegacyCodexComputerUsePluginDisabled,
   resolveManagedCodexComputerUseConfig,
+  UNIFIED_COMPUTER_USE_PLUGIN,
 } from "./computer-use-unified.js";
+import { DEFAULT_CODEX_COMPUTER_USE_PLUGIN_NAME } from "./config-parsing.js";
 import {
   resolveCodexAppServerRuntimeOptions,
   resolveCodexComputerUseConfig,
@@ -34,15 +36,17 @@ import {
 import { resolveMacOSDesktopCodexBundledMarketplaceCandidates } from "./desktop-app-paths.js";
 import { isManagedCodexDesktopCommand } from "./managed-binary.js";
 import { findCodexMcpServerStatus } from "./mcp-server-status.js";
-import type {
-  CodexAppServerRequestResult,
-  CodexConfigReadResponse,
-  CodexListMcpServerStatusResponse,
-  CodexPluginDetail,
-  CodexPluginListResponse,
-  CodexPluginReadResponse,
-  CodexRequestObject,
-  JsonValue,
+import {
+  isJsonObject,
+  type CodexAppServerRequestResult,
+  type CodexConfigReadResponse,
+  type CodexListMcpServerStatusResponse,
+  type CodexPluginDetail,
+  type CodexPluginListResponse,
+  type CodexPluginReadResponse,
+  type CodexRequestObject,
+  type JsonObject,
+  type JsonValue,
 } from "./protocol.js";
 import { requestCodexAppServerClientJson } from "./request.js";
 import {
@@ -183,6 +187,35 @@ export async function ensureCodexComputerUse(
     throw new CodexComputerUseSetupError(status);
   }
   return status;
+}
+
+/**
+ * Thread config for a run whose tool policy denies `computer`: every installed
+ * Computer Use plugin (configured, legacy and unified, from any marketplace) is
+ * disabled. Sibling plugins that share an MCP server name, such as chrome-internal's
+ * node_repl, stay active because Codex registers servers only for active plugins.
+ */
+export async function buildCodexComputerUseDeniedThreadConfig(
+  params: Pick<CodexComputerUseSetupParams, "pluginConfig" | "client" | "timeoutMs" | "signal">,
+): Promise<JsonObject> {
+  const names = new Set([
+    resolveComputerUseConfig(params).pluginName,
+    DEFAULT_CODEX_COMPUTER_USE_PLUGIN_NAME,
+    UNIFIED_COMPUTER_USE_PLUGIN,
+  ]);
+  const { config } = await createComputerUseRequest(params)<CodexConfigReadResponse>(
+    "config/read",
+    { includeLayers: false },
+  );
+  const installed = isJsonObject(config.plugins) ? Object.keys(config.plugins) : [];
+  const pluginIds = new Set([
+    // Bundled ids also cover an install that lands after this read.
+    ...[...names].map((name) => `${name}@${BUNDLED_MARKETPLACE_NAME}`),
+    ...installed.filter((id) => names.has(id.slice(0, id.lastIndexOf("@")))),
+  ]);
+  return {
+    plugins: Object.fromEntries([...pluginIds].toSorted().map((id) => [id, { enabled: false }])),
+  };
 }
 
 export async function installCodexComputerUse(

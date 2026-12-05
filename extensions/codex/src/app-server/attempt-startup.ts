@@ -20,7 +20,7 @@ import { CodexAppServerStartupError, withCodexStartupTimeout } from "./attempt-t
 import { ensureCodexAppServerClientRuntime } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
 import { startCodexComputerUseHealthMonitor } from "./computer-use-health.js";
-import { ensureCodexComputerUse } from "./computer-use.js";
+import { buildCodexComputerUseDeniedThreadConfig, ensureCodexComputerUse } from "./computer-use.js";
 import {
   hasCodexMcpToolApprovalOverrides,
   withMcpElicitationsApprovalPolicy,
@@ -306,22 +306,39 @@ export async function startCodexAttemptThread(params: {
             const turnRouter = getCodexAppServerTurnRouter(activeStartupClient);
             let computerUseTools: string[] = [];
             let computerUseConfig = params.computerUseConfig;
+            // A `computer` deny provisions nothing and disables every installed
+            // Computer Use plugin for this thread; shell, view_image and browser stay.
+            const computerUseDenied =
+              attemptParams.pluginHarnessToolPolicySafeDeniedTools?.includes("computer") === true;
+            let lifecycleThreadConfig = threadConfig;
             try {
               enterStartupStage("computer-use");
-              const computerUseStatus = await ensureCodexComputerUse({
-                client: activeStartupClient,
-                pluginConfig: params.pluginConfig,
-                config: params.config,
-                agentDir: params.agentDir,
-                timeoutMs: params.appServer.requestTimeoutMs,
-                signal: startupAbandonController.signal,
-              });
-              computerUseTools = computerUseStatus.tools;
-              computerUseConfig = {
-                ...computerUseConfig,
-                pluginName: computerUseStatus.pluginName,
-                mcpServerName: computerUseStatus.mcpServerName,
-              };
+              if (computerUseDenied) {
+                lifecycleThreadConfig = mergeCodexThreadConfigs(
+                  threadConfig,
+                  await buildCodexComputerUseDeniedThreadConfig({
+                    client: activeStartupClient,
+                    pluginConfig: params.pluginConfig,
+                    timeoutMs: params.appServer.requestTimeoutMs,
+                    signal: startupAbandonController.signal,
+                  }),
+                );
+              } else {
+                const computerUseStatus = await ensureCodexComputerUse({
+                  client: activeStartupClient,
+                  pluginConfig: params.pluginConfig,
+                  config: params.config,
+                  agentDir: params.agentDir,
+                  timeoutMs: params.appServer.requestTimeoutMs,
+                  signal: startupAbandonController.signal,
+                });
+                computerUseTools = computerUseStatus.tools;
+                computerUseConfig = {
+                  ...computerUseConfig,
+                  pluginName: computerUseStatus.pluginName,
+                  mcpServerName: computerUseStatus.mcpServerName,
+                };
+              }
             } catch (error) {
               if (startupAbandonController.signal.aborted) {
                 throw error;
@@ -475,7 +492,7 @@ export async function startCodexAttemptThread(params: {
                 refreshableInstructions: params.refreshableInstructions,
                 turnRefreshableInstructions: params.turnRefreshableInstructions,
                 agentWorkspaceDeveloperInstructions: params.agentWorkspaceDeveloperInstructions,
-                config: threadConfig,
+                config: lifecycleThreadConfig,
                 shellEnvironment: params.shellEnvironment,
                 shellPathPrepend: params.shellPathPrepend,
                 shellGitConfigParameters: params.shellGitConfigParameters,
@@ -547,11 +564,13 @@ export async function startCodexAttemptThread(params: {
                 throw new Error("codex app-server startup did not reserve its thread route");
               }
               startupSandboxEnvironmentAcquired = false;
-              startCodexComputerUseHealthMonitor({
-                client: activeStartupClient,
-                config: computerUseConfig,
-                tools: computerUseTools,
-              });
+              if (!computerUseDenied) {
+                startCodexComputerUseHealthMonitor({
+                  client: activeStartupClient,
+                  config: computerUseConfig,
+                  tools: computerUseTools,
+                });
+              }
               startupAttemptSucceeded = true;
               return {
                 client: activeStartupClient,
