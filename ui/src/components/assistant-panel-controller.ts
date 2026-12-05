@@ -388,11 +388,9 @@ export function createAssistantPanel(
     if (typeof destination === "string") {
       builtInDestination = destination;
     }
-    const { context } = params;
+    const { context, label } = params;
     openDestination({
-      params: structuredClone(
-        context ? { ...params, context: { title: params.label, ...context } } : params,
-      ),
+      params: structuredClone({ ...params, context: context && { title: label, ...context } }),
       activation,
     });
   }
