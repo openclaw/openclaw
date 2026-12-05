@@ -201,7 +201,9 @@ export async function dispatchCronDelivery(
         synthesizedText,
       });
       if (normalized.kind === "deliver") {
-        const error = await commitExecutionResult(normalized.payload);
+        const error = await commitExecutionResult(
+          labelCronDeliveryPayloads(normalized.payload, params.job),
+        );
         if (error) {
           return finish({ kind: "error", error });
         }
