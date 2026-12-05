@@ -57,26 +57,23 @@ it.each([
   expect(instructions).not.toContain("Internal owner");
   if (message) {
     expect(resolveCallVoicemailMessage(record)).toBe(message);
+    expect(instructions).toContain("verbatim");
     expect(instructions).toContain(message);
     expect(instructions).not.toContain(language);
   } else {
     expect(instructions).toContain(language);
     expect(instructions).toContain("I am calling on behalf of Alex");
+    expect(instructions).toContain("try again later");
   }
 });
 
 it.each([undefined, { task: "Book a plumber", voicemailMessage: "Please call back." }])(
-  "selects host-managed voicemail guidance (brief=%j)",
+  "lets the host manage voicemail (brief=%j)",
   (brief) => {
-    const record = call(brief);
-    const voicemail = resolveCallVoicemailMessage(record);
-    const hostGuidance = buildCallBriefInstructions(call(brief, { voicemailManagedByHost: true }));
-    expect(hostGuidance).toContain(voicemail);
-    const modelGuidance = buildCallBriefInstructions(record);
-    if (brief) {
-      expect(modelGuidance).toContain(voicemail);
-    }
-    expect(hostGuidance).not.toBe(modelGuidance);
+    const instructions = buildCallBriefInstructions(call(brief, { voicemailManagedByHost: true }));
+    expect(instructions).toContain("Do not leave a voicemail message yourself");
+    expect(instructions).toContain("The host will play");
+    expect(instructions).not.toContain("If voicemail answers, leave only");
   },
 );
 
@@ -93,6 +90,7 @@ it("preserves a near-limit callback brief when supplying the receptionist task",
   const instructions = buildCallBriefInstructions(
     call(undefined, buildCallbackMetadata(call(), config)),
   );
+  expect(instructions).toContain("Take a message for the owner");
   expect(instructions).toContain(`Known facts: ${"c".repeat(4000)}`);
   expect(instructions).toContain(`Owner approvals: ${"a".repeat(2000)}`);
   expect(instructions).toContain(
@@ -115,11 +113,20 @@ it("carries task, approvals and owner steering without changing the opening mess
   );
   expect(instructions).toContain("Arrange a plumber visit");
   expect(instructions).toContain("Leaking kitchen tap");
+  expect(instructions).toContain("when asked");
   expect(instructions).toContain("First name: Alex");
   expect(instructions).toContain("20 EUR");
   expect(instructions).toContain("Ask before noon");
+  expect(instructions).toContain("verbatim");
   expect(instructions).not.toContain("Hello plumber");
   expect(buildCallBriefInstructions(call())).toBe("");
+});
+
+it("defaults to limited disclosure and no financial commitments", () => {
+  const instructions = buildCallBriefInstructions(call({ task: "Ask about stock" }));
+  expect(instructions).toContain("Do not share personal details");
+  expect(instructions).toContain("Do not spend money");
+  expect(instructions).toContain("try again later");
 });
 
 it("rejects oversized and unknown brief fields while keeping all fields optional", () => {

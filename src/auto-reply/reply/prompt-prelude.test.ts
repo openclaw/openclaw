@@ -534,6 +534,15 @@ it.each([
         sessionEntry: { sessionId: "attribution", updatedAt: 1, incognito: incognito || undefined },
       }),
     );
+    expect(prompt.includes("PR attribution")).toBe(enabled);
     expect(prompt.includes("🦞 Made with [OpenClaw](https://openclaw.ai)")).toBe(enabled);
+    // Scope wording is the shell-workflow contract, not proof of model compliance.
+    if (enabled) {
+      expect(prompt).toContain("this request from this verified requester only");
+      expect(prompt).toContain("Do not carry it to later requests or other requesters");
+      expect(prompt).toContain(
+        "a request without its own enabled attribution block does not opt in",
+      );
+    }
   },
 );
