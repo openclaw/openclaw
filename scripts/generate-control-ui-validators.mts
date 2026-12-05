@@ -50,16 +50,9 @@ import {
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outputBase = "ui/src/lib/protocol-validators.generated";
 const schemaRoot = "../../../../packages/gateway-protocol/src/schema/";
-type Group =
-  | "activity"
-  | "approvals"
-  | "session-input"
-  | "transcript"
-  | "board"
-  | "history-state"
-  | "sender-identity";
+type Group = "chat" | "approvals" | "session-input" | "board" | "history-state" | "sender-identity";
 const additionalLintRules: Partial<Record<Group, string[]>> = {
-  activity: ["eslint/curly"],
+  chat: ["eslint/curly"],
   approvals: ["unicorn/no-useless-length-check"],
 };
 const validators: Array<[name: string, schema: TSchema, type: string, group: Group]> = [
@@ -79,7 +72,7 @@ const validators: Array<[name: string, schema: TSchema, type: string, group: Gro
     "AgentActivityItem",
     AgentActivityItemSchema,
     'import("' + schemaRoot + 'logs-chat.js").AgentActivityItem',
-    "activity",
+    "chat",
   ],
   [
     "AgentRuntimeRestrictionErrorDetails",
@@ -91,19 +84,19 @@ const validators: Array<[name: string, schema: TSchema, type: string, group: Gro
     "SessionObserverDigest",
     SessionObserverDigestSchema,
     'import("' + schemaRoot + 'sessions.js").SessionObserverDigest',
-    "activity",
+    "chat",
   ],
   [
     "SessionNarrationEvent",
     SessionNarrationEventSchema,
     'import("' + schemaRoot + 'sessions.js").SessionNarrationEvent',
-    "activity",
+    "chat",
   ],
   [
     "SessionReactionEvent",
     SessionReactionEventSchema,
     'import("' + schemaRoot + 'sessions-reactions.js").SessionReactionEvent',
-    "activity",
+    "chat",
   ],
   [
     "SessionApprovalEvent",
@@ -121,13 +114,13 @@ const validators: Array<[name: string, schema: TSchema, type: string, group: Gro
     "SessionsGoalUpdateParams",
     SessionsGoalUpdateParamsSchema,
     'import("' + schemaRoot + 'sessions-goal.js").SessionsGoalUpdateParams',
-    "session-input",
+    "chat",
   ],
   [
     "SessionsGoalClearParams",
     SessionsGoalClearParamsSchema,
     'import("' + schemaRoot + 'sessions-goal.js").SessionsGoalClearParams',
-    "session-input",
+    "chat",
   ],
   ...(
     [
@@ -174,31 +167,31 @@ const validators: Array<[name: string, schema: TSchema, type: string, group: Gro
     "ChatTranscriptMetadata",
     Type.Pick(SessionRowSchema, CHAT_TRANSCRIPT_METADATA_KEYS),
     'import("../../pages/chat/chat-transcript-metadata.ts").ChatTranscriptMetadata',
-    "transcript",
+    "session-input",
   ],
   [
     "ProgressCard",
     ProgressCardSchema,
     'import("' + schemaRoot + 'progress-card.js").ProgressCard',
-    "transcript",
+    "session-input",
   ],
   [
     "MessageReactionSummary",
     MessageReactionSummarySchema,
     'import("' + schemaRoot + 'sessions-reactions.js").MessageReactionSummary',
-    "transcript",
+    "session-input",
   ],
   [
     "TalkVoiceChangeEvent",
     TalkVoiceChangeEventSchema,
     'import("' + schemaRoot + 'talk-voice.js").TalkVoiceChangeEvent',
-    "session-input",
+    "chat",
   ],
   [
     "SessionFileReadMetadata",
     Type.Pick(SessionsFilesGetResultSchema, ["root", "source"]),
     'Pick<import("' + schemaRoot + 'sessions.js").SessionsFilesGetResult, "root" | "source">',
-    "session-input",
+    "chat",
   ],
 ];
 
@@ -230,28 +223,24 @@ async function main() {
       return value;
     }`;
   for (const group of [
-    "activity",
+    "chat",
     "approvals",
     "session-input",
-    "transcript",
     "history-state",
     "sender-identity",
     "board",
   ] as const) {
     const selected = validators.filter((entry) => entry[3] === group);
     // Share repeated shapes only within each existing lazy boundary.
-    const shareSchemaFunctions = ["activity", "approvals", "session-input"].includes(group);
+    const shareSchemaFunctions = ["chat", "approvals", "session-input"].includes(group);
     const compiled = await compileStandaloneValidators(
       selected.map(([name, schema]) => ({
         name: `is${name}`,
-        schema:
-          name === "ChatHistoryState" || name === "ChatTranscriptMetadata"
-            ? Intern(schema)
-            : schema,
+        schema: name === "ChatHistoryState" ? Intern(schema) : schema,
       })),
-      { resolveDir: repoRoot, shareSchemaFunctions, hoistSchemaFunctions: shareSchemaFunctions },
+      { resolveDir: repoRoot, shareSchemaFunctions, hoistSchemaFunctions: group === "approvals" },
     );
-    const source = [compiled, ...(group === "activity" ? [cleaner] : [])].join("\n");
+    const source = [compiled, ...(group === "chat" ? [cleaner] : [])].join("\n");
     const result = await build({
       stdin: { contents: source, resolveDir: repoRoot, loader: "js" },
       bundle: true,
@@ -274,7 +263,7 @@ async function main() {
     const declaration = selected
       .map(([name, , type]) => `export function is${name}(value: unknown): value is ${type};`)
       .concat(
-        group === "activity"
+        group === "chat"
           ? ["export function cleanAgentActivityItem(value: unknown): unknown;"]
           : [],
       )

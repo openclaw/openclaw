@@ -8,7 +8,7 @@ import { pickFreshestObserverDigest } from "../lib/observer-digest.ts";
 import {
   isSessionNarrationEvent,
   isSessionObserverDigest,
-} from "../lib/protocol-validators.generated/activity.js";
+} from "../lib/protocol-validators.generated/chat.js";
 import {
   createSidebarNarrationSubscriptions,
   type SidebarNarrationSubscriptions,
