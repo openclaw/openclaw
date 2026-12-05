@@ -85,7 +85,7 @@ const enGitHub = {
       viewChecks: "View checks",
       copyLink: "Copy PR link",
       linkCopied: "PR link copied",
-      copyFailed: "Couldn’t copy the PR link. Try again.",
+      copyFailed: "Couldn’t copy the PR link. Try Copy PR link again, or choose Open on GitHub.",
       hide: "Hide",
       details: "Pull request details",
       changedFiles: "{count} files",
