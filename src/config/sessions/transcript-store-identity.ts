@@ -33,6 +33,15 @@ export function sameSessionTranscriptStorePath(
   );
 }
 
+/** Match a transcript within its already selected session store. */
+export function matchesSessionTranscriptRef(
+  source: { sessionKey?: string; sessionId?: string },
+  sessionKey: string,
+  sessionId: string,
+): boolean {
+  return source.sessionKey === sessionKey && source.sessionId === sessionId;
+}
+
 /** Match the exact physical transcript captured by a session-scoped lifecycle writer. */
 export function matchesSessionTranscriptAddress(
   source:
@@ -43,8 +52,7 @@ export function matchesSessionTranscriptAddress(
   return Boolean(
     source &&
     source.agentId === target.agentId &&
-    source.sessionKey === target.sessionKey &&
-    source.sessionId === target.sessionId &&
+    matchesSessionTranscriptRef(source, target.sessionKey, target.sessionId) &&
     sameSessionTranscriptStorePath(source.storePath, target.storePath),
   );
 }
