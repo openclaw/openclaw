@@ -9,7 +9,7 @@ const catalog = {
     communicationPermissionDenied:
       "You don’t have permission to change this session’s communication settings.",
     promotePermissionDenied: "You don’t have permission to move this session to the top level.",
-    readStatusPermissionDenied: "You don’t have permission to change the read status.",
+    readStatusPermissionDenied: "You need session write access to mark sessions as read or unread.",
     involvementPermissionDenied:
       "You don’t have permission to change whether this session involves you.",
     moveGroupPermissionDenied:

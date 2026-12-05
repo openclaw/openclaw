@@ -37,6 +37,18 @@ it("names the blocked session actions for a read-only connection", () => {
   ]);
 });
 
+it("names the session write requirement for marking one or more sessions read or unread", () => {
+  const h = createHarness({ scopes: ["operator.read"] });
+  const session = sessionRow(1, { unread: true });
+  const snapshot = h.scope.gateway.snapshot;
+  const batchRows = [session, sessionRow(2, { unread: false })];
+  const reason = "You need session write access to mark sessions as read or unread.";
+  expect([
+    sessionMenuReasons({ snapshot, session })["toggle-unread"],
+    sessionMenuReasons({ snapshot, session, batchRows })["toggle-unread"],
+  ]).toEqual([reason, reason]);
+});
+
 it("names the Gateway write requirement for moving one or more sessions to a group", () => {
   const h = createHarness({ scopes: ["operator.read", "operator.sessions.write"] });
   const session = sessionRow(1, { category: "Projects" });
