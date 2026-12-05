@@ -243,6 +243,10 @@ type HarnessToolAuthorityTestAttempt = HarnessToolAuthorityBoundary[1] & {
   sessionPersistence?: HarnessToolAuthorityBoundary[0]["sessionPersistence"];
 };
 
+type PreparedHarnessToolAuthorityTestAttempt<Attempt> = {
+  [Key in keyof Attempt as Key extends "replyOperation" ? never : Key]: Attempt[Key];
+} & { toolAuthorityFingerprint?: string };
+
 /** Uses the host boundary to derive tool authority and native liveness for a fixture. */
 export async function runInHarnessToolAuthorityForTest<
   T,
@@ -250,9 +254,7 @@ export async function runInHarnessToolAuthorityForTest<
 >(
   attempt: Attempt,
   pluginId: string,
-  run: (
-    attempt: Omit<Attempt, "replyOperation"> & { toolAuthorityFingerprint?: string },
-  ) => Promise<T>,
+  run: (attempt: PreparedHarnessToolAuthorityTestAttempt<Attempt>) => Promise<T>,
   options?: { registeredHarness: AgentHarnessImplementation },
 ): Promise<T> {
   if (attempt.toolAuthorityFingerprint) {

@@ -17,11 +17,23 @@ export function readCodexSupportedReasoningEfforts(
     : undefined;
 }
 
-export function resolveCodexAppServerReasoningEffort(params: {
+type CodexReasoningEffortParams = {
   thinkLevel: CodexRunAttemptParams["thinkLevel"];
   modelId: string;
   supportedReasoningEfforts?: readonly string[];
-}): CodexReasoningEffort | null | undefined {
+};
+
+export function resolveCodexAppServerReasoningEffort(
+  params: CodexReasoningEffortParams & {
+    thinkLevel: NonNullable<CodexRunAttemptParams["thinkLevel"]>;
+  },
+): CodexReasoningEffort | null;
+export function resolveCodexAppServerReasoningEffort(
+  params: CodexReasoningEffortParams,
+): CodexReasoningEffort | null | undefined;
+export function resolveCodexAppServerReasoningEffort(
+  params: CodexReasoningEffortParams,
+): CodexReasoningEffort | null | undefined {
   // Omission belongs to the native session; do not select a catalog fallback.
   if (params.thinkLevel === undefined) {
     return undefined;
