@@ -7,6 +7,7 @@ type ActivityNode = {
   children: Set<ActivityNode>;
   shownChildren: number;
   shown: boolean;
+  dispatcherItemId?: string;
   call?: CompletedCall;
 };
 
@@ -27,7 +28,7 @@ export class ToolActivityPresentation {
     return this.nodes.get(id)!;
   }
 
-  start(id: string, parentId?: string): void {
+  start(id: string, parentId?: string, dispatcherItemId?: string): void {
     const node = this.node(id);
     if (!node) {
       return;
@@ -43,6 +44,7 @@ export class ToolActivityPresentation {
       return;
     }
     node.started = true;
+    node.dispatcherItemId = dispatcherItemId;
     const parent = parentId && parentId !== id ? this.node(parentId) : undefined;
     if (!parent) {
       return;
@@ -107,6 +109,22 @@ export class ToolActivityPresentation {
       node.call = call;
       this.refresh(node);
     }
+  }
+
+  forChannel(activity: AgentItemEventData): AgentItemEventData {
+    if (
+      activity.status !== "running" ||
+      !activity.toolCallId ||
+      activity.hideFromChannelProgress ||
+      activity.suppressChannelProgress
+    ) {
+      return activity;
+    }
+    const parent = this.nodes.get(activity.toolCallId)?.parent;
+    if (parent?.dispatcherItemId && !parent.call) {
+      return { ...activity, replacesProgressItemId: parent.dispatcherItemId };
+    }
+    return activity;
   }
 
   *drain(): Iterable<AgentItemEventData> {

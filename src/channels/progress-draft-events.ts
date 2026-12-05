@@ -16,7 +16,10 @@ type ProgressPayload<TEvent extends ChannelProgressDraftLineInput["event"]> = Om
 >;
 
 type ToolProgressPayload = ProgressPayload<"tool"> & { detailMode?: "explain" | "raw" };
-export type ItemProgressPayload = Omit<ProgressPayload<"item">, "itemKind"> & { kind?: string };
+export type ItemProgressPayload = Omit<ProgressPayload<"item">, "itemKind"> & {
+  kind?: string;
+  replacesProgressItemId?: string;
+};
 type ChannelProgressDraftEventLine = string | ChannelProgressDraftLine;
 export type ChannelProgressDraftEventLineBuilder = (
   input: ChannelProgressDraftLineInput,
@@ -32,18 +35,22 @@ export function createChannelProgressDraftEventHandlers(params: {
   onItem?: (payload: ItemProgressPayload) => void;
   pushLine: (
     line: ChannelProgressDraftEventLine | undefined,
-    options?: { toolName?: string; startImmediately?: boolean },
+    options?: { toolName?: string; startImmediately?: boolean; replacesProgressItemId?: string },
   ) => Promise<boolean>;
 }) {
   const pushEvent = (
     input: Exclude<ChannelProgressDraftLineInput, { event: "plan" }>,
     detailMode?: "explain" | "raw",
+    replacesProgressItemId?: string,
   ) => {
     const options = { detailMode, toolIcons: params.toolIcons };
     const line = params.buildLine
       ? params.buildLine(input, options)
       : buildChannelProgressDraftLineForEntry(params.entry, input, options);
-    return params.pushLine(line, input.event === "tool" ? { toolName: input.name?.trim() } : {});
+    return params.pushLine(line, {
+      replacesProgressItemId,
+      toolName: input.event === "tool" ? input.name?.trim() : undefined,
+    });
   };
 
   return {
@@ -59,12 +66,12 @@ export function createChannelProgressDraftEventHandlers(params: {
         : pushEvent({ event: "tool", ...input }, detailMode);
     },
     pushItemEvent: (payload: ItemProgressPayload) => {
-      const { kind: itemKind, ...input } = payload;
+      const { kind: itemKind, replacesProgressItemId, ...input } = payload;
       params.onItem?.(payload);
       if (payload.hideFromChannelProgress || payload.suppressChannelProgress) {
         return Promise.resolve(false);
       }
-      return pushEvent({ event: "item", ...input, itemKind });
+      return pushEvent({ event: "item", ...input, itemKind }, undefined, replacesProgressItemId);
     },
     pushApprovalEvent: (payload: ProgressPayload<"approval">) => {
       return payload.phase === "requested"
