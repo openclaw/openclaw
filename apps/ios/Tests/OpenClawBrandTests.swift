@@ -94,22 +94,6 @@ struct OpenClawBrandTests {
         #expect(Self.contrastRatio(track, .secondarySystemGroupedBackground, traits: traits) >= 3)
     }
 
-    @Test func `sidebar approval hand meets icon contrast on normal and selected rows`() {
-        let hand = UIColor(OpenClawBrand.sidebarApproval)
-        for style in [UIUserInterfaceStyle.light, .dark] {
-            let traits = UITraitCollection(userInterfaceStyle: style)
-            let fill = Self.rgbComponents(hand, traits: traits)
-            #expect(fill.red > 0.9 && fill.green > 0.75 && fill.blue < 0.25)
-            let edge = style == .light ? UIColor(OpenClawBrand.textStrong) : hand
-            if style == .light {
-                #expect(Self.contrastRatio(edge, hand, traits: traits) >= 3)
-            }
-            for surface in [OpenClawSidebarPalette.background, OpenClawSidebarPalette.selection] {
-                #expect(Self.contrastRatio(edge, UIColor(surface), traits: traits) >= 3)
-            }
-        }
-    }
-
     @Test func `semantic foreground colors meet text contrast in both appearances`() {
         let statusColors = [
             ("ok", OpenClawBrand.uiOK),

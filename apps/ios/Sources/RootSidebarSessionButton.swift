@@ -57,7 +57,7 @@ struct RootSidebarSessionButton: View, Equatable {
                         .foregroundStyle(OpenClawSidebarPalette.textStrong)
                         .lineLimit(1)
                         .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .modifier(RootSidebarApprovalLabel(isVisible: self.needsApproval))
                     if let subtitle = Self.activityLine(for: session, isWorking: mark == .working) {
                         Text(verbatim: subtitle)
                             .font(OpenClawType.caption2Medium)
@@ -66,7 +66,7 @@ struct RootSidebarSessionButton: View, Equatable {
                     }
                 }
 
-                RootSidebarRowIndicators(mark: mark, needsApproval: self.needsApproval)
+                SessionRowActivityIndicator(mark: mark)
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .padding(.horizontal, 10)
@@ -98,7 +98,8 @@ struct RootSidebarSessionButton: View, Equatable {
         .accessibilityValue(RootSidebar.sessionAccessibilityValue(
             isPinned: session.pinned == true,
             isUnread: session.unread == true,
-            isWorking: mark == .working))
+            isWorking: mark == .working,
+            needsApproval: self.needsApproval))
     }
 }
 
@@ -147,43 +148,45 @@ private struct SessionRowWorkingRing: View {
     }
 }
 
-struct RootSidebarRowIndicators: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @ScaledMetric(relativeTo: .footnote) private var outlineWidth: CGFloat = 2.0 / 3.0
-    let mark: SessionRowActivityMark
-    let needsApproval: Bool
+struct RootSidebarApprovalLabel: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let isVisible: Bool
+
+    func body(content: Content) -> some View {
+        let title = content.frame(maxWidth: .infinity, alignment: .leading)
+        if self.isVisible {
+            let layout = self.dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout(spacing: 6))
+            layout {
+                title
+                // AX2 is the largest full badge that fits in the Main chat title column.
+                RootSidebarApprovalBadge()
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .layoutPriority(1)
+            }
+        } else {
+            title
+        }
+    }
+}
+
+private struct RootSidebarApprovalBadge: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var badgeInset: CGFloat = 7
 
     var body: some View {
-        HStack(spacing: 6) {
-            if self.needsApproval {
-                let hand = Image(systemName: "hand.raised.fill")
-                    .font(.system(.footnote, weight: .semibold))
-                hand
-                    .foregroundStyle(OpenClawBrand.sidebarApproval)
-                    .background {
-                        if self.colorScheme == .light {
-                            // The outline defines the fingers without darkening the yellow or widening the row.
-                            let width = min(self.outlineWidth, 1)
-                            ZStack {
-                                hand.offset(x: -width)
-                                hand.offset(x: width)
-                                hand.offset(y: -width)
-                                hand.offset(y: width)
-                            }
-                            .foregroundStyle(OpenClawBrand.textStrong)
-                        }
-                    }
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                    // One element for the hand and its outline copies.
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityAddTraits(.isImage)
-                    .accessibilityLabel("Needs approval")
-            }
-            if !self.needsApproval || self.mark != .none {
-                SessionRowActivityIndicator(mark: self.mark)
-            }
-        }
-        .fixedSize()
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(self.dynamicTypeSize))
+        Text("Needs approval")
+            .font(OpenClawType.caption2Medium(compatibleWith: traits))
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .padding(.horizontal, self.dynamicTypeSize.isAccessibilitySize ? self.badgeInset : 7)
+            .padding(.vertical, 3)
+            .foregroundStyle(OpenClawSidebarPalette.text)
+            .background(OpenClawBrand.warn.opacity(0.16), in: Capsule())
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
     }
 }
 
