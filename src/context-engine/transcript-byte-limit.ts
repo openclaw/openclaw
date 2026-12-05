@@ -11,7 +11,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 export const BOUNDED_CONTEXT_NOTICE =
   "⚠️ Continuing with bounded recent context. Older history outside that window is omitted for this turn; resend any earlier details needed for your request. Full history remains saved.";
 
-/** Anthropic clears these bodies at later user-role messages; saved replay stays unchanged. */
+/** Native Anthropic clears legacy turn-scoped bodies; saved replay stays unchanged. */
 export function resolveExpiredRuntimeContextContentBytes(
   messages: readonly AgentMessage[],
 ): Map<AgentMessage, number> {

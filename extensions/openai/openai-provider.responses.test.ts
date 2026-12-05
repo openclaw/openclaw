@@ -8,7 +8,6 @@ import { describe, expect, it, vi } from "vitest";
 import { OPENAI_API_BASE_URL, OPENAI_CODEX_RESPONSES_BASE_URL } from "./base-url.js";
 import { buildOpenAIProvider } from "./openai-provider.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
-import { buildOpenAIReplayPolicy } from "./replay-policy.js";
 import { wrapOpenAIResponsesStream } from "./responses-stream.runtime.js";
 import { createOpenAIResponsesTestModel } from "./test-support/responses-model.test-support.js";
 
@@ -131,16 +130,6 @@ it("declares Astra image pricing only for its native Responses routes", () => {
   expect(imageProfile("openai-responses", OPENAI_API_BASE_URL, "gpt-6.2-astra")).toBeUndefined();
 });
 
-it("uses host-admitted prompt updates on native Responses", () => {
-  const policy = buildOpenAIReplayPolicy({
-    provider: "openai",
-    modelApi: "openai-responses",
-    modelId: "gpt-5.4",
-    inHistorySystemUpdates: true,
-  });
-  expect(policy.inHistorySystemUpdates).toBe(true);
-});
-
 it("owns replay policy for OpenAI and Codex transports", () => {
   const provider = buildOpenAIProvider();
   const codexProvider = buildOpenAIProvider();
@@ -188,7 +177,6 @@ it("owns replay policy for OpenAI and Codex transports", () => {
     validateGeminiTurns: false,
     validateAnthropicTurns: false,
     allowSyntheticToolResults: true,
-    appendOnlyRuntimeContext: true,
   });
 });
 

@@ -193,10 +193,10 @@ type HarnessContextEngineAssemblyParams = Omit<
   sessionId: string;
   sessionKey?: string;
   agentId?: string;
-  appendOnlyRuntimeContext?: boolean;
-  clearsTurnScopedSystemUpdates?: boolean;
   messages: AgentMessage[];
   tokenBudget?: number;
+  /** Actual native wire capability, used only to account for saved legacy clear-at bodies. */
+  clearsTurnScopedSystemUpdates?: boolean;
   availableTools?: Set<string>;
   citationsMode?: MemoryCitationsMode;
   sandboxed?: boolean;
@@ -285,13 +285,8 @@ async function assembleHarnessContextEngineWithinSourceScope(
   const maxOutputTokens = params.promptBudget
     ? Math.max(0, Math.floor(params.promptBudget.reserveTokens))
     : params.maxOutputTokens;
-  // Append-only replay policies keep persisted carriers in the assembled window;
-  // dropping one here would change the prefix bound to later thinking signatures.
-  const projectedMessages = params.appendOnlyRuntimeContext
-    ? inputMessages
-    : stripRuntimeContextCustomMessages(inputMessages);
-  // Filtering already isolates the plugin's working array from authoritative history.
-  const messages = projectedMessages === inputMessages ? inputMessages.slice() : projectedMessages;
+  // The engine owns its working array; persisted history, including carriers, stays intact.
+  const messages = inputMessages.slice();
   const runtimeSettings = buildHarnessContextEngineRuntimeSettings(
     params,
     tokenBudget,

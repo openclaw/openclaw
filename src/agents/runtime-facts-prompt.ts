@@ -1,7 +1,9 @@
 /** Compact current-turn snapshots; instructions belong in the stable system prompt. */
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildTemporalContextText, TEMPORAL_CONTEXT_HEADING } from "./date-time.js";
 import {
+  getOpenClawSystemUpdateKind,
   readRuntimeContextFragments,
   type RuntimeContextFragment,
 } from "./internal-runtime-context.js";
@@ -56,7 +58,7 @@ function snapshotSlot({ kind, text }: RuntimeContextFragment): number {
 /**
  * Returns a filter that drops each snapshot identical to the latest copy `sentHistory`, the
  * earlier carriers this request sends, already holds. A snapshot the request does not carry (new
- * session, compacted away, or cleared by the route) is sent in full, its empty form included,
+ * session or compacted away) is sent in full, its empty form included,
  * unless its entry says what the missing copy means.
  */
 export function omitCarriedSnapshots(
@@ -64,6 +66,13 @@ export function omitCarriedSnapshots(
 ): (fragments: readonly RuntimeContextFragment[]) => RuntimeContextFragment[] {
   const sent = new Map<number, string>();
   for (const message of sentHistory.toReversed()) {
+    // Shipped turn-scoped system updates can be cleared by later user-role input.
+    if (
+      getOpenClawSystemUpdateKind(message) === "runtime-context" &&
+      asOptionalRecord(asOptionalRecord(message)?.details)?.turnScoped === true
+    ) {
+      continue;
+    }
     for (const fragment of readRuntimeContextFragments(message)) {
       const slot = snapshotSlot(fragment);
       if (slot >= 0 && !sent.has(slot)) {

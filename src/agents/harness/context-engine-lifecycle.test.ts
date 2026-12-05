@@ -284,6 +284,55 @@ describe("harness context engine lifecycle", () => {
     },
   );
 
+  it.each([true, false])(
+    "bounds saved legacy clear-at bodies with actual native capability (turnScoped=%s)",
+    async (turnScoped) => {
+      const messages: AgentMessage[] = [
+        textMessage("user", "original request", 1),
+        {
+          role: "custom",
+          customType: "openclaw.system-update",
+          content: "legacy runtime fact ".repeat(600),
+          display: false,
+          details: { kind: "runtime-context", turnScoped, replay: "append" },
+          timestamp: 2,
+        },
+        textMessage("user", "next request", 3),
+      ];
+      const saved = JSON.stringify(messages);
+      const lease = await configuredEngineLease(async ({ messages: input }) => ({
+        messages: input,
+        estimatedTokens: 4000,
+      }));
+      const params = {
+        ...sessionParams,
+        contextEngine: lease.engine,
+        messages,
+        modelId: "claude-opus-4-8",
+        tokenBudget: 10_000,
+        clearsTurnScopedSystemUpdates: true,
+      };
+      const assembled = await assembleHarnessContextEngine(params);
+      const prepared = await prepareHarnessContextEnginePrompt({
+        ...params,
+        promptBudget: {
+          contextTokens: 20_000,
+          reserveTokens: 1000,
+          systemPrompt: "Required system instructions",
+          prompt: "Current request",
+        },
+        repairToolUseResultPairing: true,
+        isOpenAIResponsesApi: false,
+        warn: vi.fn(),
+      });
+      const expected = turnScoped ? messages : messages.slice(2);
+      expect(assembled?.messages).toEqual(expected);
+      expect(prepared.messages).toEqual(expected);
+      expect(prepared.systemPrompt).toContain("Required system instructions");
+      expect(JSON.stringify(messages)).toBe(saved);
+    },
+  );
+
   it("bounds oversized assembly without changing stored messages", async () => {
     const messages = [
       textMessage("user", "old history ".repeat(500), 1),
@@ -379,9 +428,8 @@ describe("harness context engine lifecycle", () => {
     expect(buildMemorySystemPromptAddition({ availableTools: new Set() })).toBe("## Memory Recall");
   });
 
-  it("keeps persisted runtime-context carriers in place for append-only replay policies", async () => {
-    // Prefix-bound thinking (Anthropic family) is signed over every earlier message,
-    // including the carrier that followed its user turn; assembly must not drop it.
+  it("keeps persisted runtime-context carriers in place during assembly", async () => {
+    // Assembly must preserve the earlier request prefix, including its carrier.
     const visibleUser = textMessage("user", "visible ask", 1);
     const persistedCarrier = runtimeContextMessage("persisted runtime context", 2);
     const visibleAssistant = textMessage("assistant", "visible answer", 3);
@@ -393,7 +441,6 @@ describe("harness context engine lifecycle", () => {
     await assembleHarnessContextEngine({
       contextEngine: createContextEngine({ assemble }),
       ...assemblySession,
-      appendOnlyRuntimeContext: true,
       messages: [visibleUser, persistedCarrier, visibleAssistant],
       modelId: "claude-test",
     });
@@ -413,7 +460,7 @@ describe("harness context engine lifecycle", () => {
       const messages = [...original];
       const contextEngine = createContextEngine({
         assemble: vi.fn(async ({ messages: workingMessages }) => {
-          expect(workingMessages).toEqual([first, second]);
+          expect(workingMessages).toEqual(original);
           workingMessages.reverse();
           workingMessages.pop();
           throw new Error("assembly failed after windowing");

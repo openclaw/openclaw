@@ -1,6 +1,7 @@
 import type { BetaContextManagementConfig } from "@anthropic-ai/sdk/resources/beta/messages/messages.js";
 import type { TextBlockParam } from "@anthropic-ai/sdk/resources/messages.js";
 import {
+  supportsClaudeInHistorySystemMessages,
   supportsClaudeServerCompaction,
   type Model,
   type PreparedSystemPrompt,
@@ -137,6 +138,16 @@ export function isDirectAnthropicModel(
     (endpointClass === "anthropic-public" ||
       (endpointClass === "default" &&
         (!baseUrl || URL.parse(baseUrl)?.hostname === "api.anthropic.com")))
+  );
+}
+
+/** The caller selects Anthropic wire format; dispatch aliases do not change its capability. */
+export function supportsNativeAnthropicSystemMessages(
+  model: Pick<Model, "id" | "provider" | "baseUrl">,
+  isOAuthToken: boolean,
+): boolean {
+  return (
+    !isOAuthToken && isDirectAnthropicModel(model) && supportsClaudeInHistorySystemMessages(model)
   );
 }
 

@@ -31,7 +31,6 @@ import type { SessionPlacementTurnParams } from "../../agents/session-placement-
 import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/session-manager-view-types.js";
 import { withSessionManagerWrite } from "../../agents/sessions/session-manager-write-admission.js";
 import type { SessionManager } from "../../agents/sessions/session-manager.js";
-import { clearsTurnScopedSystemUpdates } from "../../agents/transcript-policy.js";
 import type { TranscriptPolicy } from "../../agents/transcript-policy.types.js";
 import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
 import { prepareSessionTranscriptHydration } from "../../config/sessions/session-transcript-hydration.js";
@@ -259,7 +258,6 @@ export async function prepareWorkerTurnPrompt(params: {
       model: model.id,
       api: model.api,
       baseUrl: model.baseUrl,
-      inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates === true,
       personalProfile: turn.sessionUserProfileId,
       harness: "openclaw",
       surface: params.surface.presentation.codeMode.enabled ? "code-mode" : "direct",
@@ -315,7 +313,6 @@ export async function prepareWorkerTurnPrompt(params: {
   }
   const context = await prepareEmbeddedAttemptPromptContext({
     ...transcriptPolicy,
-    clearsTurnScopedSystemUpdates: clearsTurnScopedSystemUpdates(transcriptPolicy, model.api),
     attempt,
     messages: params.history,
     prompt: assembly,
@@ -352,7 +349,5 @@ export async function prepareWorkerTurnPrompt(params: {
     history,
     prompt: context.llmBoundaryPromptForPrecheck,
     runtimeContext: isRawModelRun ? undefined : context.runtimeContextFragments,
-    inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates,
-    includeEmptySnapshots: transcriptPolicy.appendOnlyRuntimeContext === true,
   };
 }

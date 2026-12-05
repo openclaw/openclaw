@@ -143,8 +143,8 @@ export async function runSessionCompactionIfNeeded(
     readCompactionTranscriptBytes({
       target: { ...compactionTarget, sessionId },
       rawBytes: undefined,
-      runtime: params.followupRun.run,
       maxBytes: maxActiveTranscriptBytes,
+      runtime: params.followupRun.run,
       signal: params.abortSignal,
     });
 

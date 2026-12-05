@@ -1,3 +1,4 @@
+import { supportsNativeAnthropicSystemMessages } from "@openclaw/ai/internal/anthropic";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.js";
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence.js";
 import { resolveExpiredRuntimeContextContentBytes } from "../context-engine/transcript-byte-limit.js";
@@ -12,9 +13,8 @@ import { resolveBundledStaticCatalogModel } from "./embedded-agent-runner/model.
 import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
 import { prepareAgentRuntimeAuth } from "./runtime-plan/prepare-auth.js";
 import { SessionManager } from "./sessions/session-manager.js";
-import { resolveTranscriptPolicy } from "./transcript-policy.js";
 
-/** Correct compaction pressure without changing raw storage or acquisition accounting. */
+/** Correct legacy native clear-at pressure without changing raw transcript accounting. */
 export async function readCompactionTranscriptBytes(params: {
   target: SessionTranscriptRuntimeTarget;
   rawBytes: number | undefined;
@@ -53,8 +53,8 @@ export async function readCompactionTranscriptBytes(params: {
     ) {
       return rawBytes;
     }
-    // Use the current route, never the last stored assistant: another transport
-    // or OAuth route can replay these same carriers as ordinary user content.
+    // Use the current route, never the last stored assistant: OAuth and proxy
+    // routes replay these same legacy bodies as ordinary user content.
     const plan =
       runtime.runtimeAuthPlan ??
       prepareAgentRuntimeAuth({
@@ -83,17 +83,10 @@ export async function readCompactionTranscriptBytes(params: {
         workspaceDir: runtime.workspaceDir,
       }),
     });
+    const directApiKey = plan.selectedAuthMode === "api-key" || plan.selectedAuthMode === "api_key";
     if (
       model?.api !== "anthropic-messages" ||
-      !resolveTranscriptPolicy({
-        provider: runtime.provider,
-        modelId: runtime.model,
-        modelApi: model.api,
-        model,
-        config: runtime.config,
-        workspaceDir: runtime.workspaceDir,
-        directApiKey: plan.selectedAuthMode === "api-key" || plan.selectedAuthMode === "api_key",
-      }).inHistorySystemUpdates
+      !supportsNativeAnthropicSystemMessages(model, !directApiKey)
     ) {
       return rawBytes;
     }
@@ -105,9 +98,12 @@ export async function readCompactionTranscriptBytes(params: {
     const expired = resolveExpiredRuntimeContextContentBytes(
       context.buildSessionContext().messages,
     );
-    // Keep envelopes and every row outside the bounded read charged. Subtracting
-    // only proven expired content cannot undercount omitted, still-live history.
-    return Math.max(0, rawBytes - [...expired.values()].reduce((sum, bytes) => sum + bytes, 0));
+    let expiredBytes = 0;
+    for (const bytes of expired.values()) {
+      expiredBytes += bytes;
+    }
+    // Keep envelopes and every row outside the bounded read charged.
+    return Math.max(0, rawBytes - expiredBytes);
   } catch (error) {
     signal?.throwIfAborted();
     if (error instanceof SessionTranscriptReadFenceError) {

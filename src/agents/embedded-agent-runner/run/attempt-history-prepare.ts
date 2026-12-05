@@ -1,4 +1,10 @@
+import {
+  isAnthropicOAuthApiKey,
+  supportsNativeAnthropicSystemMessages,
+} from "@openclaw/ai/internal/anthropic";
 import { preserveCompactionReplayWindow } from "@openclaw/ai/transports";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { getOpenClawSystemUpdateKind } from "../../../../packages/agent-core/src/operator-messages.js";
 import { filterHeartbeatTranscriptArtifacts } from "../../../auto-reply/heartbeat-filter.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.js";
@@ -19,11 +25,11 @@ import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
 import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
-import { clearsTurnScopedSystemUpdates } from "../../transcript-policy.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
 import { describePastProjectMoves } from "../project-move-replay.js";
 import { sanitizeSessionHistory, validateReplayTurns } from "../replay-history.js";
+import { resolveEmbeddedAgentApiKey } from "../stream-resolution.js";
 import { bindToolResultPromptProjectionKeys } from "../tool-result-projection-key.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import { loadAttemptSessionEntryAfterQuotaMaintenance } from "./attempt-transcript-helpers.js";
@@ -260,7 +266,7 @@ export async function prepareEmbeddedAttemptHistory(
           {
             groupConsecutiveUserTurns:
               transcriptPolicy.validateAnthropicTurns &&
-              shouldMergeConsecutiveTurns(transcriptPolicy, attempt.model.api),
+              shouldMergeConsecutiveTurns(attempt.model.api),
           },
         ),
         attempt.model,
@@ -278,15 +284,33 @@ export async function prepareEmbeddedAttemptHistory(
   }
 
   const prompt = orphanRepair?.contextEnginePrompt ?? attempt.prompt ?? "";
+  // Only the actual native transport clears saved legacy turn-scoped bodies.
+  // New runtime-context carriers remain fully charged on every route.
+  let clearsTurnScopedSystemUpdates = false;
+  if (
+    attempt.model.api === "anthropic-messages" &&
+    activeSession.messages.some(
+      (message) =>
+        message.role === "custom" &&
+        getOpenClawSystemUpdateKind(message) === "runtime-context" &&
+        asOptionalRecord(message.details)?.turnScoped === true,
+    ) &&
+    supportsNativeAnthropicSystemMessages(attempt.model, false)
+  ) {
+    const apiKey = await resolveEmbeddedAgentApiKey({
+      provider: attempt.model.provider,
+      resolvedApiKey: attempt.resolvedApiKey,
+      authStorage: attempt.authStorage,
+    });
+    clearsTurnScopedSystemUpdates =
+      Boolean(apiKey?.trim()) &&
+      supportsNativeAnthropicSystemMessages(attempt.model, isAnthropicOAuthApiKey(apiKey));
+  }
   const { messages, systemPrompt, ...prepared } = await prepareHarnessContextEnginePrompt({
     ...attempt,
     contextEngine: activeContextEngine,
     agentId: sessionAgentId,
-    appendOnlyRuntimeContext: transcriptPolicy.appendOnlyRuntimeContext,
-    clearsTurnScopedSystemUpdates: clearsTurnScopedSystemUpdates(
-      transcriptPolicy,
-      attempt.model.api,
-    ),
+    clearsTurnScopedSystemUpdates,
     messages: activeSession.messages,
     availableTools: new Set(capabilityToolNames),
     citationsMode: attempt.config?.memory?.citations,
