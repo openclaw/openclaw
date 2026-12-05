@@ -502,3 +502,23 @@ it.each(["systemEvent", "agentTurn"] as const)(
     });
   },
 );
+
+it("keeps an older explicit account pin until a model or agent edit, or a reminder clear", () => {
+  const legacyPin = { version: 1, provider: "openai", profileId: "openai:work", source: "user" };
+  const job = {
+    ...cronTestJob({ id: "pinned", payload: agentPayload() }),
+    inferenceBinding: legacyPin,
+  };
+  const update = (patch: CronJobPatch, mutationOptions: { inferenceBinding?: null } = {}) =>
+    planCronJobMutation(
+      { version: 1, jobs: [job] },
+      { kind: "update", id: job.id, patch, options: { captured: false, ...mutationOptions } },
+      { nowMs: NOW, defaultAgentId: "main" },
+    ).job?.inferenceBinding;
+
+  expect(update({ name: "renamed" })).toEqual(legacyPin);
+  expect(update({ payload: { kind: "agentTurn", message: "new text" } })).toEqual(legacyPin);
+  expect(update({ payload: { kind: "agentTurn", model: "openai/gpt-5" } })).toBeUndefined();
+  expect(update({ agentId: "other" })).toBeUndefined();
+  expect(update({}, { inferenceBinding: null })).toBeUndefined();
+});
