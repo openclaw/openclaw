@@ -402,6 +402,13 @@ export function applyJobResult(
           );
         }
       }
+      if (
+        (terminalOneShot && runFailed) ||
+        (result.status === "ok" && completionStatus === "failed")
+      ) {
+        // Only an explicit enable releases this fresh slot. Never reuse the failed receipt.
+        job.state.forcePreservedNextRunAtMs = Math.max(result.endedAt, result.startedAt + 1);
+      }
     } else if (
       job.schedule.kind === "on-exit" &&
       opts.onExitWatcherCompletion &&
