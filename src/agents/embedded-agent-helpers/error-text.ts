@@ -26,7 +26,10 @@ import {
   renderFormatErrorCopy,
   renderModelLoadFailureCopy,
 } from "../failover/assistant-request-failure-copy.js";
-import { failoverReasonFromClassification } from "../failover/classification-rules.js";
+import {
+  failoverReasonFromClassification,
+  isRefusedProviderRoute,
+} from "../failover/classification-rules.js";
 import {
   classifyFailoverSignal,
   isProviderCompletedErrorFinishReasonMessage,
@@ -359,6 +362,14 @@ export function formatUserFacingAssistantError(
     return { text: `⚠️ ${approvalMessage}` };
   }
   const facts = classifyAssistantErrorFacts(msg, opts);
+  // Ollama is the only beta provider emitting this local-daemon signal.
+  if (
+    msg.provider === "ollama" &&
+    !facts.storageFailure &&
+    isRefusedProviderRoute(facts.reason, facts.signal)
+  ) {
+    return { text: "Ollama isn’t responding. Check that it’s running." };
+  }
   if (!facts.storageFailure && rawError === MODEL_REQUEST_POLICY_DENIED_TEXT) {
     return { text: MODEL_REQUEST_POLICY_DENIED_TEXT };
   }

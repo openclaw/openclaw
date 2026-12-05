@@ -825,6 +825,12 @@ export default definePluginEntry({
         await ensureOllamaModelPulled(ctx);
       },
       ...providerHooks,
+      classifyFailoverReason: (error) =>
+        error.errorType === "local_daemon_connection_refused" &&
+        error.status === undefined &&
+        error.code === "ECONNREFUSED"
+          ? "route_unavailable"
+          : providerHooks.classifyFailoverReason(error),
       augmentModelCatalog: async (ctx) =>
         await augmentConfiguredOllamaCatalogModels({
           config: ctx.config,

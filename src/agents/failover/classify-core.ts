@@ -25,6 +25,7 @@ import {
   classifyFailoverReasonFromCode,
   failoverReasonFromClassification,
   inferSignalStatus,
+  isRefusedProviderRoute,
   isClaudeCliAuthError,
   isExactUnknownNoDetailsError,
   isGenericUnknownStreamErrorMessage,
@@ -298,6 +299,9 @@ export function classifyFailoverSignalCore(
         }
       }
     }
+  }
+  if (isRefusedProviderRoute(providerPluginReason, signal)) {
+    return toReasonClassification("route_unavailable");
   }
   const tlsCertificateError = inspectTlsCertificateError(signal);
   if (!providerPluginReason && tlsCertificateError && inferredStatus === undefined) {
