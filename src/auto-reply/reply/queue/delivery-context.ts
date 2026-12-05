@@ -2,7 +2,10 @@ import { expectDefined, stableStringify } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { RuntimeContextFragment } from "../../../agents/internal-runtime-context.js";
 import { resolveRequesterPrincipalKey } from "../../../agents/requester-origin.js";
-import { readSandboxRuntimeStatusesForDelivery } from "../../../agents/sandbox/runtime-status.js";
+import {
+  readSandboxRuntimeStatusesForDelivery,
+  resolveConfiguredSandboxMode,
+} from "../../../agents/sandbox/runtime-status.js";
 import { withPreparedSessionCapabilityRead } from "../../../agents/subagents/spawn/subagent-session-store.js";
 import { readToolAllowlistIntersection } from "../../../agents/tool-policy.js";
 import { normalizeChatType } from "../../../channels/chat-type.js";
@@ -194,13 +197,14 @@ export async function prepareNextDeliveryGroup(
     return { items, assertCurrent };
   }
   const policyItems = items.filter((item) => item.run.gatewayUiCommandTarget && !item.disableTools);
+  const sandboxRequest = ({ run }: FollowupRun) => ({
+    cfg: run.config,
+    agentId: run.agentId,
+    sessionKey: run.sessionKey,
+    classificationSessionKey: run.runtimePolicySessionKey ?? run.sessionKey,
+  });
   const statuses = await readSandboxRuntimeStatusesForDelivery(
-    policyItems.map(({ run }) => ({
-      cfg: run.config,
-      agentId: run.agentId,
-      sessionKey: run.sessionKey,
-      classificationSessionKey: run.runtimePolicySessionKey ?? run.sessionKey,
-    })),
+    policyItems.map(sandboxRequest),
     { ...process.env },
     assertCurrent,
   );
@@ -209,19 +213,19 @@ export async function prepareNextDeliveryGroup(
     let firstKey: string | undefined;
     for (const item of items) {
       const index = policyItems.indexOf(item);
-      const profile =
-        index < 0
-          ? undefined
-          : resolveReplyToolAuthorityContext(
-              item,
-              undefined,
-              expectDefined(statuses[index], "prepared sandbox status"),
-            ).capabilityProfile;
+      const status =
+        index < 0 ? undefined : expectDefined(statuses[index], "prepared sandbox status");
+      const profile = status
+        ? resolveReplyToolAuthorityContext(item, undefined, status).capabilityProfile
+        : undefined;
       const storageKey = resolveFollowupDeliveryStorageKey(item);
       const personalTargets = profile ? resolveReplyPersonalToolTargets(item, profile) : undefined;
       const key = JSON.stringify([
         storageKey,
-        statuses[index]?.deliveryPolicyOwners,
+        status?.deliveryPolicyOwners,
+        status?.sandboxed,
+        status?.sandboxRequired,
+        status?.mode ?? resolveConfiguredSandboxMode(sandboxRequest(item)),
         personalTargets ? stableStringify(personalTargets.screenTarget ?? null) : "null",
         personalTargets?.themeProfileId ?? "",
       ]);

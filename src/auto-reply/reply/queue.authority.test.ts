@@ -735,6 +735,44 @@ describe("followup queue authority", () => {
     },
   );
 
+  it.for([true, false])(
+    "separates captured sandbox modes on the same rows (browser target: %s)",
+    async (browserTarget, { signal }) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+        const store = state.statePath("collect-mode.sqlite");
+        const sessionKey = "agent:main:collect-mode";
+        const policyKey = "agent:policy:collect-mode";
+        for (const [agentId, key] of [
+          ["main", sessionKey],
+          ["policy", policyKey],
+        ] as const) {
+          await upsertSessionEntryCore(
+            { agentId, sessionKey: key, storePath: store, env: state.env },
+            { sessionId: key, updatedAt: 1 },
+          );
+        }
+        const sources = (["all", "off"] as const).map((mode, index) =>
+          webchatRun(`policy selection ${index}`, {
+            agentId: "main",
+            sessionKey,
+            runtimePolicySessionKey: policyKey,
+            senderIsOwner: true,
+            gatewayUiCommandTarget: browserTarget
+              ? { connId: "browser", profileId: "viewer" }
+              : undefined,
+            clientCaps: ["ui-commands"],
+            config: {
+              session: { store },
+              agents: { defaults: { sandbox: { mode } }, entries: { main: {}, policy: {} } },
+              tools: { sandbox: { tools: { allow: ["*"], deny: [] } } },
+            },
+          }),
+        );
+        expect(await collectPolicyDeliveries(sources, signal)).toEqual(separatePolicyDeliveries);
+      });
+    },
+  );
+
   it.for(["required", "optional"] as const)(
     "honors the run's own %s sandbox with an opted-out peer policy and equal UI targets",
     async (ownSandbox, { signal }) => {

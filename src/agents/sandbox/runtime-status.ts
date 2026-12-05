@@ -495,6 +495,11 @@ export async function resolveSandboxRuntimeStatusesForPersistedSessions(
   });
 }
 
+/** The configured mode is independent of stored row overrides and execution grants. */
+export function resolveConfiguredSandboxMode(params: SandboxRuntimeStatusParams) {
+  return resolveSandboxClassification(params).sandboxCfg.mode;
+}
+
 function resolveSandboxClassification(params: SandboxRuntimeStatusParams) {
   const sessionKey = params.sessionKey?.trim() ?? "";
   const agentId = resolveSessionAgentId({
