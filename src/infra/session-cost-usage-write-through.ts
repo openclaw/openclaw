@@ -1,0 +1,296 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { readTranscriptPayload } from "../config/sessions/transcript-payload-read.js";
+import { isCanonicalSessionTranscriptEntry } from "../config/sessions/transcript-tree.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { normalizeAgentId } from "../routing/session-key.js";
+import type { DB } from "../state/openclaw-agent-db.generated.js";
+import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
+import {
+  hasSessionUsageTables,
+  type UsageTablesDatabase,
+} from "./session-cost-usage-partitions.worker.js";
+import {
+  needsUsageCostEstimate,
+  parseUsageCostTranscriptRecord,
+} from "./session-cost-usage-pricing.js";
+import { usageEntryTotals } from "./session-cost-usage-rollup-scan.js";
+import {
+  appendSessionUsageRollupContribution,
+  createSessionUsageRollupData,
+} from "./session-cost-usage-rollup.js";
+import {
+  MESSAGE_COLUMNS,
+  sessionUsageRowsFromMonth,
+  sessionUsageRowsFromUntimestamped,
+  TOTAL_COLUMNS,
+  type SessionUsageRows,
+} from "./session-cost-usage-rows.js";
+import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
+import {
+  assertTransactionUsable,
+  runSqliteImmediateTransactionSync,
+} from "./sqlite-transaction.js";
+
+const log = createSubsystemLogger("usage-cost-cache");
+
+type WriteThroughDatabase = UsageTablesDatabase & Pick<DB, "transcript_events">;
+
+/** Stores whose usage tables carry `applied_seq`; tables and columns are never dropped. */
+const readyStores = new WeakSet<object>();
+
+function writeThroughReady(db: EngineConnection): boolean {
+  if (readyStores.has(db)) {
+    return true;
+  }
+  if (
+    isPostgresSqlConnection(db) ||
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "applied_seq")
+  ) {
+    return false;
+  }
+  readyStores.add(db);
+  return true;
+}
+
+/** Per-transaction state of one session's appends; a batch reuses the source lookup. */
+export type TranscriptUsageCursor = {
+  sourceId?: number | null;
+  lastUserTimestamp?: number;
+};
+
+const SUM_COLUMNS = [
+  ...TOTAL_COLUMNS,
+  ...MESSAGE_COLUMNS,
+  "latency_count",
+  "latency_sum",
+  "timed_ms",
+  "timed_tokens",
+  "timed_cost",
+] as const;
+
+/** Adds one event's rows to a source's stored rows. */
+function addSessionUsageRows(db: EngineConnection, sourceId: number, rows: SessionUsageRows) {
+  const kysely = getNodeSqliteKysely<WriteThroughDatabase>(db);
+  for (const quarter of rows.quarters) {
+    executeSqliteQuerySync(
+      db,
+      kysely
+        .insertInto("session_usage_quarters")
+        .values({ ...quarter, source_id: sourceId })
+        .onConflict((conflict) =>
+          conflict.columns(["source_id", "quarter_time"]).doUpdateSet((eb) => {
+            const stored = (column: keyof typeof quarter) =>
+              eb.ref(`session_usage_quarters.${column}`);
+            const added = (column: keyof typeof quarter) => eb.ref(`excluded.${column}`);
+            const sums = Object.fromEntries(
+              SUM_COLUMNS.map((column) => [column, eb(stored(column), "+", added(column))]),
+            );
+            // A side without timed replies has no latency extremes.
+            const extreme = (column: "latency_min" | "latency_max", fn: "min" | "max") =>
+              eb
+                .case()
+                .when(stored("latency_count"), "=", 0)
+                .then(added(column))
+                .when(added("latency_count"), "=", 0)
+                .then(stored(column))
+                .else(eb.fn<number>(fn, [stored(column), added(column)]))
+                .end();
+            return {
+              ...sums,
+              first_offset_ms: eb.fn<number>("min", [
+                stored("first_offset_ms"),
+                added("first_offset_ms"),
+              ]),
+              last_offset_ms: eb.fn<number>("max", [
+                stored("last_offset_ms"),
+                added("last_offset_ms"),
+              ]),
+              latency_min: extreme("latency_min", "min"),
+              latency_max: extreme("latency_max", "max"),
+              // Not a mergeable statistic: the slowest p95 of either side, as overview reads it.
+              latency_p95: eb.fn<number>("max", [stored("latency_p95"), added("latency_p95")]),
+            };
+          }),
+        ),
+    );
+  }
+  for (const model of rows.models) {
+    executeSqliteQuerySync(
+      db,
+      kysely
+        .insertInto("session_usage_models")
+        .values({ ...model, source_id: sourceId })
+        .onConflict((conflict) =>
+          conflict
+            .columns(["source_id", "quarter_time", "provider", "model"])
+            .doUpdateSet((eb) =>
+              Object.fromEntries(
+                [...TOTAL_COLUMNS, "calls" as const].map((column) => [
+                  column,
+                  eb(eb.ref(`session_usage_models.${column}`), "+", eb.ref(`excluded.${column}`)),
+                ]),
+              ),
+            ),
+        ),
+    );
+  }
+  for (const tool of rows.tools) {
+    executeSqliteQuerySync(
+      db,
+      kysely
+        .insertInto("session_usage_tools")
+        .values({ ...tool, source_id: sourceId })
+        .onConflict((conflict) =>
+          conflict.columns(["source_id", "quarter_time", "tool"]).doUpdateSet((eb) => ({
+            calls: eb(eb.ref("session_usage_tools.calls"), "+", eb.ref("excluded.calls")),
+          })),
+        ),
+    );
+  }
+}
+
+function readPreviousUserTimestamp(
+  db: EngineConnection,
+  sessionId: string,
+  seq: number,
+): number | undefined {
+  const row = executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<WriteThroughDatabase>(db)
+      .selectFrom("transcript_events")
+      .select(["event_json", "event_zstd", "event_utf8_bytes"])
+      .where("session_id", "=", sessionId)
+      .where("seq", "<", seq)
+      .where("message_role", "=", "user")
+      .orderBy("seq", "desc")
+      .limit(1),
+  ).rows[0];
+  if (!row || (row.event_json === null && row.event_zstd === null)) {
+    return undefined;
+  }
+  const event: unknown = JSON.parse(readTranscriptPayload(row));
+  return isRecord(event) ? parseUsageCostTranscriptRecord(event)?.timestamp?.getTime() : undefined;
+}
+
+/**
+ * The source a committed append extends: the usage row of this session's SQLite transcript
+ * when its rows already hold every event before `seq` in the current generation.
+ */
+function readCurrentSource(
+  db: EngineConnection,
+  scope: { agentId: string; sessionId: string },
+  seq: number,
+  readGeneration: () => string | undefined,
+): number | null {
+  const kysely = getNodeSqliteKysely<WriteThroughDatabase>(db);
+  // Source keys are `sqlite:<agent>:<session>:<store>`; a key range seeks the unique index.
+  const prefix = `sqlite:${normalizeAgentId(scope.agentId)}:${scope.sessionId}:`;
+  const sources = executeSqliteQuerySync(
+    db,
+    kysely
+      .selectFrom("session_usage_sources")
+      .select(["source_id", "applied_seq", "checkpoint_generation"])
+      .where("rollup_key", ">=", prefix)
+      .where("rollup_key", "<", `${prefix.slice(0, -1)};`)
+      .limit(2),
+  ).rows;
+  const source = sources.length === 1 ? sources[0]! : undefined;
+  if (!source || source.applied_seq !== seq - 1) {
+    return null;
+  }
+  return (readGeneration() ?? null) === source.checkpoint_generation ? source.source_id : null;
+}
+
+/**
+ * Count a newly committed transcript event once, in its append transaction.
+ *
+ * Applies only while the source's rows already hold every earlier event of the current
+ * generation (`applied_seq = seq - 1`). Any other writer (an older build, a rewrite, an event
+ * that needs a catalog price) leaves the chain broken, and the next usage refresh rebuilds the
+ * source from its transcript. A failure here rolls back only the usage part; the event commits.
+ */
+export function applyTranscriptEventUsageInTransaction(
+  db: EngineConnection,
+  scope: { agentId: string; sessionId: string },
+  seq: number,
+  event: unknown,
+  cursor: TranscriptUsageCursor,
+  readGeneration: () => string | undefined,
+): void {
+  if (!writeThroughReady(db)) {
+    return;
+  }
+  try {
+    runSqliteImmediateTransactionSync(db, () => {
+      if (cursor.sourceId === undefined) {
+        cursor.sourceId = readCurrentSource(db, scope, seq, readGeneration);
+      }
+      const sourceId = cursor.sourceId;
+      if (sourceId === null) {
+        return;
+      }
+      const record = isRecord(event) ? event : undefined;
+      // Rewrite copies carry `supersedesEntryId`; the turn they copy was counted when committed.
+      const entry =
+        record && isCanonicalSessionTranscriptEntry(record) && !record.supersedesEntryId
+          ? parseUsageCostTranscriptRecord(record)
+          : null;
+      if (needsUsageCostEstimate(entry)) {
+        // Catalog prices resolve off-transaction; the refresh prices and rebuilds this source.
+        cursor.sourceId = null;
+        return;
+      }
+      if (entry) {
+        const timestamp = entry.timestamp?.getTime();
+        const rollup = createSessionUsageRollupData();
+        if (
+          entry.role === "assistant" &&
+          timestamp !== undefined &&
+          entry.durationMs === undefined
+        ) {
+          rollup.lastUserTimestamp = cursor.lastUserTimestamp ??= readPreviousUserTimestamp(
+            db,
+            scope.sessionId,
+            seq,
+          );
+        }
+        appendSessionUsageRollupContribution(rollup, {
+          timestamp,
+          role: entry.role,
+          durationMs: entry.durationMs,
+          provider: entry.provider,
+          model: entry.model,
+          stopReason: entry.stopReason,
+          toolNames: entry.toolNames,
+          toolResultCounts: entry.toolResultCounts,
+          usageTotals: usageEntryTotals(entry),
+        });
+        if (entry.role === "user" && timestamp !== undefined) {
+          cursor.lastUserTimestamp = timestamp;
+        }
+        const month = sessionUsageRowsFromMonth(rollup);
+        const untimestamped = sessionUsageRowsFromUntimestamped(rollup.untimestamped);
+        addSessionUsageRows(db, sourceId, {
+          quarters: [...untimestamped.quarters, ...month.quarters],
+          models: [...untimestamped.models, ...month.models],
+          tools: [...untimestamped.tools, ...month.tools],
+        });
+      }
+      executeSqliteQuerySync(
+        db,
+        getNodeSqliteKysely<WriteThroughDatabase>(db)
+          .updateTable("session_usage_sources")
+          .set({ applied_seq: seq })
+          .where("source_id", "=", sourceId),
+      );
+    });
+  } catch (error) {
+    // A failure that ended the whole transaction fails the append, as any write failure does.
+    assertTransactionUsable(db);
+    cursor.sourceId = null;
+    // The event commits without its usage; the broken chain sends the source to the refresh.
+    log.warn(`usage write for session ${scope.sessionId} at seq ${seq} failed: ${String(error)}`);
+  }
+}
