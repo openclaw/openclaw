@@ -285,6 +285,10 @@ Prefer the enabled `edit` or `apply_patch` tool for file changes instead of
 nesting a Python replacement script inside JavaScript and a shell command.
 Use the callable names in the current quick index.
 
+`write` stops before replacing a regular file of at least 50 KiB with content
+smaller than half its byte size. For a deliberate replacement, pass
+`allowShrink: "intentional"`. The new size is measured in UTF-8 bytes.
+
 For shell commands, ordinary JavaScript strings cannot contain literal newlines.
 Join command lines with `"\n"`; escape a backslash as `\\` inside each string:
 
