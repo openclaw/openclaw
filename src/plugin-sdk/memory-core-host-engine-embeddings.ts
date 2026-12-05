@@ -1,4 +1,27 @@
 // Memory core host embedding exports expose host embedding primitives to the memory plugin.
+import { getCurrentOfflineLocalCommand } from "../cli/local-state-owner-scope.js";
+import type {
+  MemoryEmbeddingProviderAdapter,
+  MemoryEmbeddingProviderCreateOptions,
+} from "../plugins/registry-contribution-types.js";
+
+/** Only an admitted offline memory command needs standalone account preparation. */
+export async function createAgentMemoryEmbeddingAdapter(
+  agentId: string,
+  adapter: MemoryEmbeddingProviderAdapter,
+  options: MemoryEmbeddingProviderCreateOptions,
+) {
+  const command = getCurrentOfflineLocalCommand();
+  if (
+    adapter.transport === "remote" &&
+    (command === "memory.cli" || command === "memory.search.owner")
+  ) {
+    const { createOfflineMemoryEmbeddingProvider } =
+      await import("../cli/capability-cli/local-account-secrets.js");
+    return createOfflineMemoryEmbeddingProvider(agentId, adapter, options);
+  }
+  return adapter.create(options);
+}
 
 /**
  * @deprecated Load-only bridge for published llama.cpp provider releases from before the

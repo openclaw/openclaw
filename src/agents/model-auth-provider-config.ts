@@ -486,6 +486,7 @@ export async function resolveProviderEntryApiKeyBinding(params: {
       cfg: params.cfg,
       store: params.store,
       profileId: reference.profileId,
+      selectedProvider: params.provider,
       agentDir: params.agentDir,
       signal: params.signal,
     });

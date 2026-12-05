@@ -1,4 +1,9 @@
+import type { IncomingHttpHeaders } from "node:http";
+import * as providerAuth from "openclaw/plugin-sdk/provider-auth-runtime";
+import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
+import { createModelProviderConfig } from "../test-support/model-provider-config.test-support.js";
+import { runGeminiEmbeddingBatches } from "./embedding-batch.js";
 import { createGeminiEmbeddingProvider } from "./embedding-provider.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -36,38 +41,91 @@ it.each([
   });
   expect(fetch).not.toHaveBeenCalled();
 });
-import type { IncomingHttpHeaders } from "node:http";
-import { withServer } from "openclaw/plugin-sdk/test-env";
-import { createModelProviderConfig } from "../test-support/model-provider-config.test-support.js";
 
-it("keeps an empty remote override from inheriting Google's billing header", async () => {
-  const requests: IncomingHttpHeaders[] = [];
-  await withServer(
-    (request, response) => {
-      request.resume();
-      requests.push(request.headers);
-      response.setHeader("content-type", "application/json");
-      response.end(JSON.stringify({ embedding: { values: [1, 0] } }));
-    },
-    async (origin) => {
-      const baseUrl = `${origin}/v1beta`;
-      const { provider } = await createGeminiEmbeddingProvider({
-        config: createModelProviderConfig({
-          google: {
-            baseUrl,
-            headers: { "x-goog-user-project": "provider-project" },
-            models: [],
-          },
-        }),
-        provider: "gemini",
-        model: "gemini-embedding-001",
-        fallback: "none",
-        remote: { apiKey: "synthetic-key", headers: { "x-goog-user-project": "" } },
-      });
-      await expect(provider.embed("synthetic query", { inputType: "query" })).resolves.toEqual([
-        1, 0,
-      ]);
-      expect(requests).toMatchObject([{ "x-goog-user-project": "" }]);
-    },
-  );
-});
+it.each([
+  ["X-Goog-Api-Key", "synthetic-destination-key"],
+  ["aUtHoRiZaTiOn", "Bearer synthetic-destination-token"],
+])(
+  "pins destination %s for retries and batches without consulting Google accounts",
+  async (name, value) => {
+    const account = vi
+      .spyOn(providerAuth, "resolveApiKeyForProvider")
+      .mockRejectedValue(new Error("unrelated account"));
+    const requests: IncomingHttpHeaders[] = [];
+    await withServer(
+      (request, response) => {
+        request.resume();
+        requests.push(request.headers);
+        if (requests.length === 1) {
+          response.writeHead(503).end();
+          return;
+        }
+        response.setHeader("content-type", "application/json");
+        const embedding = { values: [1, 0] };
+        if (request.url?.startsWith("/upload/")) {
+          response.end(JSON.stringify({ file: { name: "files/input" } }));
+        } else if (request.url?.endsWith(":asyncBatchEmbedContent")) {
+          response.end(
+            JSON.stringify({
+              name: "batches/test",
+              done: true,
+              response: { responsesFile: "files/output" },
+            }),
+          );
+        } else if (request.url?.includes(":download")) {
+          response.end(JSON.stringify({ key: "row", embedding }) + "\n");
+        } else {
+          response.end(JSON.stringify({ embedding }));
+        }
+      },
+      async (origin) => {
+        const baseUrl = `${origin}/v1beta`;
+        const { client, provider } = await createGeminiEmbeddingProvider({
+          config: createModelProviderConfig({
+            google: {
+              baseUrl,
+              headers: {
+                [name.toLowerCase()]: {
+                  source: "env",
+                  provider: "default",
+                  id: "SUPERSEDED_HEADER",
+                },
+                "x-goog-user-project": "provider-project",
+              },
+              models: [],
+            },
+          }),
+          provider: "gemini",
+          model: "gemini-embedding-001",
+          fallback: "none",
+          remote: { headers: { [name]: value, "x-goog-user-project": "" } },
+        });
+        await expect(provider.embed("synthetic query", { inputType: "query" })).resolves.toEqual([
+          1, 0,
+        ]);
+        await expect(
+          runGeminiEmbeddingBatches({
+            gemini: client,
+            agentId: "main",
+            wait: true,
+            pollIntervalMs: 1,
+            timeoutMs: 5000,
+            concurrency: 1,
+            requests: [
+              { custom_id: "row", request: { content: { parts: [{ text: "document" }] } } },
+            ],
+          }),
+        ).resolves.toEqual(new Map([["row", [1, 0]]]));
+        expect(account).not.toHaveBeenCalled();
+        expect(requests).toHaveLength(5);
+        for (const headers of requests) {
+          expect(headers[name.toLowerCase()]).toBe(value);
+          expect(
+            headers[name.toLowerCase() === "authorization" ? "x-goog-api-key" : "authorization"],
+          ).toBeUndefined();
+          expect(headers["x-goog-user-project"]).toBe("");
+        }
+      },
+    );
+  },
+);

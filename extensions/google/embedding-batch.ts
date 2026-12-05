@@ -24,8 +24,7 @@ import {
   resolveProviderOperationTimeoutMs,
   waitProviderOperationPollInterval,
 } from "openclaw/plugin-sdk/provider-http";
-import type { GeminiEmbeddingClient } from "./embedding-provider.js";
-import { parseGeminiAuth } from "./gemini-auth.js";
+import { buildGeminiEmbeddingHeaders, type GeminiEmbeddingClient } from "./embedding-provider.js";
 
 type GeminiBatchRequest = {
   custom_id: string;
@@ -71,10 +70,7 @@ function bindGeminiBatchAuth(client: GeminiEmbeddingClient): GeminiEmbeddingClie
   // credential for upload, creation, polling, and output download.
   return {
     ...client,
-    headers: {
-      ...parseGeminiAuth(apiKey).headers,
-      ...client.headers,
-    },
+    headers: buildGeminiEmbeddingHeaders(client, apiKey),
   };
 }
 

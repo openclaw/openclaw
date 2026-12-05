@@ -137,20 +137,21 @@ export async function resolveProviderEntryApiKeyAuth(params: {
       resolveProviderDeprecatedAuthProfileIds({ provider, config: cfg }),
     ),
   });
-  // A matched binding is terminal: never replace a bad profile with a different
-  // credential or send the profile id as literal bearer text.
-  const binding = await authConfig.resolveProviderEntryApiKeyBinding(params);
-  params.signal?.throwIfAborted();
-  if (binding.kind === "profile-resolved") {
+  if (reference.kind === "profile") {
     assertAuthModeAllowedForModel({
       provider,
       modelApi: params.modelApi,
       modelBaseUrl: params.modelBaseUrl,
       capability: params.capability,
-      profileId: binding.auth.profileId ?? provider,
-      mode: binding.auth.mode,
-      authFlow: binding.auth.authFlow,
+      profileId: reference.profileId,
+      mode: reference.mode,
     });
+  }
+  // A matched binding is terminal: never replace a bad profile with a different
+  // credential or send the profile id as literal bearer text.
+  const binding = await authConfig.resolveProviderEntryApiKeyBinding(params);
+  params.signal?.throwIfAborted();
+  if (binding.kind === "profile-resolved") {
     return binding.auth;
   }
   if (binding.kind === "profile-incompatible") {
@@ -348,6 +349,7 @@ export async function resolveApiKeyForProviderCore(input: {
       cfg,
       store,
       profileId,
+      selectedProvider: provider,
       agentDir,
       signal: params.signal,
       forceRefresh: params.forceRefresh,
@@ -581,6 +583,7 @@ export async function resolveApiKeyForProviderCore(input: {
         cfg,
         store,
         profileId: candidate,
+        selectedProvider: provider,
         agentDir,
         signal: params.signal,
         forceRefresh: params.forceRefresh,

@@ -159,6 +159,10 @@ leaves the missing `memory/` directory for the first memory write to create.
 An index request that joins an active pass also processes newly observed
 memory-file changes before reporting completion.
 
+When you index with the Gateway stopped, the CLI can use the selected agent’s saved
+embedding account. If onboarding saved an environment-variable reference, make that
+variable available to the CLI process. You do not need to copy the key into your config.
+
 `memory index` and `memory status --index` report indexing failures and exit with
 code 1, including local embedding failures recorded during the sync. When a
 configured embedding fallback takes over, explicit indexing finishes rebuilding

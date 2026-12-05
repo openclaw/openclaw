@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import {
@@ -19,12 +18,8 @@ import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existe
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { waitForGatewayRootWorkIdle } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { localOwnerScope } from "./local-state-owner-scope.js";
 import { registerSignalExitGate } from "./signal-exit-barrier.js";
-
-const localOwnerScope = new AsyncLocalStorage<{
-  assertCurrent: () => void;
-  holdsOfflineTarget?: (databasePath: string, configPath: string) => boolean;
-}>();
 
 type LocalMutationScope = {
   env: NodeJS.ProcessEnv;
@@ -205,7 +200,8 @@ export async function runWithLocalStateOwner<T>(params: {
         ? parent.holdsOfflineTarget
         : undefined;
     try {
-      return await localOwnerScope.run({ assertCurrent, holdsOfflineTarget }, () =>
+      const offlineCommand = () => (active && holdsOfflineTarget ? params.method : undefined);
+      return await localOwnerScope.run({ assertCurrent, holdsOfflineTarget, offlineCommand }, () =>
         params.runLocal({
           env,
           // Loading config can write state. Config-free owners must reach their own admission first.

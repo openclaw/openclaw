@@ -34,6 +34,7 @@ import {
   OAuthRefreshFailureError,
   OAuthRefreshOwnerError,
 } from "./oauth-refresh-failure.js";
+import { getOfflineAccountPreparation } from "./offline-credential-access.js";
 import { withPersonalAuthProfileStore, type PersonalAuthProfileStore } from "./personal-store.js";
 import { assertNoOAuthSecretRefPolicyViolations } from "./policy.js";
 import { clearLastGoodProfileWithLock } from "./profiles.js";
@@ -111,6 +112,8 @@ type ResolveApiKeyForProfileParams = {
   cfg?: OpenClawConfig;
   store: AuthProfileStore;
   profileId: string;
+  /** The route that selected this credential; used only by an offline compiler. */
+  selectedProvider?: string;
   agentDir?: string;
   forceRefresh?: boolean;
   allowProfileFallback?: boolean;
@@ -260,6 +263,28 @@ async function resolveApiKeyForProfileOwned(
     return null;
   }
   const configForRefResolution = cfg ?? getRuntimeConfig();
+  if (
+    !isProfileConfigCompatible({
+      cfg,
+      profileId,
+      provider: storedProfile.provider,
+      mode: storedProfile.type,
+    })
+  ) {
+    return null;
+  }
+  assertNoOAuthSecretRefPolicyViolations({
+    store,
+    cfg: configForRefResolution,
+    profileIds: [profileId],
+    context: `auth profile ${profileId}`,
+  });
+  if (storedProfile.type === "token") {
+    const expiryState = resolveTokenExpiryState(storedProfile.expires);
+    if (expiryState === "expired" || expiryState === "invalid_expires") {
+      return null;
+    }
+  }
   const refDefaults = configForRefResolution.secrets?.defaults;
   const agentDir = params.agentDir;
   const setupProfile = getSetupCredentialRuntimeProfile({
@@ -267,11 +292,28 @@ async function resolveApiKeyForProfileOwned(
     profileId,
     profile: storedProfile,
   });
-  const runtimeProfile =
+  let runtimeProfile =
     setupProfile === undefined
       ? getRuntimeAuthProfileStoreSnapshotCore(agentDir)?.profiles[profileId]
       : setupProfile;
   const inputRefKey = authProfileSecretRefKey(storedProfile, refDefaults);
+  // A scoped compiler can supply only a missing materialization, never repair a
+  // mismatching published profile, a revoked setup access, or a personal store.
+  if (
+    runtimeProfile === undefined &&
+    inputRefKey &&
+    !personalStore &&
+    !storedProfile.setup?.replacement
+  ) {
+    const prepare = getOfflineAccountPreparation(agentDir, params.selectedProvider);
+    if (prepare) {
+      const prepared = await prepare(profileId, storedProfile);
+      params.signal?.throwIfAborted();
+      if (prepare === getOfflineAccountPreparation(agentDir, params.selectedProvider)) {
+        runtimeProfile = prepared;
+      }
+    }
+  }
   const runtimeRefKey = runtimeProfile
     ? authProfileSecretRefKey(runtimeProfile, refDefaults)
     : undefined;
@@ -291,31 +333,9 @@ async function resolveApiKeyForProfileOwned(
     const value = runtimeProfile.token;
     cred = { ...storedProfile, token: value };
   }
-  if (
-    !isProfileConfigCompatible({
-      cfg,
-      profileId,
-      provider: cred.provider,
-      mode: cred.type,
-    })
-  ) {
-    return null;
-  }
-
-  assertNoOAuthSecretRefPolicyViolations({
-    store,
-    cfg: configForRefResolution,
-    profileIds: [profileId],
-    context: `auth profile ${profileId}`,
-  });
   if (cred.type === "api_key" || cred.type === "token") {
     if (cred.type === "api_key") {
       if (!evaluateStoredCredentialEligibility({ credential: cred }).eligible) {
-        return null;
-      }
-    } else {
-      const expiryState = resolveTokenExpiryState(cred.expires);
-      if (expiryState === "expired" || expiryState === "invalid_expires") {
         return null;
       }
     }

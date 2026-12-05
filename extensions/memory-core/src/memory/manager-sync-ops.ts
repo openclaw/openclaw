@@ -97,6 +97,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
     createProvider = this.createProvider,
   ) {
     return createEmbeddingProvider({
+      agentId: this.agentId,
       createProvider,
       config: this.cfg,
       agentDir: resolveAgentDir(this.cfg, this.agentId),
