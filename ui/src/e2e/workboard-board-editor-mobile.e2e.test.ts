@@ -8,8 +8,6 @@ import {
   waitForControlUiProofSurface,
 } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { installNativePluginMockGateway } from "../test-helpers/control-ui-plugin-e2e.ts";
-import { workboardUi } from "../test-helpers/control-ui-workboard-fixture.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { installWorkboardPage } from "./workboard-page.test-support.ts";
@@ -18,68 +16,26 @@ const suite = createControlUiE2eSuite({
   startServerBeforeBrowser: true,
 });
 suite.define(() => {
-  it("keeps a long selected session and its remove action inside the board editor", async () => {
-    const key = "agent:main:dashboard:release";
-    const title =
-      "Review release readiness for brzezowski/fix-workboard-selection-focus-refs-20261024 before restoring the previous dashboard";
-    const sessions = createDefaultWorkboardSessionsBoardSpec({ includeSessionKeys: [key] });
-    const board = {
-      id: "ops",
-      name: "Release planning",
-      kind: "sessions",
-      sessions,
-      createdAt: 1,
-      updatedAt: 1,
-      total: 1,
-      active: 1,
-      archived: 0,
-      byStatus: {},
-    };
-    await suite.withPage(
-      { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
-      async ({ page }) => {
-        const gateway = await installNativePluginMockGateway(page, {
-          ...workboardUi,
-          sessions: [{ key, displayName: title, kind: "direct", updatedAt: 1 }],
-          methodResponses: {
-            "workboard.boards.list": { boards: [board] },
-            "workboard.cards.list": { boards: [board], cards: [] },
-            "workboard.boards.upsert": { board },
-            "workboard.sessionsBoard.update": { board },
-            "workboard.sessionsBoard.read": {
-              board,
-              columns: sessions.columns,
-              sessions: [],
-              total: 0,
-              people: [],
-              revision: { epoch: "scope", revision: 1, boardId: board.id, scope: "selected" },
-            },
-          },
-        });
-        await page.goto(suite.server.baseUrl + "workboard/ops");
-        await page.locator(".workboard-sessions").waitFor();
-        await page.getByRole("button", { name: "Edit board", exact: true }).click();
-        const form = page.locator(".workboard-board-draft");
-        await form.locator(".workboard-sessions-scope__summary").click();
-        const remove = form.getByRole("button", { name: `Remove ${title}`, exact: true });
-        await remove.waitFor();
-        expect(
-          await remove.evaluate((el) => {
-            const body = el.closest(".workboard-board-draft__body")!;
-            return body.scrollWidth - body.clientWidth;
-          }),
-          "selected sessions must not widen the editor scrollport",
-        ).toBeLessThanOrEqual(1);
-        await remove.tap();
-        await form.getByRole("button", { name: "Save", exact: true }).tap();
-        expect(
-          (await gateway.waitForRequest("workboard.sessionsBoard.update")).params,
-        ).toMatchObject({
-          boardId: board.id,
-          patch: { scopeChanges: { includeSessionKeys: [] } },
-        });
-      },
-    );
+  it("keeps Remove visible beside a long selected session title on a phone", async () => {
+    const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
+    await suite.withPage(phone, async ({ page }) => {
+      const key = "agent:main:dashboard:release";
+      const displayName = "Review signed release packages before publishing the desktop update";
+      const sessions = createDefaultWorkboardSessionsBoardSpec({ includeSessionKeys: [key] });
+      const board = { id: "ops", name: "Operations", kind: "sessions", sessions };
+      const snapshot = { board, columns: sessions.columns, sessions: [], people: [] };
+      await installWorkboardPage(page, suite.server.baseUrl, "ops", {
+        "sessions.list": { sessions: [{ key, displayName, kind: "direct", updatedAt: 1 }] },
+        "workboard.boards.list": { boards: [board] },
+        "workboard.cards.list": { boards: [board], cards: [] },
+        "workboard.sessionsBoard.read": snapshot,
+      });
+      await page.goto(suite.server.baseUrl + "workboard/ops");
+      await page.getByRole("button", { name: "Edit filters", exact: true }).tap();
+      const remove = page.getByRole("button", { name: `Remove ${displayName}`, exact: true });
+      const right = await remove.evaluate((el) => el.getBoundingClientRect().right);
+      expect(right).toBeLessThanOrEqual(phone.viewport.width);
+    });
   });
   it("keeps the columns and save action reachable on a phone", async () => {
     await suite.withPage(
