@@ -16,13 +16,45 @@ concurrency:
 jobs:
   warm-upgrade-homes:
     if: github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main'
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/qa-stored-home-upgrade.yml
-    with:
-      tooling_sha: ${{ github.sha }}
-      warm_only: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: 2026.9.9
+            row: offline
+          - version: 2026.12.2
+            row: upgrade
+    env:
+      NODE_VERSION: 24.22.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Resolve cache write authority
+        id: authority
+        env:
+          CACHE_MODE: ${{ contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && 'read-write' || 'restore' }}
+        run: echo "cache-mode=$CACHE_MODE" >> "$GITHUB_OUTPUT"
+      - name: Prepare release-made home
+        id: home
+        uses: ./.github/actions/prepare-qa-upgrade-home
+        with:
+          row: ${{ matrix.row }}
+          version: ${{ matrix.version }}
+      - name: Save seed for future release refs
+        if: steps.authority.outputs.cache-mode == 'read-write' && steps.home.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/qa-upgrade-home/home.tar.gz
+            .cache/qa-upgrade-home/home.tar.gz.sha256
+          key: ${{ steps.home.outputs.cache-key }}
 
   warm-release-npm:
     # New release-ci refs cannot read a sibling ref's cache. Scheduled main runs

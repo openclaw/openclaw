@@ -1,0 +1,42 @@
+name: Prepare release-made upgrade home
+description: Restore the exact archived home or generate it with the published CLI.
+inputs:
+  row:
+    description: Offline or mixed-store generator.
+    required: true
+  version:
+    description: Published origin release.
+    required: true
+outputs:
+  cache-hit:
+    description: Whether the exact archive already existed.
+    value: ${{ steps.restore.outputs.cache-hit }}
+  cache-key:
+    description: Key for the archive just restored or generated.
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - name: Restore exact release-made home
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .cache/qa-upgrade-home/home.tar.gz
+          .cache/qa-upgrade-home/home.tar.gz.sha256
+        key: qa-home-ubuntu24-${{ runner.arch }}-${{ env.NODE_VERSION }}-${{ inputs.version }}-${{ hashFiles('scripts/e2e/stored-home-*', 'scripts/e2e/published-driver-update-docker.sh', 'scripts/e2e/lib/upgrade-survivor/published-driver.mjs', 'scripts/e2e/lib/upgrade-survivor/native-systemd-contract.mjs', 'scripts/e2e/Dockerfile') }}
+    - name: Generate home with the published release
+      if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        ROW: ${{ inputs.row }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        mkdir -p .cache/qa-upgrade-home
+        as=()
+        case "$ROW" in
+          offline) ;;
+          upgrade) as=(sudo env -i PATH="$PATH") ;;
+          *) echo 'Unknown stored home' >&2; exit 1 ;;
+        esac
+        "${as[@]}" bash "scripts/e2e/stored-home-$ROW.sh" generate "$VERSION" "$PWD/.cache/qa-upgrade-home/home.tar.gz"
