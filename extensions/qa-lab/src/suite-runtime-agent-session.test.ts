@@ -598,7 +598,7 @@ describe("qa suite runtime agent session helpers", () => {
     const pending = async () =>
       (
         await transcript.read({
-          codexResumeCursor: cursor,
+          codexCheckpoint: { resumeCursor: cursor },
           pendingCodeModeExecNeedle: "CHECKPOINT-2",
         })
       ).hasPendingCodeModeWait;

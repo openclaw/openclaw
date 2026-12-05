@@ -66,7 +66,7 @@ type QaSessionTranscriptSummaryOptions = {
   afterEventCursor?: number;
   allowEmpty?: boolean;
   includeCodeModeControl?: boolean;
-  codexResumeCursor?: number;
+  codexCheckpoint?: { resumeCursor?: number };
   pendingCodeModeExecNeedle?: string;
   probeText?: string;
 };
@@ -500,7 +500,7 @@ async function waitForRestartCheckpoint(
         readSessionTranscriptSummary(env, sessionKey, {
           probeText,
           pendingCodeModeExecNeedle: needle,
-          codexResumeCursor: env.runtimeId === "codex" ? resumeCursor : undefined,
+          codexCheckpoint: env.runtimeId === "codex" ? { resumeCursor } : undefined,
         })
           .then((summary) => (summary.hasPendingCodeModeWait ? summary : undefined))
           .catch(() => undefined),
@@ -560,7 +560,7 @@ async function readSessionTranscriptSummary(
   if (selectedEvents.length === 0) {
     return summary;
   }
-  if (options.codexResumeCursor && pendingCodeModeExecNeedle && !summary.hasPendingCodeModeWait) {
+  if (options.codexCheckpoint && pendingCodeModeExecNeedle && !summary.hasPendingCodeModeWait) {
     const boundary = events.findLastIndex((event) =>
       isTurnBoundary(readSessionTranscriptEventMessage(event)),
     );
@@ -570,7 +570,9 @@ async function readSessionTranscriptSummary(
       typeof meta?.mirrorIdentity === "string" &&
       /^([^:]+):prompt$/u.exec(meta.mirrorIdentity)?.[1];
     if (
-      boundary + 1 === options.codexResumeCursor &&
+      (options.codexCheckpoint.resumeCursor === undefined
+        ? summary.userMessageCount === 1
+        : boundary + 1 === options.codexCheckpoint.resumeCursor) &&
       prompt?.role === "user" &&
       meta?.mirrorOrigin === "codex-app-server" &&
       turnId
