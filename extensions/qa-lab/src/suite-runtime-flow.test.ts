@@ -162,7 +162,6 @@ describe("qa suite runtime flow", () => {
               text: "fixture",
             },
           },
-          { set: "checkpointTranscript", value: { hasPendingCodeModeWait: true } },
           { forEach: { items: [1], item: "checkpoint", actions: [check(false)] } },
         ],
         "gateway-restart-multi-live",
@@ -170,8 +169,8 @@ describe("qa suite runtime flow", () => {
       expect(result.restartTrace).toMatchObject({
         gatewayRestarts: beforeInbound ? 0 : 1,
         failedStep: "Transport operations",
-        failedAction: { id: beforeInbound ? "1.1" : "1.4.1", kind: "assertion" },
-        turn: beforeInbound ? "before-inbound" : "pending-checkpoint",
+        failedAction: { id: beforeInbound ? "1.1" : "1.3.1", kind: "assertion" },
+        turn: beforeInbound ? "before-inbound" : "unknown",
       });
     }
   });

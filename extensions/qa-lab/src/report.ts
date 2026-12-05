@@ -2,7 +2,7 @@ export type QaRestartTrace = {
   failedStep?: string;
   failedAction?: { id: string; kind: "assertion" | "action" };
   checkpoint?: string;
-  turn: "before-inbound" | "pending-checkpoint" | "session-model-output" | "unknown";
+  turn: "before-inbound" | "session-model-output" | "unknown";
   gatewayRestarts: number | null;
 };
 
