@@ -169,6 +169,11 @@ and `process kill`, session reset and Gateway stop end it. These processes do no
 survive a Gateway restart; only the root command does. `process kill` on a running
 durable command and `timeoutSeconds` still stop the entire tree.
 
+During shutdown, OpenClaw cancels pending status polls for durable commands.
+An interrupted turn waits for its durable launch to settle and leaves the saved
+command to the next Gateway. On startup, OpenClaw checks the service manager
+again for the command's outcome. An accepted Stop still records its outcome.
+
 On Linux the registry launches a transient `openclaw-proc-<opaque id>` user service
 outside the Gateway's cgroup. When the root command exits, the unit stays loaded
 (`RemainAfterExit=yes`) with the real exit status, whatever that status is, so processes
