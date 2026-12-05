@@ -65,7 +65,7 @@ const enModelControls = {
       fast: "Fast",
       ultrafast: "Ultrafast",
       ultrafastUnavailable: "Ultrafast isn’t available for this model.",
-      tierDowngrade: "Running at {served}. {requested} isn’t available right now.",
+      tierDowngrade: "A recent request used {served} instead of {requested}.",
       tierRejected: "{requested} isn’t available right now.",
       switchTitle: "Switch to {new}?",
       switchWarning:
