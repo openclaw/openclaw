@@ -211,10 +211,52 @@ it("rejects a missing offline delete identity before a reconnect can publish its
     updatedAt: 2,
   });
   h.reconnect();
-  await expect(deletion).rejects.toThrow("without its session identity");
+  await expect(deletion).rejects.toThrow(
+    "OpenClaw couldn’t identify “agent:main:future”, so it didn’t queue the deletion.",
+  );
   await h.sessions.refresh({ agentId: "main", force: true });
   expect(h.row()?.sessionId).toBe("successor");
+  expect(h.gateway.snapshot.deferredIntentCount).toBe(0);
   expect(h.writes()).toHaveLength(0);
+});
+
+it("rejects a missing delete identity while already connected and draining earlier work", async () => {
+  const h = await setup();
+  const sent = createDeferred();
+  const release = createDeferred();
+  const request = h.current().request.getMockImplementation()!;
+  h.current().request.mockImplementation(async (method, params) => {
+    if (method === "sessions.patch") {
+      sent.resolve();
+      await release.promise;
+    }
+    return request(method, params);
+  });
+  try {
+    h.offline();
+    await expect(h.patch(true)).resolves.toEqual({ queued: true });
+    h.reconnect();
+    await sent.promise;
+    expect(h.gateway.snapshot).toMatchObject({ phase: "connected", deferredIntentDraining: true });
+    const before = h.gateway.snapshot.deferredIntentCount;
+    const target = { key: "agent:main:missing", agentId: "main" };
+    const outcome = await h.sessions.deleteMany([target]);
+    expect(outcome.queued).toBeUndefined();
+    expect(outcome.errors).toEqual([
+      {
+        target,
+        error: new Error(
+          "OpenClaw couldn’t identify “agent:main:missing”, so it didn’t queue the deletion.",
+        ),
+      },
+    ]);
+    expect(h.gateway.snapshot.deferredIntentCount).toBe(before);
+    expect(h.writes().map(([method]) => method)).toEqual(["sessions.patch"]);
+  } finally {
+    release.resolve();
+  }
+  await vi.waitFor(() => expect(h.gateway.snapshot.deferredIntentDraining).toBe(false));
+  expect(h.writes().map(([method]) => method)).toEqual(["sessions.patch"]);
 });
 
 it("coalesces the first offline delete and archive before the optional runtime loads", async () => {
@@ -457,7 +499,7 @@ it("reports targets without an identity while queuing the rest of an offline del
   expect(h.gateway.snapshot.deferredIntentCount).toBe(2);
   const result = await operation;
   const message =
-    'Cannot queue deletion of "agent:main:missing" without its session identity. Refresh after reconnecting and try again.';
+    "OpenClaw couldn’t identify “agent:main:missing”, so it didn’t queue the deletion.";
   expect(result.errors).toEqual([{ target: missing, error: new Error(message) }]);
   expect(showToast).toHaveBeenCalledWith({ severity: "error", message });
   expect(h.sessions.state.error).toBe(message);

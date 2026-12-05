@@ -784,7 +784,7 @@ const startupEnglish = {
     restoreSession: "Restore session",
     deleteSessionStale: {},
     deleteSessionIdentityMissing:
-      'Cannot queue deletion of "{session}" without its session identity. Refresh after reconnecting and try again.',
+      "OpenClaw couldn’t identify “{session}”, so it didn’t queue the deletion.",
     deleteSessionsStale: {},
     groupMenu: "Group options for {group}",
     groupOptions: "Group options",
