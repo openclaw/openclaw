@@ -131,8 +131,8 @@ export function createCommandFixture(
     lifetime,
     createTempDir: lifetime.createTempDir,
     run,
-    enableDiagnostics(name: string) {
-      return (diagnostics ??= createFixtureDiagnostics(name));
+    enableDiagnostics(...args: Parameters<typeof createFixtureDiagnostics>) {
+      return (diagnostics ??= createFixtureDiagnostics(...args));
     },
   };
 }

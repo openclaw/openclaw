@@ -14,6 +14,7 @@ import {
   runWriter,
   treeHashes,
 } from "./tsdown-declaration-fixture.js";
+import { windowsDeclarationTiming } from "./tsdown-declaration-timing.mts";
 
 const it = createDeclarationTest();
 const coreText = (origin: string) =>
@@ -234,6 +235,9 @@ for (const kind of [
     `compiles and receipts every local input through a ${kind}`,
     ({ command, skip }) =>
       command.lifetime.run(async () => {
+        const timing = kind.endsWith("case alias")
+          ? windowsDeclarationTiming(command, "case-alias")
+          : undefined;
         const { root, ancestorInput, localInput } = nestedFixture(command);
         let target = root;
         if (kind.includes("Windows")) {
@@ -276,7 +280,9 @@ for (const kind of [
         // An installed alias exposes live output to topology scanning. Its physical
         // owner must still be excluded when the writer starts through a short cwd.
         fs.symlinkSync(dist, path.join(root, "node_modules/fixture-published"), "junction");
-        const cold = await runWriter(command, alias);
+        timing?.stage("cold-writer");
+        const cold = await runWriter(command, alias, false, timing?.env);
+        timing?.stage("verify-receipt");
         expect(cold.status, cold.stdout + cold.stderr).toBe(0);
         const inputs = declarationCacheRecords(root).flatMap((record) => record.inputs ?? []);
         expect(inputs).toEqual(expect.arrayContaining([localInput, "src/shared.ts"]));
@@ -302,7 +308,9 @@ for (const kind of [
         const cache = path.join(root, ".artifacts/build-all-cache");
         const cached = treeHashes(cache);
         fs.writeFileSync(ancestorInput, coreText("changed-ancestor"));
-        const warm = await runWriter(command, alias);
+        timing?.stage("cache-hit-writer");
+        const warm = await runWriter(command, alias, false, timing?.env);
+        timing?.stage("verify-cache-hit");
         expect(warm.status, warm.stdout + warm.stderr).toBe(0);
         expect(warm.stdout + warm.stderr).not.toContain("[tsdown-build] invocation");
         expect(treeHashes(dist)).toEqual(published);
@@ -312,10 +320,13 @@ for (const kind of [
           manifest,
           fs.readFileSync(manifest, "utf8").replace(/\}\s*$/u, ',"description":"rekeyed"}\n'),
         );
-        const rekeyed = await runWriter(command, alias);
+        timing?.stage("manifest-rekey-writer");
+        const rekeyed = await runWriter(command, alias, false, timing?.env);
+        timing?.stage("verify-rekey");
         expect(rekeyed.status, rekeyed.stdout + rekeyed.stderr).toBe(0);
         expect(rekeyed.stdout + rekeyed.stderr).toContain("cache miss");
         expectStagingClean(root);
+        timing?.report("complete");
       }),
   );
 }
@@ -354,6 +365,7 @@ it.concurrent("preserves inherited ambient declarations without admitting unrela
   command,
 }) =>
   command.lifetime.run(async () => {
+    const timing = windowsDeclarationTiming(command, "inherited-ambient");
     const { write, run } = createFixture(command);
     writeFiles(write, {
       "config/ambient.json": JSON.stringify({
@@ -376,7 +388,9 @@ it.concurrent("preserves inherited ambient declarations without admitting unrela
       "node_modules/synthetic-qrcode/index.js":
         "export function encode(value) { return { data: value }; }\n",
     });
+    timing?.stage("ambient-module");
     await run(`
+${timing ? `import { mark } from ${JSON.stringify(timing.preload)};` : "const mark = () => {};"}
 import { build } from "tsdown";
 import { createDeclarationBoundaryHooks } from "./scripts/lib/tsdown-declaration-boundary.mts";
 import { createDeclarationStage, createDeclarationInputCapture, requestDeclarationInputs, readDeclarationInputs } from "./scripts/lib/tsdown-declaration-inputs.mts";
@@ -390,8 +404,10 @@ const options = { cwd: root, entry, outDir, dts: true,
     "build:done": createDeclarationInputCapture("ambient"),
   }) };
 try {
+  mark("valid-emit");
   const { bundles } = await buildFixture(options);
   await dispose(bundles);
+  mark("verify-valid-emit");
   const membership = readDeclarationInputs(outDir, "ambient");
   assert.ok(membership.includes("src/ambient/types/qrcode.d.ts"), "configured ambient root was omitted");
   assert.equal(membership.includes("src/ambient/unrelated.ts"), false, "unrelated source entered the compiler");
@@ -400,12 +416,15 @@ try {
   const before = fs.readFileSync(declaration, "utf8");
   assert.match(before, /data: string/);
   fs.writeFileSync(path.join(root, entry), 'export const rejected: number = "invalid";\\n');
+  mark("invalid-rejection");
   await assert.rejects(buildFixture(options), /TS2322/);
+  mark("verify-unchanged");
   assert.equal(fs.readFileSync(declaration, "utf8"), before, "failed checking replaced declarations");
 } finally {
   fs.rmSync(stage, { recursive: true, force: true });
 }
 `);
+    timing?.report("complete");
   }));
 
 it.skipIf(process.platform === "win32").concurrent(

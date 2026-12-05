@@ -107,8 +107,8 @@ type ChildObservation = Pick<ChildProcess, "pid" | "exitCode" | "signalCode"> & 
   once(event: "spawn" | "exit" | "close", listener: () => void): unknown;
 };
 
-/** Failure-only metadata; never retain command arguments, environment, paths, or output. */
-export function createFixtureDiagnostics(name: string) {
+/** Lifecycle metadata only; never retain command arguments, environment, paths, or output. */
+export function createFixtureDiagnostics(name: string, readChildTimings?: () => string[]) {
   const startedAt = performance.now();
   const records: object[] = [];
   let dropped = 0;
@@ -199,7 +199,7 @@ export function createFixtureDiagnostics(name: string) {
         },
       };
     },
-    report(reason: "failure" | "abort") {
+    report(reason: "failure" | "abort" | "complete") {
       if (reported) {
         return;
       }
@@ -209,9 +209,11 @@ export function createFixtureDiagnostics(name: string) {
           JSON.stringify({
             name: label(name),
             reason,
+            startedAtMs: readChildTimings && Math.round(performance.timeOrigin + startedAt),
             stage,
             dropped,
             records,
+            childTimings: readChildTimings?.(),
             current: current?.(),
           }),
       );
