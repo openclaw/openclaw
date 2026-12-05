@@ -13,7 +13,13 @@ import type { GatewayServiceState } from "../../daemon/service-types.js";
 import type { CallGatewayCliOptions } from "../../gateway/call.js";
 import { GATEWAY_STALE_INSTALL_CLOSE_REASON } from "../../gateway/stale-install.js";
 import { createGatewayCloseTransportError } from "../../gateway/transport-error.js";
+import {
+  prepareGatewaySuspend,
+  resetGatewaySuspendCoordinatorForLifecycleRestart,
+} from "../../infra/gateway-suspend-coordinator.js";
+import { inspectors } from "../../infra/gateway-suspend-coordinator.test-support.js";
 import type { PortUsage } from "../../infra/ports-types.js";
+import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.js";
 import { gatewayHello } from "./update-command-service-fixtures.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -110,6 +116,8 @@ beforeEach(() => {
   mocks.processStat.mockReset().mockReturnValue(null);
 });
 afterEach(() => {
+  resetGatewaySuspendCoordinatorForLifecycleRestart();
+  resetGatewayWorkAdmission();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -133,6 +141,25 @@ function draining(
   return {
     ...ready(),
     status: "draining",
+    retryAfterMs,
+    activeCount: 1,
+    blockers: [{ kind, count: 1, message }],
+    writeCustody:
+      kind === "session-mutation" || kind === "terminal-persistence"
+        ? [{ phase: kind, count: 1 }]
+        : [],
+  };
+}
+
+/** Package updates wait in freeze mode: an active resident answers busy and holds no lease. */
+function busy(
+  kind: GatewaySuspendBlocker["kind"],
+  message: string,
+  retryAfterMs = 100,
+): Extract<GatewaySuspendPrepareResult, { status: "busy" }> {
+  return {
+    status: "busy",
+    reason: "active-work",
     retryAfterMs,
     activeCount: 1,
     blockers: [{ kind, count: 1, message }],
@@ -240,13 +267,13 @@ function fixture(
 }
 
 it.each([
-  { residentTimeout: undefined, managerTimeout: 330_000, drain: true, warning: false },
-  { residentTimeout: 325_000, managerTimeout: 330_000, drain: false, warning: false },
-  { residentTimeout: 325_000, managerTimeout: 30_000, drain: true, warning: true },
-  { residentTimeout: 325_000, managerTimeout: undefined, drain: true, warning: true },
+  { residentTimeout: undefined, managerTimeout: 330_000, warning: false },
+  { residentTimeout: 325_000, managerTimeout: 330_000, warning: false },
+  { residentTimeout: 325_000, managerTimeout: 30_000, warning: true },
+  { residentTimeout: 325_000, managerTimeout: undefined, warning: true },
 ])(
   "stops an idle resident with budgets $residentTimeout/$managerTimeout",
-  async ({ residentTimeout, managerTimeout, drain, warning }) => {
+  async ({ residentTimeout, managerTimeout, warning }) => {
     const f = fixture({
       resident: {
         pid: 42,
@@ -257,9 +284,11 @@ it.each([
     });
     mocks.managerTimeout.mockResolvedValue(managerTimeout);
     await expect(f.run()).resolves.toBe("stopped");
-    expect(f.events.filter((event) => !event.startsWith("warning:"))).toEqual(
-      drain ? ["status", "observe:ready", "stop"] : ["status", "stop"],
-    );
+    expect(f.events.filter((event) => !event.startsWith("warning:"))).toEqual([
+      "status",
+      "observe:ready",
+      "stop",
+    ]);
     if (warning) {
       expect(f.warn).toHaveBeenCalledOnce();
       expect(f.warn.mock.calls[0]?.[0]).toContain("using lifecycle drain");
@@ -272,19 +301,48 @@ it.each([
 it.each(["running", "stopped"] as const)(
   "waits for resident work even when the service reports %s",
   async (status) => {
-    const f = fixture({ observations: [draining("embedded-run", "1 active agent turn"), ready()] });
+    const f = fixture({ observations: [busy("embedded-run", "1 active agent turn"), ready()] });
     f.params.state.running = status === "running";
     f.params.state.runtime = { status, pid: 42 };
     const running = withGatewayMaintenanceDrain(f.params, f.stop);
     await vi.advanceTimersByTimeAsync(0);
-    expect(f.events).toEqual(["status", "observe:draining"]);
+    expect(f.events).toEqual(["status", "observe:busy"]);
     expect(f.stop).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(100);
     await expect(running).resolves.toBe("stopped");
-    expect(f.events).toEqual(["status", "observe:draining", "observe:ready", "stop"]);
+    expect(f.events).toEqual(["status", "observe:busy", "observe:ready", "stop"]);
     expect(f.warn).not.toHaveBeenCalled();
   },
 );
+
+it("lets a running agent turn finish before a package update stops the Gateway", async () => {
+  // Package installs refresh the unit to 330s and residents report 325s: the
+  // ordinary npm update. The resident's real coordinator decides readiness.
+  let activeTurns = 1;
+  const f = fixture({ resident: { pid: 42, shutdownBudget: { timeoutMs: 325_000 } } });
+  wrapCall((request, call) => {
+    if (request.method !== "gateway.suspend.prepare") {
+      return call(request);
+    }
+    const result = prepareGatewaySuspend({
+      ...(request.params as Parameters<typeof prepareGatewaySuspend>[0]),
+      pauseScheduling: () => {},
+      resumeScheduling: () => {},
+      inspect: inspectors({ getChatRuns: () => activeTurns }),
+    });
+    f.events.push(`observe:${result.status}`);
+    return result;
+  });
+  const running = f.run({ timeoutMs: undefined });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(f.stop).not.toHaveBeenCalled();
+  expect(f.events).toContain("observe:busy");
+  activeTurns = 0;
+  await vi.advanceTimersByTimeAsync(5_000);
+  await expect(running).resolves.toBe("stopped");
+  expect(f.events.slice(-2)).toEqual(["observe:ready", "stop"]);
+  expect(f.warn).not.toHaveBeenCalled();
+});
 
 it.each([
   { status: "stopped", port: "free", skip: true },
@@ -360,10 +418,10 @@ it.each(["admitted work", "published resident", "expired observation"] as const)
   async (scenario) => {
     const observation: GatewaySuspendPrepareResult =
       scenario === "admitted work"
-        ? draining("embedded-run", "1 active agent turn", 60_000)
+        ? busy("embedded-run", "1 active agent turn", 20_000)
         : scenario === "published resident"
           ? {
-              ...draining("root-request", "2 active gateway requests"),
+              ...busy("root-request", "2 active gateway requests"),
               writeCustody: undefined,
               activeCount: 5,
               blockers: [
@@ -372,7 +430,7 @@ it.each(["admitted work", "published resident", "expired observation"] as const)
               ],
             }
           : {
-              ...draining("cron-run", "1 active cron run"),
+              ...busy("cron-run", "1 active cron run"),
               writeCustody: [{ phase: "backup", count: 1 }],
             };
     const f = fixture({
@@ -404,14 +462,19 @@ it.each(["admitted work", "published resident", "expired observation"] as const)
   },
 );
 
-it.each(["session-mutation", "backup"] as const)(
-  "refuses deadline custody in %s and releases the suspension with a full final RPC budget",
-  async (phase) => {
+it.each(
+  (["session-mutation", "backup"] as const).flatMap((phase) =>
+    [false, true].map((immutable) => ({ phase, immutable })),
+  ),
+)(
+  "refuses deadline custody in $phase and releases any held suspension with a full final RPC budget (immutable=$immutable)",
+  async ({ phase, immutable }) => {
+    const observe = immutable ? draining : busy;
     const f = fixture({
       observations: [
         phase === "session-mutation"
-          ? draining(phase, `1 active ${phase} owner`)
-          : { ...draining("root-request", "1 request"), writeCustody: [{ phase, count: 1 }] },
+          ? observe(phase, `1 active ${phase} owner`)
+          : { ...observe("root-request", "1 request"), writeCustody: [{ phase, count: 1 }] },
       ],
     });
     if (phase === "backup") {
@@ -425,13 +488,18 @@ it.each(["session-mutation", "backup"] as const)(
         return await call(request);
       });
     }
-    const error = await f.outcome(false, phase === "backup" ? 100 : 0);
+    const error = await f.outcome(immutable, phase === "backup" ? 100 : 0);
     expect(error).toBeInstanceOf(GatewayServiceStopUnsafeError);
     expect(error).toMatchObject({ message: expect.stringContaining(`owner phase ${phase} (1)`) });
     expect(f.stop).not.toHaveBeenCalled();
     expect(f.warn).not.toHaveBeenCalled();
-    expect(f.events.at(-1)).toBe("resume");
-    expectResume();
+    if (immutable) {
+      expect(f.events.at(-1)).toBe("resume");
+      expectResume();
+    } else {
+      // A busy package wait never took a lease, so nothing needs resuming.
+      expect(f.events).not.toContain("resume");
+    }
   },
 );
 
@@ -593,19 +661,14 @@ it.each(["refused", "legacy", "foreign", "mismatched-expiry", "stop-failed"] as 
   },
 );
 
-it.each([25_000, 325_000])(
-  "does not retry a failed native stop with resident budget %s",
-  async (timeoutMs) => {
-    const f = fixture({ resident: { pid: 42, shutdownBudget: { timeoutMs } } });
-    const failure = new Error("native stop failed");
-    f.stop.mockRejectedValue(failure);
-    await expect(withGatewayMaintenanceDrain(f.params, f.stop)).rejects.toBe(failure);
-    expect(f.stop).toHaveBeenCalledOnce();
-    expect(f.events.filter((event) => event === "resume")).toHaveLength(
-      timeoutMs === 25_000 ? 1 : 0,
-    );
-  },
-);
+it("does not retry a failed native stop and resumes its suspension", async () => {
+  const f = fixture({ resident: { pid: 42, shutdownBudget: { timeoutMs: 325_000 } } });
+  const failure = new Error("native stop failed");
+  f.stop.mockRejectedValue(failure);
+  await expect(withGatewayMaintenanceDrain(f.params, f.stop)).rejects.toBe(failure);
+  expect(f.stop).toHaveBeenCalledOnce();
+  expect(f.events.filter((event) => event === "resume")).toHaveLength(1);
+});
 
 it("warns when resume fails without replacing the native stop error", async () => {
   const f = fixture();
@@ -690,6 +753,13 @@ it.each([
     const running = explicit ? f.interrupt() : f.run();
     if (stops) {
       await expect(running).resolves.toBe("stopped");
+      // Immutable activation drains behind its handoff; package updates wait for idle.
+      expect(mocks.call).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "gateway.suspend.prepare",
+          params: expect.objectContaining({ drain: explicit }),
+        }),
+      );
       expect(f.events).toEqual(
         explicit
           ? ["status", "observe:ready", "handoff", "stop"]
@@ -737,7 +807,7 @@ it.each(
   ),
 )("stops an identified resident replaced $phase the drain: $reason", async ({ phase, reason }) => {
   const f = fixture(
-    phase === "during" ? { observations: [draining("embedded-run", "1 active agent turn")] } : {},
+    phase === "during" ? { observations: [busy("embedded-run", "1 active agent turn")] } : {},
   );
   mocks.legacyLock.mockResolvedValue(legacyResident);
   let calls = 0;
@@ -750,7 +820,7 @@ it.each(
   const running = f.run({ timeoutMs: phase === "before" ? undefined : f.params.timeoutMs });
   await vi.advanceTimersByTimeAsync(0);
   if (phase === "during") {
-    expect(f.events).toEqual(["status", "observe:draining"]);
+    expect(f.events).toEqual(["status", "observe:busy"]);
     await vi.advanceTimersByTimeAsync(100);
   }
   expect(f.stop).toHaveBeenCalledOnce();

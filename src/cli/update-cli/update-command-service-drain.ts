@@ -16,10 +16,7 @@ import { createConfiguredGatewayLocalProbe } from "../../gateway/local-http-prob
 import type { GatewayShutdownStatus } from "../../gateway/server-public.js";
 import { classifyGatewayStaleConnectionError } from "../../gateway/stale-install.js";
 import { readLegacyGatewayLockIdentity } from "../../infra/gateway-lock-legacy.js";
-import {
-  GATEWAY_SERVICE_STOP_TIMEOUT_MS,
-  GATEWAY_SHUTDOWN_TIMEOUT_MS,
-} from "../../infra/gateway-shutdown-budget.js";
+import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../../infra/gateway-shutdown-budget.js";
 import { inspectPortUsage } from "../../infra/ports-inspect.js";
 import { readLinuxProcessStat } from "../../shared/pid-alive.js";
 import { sleep } from "../../utils/sleep.js";
@@ -27,7 +24,11 @@ import { resolveGatewayRestartProbeContext } from "../daemon-cli/restart-health-
 import { allListenersOwnedByRuntimePid } from "../daemon-cli/restart-port-ownership.js";
 import { resolveUpdatedGatewayRestartPort } from "./update-command-service-plan.js";
 
-/** Keep short-budget residents behind their own admission fence until stop or release. */
+/**
+ * Let running work finish before a maintenance stop, within a bounded wait.
+ * Package updates wait for an idle Gateway (the freeze prepare `gateway suspend
+ * --wait` uses); immutable activation drains behind a committed handoff.
+ */
 export async function withGatewayMaintenanceDrain<T>(
   params: {
     state: GatewayServiceState;
@@ -320,13 +321,10 @@ export async function withGatewayMaintenanceDrain<T>(
       `Gateway service stop timeout is ${managerTimeout === undefined ? "unverified" : `${managerTimeout}ms`} after policy refresh; preserving operator overrides and using lifecycle drain before stopping.`,
     );
   }
-  if (
-    !explicitDrain &&
-    (managerTimeout ?? 0) >= GATEWAY_SERVICE_STOP_TIMEOUT_MS &&
-    (residentBudget?.timeoutMs ?? 0) >= GATEWAY_SHUTDOWN_TIMEOUT_MS
-  ) {
-    return await finish();
-  }
+  // Shutdown budgets bound write settlement after the stop, not active work: the
+  // stop aborts running turns, so wait for them at every budget. A drain prepare
+  // reports ready while turns still run, so package updates wait for idle instead;
+  // a busy result holds no lease and leaves admission open for continuations.
   try {
     if (explicitDrain) {
       const identity = await call<{ pid: number; processInstanceId: string }>("system.info", {});
@@ -358,7 +356,7 @@ export async function withGatewayMaintenanceDrain<T>(
         // Reobserve the original lease without acquiring another after expiry.
         lastObservation = await call<GatewaySuspendPrepareResult>(
           "gateway.suspend.prepare",
-          { requestId, drain: true, terminalPolicy: "terminate" },
+          { requestId, drain: explicitDrain, terminalPolicy: "terminate" },
           assertSuspensionCurrent,
         );
         if (lastObservation.status !== "busy" && !suspensionId) {
@@ -419,13 +417,14 @@ export async function withGatewayMaintenanceDrain<T>(
         );
         return await finish();
       }
+      const retryAfterMs =
+        lastObservation && lastObservation.status !== "ready"
+          ? lastObservation.retryAfterMs
+          : 1_000;
+      // A busy Gateway advises 20s; poll at the drain cadence so a finished turn
+      // does not wait out most of the bounded budget (6 prepares per 30s).
       await sleep(
-        Math.min(
-          lastObservation && lastObservation.status !== "ready"
-            ? lastObservation.retryAfterMs
-            : 1_000,
-          remaining(),
-        ),
+        Math.min(explicitDrain ? retryAfterMs : Math.min(retryAfterMs, 5_000), remaining()),
       );
     }
   } finally {

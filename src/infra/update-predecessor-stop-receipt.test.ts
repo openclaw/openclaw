@@ -118,10 +118,20 @@ it
             vi.spyOn(stopPolicy, "readSystemdGatewayStopTimeout").mockResolvedValue(
               GATEWAY_SERVICE_STOP_TIMEOUT_MS,
             );
-            const call = vi.spyOn(gatewayCall, "callGatewayCli").mockResolvedValue({
-              pid: 631,
-              shutdownBudget: { timeoutMs: GATEWAY_SHUTDOWN_TIMEOUT_MS },
-            });
+            const call = vi
+              .spyOn(gatewayCall, "callGatewayCli")
+              .mockImplementation(async ({ method }) =>
+                method === "status"
+                  ? { pid: 631, shutdownBudget: { timeoutMs: GATEWAY_SHUTDOWN_TIMEOUT_MS } }
+                  : {
+                      status: "ready",
+                      suspensionId: "predecessor-suspension",
+                      expiresAtMs: Date.now() + 120_000,
+                      activeCount: 0,
+                      blockers: [],
+                      writeCustody: [],
+                    },
+              );
             return withGatewayMaintenanceDrain(
               {
                 state: {
@@ -136,7 +146,11 @@ it
                 warn: vi.fn(),
               },
               async () => {
-                expect(call).toHaveBeenCalledExactlyOnceWith(
+                expect(call.mock.calls.map(([request]) => request.method)).toEqual([
+                  "status",
+                  "gateway.suspend.prepare",
+                ]);
+                expect(call).toHaveBeenCalledWith(
                   expect.objectContaining({ method: "status", token }),
                 );
                 options.onStopped?.(stopped);
