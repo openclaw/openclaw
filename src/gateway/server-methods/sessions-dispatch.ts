@@ -581,7 +581,11 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
     return withWorkerSessionTarget("move", params, context, respond, async (resolved) => {
       const { cfg, entry, session, service: placementService } = resolved;
       const { sessionId, sessionKey } = session;
-      if (entry.sandbox === "required" && isPairedDeviceDestination(cfg, params.target)) {
+      if (
+        entry.sandbox === "required" &&
+        params.target.kind !== "gateway" &&
+        isPairedDeviceDestination(cfg, params.target)
+      ) {
         respondInvalidWorkerSession(respond, REQUIRED_SANDBOX_DEVICE_ERROR);
         return;
       }
