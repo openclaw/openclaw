@@ -140,6 +140,9 @@ if (!gatewayRun) {
   let restartTimer;
   let crashRestarts = 0;
   let consoleBound = false;
+  // Monotonic marks: wall clocks can jump between the old child's exit and the new one's ready.
+  let childExitedAt;
+  let trialStoppedAt;
   function forceKill() {
     if (!child?.pid) return;
     if (process.platform === "win32") {
@@ -182,7 +185,11 @@ if (!gatewayRun) {
     selection ??= await import(${JSON.stringify(LAUNCHER_CONFIG_URL)})
       .then(({ run }) => run() ?? false)
       .catch(() => false);
-    const trial = startRule(readOwnTrial());
+    const owned = readOwnTrial();
+    const switching = owned?.phase === "pending";
+    const trial = startRule(owned);
+    // The previous child stopped serving when it exited; this start switched to the candidate.
+    if (switching && trial?.phase === "trial") trialStoppedAt = childExitedAt;
     if (trial?.phase === "trial" && stderrTarget !== trial.target) {
       stderrTarget = trial.target;
       stderrTail = Buffer.alloc(0);
@@ -254,7 +261,8 @@ if (!gatewayRun) {
       }
       if (current?.phase === "trial" && linked(current.target) === linked(fs.readlinkSync(slot)) && (!current.buildId || message.buildId === current.buildId)) {
         current.phase = "committed";
-        current.outcome = { status: "succeeded", ...(message.buildId ? { buildId: message.buildId } : {}), at: Date.now() };
+        const downtimeMs = trialStoppedAt === undefined ? undefined : Math.round(performance.now() - trialStoppedAt);
+        current.outcome = { status: "succeeded", ...(message.buildId ? { buildId: message.buildId } : {}), ...(downtimeMs === undefined ? {} : { downtimeMs }), at: Date.now() };
         writeTrial(current);
         clearTimeout(budgetTimer);
       }
@@ -265,8 +273,15 @@ if (!gatewayRun) {
       clearTimeout(killTimer); killTimer = undefined;
       clearTimeout(budgetTimer);
       child = undefined;
+      childExitedAt = performance.now();
       const exitCode = code ?? (signal ? 1 : 0);
-      if (stopping) process.exit(exitCode);
+      if (stopping) {
+        if (signal && process.platform !== "win32") {
+          process.off(signal, shutdown);
+          return process.kill(process.pid, signal);
+        }
+        process.exit(exitCode);
+      }
       const current = readChildTrial();
       if (current?.phase !== "trial" && code !== null && code > 0 && code === usageExitCode) process.exit(code);
       if (exitCode === 78 && current?.phase === "trial") rollback(current, "new build refused the configuration (exit 78)");

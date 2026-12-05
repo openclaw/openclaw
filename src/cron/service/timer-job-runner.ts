@@ -47,6 +47,7 @@ import { resolveDeliveryState } from "./timer-trigger.js";
 
 type CronRunTimeout = { timeoutMs: number; reason: string };
 type CronCoreRunOptions = {
+  manualRun?: boolean;
   migrationPending?: boolean;
   idleAdmission?: CronIdleAdmissionSource;
   runId?: string;
@@ -396,6 +397,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
     const executionIdentity = opts?.executionIdentity;
     const providerRunSlot = opts?.providerRunSlot;
     const coreOptions: ExecuteJobCoreOptions = {
+      manualRun: opts?.manualRun,
       migrationPending: opts?.migrationPending,
       idleAdmission: opts?.idleAdmission,
       deliveryAttemptFence,

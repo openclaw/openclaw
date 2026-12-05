@@ -7,10 +7,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -32,9 +33,6 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
-import java.util.concurrent.Executor
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProviderAuthControllerTest {
@@ -95,18 +93,21 @@ class ProviderAuthControllerTest {
     }
 
   @Test
-  fun cancellingAfterBindReleasesThePortBeforeTheCallerResumes() {
-    val address = InetAddress.getByName("127.0.0.1")
-    val port = ServerSocket(0, 1, address).use { it.localPort }
-    val callbacks = LinkedBlockingQueue<Runnable>()
-    val caller = Executor { callbacks.add(it) }.asCoroutineDispatcher()
-    val binding = CoroutineScope(caller).launch(start = CoroutineStart.UNDISPATCHED) { bindLoopbackRedirect(port)?.close() }
-    val resume = requireNotNull(callbacks.poll(30, TimeUnit.SECONDS))
-    binding.cancel()
-    resume.run()
-    assertTrue(binding.isCompleted)
-    ServerSocket(port, 1, address).close()
-  }
+  fun cancellingAfterBindReleasesThePortBeforeTheCallerResumes() =
+    runBlocking {
+      val address = InetAddress.getByName("127.0.0.1")
+      val port = ServerSocket(0, 1, address).use { it.localPort }
+      val io = StandardTestDispatcher()
+      val binding =
+        launch(start = CoroutineStart.UNDISPATCHED) {
+          bindLoopbackRedirect(port, io).use { error("Cancelled bind returned to its caller") }
+        }
+
+      io.scheduler.runCurrent()
+      Socket(address, port).close()
+      binding.cancelAndJoin()
+      ServerSocket(port, 1, address).close()
+    }
 
   @Test
   fun googleDenialReturnsToTheAppWithoutAnnouncingSuccess() =

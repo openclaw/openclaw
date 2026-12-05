@@ -188,6 +188,7 @@ export function prepareSessionSharing(
     accessForTarget,
     invitedAccessCeiling: policy?.sessions.maxInvitedAccess,
     invitedTools: resolveParticipationTools(policy?.sessions),
+    usesDefaultInvitedTools: policy?.sessions.invitedTools === undefined,
     invitedPermission: policy?.sessions.invitedPermission ?? "workspace",
     authorizeRun: (target: SessionSharingTarget, participation = false) =>
       authorizeSessionAgentRun(

@@ -1,9 +1,12 @@
-import type { SessionEventTarget } from "../../auto-reply/reply/session-event-contract.js";
 /** Manual cron wake helper for queueing system events into sessions. */
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isSubagentSessionKey, normalizeOptionalAgentId } from "../../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
-import { canCronScheduleReachActiveHours } from "../active-hours.js";
+import {
+  canCronScheduleReachActiveHours,
+  firstCronActiveTimeInRange,
+  isCronWithinActiveHours,
+} from "../active-hours.js";
 import { isCronJobActive } from "../active-jobs.js";
 import { CronAgentSelectionRequiredError } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -25,7 +28,7 @@ import {
 import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
 import type { CronServiceState } from "./state.js";
 
-function resolveDeferredReceiverRunAt(
+export function resolveDeferredReceiverRunAt(
   job: CronJob,
   nowMs: number,
   userTimezone?: string,
@@ -120,24 +123,8 @@ export async function enqueueCronNotification(
 /** The v4 wake adapter targets ordinary immediate or explicitly scheduled session work. */
 export async function wake(
   state: CronServiceState,
-  opts: {
-    mode: "now" | "next-heartbeat";
-    expectedTarget?: SessionEventTarget;
-    createIfMissing?: true;
-    commitGuard?: () => void;
+  opts: Parameters<CronServiceContract["wake"]>[0] & {
     coalescing?: { onOutcome: (outcome: "queued" | "coalesced") => void };
-    text: string;
-    /**
-     * Internal session key to enqueue the system event against. When omitted,
-     * the dep resolves the configured system-agent target — wakes from a non-main
-     * session would otherwise route to the wrong place. Callers wiring an
-     * agent-tool `wake` should thread the resolved session key (e.g. from
-     * `cron-tool`'s `resolveInternalSessionKey`) so the event lands on the
-     * originating conversation lane.
-     */
-    sessionKey?: string;
-    /** The agent that owns the targeted conversation, independent of the ambient default. */
-    agentId?: string;
   },
 ): ReturnType<CronServiceContract["wake"]> {
   opts.commitGuard?.();
@@ -177,6 +164,16 @@ export async function wake(
       } as const;
     }
     opts.commitGuard?.();
+    if (opts.captureImmediateTarget) {
+      const target = state.deps.resolveSessionEventTarget?.({ sessionKey, agentId });
+      if (!target?.agentId || !target.sessionKey) {
+        throw new Error("Session event has no configured destination");
+      }
+      enqueueOpts.expectedTarget = await opts.captureImmediateTarget(
+        target.agentId,
+        target.sessionKey,
+      );
+    }
     const pending = state.deps.enqueueSessionEvent(text, enqueueOpts);
     return pending
       ? pending.then((result) =>
@@ -205,7 +202,15 @@ export async function wake(
   }
   const nowMs = state.deps.nowMs();
   const userTimezone = state.deps.resolveUserTimezone?.();
-  let receiver: { job: CronJob; runAtMs: number } | undefined;
+  type Receiver = { job: CronJob; runAtMs: number };
+  const earlierThan = (a: Receiver, b: Receiver | undefined) =>
+    !b || a.runAtMs < b.runAtMs || (a.runAtMs === b.runAtMs && a.job.id < b.job.id);
+  let receiver: Receiver | undefined;
+  let inWindow: Receiver | undefined;
+  const waiting = new Map<string, Receiver>();
+  let confirmed: Receiver | undefined;
+  let confirmedAtMs = Infinity;
+  let nextChanceMs = Infinity;
   for (const candidate of state.store?.jobs ?? []) {
     const runAtMs = resolveDeferredReceiverRunAt(candidate, nowMs, userTimezone);
     if (
@@ -224,14 +229,74 @@ export async function wake(
         ? candidate.sessionTarget.slice(8)
         : undefined,
     });
+    if (jobTarget?.agentId !== target.agentId || jobTarget.sessionKey !== target.sessionKey) {
+      continue;
+    }
+    const slot = { job: candidate, runAtMs };
+    if (earlierThan(slot, receiver)) {
+      receiver = slot;
+    }
+    const pendingMs = Math.max(nowMs, runAtMs);
+    const active = candidate.activeHours;
+    let opportunity = runAtMs;
+    if (!active || isCronWithinActiveHours(active, pendingMs, userTimezone)) {
+      if (earlierThan(slot, inWindow)) {
+        inWindow = slot;
+      }
+    } else if (candidate.schedule.kind === "at") {
+      const key = `${active.timezone ?? "user"}/${active.start}/${active.end}`;
+      if (earlierThan(slot, waiting.get(key))) {
+        waiting.set(key, slot);
+      }
+      nextChanceMs = Math.min(nextChanceMs, runAtMs);
+      continue;
+    } else {
+      if (candidate.schedule.kind !== "cron") {
+        // An interval's next run depends on when its pending slot settles.
+        nextChanceMs = Math.min(nextChanceMs, runAtMs);
+        continue;
+      }
+      const next = computeJobNextRunAtMs(candidate, pendingMs);
+      nextChanceMs = Math.min(nextChanceMs, next ?? Infinity);
+      if (
+        next === undefined ||
+        next > confirmedAtMs ||
+        !isCronWithinActiveHours(active, next, userTimezone)
+      ) {
+        continue;
+      }
+      opportunity = next;
+    }
     if (
-      jobTarget?.agentId === target.agentId &&
-      jobTarget.sessionKey === target.sessionKey &&
-      (!receiver ||
-        runAtMs < receiver.runAtMs ||
-        (runAtMs === receiver.runAtMs && candidate.id < receiver.job.id))
+      opportunity < confirmedAtMs ||
+      (opportunity === confirmedAtMs && earlierThan(slot, confirmed))
     ) {
-      receiver = { job: candidate, runAtMs };
+      confirmed = slot;
+      confirmedAtMs = opportunity;
+    }
+  }
+  if (inWindow && inWindow.runAtMs < nextChanceMs) {
+    receiver = inWindow;
+  } else if (
+    inWindow &&
+    confirmed &&
+    receiver?.job.schedule.kind === "at" &&
+    receiver !== inWindow
+  ) {
+    // Replace a waiting one-shot only with a known earlier delivery opportunity.
+    receiver = confirmed;
+    // The earliest pending one-shot in each identical window opens first or ties.
+    for (const slot of waiting.values()) {
+      const opening = firstCronActiveTimeInRange(
+        slot.job.activeHours,
+        Math.max(nowMs, slot.runAtMs),
+        confirmedAtMs,
+        userTimezone,
+      );
+      if (opening !== undefined && (opening < confirmedAtMs || earlierThan(slot, receiver))) {
+        receiver = slot;
+        confirmedAtMs = opening;
+      }
     }
   }
   if (!state.deps.cronEnabled || state.stopped || !receiver || !state.deps.deferSessionEvent) {

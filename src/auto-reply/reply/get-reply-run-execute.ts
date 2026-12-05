@@ -56,13 +56,16 @@ import {
 } from "./get-reply-run-helpers.js";
 import { prepareQueuedOriginDelivery } from "./get-reply-run-queue.js";
 import {
+  bindQueuedPersonalCronEditor,
   createReplyCronAuthorityFactory,
+  resolveReplyPersonalCronProfileId,
   logReplyCronOwnerWithoutAuthority,
 } from "./get-reply-run.cron-requester.js";
 import { hasInboundAudio } from "./inbound-media.js";
 import { normalizeMessageTimestampMs } from "./message-timestamp.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
+import { readReplySourceInput } from "./reply-source-binding.js";
 import { resolveReplySteeringIntent } from "./reply-steering-intent.js";
 import { resolveReplyToMode } from "./reply-threading.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority-inbound.js";
@@ -208,12 +211,16 @@ export async function executePreparedReplyRun(
     provider: ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider,
   });
   const inputProvenance = ctx.InputProvenance ?? sessionCtx.InputProvenance;
+  const personalProfileId = opts?.scheduledAutomation
+    ? undefined
+    : resolveReplyPersonalCronProfileId(ctx, opts?.operatorAuthority);
   const freshChannelCronAuthorityTurn = isFreshChannelCronAuthorityTurn({
     messageProvider,
     senderId: sessionCtx.SenderId,
+    scheduledAutomation: Boolean(opts?.scheduledAutomation),
     isRoomEvent,
     inputProvenance,
-    spawnedBy: preparedSessionState.sessionEntry?.spawnedBy,
+    spawnedBy: personalProfileId ? undefined : preparedSessionState.sessionEntry?.spawnedBy,
     suppressNextUserMessagePersistence: opts?.suppressNextUserMessagePersistence,
   });
   if (freshChannelCronAuthorityTurn && sessionKey) {
@@ -383,7 +390,10 @@ export async function executePreparedReplyRun(
         })
       : undefined);
   if (userTurnTranscriptRecorder) {
-    await opts?.internalEventExecution?.prepareInput?.(userTurnTranscriptRecorder);
+    await opts?.internalEventExecution?.prepareInput?.(
+      userTurnTranscriptRecorder,
+      readReplySourceInput(opts)?.abortSignal,
+    );
   }
   const replyPolicyChannel =
     (replyRoute.channel as OriginatingChannelType | undefined) ??
@@ -407,13 +417,15 @@ export async function executePreparedReplyRun(
   const channelOwnerAuthority = getCommandOwnerAuthority(ctx);
   const { senderIsOwner } = command;
   const authorityRunId =
-    freshChannelCronAuthorityTurn && command.senderIsOwner
+    freshChannelCronAuthorityTurn && (command.senderIsOwner || personalProfileId)
       ? (opts?.runId ?? crypto.randomUUID())
       : undefined;
   const inheritedCronCreatorAuthorityCapability = opts?.cronCreatorAuthorityCapability;
   const createChannelCronAuthority =
     !inheritedCronCreatorAuthorityCapability && freshChannelCronAuthorityTurn && messageProvider
       ? createReplyCronAuthorityFactory(sessionCtx, {
+          personalProfileId,
+          creationSession: preparedSessionState.sessionEntry,
           channel: messageProvider,
           senderId: sessionCtx.SenderId,
           accountId: ctx.AccountId ?? sessionCtx.AccountId,
@@ -431,6 +443,14 @@ export async function executePreparedReplyRun(
   const followupRun = {
     disableCollectBatching: Boolean(opts?.operatorAuthority?.participationCeiling),
     createChannelCronAuthority,
+    createPersonalCronEditor: bindQueuedPersonalCronEditor(
+      !isRoomEvent &&
+        !inputProvenance &&
+        !opts?.scheduledAutomation &&
+        !opts?.suppressNextUserMessagePersistence
+        ? (inheritedCronCreatorAuthorityCapability?.personalProfileId ?? personalProfileId)
+        : undefined,
+    ),
     prompt: queuedBody,
     readAdmissionConfig,
     sourceTurnId: resolveReplySourceTurnId({

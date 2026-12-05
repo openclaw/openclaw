@@ -8,9 +8,11 @@ import {
 } from "../gateway/auth-rate-limit.js";
 import { resolveRequestClientIpFromHeaders } from "../gateway/net.js";
 import { GatewayScheduler } from "../infra/gateway-scheduler.js";
-import { getWebhookLegacyListener } from "../plugins/http-legacy-listener.js";
+import {
+  getPluginHttpRequestClientIp,
+  getWebhookLegacyListener,
+} from "../plugins/http-legacy-listener.js";
 import { getBoundLegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
-import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 
 export { getWebhookLegacyListener };
 
@@ -65,9 +67,8 @@ export function resolveRequestClientIp(
 ): string | undefined {
   // Legacy ports keep the channel's proxy policy; the Gateway port uses validated attribution.
   return (
-    (!req || !getWebhookLegacyListener(req)
-      ? getPluginRuntimeGatewayRequestScope()?.client?.clientIp
-      : undefined) ?? resolveRequestClientIpFromHeaders(req, trustedProxies, allowRealIpFallback)
+    (req && !getWebhookLegacyListener(req) ? getPluginHttpRequestClientIp(req) : undefined) ??
+    resolveRequestClientIpFromHeaders(req, trustedProxies, allowRealIpFallback)
   );
 }
 export function createAuthRateLimiter(config?: RateLimitConfig): AuthRateLimiter & {

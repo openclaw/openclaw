@@ -400,6 +400,7 @@ describe("web_fetch", () => {
 
   it.each([
     ["download", "application/pdf", "%PDF-1.6"],
+    ["report.csv", "application/vnd.ms-excel", "\x09\x04\x06\x00"],
     ["report.docx?download=1", "application/octet-stream", "PK\x03\x04"],
     [
       "asset-id",
@@ -416,6 +417,32 @@ describe("web_fetch", () => {
     expect((await execute(tool, path)).details).toMatchObject({
       text: expect.stringContaining("Quarterly revenue: 42"),
     });
+  });
+
+  it("reads a document whose redirect drops the filename", async () => {
+    const server = createServer((request, response) => {
+      if (request.url === "/report.pdf") {
+        response.writeHead(302, { location: "/download/42" });
+        response.end();
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/octet-stream" });
+      response.end("%PDF-1.6");
+    });
+    try {
+      const url = `${await listenLoopback(server)}/report.pdf`;
+      const tool = fallbackTool({
+        cacheTtlMinutes: 0,
+        ssrfPolicy: { allowedHostnames: ["127.0.0.1"] },
+      })!;
+      await expect(tool.execute("missing-provider", { url })).rejects.toThrow(/document/i);
+      setProvider(async () => ({ text: "Quarterly revenue: 42" }));
+      expect((await tool.execute("read-document", { url })).details).toMatchObject({
+        text: expect.stringContaining("Quarterly revenue: 42"),
+      });
+    } finally {
+      await closeHttpServer(server);
+    }
   });
 
   it("does not pass operator request headers to provider fallbacks", async () => {
@@ -651,6 +678,17 @@ describe("web_fetch", () => {
       vi.spyOn(webGuardedFetch, "fetchWithWebToolsNetworkGuard").mockImplementation(
         fetchWithWebToolsNetworkGuardMock,
       );
+    });
+
+    it("returns CSV rows when the server labels the download as Excel", async () => {
+      const csv = "region,revenue\nNorth,42";
+      mockHttpResponse(csv, {
+        headers: {
+          "content-type": "application/vnd.ms-excel",
+          "content-disposition": 'attachment; filename="report.csv"',
+        },
+      });
+      expect((await fetchContract("download")).text).toContain(csv);
     });
 
     it("preserves literal HTML text in HTTP failure diagnostics", async () => {

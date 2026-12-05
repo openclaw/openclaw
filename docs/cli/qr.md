@@ -123,10 +123,14 @@ When no CLI auth override is passed, local gateway auth SecretRefs resolve as fo
 
 ## Auth resolution (`--remote`)
 
-If effectively active remote credentials are configured as SecretRefs and neither `--token` nor `--password` is passed, the command resolves them from the active gateway snapshot. If the gateway is unavailable, the command fails fast.
+When `gateway.remote.url` is configured, `--remote` asks that Gateway to issue the setup code. The CLI must be authorized to administer it. `--url` and `--public-url` change the address printed for the phone, not where the CLI sends its credentials. If the remote Gateway refuses the request or is offline, no setup code is printed.
+
+For a configured remote Gateway, the CLI uses `--token` or `--password`, or resolves the `gateway.remote` credentials from its own configuration. It does not send the local Gateway’s credentials to the remote address.
+
+When there is no configured remote URL, the existing Tailscale Serve/Funnel flow resolves active remote SecretRefs from the active Gateway snapshot.
 
 <Note>
-This command path requires a gateway that supports the `secrets.resolve` RPC method. Older gateways return an unknown-method error.
+The configured remote Gateway must support `device.pair.setupCode`. Snapshot-based SecretRef resolution requires `secrets.resolve`.
 </Note>
 
 ## Related

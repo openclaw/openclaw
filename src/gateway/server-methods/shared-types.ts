@@ -211,6 +211,7 @@ type GatewayKernelContext = {
   isConfigReloadSettled: () => boolean;
   /** Prepared listener certificate pin; undefined when Gateway TLS is disabled. */
   gatewayTlsFingerprint?: string;
+  getTlsRenewalValidFrom?: () => string | undefined;
   sessionCompanion?: import("../session-companion.js").SessionCompanionService;
   sessionObserver?: SessionObserverService;
   sessionActivitySummaries?: import("../session-activity-summaries.js").SessionActivitySummaryService;
@@ -705,6 +706,8 @@ export type GatewayBroadcastOpts = {
   dropIfSlow?: boolean;
   /** Omit a redundant projection for clients that advertise this capability. */
   excludeClientCapability?: GatewayClientCap;
+  /** Connections receiving a separate private projection of this publication. */
+  excludeConnIds?: ReadonlySet<string>;
   /** Canonical subscription keys for session-scoped delivery. */
   sessionKeys?: readonly string[];
   /** Producer-resolved exact subscription keys for traffic attribution; never changes recipients. */
@@ -715,6 +718,8 @@ export type GatewayBroadcastOpts = {
   sessionSubscriptionVerified?: boolean;
   /** Question owner authorizes ordinary own-run recipients without a broad question grant. */
   questionRecipient?: (client: GatewayClient) => boolean;
+  /** Presentation only, after the worker question's recipient check. */
+  questionRequesterSessionKey?: (client: GatewayClient) => string | null | undefined;
   /** Host-only exact live exec binding; does not replace session disclosure checks. */
   participationApprovalRecipient?: (client: GatewayClient) => boolean;
   stateVersion?: GatewayBroadcastStateVersion;
@@ -790,6 +795,7 @@ export type VisibleActiveSessionRunSelection = Omit<SessionRuntimeScope, "storeP
   defaultAgentId?: string;
 };
 
-export type VisibleActiveSessionRunProjector = (
-  params: Omit<VisibleActiveSessionRunSelection, "physicalPaths">,
-) => VisibleActiveSessionRunState;
+export type VisibleActiveSessionRunProjector = {
+  (params: Omit<VisibleActiveSessionRunSelection, "physicalPaths">): VisibleActiveSessionRunState;
+  candidateSessionIdsOrKeys?: () => ReadonlySet<string>;
+};

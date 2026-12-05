@@ -272,10 +272,9 @@ it.each(scenarios)(
     }
     const registered = createDeferred<HttpRoute>();
     boundary.onRoute = registered.resolve;
-    const monitor = plugin.gateway.startAccount({
-      ...createStartAccountContext({ account, cfg, abortSignal: abort.signal }),
-      channelRuntime: runtime.channel,
-    });
+    const monitor = plugin.gateway.startAccount(
+      createStartAccountContext({ account, cfg, abortSignal: abort.signal }),
+    );
     try {
       const route = await Promise.race([
         registered.promise,

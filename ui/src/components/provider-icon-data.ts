@@ -48,6 +48,7 @@ const PROVIDER_ICON_NAMES = new Set([
   "litellm",
   "llama",
   "llamacpp",
+  "llmman",
   "llmproxy",
   "lmstudio",
   "longcat",

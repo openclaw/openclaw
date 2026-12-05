@@ -617,7 +617,10 @@ reads. Transfer capabilities keep their separate authority and lifetime checks.
 Attachment reads remain available during unrelated
 metadata commits only when the worker proves that the complete attachment record
 is unchanged, including the activity timestamp used by idle-cleanup guards.
-Replacement, closure, and activity changes retain their publication fence.
+Replacement and closure retain their publication fence. Binding-only attachment
+reads can continue during the activity-touch command, which changes no ownership
+fields. Timestamp-sensitive reads retain the activity fence for idle cleanup.
+Activity recording warns on persistence failure without failing an authorized request.
 List and keyed inventory reads use the projection.
 
 Bound worker execution identities and delegated approval checks prepare selected placement

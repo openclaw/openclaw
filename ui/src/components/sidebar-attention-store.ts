@@ -19,11 +19,13 @@ import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
 import { loadModelAuthStatus, nextModelAuthStatusRefreshAt } from "../lib/model-auth.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import {
+  automationResultSignature,
   deferredCronFailurePrefix,
   dismissSidebarAttention,
   hasDeferredCronFailure,
   isSidebarAttentionDismissed,
   loadDismissals,
+  markAutomationResultRead,
   reconcileSidebarAttentionDismissals,
   resolveSidebarAttentionKey,
   type SidebarAttentionDismissals,
@@ -181,6 +183,21 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
 
   get hasFailedAutomation(): boolean {
     return this.#failedCronJobIds.size > 0;
+  }
+
+  isAutomationResultRead(jobId: string, atMs: number): boolean {
+    return isSidebarAttentionDismissed(this.#dismissed, {
+      kind: "automationResult",
+      signature: automationResultSignature(jobId, atMs),
+    });
+  }
+
+  markAutomationResultRead(jobId: string, atMs: number): void {
+    if (this.isAutomationResultRead(jobId, atMs)) {
+      return;
+    }
+    this.#dismissed = markAutomationResultRead(this.#dismissalKey, jobId, atMs);
+    this.onChange();
   }
 
   #owner(): SidebarAttentionOwner {

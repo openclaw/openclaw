@@ -6,6 +6,7 @@ import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { recordCliGatewayRunFailure } from "../cli/failure-output.js";
+import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
 import {
   assertGlobalUpdateOwner,
   requestUpdateDowngradeConfirmation,
@@ -109,6 +110,8 @@ export type ReleaseUpdateOptions = {
   restart: boolean;
   /** The installation the update command admitted. */
   runningRoot: string;
+  /** The invoking operator's environment, before selecting the managed service's state. */
+  operatorEnv?: NodeJS.ProcessEnv;
   /** Requested with --channel; persisted before the update. */
   channel?: UpdateChannel;
   /** The saved `update.channel`, used when nothing was requested. */
@@ -436,6 +439,44 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     const summary = renderUpdateRunSummary(record);
     if (record.status === "failed" || record.status === "rolled-back") {
       defaultRuntime.error(summary);
+      if (
+        !followedActivation &&
+        !opts.yes &&
+        isTerminalInteractive() &&
+        process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1"
+      ) {
+        const { runInteractiveUpdateFailureAction } =
+          await import("../cli/update-cli/update-command-report.js");
+        const action = await runInteractiveUpdateFailureAction({
+          run: record,
+          env: process.env,
+          runtime: defaultRuntime,
+          rollbackCompleted: record.status === "rolled-back",
+        });
+        if (action === "triage") {
+          const { prepareUpdateFailureTriage } = await import("../infra/update-triage.js");
+          const diagnose = await prepareUpdateFailureTriage({
+            mode: "interactive",
+            runtime: defaultRuntime,
+            operatorEnv: opts.operatorEnv,
+          });
+          await diagnose({
+            target: { root: opts.runningRoot, env: process.env },
+            failure: {
+              error: summary,
+              result: {
+                runId: record.runId,
+                status: "error",
+                mode: record.target.kind === "git" ? "git" : "unknown",
+                reason: record.reason ?? undefined,
+                before: record.before,
+                target: record.target,
+                steps: [],
+              },
+            },
+          });
+        }
+      }
     } else {
       defaultRuntime.log(summary);
     }
@@ -543,7 +584,7 @@ async function requestGatewayUpdate(
           );
         }
       },
-      timeoutMs: 30_000,
+      timeoutMs: requireUpdateBudget(requestDeadline),
     });
     if (!response.runId) {
       if (opts.channel && !consentRetry) {
@@ -556,6 +597,9 @@ async function requestGatewayUpdate(
     }
     return { runId: response.runId, supportsConsent, connection };
   } catch (error) {
+    if (isGatewayTransportError(error) && error.requestDispatched === true) {
+      throw new Error(UPDATE_TIMEOUT_MESSAGE, { cause: error });
+    }
     if (
       !consentRetry &&
       (isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error))

@@ -2200,7 +2200,7 @@ EOF
       node_binary_has_safe_sqlite() { return 0; }
       node() { printf 'v%s\\n' "$fixture_version"; }
       npm() {
-        [[ "$*" == 'view openclaw@extended-stable engines.node --fetch-timeout=5000 --fetch-retries=0' ]] || exit 91
+        [[ "$*" == 'view openclaw@extended-stable engines.node --fetch-timeout=5000 --fetch-retries=0 --global --no-json' ]] || exit 91
         [[ -n "$fixture_engine" ]] || return 1
         printf '%s\\n' "$fixture_engine"
       }
@@ -2458,7 +2458,7 @@ EOF
       printf 'fund=false\\n' > "$HOME/.npmrc"
       npm() {
         case "$*" in
-          'config get prefix') printf '%s' "$HOME/missing-system-prefix" ;;
+          'config get prefix --global') printf '%s' "$HOME/missing-system-prefix" ;;
           'config set prefix'*) printf 'prefix=%s\\n' "$4" >> "$HOME/.npmrc" ;;
           *) return 1 ;;
         esac
@@ -3117,23 +3117,25 @@ EOF
     expect(result.stdout).toContain(`Run: ${quotedBin} gateway status --deep`);
   });
 
-  it.runIf(process.platform === "linux")(
-    "refreshes an inactive service without starting it",
-    () => {
+  it.runIf(process.platform === "linux").each([true, false])(
+    "keeps an inactive service offline (CLI supports offline refresh: %s)",
+    (canStage) => {
       const result = runInstallShell(`
       source "${SCRIPT_PATH}"
       OPENCLAW_BIN=fixture_claw
       fixture_claw() {
         case "$*" in
           'daemon status --json') echo '{"service":{"loaded":true,"runtime":{"state":"inactive"}},"gateway":{"port":28789,"portSource":"service args"}}' ;;
-          'gateway install --force --stage-only --port 28789') touch "$HOME/refreshed" ;;
+          'gateway install --stage-only --update-executor check') return ${canStage ? 0 : 1} ;;
+          'gateway install --force --stage-only --port 28789') ${canStage ? 'touch "$HOME/refreshed"' : "return 1"} ;;
           'gateway install '*) touch "$HOME/started" ;;
         esac
       }
       refresh_gateway_service_if_loaded
-      [[ -e "$HOME/refreshed" && ! -e "$HOME/started" ]]
+      [[ ${canStage ? "-e" : "! -e"} "$HOME/refreshed" && ! -e "$HOME/started" ]]
     `);
       expect(result.status, result.stderr || result.stdout).toBe(0);
+      expect(result.stdout + result.stderr).not.toContain("Could not refresh");
     },
   );
 
@@ -3317,7 +3319,7 @@ EOF
           "#!/bin/sh",
           'printf "%s\\n" "$*" >> "$NPM_TEST_LOG"',
           'case "$*" in',
-          '  "config get prefix"|"prefix -g") printf "%s\\n" "$NPM_TEST_PREFIX" ;;',
+          '  "config get prefix --global"|"prefix -g") printf "%s\\n" "$NPM_TEST_PREFIX" ;;',
           "  *) exit 97 ;;",
           "esac",
           "",
@@ -3352,7 +3354,7 @@ EOF
       expect(result.stdout).not.toContain("PATH updated in");
       expect(result.stdout).not.toContain("New terminals pick this up automatically");
       expect(readFileSync(npmLog, "utf8").trim().split("\n")).toEqual([
-        "config get prefix",
+        "config get prefix --global",
         "prefix -g",
         "prefix -g",
       ]);
@@ -3456,6 +3458,36 @@ EOF
     expect(result.stdout).toContain("Fish: set -gx PATH ");
     expect(result.stdout).not.toContain("For this shell, run:");
     expect(result.stdout).not.toContain("source ");
+  });
+
+  it.each([
+    "9.9.9-beta.1.tgz",
+    "9.9.9-beta.1.TAR",
+    "9.9.9+build.tar.gz",
+    "./payload.tgz",
+    "https://registry.example/payload.tgz",
+    "undefined",
+  ])("does not promote registry answer %s to a source target", (answer) => {
+    const result = runInstallShell(
+      `
+      source "${SCRIPT_PATH}"
+      npm() { [[ "$1" == view ]] || return 1; printf '%s\\n' "$fixture_answer"; }
+      fixture_answer=2026.5.12-beta.3+build.1
+      printf 'published=%s\\n' "$(resolve_beta_version)"
+      fixture_answer="$FIXTURE_ANSWER"
+      if resolve_beta_version; then exit 92; fi
+      OPENCLAW_VERSION=beta
+      printf 'ref=%s\\n' "$(resolve_git_openclaw_ref)"
+      printf 'explicit=%s\\n' "$(resolve_package_install_spec openclaw "$FIXTURE_ANSWER")"
+    `,
+      { FIXTURE_ANSWER: answer },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("published=2026.5.12-beta.3+build.1\n");
+    expect(result.stdout).toContain("ref=beta\n");
+    if (answer !== "undefined") {
+      expect(result.stdout).toContain(`explicit=${answer}\n`);
+    }
   });
 
   it("resolves requested git install versions to checkout refs", () => {

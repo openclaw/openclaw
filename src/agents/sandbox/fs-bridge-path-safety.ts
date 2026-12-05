@@ -3,7 +3,7 @@ import path from "node:path";
 import type { PathAliasPolicy } from "@openclaw/fs-safe/advanced";
 import { openRootFile, type RootFileOpenResult } from "../../infra/boundary-file-read.js";
 import { FsSafeError } from "../../infra/fs-safe.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "../../infra/path-existence.js";
+import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import type { SandboxFsMount } from "./fs-bridge.types.js";
 import { resolveSandboxFsMount, type SandboxResolvedFsPath } from "./fs-paths.js";
@@ -19,6 +19,12 @@ import {
 } from "./path-utils.js";
 
 type BoundaryAllowedType = "file" | "directory" | "file-or-directory";
+
+export function closeSandboxFileDescriptor(fd: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    fs.close(fd, (error) => (error ? reject(error) : resolve()));
+  });
+}
 
 function sandboxBoundaryError(action: string, containerPath: string, error: unknown): Error {
   if (error instanceof Error && !(error instanceof FsSafeError && error.code === "not-file")) {
@@ -102,7 +108,7 @@ export class SandboxFsPathGuard {
     // its descriptor/type checks still reject swaps after this observation.
     const allowedType =
       options.allowedType === "file-or-directory"
-        ? this.pathIsExistingDirectory(target.hostPath)
+        ? (await this.pathIsExistingDirectory(target.hostPath))
           ? "directory"
           : "file"
         : options.allowedType;
@@ -125,7 +131,7 @@ export class SandboxFsPathGuard {
       signal,
       allowedType:
         allowedType === "file-or-directory"
-          ? this.pathIsExistingDirectory(resolved.target.hostPath)
+          ? (await this.pathIsExistingDirectory(resolved.target.hostPath))
             ? "directory"
             : "file"
           : allowedType,
@@ -147,7 +153,7 @@ export class SandboxFsPathGuard {
         );
       }
     } catch (error) {
-      fs.closeSync(opened.fd);
+      await closeSandboxFileDescriptor(opened.fd);
       throw error;
     }
     return { ...opened, containerPath: resolved.target.containerPath };
@@ -200,7 +206,7 @@ export class SandboxFsPathGuard {
     const resolved = await this.resolveCanonicalReadTarget(target, "authorize file reads", signal);
     return this.policyPathForCanonicalHostIdentity(
       resolved.target,
-      resolveIdentityPathViaExistingAncestorSync(resolved.canonicalHostPath),
+      await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath),
     );
   }
 
@@ -267,13 +273,13 @@ export class SandboxFsPathGuard {
         const canFallbackToDirectoryStat =
           guarded.reason === "io" &&
           options.allowedType === "directory" &&
-          this.pathIsExistingDirectory(target.hostPath);
+          (await this.pathIsExistingDirectory(target.hostPath));
         if (!canFallbackToDirectoryStat) {
           throw sandboxBoundaryError(options.action, target.containerPath, guarded.error);
         }
       }
     } else {
-      fs.closeSync(guarded.fd);
+      await closeSandboxFileDescriptor(guarded.fd);
     }
 
     const canonicalContainerPath = await this.resolveCanonicalContainerPath({
@@ -334,7 +340,7 @@ export class SandboxFsPathGuard {
     });
     if (options?.signal?.aborted) {
       if (opened.ok) {
-        fs.closeSync(opened.fd);
+        await closeSandboxFileDescriptor(opened.fd);
       }
       options.signal.throwIfAborted();
     }
@@ -457,9 +463,9 @@ export class SandboxFsPathGuard {
     };
   }
 
-  private pathIsExistingDirectory(hostPath: string): boolean {
+  private async pathIsExistingDirectory(hostPath: string): Promise<boolean> {
     try {
-      return fs.statSync(hostPath).isDirectory();
+      return (await fs.promises.stat(hostPath)).isDirectory();
     } catch {
       return false;
     }

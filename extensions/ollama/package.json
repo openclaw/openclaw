@@ -1,11 +1,11 @@
 {
   "name": "@openclaw/ollama-provider",
-  "version": "2026.12.2",
+  "version": "2026.12.3",
   "private": true,
   "description": "OpenClaw Ollama provider plugin",
   "type": "module",
   "dependencies": {
-    "typebox": "1.4.3"
+    "typebox": "1.4.5"
   },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"
