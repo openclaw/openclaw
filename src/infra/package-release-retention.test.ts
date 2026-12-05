@@ -71,7 +71,15 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
           repo,
           ...args,
         ],
-        { encoding: "utf8" },
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_DIR: undefined,
+            GIT_COMMON_DIR: undefined,
+            GIT_WORK_TREE: undefined,
+          },
+        },
       );
     git("init", "--quiet");
     fs.writeFileSync(
@@ -151,9 +159,11 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     fs.writeFileSync(path.join(root("reused"), "replacement"), "must retain reused registration");
     const quarantineAlias = path.join(prefix, "releases", ".collecting-alias-deadbeef");
     fs.symlinkSync(path.dirname(outside), quarantineAlias);
-    git("worktree", "add", "--quiet", "--detach", root("raced"), "HEAD");
+    const racedRepo = path.join(dir, "raced-repo");
+    git("init", "--quiet", racedRepo);
+    git("-C", racedRepo, "commit", "--quiet", "--allow-empty", "-m", "fixture");
+    git("-C", racedRepo, "worktree", "add", "--quiet", "--detach", root("raced"), "HEAD");
     const racedAdmin = git("-C", root("raced"), "rev-parse", "--absolute-git-dir").trim();
-    const movedCheckout = path.join(dir, "moved-checkout");
     // Retire after the other adds so this recovery case still names absent administration.
     git("worktree", "remove", "--", root("retired"));
     const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
@@ -161,14 +171,20 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
       fs.utimesSync(releasePrefix(id), past, past);
     }
 
-    let moved = false;
+    let replaced = false;
     const lstat = fsPromises.lstat;
     const statSpy = vi.spyOn(fsPromises, "lstat").mockImplementation(async (...args) => {
       const observed = await lstat(...args);
-      if (!moved && args[0] === racedAdmin && args[1]?.bigint) {
-        // Move the real checkout after ownership inspection, before the collector locks it.
-        git("worktree", "move", root("raced"), movedCheckout);
-        moved = true;
+      if (!replaced && args[0] === racedAdmin && !args[1]) {
+        // Reuse the registration at the same path between inspection and lock acquisition.
+        git("-C", racedRepo, "worktree", "remove", "--", root("raced"));
+        git("-C", racedRepo, "worktree", "add", "--quiet", "--detach", root("raced"), "HEAD");
+        expect(git("-C", root("raced"), "rev-parse", "--absolute-git-dir").trim()).toBe(racedAdmin);
+        fs.writeFileSync(
+          path.join(root("raced"), "replacement"),
+          "must retain inspected successor",
+        );
+        replaced = true;
       }
       return observed;
     });
@@ -183,7 +199,7 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     ).finally(() => {
       statSpy.mockRestore();
     });
-    expect(moved).toBe(true);
+    expect(replaced).toBe(true);
     const registrations = git("worktree", "list", "--porcelain", "-z")
       .split("\0")
       .filter((field) => field.startsWith("worktree "))
@@ -195,8 +211,12 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     expect(fs.readFileSync(path.join(root("interrupted"), "replacement"), "utf8")).toBe(
       "must survive collection",
     );
-    expect(registrations).toContain(movedCheckout);
+    expect(git("-C", racedRepo, "worktree", "list", "--porcelain")).toContain(root("raced"));
     expect(fs.existsSync(path.join(racedAdmin, "gitdir"))).toBe(true);
+    expect(fs.existsSync(path.join(racedAdmin, "locked"))).toBe(false);
+    expect(fs.readFileSync(path.join(root("raced"), "replacement"), "utf8")).toBe(
+      "must retain inspected successor",
+    );
     expect.soft(registrations).toContain(outside);
     expect(registrations.filter((rootPath) => rootPath === root("reused"))).toHaveLength(1);
     expect(fs.existsSync(reusedAdmin)).toBe(true);
