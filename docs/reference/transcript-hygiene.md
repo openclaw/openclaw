@@ -312,7 +312,7 @@ inter-session user turns that only have provenance metadata.
 
 **OpenAI / OpenAI Codex**
 
-- Image sanitization only.
+- Image sanitization and the global saved-argument bound above.
 - Drop orphaned reasoning signatures (standalone reasoning items without a
   following content block) for OpenAI Responses/Codex transcripts, and drop
   replayable OpenAI reasoning after a model route switch.
@@ -456,7 +456,7 @@ inter-session user turns that only have provenance metadata.
 
 **Everything else**
 
-- Image sanitization only.
+- Image sanitization and the global saved-argument bound above.
 
 ---
 
