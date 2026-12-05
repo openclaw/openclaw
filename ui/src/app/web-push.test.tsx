@@ -21,6 +21,8 @@ import { promptOnForegroundSend } from "./notifications-auto-prompt.test-support
 import { createWebPushCapability } from "./web-push.ts";
 
 const webProps = { connected: true, presentationRetired: () => new Promise<void>(() => {}) };
+const manageDeniedMessage =
+  "You need Gateway write access to manage browser notifications. Ask an admin for access.";
 
 const originalServiceWorkerDescriptor = Object.getOwnPropertyDescriptor(
   Navigator.prototype,
@@ -202,7 +204,7 @@ describe("web push Gateway reconciliation", () => {
         webPush: capability,
       });
       expect(requestPermission).not.toHaveBeenCalled();
-      await expect(capability.run({ kind: "enable" })).rejects.toThrow("Gateway access");
+      await expect(capability.run({ kind: "enable" })).rejects.toThrow(manageDeniedMessage);
       expect(requestPermission).not.toHaveBeenCalled();
       expect(request).not.toHaveBeenCalled();
       const { container } = mountSolid(() => (
@@ -379,8 +381,8 @@ describe("web push Gateway reconciliation", () => {
           scope: "device",
           preferences: { enabled: false, label: "" },
         }),
-      ).rejects.toThrow("Gateway access");
-      await expect(capability.run({ kind: "test" })).rejects.toThrow("Gateway access");
+      ).rejects.toThrow(manageDeniedMessage);
+      await expect(capability.run({ kind: "test" })).rejects.toThrow(manageDeniedMessage);
       expect(request).not.toHaveBeenCalled();
       harness.disconnect();
       expect(capability.snapshot).toMatchObject({
