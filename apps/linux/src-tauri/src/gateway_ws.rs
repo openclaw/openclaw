@@ -206,11 +206,18 @@ pub(crate) struct GatewayGeneration(u64);
 pub(crate) struct ChatHistoryPage {
     pub(crate) session_key: String,
     pub(crate) session_id: String,
+    pub(crate) session_info: Option<HistorySessionInfo>,
     pub(crate) messages: Vec<Value>,
     pub(crate) has_more: Option<bool>,
     pub(crate) offset: Option<u64>,
     pub(crate) next_offset: Option<u64>,
     pub(crate) total_messages: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HistorySessionInfo {
+    pub(crate) active_run_ids: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
