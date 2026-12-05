@@ -328,7 +328,10 @@ export function createSessionTranscriptActiveContextReader(
     const activeMetadata = selectActiveTranscriptMetadataRows(projection.database);
     // Stored facts classify superseded prompt checkpoints; rows without facts stay ordinary.
     // Restart markers are not checkpoints: they retire earlier prompt overrides.
-    const checkpointNavigation = sql.ref<string>("facts.dependency_navigation_json");
+    const checkpointNavigation =
+      /* kysely-allow-raw: fixed stored-facts navigation column joined by the metadata query. */ sql.ref<string>(
+        "facts.dependency_navigation_json",
+      );
     const checkpointField = (path: string) =>
       jsonPathValue(projection.database.db, checkpointNavigation, sql.lit(path));
     const promptCheckpoint = /* kysely-allow-raw: stored dependency navigation classifies checkpoints without payload reads. */ sql<
