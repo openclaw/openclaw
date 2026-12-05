@@ -1482,7 +1482,7 @@ const startupEnglish = {
       automationAttention: "Needs attention",
       automationPaused: "Paused",
     },
-    agentDatabaseWarming: "This agent is still starting. Retry in a moment.",
+    agentDatabaseWarming: "OpenClaw can’t finish this request yet. Try again shortly.",
     historyRequestTimedOut: "The request didn’t finish in time. Try again.",
     historySessionChanged:
       "The session changed while OpenClaw was connecting to live updates. Try again.",
