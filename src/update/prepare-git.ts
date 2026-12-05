@@ -11,7 +11,9 @@ import {
 import { hasPackageScript, readPackageVersion } from "../infra/package-json.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
+import { isFailedUpdateStep } from "../infra/update-run-step.js";
 import {
+  addGitCandidateWorktree,
   prepareCandidateCommandEnv,
   shouldInstallWithoutScriptsOnWindows,
 } from "../infra/update-runner-git-commands.js";
@@ -19,7 +21,6 @@ import { fetchGitUpdateTarget } from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { addGitCandidateWorktree } from "./target.js";
 
 export type PrepareResult =
   | { ok: true; releaseRoot: string; buildId?: string; version: string }
@@ -152,7 +153,15 @@ export async function prepareGit(params: {
         throw new Error(steps.at(-1)?.stderrTail || "Could not fetch the selected Git revision.");
       }
       reason = "worktree-failed";
-      await addGitCandidateWorktree(params.checkout, releaseRoot, params.sha, step);
+      const added = await addGitCandidateWorktree(
+        step,
+        "worktree",
+        params.checkout,
+        releaseRoot,
+        params.sha,
+      );
+      if (isFailedUpdateStep(added))
+        throw new Error(added.stderrTail || "Could not create the candidate Git worktree.");
     }
     const run = async (
       name: string,

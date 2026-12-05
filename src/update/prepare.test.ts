@@ -87,15 +87,15 @@ describe("Git prepared release iroh binding", () => {
 describe("release preparation", () => {
   it("keeps the repository HEAD recognizable as release-aware", async () => {
     const checkout = await fs.realpath(new URL("../../", import.meta.url));
-    expect(await targets.gitTargetSupportsReleaseUpdates(checkout, "HEAD", 30_000)).toBe(true);
+    expect(await targets.gitTargetSupportsReleaseUpdates({ checkout, sha: "HEAD" }, 30_000)).toBe(
+      true,
+    );
   });
 
   registerGitBuildContextTests();
 
   it("rejects a tracked pin after its upstream rewinds, but still accepts an explicit detached pin", async () => {
-    const { checkout, source } = await repository();
-    const remote = path.join(root, "remote.git");
-    const git = (...args: string[]) => exec("git", ["-C", source, ...args]);
+    const { checkout, remote, git } = await repository();
     await git("commit", "--allow-empty", "-m", "published then withdrawn");
     await git("push", remote, "HEAD:refs/heads/main");
     const upstreamSha = (await git("rev-parse", "HEAD")).stdout.trim();
@@ -117,24 +117,14 @@ describe("release preparation", () => {
   });
 
   it("distinguishes same-version dev releases across stable and main history", async () => {
-    const { checkout, sha } = await repository();
-    const git = (...args: string[]) =>
-      exec("git", [
-        "-C",
-        checkout,
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=fixture@example.invalid",
-        ...args,
-      ]);
+    const { source: checkout, sha, git } = await repository();
     const commit = async (parent: string, message: string) =>
       (await git("commit-tree", `${sha}^{tree}`, "-p", parent, "-m", message)).stdout.trim();
     const stable = await commit(sha, "stable");
     const main = await commit(sha, "main");
     const serving = { version: "2026.12.2", sha: stable, schemas: { state: 41, agent: 43 } };
     const forward = (revision: string, state: number, agent: number) =>
-      targets.isForwardDevSwitch(
+      targets.devSwitchRoute(
         {
           kind: "git",
           checkout,
@@ -146,16 +136,26 @@ describe("release preparation", () => {
         serving,
         5000,
       );
-    expect(await forward(main, 42, 45)).toBe(true);
-    expect(await forward(main, 41, 43)).toBe(false);
-    expect(await forward(main, 40, 45)).toBe(false);
-    expect(await forward(sha, 42, 45)).toBe(false);
-    expect(await forward(await commit(stable, "successor"), 41, 43)).toBe(true);
+    expect(await forward(main, 42, 45)).toBe("requires-trial");
+    expect(await forward(main, 41, 43)).toBe("in-place");
+    expect(await forward(main, 40, 45)).toBe("requires-trial");
+    expect(await forward(sha, 41, 43)).toBe("in-place");
+    expect(await forward(await commit(stable, "successor"), 41, 43)).toBe("prefers-trial");
   });
 
   describe("first package-to-dev switch", () => {
     const opts = { channel: "dev", yes: true, restart: false };
+    const schemas = { state: OPENCLAW_STATE_SCHEMA_VERSION, agent: OPENCLAW_AGENT_SCHEMA_VERSION };
+    let pkg: string;
     beforeEach(() => {
+      pkg = path.join(root, "package");
+      writeJsonFile(path.join(pkg, "package.json"), {
+        name: "openclaw",
+        version: VERSION,
+        openclaw: { schemaVersions: schemas },
+      });
+      vi.spyOn(updateShared, "resolveUpdateRoot").mockResolvedValue(pkg);
+      vi.stubEnv("OPENCLAW_GIT_DIR", path.join(root, "checkout"));
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
       openOpenClawStateDatabase({ env: process.env });
@@ -165,29 +165,69 @@ describe("release preparation", () => {
       await closeStateDatabaseForTest();
     });
 
+    it.each(["plain", "detached", "tracked"] as const)(
+      "selects the compatible parent only for plain dev (%s)",
+      async (mode) => {
+        const { source, sha, git, remote } = await repository();
+        const manifest = path.join(source, "package.json");
+        writeJsonFile(manifest, {
+          ...JSON.parse(await fs.readFile(manifest, "utf8")),
+          engines: { node: ">=999" },
+        });
+        await git("commit", "-am", "require newer Node");
+        await git("push", remote, "HEAD:main");
+        const tip = (await git("rev-parse", "HEAD")).stdout.trim();
+        const prepared = await prepareUpdateCommand(opts);
+        if (mode === "plain") {
+          expect(await tryRunReleaseUpdateCommand(opts, prepared)).toBe(false);
+          expect(prepared.devTarget).toEqual({ mode: "detached", ref: sha });
+        } else {
+          prepared.devTarget =
+            mode === "detached"
+              ? { mode, ref: tip }
+              : { mode, upstreamRef: "origin/main", upstreamSha: tip };
+          await expect(tryRunReleaseUpdateCommand(opts, prepared)).rejects.toMatchObject({
+            reason: "preflight-node-runtime-incompatible",
+          });
+        }
+        expect(await listUpdateRunsAsync()).toEqual([]);
+      },
+    );
+
+    it.runIf(process.platform === "linux")(
+      "refuses a checkout that became package-owned after admission",
+      async () => {
+        const checkout = path.join(root, "checkout");
+        const owned = path.join(checkout, "owned.txt");
+        await executable("pacman", "");
+        const prepared = await prepareUpdateCommand(opts);
+        await fs.mkdir(checkout);
+        await fs.writeFile(owned, "packaged bytes");
+        await executable("pacman", `console.log(${JSON.stringify(owned)});`);
+        await expect(tryRunReleaseUpdateCommand(opts, prepared)).rejects.toMatchObject({
+          reason: "pacman-owned-install",
+        });
+        expect(await fs.readFile(owned, "utf8")).toBe("packaged bytes");
+        expect(await listUpdateRunsAsync()).toEqual([]);
+      },
+    );
+
     it.each(["1.0.0", null])(
       "leaves a lower-version or unversioned dev switch (%s) to the in-place installer",
       async (version) => {
-        const { checkout, sha, source } = await repository(
+        const { checkout, sha, git, remote } = await repository(
           false,
           ">=1",
           true,
-          {
-            state: OPENCLAW_STATE_SCHEMA_VERSION + 1,
-            agent: OPENCLAW_AGENT_SCHEMA_VERSION + 1,
-          },
+          version ? schemas : undefined,
           undefined,
           version,
         );
-        const pkg = path.join(root, "package");
-        writeJsonFile(path.join(pkg, "package.json"), { name: "openclaw", version: VERSION });
-        vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
-        vi.spyOn(updateShared, "resolveUpdateRoot").mockResolvedValue(pkg);
         const switchOptions = { ...opts, fullIntegrityCheck: version === null };
         const prepared = await prepareUpdateCommand(switchOptions);
 
-        await exec("git", ["-C", source, "commit", "--allow-empty", "-m", "unrelated branch"]);
-        await exec("git", ["-C", source, "push", path.join(root, "remote.git"), "HEAD:other"]);
+        await git("commit", "--allow-empty", "-m", "unrelated branch");
+        await git("push", remote, "HEAD:other");
         // The selected branch need not have a remote-tracking ref.
         await exec("git", [
           "-C",
@@ -252,51 +292,51 @@ describe("release preparation", () => {
       },
     );
 
-    it("prepares the first dev switch with the serving package as its rollback target", async () => {
-      const schemas = {
-        state: OPENCLAW_STATE_SCHEMA_VERSION,
-        agent: OPENCLAW_AGENT_SCHEMA_VERSION,
-      };
-      const { checkout, sha } = await repository(false, ">=1", true, schemas, undefined, VERSION);
-      const pkg = path.join(root, "package");
-      writeJsonFile(path.join(pkg, "package.json"), {
-        name: "openclaw",
-        version: VERSION,
-        openclaw: { schemaVersions: schemas },
-      });
-      writeJsonFile(path.join(pkg, "dist/build-info.json"), { commit: sha });
+    it.each(["current", "state", "agent"] as const)(
+      "keeps the serving package as the rollback target (schema change: %s)",
+      async (change) => {
+        const version = change === "current" ? VERSION : "1.0.0";
+        const next = change === "current" ? schemas : { ...schemas, [change]: schemas[change] + 1 };
+        const { sha } = await repository(false, ">=1", true, next, undefined, version);
+        writeJsonFile(path.join(pkg, "dist/build-info.json"), { commit: sha });
 
-      vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
-      vi.stubEnv("GIT_COMMIT", sha);
-      vi.spyOn(updateShared, "resolveUpdateRoot").mockResolvedValue(pkg);
+        vi.stubEnv("GIT_COMMIT", sha);
 
-      const incompatible = { ...opts, reapplyLocalOverrides: true };
-      await expect(
-        tryRunReleaseUpdateCommand(incompatible, await prepareUpdateCommand(incompatible)),
-      ).rejects.toThrow("--reapply-local-overrides");
-      expect(await listUpdateRunsAsync()).toEqual([]);
-      expect((await readUpdateChannelConfig(false)).storedChannel).not.toBe("dev");
-      await tryRunReleaseUpdateCommand(opts, await prepareUpdateCommand(opts));
-      const trial = await readTrial();
-      expect(trial).toMatchObject({ phase: "pending", buildId: "fixture-build" });
-      const prefix = resolvePrefix();
-      expect(await fs.realpath(path.resolve(prefix, trial!.previous))).toBe(await fs.realpath(pkg));
-      expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(pkg));
-      expect((await getUpdateRunAsync(trial!.runId))?.target).toMatchObject({ kind: "git", sha });
-      await writeTrial({
-        ...trial!,
-        phase: "rolled-back",
-        outcome: { status: "rolled-back", at: Date.now() },
-      });
-      await announceReady(null);
-      expect((await readUpdateChannelConfig(false)).storedChannel).toBe("dev");
-      const retryOptions = { yes: true, restart: false };
-      await tryRunReleaseUpdateCommand(retryOptions, await prepareUpdateCommand(retryOptions));
-      const retry = await readTrial();
-      expect(retry).toMatchObject({ phase: "pending", previous: trial!.previous });
-      expect(retry!.runId).not.toBe(trial!.runId);
-      expect((await getUpdateRunAsync(retry!.runId))?.target).toMatchObject({ kind: "git", sha });
-    });
+        if (change === "current") {
+          const incompatible = { ...opts, reapplyLocalOverrides: true };
+          await expect(
+            tryRunReleaseUpdateCommand(incompatible, await prepareUpdateCommand(incompatible)),
+          ).rejects.toThrow("--reapply-local-overrides");
+          expect(await listUpdateRunsAsync()).toEqual([]);
+          expect((await readUpdateChannelConfig(false)).storedChannel).not.toBe("dev");
+        }
+        expect(await tryRunReleaseUpdateCommand(opts, await prepareUpdateCommand(opts))).toBe(true);
+        const trial = await readTrial();
+        expect(trial).toMatchObject({ phase: "pending", version, buildId: "fixture-build" });
+        const prefix = resolvePrefix();
+        expect(await fs.realpath(path.resolve(prefix, trial!.previous))).toBe(
+          await fs.realpath(pkg),
+        );
+        expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(pkg));
+        const run = await getUpdateRunAsync(trial!.runId);
+        expect(run?.target).toMatchObject({ kind: "git", sha });
+        expect(run?.steps.some(({ step }) => step === "plugins")).toBe(false);
+        if (change !== "current") return;
+        await writeTrial({
+          ...trial!,
+          phase: "rolled-back",
+          outcome: { status: "rolled-back", at: Date.now() },
+        });
+        await announceReady(null);
+        expect((await readUpdateChannelConfig(false)).storedChannel).toBe("dev");
+        const retryOptions = { yes: true, restart: false };
+        await tryRunReleaseUpdateCommand(retryOptions, await prepareUpdateCommand(retryOptions));
+        const retry = await readTrial();
+        expect(retry).toMatchObject({ phase: "pending", previous: trial!.previous });
+        expect(retry!.runId).not.toBe(trial!.runId);
+        expect((await getUpdateRunAsync(retry!.runId))?.target).toMatchObject({ kind: "git", sha });
+      },
+    );
   });
 
   it("builds with the target's pnpm when no pnpm is on PATH", async () => {

@@ -1927,8 +1927,9 @@ still applies to that operation.
 `--channel dev` gives a persistent moving GitHub `main` checkout for npm-owned
 package installs and existing Git checkouts. On a first switch to a newer Git
 release, the updater checks the release while the package keeps serving. If the
-trial fails, the launcher restores the original package. An older Git target,
-or a same-version target with no evidence that it moves forward, uses the
+trial fails, the launcher restores the original package. A target that raises
+either database schema requires a trial, even if its version is lower. Other
+downgrades and same-version targets with no evidence of an upgrade use the
 existing in-place switch on installations not already owned by the launcher. Package
 installs reject the `--tag main` shorthand because the workspace checkout is
 not a self-contained package artifact. Use `openclaw update --channel dev` to

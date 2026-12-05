@@ -43,10 +43,7 @@ import {
   recordUpdateRunStepAsync,
 } from "../infra/update-run-write.async.js";
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
-import {
-  SystemPackageOwnershipError,
-  type SystemPackageOwnershipInspection,
-} from "../infra/update-system-package-ownership.js";
+import { SystemPackageOwnershipError } from "../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
@@ -80,9 +77,8 @@ import {
 import {
   gitTargetIsCurrent,
   gitTargetSupportsReleaseUpdates,
-  isForwardDevSwitch,
+  devSwitchRoute,
   resolveTarget,
-  type GitUpdateTarget,
   type UpdateTarget,
 } from "./target.js";
 
@@ -122,7 +118,6 @@ export async function prepareUpdate(params: {
   runningRoot: string;
   firstDevSwitch?: {
     devTarget?: DevUpdateTarget;
-    pkgOwnership: SystemPackageOwnershipInspection;
     start: () => Promise<void>;
   };
   runningVersion: string;
@@ -314,7 +309,6 @@ export async function prepareUpdate(params: {
           );
         }
         const dir = resolveGitInstallDir();
-        await params.firstDevSwitch.pkgOwnership.assertUnowned(dir);
         const unsupported = await describeUnsupportedGit(runCommandWithTimeout, {
           cwd: runningRoot,
           timeoutMs: remainingMs(),
@@ -368,22 +362,18 @@ export async function prepareUpdate(params: {
           ? await fail(error.reason, error.message)
           : await fail("no-target", `No update target: ${formatErrorMessage(error)}`);
       }
-      const supportsRelease = (git: GitUpdateTarget) =>
-        gitTargetSupportsReleaseUpdates(git.checkout, git.sha, remainingMs()).catch(
-          (cause: unknown) => {
-            throw new UpdatePreMutationError(
-              "git-target-lookup-failed",
-              "Git could not read the selected version to check whether it supports updates. The current version is still running. Check that your checkout is complete, then retry the update.",
-              { cause },
-            );
-          },
-        );
       if (params.firstDevSwitch && target.kind === "git") {
-        const forward =
-          (await isForwardDevSwitch(target, serving, remainingMs())) &&
-          (await supportsRelease(target));
+        const route = await devSwitchRoute(target, serving, remainingMs());
+        const supported =
+          route !== "in-place" && (await gitTargetSupportsReleaseUpdates(target, remainingMs()));
         remainingMs();
-        if (!forward) {
+        if (!supported) {
+          if (route === "requires-trial") {
+            return await fail(
+              "release-updates-unsupported",
+              "This commit raises a database schema but cannot start a release trial. The current installation was not switched.",
+            );
+          }
           return { status: "in-place", sha: target.sha };
         }
         await params.firstDevSwitch.start();
@@ -440,7 +430,11 @@ export async function prepareUpdate(params: {
       if (!checked.ok) {
         return await fail(checked.reason, checked.message);
       }
-      if (target.kind === "git" && !params.firstDevSwitch && !(await supportsRelease(target))) {
+      if (
+        target.kind === "git" &&
+        !params.firstDevSwitch &&
+        !(await gitTargetSupportsReleaseUpdates(target, remainingMs()))
+      ) {
         return await fail(
           "release-updates-unsupported",
           `This commit predates release updates. In your OpenClaw Git checkout, run: git checkout ${target.sha} && pnpm install --frozen-lockfile && pnpm build && pnpm ui:build. The current version is still running.`,

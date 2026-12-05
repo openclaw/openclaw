@@ -4,7 +4,7 @@ import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
-import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
+import type { UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
 import {
@@ -13,22 +13,12 @@ import {
 } from "../infra/update-global.js";
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { isFailedUpdateStep } from "../infra/update-run-step.js";
-import { runStep } from "../infra/update-runner-command.js";
-import {
-  resolveGitNoLazyFetchArgs,
-  type StepFactory,
-} from "../infra/update-runner-git-commands.js";
-import {
-  DEV_UPDATE_CANDIDATE_LIMIT,
-  hasSameReplayConflictObjects,
-  LOCAL_REPLAY_CONFLICT_REASON,
-  replayLocalCommits,
-} from "../infra/update-runner-git-replay.js";
+import { selectGitCandidate } from "../infra/update-runner-git-preflight.js";
 import { readGitTargetSchemaVersions } from "../infra/update-runner-git-schema.js";
-import { resolveExplicitGitPreflightTarget } from "../infra/update-runner-git-steps.js";
 import { fetchGitUpdateTarget, selectChannelTag } from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
+import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import {
   parsePackageOpenClawSchemaVersions,
@@ -86,24 +76,19 @@ export async function gitTargetIsCurrent(
   );
 }
 
-export async function isForwardDevSwitch(
+export async function devSwitchRoute(
   target: GitUpdateTarget,
   serving: { version: string; sha: string | null; schemas?: OpenClawSchemaVersions },
   timeoutMs: number,
-): Promise<boolean> {
-  const order = compareSemverStrings(target.version ?? null, serving.version);
+): Promise<"requires-trial" | "prefers-trial" | "in-place"> {
   const next = target.schemaVersions;
   const before = serving.schemas;
-  if (
-    order === null ||
-    order < 0 ||
-    !next ||
-    !before ||
-    next.state < before.state ||
-    next.agent < before.agent
-  ) {
-    return false;
-  }
+  if (!next || !before) return "in-place";
+  // Either database can raise its reader floor. The trial's schema preflight also checks the other one.
+  if (next.state > before.state || next.agent > before.agent) return "requires-trial";
+  const order = compareSemverStrings(target.version ?? null, serving.version);
+  if (order === null || order < 0 || next.state < before.state || next.agent < before.agent)
+    return "in-place";
   let descendant = false;
   if (serving.sha && /^[0-9a-f]{7,64}$/iu.test(serving.sha)) {
     const args = ["merge-base", serving.sha, target.sha];
@@ -116,32 +101,17 @@ export async function isForwardDevSwitch(
       const sha = base.stdout.trim();
       descendant = gitCommitPrefixesMatch(sha, serving.sha);
       if (sha === target.sha && !descendant) {
-        return false;
+        return "in-place";
       }
     }
   }
   // Stable and main can share a version without sharing a release commit.
-  return order > 0 || next.state > before.state || next.agent > before.agent || descendant;
-}
-
-export async function addGitCandidateWorktree(
-  checkout: string,
-  releaseRoot: string,
-  sha: string,
-  step: StepFactory,
-) {
-  // Fixture paths exceed MAX_PATH under the release root; the Git owner enables long paths.
-  const argv = gitCommandArgv(checkout, ["worktree", "add", "--detach", releaseRoot, sha]);
-  const result = await runStep(step("worktree", argv, checkout));
-  if (isFailedUpdateStep(result)) {
-    throw new Error(result.stderrTail || "Could not create the candidate Git worktree.");
-  }
+  return order > 0 || descendant ? "prefers-trial" : "in-place";
 }
 
 /** The check command and launcher readiness sender were introduced together. */
 export async function gitTargetSupportsReleaseUpdates(
-  checkout: string,
-  sha: string,
+  { checkout, sha }: Pick<GitUpdateTarget, "checkout" | "sha">,
   timeoutMs: number,
 ): Promise<boolean> {
   const marker = "src/update/check-release.ts";
@@ -149,20 +119,22 @@ export async function gitTargetSupportsReleaseUpdates(
   const git = (args: string[]) =>
     runCommandWithTimeout(["git", "-C", checkout, ...args], {
       timeoutMs: Math.max(1, deadline - Date.now()),
-    });
+    }).catch(ignoreNonCleanupCommandError);
   const probe = await git(["cat-file", "-e", `${sha}:${marker}`]);
-  if (probe.termination === "exit") {
+  if (probe?.termination === "exit") {
     if (probe.code === 0) {
       return true;
     }
     // A missing blob and an absent path both fail cat-file. Only an empty tree listing proves absence.
     const tree = await git(["ls-tree", "--name-only", sha, "--", marker]);
-    if (tree.termination === "exit" && tree.code === 0 && !tree.stdout) {
+    if (tree?.termination === "exit" && tree.code === 0 && !tree.stdout) {
       return false;
     }
-    throw new Error(tree.stderr || probe.stderr || "Git could not read the release-check file.");
   }
-  throw new Error(probe.stderr || `Git lookup ended: ${probe.termination}`);
+  throw new UpdatePreMutationError(
+    "git-target-lookup-failed",
+    "Git could not read the selected version to check whether it supports updates. The current version is still running. Check that your checkout is complete, then retry the update.",
+  );
 }
 
 /** Resolve once; preparation and engine checks consume the same pinned target. */
@@ -260,9 +232,7 @@ export async function resolveTarget(params: {
       if (result.code === 0) {
         return result.stdout.trim();
       }
-      if (allowMissing && result.code === 1) {
-        return "";
-      }
+      if (allowMissing && result.code === 1) return "";
     }
     throw new Error(`git ${args[0]} failed: ${result.stderr.slice(-8192)}`);
   };
@@ -296,140 +266,43 @@ export async function resolveTarget(params: {
     }
     throw new Error(steps.findLast(isFailedUpdateStep)?.stderrTail || "Git target fetch failed.");
   }
-  const pin =
-    devTarget &&
-    (await resolveExplicitGitPreflightTarget({
+  let revision: { sha: string; replayedRoot?: string };
+  if (!params.sha && !params.tag && params.channel === "dev") {
+    const selected = await selectGitCandidate({
       gitRoot: checkout,
+      artifactRoot: checkout,
       devTarget,
-      devSource: fetched.devSource,
-      refreshedRemotes: fetched.refreshedRemotes,
+      ...fetched,
+      needsCheckoutMain: true,
+      beforeRuntimeVerified: false,
+      defaultCommandEnv: undefined,
+      runCommand,
+      timeoutMs,
+      steps,
       step,
       workStep: step,
-    }));
-  if (pin?.status === "error") {
-    throw new UpdatePreMutationError(
-      pin.reason,
-      pin.reason === "tracked-upstream-invalid"
-        ? "The selected commit is no longer on the tracked upstream. Refresh the update target and retry."
-        : "No Git release is available for this channel.",
-    );
-  }
-  const ref =
-    pin?.sha ??
-    params.tag ??
-    (params.channel === "dev"
-      ? (fetched.devSource?.revision ?? fetched.devSource?.mergeRef)
-      : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel));
-  if (!ref) {
-    throw new Error("No Git release is available for this channel.");
-  }
-  const upstream = pin?.sha ?? (await git(["rev-parse", "--verify", `${ref}^{commit}`]));
-  const resolveLocalDevRevision = async (): Promise<{ sha: string; replayedRoot?: string }> => {
-    // A linked or private checkout's HEAD is not the operator's dev branch.
-    const main = await git(
-      ["rev-parse", "--verify", "--quiet", `refs/heads/${DEV_BRANCH}^{commit}`],
-      true,
-    );
-    if (!main || main === upstream) {
-      return { sha: upstream };
-    }
-    const noLazyFetch = await resolveGitNoLazyFetchArgs(runCommand, { cwd: checkout, timeoutMs });
-    const base = await git([...noLazyFetch, "merge-base", main, upstream], true);
-    if (!base || base === main) {
-      if (!base) {
-        await params.onReplaySkipped?.(
-          "Local main has no visible shared history with the update target; preparing upstream. Local branches are unchanged.",
-        );
-      }
-      return { sha: upstream };
-    }
-    if (base === upstream) {
-      return { sha: main }; // Upstream is already included; no rewrite is necessary.
-    }
-    if (!params.staging) {
-      throw new Error("Replaying local main requires a candidate worktree.");
-    }
-    const worktreeDir = path.join(params.staging, "openclaw");
-    await addGitCandidateWorktree(checkout, worktreeDir, upstream, step);
-    const candidates = (
-      await git(["rev-list", `--max-count=${DEV_UPDATE_CANDIDATE_LIMIT}`, upstream])
-    ).split("\n");
-    // A fresh clone can contain local commits without having an identity for new ones.
-    const commitConfig: string[] = [];
-    for (const [key, fallback] of Object.entries({
-      "user.name": "OpenClaw",
-      "user.email": "openclaw@localhost",
-    })) {
-      if (!(await git(["-C", worktreeDir, "config", "--get", key], true))) {
-        commitConfig.push(`${key}=${fallback}`);
-      }
-    }
-    const replayGit = { worktreeDir, runCommand, timeoutMs };
-    let conflict: { sha: string; paths: string[]; base: string } | undefined;
-    let failure: UpdatePreMutationError | undefined;
-    for (const sha of candidates) {
-      const mergeLocalHistory = Boolean(
-        await git(["rev-list", "--merges", "-1", `${sha}..${main}`]),
+      selection: { staging: params.staging, git, onReplaySkipped: params.onReplaySkipped },
+    });
+    if (selected.status !== "ok") {
+      const failed = steps.findLast(isFailedUpdateStep);
+      throw new UpdatePreMutationError(
+        selected.reason,
+        selected.reason === "tracked-upstream-invalid"
+          ? "The selected commit is no longer on the tracked upstream. Refresh the update target and retry."
+          : failed?.failureFacts?.[0]?.message || failed?.stderrTail || selected.reason,
       );
-      // Equal blobs only predict the same conflict when replay starts from the same local base.
-      const replayBase =
-        sha === upstream ? base : await git([...noLazyFetch, "merge-base", main, sha], true);
-      if (!replayBase) {
-        continue;
-      }
-      if (
-        !mergeLocalHistory &&
-        conflict?.base === replayBase &&
-        (await hasSameReplayConflictObjects(replayGit, conflict, sha))
-      ) {
-        continue;
-      }
-      const replay = await replayLocalCommits({
-        ...replayGit,
-        sha,
-        rebaseFrom: main,
-        mergeLocalHistory,
-        commitConfig,
-        step,
-        workStep: step,
-      });
-      if (!replay) {
-        return {
-          sha: await git(["-C", worktreeDir, "rev-parse", "HEAD"]),
-          replayedRoot: worktreeDir,
-        };
-      }
-      if (replay.status === "replay-timeout") {
-        // A timed-out checkout may have left a partial worktree. Build this candidate in a fresh one.
-        await git(["worktree", "remove", "--force", worktreeDir]);
-        await params.onReplaySkipped?.(
-          "Local commit replay timed out; preparing upstream. Local branches are unchanged.",
-        );
-        return { sha };
-      }
-      const failedStep = steps.findLast(isFailedUpdateStep);
-      const paths = replay.replayConflictPaths;
-      const detail =
-        failedStep?.failureFacts?.[0]?.message ||
-        failedStep?.stderrTail ||
-        "Could not replay local main. The current release and local branches are unchanged.";
-      if (replay.status !== "failed" || !paths?.length) {
-        throw new UpdatePreMutationError(
-          replay.status === "insufficient-space"
-            ? "preflight-insufficient-space"
-            : "preflight-no-good-commit",
-          detail,
-        );
-      }
-      failure = new UpdatePreMutationError(LOCAL_REPLAY_CONFLICT_REASON, detail);
-      conflict = mergeLocalHistory ? undefined : { sha, paths, base: replayBase };
     }
-    throw failure ?? new Error("No Git update candidate could be replayed.");
-  };
-  const revision =
-    !pin && !params.tag && params.channel === "dev"
-      ? await resolveLocalDevRevision()
-      : { sha: upstream };
+    revision = { sha: selected.candidateSha, replayedRoot: selected.replayedRoot };
+  } else {
+    const ref =
+      params.sha ??
+      params.tag ??
+      (params.channel === "dev"
+        ? null
+        : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel));
+    if (!ref) throw new Error("No Git release is available for this channel.");
+    revision = { sha: await git(["rev-parse", "--verify", `${ref}^{commit}`]) };
+  }
   const manifest = await readGitTargetSchemaVersions({
     runCommand,
     root: checkout,

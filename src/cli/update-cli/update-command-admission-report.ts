@@ -153,9 +153,7 @@ export async function tryRunReleaseUpdateCommand(
       restart: prepared.shouldRestart,
       runningRoot: prepared.discoveredRoot,
       operatorEnv,
-      firstDevSwitch: switching
-        ? { devTarget, pkgOwnership: prepared.pkgOwnership, refusal }
-        : undefined,
+      firstDevSwitch: switching ? { devTarget, refusal } : undefined,
       channel: prepared.requestedChannel ?? undefined,
       storedChannel: channelConfig.storedChannel ?? undefined,
       sha: opts.sha,

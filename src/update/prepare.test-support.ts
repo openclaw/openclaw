@@ -142,6 +142,8 @@ process.exit(result.status ?? 1);
     runningRoot: checkout,
     sha,
     source,
+    git,
+    remote: bare,
     engines: { node: engine },
     schemaVersions,
   };

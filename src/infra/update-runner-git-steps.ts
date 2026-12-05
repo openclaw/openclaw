@@ -3,7 +3,6 @@ import path from "node:path";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { ignoreMissingPath } from "./errno.js";
 import { normalizeGitPathForFilesystem } from "./git-exec.js";
-import { resolveDevUpdateTargetRevision, type DevUpdateTarget } from "./update-dev-target.js";
 import { isFailedUpdateStep } from "./update-run-step.js";
 import { reportUpdateStepCompletion, runStep } from "./update-runner-command.js";
 import {
@@ -53,22 +52,16 @@ export async function abortGitPreflightRebase(
 }
 
 export async function resolveExplicitGitPreflightTarget(params: {
-  devTarget: DevUpdateTarget;
-  devSource?: { revision?: string };
+  devTargetRef: string;
   refreshedRemotes: readonly string[];
   gitRoot: string;
   step: StepFactory;
   workStep: StepFactory;
-}): Promise<
-  | { status: "ok"; sha: string }
-  | { status: "error"; reason: "no-target-sha" | "tracked-upstream-invalid" }
-> {
+}): Promise<string | null> {
   const step = createGitStepFactory(params.gitRoot, params.step);
   const workStep = createGitStepFactory(params.gitRoot, params.workStep);
   const warnings: string[] = [];
-  for (const candidate of buildDevTargetRefResolutionCandidates(
-    resolveDevUpdateTargetRevision(params.devTarget),
-  )) {
+  for (const candidate of buildDevTargetRefResolutionCandidates(params.devTargetRef)) {
     if (
       candidate.startsWith("refs/remotes/") &&
       !params.refreshedRemotes.some((remote) => candidate.startsWith(`refs/remotes/${remote}/`))
@@ -79,7 +72,7 @@ export async function resolveExplicitGitPreflightTarget(params: {
     if (tagFetchRef) {
       const remoteStep = await runStep(step("git-remote", "remote"));
       if (isFailedUpdateStep(remoteStep)) {
-        return { status: "error", reason: "no-target-sha" };
+        return null;
       }
       const remotes = normalizeStringEntries((remoteStep.stdoutTail ?? "").split("\n"));
       let fetchedTag = false;
@@ -109,7 +102,7 @@ export async function resolveExplicitGitPreflightTarget(params: {
           return { interrupted, fetchedSuccessfully };
         });
         if (fetchOutcome.interrupted) {
-          return { status: "error", reason: "no-target-sha" };
+          return null;
         }
         if (fetchOutcome.fetchedSuccessfully) {
           fetchedTag = true;
@@ -125,25 +118,10 @@ export async function resolveExplicitGitPreflightTarget(params: {
     );
     const sha = shaStep.stdoutTail?.trim();
     if (!isFailedUpdateStep(shaStep) && sha) {
-      if (params.devTarget.mode === "tracked") {
-        const upstream = params.devSource?.revision ?? params.devTarget.upstreamRef;
-        const ancestry = await runStep(
-          step(
-            "tracked-target-ancestry",
-            "merge-base",
-            "--is-ancestor",
-            sha,
-            `${upstream}^{commit}`,
-          ),
-        );
-        if (isFailedUpdateStep(ancestry)) {
-          return { status: "error", reason: "tracked-upstream-invalid" };
-        }
-      }
-      return { status: "ok", sha };
+      return sha;
     }
   }
-  return { status: "error", reason: "no-target-sha" };
+  return null;
 }
 
 /** Publish completion only after the Git owner classifies its result. */

@@ -28,6 +28,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
+import type { DevUpdateTarget } from "../infra/update-dev-target.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
@@ -113,12 +114,7 @@ export type ReleaseUpdateOptions = {
   runningRoot: string;
   /** The invoking operator's environment, before selecting the managed service's state. */
   operatorEnv?: NodeJS.ProcessEnv;
-  firstDevSwitch?: Omit<
-    NonNullable<Parameters<typeof prepareUpdate>[0]["firstDevSwitch"]>,
-    "start"
-  > & {
-    refusal?: string;
-  };
+  firstDevSwitch?: { devTarget?: DevUpdateTarget; refusal?: string };
   /** Requested with --channel; persisted before the update. */
   channel?: UpdateChannel;
   /** The saved `update.channel`, used when nothing was requested. */
