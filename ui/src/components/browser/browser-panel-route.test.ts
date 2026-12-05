@@ -195,7 +195,9 @@ it("keeps a screenshot-free browser usable without reporting a load failure", as
   await waitForSolid(() => expect(panel.activeHostedTabId).toBe("t1"));
   await flush();
   await panel.updateComplete;
-  expect(panel.textContent).toContain("This browser does not provide a visual preview.");
+  expect(
+    getQueriesForElement(panel).queryByText("This browser doesn’t provide a page preview."),
+  ).not.toBeNull();
   const input = panel.querySelector<HTMLInputElement>(".bp-url")!;
   expect(input.value).toBe("https://example.test/article");
   const typedUrl = "https://example.test/typed";
