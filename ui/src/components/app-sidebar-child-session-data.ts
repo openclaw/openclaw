@@ -219,46 +219,50 @@ function mergeRefreshedChildSessionRows(
 export function scheduleSidebarChildSessions(
   owner: {
     readonly context: ApplicationContext | undefined;
-    readonly childSessionScope: object;
+    readonly childSessionScope: Map<string, () => void>;
     readonly isSessionDataHostConnected: boolean;
+    readonly sessionLineageVisible: boolean;
     retireStaleChildSessions(revalidating: ReadonlySet<string>): void;
     needsChildSessionLoad(parentKey: string): boolean;
     loadChildSessions(parentKey: string): Promise<void>;
-    requestSessionDataUpdate(): void;
   },
   readParents: () => Set<string>,
 ): void {
-  const revalidating = readParents();
-  owner.retireStaleChildSessions(revalidating);
+  const parents = readParents();
+  owner.retireStaleChildSessions(parents);
   const context = owner.context;
   const client = context?.gateway.snapshot.client;
   const scope = owner.childSessionScope;
-  if (context && client && [...revalidating].some((key) => owner.needsChildSessionLoad(key))) {
-    const isCurrent = () =>
-      owner.context === context &&
-      owner.childSessionScope === scope &&
-      context.gateway.snapshot.client === client &&
-      owner.isSessionDataHostConnected;
-    let admittedParents: Set<string> | undefined;
-    void context.connectionBootstrap
-      .run(
-        scope,
-        async () => {
-          if (isCurrent()) {
-            // Expansion can change while queued; only the current presentation owns these reads.
-            admittedParents = readParents();
-            await Promise.all([...admittedParents].map((key) => owner.loadChildSessions(key)));
-          }
-        },
-        { background: true },
-      )
-      .then(() => {
-        // Completion-driven renders can run before the scheduler releases the batch key.
-        const completed = admittedParents;
-        if (completed && isCurrent() && [...readParents()].some((key) => !completed.has(key))) {
-          owner.requestSessionDataUpdate();
-        }
-      });
+  for (const [parentKey, cancel] of scope) {
+    if (!parents.has(parentKey)) {
+      scope.delete(parentKey);
+      cancel();
+    }
+  }
+  if (!context || !client) {
+    return;
+  }
+  for (const parentKey of parents) {
+    if (scope.has(parentKey) || !owner.needsChildSessionLoad(parentKey)) {
+      continue;
+    }
+    // Each child window competes for a connection slot alongside other bootstrap reads.
+    const load = async () => {
+      scope.delete(parentKey);
+      if (
+        owner.context === context &&
+        owner.childSessionScope === scope &&
+        context.gateway.snapshot.client === client &&
+        owner.isSessionDataHostConnected &&
+        owner.sessionLineageVisible &&
+        owner.needsChildSessionLoad(parentKey) &&
+        readParents().has(parentKey)
+      ) {
+        await owner.loadChildSessions(parentKey);
+      }
+    };
+    scope.set(parentKey, () => context.connectionBootstrap.cancelQueued(load));
+    void context.connectionBootstrap.run(load, load, { background: true });
   }
 }
 

@@ -114,7 +114,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private observedCanonicalListError: string | null | undefined;
   private filteredSessionScope: string | null = null;
   private unsubscribeFilteredSessions: (() => void) | null = null;
-  childSessionScope = {};
+  childSessionScope = new Map<string, () => void>();
   private childSessionCanonicalListRevision: number | null = null;
   private readonly childSessionQueries = new Map<string, SidebarChildSessionQuery>();
   private gatewaySource: ApplicationContext["gateway"] | null = null;
@@ -458,7 +458,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       query.observation?.dispose();
     }
     this.childSessionQueries.clear();
-    this.childSessionScope = {};
+    for (const cancel of this.childSessionScope.values()) {
+      cancel();
+    }
+    this.childSessionScope = new Map();
     this.loadedChildSessionKeys = new Set();
     this.loadingChildSessionKeys = new Set();
     this.childSessionErrorsByParent = new Map();
