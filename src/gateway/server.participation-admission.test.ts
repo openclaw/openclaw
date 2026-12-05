@@ -313,6 +313,7 @@ it("readmits pending native child and scheduled work under current invitation bo
             task: "DELEGATED_SCHEDULE",
             runtime: "subagent",
             context: "isolated",
+            expectsCompletionMessage: false,
           });
         } else {
           reply(response);
@@ -323,10 +324,10 @@ it("readmits pending native child and scheduled work under current invitation bo
         { ...target, message: "ASK_DELEGATE", idempotencyKey: "delegate-schedule" },
         { signal },
       );
-      const result = await withinTest(childResult.promise, signal);
+      const addOutput = await withinTest(childResult.promise, signal);
       await wait("delegate-schedule");
       const delegated = (await loadCronJobsStore()).jobs.find(({ id }) => id !== job.id);
-      expect(delegated, result).toMatchObject({
+      expect(delegated, addOutput).toMatchObject({
         ownerProfileId: carol.id,
         owner: { sessionKey: expect.stringContaining(":subagent:") },
         operatorSource: { source: { snapshot: { participationCeiling: { profileId: carol.id } } } },

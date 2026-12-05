@@ -520,7 +520,7 @@ export function resolveInProcessGatewayDispatch(
     allowOwnSessionScope: context.getGatewayMethodRegistry?.().getSessionAccess?.(method)
       ?.allowOwnSessionScope,
     clientScopes: scope?.client?.connect.scopes,
-    agentRuntime: Boolean(agentRuntimeIdentity),
+    agentRuntimeIdentity,
   });
   const hostApprovalRequestEligible =
     options?.allowHostPluginApprovalRequest === true &&
