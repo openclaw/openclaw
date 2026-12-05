@@ -3,6 +3,10 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { assert, expect, it } from "vitest";
+import type {
+  GatewayOperatorRoleDefinition,
+  GatewayOperatorRolesConfig,
+} from "../../../src/config/types.gateway.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { configSnapshot } from "./config-composer-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -23,38 +27,44 @@ const pageOptions = {
 
 const HASH = "roles-hash-1";
 
+type RolesConfig = { gateway: { roles: GatewayOperatorRolesConfig } };
+
 function rolesConfig() {
+  const definitions: Record<
+    "administrator" | "operator" | "collaborator" | "reviewer",
+    GatewayOperatorRoleDefinition
+  > = {
+    administrator: {
+      sessions: { others: "write" },
+      agents: "*",
+      scopes: ["operator.admin", "operator.read", "operator.write"],
+    },
+    operator: {
+      sessions: { others: "write" },
+      agents: "*",
+      scopes: ["operator.read", "operator.write", "operator.approvals"],
+    },
+    collaborator: {
+      sessions: { others: "invited", maxInvitedAccess: "send" },
+      sandbox: "required",
+      agents: ["main"],
+      scopes: ["operator.sessions.read", "operator.sessions.write"],
+    },
+    reviewer: {
+      sessions: { others: "view" },
+      agents: ["main"],
+      scopes: ["operator.sessions.read"],
+    },
+  };
   return {
     gateway: {
       roles: {
         default: "operator",
         assignments: { byGithubLogin: { octocat: "collaborator" } },
-        definitions: {
-          administrator: {
-            sessions: { others: "write" },
-            agents: "*",
-            scopes: ["operator.admin", "operator.read", "operator.write"],
-          },
-          operator: {
-            sessions: { others: "write" },
-            agents: "*",
-            scopes: ["operator.read", "operator.write", "operator.approvals"],
-          },
-          collaborator: {
-            sessions: { others: "invited", maxInvitedAccess: "send" },
-            sandbox: "required",
-            agents: ["main"],
-            scopes: ["operator.sessions.read", "operator.sessions.write"],
-          },
-          reviewer: {
-            sessions: { others: "view" },
-            agents: ["main"],
-            scopes: ["operator.sessions.read"],
-          },
-        },
+        definitions,
       },
     },
-  };
+  } satisfies RolesConfig;
 }
 
 function profile(id: string, displayName: string, effectiveRole: string, roleSource: string) {
@@ -88,7 +98,7 @@ async function openRoles(
   scopes?: string[],
   search = "",
   options: {
-    config?: Record<string, unknown>;
+    config?: RolesConfig;
     selfProfileId?: string;
     usersList?: unknown;
   } = {},
@@ -369,7 +379,7 @@ suite.define(() => {
       const config = rolesConfig();
       const { default: _default, ...roles } = config.gateway.roles;
       const gateway = await openRoles(page, undefined, "", {
-        config: { gateway: { roles: roles as typeof config.gateway.roles } },
+        config: { gateway: { roles } },
         selfProfileId: "p-dev",
       });
       await page.getByLabel("Role for people without one").selectOption("operator");
@@ -407,7 +417,7 @@ suite.define(() => {
       const config = rolesConfig();
       const { default: _default, ...roles } = config.gateway.roles;
       const gateway = await openRoles(page, undefined, "", {
-        config: { gateway: { roles: roles as typeof config.gateway.roles } },
+        config: { gateway: { roles } },
         selfProfileId: "p-dev",
       });
       await page.getByLabel("Role for people without one").selectOption("operator");
@@ -471,7 +481,10 @@ suite.define(() => {
       );
       expect(await dialog.getByRole("combobox").count()).toBe(0);
 
-      const refresh = async (definitions: Record<string, unknown>, hash: string) => {
+      const refresh = async (
+        definitions: GatewayOperatorRolesConfig["definitions"],
+        hash: string,
+      ) => {
         const next = { gateway: { roles: { definitions } } };
         await gateway.setMethodResponse("config.get", {
           ...configSnapshot(next, hash),
@@ -501,7 +514,7 @@ suite.define(() => {
       const config = rolesConfig();
       const { default: _default, ...roles } = config.gateway.roles;
       const gateway = await openRoles(page, undefined, "?role=collaborator", {
-        config: { gateway: { roles: roles as typeof config.gateway.roles } },
+        config: { gateway: { roles } },
         // Without a default role, a saved assignment is not yet anyone's effective role.
         usersList: {
           profiles: [
