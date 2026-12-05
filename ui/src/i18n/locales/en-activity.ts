@@ -76,12 +76,11 @@ const enActivity = {
         },
         unknown: {
           label: "Unknown",
-          description:
-            "Expected evidence is missing, corrupt, expired unexpectedly, or unreadable.",
+          description: "OpenClaw doesn’t have enough verified evidence to classify this result.",
         },
         unsupported: {
           label: "Unsupported",
-          description: "This path has no Phase 0 identity evidence contract.",
+          description: "OpenClaw can’t assess identity coverage for this result.",
         },
       },
       facts: {

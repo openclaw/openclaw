@@ -82,6 +82,21 @@ it("renders the disconnected panel without retained evidence", () => {
   expect(renderState({ status: "disconnected" }).textContent).toContain("Disconnected");
 });
 
+it.each([
+  ["unknown", "OpenClaw doesn’t have enough verified evidence to classify this result."],
+  ["unsupported", "OpenClaw can’t assess identity coverage for this result."],
+] as const)("describes %s coverage in both the summary and the selected receipt", (state, copy) => {
+  const result = structuredClone(presentResult);
+  result.coverage.state = state;
+  result.decisionDisplays[0]!.enforcement.coverageState = state;
+
+  const container = renderState(ready(result));
+  expect(container.querySelector(".run-inspector__coverage span")?.textContent).toBe(copy);
+  expect(
+    container.querySelector('[aria-labelledby="run-inspector-receipt-outcome"] p')?.textContent,
+  ).toBe(copy);
+});
+
 it("renders unsupported identity evidence without inferring expiry", () => {
   expect(
     renderState(ready(unavailableResult("identity_context_unavailable"))).textContent,
