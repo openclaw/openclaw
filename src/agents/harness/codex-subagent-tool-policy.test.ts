@@ -150,8 +150,7 @@ describe("Codex subagent native tool policy", () => {
     expect(policy.toolPolicyRestricted).toBe(false);
     const config = threadConfig(policy);
     expect(config["features.code_mode"]).toBe(true);
-    // sessions_spawn is the only subagent surface: every Codex thread disables native delegation.
-    expect(config["agents.enabled"]).toBe(false);
+    expect(config).not.toHaveProperty(["agents.enabled"]);
   });
 
   it("restricts the whole native surface for an unaudited denial", async () => {
