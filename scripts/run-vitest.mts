@@ -16,7 +16,10 @@ import {
 import { boundaryTestFiles } from "../test/vitest/vitest.unit-paths.mjs";
 import { parsePermissiveBooleanToken } from "./lib/arg-utils.mts";
 import { resolveExtensionTestConfig } from "./lib/extension-test-plan.mts";
-import { createGatewayServerTestTargetChunks } from "./lib/gateway-server-test-plan.mts";
+import {
+  boundedTestProcessConfigs,
+  createBoundedTestTargetChunks,
+} from "./lib/bounded-test-process-plan.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   prepareE2eVitestRuntime,
@@ -99,7 +102,6 @@ const UI_VITEST_CONFIG = "test/vitest/vitest.ui.config.ts";
 const UI_BROWSER_VITEST_CONFIG = "test/vitest/vitest.ui-browser.config.ts";
 const TOOLING_DOCKER_VITEST_CONFIG = "test/vitest/vitest.tooling-docker.config.ts";
 const TOOLING_VITEST_CONFIG = "test/vitest/vitest.tooling.config.ts";
-const GATEWAY_SERVER_VITEST_CONFIG = "test/vitest/vitest.gateway-server.config.ts";
 const E2E_VITEST_CONFIG = "test/vitest/vitest.e2e.config.ts";
 const E2E_TEST_PROCESS_COUNT = 4;
 const TOOLING_EXCLUDED_TESTS = new Set([
@@ -167,7 +169,7 @@ export function resolveBoundedVitestInvocations(
   options: {
     cwd?: string;
     env?: NodeJS.ProcessEnv;
-    gatewayServerTargetChunks?: string[][];
+    boundedTargetChunks?: string[][];
   } = {},
 ): string[][] {
   const config = resolveVitestConfigArg(argv);
@@ -176,8 +178,11 @@ export function resolveBoundedVitestInvocations(
   const cwd = options.cwd ?? process.cwd();
   const mode = resolveExplicitVitestMode(argv);
   const isE2E = matchesVitestConfigPath(normalizedConfig, E2E_VITEST_CONFIG);
+  const boundedConfig = boundedTestProcessConfigs.find((candidate) =>
+    matchesVitestConfigPath(normalizedConfig, candidate),
+  );
   if (
-    (!isE2E && !matchesVitestConfigPath(normalizedConfig, GATEWAY_SERVER_VITEST_CONFIG)) ||
+    (!isE2E && !boundedConfig) ||
     mode === "watch" ||
     hasExplicitDisabledRunFlag(argv) ||
     (mode !== "run" && parsePermissiveBooleanToken(env.CI) !== true) ||
@@ -219,8 +224,9 @@ export function resolveBoundedVitestInvocations(
     ]);
   }
   const chunks =
-    options.gatewayServerTargetChunks ?? createGatewayServerTestTargetChunks(cwd, argv, env);
-  return chunks.length > 1
+    options.boundedTargetChunks ??
+    (boundedConfig ? createBoundedTestTargetChunks(boundedConfig, cwd, argv, env) : null);
+  return chunks && chunks.length > 1
     ? chunks.map((targets) => replaceVitestFileFilters(argv, targets))
     : [argv];
 }

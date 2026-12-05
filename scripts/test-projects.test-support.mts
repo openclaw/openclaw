@@ -113,7 +113,7 @@ import {
   splitExtensionTestJobTargets,
   splitExtensionTestProcessTargets,
 } from "./lib/extension-test-plan.mts";
-import { createGatewayServerTestTargetChunks } from "./lib/gateway-server-test-plan.mts";
+import { createBoundedTestTargetChunks } from "./lib/bounded-test-process-plan.mts";
 import { GIT_LS_FILES_MAX_BUFFER_BYTES } from "./lib/list-test-files.mts";
 import {
   readRuntimeWorkerDescriptorReads,
@@ -6041,13 +6041,11 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
                 FULL_SUITE_GATEWAY_DATABASE_TEST_TARGET_CHUNK_SIZE,
             ),
           );
-        } else if (config === GATEWAY_SERVER_VITEST_CONFIG) {
-          chunks = createGatewayServerTestTargetChunks(cwd);
         } else {
           const roots = EXTENSION_TEST_PROCESS_ROOTS.get(config);
-          if (roots) {
-            chunks = createExtensionTestProcessTargetChunks(config, roots, forwardedArgs, cwd);
-          }
+          chunks = roots
+            ? createExtensionTestProcessTargetChunks(config, roots, forwardedArgs, cwd)
+            : createBoundedTestTargetChunks(config, cwd);
         }
         if (chunks !== null) {
           if (
@@ -6292,16 +6290,16 @@ export function createVitestRunSpecs(
     return inheritedIncludes && plan.includePatterns?.length === 0 ? [] : [plan];
   });
   const boundedPlans = scopedPlans.flatMap((plan) => {
-    if (plan.watchMode || plan.config !== GATEWAY_SERVER_VITEST_CONFIG) {
-      return [plan];
-    }
-    const chunks = createGatewayServerTestTargetChunks(
-      cwd,
-      plan.forwardedArgs,
-      baseEnv,
-      plan.includePatterns ?? undefined,
-    );
-    return chunks.length > 1
+    const chunks = plan.watchMode
+      ? null
+      : createBoundedTestTargetChunks(
+          plan.config,
+          cwd,
+          plan.forwardedArgs,
+          baseEnv,
+          plan.includePatterns ?? undefined,
+        );
+    return chunks && chunks.length > 1
       ? chunks.map((targets) =>
           Object.assign({}, plan, {
             forwardedArgs: replaceVitestFileFilters(plan.forwardedArgs, targets),

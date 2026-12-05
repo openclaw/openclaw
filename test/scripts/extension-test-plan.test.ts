@@ -13,7 +13,7 @@ import {
   resolveExtensionTestPlan as resolvePlan,
   splitExtensionTestJobTargets as splitTargets,
 } from "../../scripts/lib/extension-test-plan.mts";
-import { createGatewayServerTestTargetChunks } from "../../scripts/lib/gateway-server-test-plan.mts";
+import { createBoundedTestTargetChunks } from "../../scripts/lib/bounded-test-process-plan.mts";
 import { resolveBoundedVitestInvocations } from "../../scripts/run-vitest.mts";
 import {
   buildFullSuiteVitestRunPlans,
@@ -32,7 +32,7 @@ it("keeps Gateway and plugin file bounds balanced at the owner boundary", () => 
     (_, index) => `src/gateway/server.balance-${String(index).padStart(2, "0")}.test.ts`,
   );
   gateway.forEach((file) => writeFixture(cwd, file));
-  expect(createGatewayServerTestTargetChunks(cwd)).toEqual([gateway.slice(0, 9), gateway.slice(9)]);
+  expect(createBoundedTestTargetChunks("test/vitest/vitest.gateway-server.config.ts", cwd)).toEqual([gateway.slice(0, 9), gateway.slice(9)]);
   const matrix = Array.from(
     { length: 41 },
     (_, index) => `extensions/matrix/src/balance-${String(index).padStart(2, "0")}.test.ts`,

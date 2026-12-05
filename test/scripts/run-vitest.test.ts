@@ -438,7 +438,7 @@ registerHooks({resolve(specifier, context, nextResolve) {
     expect(
       resolveBoundedVitestInvocations([...argv, "server", "--", "-x"], {
         env: {},
-        gatewayServerTargetChunks: targets.map((target) => [target]),
+        boundedTargetChunks: targets.map((target) => [target]),
       }),
     ).toEqual(targets.map((target) => argv.concat(target, "--", "-x")));
   });

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { assert, beforeAll, describe, expect, it, vi } from "vitest";
 import { listExtensionTestFilesForRoots } from "../../scripts/lib/extension-test-plan.mts";
+import { collectVitestFileFilters } from "../../scripts/lib/vitest-cli-mode.mts";
 import {
   readRuntimeWorkerDescriptorReads as readDescriptorUses,
   readTestSelectorSourceFacts as readSourceFacts,
@@ -12,6 +13,7 @@ import { resolveDefaultVitestNoOutputTimeoutMs } from "../../scripts/lib/vitest-
 import { scriptModuleEntrypoints } from "../../scripts/script-module-runtime.test-support.mjs";
 import {
   applyDefaultVitestNoOutputTimeout,
+  buildFullSuiteVitestRunPlans,
   buildVitestRunPlans as planRuns,
   createVitestRunSpecs as runSpecs,
   findUnmatchedExplicitTestTargets as unmatchedTargets,
@@ -26,6 +28,7 @@ import {
   resolveDependencyTestConsumers as dependencyConsumers,
   writeVitestIncludeFile,
 } from "../../scripts/test-projects.test-support.mts";
+import { resolveBoundedVitestInvocations } from "../../scripts/run-vitest.mts";
 import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
@@ -36,6 +39,7 @@ import { requireNodeTool } from "../helpers/node-toolchain.js";
 import { databaseWorkerCoreTestFiles } from "../vitest/vitest.database-worker-core-paths.mjs";
 import { databaseWorkerExtensionTestFiles } from "../vitest/vitest.extension-database-workers-paths.mjs";
 import { gatewayDatabaseWorkerTestFiles } from "../vitest/vitest.gateway-server-paths.mjs";
+import { listVitestConfigTestFiles } from "../vitest-projects-config.test-support.js";
 import { testRunnerFixtureEnv } from "./prepared-script-wrapper.test-support.js";
 
 const repoPath = toRepoPath;
@@ -2872,3 +2876,58 @@ describe("scripts/test-projects Vitest stall watchdog", () => {
     );
   });
 });
+
+describe("scripts/test-projects bounded auto-reply processes", () => {
+  const replyConfig = "test/vitest/vitest.auto-reply-reply.config.ts";
+  const folderConfig = "test/vitest/vitest.auto-reply.config.ts";
+  const fileLimit = 64;
+
+  it("runs the reply project in bounded processes for full-suite, folder and direct runs", async () => {
+    const expected = (await listVitestConfigTestFiles(replyConfig)).toSorted();
+    const fullSuite = withEnv({ CI: undefined, GITHUB_ACTIONS: undefined }, () =>
+      buildFullSuiteVitestRunPlans([]),
+    )
+      .filter((plan) => plan.config === replyConfig)
+      .map((plan) => plan.timingTargets ?? []);
+    const folderSpecs = runSpecs(["src/auto-reply/reply"], { baseEnv: {} });
+    const folder = folderSpecs
+      .filter((spec) => spec.config === folderConfig)
+      .map((spec) => spec.timingTargets ?? []);
+    const direct = resolveBoundedVitestInvocations(["run", "--config", replyConfig], {
+      env: {},
+    }).map(collectVitestFileFilters);
+    for (const chunks of [fullSuite, folder, direct]) {
+      expect(chunks.length).toBeGreaterThan(1);
+      expect(chunks.every((files) => files.length > 0 && files.length <= fileLimit)).toBe(true);
+      expect(chunks.flat().toSorted()).toEqual(expected);
+    }
+    // The folder's other owners keep their files; no file runs twice or is dropped.
+    const folderFiles = folderSpecs.flatMap((spec) =>
+      spec.config === folderConfig ? (spec.timingTargets ?? []) : (spec.includePatterns ?? []),
+    );
+    expect(new Set(folderFiles).size).toBe(folderFiles.length);
+    expect(folderFiles.toSorted()).toEqual(listReplyTestFiles());
+  });
+
+  it.each([
+    ["src/auto-reply/reply/commands.test.ts:3"],
+    ["--reporter=json"],
+    ["--shard=1/2"],
+    ["--coverage"],
+  ])("keeps one native reply invocation for %s", (flag) => {
+    const specs = runSpecs([replyConfig, "--", flag], { baseEnv: {} });
+    expect(specs.map((spec) => spec.pnpmArgs.slice(spec.pnpmArgs.indexOf("--config")))).toEqual([
+      ["--config", replyConfig, flag],
+    ]);
+    const argv = ["run", "--config", replyConfig, flag];
+    expect(resolveBoundedVitestInvocations(argv, { env: {} })).toEqual([argv]);
+  });
+});
+
+function listReplyTestFiles() {
+  return fs
+    .readdirSync("src/auto-reply/reply", { recursive: true, encoding: "utf8" })
+    .map((file) => toRepoPath(path.join("src/auto-reply/reply", file)))
+    .filter((file) => /(?<!\.(?:e2e|live))\.test\.ts$/u.test(file))
+    .toSorted();
+}
