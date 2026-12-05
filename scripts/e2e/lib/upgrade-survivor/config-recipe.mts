@@ -419,7 +419,7 @@ function* adaptRecipeForBaseline(
     }
     yield adaptStepForBaseline(step, baselineVersion);
     if (
-      scenario === "base" &&
+      scenario === "plugin-deps-cleanup" &&
       step.id === "agents" &&
       (compareReleaseVersions(pinnedVersion ?? "", "2026.9.1") ?? -1) >= 0
     ) {
