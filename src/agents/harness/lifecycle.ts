@@ -37,7 +37,7 @@ import {
 import { assertSettledTurnFinalizationResult } from "./settled-turn-finalization-result.js";
 import { hasAgentHarnessThinkingLevel, isAgentHarnessV3 } from "./types.js";
 import type {
-  AgentHarness,
+  AgentHarnessImplementation,
   AgentHarnessAttemptParams,
   AgentHarnessAttemptParamsV3,
   AgentHarnessAttemptResult,
@@ -74,7 +74,7 @@ function agentRunMessageContent(
 }
 
 function assertAgentHarnessContextEngineSupport(
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
   params: AgentHarnessAttemptParamsV3,
 ): void {
   if (!params.contextEngine || params.contextEngine.info.id === "legacy") {
@@ -92,7 +92,7 @@ function assertAgentHarnessContextEngineSupport(
 }
 
 function agentHarnessDiagnosticBase(
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
   params: Omit<AgentHarnessAttemptParams, "thinkLevel">,
   trace?: DiagnosticTraceContext,
 ) {
@@ -233,7 +233,7 @@ function withFallbackDiagnosticTrace(
 }
 
 function emitAgentHarnessRunCompleted(params: {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   attemptParams: Omit<AgentHarnessAttemptParams, "thinkLevel">;
   result: EmbeddedRunAttemptResult;
   startedAt: number;
@@ -275,7 +275,7 @@ function emitAgentHarnessRunCompleted(params: {
 }
 
 function createAgentHarnessLifecycleDiagnostics(
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
   params: Omit<AgentHarnessAttemptParams, "thinkLevel">,
   finalizing = false,
 ) {
@@ -361,7 +361,7 @@ function createAgentHarnessLifecycleDiagnostics(
 }
 
 export async function runAgentHarnessLifecycleAttempt(
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
   params: AgentHarnessAttemptParamsV3,
   execute: (params: AgentHarnessAttemptParamsV3) => Promise<AgentHarnessAttemptResult> = (
     attemptParams,
@@ -454,7 +454,7 @@ export async function runAgentHarnessLifecycleAttempt(
 }
 
 export async function runAgentHarnessLifecycleFinalization(
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
   params: AgentHarnessSettledTurnFinalizationAttemptParams<AgentHarnessAttemptParamsV3>,
   execute: () => Promise<AgentHarnessSettledTurnFinalizationResult>,
 ): Promise<AgentHarnessLifecycleFinalizationOutcome> {

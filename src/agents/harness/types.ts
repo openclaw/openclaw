@@ -861,8 +861,13 @@ export function isAgentHarnessV3(harness: AgentHarnessImplementation): harness i
   return "attemptContractVersion" in harness && harness.attemptContractVersion === 3;
 }
 
+/** Legacy registration cannot opt narrower callbacks into the native V3 contract. */
+export type AgentHarnessLegacyImplementation<
+  T extends AgentHarness | AgentHarnessV2 = AgentHarness | AgentHarnessV2,
+> = T & { attemptContractVersion?: never };
+
 /** Accepted implementations; each version retains its own public input contract. */
-export type AgentHarnessImplementation = AgentHarness | AgentHarnessV2 | AgentHarnessV3;
+export type AgentHarnessImplementation = AgentHarnessLegacyImplementation | AgentHarnessV3;
 
 export type RegisteredAgentHarness = {
   harness: AgentHarnessImplementation;
@@ -873,6 +878,8 @@ export type RegisteredAgentHarness = {
  * Checks whether an agent harness explicitly declares support for turn-scoped
  * tool restrictions (such as dynamic tool prefiltering).
  */
-export function harnessSupportsTurnScopedToolRestrictions(harness?: AgentHarness | null): boolean {
+export function harnessSupportsTurnScopedToolRestrictions(
+  harness?: Pick<AgentHarness, "supportsTurnScopedToolRestrictions"> | null,
+): boolean {
   return harness?.supportsTurnScopedToolRestrictions === true;
 }

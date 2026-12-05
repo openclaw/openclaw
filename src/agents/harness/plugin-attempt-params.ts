@@ -15,13 +15,13 @@ import {
   type ResolvedPluginHarnessToolPolicies,
 } from "./execution-environment.js";
 import { assertPluginHarnessConversationToolPolicySupport } from "./support.js";
-import type { AgentHarness } from "./types.js";
+import type { AgentHarnessImplementation } from "./types.js";
 
 export async function preparePluginHarnessParams<
   T extends import("./types.js").AgentHarnessAttemptParamsV3,
 >(
   params: T,
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
   nativePermissionsConsented: boolean,
   setInputAttachmentReadAllowed: (allowed: boolean) => void,
   hasRuntimePluginToolGrant: boolean,

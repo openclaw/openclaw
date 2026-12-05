@@ -146,7 +146,8 @@ type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends
   (<T>() => T extends B ? 1 : 2) ? true : false;
 // Registration accepts both released contracts without changing either input shape.
 type RegistrationInput = Parameters<OpenClawPluginApi["registerAgentHarness"]>[0];
-type RegistrationVersions = RequireTrue<Equal<RegistrationInput, AgentHarness | AgentHarnessV2 | AgentHarnessV3>>;
+type LegacyRegistration = (AgentHarness | AgentHarnessV2) & { attemptContractVersion?: never };
+type RegistrationVersions = RequireTrue<Equal<RegistrationInput, LegacyRegistration | AgentHarnessV3>>;
 type RequiredThinking<T extends { thinkLevel?: unknown }> = Equal<Pick<T, "thinkLevel">, { thinkLevel: T["thinkLevel"] }>;
 type HarnessThinkingRequired = RequireTrue<RequiredThinking<HarnessAttempt>>;
 type HarnessV2ThinkingRequired = RequireTrue<RequiredThinking<HarnessAttemptV2>>;
@@ -216,7 +217,54 @@ type FinalAuthority = RequireTrue<Equal<V3Final["hostCapabilities"], undefined>>
 type V3Authority = RequireTrue<Equal<{} extends Pick<HarnessAttemptV3, "hostCapabilities"> ? true : false, false>>;
 declare const harnessV3: AgentHarnessV3;
 pluginApi.registerAgentHarness(harnessV3);
+const markedLegacyRun = { ...harnessV3, runAttempt: currentHarness.runAttempt };
+const markedLegacyClassify = { ...harnessV3, classify: currentHarness.classify };
+const markedLegacyFinalize = { ...harnessV3, finalizeSettledTurn: currentHarness.finalizeSettledTurn };
+const markedLegacyV2 = { ...currentHarness, attemptContractVersion: harnessV3.attemptContractVersion };
+// @ts-expect-error A predeclared marker cannot route narrow run callbacks through a legacy arm.
+pluginApi.registerAgentHarness(markedLegacyRun);
+// @ts-expect-error A marked classifier must accept the complete V3 attempt contract.
+pluginApi.registerAgentHarness(markedLegacyClassify);
+// @ts-expect-error A marked finalizer must accept native omission after projection.
+pluginApi.registerAgentHarness(markedLegacyFinalize);
+// @ts-expect-error Adding the marker to an otherwise valid V2 implementation is not V3 opt-in.
+pluginApi.registerAgentHarness(markedLegacyV2);
+// The version marker must contextually type actual inline public callbacks.
+pluginApi.registerAgentHarness({
+  id: "inline-v3-harness-type-check",
+  label: "Inline V3 harness type check",
+  attemptContractVersion: 3,
+  supports: () => ({ supported: true }),
+  runAttempt: async (params) => {
+    type InferredAttempt = RequireTrue<Equal<typeof params, HarnessAttemptV3>>;
+    // @ts-expect-error An unknown property cannot be hidden by an any context.
+    params.unknownNativeAttemptField;
+    // @ts-expect-error Native requests retain the finite thinking-level contract.
+    params.thinkLevel = "unknown-thinking-level";
+    return harnessV3.runAttempt(params);
+  },
+  classify: (_result, params) => {
+    type InferredClassification = RequireTrue<Equal<typeof params, HarnessAttemptV3>>;
+    // @ts-expect-error Classification shares the exact native-aware attempt shape.
+    params.unknownNativeClassificationField;
+    return undefined;
+  },
+  finalizeSettledTurn: async (params) => {
+    type InferredFinalization = RequireTrue<Equal<typeof params, Parameters<NonNullable<AgentHarnessV3["finalizeSettledTurn"]>>[0]>>;
+    // @ts-expect-error Finalization never receives live host capabilities.
+    params.attempt.hostCapabilities.assertActive();
+    return Promise.reject(new Error("compile-only V3 finalization callback"));
+  },
+  runSideQuestion: async (params) => {
+    type InferredSideQuestion = RequireTrue<Equal<typeof params, Parameters<NonNullable<AgentHarnessV2["runSideQuestion"]>>[0]>>;
+    // @ts-expect-error V3 does not widen the side-question contract.
+    params.unknownNativeSideQuestionField;
+    return { text: "compile-only V3 side question" };
+  },
+});
 declare const nativeAttempt: Native<HarnessAttemptV3>;
+declare const nativeWithoutThinking: Omit<Native<HarnessAttemptV3>, "thinkLevel">;
+const validNativeAttempt: HarnessAttemptV3 = nativeWithoutThinking;
 declare const hostWithoutThinking: Omit<HarnessAttemptV2, "thinkLevel">;
 type V2Final = Parameters<NonNullable<AgentHarnessV2["finalizeSettledTurn"]>>[0]["attempt"];
 declare const hostFinal: V2Final;
@@ -243,7 +291,7 @@ const badFinalizeHarness: AgentHarnessV3 = {
   // @ts-expect-error Finalizers share native omission after authority projection.
   finalizeSettledTurn: currentHarness.finalizeSettledTurn,
 };
-void validHostFinal; void badLegacyAttempt; void badHostAttempt; void badHostFinal;
+void validNativeAttempt; void validHostFinal; void badLegacyAttempt; void badHostAttempt; void badHostFinal;
 void badRunHarness; void badClassifyHarness; void badFinalizeHarness;
 
 type PrivateQueueContextKeys =

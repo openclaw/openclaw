@@ -9,6 +9,7 @@ import {
   registerTestEmbeddedRun as admitRun,
   testing as embeddedRunsTesting,
 } from "../agents/embedded-agent-runner/runs.test-support.js";
+import { getRegisteredAgentHarness, registerAgentHarness } from "../agents/harness/registry.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { MessageInjectionAcceptedUnconfirmedError } from "../auto-reply/reply/message-injection-authority.js";
 import {
@@ -16,6 +17,8 @@ import {
   releaseAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
 import * as diagnosticActivity from "../logging/diagnostic-run-activity.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import {
@@ -67,6 +70,20 @@ const cleanupWith = (...actions: Array<() => void>) => ({
     }
   },
 });
+function rejectMarkedLegacyRegistration(legacy: AgentHarnessV2, native: AgentHarnessV3): void {
+  const markedRun = { ...native, runAttempt: legacy.runAttempt };
+  const markedClassify = { ...native, classify: legacy.classify };
+  const markedFinalize = { ...native, finalizeSettledTurn: legacy.finalizeSettledTurn };
+  const markedLegacy = { ...legacy, attemptContractVersion: native.attemptContractVersion };
+  // @ts-expect-error A predeclared marker cannot admit a narrow legacy run callback.
+  registerAgentHarness(markedRun);
+  // @ts-expect-error A predeclared marker cannot admit a narrow legacy classifier.
+  registerAgentHarness(markedClassify);
+  // @ts-expect-error A predeclared marker cannot admit a narrow legacy finalizer.
+  registerAgentHarness(markedFinalize);
+  // @ts-expect-error V2 implementations cannot gain V3 behavior by adding its marker.
+  registerAgentHarness(markedLegacy);
+}
 const nativeHandle = (overrides: Partial<Handle> = {}): Handle => ({
   queueMessage: async () => {},
   isStreaming: () => true,
@@ -231,6 +248,44 @@ describe("agent harness runtime SDK facade", () => {
       Parameters<NonNullable<AgentHarnessV3["classify"]>>[1]
     >().toEqualTypeOf<AttemptV3>();
     expectTypeOf<RequiresHost<AttemptV3>>().toEqualTypeOf<true>();
+    expectTypeOf(rejectMarkedLegacyRegistration).returns.toEqualTypeOf<void>();
+  });
+
+  it("contextually types inline V3 callbacks at canonical registration", () => {
+    withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () => {
+      registerAgentHarness({
+        id: "inline-v3-sdk-fixture",
+        label: "Inline V3 SDK fixture",
+        attemptContractVersion: 3,
+        supports: () => ({ supported: true }),
+        runAttempt: async (params) => {
+          expectTypeOf(params).toEqualTypeOf<AttemptV3>();
+          // @ts-expect-error The actual callback cannot accept arbitrary properties.
+          params.unknownNativeAttemptField;
+          throw new Error("type-only V3 attempt");
+        },
+        classify: (_result, params) => {
+          expectTypeOf(params).toEqualTypeOf<AttemptV3>();
+          return undefined;
+        },
+        finalizeSettledTurn: async (params) => {
+          expectTypeOf(params).toEqualTypeOf<
+            Parameters<NonNullable<AgentHarnessV3["finalizeSettledTurn"]>>[0]
+          >();
+          // @ts-expect-error The finalizer cannot receive active host authority.
+          params.attempt.hostCapabilities.assertActive();
+          throw new Error("type-only V3 finalization");
+        },
+        runSideQuestion: async (params) => {
+          expectTypeOf(params).toEqualTypeOf<SideQuestionV2>();
+          return { text: "type-only V3 side question" };
+        },
+      });
+      expect(getRegisteredAgentHarness("inline-v3-sdk-fixture")?.harness).toHaveProperty(
+        "attemptContractVersion",
+        3,
+      );
+    });
   });
 
   it("keeps legacy harness implementations source-compatible while requiring capabilities in V2", () => {
@@ -245,7 +300,8 @@ describe("agent harness runtime SDK facade", () => {
     } satisfies AgentHarness).toMatchTypeOf<AgentHarness>();
     expectTypeOf<AgentHarnessV2>().toMatchTypeOf<AgentHarness>();
     type RegistrationInput = Parameters<OpenClawPluginApi["registerAgentHarness"]>[0];
-    expectTypeOf<RegistrationInput>().toEqualTypeOf<AgentHarness | AgentHarnessV2 | AgentHarnessV3>();
+    type LegacyRegistration = (AgentHarness | AgentHarnessV2) & { attemptContractVersion?: never };
+    expectTypeOf<RegistrationInput>().toEqualTypeOf<LegacyRegistration | AgentHarnessV3>();
     expectTypeOf<AgentHarness>().toMatchTypeOf<RegistrationInput>();
     expectTypeOf<AgentHarnessV2>().toMatchTypeOf<RegistrationInput>();
     expectTypeOf<Pick<Attempt, "thinkLevel">>().toEqualTypeOf<{

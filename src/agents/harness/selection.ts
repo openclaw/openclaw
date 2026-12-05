@@ -71,7 +71,11 @@ import {
   resolveAgentHarnessPreparedAuthSupport,
   resolveAgentHarnessPreparedRouteSupport,
 } from "./support.js";
-import { hasAgentHarnessThinkingLevel, isAgentHarnessV3, type AgentHarness } from "./types.js";
+import {
+  hasAgentHarnessThinkingLevel,
+  isAgentHarnessV3,
+  type AgentHarnessImplementation,
+} from "./types.js";
 
 const log = createSubsystemLogger("agents/harness");
 const WORKSPACE_EFFECT_HOOKS = [
@@ -91,10 +95,12 @@ const WORKSPACE_EFFECT_HOOKS = [
 export { resolveAvailableAgentHarnessPolicy } from "./availability.js";
 
 type AgentHarnessSelectionDecision = Omit<AgentHarnessSelectionFact, "harness"> & {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
 };
 
-export function selectAgentHarness(params: AgentHarnessSelectionParams): AgentHarness {
+export function selectAgentHarness(
+  params: AgentHarnessSelectionParams,
+): AgentHarnessImplementation {
   return selectAgentHarnessDecision(params).harness;
 }
 
@@ -103,7 +109,7 @@ export function selectAgentHarnessForPreparedModelProviders(
   params: Omit<AgentHarnessSelectionParams, "modelProvider"> & {
     modelProviders: readonly AgentHarnessPreparedModelProvider[];
   },
-): AgentHarness {
+): AgentHarnessImplementation {
   const { modelProviders, ...selectionParams } = params;
   if (modelProviders.length === 0) {
     return selectAgentHarness(selectionParams);
@@ -144,7 +150,7 @@ function selectAgentHarnessDecision(
 export async function runAgentHarnessSettledTurnFinalization(
   params: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams>,
   settledAttempt: EmbeddedRunAttemptResult,
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
 ) {
   const internalParams: typeof params & {
     systemAgentTool?: SystemAgentToolOptions;
@@ -545,7 +551,7 @@ export async function runAgentHarnessAttempt(
 }
 
 function assertHarnessModelPolicySupport(
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
   params: NativeAwareEmbeddedRunAttemptParams,
 ) {
   const authority = readRunOperatorAuthority(params);
@@ -560,7 +566,7 @@ function assertHarnessModelPolicySupport(
 }
 
 async function runAgentHarnessOperation<T>(
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
   params: NativeAwareEmbeddedRunAttemptParams,
   execute: () => Promise<T>,
 ): Promise<T> {
@@ -650,7 +656,7 @@ function prepareHarnessFinalizationParams(
 
 async function withoutInternalHarnessAuthority(
   params: NativeAwareEmbeddedRunAttemptParams,
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
   builtIn: boolean,
   ownerPluginId: string | undefined,
 ): Promise<{
