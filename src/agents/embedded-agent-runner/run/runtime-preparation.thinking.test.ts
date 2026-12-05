@@ -284,8 +284,10 @@ describe("native V3 thinking ownership", () => {
         label: fixture.harness.label,
         attemptContractVersion: 3,
         authBootstrap: "harness",
-        supports: fixture.harness.supports,
-        resolveSessionRuntimeOwnership: fixture.harness.resolveSessionRuntimeOwnership,
+        supports: fixture.harness.supports.bind(fixture.harness),
+        resolveSessionRuntimeOwnership: fixture.harness.resolveSessionRuntimeOwnership?.bind(
+          fixture.harness,
+        ),
         runAttempt: async (attempt) => {
           attempt.hostCapabilities.assertActive();
           expect(attempt.thinkLevel).toBe(expected);
