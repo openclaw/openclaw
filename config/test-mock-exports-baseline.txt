@@ -1481,7 +1481,6 @@
 ["src/agents/embedded-agent-runner/run/attempt-spawn-workspace.test-support.ts","../../../image-generation/runtime.js","84eae7b12add6a14741fc4466fe1f0b6a8d6a8d5bb51bcb8f638ad5233c6ae26",1]
 ["src/agents/embedded-agent-runner/run/attempt-spawn-workspace.test-support.ts","../../../infra/machine-name.js","08eb71997d40ff9dcc5924f0b79db7dd2af5ab340c56f506a7195d8faca678a3",1]
 ["src/agents/embedded-agent-runner/run/attempt-spawn-workspace.test-support.ts","../../../plugins/hook-runner-global.js","7769ee3f57c60b3ddecd5b1f9b42429616ca5c7cbf0a8d0d14ce9c7fff980038",1]
-["src/agents/embedded-agent-runner/run/attempt-spawn-workspace.test-support.ts","../../../plugins/plugin-metadata-snapshot.js","fe6d24b97b8fb62f7e89833150c5fb22445b23c4aede7c32857cca9c6385a903",1]
 ["src/agents/embedded-agent-runner/run/attempt-spawn-workspace.test-support.ts","../../../plugins/provider-hook-runtime.js","ebbac98773dcd1142067283929c3da08c03b28a06049d519f39e3f63292af0ef",1]
 ["src/agents/embedded-agent-runner/run/attempt-spawn-workspace.test-support.ts","../../../plugins/provider-runtime.js","ddfbc2e58877bb7fd7a65cc170489d801ee6586ff0d7c91c9f6b909438ba78ec",1]
 ["src/agents/embedded-agent-runner/run/attempt-spawn-workspace.test-support.ts","../../../trajectory/metadata.js","9b9f46e32ed6497c6a5367ddd5896ed4cdc52a194eb9502aef3df545f07f3994",1]
