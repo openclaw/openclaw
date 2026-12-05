@@ -37,8 +37,9 @@ vi.mock("openclaw/plugin-sdk/media-understanding", async (original) => ({
   ...(await original<typeof import("openclaw/plugin-sdk/media-understanding")>()),
   describeImagesWithModelPayloadTransform: mocks.inference,
 }));
+import { normalizeCompatibilityConfig } from "../doctor-contract-api.js";
 import plugin from "../index.js";
-import { buildLlamaCppProviderConfig } from "./defaults.js";
+import { buildLlamaCppProviderConfig, resolveLlamaCppEmbeddingModel } from "./defaults.js";
 import { resolveLlamaCppPresetPath } from "./managed-server.js";
 import { LLAMA_CPP_MEDIA_RECIPES } from "./media-catalog.js";
 import { LLAMA_CPP_OCR_FIXTURE, LLAMA_CPP_VISION_FIXTURE } from "./media-verification-fixtures.js";
@@ -161,6 +162,27 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
+
+it.each([
+  [false, "hf:ggml-org/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf"],
+  [true, "hf:ggml-org/embeddinggemma-300m-qat-q8_0-GGUF/embeddinggemma-300m-qat-Q8_0.gguf"],
+] as const)(
+  "keeps the local memory model across media setup and Doctor (existing router: %s)",
+  async (existing, expected) => {
+    ctx.config.memory = { search: { provider: "local" } };
+    if (existing) {
+      ctx.config.models = { providers: { "llama-cpp": managedProvider() } };
+    }
+    const result = await unchangedSetup(ctx);
+    const configured = applyProviderAuthConfigPatch(ctx.config, result.configPatch, result);
+    expect(configured.memory?.search?.local?.modelPath).toBe(expected);
+    const repaired = normalizeCompatibilityConfig({ cfg: configured });
+    expect(repaired.changes).toEqual([]);
+    expect(
+      resolveLlamaCppEmbeddingModel(repaired.config.memory?.search?.local).canonicalSource,
+    ).toBe(expected);
+  },
+);
 
 it.each(["chat", "embedding-only"])(
   "retains working image routes, presets and residency through subsequent %s setup",
@@ -387,7 +409,8 @@ it("preserves chat defaults, inventory, embeddings, provider settings and audio/
 
 it("credits only verified model/projector cache on retry", async () => {
   mocks.ensureModel.mockImplementation(async ({ source }) => modelFile(source));
-  await setup(ctx);
+  const result = await setup(ctx);
+  expect(result.configPatch?.memory).toBeUndefined();
   expect(mocks.ensureModel.mock.calls.filter(([arg]) => arg.download === false)).toHaveLength(
     LLAMA_CPP_MEDIA_RECIPES.length * 2,
   );
