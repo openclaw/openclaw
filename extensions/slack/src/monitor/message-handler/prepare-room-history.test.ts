@@ -197,6 +197,44 @@ describe("Slack platform-authoritative automatic room history", () => {
     expect(refreshed?.Body).not.toContain("offline discussion");
   });
 
+  it.each([false, true])(
+    "selects and labels room history (name matching: %s)",
+    async (matchNames) => {
+      const f = fixture(3);
+      f.ctx.allowNameMatching = matchNames;
+      f.ctx.channelsConfig = {
+        C1: {
+          requireMention: true,
+          users: ["U1", matchNames ? "Name U2" : "U2", "U3", "U4", "B2"],
+        },
+      };
+      f.setHistory([
+        { ts: "19.000", user: "U5", text: "denied" },
+        { ts: "18.000", user: "U2", text: "has a name" },
+        { ts: "17.000", user: "U3", text: "no profile" },
+        { ts: "16.000", bot_id: "B2", text: "bot update" },
+        { ts: "15.000", user: "U4", text: "outside the cap" },
+      ]);
+      const lookup = vi
+        .spyOn(f.ctx, "resolveUserName")
+        .mockImplementation(async (id) =>
+          id === "U3" ? { error: new Error("user_not_found") } : { name: `Name ${id}` },
+        );
+      const payload = await f.prepare();
+      expect(payload?.InboundHistory).toEqual([
+        { sender: "Bot (B2)", body: "bot update", timestamp: 16_000, messageId: "16.000" },
+        { sender: "U3", body: "no profile", timestamp: 17_000, messageId: "17.000" },
+        { sender: "Name U2", body: "has a name", timestamp: 18_000, messageId: "18.000" },
+      ]);
+      if (!matchNames) {
+        const historicalLookups = lookup.mock.calls
+          .map(([id]) => id)
+          .filter((id) => id !== "U1" && id !== "B1");
+        expect(historicalLookups.toSorted()).toEqual(["U2", "U3"]);
+      }
+    },
+  );
+
   it.each(["table image", "failed downloads"] as const)(
     "hydrates the native snapshot within its I/O budget: %s",
     async (kind) => {
