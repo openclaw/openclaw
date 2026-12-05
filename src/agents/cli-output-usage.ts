@@ -20,10 +20,12 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
   let refinedParentId: string | undefined;
   let measuredParentId: string | undefined;
   const resultTotals = createUsageAccumulator();
+  const queryCalls = new Map<string, CliUsage>();
   let diagnosticUsage: CliUsage | undefined;
   return (parsed: Record<string, unknown>, previousUsage: CliUsage | undefined) => {
     let usage = previousUsage;
     const nextUsage = readCliUsage(parsed);
+    let reportedUsage = nextUsage;
     const isClaudeTerminalResult =
       claudeStreamJson && parsed.type === "result" && !isClaudeSubagentRecord(parsed);
     if (isClaudeTerminalResult && nextUsage) {
@@ -36,12 +38,20 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
       } else if (usage) {
         diagnosticUsage = nextUsage;
       }
+      reportedUsage = diagnosticUsage ?? nextUsage;
+    } else if (isClaudeTerminalResult && parsed.openclaw_source_reply === true) {
+      // A host-ended query may flush final per-call counters but no native total.
+      for (const call of queryCalls.values()) {
+        mergeUsageIntoAccumulator(resultTotals, call);
+      }
+      diagnosticUsage = toNormalizedUsage(resultTotals);
+      reportedUsage = diagnosticUsage;
     }
-    if (nextUsage) {
-      params.onUsage?.(
-        isClaudeTerminalResult ? (diagnosticUsage ?? nextUsage) : nextUsage,
-        isClaudeTerminalResult,
-      );
+    if (isClaudeTerminalResult) {
+      queryCalls.clear();
+    }
+    if (reportedUsage) {
+      params.onUsage?.(reportedUsage, isClaudeTerminalResult);
     }
     if (claudeStreamJson && !isClaudeSubagentRecord(parsed)) {
       const evt =
@@ -84,6 +94,9 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
       if (measured && tokens !== undefined) {
         usage = measured;
         measuredParentId = delta ? parentStreamId : id;
+        if (measuredParentId) {
+          queryCalls.set(measuredParentId, measured);
+        }
         if (delta) {
           refinedParentId = parentStreamId;
         }

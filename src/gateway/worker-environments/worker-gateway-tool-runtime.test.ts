@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { assert, expect, it, onTestFinished, vi } from "vitest";
+import { WORKER_PROTOCOL_FEATURES } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
   isWorkerGatewayToolFrameWithinBudget,
   WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE,
@@ -412,22 +413,38 @@ it.each(["legacy worker", "oversized guest result"])(
   },
 );
 
-it("prepares deferred discovery guidance with the model tool projection", async () => {
+it.each(["current", "legacy"])("projects marked plugin tools for a %s worker", async (version) => {
+  const current = version === "current";
+  const worker = current
+    ? { ...identity, protocolFeatures: [...WORKER_PROTOCOL_FEATURES] }
+    : identity;
+  const marked = tool("plugin_lookup");
+  setPluginToolMeta(marked, { pluginId: "fixture", optional: false, alwaysLoadedRank: -1 });
   const { runtime } = fixture([], async () => ({
-    tools: [tool("web_fetch")],
+    tools: [marked, tool("web_fetch")],
     policy,
     presentation: createToolSurfacePresentationForTest({
       tools: { codeMode: false, toolSearch: { enabled: true, mode: "directory" } },
     }),
   }));
-  const projection = await runtime.getPromptProjection(identity);
+  const surface = await runtime.getSurface(worker);
+  const [proxy] = createWorkerGatewayToolProxies(surface, {
+    invokeGatewayTool: vi.fn(),
+    cancelGatewayTool: vi.fn(),
+  });
+  const projection = await runtime.getPromptProjection(worker);
   expect(projection.tools.map(({ name }) => name)).toEqual([
     "tool_search",
     "tool_describe",
     "dispatch_action",
+    ...(current ? ["plugin_lookup"] : []),
   ]);
+  assert.isDefined(proxy);
+  expect(getPluginToolMeta(proxy)?.alwaysLoadedRank).toBe(current ? -1 : undefined);
   const guidance = projection.toolSchemaDirectoryPrompt;
-  expect(guidance?.split("\n")[0]).toBe("Deferred tools: web_fetch");
+  expect(guidance?.split("\n")[0]).toBe(
+    current ? "Deferred tools: web_fetch" : "Deferred tools: plugin_lookup, web_fetch",
+  );
   expect(guidance).toContain("not directly callable: call dispatch_action");
   expect(guidance).not.toContain("Call a unique name directly");
 });
