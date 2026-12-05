@@ -367,6 +367,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
       runtimeId: string;
       harness?: AgentHarness;
       validate: () => string | undefined;
+      canRetryCatalogReplacement?: () => boolean;
     }
 > {
   const catalog = await loadPreparedModelCatalog();
@@ -634,6 +635,17 @@ export async function preparePublishedModelRuntimeChoice(params: {
     kind: "ready",
     runtimeId,
     validate,
+    ...(params.runtimeId && !params.prepareNativeCatalog
+      ? {
+          canRetryCatalogReplacement: () => {
+            const replacement = getPublishedPreparedModelCatalogOwnerSnapshot(catalogParams);
+            return (
+              replacement !== undefined &&
+              hasCurrentPreparedModelCatalogReplacement(published, replacement)
+            );
+          },
+        }
+      : {}),
     harness,
   };
 }
