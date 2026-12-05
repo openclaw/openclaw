@@ -78,7 +78,7 @@ export function createPersistentModelCatalogAccess(
   { seedInventory, ...params }: PreparedModelRuntimeCatalogAccessParams,
   normalizeProvider: ReturnType<typeof createPreparedModelCatalogProviderNormalizer>,
   eligibleProviders: readonly string[],
-  currentAuth: PreparedModelCatalogAuth,
+  initialAuth: PreparedModelCatalogAuth,
 ): PreparedModelRuntimeCatalogAccess {
   const accountCatalog = createPreparedAccountCatalogAccess(
     params.isCurrent,
@@ -107,12 +107,14 @@ export function createPersistentModelCatalogAccess(
   const publishInventory = createCatalogInventoryPublisher(params.inventoryOwner);
   const {
     retainedInventory,
+    retainedOAuthRefreshProviders,
     providerSources,
     unretainedProviders,
     inventoryKey,
     nativeSource,
     pluginFingerprint,
   } = prepareRetainedProviderCatalog(params, normalizeProvider, eligibleProviders, seedInventory);
+  const currentAuth = { ...initialAuth, oauthRefreshProviders: retainedOAuthRefreshProviders };
   const attempt = createCatalogAttemptReporter(
     params.inventoryOwner,
     { key: inventoryKey, pluginFingerprint, credentials: params.agentFacts.credentials },

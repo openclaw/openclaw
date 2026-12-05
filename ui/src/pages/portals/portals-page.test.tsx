@@ -769,6 +769,36 @@ describe("expanded view", () => {
     await waitForSolid(() => expect(buttonOf(page, "Pin")).not.toBeNull());
   });
 
+  it("keeps generated IDs distinct from permanent names, even when a bookmarked app is gone", async () => {
+    const named = { ...other, permanent: { name: portal.id } };
+    const source = expandedSource([named, portal]);
+    const { page } = await mountPage(source.context, undefined, undefined, {
+      routePortalId: portal.id,
+      expanded: true,
+    });
+    await waitForTitle(page, portal.title);
+    await updatePage(page, { routePortalId: ".p3000" });
+    await waitForTitle(page, other.title);
+    buttonOf(page, "Pin")!.click();
+    expect(source.navigation.snapshot.sidebarEntries).toEqual(["portal:.p3000"]);
+    await updatePage(page, { routePortalId: "gone" });
+    await waitForSolid(() => expect(frameOf(page)).toBeNull());
+    buttonOf(page, "Show all portals")!.click();
+    expect(source.replace).toHaveBeenCalledWith("portals", { search: "" });
+  });
+
+  it("lets a read-only visitor leave an unpinned expanded portal without launching it", async () => {
+    const source = expandedSource([{ ...portal, tokenQuery: undefined, url: undefined }]);
+    const { page } = await mountPage(source.context, undefined, undefined, {
+      routePortalId: portal.id,
+      expanded: true,
+    });
+    await waitForText(page, "Write access required");
+    expect(frameOf(page)).toBeNull();
+    buttonOf(page, "Show all portals")!.click();
+    expect(source.replace).toHaveBeenCalledWith("portals", { search: "?portal=p3000" });
+  });
+
   it("keeps the new-tab decision when expanded", async () => {
     const http = {
       ...portal,

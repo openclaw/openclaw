@@ -649,7 +649,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     ...buildCommonCommandRunParams(params, { disableTools, bootstrapPromptWarningSignaturesSeen }),
     ...buildCommandAttemptToolContext(params),
     messageTo: params.opts.replyTo ?? params.opts.to,
-    messageThreadId: params.opts.threadId,
     hasRepliedRef: params.runContext.hasRepliedRef,
     /** Session-scoped settings every embedded turn of the session runs with. */
     permissionMode: params.sessionEntry?.permissionMode,

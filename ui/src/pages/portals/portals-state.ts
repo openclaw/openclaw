@@ -376,18 +376,14 @@ export function createPortals(
     state.closedPermanent = [...closedPermanent];
     const previousPortalId = state.selectedPortalId;
     const routePortalId = presentation().routePortalId;
-    // A route naming a closed permanent portal shows its Reopen view, never another portal.
-    const routeNamesClosed =
-      !findPortal(portals, routePortalId) &&
-      closedPermanent.some((entry) => entry.name === routePortalId);
-    const selectedPortalId =
-      state.pendingEnvironmentId || routeNamesClosed
-        ? null
-        : (presentation().requestedPortalId ??
-          findPortal(portals, routePortalId)?.id ??
-          (portals.some((portal) => portal.id === previousPortalId)
-            ? state.selectedPortalId
-            : (portals[0]?.id ?? null)));
+    // A deep link selects exactly one app, including when that app is closed or gone.
+    const selectedPortalId = state.pendingEnvironmentId
+      ? null
+      : (presentation().requestedPortalId ??
+        (routePortalId
+          ? findPortal(portals, routePortalId)?.id
+          : (portals.find((portal) => portal.id === previousPortalId)?.id ?? portals[0]?.id)) ??
+        null);
     state.selectedPortalId = selectedPortalId;
     state.loaded = true;
     state.error = null;

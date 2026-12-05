@@ -513,9 +513,6 @@ export function createGatewayPortalService(params: {
             existing = undefined;
           }
           const permanentEntry = target.kind === "local" ? permanent.get(targetPort) : undefined;
-          if (permanentEntry) {
-            closedPermanentPorts.delete(targetPort);
-          }
           if (existing?.portal.permanent) {
             // Config owns a permanent portal's metadata; callers reuse its link.
             return summarize(existing.portal);
@@ -744,6 +741,9 @@ export function createGatewayPortalService(params: {
             }
           }
           releaseTarget = undefined;
+          if (permanentEntry) {
+            closedPermanentPorts.delete(targetPort);
+          }
           return summarize(portal);
         } finally {
           await releaseTarget?.();

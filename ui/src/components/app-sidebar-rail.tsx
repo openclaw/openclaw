@@ -23,7 +23,7 @@ import { forgetSectionLocation } from "../lib/section-navigation.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
 import { navigationItemCurrent } from "../plugins/navigation-sections.ts";
 import { isSidebarRouteActive } from "./app-sidebar-nav-menus.tsx";
-import { SidebarPagesMenu, sidebarNavigationClick } from "./app-sidebar-pages.tsx";
+import { sidebarNavigationClick } from "./app-sidebar-pages.tsx";
 import {
   sidebarCollapsedByChoice,
   renderSidebarAgentCard,
@@ -42,6 +42,10 @@ import {
   SessionIcon,
   renderSessionUnreadBadge,
 } from "./solid/session-presentation.tsx";
+
+const SidebarPagesMenu = lazy(() => import("./app-sidebar-pages-menu.tsx"), {
+  export: "SidebarPagesMenu",
+});
 
 // Portal pin links load with the first portal pin, off the boot path.
 const PortalPinLink = lazy(() => import("./app-sidebar-portal-entry.tsx"), {
@@ -383,16 +387,18 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
       onOpenChange={setPagesMenuOpen}
       ref={(handle) => (pagesMenu = handle)}
     >
-      <SidebarPagesMenu
-        host={host}
-        destinations={destinations()}
-        openChild={openChildren()[0]}
-        current={current}
-        onNavigate={(entry) => {
-          pagesMenu?.hide();
-          revealDestination(entry);
-        }}
-      />
+      <Loading>
+        <SidebarPagesMenu
+          host={host}
+          destinations={destinations()}
+          openChild={openChildren()[0]}
+          current={current}
+          onNavigate={(entry) => {
+            pagesMenu?.hide();
+            revealDestination(entry);
+          }}
+        />
+      </Loading>
     </Popover>,
   ];
 }

@@ -23,7 +23,7 @@ import { registerPortalsEnglish } from "../../i18n/locales/en-portals.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
-  findPortal,
+  permanentPortalKey,
   portalPinKey,
   portalSidebarEntry,
 } from "../../lib/portals/portal-directory.ts";
@@ -62,6 +62,9 @@ function PortalsPageContent(props: PortalsPageProps, host: PortalsPageElement) {
 }
 
 function EmptyState(props: { model: PortalsModel; mobile?: boolean }) {
+  const application = useApplication();
+  const requested = () =>
+    props.model.presentation().requestedPortalId ?? props.model.presentation().routePortalId;
   const state = () => props.model.state();
   return (
     <Show
@@ -84,13 +87,19 @@ function EmptyState(props: { model: PortalsModel; mobile?: boolean }) {
                   fallback={
                     <>
                       <div class="portals-empty__title">
-                        {t(
-                          props.model.presentation().requestedPortalId
-                            ? "portalsPage.unavailable"
-                            : "portalsPage.emptyHint",
-                        )}
+                        {t(requested() ? "portalsPage.unavailable" : "portalsPage.emptyHint")}
                       </div>
-                      <Show when={!props.model.presentation().requestedPortalId}>
+                      <Show when={props.model.presentation().routePortalId}>
+                        <button
+                          type="button"
+                          class="btn"
+                          aria-label={t("portalsPage.restore")}
+                          onClick={() => application.replace("portals", { search: "" })}
+                        >
+                          {t("portalsPage.restore")}
+                        </button>
+                      </Show>
+                      <Show when={!requested()}>
                         <div class="portals-empty__prompts">
                           <span>{t("portalsPage.promptShow")}</span>
                           <span>{t("portalsPage.promptStart")}</span>
@@ -332,6 +341,65 @@ function PortalPreview(props: {
           </div>
         </header>
       </Show>
+      {/* Expanded and pinned: only the app, edge to edge; the rail and the Portals page unpin it.
+            Expanded and unpinned: title, Pin and the way back, nothing that closes the portal. */}
+      <Show when={!embedded() && (props.expanded ? !props.pinned : canLaunch())}>
+        <header class="portals-preview__header">
+          <Show
+            when={props.expanded}
+            fallback={
+              <a
+                class="portals-preview__url"
+                href={portalUrl()}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={displayUrl()}
+              >
+                <span>{displayUrl()}</span>
+                <Icon name="externalLink" />
+                <span class="sr-only">{t("portalsPage.openNewTab")}</span>
+              </a>
+            }
+          >
+            <span class="portals-preview__title" title={props.portal.title}>
+              <bdi>{props.portal.title}</bdi>
+            </span>
+          </Show>
+          <Show when={props.onTogglePin}>
+            <IconButton
+              class={["portals-preview__pin", { "portals-preview__pin--pinned": props.pinned }]}
+              icon="pin"
+              label={t(props.pinned ? "nav.unpin" : "nav.pin")}
+              onClick={() => props.onTogglePin?.()}
+            />
+          </Show>
+          <Show when={props.onExpand}>
+            <IconButton
+              class="portals-preview__expand"
+              icon={props.expanded ? "sessionPanelRestore" : "sessionPanelExpand"}
+              label={t(props.expanded ? "portalsPage.restore" : "portalsPage.expand", {
+                title: props.portal.title,
+              })}
+              onClick={() => props.onExpand?.(!props.expanded)}
+            />
+          </Show>
+          <Show when={!props.expanded}>
+            <IconButton
+              class="portals-preview__close"
+              icon="x"
+              label={t(
+                props.portal.permanent
+                  ? "portalsPage.closePermanentPortal"
+                  : "portalsPage.closePortal",
+                { title: props.portal.title },
+              )}
+              tooltip={false}
+              disabled={closeDisabled()}
+              onClick={() => void props.model.closePortal(props.portal)}
+            />
+          </Show>
+        </header>
+      </Show>
       <Show
         when={props.portal.tokenQuery && props.portal.url}
         fallback={
@@ -355,65 +423,6 @@ function PortalPreview(props: {
           </Show>
         }
       >
-        {/* Expanded and pinned: only the app, edge to edge; the rail and the Portals page unpin it.
-            Expanded and unpinned: title, Pin and the way back, nothing that closes the portal. */}
-        <Show when={!embedded() && !(props.expanded && props.pinned)}>
-          <header class="portals-preview__header">
-            <Show
-              when={props.expanded}
-              fallback={
-                <a
-                  class="portals-preview__url"
-                  href={portalUrl()}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title={displayUrl()}
-                >
-                  <span>{displayUrl()}</span>
-                  <Icon name="externalLink" />
-                  <span class="sr-only">{t("portalsPage.openNewTab")}</span>
-                </a>
-              }
-            >
-              <span class="portals-preview__title" title={props.portal.title}>
-                <bdi>{props.portal.title}</bdi>
-              </span>
-            </Show>
-            <Show when={props.onTogglePin}>
-              <IconButton
-                class={["portals-preview__pin", { "portals-preview__pin--pinned": props.pinned }]}
-                icon="pin"
-                label={t(props.pinned ? "nav.unpin" : "nav.pin")}
-                onClick={() => props.onTogglePin?.()}
-              />
-            </Show>
-            <Show when={props.onExpand}>
-              <IconButton
-                class="portals-preview__expand"
-                icon={props.expanded ? "sessionPanelRestore" : "sessionPanelExpand"}
-                label={t(props.expanded ? "portalsPage.restore" : "portalsPage.expand", {
-                  title: props.portal.title,
-                })}
-                onClick={() => props.onExpand?.(!props.expanded)}
-              />
-            </Show>
-            <Show when={!props.expanded}>
-              <IconButton
-                class="portals-preview__close"
-                icon="x"
-                label={t(
-                  props.portal.permanent
-                    ? "portalsPage.closePermanentPortal"
-                    : "portalsPage.closePortal",
-                  { title: props.portal.title },
-                )}
-                tooltip={false}
-                disabled={closeDisabled()}
-                onClick={() => void props.model.closePortal(props.portal)}
-              />
-            </Show>
-          </header>
-        </Show>
         <Show when={previewError()}>
           <InlineAlert tone="danger" class="portals-preview__error" role="alert">
             {previewError()}
@@ -621,8 +630,10 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
     const closed = state().closedPermanent;
     const routePortalId = props.model.presentation().routePortalId;
     return (
-      closed.find((entry) => entry.name === routePortalId) ??
-      (routePortalId ? undefined : closed[0])
+      closed.find(
+        (entry) =>
+          permanentPortalKey(entry.name) === routePortalId || `p${entry.port}` === routePortalId,
+      ) ?? (routePortalId ? undefined : closed[0])
     );
   });
   const application = useApplication();
@@ -632,15 +643,7 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
     (push ? application.navigate : application.replace)("portals", {
       search: portalsRouteSearch({ portalId: portalPinKey(portal), expanded }),
     });
-  const expanded = createMemo(() => {
-    const presentation = props.model.presentation();
-    const portal = selectedPortal();
-    return Boolean(
-      presentation.expanded &&
-      ((portal && findPortal([portal], presentation.routePortalId)) ||
-        selectedClosed()?.name === presentation.routePortalId),
-    );
-  });
+  const expanded = () => props.model.presentation().expanded;
   const pinned = (portal: PortalSummary) =>
     state().sidebarEntries.includes(portalSidebarEntry(portalPinKey(portal)));
   return (
@@ -726,7 +729,7 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
                               onClick={() =>
                                 application.replace("portals", {
                                   search: portalsRouteSearch({
-                                    portalId: entry().name,
+                                    portalId: permanentPortalKey(entry().name),
                                     expanded: false,
                                   }),
                                 })

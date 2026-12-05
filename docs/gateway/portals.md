@@ -220,10 +220,9 @@ A permanent portal pins by its config name, so the pin survives a port change.
 
 The Portals page URL records the selection: `/portals?portal=<id>` selects a portal
 and `&view=expanded` expands it, so the link survives reloads and can be bookmarked.
-`<id>` is the portal ID from `portal.list` or, for a
-[permanent portal](#permanent-portals), its config name. The expanded view keeps
-every rule of the embedded preview: a portal that needs a new tab still shows the
-new-tab notice, and the browser still needs write access to receive the portal link.
+Use the portal ID or its [permanent](#permanent-portals) config name. Prefix names
+starting with `p` and a digit with a dot (`.p3000`); pins do this automatically.
+Expansion keeps the same write-access and new-tab rules as the preview.
 
 ## Permanent portals
 

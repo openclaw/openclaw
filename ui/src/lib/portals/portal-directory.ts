@@ -11,9 +11,13 @@ export type PortalDirectory = {
   subscribe(notify: () => void): () => void;
 };
 
-/** A permanent portal pins by its config name, which survives a port change; others by portal ID. */
+/** Generated IDs start with a port; a leading dot distinguishes config names in that namespace. */
+export function permanentPortalKey(name: string): string {
+  return /^p\d/u.test(name) ? `.${name}` : name;
+}
+
 export function portalPinKey(portal: Pick<PortalSummary, "id" | "permanent">): string {
-  return portal.permanent?.name ?? portal.id;
+  return portal.permanent ? permanentPortalKey(portal.permanent.name) : portal.id;
 }
 
 export function portalSidebarEntry(key: string): string {
@@ -26,7 +30,7 @@ export function findPortal(
   key: string | null | undefined,
 ): PortalSummary | undefined {
   return key
-    ? portals.find((portal) => portal.id === key || portal.permanent?.name === key)
+    ? portals.find((portal) => portal.id === key || portalPinKey(portal) === key)
     : undefined;
 }
 

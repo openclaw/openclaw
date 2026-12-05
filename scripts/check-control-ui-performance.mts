@@ -89,10 +89,7 @@ const controlUiPerformanceBudgets = {
   // Peter requested the single Daybreak toggle (2026-11-23): model-switch remap and
   // stale-program repair measured +451 B over paired base 1,334,559 B at 34c8570c; on top of
   // main's 1,335,821 B limit (which keeps its 64 B headroom) that is 1,336,272 B.
-  // VAC requested portal pins in the rail (2026-12-05): with the portal link and Pages group
-  // loaded lazily, entry parsing and rail glue measure +207 B over the paired base; main
-  // already measured 1,336,316 B (44 B over), so 1,336,272 + 44 + 207 + 64 B headroom.
-  chatBootJsGzipBytes: 1_336_587,
+  chatBootJsGzipBytes: 1_336_272,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
   // Continuation wakes: measured 816,096 B (+390 B over main) plus 64 B.

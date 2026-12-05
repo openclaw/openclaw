@@ -113,7 +113,8 @@ describe("permanent portals", () => {
   it("closes until restart or an explicit reopen", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const permanent = { app: { port: target.port, title: "App", description: "Notes" } };
-    const { service } = makeService({ permanent });
+    const httpBindHosts = ["127.0.0.1"];
+    const { service } = makeService({ permanent, httpBindHosts });
     startPermanent(service);
     await vi.waitFor(() => expect(service.list()).toHaveLength(1));
     expect(service.listClosedPermanent()).toEqual([]);
@@ -127,6 +128,10 @@ describe("permanent portals", () => {
     ]);
     // The direct listener is gone, so the copied link no longer reaches the app.
     await expect(requestText(url!)).rejects.toThrow("ECONNREFUSED");
+    httpBindHosts.pop();
+    await expect(service.open({ targetPort: target.port })).rejects.toThrow("listener must start");
+    expect(service.listClosedPermanent().map((entry) => entry.name)).toEqual(["app"]);
+    httpBindHosts.push("127.0.0.1");
     const reopened = await service.open({ targetPort: target.port });
     expect(reopened).toMatchObject({ title: "App", permanent: { name: "app" } });
     expect(service.listClosedPermanent()).toEqual([]);
