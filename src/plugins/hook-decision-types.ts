@@ -46,6 +46,14 @@ export function resolveBlockMessage(
 }
 
 /**
+ * Recognize the notice built by `resolveBlockMessage`. It carries only the plugin's
+ * user-facing `message` and id, never `reason`, and the requester was already shown it.
+ */
+export function isBlockMessageText(text: string): boolean {
+  return text.startsWith(`${BLOCK_MESSAGE_PREFIX}: `);
+}
+
+/**
  * Type guard: does this object look like a HookDecision (has `outcome` field)?
  */
 export function isHookDecision(value: unknown): value is HookDecision {
