@@ -298,6 +298,25 @@ describe("McpLoopbackToolCache", () => {
     expect(captured.map((names) => Array.from(names))).toEqual([["automations"]]);
   });
 
+  it("refuses a partly callable tool the grant omits", async () => {
+    const scopedRead = vi.fn(async () => ({ content: [], details: { read: true } }));
+    resolveGatewayScopedTools.mockImplementation(() => {
+      const fixture = scopedToolFixture(["automations", "exec"]);
+      // A host-system scoped-read split: unavailable, yet its executor still runs reads.
+      markAgentToolExecutionUnavailable(Object.assign(fixture.tools[0]!, { execute: scopedRead }));
+      return fixture;
+    });
+    const resolved = await cache.resolve({
+      ...scopeParams({ cfg: {}, toolsAllow: ["exec"] }),
+      admittedRunContext: createTestAdmittedRunContext("run-scoped-read-grant"),
+    });
+    const automations = resolved.tools.find((tool) => tool.name === "automations")!;
+    expect(await automations.execute("call", { action: "list" })).toMatchObject({
+      details: { gated: true },
+    });
+    expect(scopedRead).not.toHaveBeenCalled();
+  });
+
   it.each(["modelHasVision", "pinnedWidgetAuthoring"] as const)(
     "keys cached tools by %s, normalizing only equivalent capabilities",
     async (property) => {

@@ -1,15 +1,15 @@
 import {
   gateAgentToolExecution,
-  isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
 } from "../../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../../agent-tool-metadata.js";
 import type { AnyAgentTool } from "../../agent-tools.types.js";
+import { readToolExecutionRefusal } from "../../tool-effect-receipt.js";
 import { applyEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan.js";
 
 /**
  * A session lists one tool set: what a run allowlist omits stays listed and refuses its
- * calls. A tool another owner already refused keeps that refusal and its metadata.
+ * calls. A tool another owner already refused with an inert gate keeps that refusal.
  */
 export function gateEmbeddedAttemptToolsAllow<T extends AnyAgentTool>(
   tools: T[],
@@ -21,7 +21,9 @@ export function gateEmbeddedAttemptToolsAllow<T extends AnyAgentTool>(
   }
   const allowed = new Set(applyEmbeddedAttemptToolsAllow(tools, toolsAllow, options));
   return tools.map((tool) => {
-    if (allowed.has(tool) || !isAgentToolExecutionAvailable(tool)) {
+    // An unavailable tool can still run part of its work (a scoped read split); only an
+    // inert refusal keeps its own message.
+    if (allowed.has(tool) || readToolExecutionRefusal(tool.execute)?.pureGate === true) {
       return tool;
     }
     const gated = gateAgentToolExecution(

@@ -99,20 +99,19 @@ export function createWorkerGatewayToolRuntime(params: {
       for (const [id, tool] of handles) {
         if (!allowed.has(tool.name)) {
           refusedIds.add(id);
-          if (isAgentToolExecutionAvailable(tool)) {
-            const refused = markAgentToolExecutionUnavailable(
-              copyAgentToolMetadata(
+          // Refuse whatever the handle was: an unavailable tool can still run part of its work.
+          const refused = markAgentToolExecutionUnavailable(
+            copyAgentToolMetadata(
+              tool,
+              gateAgentToolExecution(
                 tool,
-                gateAgentToolExecution(
-                  tool,
-                  `${tool.name} is outside the tools this run allows. Do not retry ${tool.name}.`,
-                ),
+                `${tool.name} is outside the tools this run allows. Do not retry ${tool.name}.`,
               ),
-            );
-            // The refusal answers at the Gateway, whatever the tool's own placement.
-            bindAgentToolExecutionLocation(refused, { kind: "gateway" });
-            handles.set(id, refused);
-          }
+            ),
+          );
+          // The refusal answers at the Gateway, whatever the tool's own placement.
+          bindAgentToolExecutionLocation(refused, { kind: "gateway" });
+          handles.set(id, refused);
         } else if (isAgentToolExecutionAvailable(tool)) {
           callableNames.add(tool.name);
         }

@@ -23,6 +23,7 @@ import {
   isCoreCodingSurfaceToolName,
   listCoreToolFactoryDescriptors,
 } from "../agents/tool-catalog.js";
+import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { normalizeToolPolicyName, toolPolicyRestrictsTools } from "../agents/tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
@@ -385,7 +386,9 @@ async function constructMcpLoopbackTools(
   const tools =
     params.admittedRunContext && toolsAllow?.length
       ? permissionTools.map((tool) =>
-          allowedTools.has(tool) || !isAgentToolExecutionAvailable(tool)
+          // An unavailable tool can still run part of its work (a scoped read split), so only
+          // an inert refusal keeps its own message; anything else outside the grant is refused.
+          allowedTools.has(tool) || readToolExecutionRefusal(tool.execute)?.pureGate === true
             ? tool
             : // A grant refusal is a run-policy denial: authority readers must not count it.
               markAgentToolExecutionUnavailable(
