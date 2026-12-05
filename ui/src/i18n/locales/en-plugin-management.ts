@@ -11,7 +11,8 @@ const enPluginManagement = {
       "This plugin action is currently unavailable. Reopen the session menu.",
     actionUnavailableView:
       "This plugin action is currently unavailable. Try again from the current view.",
-    activationTimedOut: "Plugin UI initialization timed out. Check the plugin and reload its UI.",
+    activationTimedOut:
+      "The plugin’s interface took too long to load. Check the plugin and select Retry.",
     settingsTimedOut: "Settings presentation timed out.",
     settingsLoadFailed: "Settings presentation could not load.",
     sessionRecentMessages: "Recent messages",
