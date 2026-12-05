@@ -109,6 +109,20 @@ describe("chat composer suggestion accessibility", () => {
     }
   });
 
+  it("does not offer another pane's skill when its own empty catalog settles", async () => {
+    const refresh = createDeferred();
+    const { container } = createReactiveDraftHarness({
+      getSkillCommands: () => [],
+      onSlashIntent: () => refresh.promise,
+    });
+    inputDraftAtEnd(container, "Use $hea");
+    await waitForSolid(() => expect(menu(container, "skill-menu-listbox")).not.toBeNull());
+    replaceSkillCommands({ key: "healthcheck", description: "Check host health" });
+    refresh.resolve();
+    await waitForSolid(() => expect(menu(container, "skill-menu-listbox")).toBeNull());
+    expect(getComposerTextarea(container).value).toBe("Use $hea");
+  });
+
   it.each(["/", "/tools "])(
     "keeps %s options accessible while navigating and closing",
     async (draft) => {
