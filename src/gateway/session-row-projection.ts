@@ -612,6 +612,8 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     });
   const projection = {
     readRestoredCompletion: restoredRuns.restore(rows.values()),
+    readLinkedWorkParents: (row: records.EntryRow) =>
+      Array.from(row.parents, referenced).filter(records.hasEntry),
     ...childRows.readers,
     ...rowReads.createSessionRowLookup({
       assertCurrent: assertActive,
