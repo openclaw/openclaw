@@ -17,7 +17,8 @@ const mocks = vi.hoisted(() => ({
   readRuntimeConfig: vi.fn(),
 }));
 
-vi.mock("../../config/config.js", () => ({
+vi.mock("../../config/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/config.js")>()),
   captureRuntimeConfigAsyncReader: () => mocks.readRuntimeConfig,
   readConfigFileSnapshot: (...args: unknown[]) => mocks.readConfigFileSnapshot(...args),
   transformConfigFile: async ({ transform }: TransformConfigFileParams<unknown>) => {
