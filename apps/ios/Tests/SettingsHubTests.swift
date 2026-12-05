@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 import Testing
@@ -8,7 +9,7 @@ import WebKit
 import XCTest
 @testable import OpenClaw
 
-/// The waits below have no deadline of their own; this limit bounds a lost signal (#161616).
+/// The waits below have no deadline of their own; this limit bounds a lost signal.
 @Suite(.timeLimit(.minutes(10)))
 @MainActor
 struct SettingsHubTests {
@@ -30,7 +31,8 @@ struct SettingsHubTests {
         }
     }
 
-    @Test func `Account header names the person and adds the email only when it is not the name`() throws {
+    @Test("Account header names the person and adds the email only when it is not the name")
+    func accountHeaderNamesPersonAndDistinctEmail() throws {
         func profile(_ json: String) -> SettingsAccount.Answer {
             SettingsAccount.Answer(selfProfile: Data(#"{"profile":\#(json)}"#.utf8))
         }
@@ -40,7 +42,7 @@ struct SettingsHubTests {
         """#).profile)
         #expect(named.name == "Avery Quinn")
         #expect(named.detail == "avery@example.test")
-        #expect(named.initials == "AQ")
+        #expect(named.id == "p1")
         let login = try #require(profile(
             #"{"id":"p1","displayName":null,"emails":[],"githubIdentity":{"login":"avery"}}"#).profile)
         #expect(login.name == "avery")
@@ -53,13 +55,29 @@ struct SettingsHubTests {
         #expect(SettingsAccount.Answer(selfProfile: Data("{}".utf8)) == .unreadable)
     }
 
-    @Test func `Account header shape hint follows readable answers per Gateway`() throws {
+    @Test("External portrait revalidates even with a cached image")
+    func externalPortraitRevalidatesCachedImage() {
+        let external = SettingsAccount.Answer(selfProfile: Data(
+            #"{"profile":{"id":"p1","displayName":"Avery","updatedAt":1,"hasAvatar":false}}"#.utf8))
+        let uploaded = SettingsAccount.Answer(selfProfile: Data(
+            #"{"profile":{"id":"p1","displayName":"Avery","updatedAt":1,"hasAvatar":true}}"#.utf8))
+        let cached = Data([1])
+        #expect(external.profile?.avatarRevision == uploaded.profile?.avatarRevision)
+        #expect(external.shouldLoadAvatar(cached: cached))
+        #expect(!uploaded.shouldLoadAvatar(cached: cached))
+        #expect(uploaded.shouldLoadAvatar(cached: nil))
+    }
+
+    @Test("Account header shape hint follows readable answers per Gateway")
+    func accountHeaderShapeFollowsReadableAnswers() throws {
         let suite = "SettingsHubTests.accountShape.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         #expect(SettingsAccount.lastShape(gatewayID: "gw-a", defaults: defaults) == nil)
         SettingsAccount.remember(
-            .profile(.init(name: "Avery Quinn", detail: "avery@example.test")), gatewayID: "gw-a", defaults: defaults)
+            .profile(.init(id: "p1", name: "Avery Quinn", detail: "avery@example.test", avatarRevision: nil)),
+            gatewayID: "gw-a",
+            defaults: defaults)
         #expect(SettingsAccount.lastShape(gatewayID: "gw-a", defaults: defaults) == .nameAndDetail)
         // A failed read keeps the last answer; an empty profile stops reserving space.
         SettingsAccount.remember(.unreadable, gatewayID: "gw-a", defaults: defaults)
@@ -435,7 +453,13 @@ struct SettingsHubTests {
         let fixture = try await DashboardResponseFixture(url: server.start())
         let text = try await fixture.load()
         let visibleText = response.mimeType == "text/html" ? "Sign in" : response.body
-        #expect(text.contains(visibleText) == response.renders)
+        if response.renders {
+            let body = try #require(text)
+            #expect(body.contains(visibleText))
+        } else {
+            #expect(text == nil)
+            #expect(fixture.compatibility.httpErrorStatus == response.statusCode)
+        }
     }
 }
 
@@ -448,7 +472,7 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
     private let url: URL
     private let webView: WKWebView
     private let coordinator: AuthenticatedControlUIWebViewCoordinator
-    private var loaded: CheckedContinuation<Void, Never>?
+    private let navigation = AsyncThrowingStream<WKNavigationResponsePolicy, any Error>.makeStream()
 
     init(url: URL) {
         self.url = url
@@ -461,14 +485,14 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
         self.webView.navigationDelegate = self
     }
 
-    /// Returns the page text once WebKit commits or cancels the response.
-    func load() async throws -> String {
-        await withCheckedContinuation { continuation in
-            self.loaded = continuation
-            self.webView.load(URLRequest(url: self.url))
-        }
+    /// A cancelled main-frame response has no new document to read.
+    func load() async throws -> String? {
+        self.webView.load(URLRequest(url: self.url))
+        var events = self.navigation.stream.makeAsyncIterator()
+        guard let policy = try await events.next() else { throw CancellationError() }
+        guard policy == .allow else { return nil }
         let text = try await self.webView.evaluateJavaScript("document.documentElement?.innerText ?? ''")
-        return text as? String ?? ""
+        return try #require(text as? String)
     }
 
     func webView(
@@ -476,28 +500,34 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
         decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void)
     {
-        let delegate: any WKNavigationDelegate = self.coordinator
-        // WebKit allows every response when the delegate does not decide.
-        if delegate.webView?(webView, decidePolicyFor: navigationResponse, decisionHandler: decisionHandler) == nil {
-            decisionHandler(.allow)
+        let isMainFrame = navigationResponse.isForMainFrame
+        self.coordinator.webView(webView, decidePolicyFor: navigationResponse) { policy in
+            decisionHandler(policy)
+            if isMainFrame, policy == .cancel {
+                self.finishLoad(.cancel)
+            }
         }
     }
 
     func webView(_: WKWebView, didFinish _: WKNavigation!) {
-        self.finishLoad()
+        self.finishLoad(.allow)
     }
 
-    func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError _: any Error) {
-        self.finishLoad()
+    func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError error: any Error) {
+        self.navigation.continuation.finish(throwing: error)
     }
 
-    func webView(_: WKWebView, didFail _: WKNavigation!, withError _: any Error) {
-        self.finishLoad()
+    func webView(_: WKWebView, didFail _: WKNavigation!, withError error: any Error) {
+        self.navigation.continuation.finish(throwing: error)
     }
 
-    private func finishLoad() {
-        self.loaded?.resume()
-        self.loaded = nil
+    func webViewWebContentProcessDidTerminate(_: WKWebView) {
+        self.navigation.continuation.finish(throwing: WKError(.webContentProcessTerminated))
+    }
+
+    private func finishLoad(_ policy: WKNavigationResponsePolicy) {
+        self.navigation.continuation.yield(policy)
+        self.navigation.continuation.finish()
     }
 }
 
@@ -594,7 +624,7 @@ private final class AccessCookieInstallFixture {
 
 /// Re-reads signal-less WebKit and fixture state until it holds. No per-wait deadline: a cold
 /// WebContent launch on a loaded simulator took 47.8 s, so a fixed 10 s deadline failed working
-/// loads. Swift Testing suites bound a lost signal with their time limit (#161616). The CI step does
+/// loads. Swift Testing suites bound a lost signal with their time limit. The CI step does
 /// not enable XCTest time limits, so XCTest callers pass their test's one shared `deadline`.
 @MainActor
 private func waitForDashboardCondition(

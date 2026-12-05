@@ -4,11 +4,73 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionListSnapshot } from "./session-capability.ts";
 import { sessionRow } from "./session-fixtures.test-support.ts";
-import { canApplySessionListSnapshot } from "./session-list-query.ts";
+import { canApplySessionListSnapshot, sessionListEventMatcher } from "./session-list-query.ts";
 import { rosterReadFixture } from "./session-roster-refresh.test-support.ts";
 
 const row = (key: string, extra: Partial<GatewaySessionRow> = {}) =>
   sessionRow(`agent:main:${key}`, { sessionId: `${key}-session`, ...extra });
+it("skips certified unrelated child changes while revalidating working and finished membership", () => {
+  const parent = "agent:main:parent";
+  const held = row("subagent:held", { childOwnerSessionKeys: [parent], updatedAt: 12 });
+  const window = { ...sessionsResult([held], 20), hasMore: true, nextOffset: 1, totalCount: 22 };
+  const incoming = row("subagent:outside", { updatedAt: 23 });
+  const event = (owners: string[]) => ({
+    reason: "run-end",
+    sessionKey: incoming.key,
+    session: { ...incoming, childOwnerSessionKeys: owners },
+    ancestorSessions: [],
+  });
+  for (const subagentView of ["working", "finished"] as const) {
+    const query = { spawnedBy: parent, subagentView, limit: 1 };
+    const anotherParent = "agent:main:other";
+    const prior = { ...incoming, childOwnerSessionKeys: [anotherParent] };
+    expect(
+      canApplySessionListSnapshot(window, event([anotherParent]), query, "updatedAt", (key) =>
+        key === prior.key ? prior : undefined,
+      ),
+    ).toBe(true);
+    expect(canApplySessionListSnapshot(window, event([parent]), query)).toBe(false);
+    expect(
+      canApplySessionListSnapshot(window, { ...event([]), ancestorSessions: undefined }, query),
+    ).toBe(false);
+  }
+});
+
+it.each(["archive", "move"] as const)(
+  "refreshes a partial child window when an off-page member can leave on %s",
+  (change) => {
+    const parent = row("parent");
+    const other = "agent:main:other-parent";
+    const held = Array.from({ length: 10 }, (_, i) =>
+      row(`subagent:held-${i}`, { spawnedBy: parent.key, childOwnerSessionKeys: [parent.key] }),
+    );
+    const offPage = row("subagent:off-page", {
+      spawnedBy: parent.key,
+      childOwnerSessionKeys: [parent.key],
+      status: "done",
+      archived: false,
+    });
+    const next =
+      change === "archive"
+        ? { ...offPage, archived: true }
+        : { ...offPage, spawnedBy: other, childOwnerSessionKeys: [other] };
+    const event = {
+      reason: "patch",
+      sessionKey: offPage.key,
+      session: next,
+      ancestorSessions: [{ ...parent, childSessions: held.map((r) => r.key) }],
+    };
+    const query = { spawnedBy: parent.key, subagentView: "finished" as const, limit: 10 };
+    const result = { ...sessionsResult(held), hasMore: true, nextOffset: 10, totalCount: 11 };
+    expect(
+      canApplySessionListSnapshot(result, event, query, "updatedAt", (key) =>
+        key === offPage.key ? offPage : undefined,
+      ),
+    ).toBe(false);
+    expect(canApplySessionListSnapshot(result, event, query)).toBe(false);
+  },
+);
+
 it.each([
   [200, 60, true],
   [200, 59, false],
@@ -217,4 +279,159 @@ it("does not wake an unmounted query or reuse a retired primary deadline after a
   expect(sessions.state.error).toContain("New roster unavailable");
   await vi.advanceTimersByTimeAsync(60_000);
   expect(request).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  ["main", "done", "running", undefined, "start"],
+  ["main", "queued", "running", "run-capacity", undefined],
+  ["main", "running", "queued", "run-capacity", undefined],
+  ["main", "running", "done", "agent.input.settled", undefined],
+  ["main", "running", "done", undefined, "end"],
+  ["main", "running", "failed", undefined, "error"],
+  ["research", "done", "running", "agent.run.started", undefined],
+  ["research", "running", "done", "subagent-status", undefined],
+] as const)(
+  "revalidates the owner running total on %s child %s → %s (reason=%s, phase=%s)",
+  (agentId, before, after, reason, phase) => {
+    const parent = row("parent", {
+      label: "Work",
+      hasActiveRun: false,
+      hasActiveSubagentRun: true,
+      status: "done",
+      updatedAt: 20,
+    });
+    const previous = row("subagent:worker", {
+      key: `agent:${agentId}:subagent:worker`,
+      agentId,
+      label: "Worker",
+      hasActiveRun: before === "running",
+      subagentRunState: before === "done" ? "paused" : "active",
+      status: before,
+      parentSessionKey: parent.key,
+      childOwnerSessionKeys: [parent.key],
+      updatedAt: 20,
+    });
+    const next: GatewaySessionRow = {
+      ...previous,
+      hasActiveRun: after === "running",
+      activeRunIds: after === "running" ? ["running"] : [],
+      status: after,
+      subagentRunState: after === "done" ? "paused" : after === "failed" ? undefined : "active",
+      updatedAt: 21,
+    };
+    const query = {
+      agentId: "main",
+      includeOwnerSessionCounts: true,
+      limit: 1,
+      includeDerivedTitles: false,
+      includeLastMessage: false,
+      includeGlobal: false,
+      includeUnknown: false,
+      excludeSubagents: true,
+      excludeCron: true,
+      excludeSystem: true,
+      excludeDock: true,
+    };
+    const result = {
+      ...sessionsResult([parent]),
+      ownerSessionCounts: [{ profileId: "owner", open: 1, running: before === "running" ? 1 : 0 }],
+    };
+    const event = {
+      sessionKey: previous.key,
+      agentId,
+      reason,
+      phase,
+      session: next,
+      ancestorSessions: [{ ...parent, updatedAt: 21 }],
+    };
+    expect(sessionListEventMatcher(event)(query, result)).toBe(true);
+    expect(sessionListEventMatcher({ ...event, ancestorSessions: [] })(query, result)).toBe(
+      agentId === "main",
+    );
+    const incomplete = { ...event, ancestorSessions: undefined };
+    const matchesIncomplete = sessionListEventMatcher(incomplete);
+    expect(matchesIncomplete(query, result)).toBe(true);
+    expect(matchesIncomplete({ ...query, includeOwnerSessionCounts: false }, result)).toBe(
+      agentId === "main",
+    );
+    expect(
+      sessionListEventMatcher({ ...incomplete, reason: "patch", phase: undefined })(query, result),
+    ).toBe(agentId === "main");
+    expect(canApplySessionListSnapshot(result, incomplete, query)).toBe(false);
+    expect(canApplySessionListSnapshot(result, event, query)).toBe(false);
+    expect(
+      canApplySessionListSnapshot(result, event, query, "updatedAt", (key) =>
+        key === previous.key ? previous : undefined,
+      ),
+    ).toBe(false);
+    // A separate descriptor may have observed the running worker before the badge refresh.
+    expect(
+      canApplySessionListSnapshot(result, event, query, "updatedAt", (key) =>
+        key === next.key ? next : undefined,
+      ),
+    ).toBe(false);
+    expect(
+      canApplySessionListSnapshot(
+        result,
+        { ...event, reason: "patch", phase: undefined },
+        query,
+        "updatedAt",
+        (key) => (key === next.key ? next : undefined),
+      ),
+    ).toBe(true);
+  },
+);
+
+it("refreshes the owner count when only the child's registration changes from active to paused", () => {
+  const parent = row("parent", { label: "Work", updatedAt: 20 });
+  const worker = row("subagent:worker", {
+    label: "Worker",
+    parentSessionKey: parent.key,
+    childOwnerSessionKeys: [parent.key],
+    status: "done",
+    subagentRunState: "active",
+    updatedAt: 20,
+  });
+  const event = {
+    session: { ...worker, subagentRunState: "paused", updatedAt: 21 },
+    ancestorSessions: [parent],
+    reason: "patch",
+  };
+  expect(
+    canApplySessionListSnapshot(
+      sessionsResult([parent]),
+      event,
+      { includeOwnerSessionCounts: true, excludeSubagents: true },
+      "updatedAt",
+      (key) => (key === worker.key ? worker : undefined),
+    ),
+  ).toBe(false);
+});
+
+it("refreshes a cross-agent owner's count on worker promotion when the gateway omits ancestry", () => {
+  const requester = row("dashboard:requester", { agentId: "main" });
+  const worker = sessionRow("agent:research:dashboard:worker", {
+    agentId: "research",
+    sidebarRoot: true,
+    hasActiveRun: true,
+    spawnedBy: requester.key,
+    controlOwnerSessionKey: "agent:research:missing-controller",
+  });
+  const event = { reason: "patch", agentId: worker.agentId, session: worker };
+  const query = { agentId: "main", includeOwnerSessionCounts: true };
+  const result = sessionsResult([requester]);
+  const matches = sessionListEventMatcher(event);
+  expect(matches(query, result)).toBe(true);
+  expect(canApplySessionListSnapshot(result, event, query)).toBe(false);
+  expect(matches({ agentId: "main" }, result)).toBe(false);
+  expect(sessionListEventMatcher({ ...event, ancestorSessions: [] })(query, result)).toBe(false);
+  expect(sessionListEventMatcher({ ...event, reason: "title" })(query, result)).toBe(false);
+  expect(
+    sessionListEventMatcher({ ...event, session: { ...worker, sidebarRoot: false } })(
+      query,
+      result,
+    ),
+  ).toBe(true);
+  const unrelated = sessionRow("agent:research:dashboard:ordinary", { sidebarRoot: false });
+  expect(sessionListEventMatcher({ ...event, session: unrelated })(query, result)).toBe(false);
 });

@@ -19,7 +19,7 @@ import {
   buildGatewayReloadPlan,
   listConfigReloadRefinementPrefixes,
 } from "./config-reload-plan.js";
-import { controlUiPluginPolicyKey } from "./control-ui-plugin-policy.js";
+import { isCustomPluginUiEnabled } from "./control-ui-plugin-policy.js";
 import { GATEWAY_EVENTS } from "./events.js";
 import { startOpenClawIdPeopleEvents } from "./openclaw-id/people-events.js";
 import {
@@ -464,9 +464,10 @@ export async function finishGatewayStartup(params: {
     log: log.child("tls"),
   });
   if (tlsRenewal) {
+    gatewayRequestContext.getTlsRenewalValidFrom = tlsRenewal.getPendingValidFrom;
     registerGatewayLifetimeSidecars(tlsRenewal);
   }
-  let appliedPluginUiPolicy = controlUiPluginPolicyKey(gatewayPluginConfigAtStart);
+  let appliedCustomPluginUiEnabled = isCustomPluginUiEnabled(gatewayPluginConfigAtStart);
   const configReloaderParams: Parameters<typeof startManagedGatewayConfigReloader>[0] = {
     scheduler: runtime.scheduler,
     onReloadEnabledChange: tlsRenewal?.setEnabled,
@@ -590,12 +591,12 @@ export async function finishGatewayStartup(params: {
         runtime.nodeDesktopService.reconcileRuntimePolicy(),
         runtimeState.discovery?.update({ mdnsMode: nextConfig.discovery?.mdns?.mode }),
         (async () => {
-          const nextPluginUiPolicy = controlUiPluginPolicyKey(nextConfig);
-          if (nextPluginUiPolicy !== appliedPluginUiPolicy) {
+          const customPluginUiEnabled = isCustomPluginUiEnabled(nextConfig);
+          if (customPluginUiEnabled !== appliedCustomPluginUiEnabled) {
             const { listControlUiPluginCatalog } = await import("./control-ui-plugin-assets.js");
             const catalog = await listControlUiPluginCatalog();
             broadcast("plugins.controlUi.changed", { revision: catalog.revision });
-            appliedPluginUiPolicy = nextPluginUiPolicy;
+            appliedCustomPluginUiEnabled = customPluginUiEnabled;
           }
         })(),
       ]);
@@ -676,6 +677,24 @@ export async function finishGatewayStartup(params: {
         startupTrace.detail("memory.post-ready", collectGatewayProcessMemoryUsageMb());
       },
     });
+    if (opts.pruneRecoveryImages) {
+      registerGatewayLifetimeSidecars(
+        gatewayRuntimeServices.scheduleGatewayIdleTask({
+          id: "maintenance:recovery-images",
+          scheduler: runtime.scheduler,
+          delayMs: POST_READY_MAINTENANCE_DELAY_MS,
+          retryDelayMs: POST_READY_MAINTENANCE_DELAY_MS,
+          isClosing: () => lifecycle.closePreludeStarted,
+          waitForReady: params.waitForPostReadyWork,
+          isBusy: () =>
+            !getReadiness().coreReady ||
+            getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0,
+          run: opts.pruneRecoveryImages,
+          log,
+          errorMessage: "Recovery image cleanup failed",
+        }),
+      );
+    }
     // This Gateway may still import boot-generation code after an install retires
     // it. Capture those paths before the idle delay; cleanup also protects the new ledger.
     const startupInstallPaths = [

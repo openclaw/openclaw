@@ -96,6 +96,28 @@ function committedSourceFixture(files: Record<string, string | null>) {
   return { root, git, commit, sha: commit() };
 }
 
+function replaceSourceTree(source: Source, content: Buffer) {
+  const objectFile = path.join(source.root, "fixture-tree");
+  writeFileSync(objectFile, content);
+  const tree = source.git("hash-object", "-w", "--literally", "-t", "tree", objectFile);
+  writeFileSync(
+    objectFile,
+    source.git("cat-file", "commit", source.sha).replace(/^tree [0-9a-f]{40}/u, `tree ${tree}`) +
+      "\n",
+  );
+  source.sha = source.git("hash-object", "-w", "-t", "commit", objectFile);
+  source.git("update-ref", "HEAD", source.sha);
+}
+
+function treeEntry(mode: string, name: string | Buffer, oid: string) {
+  return Buffer.concat([
+    Buffer.from(`${mode} `),
+    Buffer.from(name),
+    Buffer.from([0]),
+    Buffer.from(oid, "hex"),
+  ]);
+}
+
 const typedFiles = [
   "scripts/e2e/lib/release-typed-onboarding/scenario.sh",
   "scripts/e2e/lib/release-scenarios/assertions.mjs",
@@ -383,6 +405,76 @@ it.each(["tree", "blob"] as const)(
     expect(() => createFrozenTargetSource(source.root, commit).readText("contract.txt")).toThrow();
   },
 );
+
+it("reads raw tree names and normalizes Git modes without changing source identities", () => {
+  const source = committedSourceFixture({ "contract.txt": "contract", "dir/nested": "nested" });
+  const blob = source.git("rev-parse", `${source.sha}:contract.txt`);
+  const nested = source.git("rev-parse", `${source.sha}:dir/nested`);
+  const directory = source.git("rev-parse", `${source.sha}:dir`);
+  const names = ["plain", "executable", "wrapped", "\ufefftab\tline\n"];
+  replaceSourceTree(
+    source,
+    Buffer.concat([
+      ...names.map((name, index) =>
+        treeEntry(["100664", "100744", "300664", "100644"][index]!, name, blob),
+      ),
+      treeEntry("40077", "dir", directory),
+      treeEntry("0", "unknown", blob),
+    ]),
+  );
+  const reader = createFrozenTargetSource(source.root, source.sha);
+  for (const name of names) {
+    expect(reader.readText(name)).toBe("contract");
+  }
+  expect(reader.readDirectory("dir")).toEqual(["dir/nested"]);
+  expect(reader.readText("dir/nested")).toBe("nested");
+  expect(() => reader.readText("unknown")).toThrow("regular committed file");
+  expect(reader.blobIdentities()).toEqual(
+    [
+      ...names.map((name) => ({ path: name, oid: blob })),
+      { path: "dir/nested", oid: nested },
+    ].toSorted((left, right) => left.path.localeCompare(right.path)),
+  );
+});
+
+it.each([
+  "truncated oid",
+  "missing terminator",
+  "invalid utf8",
+  "duplicate name",
+  "unsafe name",
+  "invalid mode",
+])("rejects raw tree entries with %s", (failure) => {
+  const source = committedSourceFixture({ "contract.txt": "contract" });
+  const oid = source.git("rev-parse", `${source.sha}:contract.txt`);
+  const entry = treeEntry("100644", "contract.txt", oid);
+  const content =
+    failure === "truncated oid"
+      ? entry.subarray(0, -1)
+      : failure === "missing terminator"
+        ? Buffer.from("100644 contract.txt")
+        : failure === "invalid utf8"
+          ? treeEntry("100644", Buffer.from([255]), oid)
+          : failure === "duplicate name"
+            ? Buffer.concat([entry, entry])
+            : failure === "unsafe name"
+              ? treeEntry("100644", "nested/file", oid)
+              : treeEntry("invalid", "contract.txt", oid);
+  replaceSourceTree(source, content);
+  expect(() => createFrozenTargetSource(source.root, source.sha)).toThrow();
+});
+
+it("preserves the rendered tree byte limit when decoding verified objects", () => {
+  const source = committedSourceFixture({ "contract.txt": "contract" });
+  const oid = source.git("rev-parse", `${source.sha}:contract.txt`);
+  const name = "a".repeat(16 * 1024 * 1024 - 54);
+  replaceSourceTree(source, treeEntry("100644", name, oid));
+  expect(createFrozenTargetSource(source.root, source.sha).readText("absent")).toBeNull();
+  replaceSourceTree(source, treeEntry("100644", `${name}a`, oid));
+  expect(() => createFrozenTargetSource(source.root, source.sha)).toThrow(
+    "unable to read selected source",
+  );
+});
 
 it.each([
   ["plugin_harness_capabilities", pluginAssertionsPath],

@@ -337,7 +337,7 @@ export function validateExplicitPluginConfig(params: {
             cacheKey: record.schemaCacheKey ?? record.manifestPath ?? pluginId,
             value: entry?.config ?? {},
             applyDefaults: true, // Always apply defaults for AJV schema validation;
-            // writeConfigFile persists persistCandidate, not validated.config (#61841)
+            // writeConfigFile persists persistCandidate, not validated.config
           },
           params.schemaValidations,
         );

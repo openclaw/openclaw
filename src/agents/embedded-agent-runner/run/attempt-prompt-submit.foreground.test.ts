@@ -105,7 +105,7 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
         {
           ...createStubTool("read"),
           execute: async () => ({
-            content: [{ type: "text", text: "x".repeat(5_000) }],
+            content: [{ type: "text", text: "Read complete." }],
             details: {},
           }),
         },
@@ -135,6 +135,16 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
         return;
       }
       reloaded = true;
+      // A pending background result takes precedence over the summary on bounded reload.
+      const pending = {
+        ...createAssistant(
+          { ...testModel, provider: "openclaw", id: "automation-result" },
+          "x".repeat(5_000),
+        ),
+        excludeFromContext: true,
+        openclawModelPlacement: "pending",
+      };
+      await sessionManager.appendMessageAsync(pending);
       await sessionManager.reloadPersistedTranscriptAsync();
       expect(sessionManager.getBoundaryCount()).toBe(1);
       expect(sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
@@ -158,8 +168,6 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
       activeSession: session,
       prependContext: undefined,
       appendContext: undefined,
-      toolResultMaxChars: 20_000,
-      toolResultAggregateMaxChars: 20_000,
       persistToolResultProjections: () =>
         persistSessionSystemPrompt(input.sessionPromptState, (kind, data) =>
           sessionManager.appendCustomEntryAsync(kind, data),

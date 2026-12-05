@@ -164,6 +164,8 @@ async function withWindowsDiagnostics(fallback: boolean, run: () => Promise<void
         status = 1;
       } else if (script.includes("Get-NetTCPConnection")) {
         stdout = "424242";
+      } else if (script.includes("ParentProcessId")) {
+        stdout = JSON.stringify({ commandLine, ppid: 42 });
       } else if (script.includes("CreationDate") || script.includes(".StartTime")) {
         stdout =
           command === "wmic.exe"

@@ -135,6 +135,25 @@ export function normalizeCommandBody(raw: string, options?: CommandNormalizeOpti
   return appendMultilineTail(normalizedHead, multilineTail, tokenSpec);
 }
 
+export function matchesNormalizedTextAlias(
+  normalizedBody: string,
+  commands: ReadonlyArray<{ textAliases?: readonly string[]; acceptsArgs?: boolean }>,
+): boolean {
+  const lowered = normalizeLowercaseStringOrEmpty(normalizedBody);
+  return commands.some((command) =>
+    command.textAliases?.some((alias) => {
+      const normalized = normalizeOptionalLowercaseString(alias);
+      return Boolean(
+        normalized &&
+        (lowered === normalized ||
+          (command.acceptsArgs &&
+            lowered.startsWith(normalized) &&
+            /\s/.test(normalizedBody.charAt(normalized.length)))),
+      );
+    }),
+  );
+}
+
 /** Resolves a raw text command to the matching normalized alias when known. */
 export function maybeResolveTextAlias(raw: string, _cfg?: OpenClawConfig) {
   const trimmed = normalizeCommandBody(raw).trim();

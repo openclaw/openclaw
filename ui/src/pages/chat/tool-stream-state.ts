@@ -1,3 +1,5 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readPluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
 import { readToolStreamCanvasPreview } from "../../lib/chat/tool-cards.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ToolStreamEntry, ToolStreamState } from "./tool-stream-contract.ts";
@@ -146,10 +148,25 @@ export function resetToolStream(
   // until snapshot reconciliation observes the approval leaving the queue.
 }
 
-export function resetToolStreamRun(host: ToolStreamState, runId: string) {
+export function resetToolStreamRun(
+  host: ToolStreamState,
+  runId: string,
+  options?: { preserveInlineViews?: boolean },
+) {
   cancelToolStreamSync(host);
   host.toolStreamOrder = host.toolStreamOrder.filter((identity) => {
-    if (host.toolStreamById.get(identity)?.runId !== runId) {
+    const entry = host.toolStreamById.get(identity);
+    if (entry?.runId !== runId) {
+      return true;
+    }
+    // A terminal reply settles execution, not delivery of its saved view. History
+    // reconciles this invocation in place once its tool result is in the transcript.
+    if (
+      options?.preserveInlineViews &&
+      entry.resultReceived &&
+      !entry.isError &&
+      readPluginInlineViewBlock(asOptionalRecord(entry.details)?.pluginView)
+    ) {
       return true;
     }
     host.toolStreamById.delete(identity);

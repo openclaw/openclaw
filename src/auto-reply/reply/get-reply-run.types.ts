@@ -1,5 +1,7 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AutoFallbackPrimaryProbe } from "../../agents/agent-scope.js";
+import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ExplicitSkillSelection } from "../../skills/types.js";
@@ -18,7 +20,7 @@ import type { TypingController } from "./typing.js";
 type AgentDefaults = NonNullable<OpenClawConfig["agents"]>["defaults"];
 
 export type RunPreparedReplyParams = {
-  ctx: MsgContext;
+  ctx: MsgContext & { ReplyDeliveryTo?: string };
   sessionCtx: TemplateContext;
   conversation: PreparedReplyConversation;
   cfg: OpenClawConfig;
@@ -50,6 +52,8 @@ export type RunPreparedReplyParams = {
   modelState: Awaited<ReturnType<typeof createModelSelectionState>>;
   provider: string;
   model: string;
+  preparedModelProfile?: PreparedCandidateModelProfile;
+  preparedThinkingCatalog?: ModelCatalogEntry[];
   /** Turn-local account pin from the selected model reference. */
   configuredProfileId?: string;
   requestedRouteResolution?: RunPreparedReplyParams["modelState"]["requestedRouteResolution"];
@@ -66,6 +70,8 @@ export type RunPreparedReplyParams = {
   sessionEntryHandle?: ReplySessionEntryHandle;
   sessionStore?: Record<string, SessionEntry>;
   sessionKey?: string;
+  /** Fixed by session initialization; absent only when the turn has no session key. */
+  runtimePolicySessionKey?: string;
   sessionId?: string;
   storePath?: string;
   workspaceDir: string;

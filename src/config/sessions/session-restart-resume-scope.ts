@@ -56,6 +56,11 @@ export function createLiveRestartResumeMarker(
   { sourceRunId: liveRunId, ...marker }: Omit<RestartResumeMarker, "scope">,
 ): RestartResumeMarker {
   const scope = resolveRestartResumeScope();
+  const previous =
+    !isRestartResumeEntryOutOfScope(entry, scope) &&
+    (!entry.lifecycleRunId || entry.resumeAfterRestart?.sourceRunId === entry.lifecycleRunId)
+      ? entry.resumeAfterRestart
+      : undefined;
   let sourceRunId = liveRunId;
   if (!entry.lifecycleRunId && !isRestartResumeEntryOutOfScope(entry, scope)) {
     sourceRunId = entry.resumeAfterRestart?.sourceRunId;
@@ -66,7 +71,18 @@ export function createLiveRestartResumeMarker(
     {
       ...marker,
       ...(sourceRunId ? { sourceRunId } : {}),
-      operatorSource: marker.operatorSource ?? entry.resumeAfterRestart?.operatorSource,
+      directChat:
+        marker.directChat ??
+        (sourceRunId && previous?.sourceRunId === sourceRunId ? previous.directChat : undefined),
+      // A later cancellation callback can arrive after its input custody closed. An
+      // exact saved requester survives that loss; a newly captured source otherwise wins.
+      operatorSource:
+        marker.operatorSource?.kind === "unavailable" &&
+        sourceRunId &&
+        sourceRunId === liveRunId &&
+        previous?.sourceRunId === sourceRunId
+          ? (previous.operatorSource ?? marker.operatorSource)
+          : (marker.operatorSource ?? previous?.operatorSource),
     },
     scope,
   );
@@ -94,4 +110,18 @@ export function selectPendingRestartShellCalls(
   return marker.sourceRunId && marker.sourceRunId === entry.pendingShellCalls?.runId
     ? entry.pendingShellCalls
     : undefined;
+}
+
+/** Recover only the marker's source or its exact backend's accepted shell-call receipt. */
+export function selectRestartResumeOperatorSource(
+  entry: InternalSessionEntry,
+  marker: RestartResumeMarker,
+): NonNullable<RestartResumeMarker["operatorSource"]> {
+  return (
+    marker.operatorSource ??
+    selectPendingRestartShellCalls(entry, marker)?.notice?.operatorSource ?? {
+      kind: "unavailable",
+      reason: "no-source",
+    }
+  );
 }

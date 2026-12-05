@@ -33,6 +33,47 @@ export function isWizardSessionUnwatched(session: WizardSession): boolean {
 
 const UNCOLLECTED_TERMINAL_RETENTION_MS = 5 * 60 * 1000;
 
+type HeldTerminalResult = { session: WizardSession; result: unknown; at: number };
+
+// A provider sign-in outlives its socket, so its terminal reply can go to a closed one after
+// the session is purged. Its reader may ask once more. Only one provider sign-in runs at a time,
+// so each session map holds at most one such reply, for the uncollected-result retention.
+const keepsTerminalResult = new WeakSet<WizardSession>();
+// One entry per session map; a new held reply replaces the previous one.
+const heldTerminalResults = new WeakMap<
+  Map<string, WizardSession>,
+  Map<string, HeldTerminalResult>
+>();
+
+export function keepWizardTerminalResult(session: WizardSession): void {
+  keepsTerminalResult.add(session);
+}
+
+export function holdWizardTerminalResult(
+  sessions: Map<string, WizardSession>,
+  sessionId: string,
+  session: WizardSession,
+  result: unknown,
+): void {
+  if (keepsTerminalResult.has(session)) {
+    heldTerminalResults.set(sessions, new Map([[sessionId, { session, result, at: Date.now() }]]));
+  }
+}
+
+/** The held terminal reply of a purged session, once, under the session's own access check. */
+export function takeWizardTerminalResult(
+  sessions: Map<string, WizardSession>,
+  sessionId: string,
+  client: GatewayClient | null,
+): unknown {
+  const held = heldTerminalResults.get(sessions)?.get(sessionId);
+  if (!held || !canAccessWizardSession(held.session, client)) {
+    return undefined;
+  }
+  heldTerminalResults.delete(sessions);
+  return Date.now() - held.at < UNCOLLECTED_TERMINAL_RETENTION_MS ? held.result : undefined;
+}
+
 export function createWizardSessionTracker() {
   const wizardSessions = new Map<string, WizardSession>();
   const terminalSince = new Map<string, number>();

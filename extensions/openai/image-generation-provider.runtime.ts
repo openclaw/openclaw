@@ -7,6 +7,7 @@ import type {
   ImageGenerationResult,
 } from "openclaw/plugin-sdk/image-generation";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
+import { splitTrailingAuthProfile } from "openclaw/plugin-sdk/model-ref-parse";
 import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
 import type { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
@@ -35,6 +36,7 @@ import {
   resolveOpenAIImageRequestSize,
   resolveOutputMime,
 } from "./image-generation-request-options.js";
+import { OPENAI_CHATGPT_MODERN_MODEL_IDS } from "./model-route-contract.js";
 import { resolveModelAuthPolicy } from "./provider-policy-api.js";
 import { resolveConfiguredOpenAIBaseUrl } from "./shared.js";
 
@@ -293,22 +295,35 @@ async function resolveOptionalImageAuth(req: ImageGenerationRequest, apiKeyOnly 
 // ChatGPT plans do not all offer the Codex default model. The default stays first so
 // working installs keep their route; configured OpenAI models are the recovery order
 // when the account rejects the model that hosts the image_generation tool.
-function resolveCodexImageResponsesModels(cfg: OpenClawConfig | undefined): [string, ...string[]] {
-  const agentModel = cfg?.agents?.defaults?.model;
+async function resolveCodexImageRetryModels(cfg: OpenClawConfig = {}): Promise<string[]> {
+  const { buildModelAliasIndex, resolveModelRefFromString } =
+    await import("openclaw/plugin-sdk/agent-runtime");
+  const selection = { cfg, defaultProvider: "openai" };
+  const aliasIndex = buildModelAliasIndex(selection);
+  const agentModel = cfg.agents?.defaults?.model;
   const retryModels = new Set<string>();
   for (const ref of [
     resolveAgentModelPrimaryValue(agentModel),
     ...resolveAgentModelFallbackValues(agentModel),
   ]) {
-    const modelRef = ref?.trim();
-    const modelId = modelRef?.startsWith(OPENAI_MODEL_REF_PREFIX)
-      ? modelRef.slice(OPENAI_MODEL_REF_PREFIX.length)
-      : undefined;
+    if (!ref) {
+      continue;
+    }
+    const { model: modelRef } = splitTrailingAuthProfile(ref);
+    const resolved = resolveModelRefFromString({ ...selection, aliasIndex, raw: ref });
+    const qualified =
+      resolved && (resolved.alias || OPENAI_CHATGPT_MODERN_MODEL_IDS.includes(modelRef))
+        ? `${resolved.ref.provider}/${resolved.ref.model}`
+        : modelRef;
+    if (!qualified.startsWith(OPENAI_MODEL_REF_PREFIX)) {
+      continue;
+    }
+    const modelId = qualified.slice(OPENAI_MODEL_REF_PREFIX.length);
     if (modelId && modelId !== DEFAULT_OPENAI_CODEX_IMAGE_RESPONSES_MODEL) {
       retryModels.add(modelId);
     }
   }
-  return [DEFAULT_OPENAI_CODEX_IMAGE_RESPONSES_MODEL, ...retryModels];
+  return [...retryModels];
 }
 
 function isCodexModelUnavailableBody(body: string | undefined, model: string): boolean {
@@ -340,7 +355,8 @@ async function generateOpenAICodexImage(params: {
   const model = resolveOpenAIImageRequestModel(req, {
     allowTransparentDefaultReroute: true,
   });
-  createLogger("image-generation/openai").info(
+  const log = createLogger("image-generation/openai");
+  log.info(
     `image auth selected: provider=openai mode=${sanitizeLogValue(
       params.authMode,
     )} transport=codex-responses requestedModel=${sanitizeLogValue(
@@ -428,6 +444,7 @@ async function generateOpenAICodexImage(params: {
         store: false,
       },
       timeoutMs,
+      signal: req.signal,
       fetchFn: fetch,
       allowPrivateNetwork,
       ssrfPolicy: req.ssrfPolicy,
@@ -444,10 +461,8 @@ async function generateOpenAICodexImage(params: {
       await release();
     }
   };
-  const [defaultResponsesModel, ...retryResponsesModels] = resolveCodexImageResponsesModels(
-    req.cfg,
-  );
-  let responsesModel = defaultResponsesModel;
+  let retryResponsesModels: string[] | undefined;
+  let responsesModel = DEFAULT_OPENAI_CODEX_IMAGE_RESPONSES_MODEL;
   const results: ImageGenerationResult[] = [];
   for (let index = 0; index < count; index += 1) {
     for (;;) {
@@ -455,17 +470,19 @@ async function generateOpenAICodexImage(params: {
         results.push(await requestImage(responsesModel));
         break;
       } catch (error) {
-        const nextResponsesModel = retryResponsesModels.shift();
         if (
-          !nextResponsesModel ||
           !(error instanceof ProviderHttpError) ||
           error.status !== 400 ||
           !isCodexModelUnavailableBody(error.errorBody, responsesModel)
         ) {
           throw error;
         }
-        const { createSubsystemLogger } = await import("openclaw/plugin-sdk/logging-core");
-        createSubsystemLogger("image-generation/openai").info(
+        retryResponsesModels ??= await resolveCodexImageRetryModels(req.cfg);
+        const nextResponsesModel = retryResponsesModels.shift();
+        if (!nextResponsesModel) {
+          throw error;
+        }
+        log.info(
           `codex image responses model unavailable: responsesModel=${sanitizeLogValue(
             responsesModel,
           )} retryResponsesModel=${sanitizeLogValue(nextResponsesModel)}`,
@@ -643,6 +660,7 @@ export function buildOpenAIImageGenerationRuntime(
         url,
         headers: new Headers(headers),
         timeoutMs,
+        signal: req.signal,
         fetchFn: fetch,
         allowPrivateNetwork,
         ssrfPolicy: req.ssrfPolicy,
@@ -675,6 +693,7 @@ export function buildOpenAIImageGenerationRuntime(
           providerUrl: url,
           deadline,
           timeoutMs,
+          signal: req.signal,
           maxImages: count,
           maxDownloads: OPENAI_MAX_IMAGE_RESULTS,
           maxBytes: resolveGeneratedImageDownloadMaxBytes(req.cfg),

@@ -16,7 +16,11 @@ import { openXAllowlist, XAllowlistChangedError } from "./allowlist.js";
 import { parseXPostEnvelope, type XPostEnvelope } from "./api.js";
 import { getXApi, getXTokenState } from "./client.js";
 import { runXEvents, waitForXBudgetReset, type XCursorState, type XEventStatus } from "./events.js";
-import { formatXSenderLine, resolveXGuestSettings } from "./guest-policy.js";
+import {
+  formatXSenderLine,
+  resolveXGuestSettings,
+  resolveXMentionSessionKey,
+} from "./guest-policy.js";
 import { openXGuestUsage, XGuestUsageUnavailableError } from "./guest-usage.js";
 import { getXGuestStatus, resolveXGuestContainmentError } from "./guests.js";
 import { createXPublicationPreparation, resolveXIngress, xMentionFacts } from "./ingress.js";
@@ -268,11 +272,11 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
         accountId: account.accountId,
         peer: { kind: "group", id: post.conversation_id },
       });
-      // Guest mentions never reuse a maintainer's session permissions, root, or skill state.
-      const sessionKey =
-        initialAuthorization.tier === "guest"
-          ? `${route.sessionKey}:guest:${post.id}`
-          : route.sessionKey;
+      const sessionKey = resolveXMentionSessionKey(
+        route.sessionKey,
+        initialAuthorization.tier,
+        post.id,
+      );
       // Guests may start hidden helpers, never public visible work sessions.
       const publicationSnapshot =
         initialAuthorization.tier === "maintainer" &&
@@ -361,6 +365,7 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
       const author = thread.users.find((user) => user.id === post.author_id);
       const handle = author?.username ?? post.author_id;
       const ctxPayload = core.channel.inbound.buildContext({
+        channelContext: { chat: { botUsername: account.username } },
         channelIngress,
         access: {
           mentions: { ...xMentionFacts, requireMention: true, explicitlyMentionedBot: true },
@@ -410,8 +415,12 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
             chars.length > SUMMARY_MAX_CHARS
               ? chars.slice(0, SUMMARY_MAX_CHARS).join("") + "…"
               : redacted;
-          // Model-authored text must not ping the route's audience (for example @everyone).
-          const summary = clipped.replaceAll("@", "@\u200b") || "(no text)";
+          // The notice is display text, not a second reply with mentions or attachment directives.
+          const summary =
+            clipped
+              .replaceAll("@", "@\u200b")
+              .replace(/(?:\bMEDIA|file)(?=:)/giu, "$&\u200b")
+              .replace(/[![](?=\[)/gu, "$&\u200b") || "(no text)";
           const report = `X reply withheld (${REASON_LABELS[reason]}) for @${handle}: ${postUrl}\n${summary}`;
           let result: string;
           try {

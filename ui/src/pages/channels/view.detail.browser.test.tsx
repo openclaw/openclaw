@@ -1,11 +1,13 @@
+import { render } from "@solidjs/web";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { getRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
 import "../../styles.css";
 import "../../styles/channels.css";
 import "../../styles/settings.css";
-import { getRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { ChannelConfig } from "./view.config.tsx";
 import { renderChannelDetail } from "./view.detail.tsx";
 import { channelSnapshot, createChannelsViewProps } from "./view.test-support.ts";
 
@@ -75,6 +77,18 @@ it("keeps channel fields and completion actions inset and reachable without visi
     },
   });
   const [current, setCurrent] = createSignal(props);
+  const configHost = document.createElement("div");
+  const disposeConfig = render(
+    () => <ChannelConfig channelId="telegram" props={current()} />,
+    configHost,
+  );
+  props.presentation.details.attach = (_channelId, container) => {
+    container.append(configHost);
+    return () => {
+      configHost.remove();
+      disposeConfig();
+    };
+  };
   host = document.body.appendChild(document.createElement("div"));
   view = mountSolid(
     () =>

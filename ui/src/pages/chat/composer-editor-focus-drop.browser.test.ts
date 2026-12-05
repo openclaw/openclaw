@@ -19,6 +19,7 @@ async function fixture(kind: "chat" | "new-session", rich: boolean) {
   const f = composerFixture(kind, draft, rich ? [mention("alex-one", 0, 5)] : []);
   vi.useRealTimers();
   if (rich) {
+    await vi.dynamicImportSettled();
     await expect.poll(() => f.query('[data-composer-editor="true"]')).not.toBeNull();
   }
   const input = f.query("textarea") as HTMLTextAreaElement;

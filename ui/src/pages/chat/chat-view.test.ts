@@ -381,6 +381,7 @@ describe("retained input navigation", () => {
     send.click();
     expect(onSend).toHaveBeenCalledOnce();
     earlier.click();
+    await vi.dynamicImportSettled();
     await vi.waitFor(() => expect(getChatPendingInputs(historyState)?.page).toEqual(olderPage));
     expect(historyState.request).toHaveBeenCalledWith(
       "chat.history",
@@ -1845,7 +1846,7 @@ describe("chat slash menu accessibility", () => {
     };
     renderSession("replay-a");
     inputDraft(container, "submitted message");
-    container.querySelector<HTMLButtonElement>(".chat-send-btn")!.click();
+    keydownComposer(container, "Enter");
     expect(getComposerTextarea(container).value).toBe("");
     const submittedTextarea = getComposerTextarea(container);
     replayInput(submittedTextarea, "submitted message");
@@ -1857,7 +1858,7 @@ describe("chat slash menu accessibility", () => {
     expect(submittedTextarea.value).toBe("submitted message");
     expect(drafts["replay-a"]).toBe("submitted message");
     // Re-arm the submitted-value marker before checking replay across sessions.
-    container.querySelector<HTMLButtonElement>(".chat-send-btn")!.click();
+    keydownComposer(container, "Enter");
     expect(getComposerTextarea(container).value).toBe("");
     expect(drafts["replay-a"]).toBe("");
     const sessionKey = "replay-b";
@@ -2812,7 +2813,7 @@ describe("chat model controls", () => {
       container.querySelectorAll<HTMLButtonElement>("[data-chat-model-provider-toggle]"),
     );
     expect(providerButtons.map((button) => button.getAttribute("aria-label"))).toEqual(
-      expect.arrayContaining(["Google", "OpenRouter"]),
+      expect.arrayContaining(["Google AI Studio", "OpenRouter"]),
     );
     selectModelProvider(container, "google");
     expect(
@@ -3556,6 +3557,7 @@ describe("right-click Reply", () => {
       },
       onClearReply,
     });
+    await vi.dynamicImportSettled();
     const preview = await waitForElement(container, ".chat-reply-preview__text");
     expect(preview.textContent).toBe(`${"x".repeat(119)}...`);
     container.querySelector<HTMLButtonElement>(".chat-reply-preview__dismiss")!.click();
@@ -3741,7 +3743,6 @@ describe("right-click Reply", () => {
     ).toEqual(["Reply", "Copy as markdown"]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("chat transcript rendering cache", () => {
   it.each(["history", "stream", "continuation"] as const)(

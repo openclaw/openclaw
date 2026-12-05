@@ -35,7 +35,8 @@ export function mountExpandedMarkdownTable(
   stopListeners.push(listen(dialog, "modal-cancel", close));
   const content = document.createElement("div");
   content.className = "markdown-table-dialog chat-text";
-  content.dir = getComputedStyle(table).direction;
+  const sourceStyle = getComputedStyle(table);
+  content.dir = sourceStyle.direction;
   for (const event of ["click", "auxclick", "keydown"]) {
     stopListeners.push(listen(content, event, dismissLink));
   }
@@ -47,7 +48,13 @@ export function mountExpandedMarkdownTable(
   dialog.initialFocus = () => dismiss;
   stopListeners.push(listen(dismiss, "click", close));
   dismiss.append(createIconElement("x", document));
-  content.append(dismiss, table.cloneNode(true));
+  const clone = document.importNode(table, true);
+  // A table can get its live palette from prose outside the cloned rows.
+  clone.classList.toggle(
+    "hex-palette",
+    sourceStyle.getPropertyValue("--hex-palette").trim() !== "none",
+  );
+  content.append(dismiss, clone);
   dialog.append(content);
   // Keep delegated file/session actions and modal teardown with their transcript.
   owner.append(dialog);

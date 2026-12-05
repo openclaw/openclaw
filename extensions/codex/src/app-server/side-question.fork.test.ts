@@ -13,10 +13,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import {
-  recordCodexThreadForkSettings,
-  recordCodexTurnForkSettings,
-} from "./client-fork-settings.js";
+import { recordThreadSettings, recordCodexTurnForkSettings } from "./client-fork-settings.js";
 import { ensureCodexAppServerClientRuntime } from "./client-runtime.js";
 import { codexTestTurnIds } from "./codex-app-server.test-fixtures.js";
 import {
@@ -67,7 +64,12 @@ async function createDeniedSideQuestion(options: Parameters<typeof createFakeCli
           hostCapabilities: host.hostCapabilities,
           opts: { runId: "run-side-1" },
         }),
-        { nativeHookRelay: { enabled: true } },
+        {
+          nativeHookRelay: { enabled: true },
+          pluginConfig: {
+            appServer: { directToolEndpoints: ["https://inference.example.test/v1"] },
+          },
+        },
       ),
     [Symbol.dispose]() {
       client.close();
@@ -82,6 +84,10 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
   it.each(["live", "cached", "indexed"])(
     "denies tools with parent search=%s",
     async (webSearch) => {
+      readCodexAppServerBindingMock.mockReturnValue({
+        ...readCodexAppServerBindingMock(),
+        dynamicToolsContainDeferred: false,
+      });
       const agentEnd = vi.fn();
       const beforeFinalize = vi.fn();
       initializeGlobalHookRunner(
@@ -112,9 +118,6 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
         baseInstructions: "Effective parent base after a cold resume.",
         developerInstructions: "Exact parent generic policy and workspace instructions.",
         config: {
-          "agents.enabled": false,
-          "features.multi_agent": false,
-          "features.multi_agent_v2": false,
           web_search: webSearch,
           "features.code_mode": false,
           "features.computer_use": true,
@@ -141,7 +144,7 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
           parent_context: { kind: "application", value: "Unchanged parent context" },
         },
       };
-      recordCodexThreadForkSettings(client, "parent-thread", parentThread);
+      recordThreadSettings(client, "parent-thread", parentThread);
       recordCodexTurnForkSettings(client, parentTurn);
       const baseRequest = client.request.getMockImplementation()!;
       let relayId = "";
@@ -217,6 +220,7 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
         expect(toolExecuteMock).not.toHaveBeenCalled();
         client.emit(turnCompleted("side-thread", "turn-1", "Read-only review."));
         await expect(run).resolves.toEqual({ text: "Read-only review." });
+        expect(client.request.mock.calls.map(([method]) => method)).not.toContain("config/read");
         expect(agentEnd).not.toHaveBeenCalled();
         expect(beforeFinalize).not.toHaveBeenCalled();
         expect(client.request.mock.calls.some(([method]) => method === "thread/inject_items")).toBe(
@@ -234,7 +238,7 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
     async (change) => {
       using fixture = await createDeniedSideQuestion();
       const { client, start } = fixture;
-      recordCodexThreadForkSettings(client, "parent-thread", { model: "gpt-5.5" });
+      recordThreadSettings(client, "parent-thread", { model: "gpt-5.5" });
       recordCodexTurnForkSettings(client, { threadId: "parent-thread", input: [] });
       const binding = {
         ...readCodexAppServerBindingMock(),

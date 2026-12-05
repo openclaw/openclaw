@@ -51,7 +51,7 @@ type RenderedPane = HTMLElement & {
     options?: { replace?: boolean },
   ) => boolean | void;
   onClosePane?: (paneId: string) => void;
-  onOpenSplitView?: () => void;
+  viewport?: { onOpenSplitView?: () => void };
 };
 
 const panesIn = (page: HTMLElementTagNameMap["openclaw-chat-page"]) => [
@@ -189,7 +189,7 @@ describe("chat page close navigation", () => {
       page.querySelector<RenderedPane>("openclaw-chat-pane"),
       "openclaw-chat-pane",
     );
-    pane.onOpenSplitView?.();
+    pane.viewport?.onOpenSplitView?.();
     await settleChatPage(page);
     const added = expectDefined(
       panesIn(page).find((candidate) => candidate !== pane),
@@ -319,7 +319,7 @@ describe("chat page close navigation", () => {
         expect(survivor.presented).toBe(true);
         expect(survivor.classList.contains("chat-split-view__pane")).toBe(false);
         expect(survivor.onClosePane).toBeUndefined();
-        expect(survivor.onOpenSplitView).toBeTypeOf("function");
+        expect(survivor.viewport?.onOpenSplitView).toBeTypeOf("function");
         expect(loadSettings().chatSplitLayout).toBeUndefined();
 
         page.presented = false;
@@ -396,6 +396,6 @@ describe("chat page close navigation", () => {
     expect(page.querySelector("openclaw-chat-pane")).toBe(admitted);
     expect(admitted.active).toBe(true);
     expect(admitted.classList.contains("chat-split-view__pane")).toBe(false);
-    expect(admitted.onOpenSplitView).toBeTypeOf("function");
+    expect(admitted.viewport?.onOpenSplitView).toBeTypeOf("function");
   });
 });

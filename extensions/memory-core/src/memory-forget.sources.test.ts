@@ -156,7 +156,8 @@ describe("memory forget source removal", () => {
           try {
             setup.exec(
               failure === "newer schema"
-                ? "PRAGMA user_version = 999"
+                ? `PRAGMA user_version = 999;
+                   UPDATE schema_meta SET schema_version = 999, min_reader = NULL WHERE meta_key = 'primary'`
                 : "DROP TABLE memory_index_chunks",
             );
           } finally {

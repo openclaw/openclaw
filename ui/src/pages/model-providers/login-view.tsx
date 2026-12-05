@@ -275,7 +275,7 @@ function PickerDialog(props: {
                               ? t("modelProviders.login.apiKeyFor", {
                                   provider: providerDisplayLabel(apiKeyProvider()),
                                 })
-                              : t("modelProviders.status.apiKey")
+                              : (provider().apiKeyLabel ?? t("modelProviders.status.apiKey"))
                           }
                           hint={t("modelProviders.login.apiKeyHint")}
                           apiKey

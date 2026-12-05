@@ -6,6 +6,7 @@ export * from "../providers/tool-result-text.js";
 export { hasMediaPayload, isImageWithMediaPayload } from "../media-payload.js";
 export * from "../providers/transform-messages.js";
 export * from "../replay-turn-classification.js";
+export { boundToolCallArgumentsForReplay } from "../tool-arguments-replay.js";
 export {
   projectPreparedDiagnosticValue,
   isCredentialFieldName,
@@ -18,4 +19,4 @@ export * from "../utils/sanitize-unicode.js";
 export * from "../utils/system-prompt-cache-boundary.js";
 export { projectCopilotRequestFacts } from "../providers/github-copilot-request-facts.js";
 
-export { preparedRequestSuffix } from "../provider-options.js";
+export { preparedRequestSuffix, providerToolResultObserver } from "../provider-options.js";

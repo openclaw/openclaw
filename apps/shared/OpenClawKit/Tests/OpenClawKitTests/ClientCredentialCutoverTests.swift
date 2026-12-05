@@ -520,6 +520,24 @@ struct ClientCredentialCutoverTests {
         #expect(try owner.readReceipt() == nil)
     }
 
+    @Test func `versioned separate source is handed back without importing native credentials`() throws {
+        let root = self.root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = root.appendingPathComponent("state/openclaw.sqlite")
+        do {
+            let source = try OpenClawNativeStateSQLite(databaseURL: database)
+            try source.execute("PRAGMA journal_mode=WAL; PRAGMA user_version=15")
+        }
+        let before = try self.snapshot(root)
+        do {
+            _ = try AppClientCredentialCustody(roots: [root], independentRoots: [root])
+            Issue.record("Native custody admitted an unprepared versioned source")
+        } catch let source as VersionedCredentialSource {
+            #expect(try source.databaseURL.path == OpenClawClientCredentialStore.canonicalPath(database))
+        }
+        #expect(try self.snapshot(root) == before)
+    }
+
     @Test func `canonical receipt admits a version zero PG anchor without opening it as native`() throws {
         let root = self.root()
         defer { try? FileManager.default.removeItem(at: root) }

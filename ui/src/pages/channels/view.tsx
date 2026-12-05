@@ -20,6 +20,7 @@ import {
   type ChannelRead,
   type ChannelsState,
 } from "../../lib/channels/index.ts";
+import { settingsDraftFor } from "../../lib/config/settings-drafts.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import "../../components/modal-dialog.tsx";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -121,14 +122,13 @@ function ChannelStatusFeedback(props: { channels: ChannelsState }) {
 
 export function ChannelsView(props: ChannelsProps) {
   const snapshot = createMemo(() => props.channels.channelsSnapshot);
-  const channelOrder = createMemo(() => resolveChannelOrder(snapshot()));
-  // Key both lists so status updates cannot retarget an in-flight channel click.
-  const connected = createMemo(() =>
-    channelOrder().filter((key) => channelSnapshotEntryIsActive(snapshot(), key)),
-  );
-  const available = createMemo(() =>
-    channelOrder().filter((key) => !channelSnapshotEntryIsActive(snapshot(), key)),
-  );
+  // Keep channel IDs as row keys so status updates cannot retarget an in-flight click.
+  const groups = createMemo(() => {
+    const current = snapshot();
+    return Object.groupBy(resolveChannelOrder(current), (key) =>
+      channelSnapshotEntryIsActive(current, key) ? "connected" : "available",
+    );
+  });
 
   return (
     <Show
@@ -154,14 +154,16 @@ export function ChannelsView(props: ChannelsProps) {
             />
           }
         >
-          {connected().length === 0 && snapshot() ? (
+          {!groups().connected && snapshot() ? (
             <div class="channels-empty">
               {/* No configured transports is a true empty state, so Clawd rests here. */}
               <openclaw-mascot mood="sleepy" prop:size={80} />
               <SettingsEmpty message={t("channels.hub.noneConnected")} />
             </div>
           ) : (
-            <For each={connected()}>{(key) => <ConnectedRow channelId={key} props={props} />}</For>
+            <For each={groups().connected}>
+              {(key) => <ConnectedRow channelId={key} props={props} />}
+            </For>
           )}
         </SettingsSection>
         <SettingsSection
@@ -174,7 +176,7 @@ export function ChannelsView(props: ChannelsProps) {
             </InlineAlert>
           ) : (
             <>
-              <For each={available()}>
+              <For each={groups().available}>
                 {(key) => <AvailableRow channelId={key} props={props} />}
               </For>
               {renderBrowseAllRow(props)}
@@ -241,7 +243,7 @@ function ConnectedRow(params: { channelId: string; props: ChannelsProps }) {
   );
   const description = createMemo(() => {
     const issue = statusIssue() ? formatUiExternalText(statusIssue()?.message) : null;
-    if (params.props.configEdits[params.channelId]) {
+    if (settingsDraftFor(params.props.configEdits, params.channelId)) {
       // Unsaved edits never hide what is wrong with the channel.
       return issue
         ? t("channels.config.unsavedWithDetail", { detail: issue })
@@ -258,6 +260,7 @@ function ConnectedRow(params: { channelId: string; props: ChannelsProps }) {
     <button
       type="button"
       class="settings-row settings-row--nav channels-item"
+      id={`channelsPage.channel.${params.channelId}`}
       onClick={() => params.props.onShowDetail(params.channelId)}
     >
       <ChannelIcon
@@ -284,14 +287,14 @@ function AvailableRow(params: { channelId: string; props: ChannelsProps }) {
   const plugin = createMemo(() => resolveChannelPlugin(params.props, params.channelId));
   const label = createMemo(() => resolveChannelLabel(params.props, params.channelId));
   const description = createMemo(() =>
-    params.props.configEdits[params.channelId]
+    settingsDraftFor(params.props.configEdits, params.channelId)
       ? t("channels.config.unsaved")
       : (plugin()?.description ??
         resolveChannelDetailLabel(params.props, params.channelId) ??
         t("channels.hub.guidedSetup")),
   );
   return (
-    <div class="settings-row channels-item">
+    <div class="settings-row channels-item" id={`channelsPage.setup.${params.channelId}`}>
       <button
         type="button"
         class="channels-item__detail"
@@ -329,6 +332,7 @@ function renderBrowseAllRow(props: ChannelsProps) {
     <button
       type="button"
       class="settings-row settings-row--nav channels-item"
+      id="channelsPage.browseAll"
       disabled={!props.channels.connected}
       onClick={() => props.onStartSetup(null)}
     >

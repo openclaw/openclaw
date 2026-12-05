@@ -32,7 +32,7 @@ import {
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
 } from "./sqlite-database-admission.js";
-import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
+import { isSqliteLockError, sqliteExtendedResultCode } from "./sqlite-error-diagnostics.js";
 import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { assertSqliteSchemaContains } from "./sqlite-schema-contract.js";
@@ -206,11 +206,7 @@ function* openClientCredentialCustodySteps(
   options: {
     createIfMissing?: boolean;
     readOnly?: boolean;
-    /**
-     * Inspection reads committed rows under a shared lock: a read-only connection, no
-     * exclusive custody and no write transaction. A hot rollback journal needs a writer,
-     * so that store is still admitted through read-only custody.
-     */
+    /** Read committed rows under a shared lock on a read-only connection. */
     inspect?: boolean;
     migration?: boolean;
     timeoutMs?: number;
@@ -220,7 +216,7 @@ function* openClientCredentialCustodySteps(
   const readOnly = options.readOnly === true || options.inspect === true;
   const createIfMissing = (options.createIfMissing ?? false) && !readOnly;
   const pathname = resolveClientCredentialStorePath(env);
-  const inspect = options.inspect === true && !fs.existsSync(`${pathname}-journal`);
+  const inspect = options.inspect === true;
   const directory = path.dirname(pathname);
   const custodyKey = resolveDatabasePathKey(pathname);
   if (retainedPaths.has(custodyKey)) {
@@ -452,19 +448,31 @@ export function runClientCredentialOperation(
     throw new Error("Client credential custody is read-only.");
   }
   let result!: ClientCredentialResult;
-  using owner = openClientCredentialCustody(
-    env,
-    {
-      createIfMissing: clientCredentialOperationCreatesStore(operation),
-      readOnly: options.readOnly,
-      inspect: options.inspect,
-    },
-    (database) => {
-      result = performClientCredentialOperation(database, operation, resolveStateDir(env));
-      options.beforeCommit?.();
-    },
-  );
-  return owner ? result : missingClientCredentialResult(env, operation);
+  try {
+    using owner = openClientCredentialCustody(
+      env,
+      {
+        createIfMissing: clientCredentialOperationCreatesStore(operation),
+        readOnly: options.readOnly,
+        inspect: options.inspect,
+      },
+      (database) => {
+        result = performClientCredentialOperation(database, operation, resolveStateDir(env));
+        options.beforeCommit?.();
+      },
+    );
+    return owner ? result : missingClientCredentialResult(env, operation);
+  } catch (error) {
+    // SQLITE_READONLY_ROLLBACK means a crashed writer left a hot journal. A live
+    // writer's journal can coexist with a shared read and needs no recovery.
+    if (options.inspect && sqliteExtendedResultCode(error) === 776) {
+      return runClientCredentialOperation(env, operation, {
+        beforeCommit: options.beforeCommit,
+        readOnly: true,
+      });
+    }
+    throw error;
+  }
 }
 
 /** Doctor retains this native owner while awaiting attribution; runtime uses its worker adapter. */

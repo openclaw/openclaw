@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import {
+  isCompletionCheckRequest,
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
@@ -66,7 +67,11 @@ async function startScriptedModel(handle: ModelHandler) {
       try {
         const body = await readRequestText(request);
         responseSequence += 1;
-        if (!(await handle(body, request, response, responseSequence))) {
+        // A completion check after a final reply is not a new delivery; nothing advances.
+        if (
+          isCompletionCheckRequest(body) ||
+          !(await handle(body, request, response, responseSequence))
+        ) {
           writeOpenAiResponsesText(response, {
             text: "NO_REPLY",
             messageId: `fallback_${responseSequence}`,

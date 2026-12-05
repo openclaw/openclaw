@@ -11,14 +11,14 @@ export {
 } from "../channels/ack-reactions.js";
 export { logAckFailure, logTypingFailure, type LogFn } from "../channels/logging.js";
 
-/** @deprecated Owner policy moved into the WhatsApp plugin (#121257). */
+/** @deprecated Owner policy moved into the WhatsApp plugin. */
 export type WhatsAppAckReactionMode = "always" | "mentions" | "never";
 
 /**
  * @deprecated Load-only bridge: the published WhatsApp channel package
  * (2026.7.2-beta.7 and earlier) imports this at module top level, so removing
  * it makes the installed plugin fail to load after a core upgrade. Behavior
- * preserved verbatim from the pre-#121257 owner. Remove once managed releases
+ * preserved verbatim from the former core implementation. Remove once managed releases
  * have replaced the old npm latest/extended-stable packages and their upgrade
  * window has closed.
  */
