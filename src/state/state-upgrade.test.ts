@@ -204,7 +204,6 @@ it.each(["valid", "invalid"] as const)(
         expect(repaired).toHaveProperty("agents.defaults.model.primary", "openai/gpt-6-astra");
         if (mode === "invalid") {
           expect(repaired).toHaveProperty("session.reset.idleMinutes", 45);
->>>>>>> 016088e4fbfc (fix(state): avoid database copies for startup convergence)
         }
         expect(warn).toHaveBeenCalledWith(
           expect.stringContaining("earlier migration changes remain committed"),
