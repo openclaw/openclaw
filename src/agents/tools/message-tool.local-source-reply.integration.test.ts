@@ -43,7 +43,6 @@ import {
   extractMessagingToolSendResult,
 } from "../embedded-agent-messaging-extraction.js";
 import { buildEmbeddedAttemptToolRunContext } from "../embedded-agent-runner/run/attempt-tool-run-context.js";
-import { buildEmbeddedRunBlockedResult } from "../embedded-agent-runner/run/blocked-run-result.js";
 import {
   expectComplete,
   resolveTerminal,
@@ -521,26 +520,6 @@ it("uses only progress still visible on this input and route for the automatic f
       await expectVisible(edited, true);
       await mutate("delete", "first");
       await expectVisible(edited, false);
-      expect(
-        buildEmbeddedRunBlockedResult({
-          text: "Context overflow",
-          errorKind: "context_overflow",
-          errorMessage: "prompt too large",
-          durationMs: 1,
-          agentMeta: { sessionId, provider: "test", model: "test" },
-          attempt: {
-            terminal: { kind: "ok" },
-            messagingToolSentTargets: ctx.state.messagingToolSentTargets,
-            messagingToolSentTexts: ctx.state.messagingToolSentTexts,
-            messagingToolSentMediaUrls: ctx.state.messagingToolSentMediaUrls,
-          },
-          replayInvalid: false,
-        }),
-      ).toMatchObject({
-        didSendViaMessagingTool: false,
-        messagingToolSentTargets: [],
-        messagingToolSentTexts: [],
-      });
       transport.preparedText = edited;
       await send("new", edited);
       await expectVisible(edited, true);

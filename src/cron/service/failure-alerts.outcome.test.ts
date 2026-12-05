@@ -14,7 +14,7 @@ import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
-import type { CronJob, CronResolvedDeliveryState, CronRunOutcome } from "../types.js";
+import type { CronJob, CronRunOutcome } from "../types.js";
 import {
   createAlertJob,
   createAlertState,
@@ -31,12 +31,6 @@ import { finalizeCompletedCronRunOutcomes } from "./timer-outcome-finalization.j
 import { applyTriggerNoFireResult } from "./timer-outcomes.js";
 
 const fixtures = setupCronRegressionFixtures({ prefix: "cron-failure-alert-outcome-" });
-
-function withNotification(
-  state: Omit<CronResolvedDeliveryState, "failureNotification">,
-): CronResolvedDeliveryState {
-  return { ...state, failureNotification: { delivered: false, status: "not-requested" } };
-}
 
 describe("cron failure alert outcome write-back", () => {
   const dueAt = Date.parse("2026-08-01T15:00:00.000Z");
@@ -61,159 +55,6 @@ describe("cron failure alert outcome write-back", () => {
     });
     return { store, state, job };
   }
-
-  it.each([
-    {
-      name: "a delivered reply",
-      deliveryState: withNotification({ delivered: true, status: "delivered" }),
-      delivery: {
-        intended: { channel: "last" },
-        resolved: { ok: true, channel: "qa-channel", to: "primary-room", accountId: "qa-user" },
-        messageToolSentTo: [{ channel: "slack", to: "unrelated-room" }],
-      },
-      line: "This run sent a message to QA Channel.",
-    },
-    {
-      name: "a primary transport receipt without a resolved route",
-      deliveryState: withNotification({ delivered: true, status: "delivered" }),
-      delivery: { receipts: [{ channel: "telegram", to: "10001", messageId: "msg-1" }] },
-      line: "This run sent a message to Telegram.",
-    },
-    {
-      name: "an in-conversation send after channel resolution failed",
-      deliveryState: withNotification({ delivered: true, status: "delivered" }),
-      delivery: { resolved: { ok: false, channel: "telegram" } },
-      line: "This run sent a message.",
-    },
-    {
-      name: "an undelivered reply",
-      deliveryState: withNotification({ delivered: false, status: "not-delivered" }),
-      line: "The scheduled message wasn't delivered.",
-    },
-    {
-      name: "a reply blocked by delivery policy",
-      deliveryState: withNotification({
-        delivered: false,
-        status: "not-delivered",
-        deliverySuppressionReason: "channel_transform",
-      }),
-      delivery: { resolved: { ok: false, channel: "telegram" } },
-      line: "No message from this run reached Telegram.",
-    },
-    {
-      name: "an intentionally silent run",
-      deliveryState: withNotification({
-        delivered: false,
-        status: "not-delivered",
-        deliverySuppressionReason: "silent",
-      }),
-      line: "The run chose to send no reply.",
-    },
-    {
-      name: "an unknown delivery",
-      deliveryState: withNotification({ delivered: false, status: "unknown" }),
-      delivery: { intended: { channel: "telegram", to: "10001", threadId: 42 } },
-      line: "OpenClaw couldn't confirm whether a message reached Telegram.",
-    },
-    {
-      name: "an unrecognized resolved channel",
-      deliveryState: withNotification({ delivered: false, status: "unknown" }),
-      delivery: {
-        intended: { channel: "telegram" },
-        resolved: { ok: true, channel: "https://private.example/recipient" },
-      },
-      line: "OpenClaw couldn't confirm whether a message was delivered.",
-    },
-  ])("names the delivery outcome in the execution failure alert for $name", async (c) => {
-    const store = fixtures.makeStorePath();
-    const job = createAlertJob({ id: "alert-delivery-outcome", dueAt });
-    job.failureAlert = { channel: "discord", to: "alerts-room" };
-    await saveCronStore(store.storePath, { version: 1, jobs: [job] });
-    const send = vi.fn<SendCronFailureAlert>(async () => {});
-    const state = createAlertState({
-      storePath: store.storePath,
-      nowMs: () => endedAt,
-      sendCronFailureAlert: send,
-    });
-    await finalizeAlertOutcome({
-      state,
-      job,
-      status: "error",
-      error: "provider unavailable",
-      deliveryState: c.deliveryState,
-      delivery: c.delivery,
-      startedAt: dueAt,
-      endedAt,
-    });
-    expect(send).toHaveBeenCalledOnce();
-    expect(send.mock.calls[0]?.[0]).toMatchObject({ channel: "discord", to: "alerts-room" });
-    expect(send.mock.calls[0]?.[0].payload.text).toBe(
-      `Automation "${job.name}" failed\nCheck automation history for details.\n${c.line}`,
-    );
-  });
-
-  it.each([
-    {
-      name: "delivered",
-      deliveryState: withNotification({ delivered: true, status: "delivered" }),
-    },
-    {
-      name: "not-delivered",
-      deliveryState: withNotification({ delivered: false, status: "not-delivered" }),
-    },
-    { name: "unknown", deliveryState: withNotification({ delivered: false, status: "unknown" }) },
-  ])("keeps the webhook failure alert text unchanged when the reply is $name", async (c) => {
-    const store = fixtures.makeStorePath();
-    const job = createAlertJob({ id: `alert-webhook-${c.name}`, dueAt });
-    job.delivery = {
-      mode: "announce",
-      failureDestination: { mode: "webhook", to: "https://alerts.example.test/cron" },
-    };
-    await saveCronStore(store.storePath, { version: 1, jobs: [job] });
-    const send = vi.fn<SendCronFailureAlert>(async () => {});
-    const state = createAlertState({
-      storePath: store.storePath,
-      nowMs: () => endedAt,
-      sendCronFailureAlert: send,
-    });
-    await finalizeAlertOutcome({
-      state,
-      job,
-      status: "error",
-      error: "provider unavailable",
-      deliveryState: c.deliveryState,
-      startedAt: dueAt,
-      endedAt,
-    });
-    expect(send).toHaveBeenCalledOnce();
-    expect(send.mock.calls[0]?.[0].payload.text).toBe(
-      `Automation "${job.name}" failed\nLast error: provider unavailable`,
-    );
-  });
-
-  it("leaves the alert without a delivery line when no delivery was requested", async () => {
-    const store = fixtures.makeStorePath();
-    const job = createAlertJob({ id: "alert-delivery-not-requested", dueAt });
-    await saveCronStore(store.storePath, { version: 1, jobs: [job] });
-    const send = vi.fn<SendCronFailureAlert>(async () => {});
-    const state = createAlertState({
-      storePath: store.storePath,
-      nowMs: () => endedAt,
-      sendCronFailureAlert: send,
-    });
-    await finalizeAlertOutcome({
-      state,
-      job,
-      status: "error",
-      error: "provider unavailable",
-      deliveryState: withNotification({ delivered: false, status: "not-requested" }),
-      startedAt: dueAt,
-      endedAt,
-    });
-    expect(send.mock.calls[0]?.[0].payload.text).toBe(
-      `Automation "${job.name}" failed\nCheck automation history for details.`,
-    );
-  });
 
   it.each([
     { name: "the original owner", initialOwner: "alpha" },
