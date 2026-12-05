@@ -4,6 +4,7 @@ import { pathForClawHubSkill, pathForPluginCatalogEntry } from "../../../app-rou
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useApplication } from "../../../lib/reactive/context.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { ChatClawHubCardRow } from "./chat-clawhub-card-row.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import "../../../styles/chat/clawhub-card.css";
 
@@ -37,12 +38,12 @@ export function ChatClawHubCard(props: ChatClawHubCardProps) {
     }
   }
   return (
-    <openclaw-chat-clawhub-card>
+    <openclaw-chat-clawhub-card class="chat-clawhub-install">
       <ChatLazyBoundary
         fallback={
           <Show when={props.recommendation}>
             {(card) => (
-              <div class="card chat-clawhub-card" data-clawhub-id={card().id} aria-busy="true">
+              <ChatClawHubCardRow id={card().id} busy>
                 <button
                   class="chat-clawhub-card__listing"
                   type="button"
@@ -51,7 +52,7 @@ export function ChatClawHubCard(props: ChatClawHubCardProps) {
                   <span class="chat-clawhub-card__icon muted skeleton" aria-hidden="true" />
                   <span class="chat-clawhub-card__identity">
                     <span class="card-title chat-clawhub-card__name">
-                      <span>{card().name}</span>{" "}
+                      <span title={card().name}>{card().name}</span>
                       <Show when={card().official}>
                         <span
                           class="plugin-official-badge"
@@ -71,8 +72,7 @@ export function ChatClawHubCard(props: ChatClawHubCardProps) {
                     </span>
                   </span>
                 </button>
-                <div class="chat-clawhub-card__actions" style={{ "min-width": "170px" }} />
-              </div>
+              </ChatClawHubCardRow>
             )}
           </Show>
         }

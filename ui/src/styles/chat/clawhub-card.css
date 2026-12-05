@@ -102,6 +102,82 @@ openclaw-chat-clawhub-card {
   }
 }
 
+/* A recommendation keeps one size while its status and actions change, so installing,
+   signing in and connecting never resize the card or move the reply below it. */
+.chat-clawhub-install {
+  container-type: normal;
+  width: 440px;
+  min-width: 0;
+
+  & .chat-clawhub-card {
+    flex-wrap: nowrap;
+    white-space: nowrap;
+    /* Only when even the badge and the unabridged controls won't fit: keep every
+       action reachable by panning or tabbing within the card, not the page. */
+    overflow-x: auto;
+  }
+
+  & .chat-clawhub-card__listing {
+    flex: 1 1 auto;
+    /* Leave room for a truncated name and the non-shrinking verification mark. */
+    min-width: 6rem;
+  }
+
+  & .chat-clawhub-card__identity {
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  & .chat-clawhub-card__name,
+  & .chat-clawhub-card__actions {
+    flex-wrap: nowrap;
+  }
+
+  & .chat-clawhub-card__name > span:not(.plugin-official-badge),
+  & .chat-clawhub-card__status > span > span:last-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  & .chat-clawhub-card__actions,
+  & .chat-clawhub-card__actions > *,
+  & .plugin-official-badge,
+  & .chat-clawhub-card__status svg,
+  & .btn__spinner {
+    flex: none;
+  }
+
+  & .chat-clawhub-card__actions > * {
+    white-space: nowrap;
+  }
+
+  & .chat-clawhub-card__actions {
+    max-width: none;
+  }
+}
+
+.chat-clawhub-card__secondary > svg {
+  display: none;
+}
+
+/* Query the containing chat surface, not the window: a side pane can be phone-sized. */
+@container (max-width: 480px) {
+  .chat-clawhub-card__secondary.btn {
+    width: 34px;
+    padding-inline: 0;
+
+    & > svg {
+      display: block;
+      width: 16px;
+      height: 16px;
+    }
+    & > span {
+      display: none;
+    }
+  }
+}
+
 /* The Template sign-in handoff changes two labels without moving the card. */
 .template-creator__sign-in {
   & .chat-clawhub-card__identity {
