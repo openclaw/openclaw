@@ -159,42 +159,38 @@
   outline-offset: 2px;
 }
 
-.markdown-hex-color:not([tabindex]) {
+.markdown-hex-color {
   margin-inline: 0.2em;
   white-space: nowrap;
 
   &:not(:is(strong, b) *) {
     font-weight: 500;
   }
+
+  &[tabindex] {
+    position: relative;
+
+    > img {
+      display: none;
+      position: absolute;
+      bottom: 100%;
+    }
+
+    &:focus > img,
+    &:hover > img {
+      display: block;
+    }
+  }
 }
 
 .markdown-hex-color__swatch {
-  display: inline-block;
   width: 0.85em;
-  height: 0.85em;
   margin-inline-end: 0.3em;
   vertical-align: -0.05em;
   border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
   border-radius: 3px;
   pointer-events: none;
   user-select: none;
-}
-
-.markdown-hex-color[tabindex] {
-  position: relative;
-  cursor: help;
-
-  > img {
-    position: absolute;
-    inset-block-end: 100%;
-    inset-inline-start: 0;
-    visibility: hidden;
-  }
-
-  &:focus > img,
-  &:hover > img {
-    visibility: visible;
-  }
 }
 
 .chat-text :where(p, ul, ol, pre, blockquote, table, details, .markdown-table) {
