@@ -20,6 +20,7 @@ import {
   foldUsageOverviewFamilies,
   type UsageOverviewLoad,
 } from "./session-cost-usage-overview-load.js";
+import type { UsageOverviewSqlPageOrder } from "./session-cost-usage-overview-sql.worker.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import {
   prepareUsageCostWorker,
@@ -442,6 +443,42 @@ export async function loadSessionUsageOverviewFromCache(params: {
     status.cacheStatus.status = "refreshing";
   }
   return { ...status, usage: { kind: "packed", batch, refreshing } };
+}
+
+/**
+ * The unfiltered overview of one agent summed in SQL, or why its sessions need per-session
+ * rows: private stores, retained transcript files, pending refreshes, and the other
+ * refusals of `readUsageOverviewSqlInDatabase`.
+ */
+export async function loadUsageOverviewSqlFromCache(params: {
+  config?: OpenClawConfig;
+  agentId: string;
+  startMs: number;
+  endMs: number;
+  includeUntimestamped?: boolean;
+  dayBucket?: UsageDailyBucket;
+  page: UsageOverviewSqlPageOrder;
+}): Promise<Extract<UsageCostWorkerResult, { kind: "overview-sql" }>> {
+  const prepared = prepareUsageCostWorker(params);
+  if (prepared.memory) {
+    return { kind: "overview-sql", refusal: "private-sessions" };
+  }
+  const result = await runUsageCostWorker(prepared, {
+    kind: "overview-sql",
+    pricingFingerprint: await resolveUsageCostPricingFingerprint(
+      prepared.config,
+      prepared.agentDir,
+    ),
+    startMs: params.startMs,
+    endMs: params.endMs,
+    includeUntimestamped: params.includeUntimestamped,
+    dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
+    page: params.page,
+  });
+  if (result.kind !== "overview-sql") {
+    throw new Error("Usage worker returned an invalid overview");
+  }
+  return result;
 }
 
 export function requestCostUsageCacheRefresh(params: UsageCostRefreshRequest): void {

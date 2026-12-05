@@ -196,6 +196,9 @@ export const workerService = (overrides: Partial<TestWorkerService> = {}) => ({
     throw new Error("No attached portal fixture");
   }),
   list: vi.fn(() => []),
+  listForDisplay() {
+    return { environments: this.list(), unreadable: [] };
+  },
   readPreparedPoolSummary: vi.fn(() => ({ maxTotal: 4, reservedEnvironmentIds: [] })),
   readReadyWorkerTarget: vi.fn(() => 1),
   get: vi.fn(() => undefined),

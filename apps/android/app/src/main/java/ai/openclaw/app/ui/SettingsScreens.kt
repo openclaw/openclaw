@@ -28,6 +28,7 @@ import ai.openclaw.app.appLanguageRowSubtitle
 import ai.openclaw.app.appearanceAccentPalette
 import ai.openclaw.app.appearanceAccentPreferenceValue
 import ai.openclaw.app.chat.ChatPendingToolCall
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.currentAppLanguage
 import ai.openclaw.app.currentSystemLanguageTag
 import ai.openclaw.app.gateway.GatewayEndpoint
@@ -1032,6 +1033,9 @@ private fun NotificationSettingsScreen(
       )
     }
   var listenerEnabled by remember { mutableStateOf(DeviceNotificationListenerService.isAccessEnabled(context)) }
+  val sessions by viewModel.chatSessions.collectAsState()
+  val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
+  var alertSessionKey by remember(activeGatewayStableId) { mutableStateOf(viewModel.notificationForwardingSessionKey()) }
 
   RefreshOnResume(lifecycleOwner, context) {
     listenerEnabled = DeviceNotificationListenerService.isAccessEnabled(context)
@@ -1127,6 +1131,56 @@ private fun NotificationSettingsScreen(
         )
       },
     )
+    if (activeGatewayStableId != null) {
+      NotificationDestinationPanel(
+        sessions = sessions,
+        selectedKey = alertSessionKey,
+        onSelectedKeyChange = { key ->
+          viewModel.setNotificationForwardingSessionKey(key)
+          alertSessionKey = viewModel.notificationForwardingSessionKey()
+        },
+      )
+    }
+  }
+}
+
+@Composable
+private fun NotificationDestinationPanel(
+  sessions: List<ChatSessionEntry>,
+  selectedKey: String?,
+  onSelectedKeyChange: (String?) -> Unit,
+) {
+  var expanded by remember { mutableStateOf(false) }
+  val mainThread = nativeString("Main thread")
+  val selectedTitle =
+    selectedKey?.let { key -> sessions.firstOrNull { it.key == key }?.let { sessionPresentationTitle(it) { mainThread } } ?: key }
+  ClawPanel(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
+    Text(text = nativeString("Send Alerts To"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
+    Text(text = selectedTitle ?: mainThread, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Box(modifier = Modifier.weight(1f)) {
+        ClawSecondaryButton(
+          text = nativeString("Choose Thread"),
+          onClick = { expanded = true },
+          modifier = Modifier.fillMaxWidth(),
+          enabled = sessions.isNotEmpty(),
+        )
+        FoldAwareDropdownMenu(
+          expanded = expanded,
+          onDismissRequest = { expanded = false },
+          items =
+            sessions.map { session ->
+              FoldAwareMenuItem(session.key, sessionPresentationTitle(session) { mainThread }, {
+                expanded = false
+                onSelectedKeyChange(session.key)
+              })
+            },
+        )
+      }
+      if (selectedKey != null) {
+        ClawSecondaryButton(text = nativeString("Use Main Thread"), onClick = { onSelectedKeyChange(null) }, modifier = Modifier.weight(1f))
+      }
+    }
   }
 }
 

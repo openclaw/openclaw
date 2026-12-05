@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestWebInboundMessage } from "../../inbound/test-message.test-helper.js";
 
@@ -182,6 +183,7 @@ function callProcessMessage({
   replyLoggerInfo?: () => void;
 } = {}) {
   return processMessage({
+    buildContext: buildChannelInboundEventContext,
     ...createMonitorContext(replyLoggerInfo),
     cfg: {},
     msg: makeBaseMsg(),
