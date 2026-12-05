@@ -890,8 +890,8 @@ horizontal scrolling and back. Passive previews have no interactive controls.
 Press Ctrl+F (Cmd+F on Mac) in the chat composer to find text in the conversation.
 If a match is inside a closed Markdown section, Find opens it to show the matching
 line. A match in the section heading alone leaves the section closed. If the
-first match is off to the side in an unwrapped code block, Find scrolls the block
-to show it.
+first match is off to the side in a wide table or an unwrapped code block, Find
+scrolls that table or block to show it.
 
 Active-run progress stays in the transcript rather than repeating a **Working…**
 row inside the composer. The composer keeps its **Stop** control and
