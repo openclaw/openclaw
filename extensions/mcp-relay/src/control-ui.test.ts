@@ -238,7 +238,7 @@ it("escapes app labels and rejects foreign relay continuations", async () => {
     "View sessions, read chat history, and send messages within your access.",
   );
   click("Allow");
-  await shows("OpenClaw couldn’t return you to");
+  await shows("OpenClaw accepted your choice but couldn’t return you to");
   expect(body()).not.toContain("https://foreign.example");
   expect(request).toHaveBeenLastCalledWith("mcp-relay.authorize.approve", {
     requestId: "one",

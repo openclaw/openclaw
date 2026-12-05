@@ -66,7 +66,7 @@ export default {
       deny: "Couldn’t confirm the denial for {app}.",
       revoke: "Couldn’t confirm revocation for {app}. Select Refresh to check its access.",
       pair: "Couldn’t create a pairing code.",
-      returnToApp: "OpenClaw couldn’t return you to {app}.",
+      returnToApp: "OpenClaw accepted your choice but couldn’t return you to {app}.",
     },
   },
 };
