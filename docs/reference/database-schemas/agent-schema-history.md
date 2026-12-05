@@ -14,8 +14,8 @@ changes can first ship together in a release that writes a higher version.
 `Unreleased` is reserved for changes absent from both stable and beta tags.
 Use the target release's history when planning an upgrade: the installed
 version's `openclaw update --dry-run` does not reveal the target's migration plan.
-Older builds refuse newer schemas; rollback requires the verified pre-upgrade
-backup and its matching build, not just reinstalling the older package.
+If the older build cannot read the newer schema, rollback requires the verified
+pre-upgrade backup and its matching build. Reinstalling the older package is not enough.
 
 | Version | Change                                                                                                                                                                                                                                                 | Published in |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------ |
@@ -92,6 +92,8 @@ If a note failed to save before the upgrade, send it again; the migration cannot
 
 The upgrade replaces the PostgreSQL transcript search function without rewriting existing
 rows. SQLite advances only its version metadata. Neither engine raises its reader floor.
+A compatible schema-45 build can reopen the migrated agent store without restoring a
+backup. The store stays at schema 46.
 
 ### Agent schema 45
 
