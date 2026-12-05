@@ -4,11 +4,14 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { createUpdateRunRecordFixture } from "../../../src/infra/update-run-record.test-support.ts";
 import type { UpdateRunRecord } from "../../../src/infra/update-run-record.ts";
+import { UpdateRunRecordSchema } from "../../../src/infra/update-run-schema.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
+import inPlaceFixture from "./updates-history-in-place.fixture.json" with { type: "json" };
+import releaseGitFixture from "./updates-history-release-git.fixture.json" with { type: "json" };
 
 const suite = createControlUiE2eSuite({
   name: "Control UI Updates history mocked Gateway E2E",
@@ -19,6 +22,11 @@ const suite = createControlUiE2eSuite({
 
 const DAY = 24 * 60 * 60 * 1000;
 const S = 1000;
+
+// Sanitized copies of two real installs: in-place CLI updates with many Doctor warnings among
+// skipped checks, and a release-managed Git install with daily same-version rebuilds and failures.
+const inPlaceRuns = UpdateRunRecordSchema.array().parse(inPlaceFixture.runs);
+const releaseGitRuns = UpdateRunRecordSchema.array().parse(releaseGitFixture.runs);
 
 function phases(
   start: number,
@@ -247,18 +255,21 @@ suite.define(() => {
             path: path.join(suite.artifactDir, `updates-latest-attempt-${width}.png`),
           });
           expect(await checklist.locator('[data-step="verifying"]').count()).toBe(0);
-          expect(await history.locator(".updates-history__strip-run").count()).toBe(4);
-          // The legacy run sits behind a divider for the updater change.
-          expect(await history.locator(".updates-history__divider").textContent()).toBe(
-            "In-place update",
-          );
+          expect(await history.locator(".updates-history__row").count()).toBe(4);
+          // Dividers separate side-by-side updates from the older in-place one.
+          expect(await history.locator(".updates-history__divider").allTextContents()).toEqual([
+            "Side-by-side updates",
+            "In-place updates",
+          ]);
           const breakdown = history.locator(".updates-history__breakdown");
           expect(
-            await breakdown.locator('tr[data-step="prepare:pack"] td').first().textContent(),
+            await breakdown
+              .locator('[data-step="prepare:pack"] .updates-history__duration')
+              .textContent(),
           ).toBe("48s");
-          expect(await breakdown.locator('tr[data-step="other"] td').first().textContent()).toBe(
-            "1s",
-          );
+          expect(
+            await breakdown.locator('[data-step="other"] .updates-history__duration').textContent(),
+          ).toBe("1s");
           expect(await breakdown.locator('[data-segment="restarting"]').count()).toBe(1);
           await history.screenshot({
             path: path.join(suite.artifactDir, `updates-history-success-${width}.png`),
@@ -416,9 +427,11 @@ suite.define(() => {
         await openUpdates(page, [running], running);
         const history = page.locator(".updates-history");
         await expect
-          .poll(() => history.locator('tr[data-step="prepare:pack"] td').first().textContent())
+          .poll(() =>
+            history.locator('[data-step="prepare:pack"] .updates-history__duration').textContent(),
+          )
           .toMatch(/^1m( \d+s)?$/u);
-        expect(await history.locator(".updates-history__strip").count()).toBe(0);
+        expect(await history.locator(".updates-history__rows").count()).toBe(0);
         await expect
           .poll(() =>
             page
@@ -433,5 +446,107 @@ suite.define(() => {
         });
       },
     );
+  });
+
+  it.each([1280, 420])("shows real-shaped update histories at %i px", async (width) => {
+    const options = {
+      colorScheme: "dark" as const,
+      ...createControlUiE2eContextOptions(),
+      // Tall enough that each history screenshot fits without scrolling the app's main pane.
+      viewport: { width, height: 3200 },
+    };
+    const shot = (page: Page, name: string) =>
+      page.locator(".updates-history").screenshot({
+        path: path.join(suite.artifactDir, `updates-real-${name}-${width}.png`),
+      });
+    // In-place CLI updates with Doctor warnings among skipped dry runs and Control UI checks.
+    await suite.withPage(options, async ({ page }) => {
+      await openUpdates(page, inPlaceRuns, inPlaceRuns[0]!);
+      const history = page.locator(".updates-history");
+      await expect
+        .poll(() => history.getByTestId("updates-history-summary").textContent())
+        .toBe("Updated to 2026.11.10 in 52m 6s.");
+      expect(await history.locator(".updates-history__row").count()).toBe(3);
+      const quiet = history.locator(".updates-history__quiet");
+      expect(await quiet.textContent()).toMatch(
+        /^Checks and rebuilds with no version change \(6\) · Sep \d+ – Sep \d+$/u,
+      );
+      const breakdown = history.locator(".updates-history__breakdown");
+      expect(await breakdown.getAttribute("data-run-id")).toBe(inPlaceRuns[0]!.runId);
+      // Only a total was recorded: no stage bar, step list, admission chips or "Other".
+      expect(await breakdown.locator(".updates-history__unstaged").textContent()).toBe(
+        "Total 52m 6s. Stage timings weren't recorded for this update.",
+      );
+      expect(
+        await breakdown
+          .locator(".updates-history__stack, .updates-history__step, .updates-history__chip")
+          .count(),
+      ).toBe(0);
+      const warningCount = inPlaceRuns[0]!.steps.filter((step) =>
+        step.step.startsWith("warning:"),
+      ).length;
+      const warnings = breakdown.locator(".updates-history__warnings");
+      expect(await warnings.locator("> summary").textContent()).toBe(`Warnings (${warningCount})`);
+      // The automation warnings differ only in name and id: one line with their count.
+      await warnings.locator("> summary").click();
+      expect(await warnings.locator(".updates-history__warning-count").allTextContents()).toEqual([
+        `${warningCount - 1}×`,
+        "1×",
+      ]);
+      expect(await warnings.locator(".updates-history__warning-text").first().textContent()).toBe(
+        "Inference account was not migrated: The saved account no longer matches and no usable upgrade receipt proves it is the same account.",
+      );
+      expect(await history.textContent()).not.toMatch(/an unknown version|—/u);
+      await shot(page, "in-place");
+      await quiet.click();
+      expect(await history.locator(".updates-history__row").count()).toBe(9);
+      await shot(page, "in-place-quiet");
+    });
+    // A release-managed Git install: daily same-version rebuilds, failed runs, and ledger notes.
+    await suite.withPage(options, async ({ page }) => {
+      await openUpdates(page, releaseGitRuns, releaseGitRuns[0]!);
+      const history = page.locator(".updates-history");
+      await expect
+        .poll(() => history.getByTestId("updates-history-summary").textContent())
+        .toBe("Updated to 2026.12.2 in 17m 23s.");
+      // 30 runs: 18 same-version rebuilds or skipped checks, 12 version changes or failures, of
+      // which the list shows the newest 10.
+      expect(await history.locator(".updates-history__quiet").textContent()).toContain("(18)");
+      expect(await history.locator(".updates-history__row").count()).toBe(10);
+      const breakdown = history.locator(".updates-history__breakdown");
+      expect(await breakdown.getAttribute("data-run-id")).toBe(releaseGitRuns[0]!.runId);
+      // Ledger notes leave the stage list: only timed stages and their sub-steps remain.
+      expect(
+        await breakdown
+          .locator(
+            '[data-step^="warning:"], [data-step^="notice:"], [data-step^="diagnostic:"], [data-step^="finalize:"], [data-step="post-activation doctor inspections"]',
+          )
+          .count(),
+      ).toBe(0);
+      expect(await breakdown.locator(".updates-history__step").count()).toBeGreaterThan(3);
+      await shot(page, "release-git");
+
+      const failedRelease = releaseGitRuns.find(
+        (run) =>
+          run.status === "failed" && run.steps.some((step) => step.step.startsWith("prepare:")),
+      )!;
+      await history.locator(`button[data-run-id="${failedRelease.runId}"]`).click();
+      await expect.poll(() => breakdown.getAttribute("data-run-id")).toBe(failedRelease.runId);
+      expect(await history.locator(".updates-history__failure").textContent()).toContain(
+        "Failed at restarting.",
+      );
+      await shot(page, "release-failed");
+
+      const legacy = releaseGitRuns.find(
+        (run) =>
+          run.status === "succeeded" &&
+          !run.before.version &&
+          !run.steps.some((step) => step.step.startsWith("prepare:")),
+      )!;
+      await history.locator(`button[data-run-id="${legacy.runId}"]`).click();
+      await expect.poll(() => breakdown.getAttribute("data-run-id")).toBe(legacy.runId);
+      expect(await breakdown.locator(".updates-history__step").count()).toBeGreaterThan(1);
+      await shot(page, "release-legacy");
+    });
   });
 });

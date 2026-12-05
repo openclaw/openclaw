@@ -1,4 +1,4 @@
-// Update history: recent runs, one run's timing breakdown, and a redacted debug report.
+// Update history: recent updates, one run's timing breakdown, and a redacted debug report.
 // The Gateway's run ledger owns every fact here; durations are derived, never stored.
 import { createMemo, createSignal, Errored, For, Loading, Show } from "solid-js";
 import { UPDATE_RUN_PHASES } from "../../../../packages/gateway-protocol/src/update-run-vocabulary.js";
@@ -32,7 +32,9 @@ import "../../styles/updates-history.css";
 registerEnglishCatalog(registerUpdateActionsEnglish);
 registerEnglishCatalog(registerUpdateHistoryEnglish);
 
-const STRIP_RUNS = 10;
+/** One read covers the history list; daily same-version rebuilds can fill most of it. */
+const LIST_RUNS = 25;
+const SHOWN_UPDATES = 10;
 const OLDER_PAGE = 10;
 const ADMISSION_CHECKS = [
   "config",
@@ -40,8 +42,22 @@ const ADMISSION_CHECKS = [
   "node-runtime",
   "plugin-availability",
 ] as const;
+// Ledger notes, not timed stages: Doctor warnings, diagnostics, delivery receipts and
+// finalize records. Warnings get their own section; the debug report keeps all of them.
+const NOTE_STEP =
+  /^(?:warning|diagnostic|notice|finalize|history|driver):|^post-activation doctor inspections$/u;
+// "Automation Nightly digest (<uuid>): inference account was not migrated: …"
+const WARNING_SUBJECT = /^[^:\n]{1,200}? \([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\): /iu;
+const SHORT_DATE: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", year: "numeric" };
 
-type TimedRun = { run: UpdateRunRecord; timing: UpdateRunTiming };
+type TimedRun = {
+  run: UpdateRunRecord;
+  timing: UpdateRunTiming;
+  /** Stage spans beyond `requested`; in-place CLI updates record only the total. */
+  staged: boolean;
+  /** Changed or tried to change the install; skipped checks and same-version rebuilds did not. */
+  attempt: boolean;
+};
 
 type UpdatesHistoryProps = {
   client: GatewayBrowserClient | null;
@@ -54,14 +70,47 @@ type UpdatesHistoryProps = {
   onRetry: () => void;
 };
 
+function timeRun(run: UpdateRunRecord): TimedRun {
+  const timing = projectUpdateRunTiming({
+    ...run,
+    steps: run.steps.filter((step) => !NOTE_STEP.test(step.step)),
+  });
+  const { before, after, status } = run;
+  return {
+    run,
+    timing,
+    staged: timing.phases.some(
+      (phase) => phase.step !== "requested" && phase.span.state !== "unrecorded",
+    ),
+    attempt:
+      status === "running" ||
+      status === "failed" ||
+      status === "rolled-back" ||
+      run.repair.length > 0 ||
+      isUpdateRepairRun(run) ||
+      (status === "succeeded" &&
+        (!before.version || !after.version || before.version !== after.version)),
+  };
+}
+
+/** The most specific recorded name for what the run installed; never a placeholder. */
 function versionLabel(run: UpdateRunRecord): string {
+  const channel = run.target.tag ?? run.target.channel;
+  const sha = run.target.sha ?? run.after.sha;
   return (
     (run.status === "succeeded" ? run.after.version : undefined) ??
     run.target.version ??
     run.after.version ??
-    run.target.tag ??
-    t("updates.history.unknownVersion")
+    (channel ? t("updates.history.channel", { channel }) : undefined) ??
+    sha?.slice(0, 7) ??
+    run.before.version ??
+    t("updates.history.update")
   );
+}
+
+function versionChange(run: UpdateRunRecord): string {
+  const to = versionLabel(run);
+  return run.before.version && run.before.version !== to ? `${run.before.version} → ${to}` : to;
 }
 
 function Duration(props: { span: UpdateRunSpan; nowMs?: number; live?: boolean }) {
@@ -88,6 +137,14 @@ function Duration(props: { span: UpdateRunSpan; nowMs?: number; live?: boolean }
   );
 }
 
+function StatusPill(props: { status: string; label: string }) {
+  return (
+    <span class="updates-history__pill" data-status={props.status}>
+      {props.label}
+    </span>
+  );
+}
+
 function summarizeUpdateRun({ run, timing }: TimedRun): string {
   const total = timing.total.state === "measured" ? formatUpdateRunDuration(timing.total.ms) : "—";
   // Repairs and partial failures keep the outcome owner's wording; this view adds timing.
@@ -109,110 +166,350 @@ function summarizeUpdateRun({ run, timing }: TimedRun): string {
     : t("updates.history.summary.succeeded", { version, total });
 }
 
-function HistoryStrip(props: {
-  runs: TimedRun[];
-  selectedId: string;
-  onSelect: (runId: string) => void;
-}) {
-  const scale = () =>
-    Math.max(
-      1,
-      ...props.runs.map(({ timing }) => (timing.total.state === "measured" ? timing.total.ms : 0)),
-    );
-  const width = (span: UpdateRunSpan | null) =>
-    span?.state === "measured" ? `${Math.max(1, (span.ms / scale()) * 100)}%` : "0";
+function measuredMs(span: UpdateRunSpan | null | undefined): number | undefined {
+  return span?.state === "measured" ? span.ms : undefined;
+}
+
+/** Timed phases in stack order, with "other" when the phases leave a visible gap. */
+function stackSegments(timing: UpdateRunTiming) {
+  const parts = timing.phases.flatMap((phase) =>
+    phase.span.state === "measured" ? [{ key: phase.step as string, ms: phase.span.ms }] : [],
+  );
+  const other = measuredMs(timing.other);
+  if (other !== undefined && other >= 1000) {
+    parts.push({ key: "other", ms: other });
+  }
+  // Skewed phases can exceed the total; scale to their sum rather than overflow.
+  const scale = Math.max(
+    1,
+    measuredMs(timing.total) ?? 0,
+    parts.reduce((sum, part) => sum + part.ms, 0),
+  );
+  return parts.map(({ key, ms }) => ({ key, ms, percent: (ms / scale) * 100 }));
+}
+
+function stageLabel(key: string) {
+  return key === "other" ? t("updates.history.other") : t(`updates.run.phase.${key}`);
+}
+
+function UpdateStats(props: { attempts: TimedRun[]; quiet: number }) {
+  const last = () => props.attempts.find((entry) => entry.run.status !== "running");
+  const downtimes = () =>
+    props.attempts
+      .flatMap((entry) => measuredMs(entry.timing.downtime) ?? [])
+      .toSorted((a, b) => a - b);
+  const median = () => {
+    const values = downtimes();
+    const middle = Math.floor(values.length / 2);
+    return values.length % 2 ? values[middle]! : (values[middle - 1]! + values[middle]!) / 2;
+  };
+  const releases = () =>
+    props.attempts.filter((entry) => entry.timing.updater === "release").length;
   return (
-    <ol class="updates-history__strip" aria-label={t("updates.history.recent")}>
-      <For each={props.runs}>
-        {(entry, index) => (
+    <ul class="updates-history__stats">
+      <Show when={last()}>
+        {(entry) => (
           <>
-            <Show
-              when={index() > 0 && props.runs[index() - 1]?.timing.updater !== entry.timing.updater}
-            >
-              <li class="updates-history__divider" role="separator">
-                {t(`updates.history.updater.${entry.timing.updater}`)}
-              </li>
-            </Show>
-            <li>
-              <button
-                type="button"
-                class={[
-                  "updates-history__strip-run",
-                  `updates-history__strip-run--${entry.run.status}`,
-                ]}
-                data-run-id={entry.run.runId}
-                aria-pressed={props.selectedId === entry.run.runId ? "true" : "false"}
-                onClick={() => props.onSelect(entry.run.runId)}
+            <li class="updates-history__stat">
+              <span class="updates-history__stat-label">{t("updates.history.stats.last")}</span>
+              <span class="updates-history__stat-value">
+                <Duration span={entry().timing.total} />
+              </span>
+              <span class="updates-history__stat-hint">
+                {(getLocale(), formatDateMs(entry().run.createdAtMs, SHORT_DATE))} ·{" "}
+                {versionChange(entry().run)}
+              </span>
+            </li>
+            <li class="updates-history__stat">
+              <span class="updates-history__stat-label">{t("updates.history.stats.downtime")}</span>
+              <Show
+                when={entry().timing.downtime}
+                fallback={
+                  <span class="updates-history__stat-value updates-history__stat-value--muted">
+                    {t("updates.history.notRecorded")}
+                  </span>
+                }
               >
-                <span class="updates-history__strip-label">
-                  <span>
-                    <Show
-                      when={entry.run.status === "failed" || entry.run.status === "rolled-back"}
-                    >
-                      <span class="updates-history__strip-mark" aria-hidden="true">
-                        {entry.run.status === "failed" ? "×" : "↺"}
-                      </span>
-                    </Show>
-                    {versionLabel(entry.run)}
+                {(downtime) => (
+                  <span class="updates-history__stat-value updates-history__stat-value--down">
+                    <Duration span={downtime()} />
                   </span>
-                  <span class="updates-history__muted">
-                    {(getLocale(), formatDateMs(entry.run.createdAtMs))} ·{" "}
-                    {t(`updates.history.runStatus.${entry.run.status}`)}
-                  </span>
-                </span>
-                <span class="updates-history__bars">
-                  <span class="updates-history__bar-row">
-                    <span
-                      class="updates-history__bar updates-history__bar--total"
-                      style={{ width: width(entry.timing.total) }}
-                    />
-                    <Duration span={entry.timing.total} />
-                    <Show
-                      when={
-                        entry.timing.pluginsTail?.state === "measured"
-                          ? entry.timing.pluginsTail
-                          : null
-                      }
-                    >
-                      {(tail) => (
-                        <span
-                          class="updates-history__tail"
-                          title={t("updates.history.pluginsTail", {
-                            duration: formatUpdateRunDuration(tail().ms),
-                          })}
-                        />
-                      )}
-                    </Show>
-                  </span>
-                  <span class="updates-history__bar-row">
-                    <Show
-                      when={entry.timing.downtime}
-                      fallback={
-                        <span class="updates-history__muted">
-                          {t("updates.history.downtimeNotRecorded")}
-                        </span>
-                      }
-                    >
-                      {(downtime) => (
-                        <>
-                          <span
-                            class="updates-history__bar updates-history__bar--downtime"
-                            style={{ width: width(downtime()) }}
-                          />
-                          <span>
-                            {t("updates.history.downtime")} <Duration span={downtime()} />
-                          </span>
-                        </>
-                      )}
-                    </Show>
-                  </span>
-                </span>
-              </button>
+                )}
+              </Show>
+              <span class="updates-history__stat-hint">
+                {t("updates.history.stats.lastUpdate")}
+              </span>
             </li>
           </>
         )}
-      </For>
-    </ol>
+      </Show>
+      <Show when={downtimes().length >= 2}>
+        <li class="updates-history__stat">
+          <span class="updates-history__stat-label">{t("updates.history.stats.typical")}</span>
+          <span class="updates-history__stat-value">{formatUpdateRunDuration(median())}</span>
+          <span class="updates-history__stat-hint">
+            {t("updates.history.stats.median", { count: String(downtimes().length) })}
+          </span>
+        </li>
+      </Show>
+      <li class="updates-history__stat">
+        <span class="updates-history__stat-label">{t("updates.history.stats.count")}</span>
+        <span class="updates-history__stat-value">{props.attempts.length}</span>
+        <span class="updates-history__stat-hint">
+          {[
+            releases() && releases() < props.attempts.length
+              ? t("updates.history.stats.kinds", {
+                  release: String(releases()),
+                  legacy: String(props.attempts.length - releases()),
+                })
+              : "",
+            props.quiet ? t("updates.history.stats.quiet", { count: String(props.quiet) }) : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </span>
+      </li>
+    </ul>
+  );
+}
+
+function HistoryRow(props: {
+  entry: TimedRun;
+  /** Longest total in the list; bars use a square-root scale so short runs stay visible. */
+  scaleMs: number;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const run = () => props.entry.run;
+  const timing = () => props.entry.timing;
+  const width = (ms: number) => `${Math.max(1.5, Math.sqrt(ms / props.scaleMs) * 100)}%`;
+  const total = () => measuredMs(timing().total);
+  const downtime = () => measuredMs(timing().downtime);
+  return (
+    <button
+      type="button"
+      class={["updates-history__row", `updates-history__row--${run().status}`]}
+      data-run-id={run().runId}
+      aria-pressed={props.selected ? "true" : "false"}
+      onClick={() => props.onSelect()}
+    >
+      <span class="updates-history__row-label">
+        <span class="updates-history__version">{versionLabel(run())}</span>
+        <span class="updates-history__muted">
+          {(getLocale(), formatDateMs(run().createdAtMs, SHORT_DATE))}
+          <Show when={run().status !== "succeeded"}>
+            {" "}
+            <StatusPill
+              status={run().status}
+              label={t(`updates.history.runStatus.${run().status}`)}
+            />
+          </Show>
+        </span>
+      </span>
+      <span class="updates-history__bars" aria-hidden="true">
+        <span class="updates-history__track">
+          <Show when={total()}>
+            {(ms) => (
+              <span class="updates-history__fill" style={{ width: width(ms()) }}>
+                <Show
+                  when={props.entry.staged}
+                  fallback={<span class="updates-history__seg updates-history__seg--total" />}
+                >
+                  <For each={stackSegments(timing())}>
+                    {(segment) => (
+                      <span
+                        class={["updates-history__seg", `updates-history__seg--${segment.key}`]}
+                        style={{ "flex-grow": segment.ms }}
+                      />
+                    )}
+                  </For>
+                </Show>
+              </span>
+            )}
+          </Show>
+        </span>
+        <span
+          class={[
+            "updates-history__track",
+            { "updates-history__track--unrecorded": downtime() === undefined },
+          ]}
+        >
+          <Show when={downtime()}>
+            {(ms) => (
+              <span
+                class="updates-history__fill updates-history__fill--down"
+                style={{ width: width(ms()) }}
+              />
+            )}
+          </Show>
+        </span>
+      </span>
+      <span class="updates-history__row-meta">
+        <span>
+          <Show when={total() !== undefined}>
+            <Duration span={timing().total} />
+          </Show>
+        </span>
+        <span class="updates-history__muted">
+          <Show when={timing().downtime} fallback={t("updates.history.downtimeNotRecorded")}>
+            {(span) => (
+              <>
+                {t("updates.history.down")} <Duration span={span()} />
+              </>
+            )}
+          </Show>
+        </span>
+      </span>
+    </button>
+  );
+}
+
+function HistoryList(props: {
+  attempts: TimedRun[];
+  quiet: TimedRun[];
+  selectedId: string;
+  onSelect: (runId: string) => void;
+}) {
+  const [showQuiet, setShowQuiet] = createSignal(false);
+  const scaleMs = () =>
+    Math.max(1, ...props.attempts.map((entry) => measuredMs(entry.timing.total) ?? 0));
+  const mixed = () => new Set(props.attempts.map((entry) => entry.timing.updater)).size > 1;
+  const quietRange = () => {
+    const first = props.quiet.at(-1)?.run.createdAtMs;
+    const last = props.quiet[0]?.run.createdAtMs;
+    if (first === undefined || last === undefined) {
+      return "";
+    }
+    getLocale();
+    const from = formatDateMs(first, { month: "short", day: "numeric" });
+    const to = formatDateMs(last, { month: "short", day: "numeric" });
+    return from === to ? from : `${from} – ${to}`;
+  };
+  return (
+    <div class="updates-history__list">
+      <ul class="updates-history__legend" aria-hidden="true">
+        <li>
+          <span class="updates-history__swatch updates-history__seg--total" />
+          {t("updates.history.total")}
+        </li>
+        <li>
+          <span class="updates-history__swatch updates-history__fill--down" />
+          {t("updates.history.downtime")}
+        </li>
+        <li>
+          <span class="updates-history__swatch updates-history__track--unrecorded" />
+          {t("updates.history.notRecorded")}
+        </li>
+      </ul>
+      <ol class="updates-history__rows" aria-label={t("updates.history.recent")}>
+        <For each={props.attempts}>
+          {(entry, index) => (
+            <>
+              <Show
+                when={
+                  mixed() && props.attempts[index() - 1]?.timing.updater !== entry.timing.updater
+                }
+              >
+                <li class="updates-history__divider" role="separator">
+                  {t(`updates.history.updaterGroup.${entry.timing.updater}`)}
+                </li>
+              </Show>
+              <li>
+                <HistoryRow
+                  entry={entry}
+                  scaleMs={scaleMs()}
+                  selected={props.selectedId === entry.run.runId}
+                  onSelect={() => props.onSelect(entry.run.runId)}
+                />
+              </li>
+            </>
+          )}
+        </For>
+      </ol>
+      <Show when={props.quiet.length}>
+        <button
+          type="button"
+          class="updates-history__quiet"
+          aria-expanded={showQuiet() ? "true" : "false"}
+          onClick={() => setShowQuiet(!showQuiet())}
+        >
+          {t("updates.history.quiet", { count: String(props.quiet.length) })}
+          <span class="updates-history__muted"> · {quietRange()}</span>
+        </button>
+        <Show when={showQuiet()}>
+          <ol class="updates-history__rows updates-history__rows--quiet">
+            <For each={props.quiet}>
+              {(entry) => (
+                <li>
+                  <HistoryRow
+                    entry={entry}
+                    scaleMs={scaleMs()}
+                    selected={props.selectedId === entry.run.runId}
+                    onSelect={() => props.onSelect(entry.run.runId)}
+                  />
+                </li>
+              )}
+            </For>
+          </ol>
+        </Show>
+      </Show>
+    </div>
+  );
+}
+
+function groupWarnings(run: UpdateRunRecord) {
+  const groups = new Map<string, { summary: string; texts: string[] }>();
+  for (const step of run.steps) {
+    if (!step.step.startsWith("warning:")) {
+      continue;
+    }
+    const text = step.detail?.trim() || step.step.slice("warning:".length);
+    // Warnings whose first sentence differs only in subject, ids, names or counts share a line.
+    const message = text.replace(WARNING_SUBJECT, "");
+    const first = /^.+?[.!?](?=\s|$)/su.exec(message)?.[0] ?? message;
+    const sentence = first.charAt(0).toUpperCase() + first.slice(1);
+    const key = sentence
+      .replace(/"[^"]*"/gu, '"…"')
+      .replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/giu, "…")
+      .replace(/\d+/gu, "#");
+    const group = groups.get(key);
+    if (group) {
+      group.texts.push(text);
+      // The line names no single subject once it stands for several.
+      group.summary = sentence.replace(/"[^"]*"/gu, '"…"');
+    } else {
+      groups.set(key, { summary: sentence, texts: [text] });
+    }
+  }
+  return [...groups.values()];
+}
+
+function Warnings(props: { run: UpdateRunRecord }) {
+  const groups = createMemo(() => groupWarnings(props.run));
+  const count = () => groups().reduce((sum, group) => sum + group.texts.length, 0);
+  return (
+    <Show when={count()}>
+      <details class="updates-history__warnings">
+        <summary>{t("updates.history.warnings", { count: String(count()) })}</summary>
+        <ul>
+          <For each={groups()}>
+            {(group) => (
+              <li>
+                <details class="updates-history__warning">
+                  <summary>
+                    <span class="updates-history__warning-count">{group.texts.length}×</span>
+                    <span class="updates-history__warning-text">{group.summary}</span>
+                  </summary>
+                  <ul>
+                    <For each={group.texts}>{(text) => <li>{text}</li>}</For>
+                  </ul>
+                </details>
+              </li>
+            )}
+          </For>
+        </ul>
+      </details>
+    </Show>
   );
 }
 
@@ -220,164 +517,201 @@ function RunBreakdown(props: { entry: TimedRun; nowMs?: number }) {
   const run = () => props.entry.run;
   const timing = () => props.entry.timing;
   const live = () => run().status === "running";
-  const segments = createMemo(() => {
-    const measured = timing().phases.flatMap((phase) =>
-      phase.span.state === "measured" ? [{ key: phase.step, ms: phase.span.ms }] : [],
-    );
-    const other = timing().other;
-    const parts = [
-      ...measured,
-      ...(other.state === "measured" && other.ms > 0 ? [{ key: "other", ms: other.ms }] : []),
-    ];
-    // Skewed phases can exceed the total; scale to their sum rather than overflow.
-    const total = timing().total;
-    const scale = Math.max(
-      1,
-      total.state === "measured" ? total.ms : 0,
-      parts.reduce((sum, part) => sum + part.ms, 0),
-    );
-    return parts.map(({ key, ms }) => ({ key, ms, percent: (ms / scale) * 100 }));
-  });
+  const segments = createMemo(() => stackSegments(timing()));
   const admission = () => {
     const checks =
       run().admission?.checks ??
       run().origin.admission?.checks ??
       run().origin.candidateAdmission?.facts.checks ??
       [];
-    return ADMISSION_CHECKS.map((name) => ({
-      name,
-      status: checks.find((check) => check.name === name)?.status ?? "missing",
-    }));
+    return ADMISSION_CHECKS.flatMap((name) => {
+      const status = checks.find((check) => check.name === name)?.status;
+      return status ? [{ name, status }] : [];
+    });
   };
-  const label = (key: string) =>
-    key === "other" ? t("updates.history.other") : t(`updates.run.phase.${key}`);
+  const detail = (name: string) => run().steps.find((step) => step.step === name)?.detail;
+  // Steps outside every phase window (a managed-service handoff) still took time.
+  const unplaced = () =>
+    timing().unplaced.filter((step) => step.span.state === "measured" || step.status === "failed");
   return (
     <div class="updates-history__breakdown" data-run-id={run().runId}>
+      <div class="updates-history__breakdown-head">
+        <h3>
+          {(getLocale(), formatDateMs(run().createdAtMs, SHORT_DATE))} · {versionChange(run())}
+        </h3>
+        <Show when={run().status !== "succeeded"}>
+          <StatusPill
+            status={run().status}
+            label={t(`updates.history.runStatus.${run().status}`)}
+          />
+        </Show>
+      </div>
       <p class="updates-history__facts">
         <span>{t(`updates.history.trigger.${run().trigger}`)}</span>
-        <span>
-          {run().before.version ?? "—"} → {versionLabel(run())}
-        </span>
         <span>{t(`updates.history.updater.${timing().updater}`)}</span>
-        <span>
-          {t("updates.history.total")}{" "}
-          <Duration span={timing().total} nowMs={props.nowMs} live={live()} />
-        </span>
+        <Show when={(props.entry.staged || live()) && timing().total.state !== "skew"}>
+          <span>
+            {t("updates.history.total")}{" "}
+            <Duration span={timing().total} nowMs={props.nowMs} live={live()} />
+          </span>
+        </Show>
         <span>
           <Show when={timing().downtime} fallback={t("updates.history.downtimeNotRecorded")}>
             {(downtime) => (
-              <>
-                {t("updates.history.downtime")} <Duration span={downtime()} />
-              </>
+              <strong>
+                {t("updates.history.gatewayDown")} <Duration span={downtime()} />
+              </strong>
             )}
           </Show>
         </span>
       </p>
-      <ul class="updates-history__chips" aria-label={t("updates.history.admission.title")}>
-        <For each={admission()}>
-          {(check) => (
-            <li class="updates-history__chip" data-status={check.status}>
-              {t(`updates.history.admission.${check.name}`)}:{" "}
-              {t(`updates.history.admission.${check.status}`)}
-            </li>
-          )}
-        </For>
-      </ul>
-      <Show when={segments().length}>
-        <div class="updates-history__stack" role="img" aria-label={t("updates.history.breakdown")}>
-          <For each={segments()}>
-            {(segment, index) => (
-              <span
-                class={[
-                  "updates-history__segment",
-                  `updates-history__segment--${segment.key === "other" ? "other" : index() % 5}`,
-                ]}
-                data-segment={segment.key}
-                style={{ width: `${segment.percent}%` }}
-                title={`${label(segment.key)}: ${formatUpdateRunDuration(segment.ms)}`}
-              />
+      <Show when={admission().length}>
+        <ul class="updates-history__chips" aria-label={t("updates.history.admission.title")}>
+          <For each={admission()}>
+            {(check) => (
+              <li class="updates-history__chip" data-status={check.status}>
+                {t(`updates.history.admission.${check.name}`)}:{" "}
+                {t(`updates.history.admission.${check.status}`)}
+              </li>
             )}
           </For>
-        </div>
+        </ul>
       </Show>
-      <table class="updates-history__table">
-        <thead>
-          <tr>
-            <th scope="col">{t("updates.history.step")}</th>
-            <th scope="col">{t("updates.history.duration")}</th>
-            <th scope="col">{t("updates.history.status")}</th>
-            <th scope="col">{t("updates.history.detail")}</th>
-          </tr>
-        </thead>
-        <tbody>
+      <Show
+        when={props.entry.staged || live()}
+        fallback={
+          <p class="updates-history__unstaged">
+            <Show when={measuredMs(timing().total)}>
+              {(ms) => (
+                <>{t("updates.history.totalOf", { total: formatUpdateRunDuration(ms()) })} </>
+              )}
+            </Show>
+            {t("updates.history.unstaged")}
+          </p>
+        }
+      >
+        <Show when={segments().length}>
+          <div
+            class="updates-history__stack"
+            role="img"
+            aria-label={t("updates.history.breakdown")}
+          >
+            <For each={segments()}>
+              {(segment) => (
+                <span
+                  class={["updates-history__seg", `updates-history__seg--${segment.key}`]}
+                  data-segment={segment.key}
+                  style={{ "flex-grow": segment.ms }}
+                  title={`${stageLabel(segment.key)}: ${formatUpdateRunDuration(segment.ms)}`}
+                >
+                  {segment.percent >= 10 ? formatUpdateRunDuration(segment.ms) : ""}
+                </span>
+              )}
+            </For>
+          </div>
+        </Show>
+        <ol class="updates-history__steps" aria-label={t("updates.history.stages")}>
           <For each={timing().phases}>
             {(phase) => (
-              <>
-                <tr data-step={phase.step}>
-                  <th scope="row">
-                    {phase.step === "restarting"
-                      ? `${label(phase.step)} (${t("updates.history.restartPhase").toLowerCase()})`
-                      : label(phase.step)}
-                  </th>
-                  <td>
-                    <Duration span={phase.span} nowMs={props.nowMs} live={live()} />
-                  </td>
-                  <td>{t(`updates.run.step.${phase.status}`)}</td>
-                  <td>{run().steps.find((step) => step.step === phase.step)?.detail ?? ""}</td>
-                </tr>
-                <For each={phase.children}>
-                  {(child) => (
-                    <tr class="updates-history__child" data-step={child.step}>
-                      <th scope="row">
-                        <code>{child.step}</code>
-                      </th>
-                      <td>
-                        <Duration span={child.span} nowMs={props.nowMs} live={live()} />
-                      </td>
-                      <td>{t(`updates.run.step.${child.status}`)}</td>
-                      <td>{run().steps.find((step) => step.step === child.step)?.detail ?? ""}</td>
-                    </tr>
-                  )}
-                </For>
-              </>
+              <li class="updates-history__step" data-step={phase.step}>
+                <span class={["updates-history__swatch", `updates-history__seg--${phase.step}`]} />
+                <span class="updates-history__step-body">
+                  <span class="updates-history__step-name">
+                    {stageLabel(phase.step)}
+                    <Show when={phase.step === "restarting"}>
+                      <span class="updates-history__muted">
+                        {" "}
+                        ({t("updates.history.restartPhase").toLowerCase()})
+                      </span>
+                    </Show>
+                  </span>
+                  <Show when={detail(phase.step)}>
+                    {(text) => (
+                      <span class="updates-history__step-detail" title={text()}>
+                        {text()}
+                      </span>
+                    )}
+                  </Show>
+                  <Show when={phase.children.length}>
+                    <span class="updates-history__substeps">
+                      <For each={phase.children}>
+                        {(child) => (
+                          <span class="updates-history__substep" data-step={child.step}>
+                            <code>{child.step}</code>{" "}
+                            <Duration span={child.span} nowMs={props.nowMs} live={live()} />
+                            <Show when={child.status !== "completed"}>
+                              {" "}
+                              <StatusPill
+                                status={child.status}
+                                label={t(`updates.run.step.${child.status}`)}
+                              />
+                            </Show>
+                          </span>
+                        )}
+                      </For>
+                    </span>
+                  </Show>
+                </span>
+                <span class="updates-history__step-end">
+                  <Show when={phase.status !== "completed"}>
+                    <StatusPill
+                      status={phase.status}
+                      label={t(`updates.run.step.${phase.status}`)}
+                    />
+                  </Show>
+                  <Duration span={phase.span} nowMs={props.nowMs} live={live()} />
+                </span>
+              </li>
             )}
           </For>
-          <tr data-step="other">
-            <th scope="row">{t("updates.history.other")}</th>
-            <td>
-              <Duration span={timing().other} />
-            </td>
-            <td />
-            <td />
-          </tr>
-          <For each={timing().unplaced}>
+          <Show when={segments().find((segment) => segment.key === "other")}>
+            {(other) => (
+              <li class="updates-history__step" data-step="other">
+                <span class="updates-history__swatch updates-history__seg--other" />
+                <span class="updates-history__step-body">
+                  <span class="updates-history__step-name">{t("updates.history.other")}</span>
+                </span>
+                <span class="updates-history__step-end">
+                  <span class="updates-history__duration">
+                    {formatUpdateRunDuration(other().ms)}
+                  </span>
+                </span>
+              </li>
+            )}
+          </Show>
+          <For each={unplaced()}>
             {(step) => (
-              <tr data-step={step.step}>
-                <th scope="row">
-                  <code>{step.step}</code>
-                </th>
-                <td>
+              <li class="updates-history__step" data-step={step.step}>
+                <span class="updates-history__swatch" />
+                <span class="updates-history__step-body">
+                  <code class="updates-history__step-name">{step.step}</code>
+                  <Show when={detail(step.step)}>
+                    {(text) => (
+                      <span class="updates-history__step-detail" title={text()}>
+                        {text()}
+                      </span>
+                    )}
+                  </Show>
+                </span>
+                <span class="updates-history__step-end">
+                  <Show when={step.status !== "completed"}>
+                    <StatusPill status={step.status} label={t(`updates.run.step.${step.status}`)} />
+                  </Show>
                   <Duration span={step.span} nowMs={props.nowMs} live={live()} />
-                </td>
-                <td>{t(`updates.run.step.${step.status}`)}</td>
-                <td>{run().steps.find((entry) => entry.step === step.step)?.detail ?? ""}</td>
-              </tr>
+                </span>
+              </li>
             )}
           </For>
-        </tbody>
-      </table>
-      <Show
-        when={(() => {
-          const tail = timing().pluginsTail;
-          return tail?.state === "measured" ? tail : null;
-        })()}
-      >
-        {(tail) => (
+        </ol>
+      </Show>
+      <Show when={measuredMs(timing().pluginsTail)}>
+        {(ms) => (
           <p class="updates-history__muted">
-            {t("updates.history.pluginsTail", { duration: formatUpdateRunDuration(tail().ms) })}
+            {t("updates.history.pluginsTail", { duration: formatUpdateRunDuration(ms()) })}
           </p>
         )}
       </Show>
+      <Warnings run={run()} />
     </div>
   );
 }
@@ -568,14 +902,15 @@ function OlderRuns(props: {
   onSelect: (entry: TimedRun) => void;
 }) {
   const [page, setPage] = createSignal(0);
-  // The strip holds the newest runs; this list reads the rest only when opened.
+  // The list above holds the newest runs; this table reads the rest only when opened.
   const older = createMemo(async () => {
     const result = await props.client.request<{ runs: UpdateRunRecord[] }>("update.runs.list", {
       limit: 100,
     });
     return result.runs
-      .slice(STRIP_RUNS)
-      .map((run) => ({ run, timing: projectUpdateRunTiming(run) }));
+      .slice(LIST_RUNS)
+      .map(timeRun)
+      .filter((entry) => entry.attempt);
   });
   const pages = () => Math.max(1, Math.ceil(older().length / OLDER_PAGE));
   const rows = () => older().slice(page() * OLDER_PAGE, (page() + 1) * OLDER_PAGE);
@@ -609,9 +944,7 @@ function OlderRuns(props: {
                     {(getLocale(), formatDateTimeMs(entry.run.createdAtMs))}
                   </button>
                 </th>
-                <td>
-                  {entry.run.before.version ?? "—"} → {versionLabel(entry.run)}
-                </td>
+                <td>{versionChange(entry.run)}</td>
                 <td>{t(`updates.history.trigger.${entry.run.trigger}`)}</td>
                 <td>
                   {[
@@ -672,7 +1005,7 @@ function HistoryContent(props: UpdatesHistoryProps & { client: GatewayBrowserCli
     void props.latestRun?.runId;
     void props.latestRun?.status;
     const result = await client.request<{ runs: UpdateRunRecord[] }>("update.runs.list", {
-      limit: STRIP_RUNS,
+      limit: LIST_RUNS,
     });
     return result.runs;
   });
@@ -681,19 +1014,35 @@ function HistoryContent(props: UpdatesHistoryProps & { client: GatewayBrowserCli
     const list = listed();
     const merged =
       live && !list.some((run) => run.runId === live.runId)
-        ? [live, ...list].slice(0, STRIP_RUNS)
+        ? [live, ...list].slice(0, LIST_RUNS)
         : list.map((run) => (live && run.runId === live.runId ? live : run));
-    return merged.map((run) => ({ run, timing: projectUpdateRunTiming(run) }));
+    return merged.map(timeRun);
   });
+  const attempts = createMemo(() =>
+    runs()
+      .filter((entry) => entry.attempt)
+      .slice(0, SHOWN_UPDATES),
+  );
+  const quiet = createMemo(() => runs().filter((entry) => !entry.attempt));
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
   const [showOlder, setShowOlder] = createSignal(false);
   // An older run is selected from its own list; keep its record without another read.
   const [olderSelection, setOlderSelection] = createSignal<TimedRun | null>(null);
+  // The newest update, unless it is still running or failed: then the newest side-by-side
+  // update with stage timings, which has the most to show.
+  const preferred = () => {
+    const newest = attempts()[0];
+    return newest && newest.run.status !== "succeeded"
+      ? newest
+      : (attempts().find((entry) => entry.timing.updater === "release" && entry.staged) ??
+          newest ??
+          runs()[0]);
+  };
   const selected = () =>
     runs().find((entry) => entry.run.runId === selectedId()) ??
     (olderSelection()?.run.runId === selectedId() ? olderSelection() : undefined) ??
-    runs()[0];
-  const latestFinished = () => runs().find((entry) => entry.run.status !== "running");
+    preferred();
+  const latestFinished = () => attempts().find((entry) => entry.run.status !== "running");
   return (
     <>
       <p class="updates-history__summary" data-testid="updates-history-summary">
@@ -704,22 +1053,13 @@ function HistoryContent(props: UpdatesHistoryProps & { client: GatewayBrowserCli
             : t("updates.history.summary.none"))
         }
       </p>
-      <Show when={runs()[0]?.run.target}>
-        {(target) => (
-          <p class="updates-history__facts">
-            <For
-              each={[target().channel, target().installationMethod, target().kind].filter(
-                (value): value is string => Boolean(value),
-              )}
-            >
-              {(value) => <span>{value}</span>}
-            </For>
-          </p>
-        )}
+      <Show when={attempts().length}>
+        <UpdateStats attempts={attempts()} quiet={quiet().length} />
       </Show>
-      <Show when={runs().length >= 2}>
-        <HistoryStrip
-          runs={runs()}
+      <Show when={attempts().length >= 2 || quiet().length}>
+        <HistoryList
+          attempts={attempts()}
+          quiet={quiet()}
           selectedId={selected()?.run.runId ?? ""}
           onSelect={(runId) => setSelectedId(runId)}
         />
