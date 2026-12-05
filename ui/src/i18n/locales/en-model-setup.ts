@@ -29,7 +29,7 @@ const enModelSetup = {
       providerUnavailable: "{provider} isn’t responding.",
     },
     access: {
-      adminRequired: "You need admin access to set up models.",
+      adminRequired: "You need admin access to set up models. Ask an admin to set one up.",
       gatewayTooOld: "Update the Gateway to set up models.",
     },
     candidates: {
