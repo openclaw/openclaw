@@ -45,16 +45,13 @@ data class GatewayTlsParams(
   val requireSystemTrust: Boolean = false,
 )
 
-/** SSL primitives and accepted route trust installed into OkHttp. */
+/** SSL primitives and configured route trust installed into OkHttp. */
 class GatewayTlsConfig internal constructor(
   val sslSocketFactory: SSLSocketFactory,
   val trustManager: X509TrustManager,
   val hostnameVerifier: HostnameVerifier,
-  private val effectiveFingerprint: AtomicReference<String?>,
-) {
-  val effectiveFingerprintSha256: String?
-    get() = effectiveFingerprint.get()
-}
+  val params: GatewayTlsParams,
+)
 
 /** Distinguishes non-TLS endpoints from unreachable endpoints during probing. */
 enum class GatewayTlsProbeFailure {
@@ -230,21 +227,13 @@ internal fun buildGatewayTlsConfig(
 ): GatewayTlsConfig {
   val expectedInput = params.expectedFingerprint?.takeIf { it.isNotBlank() }
   val expected = expectedInput?.let(::normalizeGatewayTlsFingerprintInput)
-  val effectiveFingerprint = AtomicReference(expected)
   val usesPlatformTrust = expectedInput == null || params.requireSystemTrust
 
-  fun verifyAndRecordFingerprint(chain: Array<X509Certificate>) {
-    val certificate = chain.firstOrNull()
-    if (certificate == null) {
-      if (expectedInput != null) throw CertificateException("empty certificate chain")
-      return
-    }
-    val fingerprint = certificate.sha256Fingerprint()
-    if (expectedInput != null) {
-      if (expected == null) throw CertificateException("invalid gateway TLS fingerprint")
-      if (fingerprint != expected) throw CertificateException("gateway TLS fingerprint mismatch")
-    }
-    effectiveFingerprint.set(fingerprint)
+  fun verifyPinnedFingerprint(chain: Array<X509Certificate>) {
+    if (expectedInput == null) return
+    if (chain.isEmpty()) throw CertificateException("empty certificate chain")
+    if (expected == null) throw CertificateException("invalid gateway TLS fingerprint")
+    if (chain[0].sha256Fingerprint() != expected) throw CertificateException("gateway TLS fingerprint mismatch")
   }
 
   @SuppressLint("CustomX509TrustManager")
@@ -287,7 +276,7 @@ internal fun buildGatewayTlsConfig(
       ) {
         if (chain.isEmpty()) throw CertificateException("empty certificate chain")
         if (usesPlatformTrust) defaultTrust.checkServerTrusted(chain, authType)
-        verifyAndRecordFingerprint(chain)
+        verifyPinnedFingerprint(chain)
       }
 
       override fun checkServerTrusted(
@@ -298,7 +287,7 @@ internal fun buildGatewayTlsConfig(
         if (usesPlatformTrust && defaultTrust is X509ExtendedTrustManager) {
           // Preserve the connected hostname for Android's domain-aware platform trust manager.
           defaultTrust.checkServerTrusted(chain, authType, socket)
-          verifyAndRecordFingerprint(chain)
+          verifyPinnedFingerprint(chain)
         } else {
           checkServerTrusted(chain, authType)
         }
@@ -311,7 +300,7 @@ internal fun buildGatewayTlsConfig(
       ) {
         if (usesPlatformTrust && defaultTrust is X509ExtendedTrustManager) {
           defaultTrust.checkServerTrusted(chain, authType, engine)
-          verifyAndRecordFingerprint(chain)
+          verifyPinnedFingerprint(chain)
         } else {
           checkServerTrusted(chain, authType)
         }
@@ -325,12 +314,12 @@ internal fun buildGatewayTlsConfig(
         authType: String,
         host: String,
       ): List<X509Certificate> {
-        if (expectedInput != null) {
+        if (!usesPlatformTrust) {
           checkServerTrusted(chain, authType)
           return listOf(chain.first())
         }
         return X509TrustManagerExtensions(defaultTrust).checkServerTrusted(chain, authType, host).also {
-          recordAcceptedFingerprint(chain)
+          verifyPinnedFingerprint(chain)
         }
       }
 
@@ -350,7 +339,7 @@ internal fun buildGatewayTlsConfig(
     sslSocketFactory = context.socketFactory,
     trustManager = trustManager,
     hostnameVerifier = verifier,
-    effectiveFingerprint = effectiveFingerprint,
+    params = params.copy(expectedFingerprint = expected ?: expectedInput),
   )
 }
 
