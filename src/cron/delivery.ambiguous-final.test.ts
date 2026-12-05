@@ -84,29 +84,18 @@ describe("automation results after an ambiguous transport failure", () => {
     return await work;
   }
 
-  it("resends an automation result once instead of losing it", async () => {
+  // An uncertain send may already have reached the chat: the result goes out once and the
+  // caller reports it as unknown, for run results and failure alerts alike.
+  it.each([
+    ["an automation result", true],
+    ["a failure alert", false],
+  ] as const)("does not resend %s whose send may have arrived", async (_name, completion) => {
     const channel = register();
-    const result = await withoutWaiting(send(true));
-    // The run record and the conversation get the resent message as if the first send had worked.
-    expect(result).toMatchObject({
-      status: "sent",
-      payloads: [{ text: "Backups finished: 3 of 3 hosts, 41 GB." }],
-    });
-    expect(onDeliveryReceipt).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ messageId: "sent-2" }),
-    );
-    expect(channel.attempts()).toBe(2);
-    expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
-    expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
-  });
-
-  it("stops after one resend when that send is cut off too", async () => {
-    const channel = register(2);
-    await expect(withoutWaiting(send(true))).rejects.toThrow(
+    await expect(withoutWaiting(send(completion))).rejects.toThrow(
       "Network request for 'sendMessage' failed!",
     );
-    expect(channel.attempts()).toBe(2);
-    expect(channel.visible).toEqual([]);
+    expect(channel.attempts()).toBe(1);
+    expect(onDeliveryReceipt).not.toHaveBeenCalled();
   });
 
   it("keeps every retry of a send that provably never left", async () => {
@@ -117,11 +106,10 @@ describe("automation results after an ambiguous transport failure", () => {
     const result = await withoutWaiting(send(true));
     expect(result.status).toBe("sent");
     expect(channel.attempts()).toBe(4);
-  });
-
-  it("does not blindly replay a failure alert", async () => {
-    const channel = register();
-    await expect(send(false)).rejects.toThrow("Network request for 'sendMessage' failed!");
-    expect(channel.attempts()).toBe(1);
+    expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
+    expect(onDeliveryReceipt).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ messageId: "sent-4" }),
+    );
+    expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
   });
 });
