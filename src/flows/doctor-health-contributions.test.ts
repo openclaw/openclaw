@@ -677,6 +677,17 @@ function setRegisteredHealthChecks(
 }
 
 describe("doctor health contributions", () => {
+  it("resolves the agent-configured-paths core check through a contribution (not dead code)", async () => {
+    // Registering a core check in createCoreHealthChecks() is not enough:
+    // resolveDoctorContributionHealthChecks() is what `doctor --lint` actually consumes, and
+    // it only returns checks a contribution names. An unreferenced id is silently skipped,
+    // and a test that calls detect() directly cannot see that. Pin the contribution wiring.
+    const contribution = requireDoctorContribution("doctor:agent-configured-paths");
+    expect(contribution.healthCheckIds).toContain("core/doctor/agent-configured-paths");
+    const check = await requireDoctorHealthCheck("core/doctor/agent-configured-paths");
+    expect(check.id).toBe("core/doctor/agent-configured-paths");
+  });
+
   async function withProcessPlatform<T>(
     platform: NodeJS.Platform,
     run: () => Promise<T>,
