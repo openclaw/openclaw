@@ -52,6 +52,7 @@ type StoredSettings = {
   accounts?: Record<string, ChatAppAccountSettings>;
   linkPromptDismissed?: boolean;
 };
+type ChatAppActionError = { kind: "rejected"; message: string } | { kind: "unconfirmed" };
 
 /** Must match the Gateway's per-account key. */
 export function chatAppAccountKey(
@@ -99,7 +100,7 @@ export class ChatAppNotificationsState {
   private generation = 0;
   constructor(
     readonly publish: () => void,
-    readonly onActionError: (message: string) => void,
+    readonly onActionError: (error: ChatAppActionError) => void,
   ) {}
 
   get visible() {
@@ -246,9 +247,14 @@ export class ChatAppNotificationsState {
     } catch (error) {
       if (generation === this.generation) {
         // A lost reply is not a rejection. Let the same profile's read-back settle the action.
-        const readBack = !isGatewayProtocolResponseError(error) && (await this.load());
+        const rejected = isGatewayProtocolResponseError(error);
+        const readBack = !rejected && (await this.load());
         if (generation === this.generation && (!readBack || !confirmed())) {
-          this.onActionError(formatUiError(error));
+          this.onActionError(
+            rejected
+              ? { kind: "rejected", message: formatUiError(error) }
+              : { kind: "unconfirmed" },
+          );
         }
       }
     } finally {
@@ -272,7 +278,7 @@ export class ChatAppNotificationsState {
       (result) => {
         if (result.status !== "ok") {
           this.hasPersonalPreferences = result.status !== "no_durable_identity";
-          this.onActionError("");
+          this.onActionError({ kind: "rejected", message: "" });
           return;
         }
         this.settings = next;

@@ -194,7 +194,7 @@ describe("chat app notification settings", () => {
     expect(state.prompt?.senderId).toBe("42");
     await pending;
 
-    expect(onActionError).toHaveBeenCalledExactlyOnceWith("Acknowledgement timed out");
+    expect(onActionError).toHaveBeenCalledExactlyOnceWith({ kind: "unconfirmed" });
     expect(state.prompt?.senderId).toBe("42");
     expect(state.readError).toBeNull();
     expect(request.mock.calls.map(([method]) => method)).toEqual([
@@ -247,7 +247,7 @@ describe("chat app notification settings", () => {
     await state.update(account, { detailLevel: "detailed" });
     expect(state.readError).toBe("Channel status unavailable");
     expect(state.settingsFor(account)).toEqual({ enabled: true, detailLevel: "private" });
-    expect(onActionError).toHaveBeenCalledExactlyOnceWith("Acknowledgement timed out");
+    expect(onActionError).toHaveBeenCalledExactlyOnceWith({ kind: "unconfirmed" });
     await state.update(account, { enabled: false });
     expect(request.mock.calls.filter(([method]) => method === "users.prefs.set")).toHaveLength(1);
   });

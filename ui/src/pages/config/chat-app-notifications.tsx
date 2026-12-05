@@ -27,10 +27,13 @@ export function ChatAppNotifications() {
   const context = useOptionalApplication();
   const { owner: state, view } = projectCallbackOwner(
     (publish) =>
-      new ChatAppNotificationsState(publish, (message) => {
+      new ChatAppNotificationsState(publish, (error) => {
         showToast({
           severity: "error",
-          message: message || t("configView.notifications.updateFailed"),
+          message:
+            error.kind === "unconfirmed"
+              ? t("configView.notifications.chatAppsChangeUnconfirmed")
+              : error.message || t("configView.notifications.updateFailed"),
         });
       }),
     (owner) => owner,
