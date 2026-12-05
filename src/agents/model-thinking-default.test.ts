@@ -1,3 +1,4 @@
+import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { assert, describe, expect, it, vi } from "vitest";
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -14,6 +15,9 @@ import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.j
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
+import { prepareOpenClawModelProfiles } from "./model-profile.js";
+import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
+import { QWEN_38_MAX_MODEL_PROFILE } from "./model-profiles/qwen-3-8-max.generated.js";
 import { resolveThinkingDefault, resolveThinkingSelection } from "./model-thinking-default.js";
 import type { StreamFn } from "./runtime/index.js";
 
@@ -796,6 +800,113 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           });
         }
       }
+
+      const modelId = "qwen3.8-max";
+      const physicalModelId = "proxy/selected-qwen";
+      const profileId = "openclaw/qwen-3-8-max";
+      const profile = structuredClone(QWEN_38_MAX_MODEL_PROFILE);
+      const reasoning = profile.spec.common?.behavior?.chat?.defaults?.reasoning;
+      assert(reasoning, "Missing authored Qwen Max reasoning default");
+      expect(reasoning.level).toBe("xhigh");
+      reasoning.level = "low";
+      const resolveProfile = prepareOpenClawModelProfiles(
+        {
+          schemaVersion: 2,
+          profiles: [parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML), profile],
+          bindings: [{ selector: { canonicalModelId: modelId }, profileId }],
+        },
+        { fallbackProfileId: "openclaw/base", baseProfileIds: ["openclaw/base"] },
+      );
+      const preparedModelProfile = {
+        modelProfile: resolveProfile({
+          providerId: "qwen",
+          canonicalModelId: modelId,
+          wireModelId: physicalModelId,
+          runtime: "embedded",
+          task: "chat",
+        }),
+        policy: undefined,
+      };
+      expect(preparedModelProfile.modelProfile.resolved.profileId).toBe(profileId);
+      expect(preparedModelProfile.modelProfile.resolved.context).toMatchObject({
+        providerId: "qwen",
+        canonicalModelId: modelId,
+        wireModelId: physicalModelId,
+        runtime: "embedded",
+        task: "chat",
+      });
+      expect(
+        preparedModelProfile.modelProfile.resolved.common?.behavior?.chat?.defaults?.reasoning,
+      ).toEqual({ level: "low" });
+      expect(
+        preparedModelProfile.modelProfile.resolved.origins[
+          "/behavior/chat/defaults/reasoning/level"
+        ],
+      ).toMatchObject({ profileId, inherited: false });
+      expect(
+        QWEN_38_MAX_MODEL_PROFILE.spec.common?.behavior?.chat?.defaults?.reasoning?.level,
+      ).toBe("xhigh");
+      const row: ModelCatalogEntry = {
+        provider: "qwen",
+        id: physicalModelId,
+        name: modelId,
+        reasoning: true,
+        api: "openai-completions",
+        thinkingLevelMap: { minimal: "low", high: "xhigh", max: "xhigh" },
+      };
+      const selection = resolveThinkingSelection({
+        cfg,
+        provider: "qwen",
+        model: modelId,
+        // The caller has selected this wire row; preserve its identity with the prepared profile.
+        catalogResolver: () => row,
+        agentRuntime: "openclaw",
+        providerPolicySource: registry,
+        preparedModelProfile,
+      });
+      expect(selection).toEqual({
+        requestedLevel: "low",
+        level: "low",
+        supported: true,
+        requestedProfileDefault: true,
+      });
+      const wrap = registry.providers.find(({ provider }) => provider.id === "qwen")?.provider
+        .wrapStreamFn;
+      assert(wrap, "Missing registered Qwen stream wrapper");
+      const model: Model<"openai-completions"> = {
+        provider: "qwen",
+        id: physicalModelId,
+        name: modelId,
+        api: "openai-completions",
+        baseUrl: "https://example.test/v1",
+        reasoning: true,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 1_000_000,
+        maxTokens: 131_072,
+      };
+      const payload: Record<string, unknown> = { messages: [] };
+      const streamFn: StreamFn = async (wireModel, _context, options) => {
+        expect(wireModel.id).toBe(physicalModelId);
+        await options?.onPayload?.(payload, wireModel);
+        return createAssistantMessageEventStream();
+      };
+      assert(selection.level !== "ultra", "Qwen profiles do not select host-only Ultra");
+      const wrapped = wrap({
+        provider: "qwen",
+        modelId,
+        model,
+        thinkingLevel: selection.level,
+        streamFn,
+      });
+      assert(wrapped, "Qwen wrapper declined its selected model");
+      await wrapped(model, { messages: [] }, {});
+      expect(payload).toEqual({
+        messages: [],
+        enable_thinking: true,
+        reasoning_effort: "low",
+      });
+      expect(model.id).toBe(physicalModelId);
     } finally {
       await disposePluginRegistryInstances(registry);
     }
