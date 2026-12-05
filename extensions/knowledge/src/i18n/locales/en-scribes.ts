@@ -188,7 +188,8 @@ export default {
       stopped: "Couldn’t start the run because the scheduler is stopped.",
       disabled:
         "Couldn’t start the run because the automation is disabled. Reopen this scribe and choose Enable.",
-      ownerless: "Couldn’t start the run because the automation no longer has an owner.",
+      ownerless:
+        "Couldn’t start the run because OpenClaw couldn’t determine which agent should run this automation.",
       "invalid-spec": "OpenClaw couldn’t start the run with this automation’s current settings.",
       other: "Couldn’t start the run.",
     },

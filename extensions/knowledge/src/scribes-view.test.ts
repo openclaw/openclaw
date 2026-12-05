@@ -840,7 +840,10 @@ it("recovers a conversation whose start never arrived or whose once turn stopped
 });
 
 it.each([
-  ["ownerless", "Couldn’t start the run because the automation no longer has an owner."],
+  [
+    "ownerless",
+    "Couldn’t start the run because OpenClaw couldn’t determine which agent should run this automation.",
+  ],
   ["invalid-spec", "OpenClaw couldn’t start the run with this automation’s current settings."],
 ])("shows a %s Run now refusal instead of reporting it running", async (reason, copy) => {
   const { render, ui, request, load } = fixture({
