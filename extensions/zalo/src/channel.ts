@@ -84,7 +84,7 @@ const meta = {
 
 function normalizeZaloMessagingTarget(raw: string): string | undefined {
   const target = parseZaloTarget(raw);
-  return target ? formatZaloTarget(target.kind, target.chatId) : undefined;
+  return target ? formatZaloTarget(target.kind, target.chatId, target.explicitKind) : undefined;
 }
 
 const loadZaloChannelRuntime = createLazyRuntimeModule(() => import("./channel.runtime.js"));

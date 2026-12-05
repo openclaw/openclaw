@@ -51,7 +51,8 @@ describe("configured Zalo outbound target delivery", () => {
             cfg,
             agentId: "main",
             accountId: "default",
-            target,
+            // Message actions normalize the target before they route it.
+            target: zaloPlugin.messaging?.normalizeTarget?.(target) ?? target,
           });
           expect(route?.recipientSessionExact).toBe(true);
           expect(route?.peer).toEqual({ id: peer, kind: peerKind });

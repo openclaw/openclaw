@@ -11,8 +11,12 @@ type ZaloTarget = {
 
 // Zalo chat ids do not encode the chat kind: `group:` is the only thing that tells a
 // group address from a direct one. Every Zalo address is built and read here.
-export function formatZaloTarget(kind: ZaloChatKind, chatId: string): string {
-  return kind === "group" ? `zalo:group:${chatId}` : `zalo:${chatId}`;
+// `explicitKind` keeps a named direct kind (`user:`) so the recipient stays exact.
+export function formatZaloTarget(kind: ZaloChatKind, chatId: string, explicitKind = false): string {
+  if (kind === "group") {
+    return `zalo:group:${chatId}`;
+  }
+  return explicitKind ? `zalo:user:${chatId}` : `zalo:${chatId}`;
 }
 
 export function parseZaloTarget(raw: string): ZaloTarget | undefined {
