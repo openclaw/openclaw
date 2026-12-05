@@ -254,7 +254,6 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
   let shouldYieldDraftCommentary = async () => false;
   let turnCommentaryVisible = false;
   const progressReplyOptions: Partial<Omit<GetReplyOptions, "onBlockReply">> = {
-    progressRequiresReply: draftPreview.isProgressMode ? true : undefined,
     onAssistantMessageStart: draftPreview.draftStream
       ? () => {
           if (draftPreview.handleAssistantMessageBoundary()) {
