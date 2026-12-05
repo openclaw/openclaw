@@ -4,6 +4,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  GatewayProtocolRequestError,
+  retainGatewayResponsePayload,
+} from "../../packages/gateway-client/src/protocol-request.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import type * as PluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
 import { resolvePluginBatchReload } from "../cli/plugins-lifecycle-client.js";
@@ -287,6 +291,63 @@ it.each(["timestamps", "gitCommit"] as const)(
     } else {
       expect(reload).not.toHaveBeenCalled();
     }
+  },
+);
+
+it.each(["recovers", "still draining", "uncertain"] as const)(
+  "settles plugin activation without reinstalling (%s)",
+  async (outcome) => {
+    await useState("openclaw-boot-plugin-retry-");
+    const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+    await writes.finishUpdateRunAsync(run.runId, {
+      status: "succeeded",
+      after: { version: VERSION },
+    });
+    const targets = [{ pluginId: "example", installHash: "1".repeat(64) }];
+    vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+      stdout: JSON.stringify(
+        createPostCorePluginUpdateResult({ status: "ok", changed: true, reloadTargets: targets }),
+      ),
+      stderr: "",
+      code: 0,
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
+    const refusal = new GatewayProtocolRequestError({
+      code: "UNAVAILABLE",
+      message: "Admitted plugin work did not settle",
+      details: { retryActivation: true, runtime: { phase: "drain", committed: false } },
+    });
+    if (outcome !== "uncertain") {
+      retainGatewayResponsePayload(refusal, undefined);
+    }
+    const reload = vi
+      .fn(async () => ({ operationId: "reload", generation: 2, pluginIds: ["example"] }))
+      .mockRejectedValueOnce(refusal);
+    if (outcome === "still draining") {
+      reload.mockRejectedValueOnce(refusal);
+    }
+    vi.mocked(resolvePluginBatchReload).mockResolvedValueOnce(reload);
+
+    await bootReady();
+    await Promise.all(backgroundWork);
+
+    const finished = await getUpdateRunAsync(run.runId);
+    expect(finished).toMatchObject({
+      status: "succeeded",
+      steps: expect.arrayContaining([
+        expect.objectContaining({
+          step: "plugins",
+          status: outcome === "recovers" ? "completed" : "failed",
+        }),
+      ]),
+    });
+    expect(runCommandWithTimeout).toHaveBeenCalledOnce();
+    expect(reload.mock.calls).toEqual(
+      outcome === "uncertain" ? [[targets]] : [[targets], [targets]],
+    );
+    expect(notices).toEqual([]);
   },
 );
 

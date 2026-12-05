@@ -161,8 +161,10 @@ this chat's composer, marked **Asked by** with a link to the child's session.
 The composer remains available without interrupting typing or removing
 attachments. Collapsing the panel does not cancel the question. Answering from
 either session resolves the same question; the child continues and the answered
-question stays in its transcript. Only the immediate parent receives this panel;
-Home's implicit links to other sessions do not count as delegation.
+question stays in its transcript. When `sessions_send` starts work in a peer chat,
+its ordinary questions and required manual steps appear in the chat that requested
+that run, if you can participate there and answer the worker's question. Home's
+implicit links to other sessions do not count as delegation.
 
 When a turn hands off with `sessions_yield`, an acknowledgment it recorded is
 the agent speaking: it appears as ordinary assistant text at the end of that
@@ -1170,7 +1172,8 @@ If you use the `coding` tool profile, include `"message"` in `tools.alsoAllow`
 deny rules still apply. See [Tool access configuration](/gateway/config-tools).
 
 Select a card to open its listing inside the Control UI: plugins open in
-**Plugins**, and skills open in **Skills**. On an official plugin card,
+**Plugins**, and skills open in **Skills**. In a narrow chat, the information button
+opens the same listing as **Details**. On an official plugin card,
 **Install** starts the installation in the conversation: the card shows
 **Installing**, then the result, and you stay in the chat. On community plugin
 and skill cards, **Install** opens the capability details; select **Install**
