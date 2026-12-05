@@ -1,7 +1,4 @@
-import {
-  findNormalizedProviderValue,
-  normalizeProviderId,
-} from "@openclaw/model-catalog-core/provider-id";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   asPositiveSafeInteger,
   floorPositiveFiniteNumber as readPositiveInteger,
@@ -23,6 +20,7 @@ import {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
   SELF_HOSTED_DEFAULT_COST,
 } from "../agents/self-hosted-provider-defaults.js";
+import { resolveMergedModelProviderEntry } from "../config/model-provider-config.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
@@ -101,7 +99,7 @@ function buildSelfHostedDiscoveryHeaders(params: {
 
 async function fetchSelfHostedDiscoveryJson(params: {
   url: string;
-  requestPolicy: ReturnType<typeof resolveProviderRequestPolicyConfig>;
+  requestPolicy: Awaited<ReturnType<typeof resolveDiscoveryRequestPolicy>>;
   acceptJson?: boolean;
   timeoutMs: number;
   signal?: AbortSignal;
@@ -115,12 +113,14 @@ async function fetchSelfHostedDiscoveryJson(params: {
     const request = {
       url: params.url,
       init: {
+        ...(params.requestPolicy.sameOriginOnly ? { mode: "same-origin" as const } : {}),
         headers: omitNullRequestHeaders(
           params.acceptJson
             ? { Accept: "application/json", ...params.requestPolicy.headers }
             : params.requestPolicy.headers,
         ),
       },
+      capture: params.requestPolicy.capture,
       policy: resolveProviderTransportSsrFPolicy({ ...params.requestPolicy, url: params.url }),
       dispatcherPolicy,
       timeoutMs: params.timeoutMs,
@@ -334,7 +334,11 @@ async function discoverOpenAICompatibleModelRows(
 type OpenAICompatibleLocalModelsParams = {
   baseUrl: string;
   /** Resolve only this configured provider's headers and transport settings for setup discovery. */
-  configuredProvider?: { config: OpenClawConfig; id: string };
+  configuredProvider?: {
+    config: OpenClawConfig;
+    id: string;
+    catalogDeclaration?: ModelProviderConfig;
+  };
   /** Revalidate the caller's live authority immediately before each request. */
   beforeRequest?: () => void;
   allowPrivateNetwork?: boolean;
@@ -364,9 +368,10 @@ async function resolveDiscoveryRequestPolicy(
   baseUrl: string,
 ) {
   const configured = params.configuredProvider;
-  const source = configured?.config.models?.providers?.[configured.id];
+  const source =
+    configured?.catalogDeclaration ?? configured?.config.models?.providers?.[configured.id];
   let provider: ModelProviderConfig | undefined;
-  if (configured && source) {
+  if (configured && source && (source.headers || source.request)) {
     // Resolve a private transport projection so persisted SecretRefs remain intact.
     provider = structuredClone({
       baseUrl,
@@ -407,13 +412,22 @@ async function resolveDiscoveryRequestPolicy(
         }
       : undefined,
   );
-  return resolveProviderRequestPolicyConfig({
+  const resolved = resolveProviderRequestPolicyConfig({
     provider: configured?.id,
     baseUrl,
     allowPrivateNetwork: params.allowPrivateNetwork,
     providerHeaders: buildSelfHostedDiscoveryHeaders(params),
     request,
   });
+  return {
+    ...resolved,
+    // A catalog declaration selects one endpoint. Its headers, TLS and network policy stay there.
+    sameOriginOnly: Boolean(configured?.catalogDeclaration && request),
+    capture:
+      request && resolved.headers
+        ? { sensitiveRequestHeaderNames: Object.keys(resolved.headers) }
+        : undefined,
+  };
 }
 
 /** Discovers normalized model configs from a conventional OpenAI-compatible endpoint. */
@@ -532,14 +546,15 @@ export async function discoverOpenAICompatibleSelfHostedProvider<
 >(params: {
   ctx: ProviderCatalogContext;
   providerId: string;
-  buildProvider: (params: { apiKey?: string; baseUrl?: string }) => Promise<T>;
+  buildProvider: (params: {
+    apiKey?: string;
+    baseUrl?: string;
+    configuredEntry?: ReturnType<typeof resolveMergedModelProviderEntry>;
+  }) => Promise<T>;
 }): Promise<{ provider: T & { apiKey: string } } | null> {
-  const configuredProvider = findNormalizedProviderValue(
-    params.ctx.config.models?.providers,
-    params.providerId,
-  );
-  const configuredBaseUrl = normalizeOptionalString(configuredProvider?.baseUrl);
-  if (configuredProvider) {
+  const configuredEntry = resolveMergedModelProviderEntry(params.ctx.config, params.providerId);
+  const configuredBaseUrl = normalizeOptionalString(configuredEntry?.providerConfig.baseUrl);
+  if (configuredEntry) {
     const visibility = parseConfiguredModelVisibilityEntries({ cfg: params.ctx.config });
     if (!visibility.providerWildcards.has(normalizeProviderId(params.providerId))) {
       return null;
@@ -553,6 +568,7 @@ export async function discoverOpenAICompatibleSelfHostedProvider<
     provider: {
       ...(await params.buildProvider({
         apiKey: discoveryApiKey,
+        ...(configuredEntry ? { configuredEntry } : {}),
         ...(configuredBaseUrl ? { baseUrl: configuredBaseUrl } : {}),
       })),
       apiKey,
