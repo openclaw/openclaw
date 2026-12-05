@@ -178,11 +178,15 @@
   }
 }
 
-:is(.chat-text, .chat-thinking):not(:has(.hex-palette)) .hex-pending {
-  all: unset;
+:is(.chat-text, .chat-thinking):not(:has(.hex-palette)) {
+  --hex-palette: none;
 
-  > img {
-    display: none;
+  .hex-pending {
+    all: unset;
+
+    > img {
+      display: none;
+    }
   }
 }
 

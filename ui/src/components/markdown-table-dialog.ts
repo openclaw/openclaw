@@ -35,7 +35,8 @@ export function mountExpandedMarkdownTable(
   stopListeners.push(listen(dialog, "modal-cancel", close));
   const content = document.createElement("div");
   content.className = "markdown-table-dialog chat-text";
-  content.dir = getComputedStyle(table).direction;
+  const sourceStyle = getComputedStyle(table);
+  content.dir = sourceStyle.direction;
   for (const event of ["click", "auxclick", "keydown"]) {
     stopListeners.push(listen(content, event, dismissLink));
   }
@@ -48,12 +49,11 @@ export function mountExpandedMarkdownTable(
   stopListeners.push(listen(dismiss, "click", close));
   dismiss.append(createIconElement("x", document));
   const clone = document.importNode(table, true);
-  // Settled swatches are self-contained. Freeze a live table's current message palette, too.
-  if (table.closest(".chat-text, .chat-thinking")?.querySelector(".hex-palette")) {
-    for (const swatch of clone.querySelectorAll(".hex-pending, .hex-palette")) {
-      swatch.classList.remove("hex-pending", "hex-palette");
-    }
-  }
+  // A table can get its live palette from prose outside the cloned rows.
+  clone.classList.toggle(
+    "hex-palette",
+    sourceStyle.getPropertyValue("--hex-palette").trim() !== "none",
+  );
   content.append(dismiss, clone);
   dialog.append(content);
   // Keep delegated file/session actions and modal teardown with their transcript.
