@@ -6,15 +6,18 @@ import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import { normalizeSupportDiagnosticErrorCode } from "../logging/diagnostic-support-redaction.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { runCommandBuffered } from "../process/exec.js";
+import { waitForCommandSpawn } from "../process/exec-spawn.js";
+import { runCommandBuffered, spawnCommand } from "../process/exec.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { ignoreMissingPath } from "./errno.js";
 import { isPathInside } from "./fs-safe.js";
 import { UpdatePreMutationError } from "./update-pre-mutation-error.js";
+import { decodeUtf8Chunks } from "./utf8-input.js";
 
 export const PKG_INSPECTION_TIMEOUT_MS = 30_000;
 
+const PACMAN_QUERY = ["pacman", "-Qql"] as const;
 const PACKAGE_OWNERS = [
   {
     platform: "freebsd",
@@ -28,7 +31,7 @@ const PACKAGE_OWNERS = [
     platform: "linux",
     manager: "pacman",
     label: "pacman",
-    command: ["pacman", "-Qql"],
+    command: PACMAN_QUERY,
     env: undefined,
     guidance: "Update with `pacman -Syu` or your AUR helper",
   },
@@ -79,9 +82,15 @@ export type SystemPackageOwnershipInspection = ReturnType<
   typeof createSystemPackageOwnershipInspection
 >;
 
+const SNAPSHOT_BYTES = 16 * 1024 * 1024;
+const SNAPSHOT_ROWS = 250_000;
+const DIRECTORY_BUDGET = 50_000;
+const LARGE_PACMAN_INVENTORY = Symbol("stream pacman inventory");
+const warnedUnavailableQuery = Promise.resolve(null);
+type Inventory = string[] | typeof LARGE_PACMAN_INVENTORY | null;
 const ownershipRuns = new AsyncLocalStorage<{
-  packageQueries: Map<string, Promise<string[] | null>>;
-  warnedQueries: WeakSet<Promise<string[] | null>>;
+  packageQueries: Map<string, Promise<Inventory>>;
+  warnedQueries: WeakSet<Promise<Inventory>>;
 }>();
 
 /** Share unavailable backends only until this update operation settles. */
@@ -93,46 +102,59 @@ function readPackageFiles(
   owner: NonNullable<ReturnType<typeof packageOwner>>,
   timeoutMs: number,
   run: ReturnType<typeof ownershipRuns.getStore>,
-): Promise<string[] | null> {
+  key: string,
+): Promise<Inventory> {
   if (!run) {
     return queryPackageFiles(owner, timeoutMs);
   }
   const { packageQueries } = run;
-  const key = JSON.stringify([owner.manager, process.env.PATH]);
   return getOrCreatePromise(packageQueries, key, async () => {
     const files = await queryPackageFiles(owner, timeoutMs);
-    if (files !== null) {
+    if (files !== null && packageQueries.get(key) !== warnedUnavailableQuery) {
       packageQueries.delete(key);
     }
     return files;
   });
 }
 
+function invalidPackageFile(file: string) {
+  return !path.isAbsolute(file) || containsAsciiControlCharacter(file);
+}
+
 async function queryPackageFiles(
   owner: NonNullable<ReturnType<typeof packageOwner>>,
   timeoutMs: number,
-): Promise<string[] | null> {
+): Promise<Inventory> {
   // -N prevents the base-system pkg launcher from bootstrapping. Pin the builtin
   // query: pkg expands aliases once, and plugin initialization precedes dispatch.
   const result = await runCommandBuffered([...owner.command], {
     timeoutMs,
     env: owner.env,
-    maxOutputBytes: { stdout: 16 * 1024 * 1024, stderr: 64 * 1024 },
+    maxOutputBytes: { stdout: SNAPSHOT_BYTES, stderr: 64 * 1024 },
   });
   if (result.termination === "error" && extractErrorCode(result.error) === "ENOENT") {
     return null;
   }
+  if (
+    owner.manager === "pacman" &&
+    result.termination === "output-limit" &&
+    result.outputLimitStream === "stdout" &&
+    !result.error &&
+    result.stderr.length === 0
+  ) {
+    return LARGE_PACMAN_INVENTORY;
+  }
   // pkg may emit a config error with exit 0; only complete, silent output is authoritative.
   const output = result.stdout.toString("utf8");
-  const files = output === "" ? [] : output.slice(0, -1).split("\n");
+  const files = output === "" ? [] : output.slice(0, -1).split("\n", SNAPSHOT_ROWS + 1);
   if (
     result.termination !== "exit" ||
     result.code !== 0 ||
     result.stderr.length !== 0 ||
     !isUtf8(result.stdout) ||
     (output !== "" && !output.endsWith("\n")) ||
-    files.length > 250_000 ||
-    files.some((file) => !path.isAbsolute(file) || containsAsciiControlCharacter(file))
+    (owner.manager === "pkg" && files.length > SNAPSHOT_ROWS) ||
+    files.some(invalidPackageFile)
   ) {
     throw new SystemPackageOwnershipError("ownership-unavailable", "database", {
       operation: `${owner.manager} query`,
@@ -141,7 +163,54 @@ async function queryPackageFiles(
         : { code: extractErrorCode(result.error) }),
     });
   }
-  return files;
+  return files.length > SNAPSHOT_ROWS ? LARGE_PACMAN_INVENTORY : files;
+}
+
+// The synchronous command output observer cannot backpressure asynchronous path lookups.
+// Read the owned stdout pipe a batch at a time, without queueing the rest of the inventory.
+async function scanPacmanFiles(timeoutMs: number, visit: (files: string[]) => Promise<void>) {
+  const child = spawnCommand([...PACMAN_QUERY], {
+    stdin: "ignore",
+    buffer: { stdout: false },
+    maxBuffer: 64 * 1024,
+    encoding: "buffer",
+    stripFinalNewline: false,
+    reject: false,
+    timeout: timeoutMs,
+    executionTimeoutMs: timeoutMs,
+    killDescendants: true,
+  });
+  // Broker admission can fail before its pipes exist.
+  void child.catch(() => {});
+  let pending = "";
+  try {
+    await waitForCommandSpawn(child);
+    if (!child.stdout) {
+      throw new Error("Missing pacman stdout");
+    }
+    for await (const chunk of decodeUtf8Chunks(child.stdout, "pacman inventory")) {
+      const rows = chunk.split("\n");
+      rows[0] = pending + rows[0];
+      pending = rows.pop()!;
+      // Limit an unterminated record, not the total size of a healthy inventory.
+      if (pending.length > SNAPSHOT_BYTES || rows.some(invalidPackageFile)) {
+        throw new Error("Invalid pacman inventory");
+      }
+      await visit(rows);
+    }
+    const result = await child;
+    if (result.failed || result.exitCode !== 0 || result.stderr.length || pending) {
+      throw new SystemPackageOwnershipError("ownership-unavailable", "database", {
+        operation: "pacman query",
+        ...(result.timedOut ? { budgetMs: timeoutMs } : { code: result.code }),
+      });
+    }
+  } finally {
+    if (child.nodeChildProcess.exitCode === null && child.nodeChildProcess.signalCode === null) {
+      child.kill();
+    }
+    await child;
+  }
 }
 
 const log = createSubsystemLogger("update");
@@ -155,9 +224,10 @@ export function createSystemPackageOwnershipInspection(
 ) {
   const run = ownershipRuns.getStore();
   const owner = packageOwner();
-  let files: Promise<string[] | null> | undefined;
+  let files: Promise<Inventory> | undefined;
   let unavailable = false;
-  const directories = new Map<string, Promise<string>>();
+  const directories = new Map<string, Promise<{ resolved: string; missing: boolean }>>();
+  let directoryKeyBytes = 0;
   const assertions = new Map<string, Promise<void>>();
   const budget = Number.isFinite(timeoutMs)
     ? Math.min(PKG_INSPECTION_TIMEOUT_MS, Math.max(1, timeoutMs))
@@ -173,7 +243,7 @@ export function createSystemPackageOwnershipInspection(
   ) => {
     try {
       const value = await awaitWithinDeadline(() => {
-        if (source === "paths" && ++pathReads > 50_000) {
+        if (source === "paths" && owner?.manager === "pkg" && ++pathReads > DIRECTORY_BUDGET) {
           throw new SystemPackageOwnershipError("ownership-unavailable", "paths");
         }
         return operation();
@@ -197,52 +267,119 @@ export function createSystemPackageOwnershipInspection(
   };
   // Cache ancestor resolution too; registered entries refer to the entry itself,
   // so resolve its parent without following a final file symlink.
-  const canonicalDirectory = (directory: string): Promise<string> =>
-    getOrCreatePromise(directories, directory, async () => {
-      const stat = await read("paths", "lstat", () =>
-        fs.lstat(directory).catch((error: unknown) => ignoreMissingPath(error) ?? null),
-      );
-      if (stat) {
-        return read("paths", "realpath", () => fs.realpath(directory));
+  const canonicalDirectory = (
+    directory: string,
+  ): Promise<{ resolved: string; missing: boolean }> => {
+    // Bound retained lookups, not the total amount of work a valid pacman inventory can need.
+    if (owner?.manager === "pacman" && !directories.has(directory)) {
+      const bytes = directory.length * 2;
+      if (directories.size >= DIRECTORY_BUDGET || directoryKeyBytes + bytes > SNAPSHOT_BYTES) {
+        directories.clear();
+        directoryKeyBytes = 0;
       }
+      directoryKeyBytes += bytes;
+    }
+    return getOrCreatePromise(directories, directory, async () => {
       const parent = path.dirname(directory);
+      // A missing ancestor has no on-disk descendants that can introduce another symlink.
+      const base =
+        owner?.manager === "pacman" && parent !== directory
+          ? await canonicalDirectory(parent)
+          : undefined;
+      if (!base?.missing) {
+        const stat = await read("paths", "lstat", () =>
+          fs.lstat(directory).catch((error: unknown) => ignoreMissingPath(error) ?? null),
+        );
+        if (stat) {
+          return {
+            resolved: await read("paths", "realpath", () => fs.realpath(directory)),
+            missing: false,
+          };
+        }
+      }
       if (parent === directory) {
         throw new SystemPackageOwnershipError("ownership-unavailable", "paths");
       }
-      return path.join(await canonicalDirectory(parent), path.basename(directory));
+      return {
+        resolved: path.join(
+          (base ?? (await canonicalDirectory(parent))).resolved,
+          path.basename(directory),
+        ),
+        missing: true,
+      };
     });
+  };
   const canonicalEntry = async (file: string) =>
-    path.join(await canonicalDirectory(path.dirname(file)), path.basename(file));
+    path.join((await canonicalDirectory(path.dirname(file))).resolved, path.basename(file));
   const assertUnowned = async (lexicalRoot: string, entryOnly: boolean) => {
     if (!owner) {
       return;
     }
-    // Start cached work inside the admitted callback so synchronous budget
-    // consumption cannot leave a started promise outside the deadline race.
+    const queryKey = JSON.stringify([owner.manager, process.env.PATH]);
+    // Start cached work inside the deadline guard.
     const inventory = await read(
       "database",
       `${owner.manager} query`,
-      () => (files ??= readPackageFiles(owner, budget, run)),
+      () => (files ??= readPackageFiles(owner, budget, run, queryKey)),
     );
     if (inventory === null) {
       return;
     }
     const matches = (candidate: string, file: string) =>
       entryOnly ? candidate === file : isPathInside(candidate, file);
-    // A recorded lexical owner is authoritative even when another package's
-    // directories are inaccessible. Finish this pass before resolving aliases.
-    if (inventory.some((file) => matches(lexicalRoot, file))) {
+    let owned = false;
+    let pathError: unknown;
+    let rootEntry: string | undefined;
+    let canonicalRoot: string | undefined;
+    const visit = async (rows: string[]) => {
+      if (owned) {
+        return;
+      }
+      if (rows.some((file) => matches(lexicalRoot, file))) {
+        owned = true;
+        return;
+      }
+      if (pathError) {
+        return;
+      }
+      try {
+        rootEntry ??= await canonicalEntry(lexicalRoot);
+        canonicalRoot ??= entryOnly ? rootEntry : (await canonicalDirectory(lexicalRoot)).resolved;
+        for (const file of rows) {
+          const canonicalFile = await canonicalEntry(file);
+          // The root symlink entry itself may be owned independently of its referent.
+          if (canonicalFile === rootEntry || matches(canonicalRoot, canonicalFile)) {
+            owned = true;
+            return;
+          }
+        }
+      } catch (error) {
+        // A lexical owner in a later batch still takes precedence over an inaccessible directory.
+        pathError = error;
+      }
+    };
+    if (inventory === LARGE_PACMAN_INVENTORY) {
+      try {
+        await read("database", "pacman query", () =>
+          scanPacmanFiles(Math.max(1, deadline! - Date.now()), visit),
+        );
+      } catch (error) {
+        // The bounded probe succeeded but the complete query failed. As with a failed
+        // buffered query, other phases in this run should neither retry it nor warn again.
+        if (run?.packageQueries.get(queryKey) === warnedUnavailableQuery) {
+          return;
+        }
+        run?.packageQueries.set(queryKey, warnedUnavailableQuery);
+        throw error;
+      }
+    } else {
+      await visit(inventory);
+    }
+    if (owned) {
       throw new SystemPackageOwnershipError("owned-install");
     }
-    const rootEntry = await canonicalEntry(lexicalRoot);
-    const canonicalRoot = entryOnly ? rootEntry : await canonicalDirectory(lexicalRoot);
-    for (const file of inventory) {
-      const canonicalFile = await canonicalEntry(file);
-      // An aliased root symlink is itself an owned entry even when its
-      // referent is outside the package prefix.
-      if (canonicalFile === rootEntry || matches(canonicalRoot, canonicalFile)) {
-        throw new SystemPackageOwnershipError("owned-install");
-      }
+    if (pathError) {
+      throw pathError;
     }
   };
   const inspect = (root: string | null | undefined, entryOnly = false) => {
