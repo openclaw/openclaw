@@ -581,7 +581,7 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
           carrier,
           makeAgentAssistantMessage({ content: [{ type: "text", text: "Done." }] }),
         ];
-        return String(carrier.content);
+        return carrier.content;
       };
 
       const first = await turn({});
