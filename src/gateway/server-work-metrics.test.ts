@@ -5,7 +5,12 @@ import { subagentRuns } from "../agents/subagents/registry/subagent-registry-mem
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import { getSubagentRunRuntimeKey } from "../agents/subagents/registry/subagent-run-generation.js";
 import * as swarmScheduler from "../agents/subagents/swarm/swarm-scheduler.js";
+import {
+  replaceSessionEntry,
+  replaceSessionEntrySync,
+} from "../config/sessions/session-accessor.js";
 import { applySessionEntryCanonicalReplacements } from "../config/sessions/session-accessor.sqlite-replacement-projection.js";
+import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { resetAgentEventsForTest } from "../infra/agent-events.js";
 import { registerAgentRunCapacityWait } from "../infra/agent-run-capacity-wait.js";
 import * as runRegistry from "../infra/agent-run-registry.js";
@@ -27,6 +32,7 @@ import {
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createGatewayServerActiveWorkInspectors } from "./server-active-work.js";
 import { registerRpcSourceForTest } from "./server-methods/rpc-source-fixtures.test-support.js";
@@ -41,6 +47,8 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   resetAgentEventsForTest();
+  memorySessionActorOwners.reset();
+  setDiagnosticsEnabledForProcess(false);
 });
 
 it("bounds live projection over idle history through admission, progress, drain, and disposal", async (test) => {
@@ -73,6 +81,11 @@ it("bounds live projection over idle history through admission, progress, drain,
     const beforeSelection = getSessionRowSelectionMetrics().selections.find(
       (selection) => selection.kind === "broad" && selection.task === "sessions.list",
     );
+    const metricsRows = () =>
+      getSessionRowSelectionMetrics()
+        .selections.filter(({ task }) => task === "work-metrics")
+        .reduce((total, { rows }) => total + rows, 0);
+    let priorMetricsRows = metricsRows();
     const monitor = createMainThreadStallMonitor();
     try {
       expect(
@@ -105,6 +118,7 @@ it("bounds live projection over idle history through admission, progress, drain,
       );
     });
     const client = sharingPolicyClient({ scopes: ["operator.admin"] });
+    const workMonitor = createMainThreadStallMonitor();
     setDiagnosticsEnabledForProcess(true);
     vi.useFakeTimers({ toFake: ["setImmediate", "clearImmediate"] });
     const source = startGatewayWorkMetrics({
@@ -168,6 +182,8 @@ it("bounds live projection over idle history through admission, progress, drain,
       const snapshot = await withinTest(next.promise, test.signal);
       next = createDeferredCore<GatewayWorkMetricsSnapshot>();
       expect(snapshot).toEqual({ sessions: { running, queued: queuedSessions }, work });
+      expect(metricsRows() - priorMetricsRows).toBeLessThanOrEqual(2);
+      priorMetricsRows = metricsRows();
       expect(inspectedKeys.size).toBe(running + queuedSessions);
       const list = await sessionReads.listSessions({
         client,
@@ -190,6 +206,9 @@ it("bounds live projection over idle history through admission, progress, drain,
       notifyGatewayWorkMetricsChanged();
       const liveWork = { agentRuns: 1, chatRuns: 1, queuedTurns: 1 };
       // The controller-owned native operation has no registered RPC source.
+      sessionChanges.emit({ sessionKey: "agent:main:idle-0", agentId: "main", storePath });
+      await read(2, 0, liveWork);
+      sessionChanges.emit({ sessionKey: "agent:main:idle-1", agentId: "main", storePath });
       await read(2, 0, liveWork);
       reply.markWaitingForGlobalLane();
       notifyGatewayWorkMetricsChanged();
@@ -281,6 +300,7 @@ it("bounds live projection over idle history through admission, progress, drain,
         held.resolve();
       }
     } finally {
+      workMonitor.stop();
       unsubscribe();
       await source.stop();
       releaseChat();
@@ -295,6 +315,104 @@ it("bounds live projection over idle history through admission, progress, drain,
       releaseWait?.();
       if (claim) {
         runRegistry.releaseAgentRunContext("agent-run", claim);
+      }
+    }
+  });
+});
+
+it("publishes the same live-session counts across roster visibility and progress changes", async (test) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const context = sessionReads.requestContext({ agents: { entries: { main: {}, ops: {} } } });
+    const rows = [
+      { agentId: "main", sessionKey: "agent:main:chat", sessionId: "chat" },
+      { agentId: "main", sessionKey: "global", sessionId: "global-main" },
+      { agentId: "ops", sessionKey: "global", sessionId: "global-ops" },
+      { agentId: "ops", sessionKey: "unknown", sessionId: "unknown-ops" },
+      { agentId: "main", sessionKey: "agent:main:subagent:child", sessionId: "child" },
+      { agentId: "main", sessionKey: "agent:main:cron:job", sessionId: "cron" },
+      { agentId: "main", sessionKey: "agent:main:cron:job:run:invocation", sessionId: "cron-run" },
+      { agentId: "main", sessionKey: "agent:main:archived", sessionId: "archived" },
+    ];
+    for (const row of rows) {
+      replaceSessionEntrySync(row, {
+        sessionId: row.sessionId,
+        updatedAt: 1,
+        ...(row.sessionId === "archived" ? { archivedAt: 2 } : {}),
+      });
+    }
+    const incognito = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:incognito-metrics",
+      sessionId: "private",
+    };
+    await replaceSessionEntry(
+      { ...incognito, storePath: resolveIncognitoOpenClawAgentSqlitePath(incognito) },
+      { sessionId: incognito.sessionId, updatedAt: Date.now(), incognito: true },
+    );
+    await sessionReads.initializeSessionReadContext(context);
+    const claims = new Map<string, string | undefined>();
+    const release = (sessionId: string) => {
+      runRegistry.releaseAgentRunContext(sessionId, claims.get(sessionId));
+      claims.delete(sessionId);
+    };
+    setDiagnosticsEnabledForProcess(true);
+    const source = startGatewayWorkMetrics({
+      context,
+      inspectors: {},
+      log: createSubsystemLogger("gateway/work-metrics-test"),
+    });
+    let next = createDeferredCore<GatewayWorkMetricsSnapshot>();
+    const unsubscribe = onGatewayWorkMetrics((snapshot) => {
+      if (snapshot) {
+        next.resolve(snapshot);
+      }
+    });
+    const expectSessions = async (running: number, queued: number) => {
+      expect(await withinTest(next.promise, test.signal)).toEqual({
+        sessions: { running, queued },
+        work: { agentRuns: claims.size, chatRuns: 0, queuedTurns: 0 },
+      });
+      next = createDeferredCore<GatewayWorkMetricsSnapshot>();
+    };
+    try {
+      await expectSessions(0, 0);
+      for (const row of [...rows, incognito]) {
+        claims.set(
+          row.sessionId,
+          runRegistry.claimAgentRunContext(
+            row.sessionId,
+            {
+              ...row,
+              ...(row.sessionId === "chat" ? { sessionKey: "agent:main:runtime-alias" } : {}),
+              projectSessionActive: true,
+            },
+            { trackOwner: true, ownsContext: true },
+          ),
+        );
+      }
+      await expectSessions(6, 0);
+      const releaseWait = registerAgentRunCapacityWait(
+        "global-ops",
+        runRegistry.getAgentRunLifecycleGeneration(),
+      )!;
+      try {
+        await expectSessions(5, 1);
+        release("global-main");
+        release("unknown-ops");
+        await expectSessions(3, 1);
+      } finally {
+        releaseWait();
+      }
+      await expectSessions(4, 0);
+      for (const sessionId of claims.keys()) {
+        release(sessionId);
+      }
+      await expectSessions(0, 0);
+    } finally {
+      unsubscribe();
+      await source.stop();
+      for (const sessionId of claims.keys()) {
+        release(sessionId);
       }
     }
   });
