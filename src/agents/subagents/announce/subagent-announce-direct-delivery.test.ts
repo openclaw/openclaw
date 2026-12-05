@@ -186,6 +186,34 @@ it.each(["rpc", "restart"])(
   },
 );
 
+it("delivers the one-shot ACP helper result with its exact child revision", async ({ signal }) => {
+  const fixture = setup("subagent_announce");
+  const childSessionKey = "agent:main:acp:helper";
+  fixture.params.sourceSessionKey = childSessionKey;
+  fixture.params.oneShotSourceRevision = "helper-revision";
+  fixture.params.internalEvents = taskCompletionEvents({
+    childSessionKey,
+    childSessionId: "helper-session-id",
+  });
+  const delivery = fixture.startDelivery();
+  await withinTest(
+    awaitGateBeforeSettlement(fixture.dispatchEntered.promise, delivery, "Missed helper delivery"),
+    signal,
+  );
+  const dispatchedHandoff = fixture.dispatch.mock.calls[0]?.[2]?.delegatedToolPolicyHandoff;
+  fixture.dispatchDone.resolve(response([{ text: "Helper completed" }], sentDeliveryStatus));
+  expect(await withinTest(delivery, signal)).toMatchObject({ delivered: true, path: "direct" });
+  expect(dispatchedHandoff).toMatchObject({
+    sourceSessionKey: childSessionKey,
+    sourceSessionId: "helper-session-id",
+    oneShotSourceRevision: "helper-revision",
+    targetSessionKey: sessionKey,
+    targetSessionId: fixture.state.entry.sessionId,
+    idempotencyKey: sourceRunId,
+  });
+  expectNoReplay(fixture);
+});
+
 function expectNoReplay(fixture: ReturnType<typeof setup>, dispatches = 1) {
   expect(fixture.dispatch).toHaveBeenCalledTimes(dispatches);
   expect(fixture.send).not.toHaveBeenCalled();

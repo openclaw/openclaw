@@ -506,6 +506,7 @@ async function sendSubagentAnnounceDirectlyBound(
                   : {}),
                 targetSessionKey: canonicalRequesterSessionKey,
                 targetSessionId: requesterActivity.sessionId,
+                oneShotSourceRevision: params.oneShotSourceRevision,
                 idempotencyKey: params.directIdempotencyKey,
                 ...(sourceToolId === "subagent_settle" && params.settleWakeSourceSessionKeys
                   ? {
