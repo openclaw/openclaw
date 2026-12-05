@@ -119,6 +119,28 @@ describe("sidebar owner filter", () => {
     expectOwner(host, null);
   });
 
+  it("honors an explicit choice while a team profile is unresolved without changing the returning profile's preference", () => {
+    storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice("profile-ada"));
+    const { filter, update, host } = fixture({ selfUser: undefined });
+    const hello = {
+      type: "hello-ok",
+      protocol: 4,
+      auth: { role: "operator", scopes: ["operator.read"] },
+      policy: { hasMultipleSessionSharingIdentities: true },
+    } satisfies NonNullable<ApplicationGatewaySnapshot["hello"]>;
+    update({ hello });
+    expect(filter.awaitingProfile).toBe(true);
+    filter.set(null);
+    expect(filter.awaitingProfile).toBe(false);
+    expectOwner(host, null);
+    expect(saved()).toEqual(choice("profile-ada"));
+    update({ hello: { ...hello } });
+    expect(filter.awaitingProfile).toBe(true);
+    update({ selfUser: { id: "profile-ada" } });
+    expect(filter.awaitingProfile).toBe(false);
+    expectOwner(host, "profile-ada");
+  });
+
   it.each(["no query change", "replacement profile", "disconnected host"])(
     "does not carry explicit intent into later automatic work after %s",
     (retirement) => {

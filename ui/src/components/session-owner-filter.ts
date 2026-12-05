@@ -17,6 +17,7 @@ export class SessionOwnerFilter {
     scope: null,
   };
   private userIntent = false;
+  private unscopedChoiceHello?: NonNullable<ApplicationGateway["snapshot"]["hello"]>;
   private ownerFacet: { agentId: string; multiple: boolean } | null = null;
 
   constructor(
@@ -35,6 +36,19 @@ export class SessionOwnerFilter {
     return gateway ? gatewayPresentationScope(gateway).displayUser?.id.trim() : undefined;
   }
 
+  /** Only a confirmed profileless connection (or an explicit choice) should show all rows. */
+  get awaitingProfile(): boolean {
+    const snapshot = this.getGateway()?.snapshot;
+    return (
+      snapshot?.phase === "connected" &&
+      snapshot.hello?.policy?.hasMultipleSessionSharingIdentities === true &&
+      snapshot.selfUser === undefined &&
+      snapshot.hello.auth?.profileActivityViewerId === undefined &&
+      !this.selfUserId &&
+      this.unscopedChoiceHello !== snapshot.hello
+    );
+  }
+
   read() {
     const gateway = this.getGateway();
     const selfUserId = this.selfUserId;
@@ -42,7 +56,10 @@ export class SessionOwnerFilter {
     const viewerId = hello?.auth?.profileActivityViewerId;
     const scope =
       gateway && selfUserId ? JSON.stringify([gateway.connection.gatewayUrl, selfUserId]) : null;
-    const scopeChanged = scope !== this.value.scope;
+    const scopeChanged =
+      scope !== this.value.scope ||
+      (this.unscopedChoiceHello !== undefined &&
+        this.unscopedChoiceHello !== gateway?.snapshot.hello);
     let value = this.value;
     if (scopeChanged) {
       value = {
@@ -55,6 +72,7 @@ export class SessionOwnerFilter {
       };
     }
     if (value !== this.value) {
+      this.unscopedChoiceHello = undefined;
       this.userIntent = false;
       this.ownerFacet = null;
       this.value = value;
@@ -97,6 +115,8 @@ export class SessionOwnerFilter {
     const selfUserId = this.selfUserId;
     if (gateway && selfUserId) {
       storeSidebarSessionOwnerFilter(gateway.connection.gatewayUrl, selfUserId, this.value);
+    } else {
+      this.unscopedChoiceHello = gateway?.snapshot.hello ?? undefined;
     }
     this.notify();
   }
