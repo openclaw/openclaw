@@ -305,7 +305,7 @@ describe("chat pane connection lifecycle", () => {
           message:
             cause === "session change"
               ? "The session changed while OpenClaw was connecting to live updates. Try again."
-              : "Couldn’t load the conversation in time. Try again.",
+              : "The request didn’t finish in time. Try again.",
         }),
       );
       expect(h.state.chatSessionMessageSubscription?.key).toBe(h.state.sessionKey);

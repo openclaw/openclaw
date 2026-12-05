@@ -1483,7 +1483,7 @@ const startupEnglish = {
       automationPaused: "Paused",
     },
     agentDatabaseWarming: "This agent is still starting. Retry in a moment.",
-    historyRequestTimedOut: "Couldn’t load the conversation in time. Try again.",
+    historyRequestTimedOut: "The request didn’t finish in time. Try again.",
     historySessionChanged:
       "The session changed while OpenClaw was connecting to live updates. Try again.",
     clawhub: {},
