@@ -124,7 +124,7 @@ const enGitHub = {
     statusUnavailable: "Couldn’t load publication status",
     statusUnknown: "Outcome unknown",
     unknown:
-      "The outcome is unknown. Retry keeps the original account and request; it does not switch accounts.",
+      "OpenClaw can’t confirm whether GitHub completed the publication. If you select Retry publication, it uses the original request and account.",
     target: "Pull request: {repository} \u2192 {base}",
     pushTarget: "Push: {repository} \u00b7 {branch}",
     snapshot: "Original accepted snapshot",
