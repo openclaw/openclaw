@@ -1831,7 +1831,7 @@ const enSettings = {
       microphoneTest: "Test microphone…",
       triggerWords: "Trigger words",
       triggerWordsHint: "All devices on this Gateway",
-      triggerWordsUnavailable: "Voice wake trigger editing is not enabled on this Gateway.",
+      triggerWordsUnavailable: "Trigger words aren’t available with this connection.",
       triggerWordsError: "Couldn’t save trigger words. Try again. {error}",
       triggerWordsLoadError: "Couldn’t load trigger words. Try again. {error}",
       triggerWordsSaveFailed:
