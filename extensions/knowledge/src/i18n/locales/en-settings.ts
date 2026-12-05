@@ -244,9 +244,9 @@ export default {
         subtitle: "Additional relationships in your vocabulary.",
       },
     },
-    unavailable: "Your ontology is unavailable",
+    unavailable: "Couldn’t load this store’s vocabulary",
     unavailableBody:
-      "Your records are still readable, but their types can’t be checked until the ontology is fixed.",
+      "You can still read your records, but OpenClaw can’t check their types. Select Review issues for details.",
     reviewIssues: "Review issues",
     issueOne: "{count} issue needs attention in this vault.",
     issues: "{count} issues need attention in this vault.",

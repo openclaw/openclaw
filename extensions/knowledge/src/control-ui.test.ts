@@ -245,6 +245,29 @@ it("shows a tab's last view again while it refreshes on return", async () => {
   await vi.waitFor(() => expect($(".knowledge-view-data")!.inert).toBe(false));
 });
 
+it("explains unavailable store vocabulary and points to Review issues", async () => {
+  mount(
+    [],
+    [],
+    { view: "settings", section: "vocab" },
+    {
+      actions: {
+        ontology: { view: "definitions", available: false, definitions: [], nextOffset: null },
+      },
+      page: { sessions: [], hasMore: false },
+      roster: [],
+    },
+  );
+  await shows("Review issues");
+  expect([
+    $(".knowledge-ontology h2")?.textContent,
+    $(".knowledge-ontology > p")?.textContent,
+  ]).toEqual([
+    "Couldn’t load this store’s vocabulary",
+    "You can still read your records, but OpenClaw can’t check their types. Select Review issues for details.",
+  ]);
+});
+
 it("keeps a failed page total out of the view's outcome", async () => {
   mount([], ["ontology"]);
   await shows("No recent activity");
