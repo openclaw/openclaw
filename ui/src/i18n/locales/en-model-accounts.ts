@@ -50,7 +50,7 @@ const enModelAccounts = {
       notices: {
         connected: "Account added.",
         cancelled: "Sign-in canceled. This attempt didn’t add an account.",
-        expired: "Sign-in expired. Sign in again to start a new attempt.",
+        expired: "This sign-in attempt is no longer available. Use Add account to start a new one.",
         selected: "Default updated for new sessions. Existing sessions are unchanged.",
         cleared:
           "New sessions use the shared default for this provider. Saved accounts and existing sessions are unchanged.",

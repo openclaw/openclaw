@@ -598,6 +598,21 @@ it.each(["failed", "deadline"] as const)(
   },
 );
 
+it("offers a new account chooser when the Gateway reports the attempt unavailable", async () => {
+  const h = await mount(async () => ({ status: "expired" }));
+  await h.start();
+  await advance(2_000);
+  expect(h.query(ui.notice)?.textContent).toBe(
+    "This sign-in attempt is no longer available. Use Add account to start a new one.",
+  );
+  expect(h.query(ui.flow)).toBeNull();
+  expect(h.button(auth("add-account")).disabled).toBe(false);
+  await h.openSignIn();
+  expect(h.query(ui.notice)).toBeNull();
+  expect(h.calls("users.authConnect.catalog")).toHaveLength(2);
+  expect(h.calls("users.authConnect.start")).toHaveLength(1);
+});
+
 it("waits for cancellation and ignores a late completion from the cancelled attempt", async () => {
   const completion = createDeferred<UsersAuthConnectStatusResult>();
   const cancellation = createDeferred<UsersAuthConnectStatusResult>();
