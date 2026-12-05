@@ -52,4 +52,30 @@ export const composerEditorTheme = EditorView.theme({
     { backgroundColor: "var(--selection-bg)" },
   ".cm-line": { padding: "0" },
   ".cm-placeholder": { color: "var(--chat-composer-placeholder)" },
+  ".chat-composer-rich-strong": { fontWeight: "700" },
+  ".chat-composer-rich-emphasis": { fontStyle: "italic" },
+  ".chat-composer-rich-strike": { textDecoration: "line-through" },
+  ".chat-composer-rich-code": {
+    fontFamily: "var(--mono)",
+    backgroundColor: "var(--bg-accent)",
+    borderRadius: "3px",
+  },
+  // A formatted label is still editable text, never a navigable anchor.
+  ".chat-composer-rich-link": { color: "var(--accent)", textDecoration: "underline" },
+  ".chat-composer-rich-heading-1": { fontSize: "1.4em", fontWeight: "700" },
+  ".chat-composer-rich-heading-2": { fontSize: "1.25em", fontWeight: "700" },
+  ".chat-composer-rich-heading-3": { fontSize: "1.15em", fontWeight: "700" },
+  ".chat-composer-rich-heading-4, .chat-composer-rich-heading-5, .chat-composer-rich-heading-6": {
+    fontWeight: "700",
+  },
+  ".chat-composer-rich-quote": {
+    borderInlineStart: "2px solid var(--border)",
+    paddingInlineStart: "8px",
+    color: "var(--muted)",
+  },
+  ".chat-composer-rich-code-block": {
+    fontFamily: "var(--mono)",
+    backgroundColor: "var(--bg-accent)",
+  },
+  ".chat-composer-rich-list-marker": { color: "var(--muted)" },
 });

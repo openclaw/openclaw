@@ -2,6 +2,7 @@ import type { ApplicationContext } from "../../../app/context-types.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
 import { readHumanMentions } from "../../../lib/chat/human-mentions.ts";
 import { readComposerSkillReferences } from "../../../lib/chat/skill-references.ts";
+import { composerMarkdownExtension, hasComposerMarkdown } from "./composer-editor-markdown.ts";
 import {
   mountMentionComposerEditor,
   type ComposerMentionSnapshot,
@@ -9,7 +10,7 @@ import {
 import { composerSkillExtension } from "./composer-editor-skills.ts";
 
 /** The lazy integration boundary composes features through native CM extensions.
- * Recipient identity remains mention-owned; skills derive from canonical text. */
+ * Recipient identity remains mention-owned; skills and Markdown derive from canonical text. */
 export function mountReferenceComposerEditor(
   input: HTMLTextAreaElement,
   mentions: () => readonly HumanMention[],
@@ -25,7 +26,8 @@ export function mountReferenceComposerEditor(
   if (
     !forTransfer &&
     !people.length &&
-    !readComposerSkillReferences(input.value, editingAt).length
+    !readComposerSkillReferences(input.value, editingAt).length &&
+    !hasComposerMarkdown(input.value)
   ) {
     return undefined;
   }
@@ -39,6 +41,6 @@ export function mountReferenceComposerEditor(
         ? previousInput
         : nativeHistory,
     avatarUrls,
-    composerSkillExtension(input),
+    [composerSkillExtension(input), composerMarkdownExtension(input.value)],
   );
 }

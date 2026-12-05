@@ -219,6 +219,8 @@ const mentionDecorations = StateField.define<DecorationSet>({
 
 export type ComposerMentionSnapshot = ComposerEditorSnapshot & {
   mentions: readonly HumanMention[];
+  /** Result of the beforeinput/input pair that directly replaced this snapshot. */
+  nativeEditValue?: string;
 };
 
 /** Whether the native snapshot is what this selection replaced: one @token,
@@ -252,7 +254,9 @@ export function mountMentionComposerEditor(
   extensions: Extension = [],
 ) {
   const initialHistory =
-    nativeHistory && precedesSelection(nativeHistory.value, input.value)
+    nativeHistory &&
+    (nativeHistory.nativeEditValue === input.value ||
+      precedesSelection(nativeHistory.value, input.value))
       ? nativeHistory
       : undefined;
   const canEdit = () => !input.disabled && !input.readOnly;
