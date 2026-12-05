@@ -137,6 +137,7 @@ export async function executeNodeClaudeRun(params: {
   noOutputTimeoutMs: number;
   consumeStdout: (chunk: string) => void;
   consumeStderr: (chunk: string) => void;
+  prepareCredentialUse?: () => Promise<void>;
 }): Promise<{
   result: RunExit;
   nodeRunAbortSignal: AbortSignal;
@@ -185,6 +186,9 @@ export async function executeNodeClaudeRun(params: {
         nodeAbortController.abort();
         return hardTimeoutResult();
       }
+      // Skill setup and the approval wait both happen before this call.
+      // A saved account removed during either wait must not be submitted.
+      await params.prepareCredentialUse?.();
       return await invokeNodeClaudeCliRun({
         nodeId: params.nodePlacement.nodeId,
         argv: params.executionArgs,
@@ -201,6 +205,9 @@ export async function executeNodeClaudeRun(params: {
               approvalDecision: approval.decision,
               systemRunPlan: approval.plan,
             }
+          : {}),
+        ...(params.prepareCredentialUse
+          ? { prepareCredentialUse: params.prepareCredentialUse }
           : {}),
         timeoutMs: remainingTimeoutMs,
         idleTimeoutMs: Math.max(

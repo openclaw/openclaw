@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { NODE_CLAUDE_THINKING_ENV_KEYS } from "../agents/cli-runner/execute-logging.js";
+import { NODE_CLAUDE_THINKING_ENV_CAPABILITY } from "../infra/node-commands.js";
 import { decodeClaudeCliNodeRunParams } from "../node-host/invoke-agent-cli-claude-params.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -18,6 +21,8 @@ vi.mock("./node-command-policy.js", async (importOriginal) => ({
 }));
 
 import { invokeNodeClaudeCliRun } from "./node-agent-cli-runtime.js";
+import { NodeRegistry } from "./node-registry.js";
+import { makeClient } from "./node-registry.test-helpers.js";
 
 const gateway = {
   getRuntimeConfig: mocks.getRuntimeConfig,
@@ -107,4 +112,96 @@ describe("invokeNodeClaudeCliRun", () => {
       await expect(invoke({ nativeAuthOnly: true })).resolves.toEqual({ ok: true });
     },
   );
+  it.each([false, true])(
+    "negotiates thinking environment keys with node support (%s)",
+    async (supported) => {
+      mocks.isNodeCommandAllowed.mockReturnValue({ ok: true });
+      mocks.get.mockReturnValue({
+        ...mocks.get(),
+        caps: supported ? [NODE_CLAUDE_THINKING_ENV_CAPABILITY] : [],
+      });
+      const thinkingEnv = {
+        CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING: "1",
+        MAX_THINKING_TOKENS: "16384",
+      };
+      mocks.invoke.mockImplementation(async ({ params }) => {
+        const envKeys = Object.keys(params.env ?? {});
+        const clearEnv = params.clearEnv ?? [];
+        for (const key of NODE_CLAUDE_THINKING_ENV_KEYS) {
+          if (!supported && (envKeys.includes(key) || clearEnv.includes(key))) {
+            throw new Error(`INVALID_REQUEST: clearEnv key is not allowed: ${key}`);
+          }
+        }
+        const decoded = await decodeClaudeCliNodeRunParams(JSON.stringify(params));
+        expect(decoded.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe("100000");
+        expect(decoded.env?.MAX_THINKING_TOKENS).toBe(supported ? "16384" : undefined);
+        expect(decoded.clearEnv?.includes("MAX_THINKING_TOKENS")).toBe(supported);
+        expect(decoded.clearEnv?.includes("CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING")).toBe(supported);
+        expect(decoded.clearEnv).toContain("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
+        return { ok: true };
+      });
+
+      await expect(
+        invoke({
+          env: {
+            ...thinkingEnv,
+            CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000",
+          },
+          clearEnv: [
+            "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING",
+            "MAX_THINKING_TOKENS",
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+          ],
+        }),
+      ).resolves.toEqual({ ok: true });
+    },
+  );
+
+  it("rechecks the saved account after node pairing resolves", async () => {
+    const pairingEntered = createDeferred();
+    const pairing = createDeferred<{ identity: string; generation: string }>();
+    const resolveCurrentPairingState = vi.fn(() => {
+      pairingEntered.resolve();
+      return pairing.promise;
+    });
+    const registry = new NodeRegistry({ resolveCurrentPairingState });
+    const pairingIdentity = { identity: "identity-a", generation: "generation-1" };
+    const transport = { send: vi.fn(() => false), sendRaw: vi.fn(() => false) };
+    registry.registerTransport(
+      makeClient("conn-1", "node-1", [], { commands: ["agent.cli.claude.run.v1"] }),
+      { pairingIdentity: "identity-a", pairingGeneration: "generation-1" },
+      transport,
+    );
+    mocks.get.mockImplementation((nodeId: string) => registry.get(nodeId));
+    mocks.invoke.mockImplementation((params: Parameters<NodeRegistry["invoke"]>[0]) =>
+      registry.invoke(params),
+    );
+    mocks.isNodeCommandAllowed.mockReturnValue({ ok: true });
+    const removed = new Error("saved account removed");
+    let accountRemoved = false;
+    const prepareCredentialUse = vi.fn(async () => {
+      if (accountRemoved) {
+        throw removed;
+      }
+    });
+    const invocation = invoke({
+      stdin: "private conversation history",
+      prepareCredentialUse,
+    });
+    try {
+      await Promise.race([pairingEntered.promise, invocation]);
+      expect(resolveCurrentPairingState).toHaveBeenCalledOnce();
+      expect(prepareCredentialUse).not.toHaveBeenCalled();
+      expect(transport.send).not.toHaveBeenCalled();
+      accountRemoved = true;
+      pairing.resolve(pairingIdentity);
+      await expect(invocation).rejects.toBe(removed);
+      expect(prepareCredentialUse).toHaveBeenCalledOnce();
+      expect(transport.send).not.toHaveBeenCalled();
+      expect(transport.sendRaw).not.toHaveBeenCalled();
+    } finally {
+      pairing.resolve(pairingIdentity);
+      registry.unregister("conn-1");
+    }
+  });
 });

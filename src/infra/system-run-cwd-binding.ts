@@ -56,6 +56,12 @@ export async function captureApprovedCwdSnapshot(
   return { ok: true, snapshot: { cwd: cwdReal, stat: cwdStat } };
 }
 
+/** Real path an approval plan stores when the request leaves cwd unset. */
+export async function captureOmittedApprovalCwd(): Promise<string | undefined> {
+  const captured = await captureApprovedCwdSnapshot(process.cwd());
+  return captured.ok ? captured.snapshot.cwd : undefined;
+}
+
 /** Rechecks the exact directory object immediately before process launch. */
 export async function revalidateApprovedCwdSnapshot(
   snapshot: ApprovedCwdSnapshot,
