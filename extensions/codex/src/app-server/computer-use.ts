@@ -25,6 +25,7 @@ import {
   resolveManagedCodexComputerUseConfig,
   UNIFIED_COMPUTER_USE_PLUGIN,
 } from "./computer-use-unified.js";
+import { readCodexEffectiveConfig, type CodexConfigReadClient } from "./config-layer-policy.js";
 import { DEFAULT_CODEX_COMPUTER_USE_PLUGIN_NAME } from "./config-parsing.js";
 import {
   resolveCodexAppServerRuntimeOptions,
@@ -208,7 +209,11 @@ export async function ensureCodexComputerUse(
  * its remote snapshot rather than config, so known marketplaces are always listed.
  */
 export async function buildCodexComputerUseDeniedThreadConfig(
-  params: Pick<CodexComputerUseSetupParams, "pluginConfig" | "client" | "timeoutMs" | "signal">,
+  params: Pick<CodexComputerUseSetupParams, "pluginConfig" | "timeoutMs" | "signal"> & {
+    client: CodexConfigReadClient;
+    /** The thread's execution cwd, so project config layers are included. */
+    cwd: string;
+  },
 ): Promise<JsonObject> {
   const config = resolveComputerUseConfig(params);
   const names = new Set([
@@ -221,9 +226,11 @@ export async function buildCodexComputerUseDeniedThreadConfig(
     ...REMOTE_MARKETPLACE_NAMES,
     ...(config.marketplaceName ? [config.marketplaceName] : []),
   ]);
-  // config/read adds installs from custom local marketplaces that no fixed name covers.
-  const read = await createComputerUseRequest(params)<CodexConfigReadResponse>("config/read", {
-    includeLayers: false,
+  // config/read at the thread cwd adds installs from custom marketplaces, including
+  // plugins a project `.codex/config.toml` enables, that no fixed name covers.
+  const read = await readCodexEffectiveConfig(params.client, params.cwd, {
+    timeoutMs: params.timeoutMs,
+    signal: params.signal,
   });
   const installed = isJsonObject(read.config.plugins) ? Object.keys(read.config.plugins) : [];
   const pluginIds = new Set([

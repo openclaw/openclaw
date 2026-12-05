@@ -311,19 +311,9 @@ export async function startCodexAttemptThread(params: {
             const computerUseDenied =
               attemptParams.pluginHarnessToolPolicySafeDeniedTools?.includes("computer") === true;
             let lifecycleThreadConfig = threadConfig;
-            try {
-              enterStartupStage("computer-use");
-              if (computerUseDenied) {
-                lifecycleThreadConfig = mergeCodexThreadConfigs(
-                  threadConfig,
-                  await buildCodexComputerUseDeniedThreadConfig({
-                    client: activeStartupClient,
-                    pluginConfig: params.pluginConfig,
-                    timeoutMs: params.appServer.requestTimeoutMs,
-                    signal: startupAbandonController.signal,
-                  }),
-                );
-              } else {
+            if (!computerUseDenied) {
+              try {
+                enterStartupStage("computer-use");
                 const computerUseStatus = await ensureCodexComputerUse({
                   client: activeStartupClient,
                   pluginConfig: params.pluginConfig,
@@ -338,15 +328,15 @@ export async function startCodexAttemptThread(params: {
                   pluginName: computerUseStatus.pluginName,
                   mcpServerName: computerUseStatus.mcpServerName,
                 };
+              } catch (error) {
+                if (startupAbandonController.signal.aborted) {
+                  throw error;
+                }
+                throw new AgentHarnessPreflightError(
+                  `Codex Computer Use readiness failed: ${formatErrorMessage(error)}`,
+                  { cause: error, scope: "harness" },
+                );
               }
-            } catch (error) {
-              if (startupAbandonController.signal.aborted) {
-                throw error;
-              }
-              throw new AgentHarnessPreflightError(
-                `Codex Computer Use readiness failed: ${formatErrorMessage(error)}`,
-                { cause: error, scope: "harness" },
-              );
             }
             const startupRuntimeIdentity = activeStartupClient.getRuntimeIdentity();
             const pluginAppCacheKey = buildCodexPluginAppCacheKey({
@@ -528,6 +518,19 @@ export async function startCodexAttemptThread(params: {
                 }),
               }) satisfies Parameters<typeof startOrResumeThread>[0];
             try {
+              if (computerUseDenied) {
+                // Read at the thread's own cwd so project config layers count.
+                lifecycleThreadConfig = mergeCodexThreadConfigs(
+                  threadConfig,
+                  await buildCodexComputerUseDeniedThreadConfig({
+                    client: activeStartupClient,
+                    pluginConfig: params.pluginConfig,
+                    cwd: startupExecutionCwd,
+                    timeoutMs: params.appServer.requestTimeoutMs,
+                    signal: startupAbandonController.signal,
+                  }),
+                );
+              }
               enterStartupStage("thread-lifecycle");
               const startupThread = await startOrResumeThread({
                 ...buildThreadLifecycleParams(
