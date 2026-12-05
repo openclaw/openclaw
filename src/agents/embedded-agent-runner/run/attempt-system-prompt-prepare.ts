@@ -25,6 +25,7 @@ import {
 import { buildCodeModeCatalogPrompt } from "../../code-mode.js";
 import { resolveOpenClawReferencePaths } from "../../docs-path.js";
 import {
+  buildCurrentTurnInstructions,
   splitExtraSystemPrompt,
   type RuntimeContextFragment,
 } from "../../internal-runtime-context.js";
@@ -44,6 +45,7 @@ import type { ToolUsageRankingSnapshot } from "../../tool-usage-ranking.js";
 import {
   buildWatchedSessionsPromptLines,
   prepareWatchedSessionsPromptAsync,
+  WATCHED_SESSIONS_HEADING,
 } from "../../watched-sessions-prompt.js";
 import { buildEmbeddedSandboxInfo, resolveEmbeddedSandboxInfoExecPolicy } from "../sandbox-info.js";
 import type { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
@@ -351,6 +353,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           cfg: attempt.config ?? {},
           agentId: params.setup.sessionAgentId,
           activeProjectKeys,
+          contextFiles: params.bootstrap.contextFiles,
           context: policyPreparation.assertCurrent
             ? {
                 authority: attempt.sessionKey
@@ -411,12 +414,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       : extraPrompt.persistent;
   const turnInstructions: RuntimeContextFragment[] =
     !params.isRawModelRun && extraPrompt.turn
-      ? [
-          {
-            kind: "runtime-instruction",
-            text: `Current turn instructions (apply only to this turn):\n\n${extraPrompt.turn}`,
-          },
-        ]
+      ? [buildCurrentTurnInstructions(extraPrompt.turn)]
       : [];
   const extraSystemPrompt = joinPresentTextSegments([
     subagentInstructions,
@@ -565,7 +563,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           kind: "conversation-data",
           text: currentWatchedSessions.sessions.length
             ? buildWatchedSessionsPromptLines(currentWatchedSessions).join("\n").trim()
-            : "## Watched Sessions\nnone",
+            : `${WATCHED_SESSIONS_HEADING}\nnone`,
         });
       }
       return fragments;

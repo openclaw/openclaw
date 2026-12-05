@@ -166,6 +166,10 @@ with that provider before reporting success. Keyword-only indexing still succeed
 If vectors are enabled but unavailable, `memory index` warns that vector recall
 is degraded. Background keyword-search fallback is unchanged.
 
+Offline indexing can use the OpenAI key saved by reference during onboarding.
+If an earlier run built a keyword-only index instead, stop the Gateway and rerun
+`openclaw memory index --agent main` with the referenced key available.
+
 Internal Active Memory recall, dreaming-narrative, cron, and heartbeat session transcripts are
 excluded from indexing, including retained compressed narrative archives whose
 original sessions are no longer active. Sessions previously selected by
@@ -295,7 +299,7 @@ openclaw memory search [query] [--query <text>] [--agent <id>] [--max-results <n
 ```
 
 - Query: positional `[query]` or `--query <text>`. If both are set, `--query`
-  wins. If neither is set, the command errors.
+  wins. The selected query must contain non-whitespace text.
 - `--agent <id>`: defaults to the default agent (not the full agent list).
 - `--max-results <n>`: cap result count (positive integer).
 - `--min-score <n>`: filter out matches below this score.

@@ -65,7 +65,7 @@ choose an agent from its menu first. Command-palette search sits below the three
 Search failures show **Couldn’t search sessions. Try again.**, rather than an empty result.
 Choose a message excerpt in **Search chats** or the command palette to open its original message, even outside the current chat window. If the match is in a hidden progress update, chat temporarily shows that update without changing **Keep commentary**. A match that spans two updates can reveal both. If search can identify only the message, chat shows the whole entry instead of guessing which update matched. Choosing a chat by title still opens its preferred view.
 
-If you cleared the chat after the message was sent, its text opens in the **Review** panel. It is not added back to the conversation.
+If the chat shows only a shortened copy of a long message, selecting its search result opens the original in **Review**. Messages sent before you cleared the chat also open in **Review** without being added back to the conversation.
 If message search is unavailable, the palette still shows matching session titles and details.
 Message matches in the command palette and in **Sessions** show the chat's name
 when available. Without a name, the command palette uses its usual chat label.
@@ -1027,6 +1027,8 @@ permissions, including the admin requirement for an explicit **Full access** cho
 <a id="projects-tab" />
 
 **Projects tab.** The Sessions page's **Projects** tab, between **Sessions** and **Worktrees**, lists every project the connection can see, with its type, checkout location (at `operator.write`), and the named roles it is shared with. Admins register projects from **Register project**: **Browse folders on this computer** registers a Git checkout on the Gateway host, and **Clone from GitHub** clones a repository URL into the Gateway-managed projects area. Select a project to see its source, rename it, or remove it; removing a Gateway-managed clone can also delete its checkout, which the Gateway refuses while a session or managed worktree still references it. **Shared with roles** shows one switch per role in `gateway.roles.definitions`. Admin roles and roles with `operator.write` can use every project and stay on; roles that cannot start sessions stay off; a role whose `projects` is `"*"` uses all projects. Other switches add or remove the project ID in that role's [`projects` grant](/gateway/operator-scopes#project-grants) through the same configuration write as Settings, so they are disabled when the Gateway configuration is read-only; turning off a role's last project removes its `projects` field. The switches show explicit shares only: roles without `operator.write` can also use public GitHub repositories, and a project they can use only through a share always opens in a new Worktree. Agent workspaces follow each role's `agents` list instead. Writers see the tab read-only, and the New Session project picker offers admins **Manage projects** to open it. When a restricted role has no shared projects, the picker says so; connections without `operator.write` do not see **Browse folders**, because browsing Gateway folders requires that scope.
+
+If you open **Projects** while the Gateway is disconnected and the list has not loaded, the tab waits for the connection instead of reporting an empty list. Projects load automatically when the Gateway reconnects.
 
 You can also register an existing checkout through the
 [Gateway CLI](/cli/gateway/query#gateway-call-%3Cmethod%3E). Registration requires

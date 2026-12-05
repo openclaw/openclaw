@@ -22,8 +22,11 @@ transfers and tool restrictions.
 
 A deleted owner stops the next scheduled run or watcher launch. An administrator
 can open the affected job on **Automations**, select an existing **Owner**, and
-save. Transfer pauses the job. Review its permissions and reauthorize its
-inference account if required, then run `openclaw automations enable <jobId>`.
+save. An active job stays with its current owner and runs on schedule until the
+recipient opens the job and selects **Accept and use my account**. The handoff
+keeps its ID and next run, switches execution to the recipient, and stops an
+in-flight run from using the former owner’s access. Paused jobs transfer paused;
+the recipient can enable them later. An old owner’s personal model pin does not transfer.
 To verify the repair when it is safe to run the job, use
 `openclaw automations run <jobId> --wait` with the same ID.
 
@@ -229,7 +232,7 @@ Intentional silence (`NO_REPLY`), heartbeat acknowledgments, and channel reply t
 
 Direct Gateway event sources can use `cron.run` with `mode: "if-enabled"` to run immediately without overriding an operator-disabled or auto-disabled job. Explicit operator run-now commands continue to use `force`.
 
-After a timed one-shot fails and has no retries left, fix the cause and run `openclaw automations enable <jobId>` to give it one fresh attempt. The failed run stays in history. Enabling a successfully completed one-shot does not run it again.
+After a timed one-shot fails and has no retries left, fix the cause and run `openclaw automations enable <jobId>` to give it one fresh attempt. If the payload succeeded but required delivery failed, enabling the job runs the payload again; it does not just resend the previous output. Delivery measures lateness from when you enable the job, not from the failed attempt. The failed run stays in history. Enabling a successfully completed one-shot does not run it again. If you disable a one-shot during its scheduled run or after using **Run now** for an overdue run, enabling it does not replay the stopped occurrence. Use **Run now** for another manual run, or set a new time for a scheduled run.
 
 Re-enabling an auto-disabled job or an exhausted stream resets its failure counters. API clients reconciling a `declarationKey` can do the same with explicit `enabled: true`; routine declarations that omit enablement preserve stopped jobs, and routine reconciliation preserves existing failure streaks.
 

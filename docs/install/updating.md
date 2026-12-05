@@ -18,7 +18,9 @@ openclaw update status
 The next version is prepared beside the serving installation, not over it.
 Git installs build a detached worktree. For package installs under Node, npm
 installs the downloaded package into a private staging directory, preserving
-the dependencies bundled in the release.
+the dependencies bundled in the release. Before staging, the updater checks for
+npm beside the Node.js executable it will use. If that npm is missing, install
+it at the path shown and retry. An npm on your shell’s `PATH` does not replace it.
 For a Git release, local-change checks apply to the selected release worktree.
 Changes in its shared repository's original checkout stay untouched.
 An updater running from another worktree keeps the selected release as the
@@ -65,6 +67,16 @@ independent preimage for the affected database. If the trial fails, the launcher
 restores the previous release and only the recorded raised-floor images;
 compatible databases stay in place. Writes made only to a raised-floor database
 during the failed trial are discarded when its image is restored.
+
+Startup does not copy databases for a new build ID, compatible data repairs,
+or config repairs. Config files keep their recovery images. The Gateway prunes
+obsolete images before migrating schemas or copying a new image. A same-schema
+startup with no new image can remove obsolete SQLite images after the Gateway's
+core runtime is ready. Pending trial images remain protected. If an optional data
+repair fails, earlier owners' committed changes stay in place and the next start
+plans the remaining work again. An owner whose output an older build cannot read
+must raise that store's reader floor.
+
 See [PostgreSQL update recovery](/gateway/postgresql#updates-and-schema-migrations)
 for server-backed storage requirements.
 
@@ -472,6 +484,9 @@ keep these invariants. Implementation details and rationale are
   warnings, and must not delay or rewrite core success, send a second notice,
   or trigger core rollback. Reload receipts hash the same JSON form as the
   installed-index writer; a record changed by another operation is still refused.
+  A reload refused with `retryActivation` (a drain timeout before commit) is
+  sent once more with the same targets and hashes; a second refusal or an
+  uncertain result becomes the plugin warning.
   Owners: `src/update/gateway-trial.ts`,
   `src/gateway/stale-install.ts`, `src/update/plugins.test.ts`.
 - **Updates always work.** Treat operator state as input, record recoverable

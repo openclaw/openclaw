@@ -158,7 +158,7 @@ export function applySessionMessagePayload(
       state.chatStream = null;
       state.chatStreamStartedAt = null;
       if (runActive === false) {
-        resetToolStreamRun(state, assistantOwnerRunId);
+        resetToolStreamRun(state, assistantOwnerRunId, { preserveInlineViews: true });
       }
     }
   }

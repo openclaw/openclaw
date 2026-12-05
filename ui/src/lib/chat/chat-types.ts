@@ -53,6 +53,8 @@ export type ChatAttachment = {
   /** UI-local context that must remain coupled to its annotated screenshot. */
   browserAnnotation?: BrowserAnnotationAttachment;
   selectionAnnotation?: ChatSelectionAnnotation;
+  /** Context-only plugin reference; sends carry it as work context, never as a file. */
+  workContext?: ChatWorkContext;
 };
 
 // Shared payload contract: draft and outbox storage must not import each other's runtime.
@@ -386,7 +388,7 @@ export function accumulatedStreamText(
 export type MessageGroup = {
   /** Presentation of a real compaction event; no synthetic message or model call. */
   compaction?: ChatCompaction;
-  /** A hidden narrative message separates this activity from preceding tools. */
+  /** Keep this activity separate after hidden narration or beside its own inline view. */
   startsActivityGroup?: true;
   kind: "group";
   key: string;

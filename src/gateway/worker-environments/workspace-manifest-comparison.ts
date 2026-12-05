@@ -121,9 +121,7 @@ export function hasPathAncestor(paths: ReadonlySet<string>, entryPath: string): 
 export function changedPaths(
   base: WorkerWorkspaceManifest,
   current: WorkerWorkspaceManifest,
-  signal?: AbortSignal,
 ): Set<string> {
-  signal?.throwIfAborted();
   return diffNodePaths(manifestNodes(base), manifestNodes(current));
 }
 

@@ -124,6 +124,15 @@ describe("plugin install mutation-free preflight", () => {
     },
   );
 
+  it("passes the full local Git tag to the installer", () => {
+    const plan = resolvePluginInstallSourcePlan({ raw: "git:./demo#demo@1.2.3", mode: "install" });
+    const git = plan.ok && plan.request.source === "git" && parseGitPluginSpec(plan.request.spec);
+    expect(git).toMatchObject({
+      url: pathToFileURL(path.resolve("demo")).href.replaceAll("@", "%40"),
+      ref: "demo@1.2.3",
+    });
+  });
+
   it("resolves registered marketplace shorthand before ordinary source classification", async () => {
     fixture.resolveMarketplaceInstallShortcutMock.mockResolvedValue({
       ok: true,

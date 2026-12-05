@@ -33,7 +33,10 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { estimateTranscriptUsageCost } from "../../infra/session-cost-usage-pricing.js";
 import type { StopReason, Usage } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
+import {
+  captureModelCostPricing,
+  resolveModelCostConfig,
+} from "../../model-catalog/usage-pricing.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type { CliNativeReply, CliOutput, CliUsage } from "../cli-output-contracts.js";
@@ -53,7 +56,9 @@ import type { AgentMessage } from "../runtime/index.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
+import { USAGE_COST_COMPONENTS } from "../usage.js";
 import { cliAssistantItemId, cliInterimAssistantItemId } from "./assistant-identity.js";
+import type { readClaudeChildUsage } from "./claude-child-usage.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
@@ -160,16 +165,52 @@ export async function buildCliAssistantTranscriptUsage(params: {
   usage?: CliUsage;
   /** Terminal whole-turn usage, when the backend reports it separately from the latest call. */
   turnUsage?: CliUsage;
+  childUsage?: Awaited<ReturnType<typeof readClaudeChildUsage>>;
 }): Promise<{ usage: Usage; costUsd?: number }> {
   const counters = buildCliTranscriptCounters(params.usage, params.turnUsage);
   // Text-output backends report no counters; their zero placeholders measure nothing.
   const reported = params.turnUsage ?? params.usage;
-  if (
-    !reported ||
-    [reported.input, reported.output, reported.cacheRead, reported.cacheWrite].every(
-      (count) => count === undefined,
-    )
-  ) {
+  const parentMeasured =
+    reported && USAGE_COST_COMPONENTS.some((key) => reported[key] !== undefined);
+  if (params.childUsage) {
+    const pricing = await captureModelCostPricing(params.runParams.config, params.agentDir);
+    const ratesFor = (model: string) => pricing.resolve(params.runParams.provider, model);
+    const parentRates = ratesFor(params.modelId);
+    const parentCost =
+      parentMeasured && parentRates
+        ? estimateTranscriptUsageCost(counters, parentRates)
+        : undefined;
+    if (parentCost) {
+      counters.cost = parentCost;
+    }
+    let measured = Boolean(parentCost);
+    let partial = params.childUsage.incomplete || !parentCost;
+    // The final parent context is independent of every child's input and output.
+    counters.contextUsage ??= { state: "unavailable" };
+    for (const { model, usage } of params.childUsage.calls) {
+      const rates = ratesFor(model);
+      const cost = rates && estimateTranscriptUsageCost(usage, rates);
+      for (const key of USAGE_COST_COMPONENTS) {
+        counters[key] += usage[key] ?? 0;
+        counters.totalTokens += usage[key] ?? 0;
+        if (cost) {
+          counters.cost[key] += cost[key];
+        }
+      }
+      if (usage.cacheWrite1h) {
+        counters.cacheWrite1h = (counters.cacheWrite1h ?? 0) + usage.cacheWrite1h;
+      }
+      if (cost) {
+        measured = true;
+        counters.cost.total += cost.total;
+      } else {
+        partial = true;
+      }
+    }
+    counters.cost.status = measured ? (partial ? "partial" : "complete") : "unavailable";
+    return { usage: counters, ...(!partial ? { costUsd: counters.cost.total } : {}) };
+  }
+  if (!parentMeasured) {
     return { usage: counters };
   }
   const rates = await resolveModelCostConfig({

@@ -385,10 +385,20 @@ impl QuickChatState {
             match reply_recovery_candidate(&messages, run_id)? {
                 Some(HistoryRecovery::Complete(recovered)) => return Ok(recovered),
                 Some(HistoryRecovery::CheckSilentReceipt) => {
-                    if retry.is_some()
-                        && gateway
-                            .confirm_silent_reply(run_id.to_owned(), result.gateway_generation)
-                            .await?
+                    // Other runs can be active in the same session. Only this run's
+                    // presence in the history snapshot should defer its receipt check.
+                    let active_ids = page.session_info.and_then(|row| row.active_run_ids);
+                    if !result.completed_run()
+                        && active_ids.is_some_and(|ids| ids.iter().any(|id| id == run_id))
+                    {
+                        break;
+                    }
+                    if tokio::time::timeout_at(
+                        deadline.into(),
+                        gateway.confirm_silent_reply(run_id.to_owned(), result.gateway_generation),
+                    )
+                    .await
+                    .map_err(|_| "Reply recovery timed out.")??
                     {
                         return Ok(Vec::new());
                     }
@@ -1848,6 +1858,38 @@ mod tests {
                 .unwrap()
                 .is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn reconnect_recovers_silent_reply_while_another_run_is_active() {
+        let mut fixture = RpcFixture::new().await;
+        let state = QuickChatState::new(true);
+        let send = start_send(&state, &fixture, "finish silently");
+        answer_catalog(&mut fixture).await;
+        let (request, reply) = fixture.request("chat.send").await;
+        let run = request["params"]["idempotencyKey"].as_str().unwrap();
+        reply
+            .send(Ok(json!({"runId": run, "status": "started"})))
+            .unwrap();
+        let ack = send.await.unwrap().unwrap().send;
+        fixture.reconnect().await;
+        let gateway = fixture.client.clone();
+        let recover = state.recover_reply(&gateway, &ack, None, Instant::now() + RECOVERY_TIMEOUT);
+        let serve = async {
+            let mut page = history_page(json!([history_anchor(run, 1)]), "physical", false, None);
+            page["sessionInfo"] = json!({"hasActiveRun": true, "activeRunIds": ["another-run"]});
+            fixture
+                .request("chat.history")
+                .await
+                .1
+                .send(Ok(page))
+                .unwrap();
+            let (wait, reply) = fixture.request("agent.wait").await;
+            assert_eq!(wait["params"]["runId"], run);
+            reply.send(Ok(json!({"runId": run, "status": "ok", "terminalReply": {"disposition": "silent"}}))).unwrap();
+        };
+        let (messages, ()) = tokio::join!(recover, serve);
+        assert!(messages.unwrap().is_empty());
     }
 
     #[tokio::test]

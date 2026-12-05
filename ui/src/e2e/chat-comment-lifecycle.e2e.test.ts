@@ -6,6 +6,7 @@ import { mediaTicketPayload } from "../test-helpers/control-ui-attachment-fixtur
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import { auditMarkdownTable } from "./chat-markdown-table-layout.test-support.ts";
+import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI comment lifecycle" });
@@ -62,19 +63,8 @@ async function openChat(page: Page, content = passage, historyMessages?: unknown
   };
 }
 
-async function selectText(text: Locator) {
-  await text.evaluate((element) => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-  });
-  await text.dispatchEvent("pointerup", { button: 0, pointerType: "mouse" });
-}
-
 async function addComment(page: Page, source: Locator, comment: string) {
-  await selectText(source);
+  await selectTextAndReleasePointer(source);
   await button(page.getByRole("toolbar", { name: "Selection actions" }), "Add to chat").click();
   const editor = page.getByRole("dialog", { name: "Comment", exact: true });
   await editor.getByRole("textbox").fill(comment);
@@ -147,14 +137,21 @@ suite.define(() => {
         },
       ];
       await openChat(page, passage, history);
-      const inline = page.locator(".chat-sent-comments-inline");
+      const inlineSelector = ".chat-sent-comments-inline";
+      const inline = page.locator(inlineSelector);
+      // The virtualizer can replace the row between resolving a handle and measuring it.
+      const bubbleHeight = () =>
+        page.evaluate(
+          (selector) => document.querySelector(selector)?.getBoundingClientRect().height ?? 0,
+          inlineSelector,
+        );
       const quote = inline.getByRole("button", { name: passage, exact: true });
       await quote.waitFor();
       await waitForChatScrollIdle(page);
       expect(await inline.textContent()).toContain(comment);
       const readsBeforeRemount = initialReads.length;
-      const before = await inline.boundingBox();
-      expect(before).not.toBeNull();
+      const beforeHeight = await bubbleHeight();
+      expect(beforeHeight).toBeGreaterThan(0);
       const thread = page.locator(".chat-thread");
       const observation = await page.evaluateHandle(() => {
         let loading = false;
@@ -182,7 +179,7 @@ suite.define(() => {
           });
           await quote.waitFor();
           expect(await inline.textContent()).toContain(comment);
-          expect((await inline.boundingBox())?.height).toBe(before!.height);
+          expect(await bubbleHeight()).toBe(beforeHeight);
           expect(await observation.evaluate((state) => state.sawLoading())).toBe(false);
           if (!renewed) {
             expect(initialReads).toHaveLength(readsBeforeRemount);
