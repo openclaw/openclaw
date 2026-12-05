@@ -15,6 +15,7 @@ import {
   buildOpenAiVerificationProbeRequest,
   parseNonInteractiveCustomApiFlags,
   resolveCustomModelAliasError,
+  resolveCustomProviderId,
 } from "./onboard-custom-config.js";
 import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
 
@@ -607,6 +608,28 @@ describe("applyCustomApiConfig", () => {
       expect(provider?.models?.[0]?.id).toBe("llama3");
     },
   );
+
+  it.each([
+    ["v2/", { providerId: "local-3" }],
+    ["v3", { providerId: "local-2", providerIdRenamedFrom: "local" }],
+  ])("resolves %s in a sparse provider ID family", (path, expected) => {
+    const base = "http://localhost:11434";
+    const config: OpenClawConfig = {
+      models: {
+        providers: {
+          local: { baseUrl: base + "/v1", models: [] },
+          "local-5": { baseUrl: base + "/v2", models: [] },
+          "local-02": { baseUrl: base + "/v2", models: [] },
+          "local-3": { baseUrl: base + "/v2", models: [] },
+          other: { baseUrl: base + "/v3", models: [] },
+        },
+      },
+    };
+
+    expect(
+      resolveCustomProviderId({ config, baseUrl: base + "/" + path, providerId: "local" }),
+    ).toEqual(expected);
+  });
 
   it("preserves existing per-model thinking when already set for azure reasoning model", () => {
     const providerId = "custom-my-resource-openai-azure-com";

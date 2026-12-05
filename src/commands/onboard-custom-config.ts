@@ -413,11 +413,33 @@ export function resolveCustomProviderId(params: {
   ) {
     return { providerId: requestedId };
   }
+  const suffixPrefix = `${requestedId}-`;
+  // Look past gaps left by removed providers before allocating another ID.
+  let matchingSuffix = Number.POSITIVE_INFINITY;
+  for (const [id, provider] of Object.entries(providers)) {
+    if (!id.startsWith(suffixPrefix) || !provider.baseUrl) {
+      continue;
+    }
+    const tail = id.slice(suffixPrefix.length);
+    const suffix = Number(tail);
+    if (
+      Number.isSafeInteger(suffix) &&
+      suffix >= 2 &&
+      suffix < matchingSuffix &&
+      String(suffix) === tail &&
+      normalizeCustomSetupBaseUrl(provider.baseUrl) === baseUrl
+    ) {
+      matchingSuffix = suffix;
+    }
+  }
+  if (Number.isFinite(matchingSuffix)) {
+    return { providerId: `${suffixPrefix}${matchingSuffix}` };
+  }
   let suffix = 2;
-  while (providers[`${requestedId}-${suffix}`]) {
+  while (providers[`${suffixPrefix}${suffix}`]) {
     suffix += 1;
   }
-  return { providerId: `${requestedId}-${suffix}`, providerIdRenamedFrom: requestedId };
+  return { providerId: `${suffixPrefix}${suffix}`, providerIdRenamedFrom: requestedId };
 }
 
 /** Preserve a matching provider's anonymous policy unless a new key replaces it. */
