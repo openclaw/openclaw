@@ -70,7 +70,7 @@ setupRunAttemptTestHooks();
 describe("Codex reasoning effort across completed turns", () => {
   it("preserves supervised native selection across omitted and explicit turns", async () => {
     const { thinkLevel: _hostThinkLevel, ...base } = createTestParams();
-    const params: CodexRunAttemptParams = {
+    const params = {
       ...base,
       provider: "openai",
       modelId: "gpt-5.6-luna",
@@ -80,10 +80,13 @@ describe("Codex reasoning effort across completed turns", () => {
         id: "gpt-5.6-luna",
         api: "openai-responses",
         baseUrl: "https://api.openai.com/v1",
-        compat: { supportsTools: false, supportedReasoningEfforts: ["none", "high"] },
+        compat: { ...base.model.compat, supportedReasoningEfforts: ["none", "high"] },
       },
       expectedSessionRuntimeOwnership: { model: "native", auth: "native" },
-    };
+    } satisfies Extract<
+      CodexRunAttemptParams,
+      { expectedSessionRuntimeOwnership: { model: "native"; auth: "native" } }
+    >;
     setCodexTestToolFactory(params, () => []);
     const codexHome = path.join(tempDir, "native-home");
     vi.stubEnv("CODEX_HOME", codexHome);

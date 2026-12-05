@@ -6,6 +6,7 @@ import {
   queueAgentHarnessMessage,
   resetAgentEventsForTest,
   runBeforeToolCallHook,
+  type EmbeddedRunAttemptParamsV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { clearRuntimeAuthProfileStoreSnapshots } from "openclaw/plugin-sdk/agent-runtime";
 import { setHostToolFactoryForTest } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
@@ -343,7 +344,7 @@ export function createParams(
     sessionId?: string;
     sessionKey?: string;
   } = {},
-): EmbeddedRunAttemptParams {
+): EmbeddedRunAttemptParamsV2 {
   const sessionId = identity.sessionId ?? "session-1";
   const sessionKey = identity.sessionKey ?? "agent:main:session-1";
   const provider = identity.provider ?? "codex";
@@ -375,12 +376,12 @@ export function createParams(
     authProfileStore: { version: 1, profiles: {} },
     modelRegistry: {} as never,
     observeToolTerminal: createCodexTestToolTerminalObserver(),
-  } as unknown as EmbeddedRunAttemptParams;
+  } as unknown as EmbeddedRunAttemptParamsV2;
   params.hostCapabilities = createHarnessHostCapabilities(params);
   return params;
 }
 
-export function createTestParams(): EmbeddedRunAttemptParams {
+export function createTestParams(): EmbeddedRunAttemptParamsV2 {
   return createParams(path.join(tempDir, "session.jsonl"), path.join(tempDir, "workspace"));
 }
 
@@ -388,7 +389,7 @@ export function createNativeRunParams(
   sessionFile: string,
   workspaceDir: string,
   sessionKey = "agent:main:session-1",
-): EmbeddedRunAttemptParams {
+): EmbeddedRunAttemptParamsV2 {
   const params = createParams(sessionFile, workspaceDir, { sessionKey });
   params.disableTools = true;
   params.config = undefined;
