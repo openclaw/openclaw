@@ -395,6 +395,39 @@ describe("applyNonInteractiveAuthChoice", () => {
     expect(result?.agents?.defaults?.models).toHaveProperty("local-2/second");
   });
 
+  it("reuses the saved credential and config when rediscovering a suffixed endpoint", async () => {
+    vi.stubEnv("CUSTOM_API_KEY", undefined);
+    const baseId = "custom-models-custom-local";
+    const providerId = baseId + "-2";
+    const baseUrl = "https://models.custom.local/v2";
+    const apiKey = "fixture-secondary-key";
+    const request = authenticateDiscovery(apiKey);
+    const original = localConfig({ apiKey: "fixture-primary-key" }, baseId);
+    const saved = {
+      baseUrl,
+      apiKey,
+      headers: { "x-tenant": "secondary" },
+      models: [authoredModel],
+    };
+    const config: OpenClawConfig = {
+      models: { providers: { ...original.models?.providers, [providerId]: saved } },
+    };
+
+    const result = await applyCustom({ customBaseUrl: baseUrl + "/" }, config);
+
+    expect(request.mock.calls.map(([input]) => input.url)).toEqual([baseUrl + "/models"]);
+    expect(Object.keys(result?.models?.providers ?? {})).toEqual([baseId, providerId]);
+    expect(provider(result, baseId)).toEqual(provider(original, baseId));
+    expect(provider(result, providerId)).toMatchObject({
+      ...saved,
+      models: [authoredModel, expect.objectContaining({ id: "discovered-chat" })],
+    });
+    expect(resolveAgentModelPrimaryValue(result?.agents?.defaults?.model)).toBe(
+      providerId + "/discovered-chat",
+    );
+    expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("different base URL"));
+  });
+
   it.each([
     [undefined, false, ["text"]],
     [undefined, true, ["text"]],

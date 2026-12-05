@@ -368,6 +368,8 @@ on a different release.
 
     Without `--custom-model-id`, non-interactive OpenAI-compatible setup saves the discovered list and selects its first model as the default. An explicit ID skips discovery. If discovery fails or returns no usable models, rerun with an explicit ID.
 
+    If the requested or generated provider ID belongs to a different URL, setup can assign a numbered ID such as `-2`. Repeating setup for that URL with the same requested or generated ID reuses its numbered entry instead of creating another one.
+
     When reusing a provider ID and endpoint, discovery can use the provider's configured API key, environment-variable marker, or secret reference without changing how it is stored. The provider's saved `auth: none` policy also applies to discovery unless you supply a replacement key. Reset rejects discovery when its only credential would be removed with the old configuration: supply `--custom-api-key` or `CUSTOM_API_KEY`, or rerun without `--reset`.
 
   </Accordion>
