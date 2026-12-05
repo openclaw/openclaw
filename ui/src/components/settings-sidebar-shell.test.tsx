@@ -4,6 +4,7 @@ import { createRouter, definePage } from "@openclaw/uirouter";
 import { onSettled } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
+import { GatewayBrowserClient } from "../api/gateway.ts";
 import { ShellOwner } from "../app/app-host.tsx";
 import { bootstrapApplication } from "../app/bootstrap.ts";
 import { mountRouterOutlet } from "../app/router-outlet.test-support.tsx";
@@ -329,6 +330,36 @@ async function setup() {
     },
   };
 }
+
+it("offers draft Retry only after returning to the Gateway that owns the unconfirmed save", async () => {
+  const page = await setup();
+  const { view, publish } = page;
+  const button = (label: string) =>
+    [...view.container.querySelectorAll("button")].find(
+      (item) => item.textContent?.trim() === label,
+    );
+  const other = new GatewayBrowserClient({ url: "ws://other.test.invalid" });
+  const otherRequest = vi.fn<GatewayRequestHandler>(async () =>
+    configSnapshot({ count: 9 }, "other", '{"count":9}'),
+  );
+  const stub = createTestGatewayClient(otherRequest);
+  other.request = stub.request.bind(stub);
+  try {
+    publish(true, other);
+    await waitForSolid(() => expect(view.container.textContent).toContain("a different Gateway"));
+    expect(page.runtimeConfig.state.configForm).toEqual({ count: 2 });
+    expect(button("Discard changes")?.disabled).toBe(false);
+    expect(button("Retry")).toBeUndefined();
+    expect(otherRequest).not.toHaveBeenCalledWith("config.set", expect.anything());
+
+    publish(true);
+    await waitForSolid(() => expect(button("Retry")?.disabled).toBe(false));
+    expect(view.container.textContent).not.toContain("a different Gateway");
+    expect(page.runtimeConfig.state.configForm).toEqual({ count: 2 });
+  } finally {
+    await page.dispose();
+  }
+});
 
 describe("Settings save command lifetime", () => {
   it.each(["route", "connection", "shutdown"] as const)(

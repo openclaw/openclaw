@@ -254,6 +254,9 @@ export function createRuntimeConfigEditor(
     waitForPendingWrites: writes.waitForPendingWrites,
     flushFormChanges: writes.flushFormChanges,
     save: writes.save,
+    get retryBlockedByGateway() {
+      return writes.retryBlockedByGateway;
+    },
     retry: writes.retry,
     apply: writes.apply,
     openFile: () =>
