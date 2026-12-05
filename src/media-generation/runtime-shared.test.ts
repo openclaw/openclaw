@@ -1,6 +1,8 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { expect, it } from "vitest";
 import { parseGenerationModelRef } from "../../packages/media-generation-core/src/model-ref.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
+import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import { buildDashscopeVideoGenerationProvider } from "../plugin-sdk/video-generation.js";
 import {
   resolveCapabilityModelCandidates,
@@ -213,4 +215,38 @@ it("collapses abort cascades behind the non-abort failure", () => {
   expect(() => throwCapabilityGenerationFailure(params)).toThrow(
     "All music generation models failed (3): google/clip: deadline too short | 2 fallback(s) aborted after the request was cancelled or timed out: minimax/music-2.6, minimax-portal/music-2.6",
   );
+});
+
+it("limits generation candidates to the requester's role model policy", async () => {
+  const operatorAuthority = createTestOperatorAuthority({
+    profileId: "guest",
+    scopes: ["operator.write"],
+    modelPolicy: prepareOperatorModelPolicy({
+      cfg: {},
+      policy: { sourceAgent: "main", allow: ["allowed/model"] },
+      manifestPlugins: [],
+    }),
+  });
+  const generated: string[] = [];
+  const generate = (providers: string[], modelOverride?: string) =>
+    runMediaGenerationCandidates({
+      request: { ...candidateRequest("image", providers), modelOverride },
+      listProviders: () => [],
+      capability: "image",
+      getProvider: (id) => ({ id }),
+      prepareCandidate: (candidate) => async () => {
+        generated.push(`${candidate.provider}/${candidate.model}`);
+        return candidate.provider;
+      },
+      operatorAuthority,
+    });
+  const refusal = "Your operator role cannot use this model.";
+
+  // The configured chain skips a primary the role denies.
+  await expect(generate(["denied", "allowed"])).resolves.toBe("allowed");
+  // A requested model the role denies, or a chain with no allowed model, is refused.
+  await expect(generate(["allowed"], "denied/model")).rejects.toThrow(refusal);
+  await expect(generate(["denied"])).rejects.toThrow(refusal);
+  await expect(generate(["denied"], "allowed/model")).resolves.toBe("allowed");
+  expect(generated).toEqual(["allowed/model", "allowed/model"]);
 });
