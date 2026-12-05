@@ -242,7 +242,8 @@ async function withDispatchLifecycle(
           name,
         );
         expect(started.status).toBe("started");
-        const completed = await rpc.wait(started.runId);
+        // The cold Gateway can still be loading the agent runtime after chat.send accepts the run.
+        const completed = await rpc.wait(started.runId, 60_000);
         expect(completed).toMatchObject(
           missing
             ? { status: "error", error: expect.stringContaining("This model was not found.") }
