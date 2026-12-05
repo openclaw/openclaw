@@ -11,6 +11,26 @@ struct ChatComposerTextViewTests {
         #expect(textView.allowsUndo)
     }
 
+    @Test func `file URL pasted as text stages an attachment`() {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("photo.png")
+        let item = NSPasteboardItem()
+        item.setString(url.absoluteString, forType: .fileURL)
+        item.setString(url.absoluteString, forType: .string)
+        pasteboard.clearContents()
+        #expect(pasteboard.writeObjects([item]))
+
+        let textView = ChatComposerTextViewFactory.makeConfiguredTextView()
+        var pastedURLs: [URL] = []
+        textView.onPasteFiles = { pastedURLs = $0 }
+
+        _ = textView.readSelection(from: pasteboard, type: .string)
+
+        #expect(pastedURLs == [url])
+        #expect(textView.string.isEmpty)
+    }
+
     @Test(arguments: [
         ("\r\n", NSRange(location: 2, length: 0), false),
         ("a\u{2028}b", NSRange(location: 2, length: 0), false),
