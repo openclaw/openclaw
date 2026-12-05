@@ -4,6 +4,8 @@ import * as replyAuthority from "../../auto-reply/reply/reply-tool-authority.js"
 import { resolveInboundReplyToolAuthorityOverlay } from "../../auto-reply/reply/reply-tool-authority.js";
 import type { ReplyToolAuthorityInput } from "../../auto-reply/reply/reply-tool-authority.types.js";
 import { prepareSteeringDelivery } from "../../auto-reply/reply/steering-delivery-preparation.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { captureReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import * as joinObservation from "../../sessions/session-controller.message-join-observation.js";
@@ -204,15 +206,15 @@ describe("CLI question creator binding", () => {
   it("allows the same Telegram topic owner to steer an active CLI requester-settle run", async () => {
     const sessionKey = "agent:main:telegram:group:-100123456:topic:42";
     const sessionId = "settle-topic-session";
-    const config = {
+    const config: OpenClawConfig = {
       channels: {
         telegram: {
           groups: {
             "-100123456": {
-              tools: { allow: ["read"] },
+              tools: { allow: ["read", "exec"] },
               topics: {
-                "42": { tools: { allow: ["read", "exec"] } },
-                "99": { tools: { allow: ["read"] } },
+                "42": {},
+                "99": {},
               },
             },
           },
@@ -306,6 +308,7 @@ describe("CLI question creator binding", () => {
         messageInjectionV2: {
           version: 2,
           isAvailable: () => true,
+          queueMessage: async () => {},
           queueMessageAsync: async () => {},
         },
       });
@@ -469,15 +472,15 @@ describe("CLI question creator binding", () => {
   it("preserves requesterOrigin messageThreadId for embedded requester-settle steering even without opts.threadId", async () => {
     const sessionKey = "agent:main:telegram:group:-100123456:topic:42";
     const sessionId = "settle-embedded-topic-session";
-    const config = {
+    const config: OpenClawConfig = {
       channels: {
         telegram: {
           groups: {
             "-100123456": {
-              tools: { allow: ["read"] },
+              tools: { allow: ["read", "exec"] },
               topics: {
-                "42": { tools: { allow: ["read", "exec"] } },
-                "99": { tools: { allow: ["read"] } },
+                "42": {},
+                "99": {},
               },
             },
           },
@@ -517,7 +520,7 @@ describe("CLI question creator binding", () => {
     });
     expect(commandContext.messageThreadId).toBe(42);
     const workspace = { agentId: "main", workspaceDir: "/workspace", cwd: "/workspace" };
-    const sessionEntry = { sessionId, updatedAt: 1, chatType: "group" as const };
+    const sessionEntry: SessionEntry = { sessionId, updatedAt: 1, chatType: "group" };
     const observedJoin = joinObservation.captureReplyMessageJoinObservation({
       run: { ...workspace, config, sessionFile: "/workspace/session.jsonl" },
       sessionEntry,
@@ -566,6 +569,7 @@ describe("CLI question creator binding", () => {
               messageInjectionV2: {
                 version: 2,
                 isAvailable: () => true,
+                queueMessage: async () => {},
                 queueMessageAsync: async () => {},
               },
             });
