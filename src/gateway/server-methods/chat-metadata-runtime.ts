@@ -404,7 +404,12 @@ export function createGatewayChatMetadataRuntime(params: {
       // Only owner retirement can move this read to a published replacement, never access loss.
       if (error instanceof ChatMetadataOwnerRetiredError && current) {
         const id = normalizeAgentId(agentId);
-        if (current.facts.agents.find((agent) => agent.agentId === id)?.owner.isCurrent()) {
+        const ownerForAgent = (facts: PreparedGenerationFacts) =>
+          facts.agents.find((agent) => agent.agentId === id)?.owner;
+        const retired = ownerForAgent(generation.facts);
+        const successor = ownerForAgent(current.facts);
+        // A config stamp can wrap the same owner without changing its currency predicate.
+        if (successor && successor.isCurrent !== retired?.isCurrent) {
           return project(current);
         }
       }
