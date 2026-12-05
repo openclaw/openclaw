@@ -539,7 +539,10 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       message.result === "" &&
       message.stop_reason === null &&
       message.terminal_reason === undefined;
-    if (!priorInputResult) {
+    if (priorInputResult) {
+      // Forward its answer, but do not bill the prior input's query to this turn.
+      message = { ...message, usage: undefined };
+    } else {
       // A prior input cannot supersede this input's held answer or replay receipts.
       await emitHeldInterimResult(turn);
       for (const [replayedId, state] of turn.taskNotifications) {
