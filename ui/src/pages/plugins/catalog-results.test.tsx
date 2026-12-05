@@ -109,6 +109,11 @@ describe("renderPluginCatalogResults", () => {
       "disabled",
     );
 
+    update(container, { ...props, inventory: [{ ...installed, state: "needs-setup" }] });
+    await waitForSolid(() =>
+      expect(card?.querySelector(".settings-status--warn")?.textContent).toBe("Needs setup"),
+    );
+
     update(container, { ...props, inventory: [{ ...installed, enabled: true, state: "enabled" }] });
     await waitForSolid(() =>
       expect(card?.querySelector("[data-plugin-state]")?.getAttribute("data-plugin-state")).toBe(

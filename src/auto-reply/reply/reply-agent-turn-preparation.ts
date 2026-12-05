@@ -703,7 +703,10 @@ export async function prepareReplyAgentTurn<TConfigured>(
     } finally {
       try {
         if (queuedFollowupAdmitted) {
-          await settleQueuedFollowupPresentation(params.defaults.opts?.onQueuedFollowupSettled);
+          await settleQueuedFollowupPresentation(
+            params.defaults.opts?.onQueuedFollowupSettled,
+            admissionFailed ? "failed" : "aborted",
+          );
         }
       } finally {
         try {

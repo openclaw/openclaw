@@ -558,6 +558,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
       />
       <WizardLogin
         controller={props.page.mcpLogin.dialog}
+        browserSignIn
         signInIcon={
           <Show when={detailPluginId()}>
             {(pluginId) => (

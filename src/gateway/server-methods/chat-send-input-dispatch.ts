@@ -173,6 +173,7 @@ export async function handleChatSendWithStorage(
     client,
     inputProvenance: systemInputProvenance,
     grant: admission.operatorAuthority?.grant,
+    operatorAuthority: admission.operatorAuthority,
     hasExplicitOrigin: request.explicitOrigin !== undefined,
     hasRestoredCronContinuation: entry?.cronRunContinuation !== undefined,
     isIncognitoEntry: entry?.incognito === true,
@@ -180,7 +181,20 @@ export async function handleChatSendWithStorage(
       request.suppressCommandInterpretation || request.systemProvenanceReceipt !== undefined,
     turnKind: request.turnKind,
   };
-  const cronCreatorAuthority = externalAuthorityAdmission?.resolve(externalAdmissionParams);
+  // Participation disables slash commands on human input. It is not a system message
+  // and must not erase that speaker’s personal edit grant. Keep dashboard read admission separate.
+  const plainParticipantInput =
+    request.participating &&
+    !request.p.suppressCommandInterpretation &&
+    !request.activeSteer &&
+    !request.systemProvenanceReceipt &&
+    !request.systemInputProvenance;
+  const cronCreatorAuthority = externalAuthorityAdmission?.resolve({
+    ...externalAdmissionParams,
+    isSystemGenerated:
+      (externalAdmissionParams.isSystemGenerated && !plainParticipantInput) ||
+      Boolean(request.activeSteer && externalAdmissionParams.hasRestoredCronContinuation),
+  });
 
   const admissionStartedAt = Date.now();
   const { commitInitialInput } = admission;

@@ -1143,7 +1143,8 @@ extension QuickChatModel {
                     self.selectThinkingLevel(QuickChatModelControlLogic.validatedThinkingSelection(
                         self.selectedThinkingLevel, options: self.thinkingOptions))
                 }
-                self.modelControlStatusMessage = !snapshot.availabilityIsSessionScoped || self.isSelectedThinkingLevelSupported
+                self.modelControlStatusMessage = !snapshot.availabilityIsSessionScoped || self
+                    .isSelectedThinkingLevelSupported
                     ? nil : String(localized: "Selected reasoning is unavailable for this target.")
             } catch is CancellationError {
                 return
