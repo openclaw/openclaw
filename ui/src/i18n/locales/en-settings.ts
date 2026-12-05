@@ -1001,10 +1001,12 @@ const enSettings = {
         "Use this snapshot as the current image. Keep the replaced image if it’s pinned or retention allows it; otherwise, schedule deletion. Existing cloud devices keep their snapshot.",
       refreshAfter: "Refresh after",
       refreshAfterHelp: "Default: 24h; minimum: 1h. Use m, h, or d.",
-      refreshAfterInvalid: "Use up to eight digits and m, h, or d; minimum 1h.",
+      refreshAfterInvalid:
+        "Enter 1h or more for Refresh after. Use up to 8 digits with no leading zero, immediately followed by m, h, or d.",
       retainUnused: "Retain unused",
       retainUnusedHelp: "Default: 14d; minimum: 1d. Use m, h, or d.",
-      retainUnusedInvalid: "Use up to eight digits and m, h, or d; minimum 1d.",
+      retainUnusedInvalid:
+        "Enter 1d or more for Retain unused. Use up to 8 digits with no leading zero, immediately followed by m, h, or d.",
       keepPrevious: "Previous generations",
       keepNone: "None (default)",
       keepOne: "Keep one",
