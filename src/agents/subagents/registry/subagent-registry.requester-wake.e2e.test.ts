@@ -892,6 +892,108 @@ describe("requester settle wake product flow", () => {
     },
   );
 
+  describe("opt-in settle window", () => {
+    const useSettleWindow = (yieldSettleWindowMs: number) => {
+      const cfg = loadConfigMock();
+      const next: OpenClawConfig = {
+        ...cfg,
+        agents: {
+          ...cfg.agents,
+          defaults: {
+            ...cfg.agents?.defaults,
+            subagents: { ...cfg.agents?.defaults?.subagents, yieldSettleWindowMs },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(next);
+      loadConfigMock.mockReturnValue(next);
+    };
+    const wakeText = (index: number) =>
+      JSON.stringify(getRequesterWakeCalls()[index]?.params ?? null);
+    const yieldOn = async (names: string[]) => {
+      vi.setSystemTime(100_000);
+      const context = createGatewayContext();
+      await registry.initSubagentRegistry();
+      await registry.activateSubagentRegistry(() => context);
+      const children = names.map(visibleChild);
+      for (const child of children) {
+        await spawnVisibleChild({ ...child, requesterTurnRunId: "requester-yield" });
+      }
+      await createRequesterYieldTool(MAIN_REQUESTER_SESSION_KEY, "requester-yield").execute(
+        "yield",
+        {},
+      );
+      await settleTurn("requester-yield", children, true);
+      await flushOwnedWork();
+      return children;
+    };
+    const finish = async (child: ReturnType<typeof visibleChild>) => {
+      emitCompleted(child.runId, child.childSessionKey, `${child.runId} findings`);
+      await flushOwnedWork();
+    };
+
+    it("keeps one wake per finished child by default", async () => {
+      const [first, second, slow] = await yieldOn(["first", "second", "slow"]);
+      await finish(first!);
+      await vi.waitFor(() => expect(getRequesterWakeCalls()).toHaveLength(1));
+      expect(wakeText(0)).toContain("run-first findings");
+      await vi.advanceTimersByTimeAsync(1_000);
+      await finish(second!);
+      await vi.waitFor(() => expect(getRequesterWakeCalls()).toHaveLength(2));
+      expect(wakeText(1)).toContain("run-second findings");
+      expect(wakeText(1)).not.toContain("run-first findings");
+      await finish(slow!);
+      await vi.waitFor(() => expect(getRequesterWakeCalls()).toHaveLength(3));
+    });
+
+    it("wakes once for siblings that finish within the window, bounded by a running sibling", async () => {
+      useSettleWindow(5_000);
+      const [first, second, slow] = await yieldOn(["first", "second", "slow"]);
+      const firstEndedAt = Date.now();
+      await finish(first!);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await finish(second!);
+      expect(getRequesterWakeCalls()).toHaveLength(0);
+
+      // The still-running sibling holds the finished results no longer than the window.
+      await vi.advanceTimersByTimeAsync(firstEndedAt + 4_999 - Date.now());
+      await flushOwnedWork();
+      expect(getRequesterWakeCalls()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(getRequesterWakeCalls()).toHaveLength(1));
+      expect(wakeText(0)).toContain("run-first findings");
+      expect(wakeText(0)).toContain("run-second findings");
+      expect(wakeText(0)).toContain("still working: run-slow");
+      await waitForDeliveredCleanup(first!.runId);
+      await waitForDeliveredCleanup(second!.runId);
+
+      // A child that finishes after the window wakes the requester with its own result.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await finish(slow!);
+      await vi.waitFor(() => expect(getRequesterWakeCalls()).toHaveLength(2));
+      expect(wakeText(1)).toContain("run-slow findings");
+      expect(wakeText(1)).not.toContain("run-first findings");
+      await registry.testing.sweepOnceForTests();
+      await flushOwnedWork();
+      expect(getRequesterWakeCalls()).toHaveLength(2);
+    });
+
+    it("wakes as soon as the last sibling finishes within the window", async () => {
+      useSettleWindow(5_000);
+      const [first, second] = await yieldOn(["first", "second"]);
+      const firstEndedAt = Date.now();
+      await finish(first!);
+      expect(getRequesterWakeCalls()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await finish(second!);
+      await vi.waitFor(() => expect(getRequesterWakeCalls()).toHaveLength(1));
+      expect(Date.now()).toBeLessThan(firstEndedAt + 5_000);
+      expect(wakeText(0)).toContain("run-first findings");
+      expect(wakeText(0)).toContain("run-second findings");
+      expect(wakeText(0)).not.toContain("still working");
+    });
+  });
+
   it("retires a delivered wave while a yielded cohort settles during its evaluation", async () => {
     vi.setSystemTime(100_000);
     const context = createGatewayContext();

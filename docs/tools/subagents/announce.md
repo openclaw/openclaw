@@ -154,6 +154,13 @@ call `sessions_yield` again to wait for the rest. A still-running child from an
 earlier requester turn does not delay that batch's result; the earlier batch
 retains its own completion wake.
 
+To combine results that finish close together, set
+`agents.defaults.subagents.yieldSettleWindowMs` (default `0`, maximum `10000`).
+While siblings are still working, a finished result then waits up to that many
+milliseconds from its end for them: siblings that finish within the window wake
+the parent in the same turn, and the wake goes out as soon as none is still
+working or when the window ends.
+
 Private results are addressed to the current requester chat by its recorded agent
 and session key, regardless of the session store path recorded at spawn. If a new
 session, a reset or a compaction successor replaces the chat's session before the

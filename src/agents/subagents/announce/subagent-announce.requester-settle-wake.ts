@@ -68,7 +68,9 @@ import {
   captureRequesterRunOwner,
   isRequesterSettleDeliveryClosed,
   resolveRequesterSettlePolicy,
+  resolveRequesterSettleWindowMs,
   waitForRequesterDescendants,
+  waitForRequesterSettleWindow,
   type RequesterSettleWakeParams,
 } from "./subagent-announce.requester-settle-state.js";
 
@@ -352,6 +354,17 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   // Only an owed continuation waits for descendants. An entirely delivered
   // wave must not retain its redundant wake behind unrelated running siblings.
   if (waitForDescendants(initialDescendants)) {
+    return false;
+  }
+  // Opt-in: siblings that finish within the settle window share this wake. Default 0 wakes now.
+  if (
+    pendingMembers.length > 0 &&
+    waitForRequesterSettleWindow(
+      settledBatch.filter(needsRequesterSettleFindings),
+      resolveRequesterSettleWindowMs(cfg),
+      params.onSettleWindowPending,
+    )
+  ) {
     return false;
   }
 
