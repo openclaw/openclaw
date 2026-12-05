@@ -114,6 +114,8 @@ export type SessionSourceAssertion = (() => void) & {
     transition: SessionAdmissionTransition,
     entry: SessionEntry,
   ) => void;
+  /** Same-session reset handoff. A different session id stays fenced. */
+  onSessionResetCommitted?: (transition: SessionAdmissionTransition, entry: SessionEntry) => void;
   /** Keep the source owner alive through accepted work that outlasts its request. */
   retain?: () => () => void;
   /** Checks the scope owner without invoking storage-dependent source predicates. */
@@ -266,6 +268,8 @@ export function captureExternalSessionCommitGuard(guard: SessionSourceAssertion 
         nativeSource: true,
         opaqueCommitGuard: true,
         prepareSessionSourceStorageEffect: guard.prepareSessionSourceStorageEffect?.bind(guard),
+        onSessionResetCommitted: (transition: SessionAdmissionTransition, entry: SessionEntry) =>
+          guard.onSessionResetCommitted?.(transition, entry),
       })
     : guard;
 }
@@ -379,6 +383,8 @@ export function createDynamicSessionSourceAssertion(
     {
       onSessionCompactionCommitted: (transition: SessionAdmissionTransition, entry: SessionEntry) =>
         select()?.onSessionCompactionCommitted?.(transition, entry),
+      onSessionResetCommitted: (transition: SessionAdmissionTransition, entry: SessionEntry) =>
+        select()?.onSessionResetCommitted?.(transition, entry),
       prepareSessionSource: () => prepareSelected(prepareSessionSourceAuthority),
       prepareSessionSourceScope: () => prepareSelected(prepareSessionSourceScope),
       prepareSessionSourceEffect: () =>
@@ -581,6 +587,11 @@ export function composeSessionSourceAssertion(
       ) => {
         for (const source of new Set(sources)) {
           source?.onSessionCompactionCommitted?.(transition, entry);
+        }
+      },
+      onSessionResetCommitted: (transition: SessionAdmissionTransition, entry: SessionEntry) => {
+        for (const source of new Set(sources)) {
+          source?.onSessionResetCommitted?.(transition, entry);
         }
       },
       prepareSessionSource: () => prepare(),

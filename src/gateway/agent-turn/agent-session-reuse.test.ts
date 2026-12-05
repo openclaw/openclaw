@@ -185,6 +185,54 @@ it.each<[Partial<PatchParams>, string, boolean, boolean?]>([
   },
 );
 
+it("keeps an exact-session continuation on its stale session under a configured reset", async () => {
+  const at = Date.UTC(2026, 11, 2, 12, 0, 0);
+  const entry: SessionEntry = {
+    ...expiredEntry,
+    updatedAt: at - 60_000,
+    sessionStartedAt: at - 48 * 60 * 60_000,
+    lastInteractionAt: at - 60_000,
+  };
+  const result = await buildReusePatch({
+    freshEntry: entry,
+    initialEntry: entry,
+    now: at,
+    expectedExistingSessionId: "original",
+    resetPolicy: resolveSessionResetPolicy({
+      sessionCfg: { reset: { mode: "daily", atHour: 4, idleMinutes: 240 } },
+      resetType: "direct",
+    }),
+  });
+  expect(result.automaticResetReason).toBeUndefined();
+  expect(result).toMatchObject({ isNewSession: false, patch: { sessionId: "original" } });
+});
+
+it("rolls a configured daily reset when the current session id is pinned", async () => {
+  const at = Date.UTC(2026, 11, 2, 12, 0, 0);
+  const entry: SessionEntry = {
+    ...expiredEntry,
+    updatedAt: at - 60_000,
+    sessionStartedAt: at - 48 * 60 * 60_000,
+    lastInteractionAt: at - 60_000,
+  };
+  const result = await buildReusePatch({
+    freshEntry: entry,
+    initialEntry: entry,
+    now: at,
+    expectedExistingSessionId: "original",
+    peerInput: true,
+    resetPolicy: resolveSessionResetPolicy({
+      sessionCfg: { reset: { mode: "daily", atHour: 4, idleMinutes: 240 } },
+      resetType: "direct",
+    }),
+  });
+  expect(result).toMatchObject({
+    automaticResetReason: "daily",
+    isNewSession: true,
+    patch: { sessionId: "original", sessionStartedAt: at },
+  });
+});
+
 it("preserves a legacy session's missing revision when reusing it", async () => {
   const legacyEntry = { ...freshEntry, lifecycleRevision: undefined };
   const { patch } = await buildReusePatch({ freshEntry: legacyEntry });
