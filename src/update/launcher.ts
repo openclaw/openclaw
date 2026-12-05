@@ -76,14 +76,21 @@ function writeTrial(record) {
 ${LEGACY_ROLLBACK_SOURCE}
 ${MANIFEST_RESTORE_SOURCE}
 ${LINK_SOURCE}
-let stderrTail = Buffer.alloc(0);
-let stderrTarget;
+const failedAttempts = [];
 function rollback(trial, reason) {
   const replay = trial.phase === "restoring";
   const manifest = readRestoreManifest(trial, replay);
   if (!replay) {
     trial.phase = "restoring";
-    trial.outcome = { status: "rolled-back", reason, stderrTail: stderrTail.toString("utf8"), at: Date.now() };
+    const matching = failedAttempts.filter(({ trial: start }) => start.runId === trial.runId && start.target === trial.target && start.buildId === trial.buildId);
+    let stderrTail = "";
+    for (let n = 1; n <= Math.min(2, trial.attempts); n++) {
+      const attempt = matching.find(({ trial: start }) => start.attempts === n);
+      reason += "; attempt " + n + ", last startup phase: " + (attempt?.phase ?? "unknown");
+      if (attempt) reason += " (PID " + attempt.pid + ", " + attempt.elapsedMs + " ms, " + attempt.exit + ")";
+      if (attempt && n === trial.attempts) stderrTail = attempt.stderrTail.toString("utf8");
+    }
+    trial.outcome = { status: "rolled-back", reason, stderrTail, at: Date.now() };
     if (manifest === null) {
       trial.restoring = [];
       const since = trial.createdAt - 1000;
@@ -190,10 +197,6 @@ if (!gatewayRun) {
     const trial = startRule(owned);
     // The previous child stopped serving when it exited; this start switched to the candidate.
     if (switching && trial?.phase === "trial") trialStoppedAt = childExitedAt;
-    if (trial?.phase === "trial" && stderrTarget !== trial.target) {
-      stderrTarget = trial.target;
-      stderrTail = Buffer.alloc(0);
-    }
     // This optional platform module is runtime-selected from the release, never a recovery dependency.
     if (process.platform === "win32" && !consoleBound) {
       consoleBound = true;
@@ -231,11 +234,23 @@ if (!gatewayRun) {
       env: { ...process.env, OPENCLAW_LAUNCHER_IPC: "1", OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" },
       detached: process.platform !== "win32",
     });
+    let attempt;
+    if (trial?.phase === "trial") {
+      try {
+        if (linked(fs.readlinkSync(slot)) === linked(trial.target)) {
+          attempt = { trial, pid: child.pid ?? "unknown", started: performance.now(), stderrTail: Buffer.alloc(0) };
+        }
+      } catch { /* An unobservable release is not evidence about the candidate. */ }
+    }
     child.stderr.on("data", (chunk) => {
       process.stderr.write(chunk);
-      stderrTail = chunk.length >= 8192
+      if (!attempt) return;
+      // Keep only the phase identifier, even if later output displaces it from the tail.
+      const text = attempt.stderrTail.subarray(-192).toString("utf8") + chunk.toString("utf8");
+      for (const match of text.matchAll(/\[gateway\] startup (?:phase|trace): ([a-z][a-z0-9.-]{0,95}) (?:starting|\d+(?:\.\d+)?ms) total=/g)) attempt.phase = match[1];
+      attempt.stderrTail = chunk.length >= 8192
         ? Buffer.from(chunk.subarray(-8192))
-        : Buffer.concat([stderrTail.subarray(Math.max(0, stderrTail.length + chunk.length - 8192)), chunk]);
+        : Buffer.concat([attempt.stderrTail.subarray(Math.max(0, attempt.stderrTail.length + chunk.length - 8192)), chunk]);
     });
     child.on("message", (message) => {
       if (stopping || budgetExpired) return;
@@ -260,6 +275,7 @@ if (!gatewayRun) {
         return;
       }
       if (current?.phase === "trial" && linked(current.target) === linked(fs.readlinkSync(slot)) && (!current.buildId || message.buildId === current.buildId)) {
+        attempt = undefined;
         current.phase = "committed";
         const downtimeMs = trialStoppedAt === undefined ? undefined : Math.round(performance.now() - trialStoppedAt);
         current.outcome = { status: "succeeded", ...(message.buildId ? { buildId: message.buildId } : {}), ...(downtimeMs === undefined ? {} : { downtimeMs }), at: Date.now() };
@@ -274,6 +290,12 @@ if (!gatewayRun) {
       clearTimeout(budgetTimer);
       child = undefined;
       childExitedAt = performance.now();
+      if (attempt) {
+        attempt.elapsedMs = Math.round(childExitedAt - attempt.started);
+        attempt.exit = signal ? "signal " + signal : code === null ? "exit unknown" : "exit " + code;
+        failedAttempts.push(attempt);
+        if (failedAttempts.length > 2) failedAttempts.shift();
+      }
       const exitCode = code ?? (signal ? 1 : 0);
       if (stopping) {
         if (signal && process.platform !== "win32") {
