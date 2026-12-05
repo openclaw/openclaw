@@ -533,7 +533,7 @@ describe("session organizer destructive confirmations", () => {
     await pending;
     expect(showToast).toHaveBeenCalledWith({
       severity: undefined,
-      message: "Managed worktrees:\nfeature — live run or cleanup active",
+      message: "Managed worktrees:\nfeature — workspace is busy",
     });
   });
 
@@ -610,9 +610,7 @@ describe("session organizer destructive confirmations", () => {
       })),
     );
     expectError(h, retryError);
-    expect(alertSpy).toHaveBeenCalledWith(
-      "Managed worktrees:\nopenclaw/busy — live run or cleanup active",
-    );
+    expect(alertSpy).toHaveBeenCalledWith("Managed worktrees:\nopenclaw/busy — workspace is busy");
     alertSpy.mockRestore();
   });
 

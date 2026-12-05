@@ -16,7 +16,7 @@ const enSessionOrganization = {
     removePreservedWorktreeTitle: "Remove worktree {branch}?",
     deletePreservedReasons: {
       "owner-mismatch": "owned elsewhere",
-      busy: "live run or cleanup active",
+      busy: "workspace is busy",
       "foreign-lock": "foreign Git lock",
       "snapshot-failed": "OpenClaw could not create a safety snapshot",
       "cleanup-failed": "cleanup failed",
