@@ -159,7 +159,7 @@
   outline-offset: 2px;
 }
 
-.markdown-hex-color {
+.markdown-hex-color:not([tabindex]) {
   margin-inline: 0.2em;
   white-space: nowrap;
 
@@ -176,16 +176,12 @@
   vertical-align: -0.05em;
   border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
   border-radius: 3px;
-  background: repeating-conic-gradient(var(--bg-elevated) 0% 25%, var(--border) 0% 50%) 50% / 8px
-    8px;
   pointer-events: none;
   user-select: none;
 }
 
 .markdown-hex-color[tabindex] {
   position: relative;
-  margin: 0;
-  font-weight: inherit;
   cursor: help;
 
   > img {
