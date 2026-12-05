@@ -264,7 +264,7 @@ Compat declarations are only for the custom endpoint described by this provider 
 Compat overrides for stricter OpenAI-compatible backends:
 
 - **String-only content**: some servers accept only string `messages[].content`, not structured content-part arrays. Set `models.providers.<provider>.models[].compat.requiresStringContent: true`.
-- **Strict message keys**: if the server rejects message entries with more than `role`/`content`, set `compat.strictMessageKeys: true`.
+- **Strict message keys**: for role/content-only servers, set `compat.strictMessageKeys: true`. Tool history stays readable.
 - **Tool calls written as text**: On embedded runs, a supported standalone request, including some XML-like replies, can call an available tool. The same [tool policy and approvals](/tools#configure-access-and-approvals) apply as for native calls. Use those controls to limit what can run; the reply format is not a permission boundary.
 - **Unexecuted attempts**: A diagnostic warning can identify the run, provider, model, pattern, and tool name when available. “No tool ran for that call” refers to that attempt, not earlier tools in the turn.
 - **Forcing tool use**: tools can show up as assistant text, as raw JSON, XML, or ReAct, or as an empty `tool_calls` array. First check that the server's chat template and parser support tool calls. If the parser only works when tool use is forced, override the default proxy value of `tool_choice: "auto"` per model:
