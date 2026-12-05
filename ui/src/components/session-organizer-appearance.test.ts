@@ -11,6 +11,7 @@ it("names the blocked session actions for a read-only connection", () => {
   const row = sessionRow(1);
   expect(sessionMenuReasons({ snapshot: h.scope.gateway.snapshot, session: row })).toMatchObject({
     rename: "You need write access to rename this session.",
+    "move-to-top-level": "You need write access to move this session to the top level.",
     "set-icon": "You need write access to change this session’s appearance.",
     "toggle-archived": "You need write access to archive this session.",
     snooze: "You need write access to snooze this session.",
