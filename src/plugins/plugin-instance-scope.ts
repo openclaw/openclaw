@@ -198,7 +198,7 @@ export function hasCurrentPluginInstanceAuthority(pluginId: string): boolean {
  * or disposed, or when called from another instance's scope. Undefined outside a plugin call.
  */
 export function captureCurrentPluginInstanceAuthority():
-  | { record: PluginRecord; assertCurrent: () => void }
+  | { pluginId: string; record: PluginRecord; assertCurrent: () => void }
   | undefined {
   // SAFETY: PluginInstance is the only producer of this private invocation scope.
   const instance = pluginInstanceInvocation.getStore()?.instance as
@@ -209,6 +209,7 @@ export function captureCurrentPluginInstanceAuthority():
     return undefined;
   }
   return {
+    pluginId: instance.pluginId,
     record,
     assertCurrent: () => {
       if (

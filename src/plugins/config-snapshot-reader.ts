@@ -77,7 +77,7 @@ export function createPluginConfigReader<T>(parser: (value: unknown) => T) {
       }
       authority.assertCurrent();
       const { origin, enabled, channelIds } = authority.record;
-      const id = normalizePluginId(authority.record.id);
+      const id = normalizePluginId(authority.pluginId);
       const plugins = normalizePluginsConfig(config.plugins);
       const raw = asOptionalRecord(plugins.entries[id]?.config);
       if (

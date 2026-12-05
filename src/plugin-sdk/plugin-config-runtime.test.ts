@@ -43,6 +43,8 @@ it("selects only the invoking plugin’s entry and detaches parser inputs and re
   snapshots.setRuntimeConfigSnapshot(cfg);
   expect(readAlpha()).toEqual({ count: 5 });
   expect(first).toEqual({ count: 2 });
+  alpha.owner!.record.id = "beta";
+  expect(readAlpha()).toEqual({ count: 5 });
 });
 
 it("does not cache caller-owned opaque input or lend an opaque published entry", () => {
