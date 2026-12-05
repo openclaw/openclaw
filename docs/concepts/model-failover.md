@@ -31,6 +31,12 @@ is instructed to inspect interrupted actions before deciding whether to repeat
 them. A retry status shows the wait and attempt count. Cancellation remains
 available. No additional configuration is required.
 
+A model server that explicitly reports too little memory to load or run the model
+is not retried with the same model or another saved login, and does not put the
+login on cooldown. OpenClaw tries a configured fallback when safe; otherwise it
+asks you to choose a smaller model or free memory on the model server. Generic
+HTTP 500 errors keep their normal bounded retries.
+
 Explicit organization tokens-per-minute (TPM) exhaustion is tracked per model.
 Embedded model calls and direct completions share a process-local admission gate:
 requests using the affected provider endpoint, account, and model wait for

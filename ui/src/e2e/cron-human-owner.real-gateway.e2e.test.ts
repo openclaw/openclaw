@@ -59,6 +59,8 @@ const chatEditJobId = "legacy-chat-edit";
 const chatEditRequest = "Change the morning garden reminder to check the soil first.";
 const chatEditPrompt = "Check the soil before watering.";
 const chatEditOriginalPrompt = "Check the water level in the garden.";
+const chatEditFinished = "Finished checking the garden reminder.";
+let chatEditToolResult: string | undefined;
 const suite = createControlUiE2eSuite({
   name: "Human automation ownership through the real Gateway",
   startServerBeforeBrowser: true,
@@ -103,9 +105,9 @@ const suite = createControlUiE2eSuite({
                   job: { payload: { kind: "agentTurn", message: chatEditPrompt } },
                 });
               } else {
-                const refusal = /This automation[^"\n]+/u.exec(result.output ?? "")?.[0];
+                chatEditToolResult = result.output;
                 writeOpenAiResponsesText(response, {
-                  text: refusal ?? "No automation refusal was returned.",
+                  text: chatEditFinished,
                   messageId: "legacy-chat-edit-message",
                   responseId: "legacy-chat-edit-response",
                 });
@@ -215,7 +217,7 @@ const suite = createControlUiE2eSuite({
                 member: {
                   scopes: ["operator.read", "operator.write"],
                   agents: "*",
-                  sessions: { others: "view" },
+                  sessions: { others: "view", maxInvitedAccess: "send" },
                 },
                 administrator: {
                   scopes: ["operator.admin"],
@@ -349,7 +351,7 @@ async function rpc<T>(page: Page, method: string, params: unknown): Promise<T> {
 }
 
 suite.define(() => {
-  it("explains why a human-owned automation cannot be edited from chat", async () => {
+  it("edits an assigned automation from another person’s chat with a normal send invitation", async () => {
     const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
     const admin = await context.newPage();
     await admin.goto(new URL("automations?job=" + chatEditJobId, urls[0]).toString());
@@ -381,38 +383,33 @@ suite.define(() => {
     const editorKey = "agent:main:member-automation-editor";
     await member.goto(new URL("automations", urls[1]).toString());
     await waitForControlUiGatewayReady(member);
-    await rpc(member, "sessions.create", { key: editorKey, agentId: "main" });
+    await rpc(admin, "sessions.create", { key: editorKey, agentId: "main" });
+    await rpc(admin, "session.members.add", {
+      sessionKey: editorKey,
+      identityId: profiles[1],
+      access: "send",
+    });
     await member.goto(controlUiSessionUrl(urls[1]!, editorKey));
     await waitForControlUiGatewayReady(member);
     const pane = member.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
     await pane.getByRole("textbox", { name: "Chat composer", exact: true }).fill(chatEditRequest);
     await pane.getByRole("button", { name: "Send message", exact: true }).click();
-    const reply = pane
-      .locator(".chat-bubble")
-      .getByText(/This automation|No automation refusal was returned/u);
-    await reply.waitFor({ timeout: 30_000 });
+    await pane.locator(".chat-bubble").getByText(chatEditFinished).waitFor({ timeout: 30_000 });
     if (artifacts) {
       await member.screenshot({
-        path: path.join(artifacts, "chat-refusal.png"),
+        path: path.join(artifacts, "chat-edit.png"),
         animations: "disabled",
       });
     }
-    const refusal = await reply.textContent();
-    console.info("[automation owner proof] Actual chat tool refusal:", refusal);
-    expect(await rpc<CronJob>(admin, "cron.get", { id: chatEditJobId })).toMatchObject({
-      ownerProfileId: profiles[1],
-      payload: { message: chatEditOriginalPrompt },
-    });
-    expect(refusal).toContain("isn’t linked to a chat");
-    expect(refusal).toContain("Automations page");
     expect(
-      await pane
-        .locator(".chat-bubble")
-        .getByRole("link", { name: "Learn more" })
-        .getAttribute("href"),
-    ).toBe(
-      "https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat",
-    );
+      await rpc<CronJob>(admin, "cron.get", { id: chatEditJobId }),
+      chatEditToolResult,
+    ).toMatchObject({
+      id: chatEditJobId,
+      enabled: false,
+      ownerProfileId: profiles[1],
+      payload: { message: chatEditPrompt },
+    });
   }, 90_000);
 
   it("creates a prompt-only automation with its utility model title", async () => {

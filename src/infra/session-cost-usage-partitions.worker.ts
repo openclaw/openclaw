@@ -25,6 +25,7 @@ import {
 } from "./session-cost-usage-partitions.js";
 import { QUARTER_MS, USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import {
+  USAGE_COST_ROLLUP_FACTS_PREFIX,
   USAGE_COST_ROLLUP_SCOPE,
   USAGE_COST_UNPRICED_FINGERPRINT,
   usageCostRollupFactColumns,
@@ -335,6 +336,17 @@ export function readSessionUsageSourceStatesInDatabase(
         .as("state"),
     ])
     .whereRef("source.facts_updated_at", "=", "source.rollup_updated_at")
+    // Facts of an older rollup version describe usage counted by older rules.
+    .where(
+      (eb) =>
+        eb.fn<string>("substr", [
+          "source.rollup_facts",
+          eb.val(1),
+          eb.val(USAGE_COST_ROLLUP_FACTS_PREFIX.length),
+        ]),
+      "=",
+      USAGE_COST_ROLLUP_FACTS_PREFIX,
+    )
     .where("source.session_id", "is not", null)
     .where("source.checkpoint_mtime_ms", "is not", null)
     .where("source.pricing_fingerprint", "in", [

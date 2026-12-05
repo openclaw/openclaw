@@ -56,6 +56,7 @@ function buildParams(commandBody: string) {
     ctx,
     cfg,
     sessionKey: "session-key",
+    runtimePolicySessionKey: "session-key",
     isGroup: false,
     elevated: {
       enabled: true,
@@ -75,6 +76,7 @@ function buildElevatedDeniedParams(commandBody: string) {
     } as MsgContext,
     agentId: "target",
     sessionKey: "agent:target:telegram:direct:target-session",
+    runtimePolicySessionKey: "agent:target:telegram:direct:target-session",
     elevated: {
       enabled: true,
       allowed: false,
@@ -271,10 +273,7 @@ describe("handleBashChatCommand", () => {
       ...params,
       agentId: "target",
       sessionKey: "global",
-      ctx: {
-        ...params.ctx,
-        RuntimePolicySessionKey: "agent:main:telegram:direct:policy-session",
-      },
+      runtimePolicySessionKey: "agent:main:telegram:direct:policy-session",
     });
 
     expect(result.text).toContain("Exit: code 0");
@@ -298,7 +297,7 @@ describe("handleBashChatCommand", () => {
       await withStateDirEnv("bash-denied-owner-", async () => {
         const params = buildElevatedDeniedParams("/bash pwd");
         params.sessionKey = sessionKey;
-        params.ctx.RuntimePolicySessionKey = policySessionKey;
+        params.runtimePolicySessionKey = policySessionKey ?? sessionKey;
         params.cfg = {
           commands: { bash: true },
           agents: {
@@ -356,13 +355,7 @@ describe("handleBashChatCommand", () => {
             sessionKey,
             cfg,
             // A channel DM in the shared main session classifies under a peer key with no row.
-            ctx: {
-              ...params.ctx,
-              SessionKey: sessionKey,
-              ChatType: "direct",
-              OriginatingChannel: "telegram",
-              SenderId: "guest-peer",
-            } as MsgContext,
+            runtimePolicySessionKey: "agent:main:telegram:direct:guest-peer",
           });
           if (refused) {
             expect(result.text, body).toBe(

@@ -8,6 +8,7 @@ import {
   validateSessionsUsageParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { readUsageOverviewBatch } from "../../infra/session-cost-usage-overview-batch.js";
+import type { UsageOverviewSqlPageOrder } from "../../infra/session-cost-usage-overview-sql.worker.js";
 import { resolveUsageCostWorkerDayBucket } from "../../infra/session-cost-usage-worker-runtime.js";
 import {
   loadSessionLogs,
@@ -205,9 +206,9 @@ export const usageHandlers: GatewayRequestHandlers = {
         );
     const groupingMode: UsageGroupingMode =
       p.groupBy === "family" || p.includeHistorical === true ? "family" : "instance";
-    // The unfiltered overview of everything the operator may see sums its population in SQL
-    // and reads rows only for the newest-first page.
-    const sqlOverview =
+    // The overview of everything the operator may see sums its population in SQL and reads
+    // rows only for the table page and the selected sessions; filters keep per-session rows.
+    const sqlOverview: UsageOverviewSqlPageOrder | undefined =
       p.projection === "overview" &&
       groupingMode === "instance" &&
       !specificKey &&
@@ -216,11 +217,13 @@ export const usageHandlers: GatewayRequestHandlers = {
       !p.query?.trim() &&
       !p.selectedDays?.length &&
       !p.selectedHours?.length &&
-      !p.selectedSessions?.length &&
-      p.recentKeys === undefined &&
-      (p.sort === undefined || p.sort === "recent") &&
-      p.sortDirection !== "asc"
-        ? { offset: Math.max(0, p.offset ?? 0), limit }
+      p.recentKeys === undefined
+        ? {
+            size: Math.max(0, p.offset ?? 0) + limit,
+            sort: p.sort ?? "recent",
+            ascending: p.sortDirection === "asc",
+            selected: p.selectedSessions ?? [],
+          }
         : undefined;
 
     let result: Awaited<ReturnType<typeof loadSessionsUsageSnapshotCached>>;
@@ -238,7 +241,7 @@ export const usageHandlers: GatewayRequestHandlers = {
         creatorKey,
         projection: p.projection === "overview" ? "overview" : "detail",
         includeAllContext,
-        ...(sqlOverview ? { summedPageSize: sqlOverview.offset + sqlOverview.limit } : {}),
+        ...(sqlOverview ? { summedPage: JSON.stringify(sqlOverview) } : {}),
         ...(visibilityIdentity ? { visibilityIdentity } : {}),
         load: async () => {
           const now = Date.now();
@@ -256,7 +259,7 @@ export const usageHandlers: GatewayRequestHandlers = {
                       endMs,
                       includeUntimestamped,
                       dayBucket,
-                      pageSize: sqlOverview.offset + sqlOverview.limit,
+                      page: sqlOverview,
                     }),
                   () => undefined,
                 )
@@ -278,14 +281,16 @@ export const usageHandlers: GatewayRequestHandlers = {
                   ? {
                       page: {
                         sessions: summedAgents.flatMap((agent) =>
-                          agent.page.map((row) => ({
+                          agent.report.page.map((row) => ({
                             agentId: agent.agentId,
                             sessionId: row.sessionId,
                             mtime: row.mtimeMs,
                           })),
                         ),
                         keys: new Set(
-                          summedAgents.flatMap((agent) => agent.page.map((row) => row.sessionKey)),
+                          summedAgents.flatMap((agent) =>
+                            agent.report.page.map((row) => row.sessionKey),
+                          ),
                         ),
                       },
                     }

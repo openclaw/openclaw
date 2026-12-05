@@ -30,6 +30,19 @@ function expectRetry(
 }
 
 describe("isRetryableAssistantError", () => {
+  it.each([
+    ["model requires more system memory (10.2 GiB) than is available (5.1 GiB)", false],
+    ["out of memory", true],
+    ["failed to allocate memory for the HTTP response", true],
+  ] as const)(
+    "uses body-only model memory evidence without broadening generic 500s: %s",
+    (detail, retry) => {
+      expectRetry("500 Internal Server Error", retry, {
+        errorBody: JSON.stringify({ error: detail }),
+      });
+    },
+  );
+
   it.each([undefined, "invalid"])("keeps identity conflicts terminal: %s", (errorBody) => {
     expectRetry(
       "Responses stream changed output item identity; connection reset",
