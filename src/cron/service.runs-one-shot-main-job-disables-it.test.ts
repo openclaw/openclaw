@@ -11,6 +11,7 @@ import {
   createCronServiceWithStateForTest,
   setupCronServiceSuite,
 } from "./service.test-harness.js";
+import { createHeldCronRunner } from "./service/ops.test-support.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { onTimer } from "./service/timer.test-support.js";
 import { cronStoreKey } from "./store/key.js";
@@ -114,6 +115,24 @@ it("runs a failed one-shot once more when explicitly re-enabled", async () => {
   await f.tick(++now);
   expect(f.history(job.id).map((entry) => entry.status)).toEqual(["ok", "error"]);
   expect(f.cron.getJob(job.id)?.enabled).toBe(false);
+});
+
+it("does not schedule an overdue run after disabling a running one-shot", async () => {
+  let now = atMs;
+  const held = createHeldCronRunner();
+  await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: held.runner });
+  const job = await f.cron.add(isolatedJob({ deleteAfterRun: false, delivery: { mode: "none" } }));
+  const running = f.tick(atMs);
+  try {
+    await held.started;
+    now += 1_000;
+    await f.cron.update(job.id, { enabled: false });
+  } finally {
+    held.release.resolve({ status: "ok" });
+    await running;
+  }
+  expect(f.history(job.id).map((entry) => entry.status)).toEqual(["error"]);
+  expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBeUndefined();
 });
 
 it("does not replay a stopped retry on enable, even after an earlier failure", async () => {

@@ -11,7 +11,10 @@ import { GatewayTransportError } from "../../gateway/transport-error.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
 import { finalizeAgentTools } from "../agent-tools.finalize.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
-import { createSessionsSearchTool } from "./sessions-search-tool.js";
+import {
+  createSessionsSearchTool,
+  SESSIONS_SEARCH_NO_MATCH_WARNING,
+} from "./sessions-search-tool.js";
 
 const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock("../../logging/subsystem.js", async (importOriginal) => {
@@ -349,6 +352,20 @@ describe("sessions_search tool", () => {
         "Search completeness could not be confirmed; results may be incomplete. Retry sessions_search shortly. Search excludes 2 archived chats. Restore a chat to include it in search.",
     });
     expect(Value.Check(createTool({}).outputSchema!, result.details)).toBe(true);
+  });
+
+  it("warns that deleted-session history is outside search when nothing matches", async () => {
+    const empty = await createTool({ results: [] }).execute("empty-warning", { query: "text" });
+    const hit1 = await createTool({ results: [hit()] }).execute("hit-no-warning", {
+      query: "text",
+    });
+
+    expect(empty.details).toMatchObject({
+      results: [],
+      warning: SESSIONS_SEARCH_NO_MATCH_WARNING,
+    });
+    expect(hit1.details).not.toHaveProperty("warning");
+    expect(Value.Check(createTool({}).outputSchema!, empty.details)).toBe(true);
   });
 
   it("rejects empty queries and invalid limits", async () => {

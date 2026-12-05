@@ -534,9 +534,8 @@ async function initSessionStateAttemptLocked(
   const abortedLastRun = baseEntry?.abortedLastRun ?? false;
   // Durable resets retain their transcript identity for cursor continuity; ACP
   // resets still rotate the local session id that owns provider conversation state.
-  let sessionId =
-    baseEntry?.sessionId ??
-    (isAcpSessionKey(sessionKey) ? crypto.randomUUID() : (entry?.sessionId ?? crypto.randomUUID()));
+  const retainedTranscript = baseEntry ?? (isAcpSessionKey(sessionKey) ? undefined : entry);
+  let sessionId = retainedTranscript?.sessionId ?? crypto.randomUUID();
   // Explicit and implicit resets preserve user selections; automatic fallback
   // overrides are filtered by resolveResetPreservedSelection.
   const preservedState: Partial<SessionEntry> | undefined = baseEntry
@@ -618,6 +617,7 @@ async function initSessionStateAttemptLocked(
     ...creationStamp,
     ...(creationSandbox ? { sandbox: creationSandbox } : {}),
     sessionId,
+    previousSessionId: retainedTranscript?.previousSessionId,
     lifecycleRevision: isNewSession ? crypto.randomUUID() : baseEntry?.lifecycleRevision,
     updatedAt: retainPendingResetMarker
       ? 0

@@ -28,6 +28,11 @@ import {
 } from "../secrets/egress-proxy/registry.js";
 import { writeSecretStoreEntry } from "../secrets/store/secret-store.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import {
+  createAgentDatabaseInspectionRefusal,
+  recordAgentDatabaseAdmissions,
+} from "../state/agent-database-admission.js";
+import { withAgentDatabasePreparationContext } from "../state/agent-database-preparation-context.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -462,7 +467,7 @@ void it("records a downtime exit as one display-only session result", async () =
   });
 });
 
-void it("recovers a memory-limit completion before its notification settles", async () => {
+void it("keeps an expired memory-limit result until its chat database is ready", async (t) => {
   await scenario(async (state) => {
     await initializeDurableProcesses();
     const session = createProcessSession({
@@ -496,17 +501,57 @@ void it("recovers a memory-limit completion before its notification settles", as
     // Reconstruct after the native result is durable but before caller settlement.
     await disposeDurableProcesses();
     resetProcessRegistryForTests();
+    const store = createDurableProcessStore();
+    const [record] = await store.list();
+    assert.ok(record?.endedAt);
+    const restoredAt = record.endedAt + record.cleanupMs;
+    const ready = createDeferredCore();
+    const waiting = createDeferredCore();
+    const preparation = {
+      hasPendingAgents: true,
+      registerInputRecovery: () => {},
+      isAgentInputRecoveryPending: () => false,
+      waitForAgentPreparation: () => {
+        waiting.resolve();
+        return ready.promise;
+      },
+    };
+    const refusal = createAgentDatabaseInspectionRefusal({
+      agentId: "main",
+      paths: [],
+      reason: "Startup preparation is pending",
+      pending: true,
+    });
     const suspended = tryBeginGatewaySuspendAdmission(() => {});
     assert.ok(suspended?.commit());
+    const clock = t.mock.method(Date, "now", () => restoredAt);
     try {
-      await initializeDurableProcesses();
-      const adopted = getSession(session.id)!;
-      await adopted.durable!.observe();
+      let adopted: ProcessSession;
+      try {
+        recordAgentDatabaseAdmissions([refusal], { source: "startup" });
+        await withAgentDatabasePreparationContext(() => preparation, initializeDurableProcesses);
+        adopted = getSession(session.id)!;
+        await adopted.durable!.observe();
+        await Promise.race([waiting.promise, waitForExecSession(adopted)]);
+        assert.equal(adopted.exitReason, "memory-limit");
+        assert.equal(getFinishedSession(session.id), undefined);
+        await adopted.durable!.drain();
+        const [pending] = await store.list();
+        assert.ok(pending && !pending.notificationSettled);
+        assert.equal(pending.result?.reason, "memory-limit");
+        await fs.access(record.logPath);
+      } finally {
+        recordAgentDatabaseAdmissions([], { source: "startup" });
+        ready.resolve();
+      }
       await waitForExecSession(adopted);
-      assert.equal(getFinishedSession(session.id)?.exitReason, "memory-limit");
       assert.equal(peekSystemEventEntries(sessionKey).length, 0);
-      assert.match((await readRetiredOutput(retiredOutputKey(session.id)))!, /memory/);
+      const output = await readRetiredOutput(`exec:${processSessionInstanceId(adopted)}`);
+      assert.match(output!, /memory/);
+      assert.deepEqual(await store.list(), []);
+      await assert.rejects(fs.access(record.logPath), { code: "ENOENT" });
     } finally {
+      clock.mock.restore();
       suspended!.release("fixture complete");
     }
   });

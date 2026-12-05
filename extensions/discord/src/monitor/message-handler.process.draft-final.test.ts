@@ -624,6 +624,25 @@ describe("processDiscordMessage queued thread replies", () => {
 });
 
 describe("processDiscordMessage draft streaming reasoning", () => {
+  it("shows the newest reasoning after a tool even when the first summary fills a line", async () => {
+    const elapse = useProgressDraftStartDelay();
+    const draftStream = createMockDraftStreamForTest();
+    const first = "Checking the config before comparing the two installed versions.";
+    mockDispatch(async (params) => {
+      const snapshot = (text: string) =>
+        params?.replyOptions?.onReasoningStream?.({ text, isReasoningSnapshot: true });
+      await snapshot(first);
+      await startPreparedTool(params);
+      await snapshot(`${first}\n\nComparing the versions`);
+      await elapse();
+      return createNoQueuedDispatchResult();
+    });
+    await runProgressScenario({ toolProgress: true, maxLineChars: 40 });
+    expect(draftStream.update.mock.calls.at(-1)?.[0]).toMatch(
+      /🧠 _Checking the config[^\n]*\n🛠️ [^\n]+\n🧠 _Comparing the versions_/u,
+    );
+  });
+
   it("hides gated reasoning and replaces public reasoning snapshots", async () => {
     const elapseProgressDraftStartDelay = useProgressDraftStartDelay();
     const draftStream = createMockDraftStreamForTest();
