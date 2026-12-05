@@ -538,7 +538,7 @@ export async function resolveUpdateCommandTarget(
             ) {
               const failure = createUpdatePreflightFailure(
                 "target-version-resolution",
-                `The package registry returned an invalid version: ${targetVersion}.`,
+                `The package registry returned an invalid version: ${targetVersion}. Try again later, or report this response to the registry operator.`,
               );
               await refuseUpdate(
                 "target-metadata-preflight",

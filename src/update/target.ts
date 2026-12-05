@@ -181,7 +181,9 @@ export async function resolveTarget(params: {
       throw new Error(selected.error ?? "No release is available for this channel.");
     }
     if (!isExactRegistryVersion(selected.version)) {
-      throw new Error(`The package registry returned an invalid version: ${selected.version}.`);
+      throw new Error(
+        `The package registry returned an invalid version: ${selected.version}. Try again later, or report this response to the registry operator.`,
+      );
     }
     return {
       kind: "package",
