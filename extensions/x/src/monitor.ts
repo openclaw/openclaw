@@ -415,8 +415,12 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
             chars.length > SUMMARY_MAX_CHARS
               ? chars.slice(0, SUMMARY_MAX_CHARS).join("") + "…"
               : redacted;
-          // Model-authored text must not ping the route's audience (for example @everyone).
-          const summary = clipped.replaceAll("@", "@\u200b") || "(no text)";
+          // The notice is display text, not a second reply with mentions or attachment directives.
+          const summary =
+            clipped
+              .replaceAll("@", "@\u200b")
+              .replace(/(?:\bMEDIA|file)(?=:)/giu, "$&\u200b")
+              .replace(/[![](?=\[)/gu, "$&\u200b") || "(no text)";
           const report = `X reply withheld (${REASON_LABELS[reason]}) for @${handle}: ${postUrl}\n${summary}`;
           let result: string;
           try {
