@@ -227,7 +227,7 @@ export async function closeAgentDatabaseNativeGeneration(params: {
       retirement.stopped,
       errors,
     );
-    return;
+    return undefined;
   }
   throwSqliteLifecycleErrors(errors, "Agent native close and lease cleanup failed");
   await publishAgentDatabaseCloseCheckpoint(pathname, retirement.closed, assertCleanupOwned);

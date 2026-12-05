@@ -310,7 +310,7 @@ export function trackAgentShutdownCheckpoint(
 ) {
   const shutdown = getGatewayShutdownCleanupSignal();
   if (!shutdown.aborted) {
-    return;
+    return undefined;
   }
   // Facts belong to this shutdown, not to a future Gateway in the same process.
   resources.shutdowns ??= new WeakMap();
@@ -352,12 +352,12 @@ export async function finishAgentShutdownCheckpoints(
 /** Only failed native disposal retains close custody; a refused checkpoint open owns no lease. */
 export function closeDrainedAgentCheckpointWorker(
   agentId: string,
-  path: string,
+  pathname: string,
   close: () => Promise<void>,
 ): Promise<void> {
   return closeAgentDatabaseResource({
     agentId,
-    path,
+    path: pathname,
     ownership: "known",
     retireAfterResources: true,
     revoke() {},

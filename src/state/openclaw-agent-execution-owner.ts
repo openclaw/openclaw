@@ -145,7 +145,7 @@ async function finishDrainedAgentCheckpoint(
       undefined,
       "shutdown-checkpoint",
     );
-    await using cleanup = {
+    await using _cleanup = {
       [Symbol.asyncDispose]: async () => {
         lifetime.retire();
         await closeDrainedAgentCheckpointWorker(agentId, pathname, () => native.close());
