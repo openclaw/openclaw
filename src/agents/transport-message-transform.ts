@@ -110,7 +110,8 @@ export function transformTransportMessages(
         content.push(block);
         continue;
       }
-      let normalizedToolCall = boundToolCallArgumentsForReplay(block, model.api);
+      let normalizedToolCall =
+        options?.toolArgumentReplay === "raw" ? block : boundToolCallArgumentsForReplay(block);
       if (!isSameModel && block.async) {
         hasCrossModelAsyncCalls = true;
         normalizedToolCall = { ...normalizedToolCall };

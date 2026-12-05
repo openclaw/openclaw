@@ -299,6 +299,8 @@ it.each([
   ["transport", "content"],
   ["provider", "formatting"],
   ["provider", "content"],
+  ["default-host", "formatting"],
+  ["default-host", "content"],
 ] as const)(
   "continues a cold chat with oversized saved arguments (%s, %s)",
   async (route, sizeSource) => {

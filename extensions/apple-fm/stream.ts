@@ -61,9 +61,7 @@ export function createAppleFmStream(native: Pick<AppleFmNative, "run">): StreamF
               ? {
                   ...historyMessage,
                   content: historyMessage.content.map((block) =>
-                    block.type === "toolCall"
-                      ? boundToolCallArgumentsForReplay(block, model.api)
-                      : block,
+                    block.type === "toolCall" ? boundToolCallArgumentsForReplay(block) : block,
                   ),
                 }
               : historyMessage,

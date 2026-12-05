@@ -1,5 +1,4 @@
-import { OPENAI_RESPONSES_APIS } from "./transports/openai-responses-contracts.js";
-import type { Api, ToolCall } from "./types.js";
+import type { ToolCall } from "./types.js";
 
 const MAX_REPLAY_ARGUMENT_CHARS = 1_048_576;
 const OMITTED_ARGUMENTS = {
@@ -56,9 +55,8 @@ export function boundSerializedToolArgumentsForReplay(value: string): string {
   return JSON.stringify(OMITTED_ARGUMENTS);
 }
 
-export function boundToolCallArgumentsForReplay(block: ToolCall, api: Api): ToolCall {
-  // Responses chooses exact saved bytes later; bound that final representation there.
-  if (OPENAI_RESPONSES_APIS.has(api) || fitsReplayLimit(JSON.stringify(block.arguments))) {
+export function boundToolCallArgumentsForReplay(block: ToolCall): ToolCall {
+  if (fitsReplayLimit(JSON.stringify(block.arguments))) {
     return block;
   }
   const { argumentsSignature: _, ...call } = block;

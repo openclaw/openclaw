@@ -50,6 +50,7 @@ function transformAssistant<TApi extends Api>(
   model: Model<TApi>,
   toolCallIdMap: Map<string, string>,
   thinkingReplay: ReturnType<typeof prepareModelBoundThinkingReplay>,
+  toolArgumentReplay: "normalized" | "raw",
   normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
 ): AssistantHistoryMessage {
   const replayMode = thinkingReplay({
@@ -69,8 +70,8 @@ function transformAssistant<TApi extends Api>(
       : message.content;
   const content = blocks.flatMap((sourceBlock) => {
     const block =
-      sourceBlock.type === "toolCall"
-        ? boundToolCallArgumentsForReplay(sourceBlock, model.api)
+      sourceBlock.type === "toolCall" && toolArgumentReplay === "normalized"
+        ? boundToolCallArgumentsForReplay(sourceBlock)
         : sourceBlock;
     if (block.type === "thinking") {
       if (replayMode === "drop") {
@@ -116,6 +117,7 @@ export function transformMessages<TApi extends Api>(
   model: Model<TApi>,
   normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
   toolResultOrder: "adjacent" | "recorded" = "adjacent",
+  toolArgumentReplay: "normalized" | "raw" = "normalized",
 ): Message[] {
   const toolCallIdMap = new Map<string, string>();
   const thinkingReplay = prepareModelBoundThinkingReplay(model);
@@ -198,6 +200,7 @@ export function transformMessages<TApi extends Api>(
         model,
         toolCallIdMap,
         thinkingReplay,
+        toolArgumentReplay,
         normalizeToolCallId,
       );
       flushToolCalls();

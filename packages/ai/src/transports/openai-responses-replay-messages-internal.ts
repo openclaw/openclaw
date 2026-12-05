@@ -334,8 +334,9 @@ function convertResponsesMessagesWithStyle(
   }
   const transformMessages = (source: Context["messages"]) =>
     providerStyle
-      ? transformProviderMessages(source, model, normalizeToolCallId)
+      ? transformProviderMessages(source, model, normalizeToolCallId, undefined, "raw")
       : getAiTransportHost().transformTransportMessages(source, model, normalizeToolCallId, {
+          toolArgumentReplay: "raw",
           normalizeSameModelToolCallIds: shouldNormalizeSameModelToolCallIds,
           preserveUnframedToolResults:
             replayPlan.preserveUnframedToolResults || preparedRequestSuffix.has(context),
