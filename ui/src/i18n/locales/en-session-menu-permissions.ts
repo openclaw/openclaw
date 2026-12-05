@@ -3,8 +3,8 @@ import { en } from "./en.ts";
 
 const catalog = {
   sessionsView: {
-    renamePermissionDenied: "You don’t have permission to rename this session.",
-    iconPermissionDenied: "You don’t have permission to change this session’s icon.",
+    renamePermissionDenied: "You need write access to rename this session.",
+    iconPermissionDenied: "You need write access to change this session’s appearance.",
     colorPermissionDenied: "You don’t have permission to change this session’s color.",
     communicationPermissionDenied:
       "You don’t have permission to change this session’s communication settings.",

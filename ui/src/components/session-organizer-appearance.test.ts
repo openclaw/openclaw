@@ -10,8 +10,8 @@ it("names the blocked session actions for a read-only connection", () => {
   const h = createHarness({ scopes: ["operator.read"] });
   const row = sessionRow(1);
   expect(sessionMenuReasons({ snapshot: h.scope.gateway.snapshot, session: row })).toMatchObject({
-    rename: "You don’t have permission to rename this session.",
-    "set-icon": "You don’t have permission to change this session’s icon.",
+    rename: "You need write access to rename this session.",
+    "set-icon": "You need write access to change this session’s appearance.",
     "toggle-archived": "You don’t have permission to archive this session.",
     delete: "You don’t have permission to delete this session.",
   });
