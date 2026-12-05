@@ -579,6 +579,52 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
   });
 
+  it("captures authority for a channel turn holding its fresh channel capability", async () => {
+    const params = createMcpAuthorityParams(true);
+    params.senderId = "external-sender";
+    params.cronCreatorAuthorityCapability = {
+      ...createCronAuthorityCapabilityFixture(params.runId),
+      callerOrigin: { kind: "external", channel: "telegram" },
+      managementEntitlement: { source: "channel-owner" },
+    };
+
+    const { finish } = await startMcpAttempt(params);
+    try {
+      const authority = await mcpMocks.authorityResolvers[0]!();
+      expect(authority.provenance).toEqual({ version: 1, source: "final-executable-surface" });
+    } finally {
+      await finish();
+    }
+  });
+
+  it.each([
+    { name: "another run", capabilityRunId: "other-run", aborted: false },
+    { name: "an aborted run", capabilityRunId: "same-run", aborted: true },
+  ])(
+    "withholds authority from a channel turn holding a channel capability for $name",
+    async (testCase) => {
+      const params = createMcpAuthorityParams(true);
+      params.senderId = "external-sender";
+      const capability = createCronAuthorityCapabilityFixture(
+        testCase.capabilityRunId === "same-run" ? params.runId : testCase.capabilityRunId,
+      );
+      if (testCase.aborted) {
+        capability.abort();
+      }
+      params.cronCreatorAuthorityCapability = {
+        ...capability,
+        callerOrigin: { kind: "external", channel: "telegram" },
+        managementEntitlement: { source: "channel-owner" },
+      };
+
+      const { finish } = await startMcpAttempt(params);
+      await finish();
+
+      expect(mcpMocks.authorityResolvers).toHaveLength(0);
+      expect(mcpMocks.captureRefs[0]!.value).toBeUndefined();
+    },
+  );
+
   it.each([
     { name: "wrong-run", capabilityRunId: "other-run" },
     { name: "channel-owner-management", capabilityRunId: "same-run" },
