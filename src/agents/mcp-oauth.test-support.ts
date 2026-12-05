@@ -47,6 +47,37 @@ export function seedMcpOAuthStoreForTest(
   );
 }
 
+export function seedRefreshableMcpOAuthStoreForTest(
+  identity: McpOAuthIdentity,
+  issuer: string,
+  tokenExpiresAt = Date.now() - 1000,
+): void {
+  seedMcpOAuthStoreForTest(identity.storeKey, {
+    authorizationId: "synthetic-authorization",
+    clientInformation: { client_id: "synthetic-client", issuer },
+    tokens: {
+      access_token: "synthetic-old-access",
+      refresh_token: "synthetic-old-refresh",
+      token_type: "Bearer",
+      issuer,
+    },
+    tokenExpiresAt,
+    tokensAuthorizationServerUrl: issuer,
+    discoveryState: {
+      authorizationServerUrl: issuer,
+      authorizationServerMetadata: {
+        issuer,
+        authorization_endpoint: issuer + "/authorize",
+        token_endpoint: issuer + "/token",
+        response_types_supported: ["code"],
+        code_challenge_methods_supported: ["S256"],
+        token_endpoint_auth_methods_supported: ["none"],
+      },
+      resourceMetadata: { resource: identity.serverUrl, authorization_servers: [issuer] },
+    },
+  });
+}
+
 export function withMcpOAuthTestLease<T>(
   storeKey: string,
   run: (lease: OpenClawStateAsyncLeaseContext, context: OpenClawStateWorkerContext) => Promise<T>,

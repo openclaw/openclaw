@@ -329,6 +329,27 @@ export async function readMcpOAuthCredentialsStatuses(
   return readMcpOAuthStoreStatuses(identities.map((identity) => identity.storeKey));
 }
 
+/** Check execution readiness without starting an OAuth exchange or loading tokens into the caller. */
+export async function hasSettledMcpOAuthAuthorization(
+  identity: McpOAuthIdentity,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  signal?.throwIfAborted();
+  const context = captureOpenClawStateWorkerContext();
+  const readState = async () => {
+    const [status] = await readMcpOAuthStoreStatuses([identity.storeKey], context);
+    signal?.throwIfAborted();
+    return status?.state;
+  };
+  const state = await readState();
+  if (state !== "requires-authorization") {
+    return state === "authorized";
+  }
+  // The display status also covers a claim while a rotating refresh is in flight.
+  // Re-read after its owner settles, without fetching or returning a bearer token.
+  return (await withMcpOAuthLease(identity.storeKey, readState, signal, context)) === "authorized";
+}
+
 /** Reads stored OAuth credential presence without exposing values or creating state. */
 export async function readMcpOAuthCredentialsStatus(
   identity: McpOAuthIdentity,

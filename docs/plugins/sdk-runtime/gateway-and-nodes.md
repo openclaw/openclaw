@@ -119,7 +119,8 @@ use this bridge.
 - `listTools(serverName, { signal }?)` returns exact advertised tool names. It
   never calls a tool. A signed-out server returns an empty list; unavailable or
   shadowed declarations can throw. An empty list does not prove why a server
-  has no tools. This is not the agent's effective tool policy.
+  has no tools. The server's `toolFilter` limits what the agent sees, not what
+  this administrator method can list or call.
 - `callTool(serverName, toolName, args, { signal }?)` checks that the
   tool is in the server's live catalog and returns MCP content,
   `structuredContent` and `isError` as untrusted application data.

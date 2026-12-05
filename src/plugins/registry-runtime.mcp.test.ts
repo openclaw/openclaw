@@ -1,12 +1,18 @@
 import { expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import {
   startMcpHttpFixture,
   readMcpFixtureMessage,
   replyMcpFixtureResult,
 } from "../agents/agent-bundle-mcp-lifecycle.test-support.js";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
+import * as oauthStore from "../agents/mcp-oauth-store.js";
+import { resolveMcpOAuthAccessToken } from "../agents/mcp-oauth.js";
 import { withMcpOAuthTempHome } from "../agents/mcp-oauth.test-harness.js";
-import { saveMcpOAuthAccessTokenForTest } from "../agents/mcp-oauth.test-support.js";
+import {
+  seedMcpOAuthStoreForTest,
+  seedRefreshableMcpOAuthStoreForTest,
+} from "../agents/mcp-oauth.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindDirectGatewayRequest } from "../gateway/direct-request-authority.js";
 import {
@@ -87,7 +93,13 @@ it("lists only an owned signed-in server and dispatches only from its plugin's a
           response.writeHead(202).end();
       }
     });
-    const server = { url: fixture.url, transport: "streamable-http", auth: "oauth" } as const;
+    // A backend action can use its advertised tool even when agents should never see it.
+    const server = {
+      url: fixture.url,
+      transport: "streamable-http" as const,
+      auth: "oauth" as const,
+      toolFilter: { exclude: ["example_action"] },
+    };
     const plugin = { id: "fixture", rootDir: "/plugins/fixture", mcpServers: { service: server } };
     const other = { id: "other", rootDir: "/plugins/other", mcpServers: { neighbor: server } };
     const registry = createOwnershipRegistry(createPluginRuntime());
@@ -153,18 +165,56 @@ it("lists only an owned signed-in server and dispatches only from its plugin's a
           return respond.mock.calls.map(([ok, payload]) => ({ ok, payload }));
         });
       };
-      await expect(invoke("fixture.list")).resolves.toEqual([{ ok: true, payload: [] }]);
-      await expect(invoke("fixture.action")).rejects.toThrow(/not available/);
+      const identity = operatorMcpOAuthIdentity("service", fixture.url);
+      const tokens = { access_token: "synthetic-unusable", token_type: "Bearer" };
+      for (const store of [
+        undefined, // no sign-in
+        { tokens, tokenExpiresAt: Date.now() - 1000 },
+        { tokens, pendingAuthorizationChallenge: { requiresAuthorization: true as const } },
+        { tokens: { ...tokens, refresh_token: "synthetic-refresh" }, refreshClaim: "interrupted" },
+      ]) {
+        if (store) {
+          seedMcpOAuthStoreForTest(identity.storeKey, store);
+        }
+        await expect(invoke("fixture.list")).resolves.toEqual([{ ok: true, payload: [] }]);
+        await expect(invoke("fixture.action")).rejects.toThrow(/not available/);
+      }
       expect(list).not.toHaveBeenCalled();
-      await saveMcpOAuthAccessTokenForTest(
-        operatorMcpOAuthIdentity("service", fixture.url),
-        "synthetic-test-token",
-      );
+      expect(call).not.toHaveBeenCalled();
       await expect(invoke("fixture.listForeign")).rejects.toThrow(/no active shared OAuth/);
       await expect(invoke("fixture.readList")).rejects.toThrow(/administrator method/);
-      await expect(invoke("fixture.list")).resolves.toEqual([
-        { ok: true, payload: ["example_action"] },
-      ]);
+      seedRefreshableMcpOAuthStoreForTest(identity, "https://auth.example.test");
+      const exchanging = createDeferred();
+      const release = createDeferred();
+      const refresh = resolveMcpOAuthAccessToken({
+        identity,
+        fetchFn: async () => {
+          exchanging.resolve();
+          await release.promise;
+          return Response.json({
+            access_token: "synthetic-test-token",
+            token_type: "Bearer",
+            expires_in: 3600,
+          });
+        },
+      });
+      try {
+        await awaitGateBeforeSettlement(exchanging.promise, refresh, "refresh did not reach HTTP");
+        // Release the token response only after discovery actually reads the in-flight claim.
+        const readStatuses = oauthStore.readMcpOAuthStoreStatuses;
+        using reader = vi.spyOn(oauthStore, "readMcpOAuthStoreStatuses");
+        reader.mockImplementationOnce(async (...args) => {
+          const statuses = await readStatuses(...args);
+          release.resolve();
+          return statuses;
+        });
+        const inventory = await invoke("fixture.list");
+        expect(list).toHaveBeenCalledOnce();
+        expect(inventory).toEqual([{ ok: true, payload: ["example_action"] }]);
+      } finally {
+        release.resolve();
+        await refresh;
+      }
       // Forwarded dispatch inherits the very same authenticated client, not its socket frame.
       await expect(invoke("fixture.action", false)).rejects.toThrow();
       await expect(invoke("fixture.read")).rejects.toThrow();

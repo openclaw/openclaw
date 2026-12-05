@@ -110,7 +110,7 @@ function collectMissingChannelMetaFields(meta?: Partial<ChannelMeta> | null): st
 function adaptPluginGatewayMethodHandler(
   handler: Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1],
   mayDispatch: boolean,
-  adminMcpMethodOwner: WeakRef<PluginRecord> | undefined,
+  adminMcpMethodOwner: PluginRecord | undefined,
   captureCurrent: () => (() => boolean) | undefined,
 ): GatewayRequestHandler {
   return async (opts) => {
@@ -145,17 +145,17 @@ function adaptPluginGatewayMethodHandler(
               revalidate: parent ? () => parent.revalidate() : scope.revalidate,
               gatewayMethodDispatchAllowed: mayDispatch && scope.client != null,
               sessionResourceForFork: opts.sessionAccessAuthority,
-              adminMcpMethodOwner:
-                adminMcpMethodOwner &&
-                operator &&
-                !isSyntheticGatewayCaller(operator) &&
-                isDirectGatewayRequest(opts.req)
-                  ? adminMcpMethodOwner
-                  : undefined,
             },
             invoke,
             parent || operator
               ? {
+                  mcpMethodOwner:
+                    adminMcpMethodOwner &&
+                    operator &&
+                    !isSyntheticGatewayCaller(operator) &&
+                    isDirectGatewayRequest(opts.req)
+                      ? adminMcpMethodOwner
+                      : undefined,
                   personProfileId: operator
                     ? resolvePluginRequestPersonProfileId(operator)
                     : parent?.personProfileId,
@@ -225,7 +225,7 @@ export function createNetworkRegistrars(state: PluginRegistryState) {
       handler,
       canDispatchGatewayMethods(record),
       record.mcpServers && (normalizedScope.scope ?? "operator.admin") === "operator.admin"
-        ? new WeakRef(record)
+        ? record
         : undefined,
       () =>
         capturePluginLifecycleAuthority(getPluginRecordRegistry(registry, record), record, {

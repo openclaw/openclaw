@@ -5,7 +5,7 @@ import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-aut
 import { resolvePluginOwnedMcpConnection } from "./mcp-auth-status.js";
 import { getPluginRegistryGatewayOwner } from "./registry-lifecycle.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
-import { getPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
+import { getPluginMcpMethodRequest } from "./runtime/gateway-request-authority.js";
 import { getPluginRuntimeLoadContext } from "./runtime/load-context.js";
 import type { PluginRuntime } from "./runtime/types.js";
 
@@ -23,25 +23,17 @@ export function createPluginOwnedMcpRuntime(
       assertCurrent: () => void,
     ) => Promise<T> | T,
   ): Promise<T> => {
-    const scope = getPluginRuntimeGatewayRequestScope();
-    const authority = scope?.readRequestAuthority?.(scope.client);
-    if (
-      !scope?.context ||
-      scope.adminMcpMethodOwner?.deref() !== record ||
-      !authority?.scopes.includes("operator.admin")
-    ) {
-      throw new Error("MCP tools require this plugin's authenticated administrator method.");
-    }
+    const authority = getPluginMcpMethodRequest(record);
     const signal =
-      scope.signal && callerSignal
-        ? AbortSignal.any([scope.signal, callerSignal])
-        : (callerSignal ?? scope.signal);
+      authority.signal && callerSignal
+        ? AbortSignal.any([authority.signal, callerSignal])
+        : (callerSignal ?? authority.signal);
     const assertCurrent = () => {
       signal?.throwIfAborted();
       authority.assertCurrent();
     };
     assertCurrent();
-    const config = scope.context.getRuntimeConfig();
+    const { config } = authority;
     const registry = currentRegistry();
     // Only the Gateway's complete publication can settle name collisions.
     const metadata = getPluginRuntimeLoadContext(
@@ -54,17 +46,18 @@ export function createPluginOwnedMcpRuntime(
     if (!connection) {
       throw new Error("This plugin has no active shared OAuth MCP server with that name.");
     }
-    const { readMcpOAuthCredentialsStatuses } = await import("../agents/mcp-oauth.js");
-    const [auth] = await readMcpOAuthCredentialsStatuses([connection.identity]);
+    const { hasSettledMcpOAuthAuthorization } = await import("../agents/mcp-oauth.js");
+    const authorized = await hasSettledMcpOAuthAuthorization(connection.identity, signal);
     assertCurrent();
-    if (auth?.state !== "authorized") {
+    if (!authorized) {
       return await run(undefined, [], assertCurrent);
     }
     const { createSessionMcpRuntime } = await import("../agents/agent-bundle-mcp-runtime.js");
     const runtime = createSessionMcpRuntime({
       sessionId: `plugin-mcp:${record.id}`,
       workspaceDir: metadata.workspaceDir ?? "",
-      cfg: { mcp: { servers: { [serverName]: connection.server } } },
+      // toolFilter limits the agent inventory, not a directly admitted plugin backend action.
+      cfg: { mcp: { servers: { [serverName]: { ...connection.server, toolFilter: undefined } } } },
       manifestRegistry: { plugins: [] },
     });
     try {

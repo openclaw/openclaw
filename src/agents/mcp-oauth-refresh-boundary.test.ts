@@ -10,38 +10,19 @@ import * as leaseAcquisition from "../state/openclaw-state-lease-acquisition.js"
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { readMcpOAuthStore } from "./mcp-oauth-store.js";
 import * as oauthStore from "./mcp-oauth-store.js";
-import { readMcpOAuthCredentialsStatus, resolveMcpOAuthAccessToken } from "./mcp-oauth.js";
-import { seedMcpOAuthStoreForTest } from "./mcp-oauth.test-support.js";
+import {
+  hasSettledMcpOAuthAuthorization,
+  readMcpOAuthCredentialsStatus,
+  resolveMcpOAuthAccessToken,
+} from "./mcp-oauth.js";
+import { seedRefreshableMcpOAuthStoreForTest } from "./mcp-oauth.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const identity = operatorMcpOAuthIdentity("Refresh fixture", "https://mcp.example.test/mcp");
 const issuer = "https://auth.example.test";
 const endpoint = issuer + "/token";
-function seed(tokenExpiresAt = Date.now() - 1000) {
-  seedMcpOAuthStoreForTest(identity.storeKey, {
-    authorizationId: "synthetic-authorization",
-    clientInformation: { client_id: "synthetic-client", issuer },
-    tokens: {
-      access_token: "synthetic-old-access",
-      refresh_token: "synthetic-old-refresh",
-      token_type: "Bearer",
-      issuer,
-    },
-    tokenExpiresAt,
-    tokensAuthorizationServerUrl: issuer,
-    discoveryState: {
-      authorizationServerUrl: issuer,
-      authorizationServerMetadata: {
-        issuer,
-        authorization_endpoint: issuer + "/authorize",
-        token_endpoint: endpoint,
-        response_types_supported: ["code"],
-        code_challenge_methods_supported: ["S256"],
-        token_endpoint_auth_methods_supported: ["none"],
-      },
-      resourceMetadata: { resource: identity.serverUrl, authorization_servers: [issuer] },
-    },
-  });
+function seed(tokenExpiresAt?: number) {
+  seedRefreshableMcpOAuthStoreForTest(identity, issuer, tokenExpiresAt);
 }
 function tokens(rotates = true) {
   return Response.json({
@@ -290,29 +271,35 @@ describe("real MCP SDK token HTTP and durable owner", () => {
     expect((await read()).tokens?.refresh_token).toBe("synthetic-new-refresh");
   });
 
-  it("rejects a caller cancelled while another caller holds the lease", async () => {
-    seed();
-    await using held = heldRefresh();
-    const { fetchFn, first: holder, entered, release } = held;
-    await entered();
-    // The waiter first checks for a reusable token without the lease; cancel once it waits.
-    const waiting = createDeferred();
-    const acquire = leaseAcquisition.acquireOpenClawStateLease;
-    using acquisition = vi
-      .spyOn(leaseAcquisition, "acquireOpenClawStateLease")
-      .mockImplementation((params) => {
-        waiting.resolve();
-        return acquire(params);
-      });
-    const controller = new AbortController();
-    const waiter = refresh(fetchFn, { signal: controller.signal });
-    await waiting.promise;
-    acquisition.mockRestore();
-    controller.abort();
-    // Rejects while the holder still owns the lease.
-    await expect(waiter).rejects.toMatchObject({ code: "OPENCLAW_STATE_LEASE_ABORTED" });
-    release();
-    await expect(holder).resolves.toBe("synthetic-new-access");
-    expect(fetchFn).toHaveBeenCalledTimes(1);
-  });
+  it.each(["token", "readiness"] as const)(
+    "cancels a %s request while another caller holds the lease",
+    async (request) => {
+      seed();
+      await using held = heldRefresh();
+      const { fetchFn, first: holder, entered, release } = held;
+      await entered();
+      // Cancel only after the request has reached lease acquisition.
+      const waiting = createDeferred();
+      const acquire = leaseAcquisition.acquireOpenClawStateLease;
+      using acquisition = vi
+        .spyOn(leaseAcquisition, "acquireOpenClawStateLease")
+        .mockImplementation((params) => {
+          waiting.resolve();
+          return acquire(params);
+        });
+      const controller = new AbortController();
+      const waiter =
+        request === "token"
+          ? refresh(fetchFn, { signal: controller.signal })
+          : hasSettledMcpOAuthAuthorization(identity, controller.signal);
+      await awaitGateBeforeSettlement(waiting.promise, waiter, "request did not wait for refresh");
+      acquisition.mockRestore();
+      controller.abort();
+      // Rejects while the holder still owns the lease.
+      await expect(waiter).rejects.toMatchObject({ code: "OPENCLAW_STATE_LEASE_ABORTED" });
+      release();
+      await expect(holder).resolves.toBe("synthetic-new-access");
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    },
+  );
 });
