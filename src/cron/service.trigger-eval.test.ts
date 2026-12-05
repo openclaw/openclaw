@@ -494,13 +494,13 @@ describe("cron trigger evaluation", () => {
     expect(h.events[1]?.job?.state.nextRunAtMs).toBe(persisted?.state.nextRunAtMs);
   });
 
-  it("disarms after success when only the polling interval changed during the payload", async () => {
+  it("disarms after success when the interval and display name change during the run", async () => {
     const pending = await pendingWatcher({ schedule: { kind: "every", everyMs: 30_000 } });
     const schedule = { kind: "every", everyMs: 45_000 } as const;
     const current = pending.h.cron.getJob(pending.jobId)!;
     const updated = await pending.h.cron.update(
       pending.jobId,
-      { enabled: true, delivery: { mode: "none" }, schedule },
+      { enabled: true, delivery: { mode: "none" }, schedule, displayName: "Build ready" },
       {
         operatorSource: {
           version: 1,
@@ -520,6 +520,7 @@ describe("cron trigger evaluation", () => {
     expect(updated.operatorSource?.source.sourceRunId).toBe("browser-save");
     await finishWatcherRun({ ...pending, recover: false });
     const job = pending.h.cron.getJob(pending.jobId);
+    expect(job?.displayName).toBe("Build ready");
     expect(job?.enabled).toBe(false);
     expect(job?.state.nextRunAtMs).toBeUndefined();
   });

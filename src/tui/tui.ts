@@ -1096,6 +1096,19 @@ async function runTuiUnlocked(
     },
   };
 
+  function showEditor(next: CustomEditor) {
+    if (editor === next) {
+      return;
+    }
+    root.removeChild(editor);
+    editor = next;
+    bindEditor();
+    root.addChild(editor);
+    if (!tui.hasOverlay()) {
+      tui.setFocus(editor);
+    }
+  }
+
   const initialSessionAgentId = initialSessionInput ? state.currentAgentId : null;
   const sessionActions = createSessionActions({
     client,
@@ -1118,16 +1131,14 @@ async function runTuiUnlocked(
     switchEditor: (next): void => {
       // Flush Enter against its original chat before changing the send target.
       submitBurst.flush();
-      sessionEditors.set(editorKey(currentAgentId, currentSessionKey), editor);
-      root.removeChild(editor);
-      const nextKey = editorKey(next.agentId, next.key);
-      editor = sessionEditors.get(nextKey) ?? new CustomEditor(tui, editorTheme);
-      sessionEditors.delete(nextKey);
-      bindEditor();
-      root.addChild(editor);
-      if (!tui.hasOverlay()) {
-        tui.setFocus(editor);
+      const outgoing = editorKey(currentAgentId, currentSessionKey);
+      // /new parks the original editor before creation so later input cannot enter its undo stack.
+      if (!sessionEditors.has(outgoing)) {
+        sessionEditors.set(outgoing, editor);
       }
+      const nextKey = editorKey(next.agentId, next.key);
+      showEditor(sessionEditors.get(nextKey) ?? new CustomEditor(tui, editorTheme));
+      sessionEditors.delete(nextKey);
     },
     onSessionSelection: () => {
       sessionRestore.supersede();
@@ -1318,6 +1329,28 @@ async function runTuiUnlocked(
     applySessionMutationResult,
     loadHistory,
     setSession,
+    beginNewSessionDraft: () => {
+      const agent = currentAgentId;
+      const source = editorKey(agent, currentSessionKey);
+      const previous = editor;
+      const draft = new CustomEditor(tui, editorTheme);
+      sessionEditors.set(source, previous);
+      showEditor(draft);
+      applyAutocompleteProvider();
+      return (createdKey) => {
+        if (createdKey) {
+          sessionEditors.set(editorKey(agent, createdKey), draft);
+          return;
+        }
+        // No new chat owns this input. Keep it available with the original command history.
+        if (editor === draft) {
+          submitBurst.flush();
+          sessionEditors.delete(source);
+          showEditor(previous);
+        }
+        previous.insertTextAtCursor(draft.getExpandedText());
+      };
+    },
     refreshAgents,
     abortActive,
     setActivityStatus,
@@ -1507,7 +1540,7 @@ async function runTuiUnlocked(
       }
       for (const initialize of [
         refreshAgents,
-        () => sessionRestore.restore(connectedGeneration),
+        () => sessionRestore.restore(connectedGeneration, sessionActions.applySessionSelection),
         () => {
           updateHeader();
           updateFooter();

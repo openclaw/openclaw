@@ -36,6 +36,8 @@ type PluginToolMeta = {
   workspaceAccess?: boolean | "execute";
   replaySafe?: boolean;
   sideEffecting?: boolean;
+  /** Position in the manifest's `contracts.tools` for a tool marked `loading: "always"`. */
+  alwaysLoadedRank?: number;
   trustedLocalMedia?: boolean;
   /** Node-claimed plugin ids can match denies, but cannot grant plugin-scoped access. */
   ownerUnverified?: true;

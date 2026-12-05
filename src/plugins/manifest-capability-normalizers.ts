@@ -432,6 +432,9 @@ export function normalizePluginToolMetadata(
       ...(profiles.length > 0 ? { profiles } : {}),
       ...(rawMetadata.replaySafe === true ? { replaySafe: true } : {}),
       ...(rawMetadata.sideEffecting === true ? { sideEffecting: true } : {}),
+      ...(rawMetadata.loading === "always" || rawMetadata.loading === "deferred"
+        ? { loading: rawMetadata.loading }
+        : {}),
       ...(policyOperations?.length ? { policyOperations } : {}),
       ...(readOnlyActions ? { readOnlyActions } : {}),
     } satisfies PluginManifestToolMetadata;

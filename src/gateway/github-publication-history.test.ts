@@ -40,6 +40,7 @@ async function historyFixture() {
   const fallback = mocks.runCommand.getMockImplementation()!;
   const calls: string[][] = [];
   let published = false;
+  let pushStatus = "";
   const pr = {
     url,
     userId: 42,
@@ -70,6 +71,7 @@ async function historyFixture() {
         const result = await workspace.local(
           argv.map((arg, i) => (i === remoteIndex ? remote : arg)),
         );
+        pushStatus = result.stdout.toString("utf8");
         if (published && result.code === 0) {
           pr.headSha = await remoteHead();
         }
@@ -151,6 +153,9 @@ async function historyFixture() {
     state,
     remote,
     remoteHead,
+    get pushStatus() {
+      return pushStatus;
+    },
     commit,
     publishMessage,
     commitFacts: async () => ({
@@ -480,6 +485,25 @@ describe("GitHub publication branch history", () => {
       expect(f.calls.some((args) => args.includes("POST"))).toBe(false);
     },
   );
+
+  it("explains when the remote cannot lock the branch for a fast-forward update", async () => {
+    await f.published("initial");
+    const before = await f.remoteHead();
+    await f.write("update\n");
+    const lock = path.join(f.remote, "refs", "heads", `${BRANCH}.lock`);
+    await fs.writeFile(lock, "");
+    const receipt = await f.publish("locked-ref");
+    const reason = /\[remote rejected\] \(([^)]+)\)/u.exec(f.pushStatus)?.[1];
+    expect(reason).toBeTruthy();
+    expect(await f.remoteHead()).toBe(before);
+    expect(receipt).toMatchObject({
+      code: "push_rejected",
+      nextAction: expect.stringContaining(reason!),
+    });
+    expect(JSON.stringify(receipt)).not.toContain(lock);
+    await fs.unlink(lock);
+    await f.published("lock-released");
+  });
 
   it("reports the HTTP status of a failed fast-forward push without exposing transport output", async () => {
     await f.published("initial");
