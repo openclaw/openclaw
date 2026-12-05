@@ -106,7 +106,7 @@ flow:
             expr: "`node ${JSON.stringify(helperFile)} ${JSON.stringify(childCompletionToken)}`"
         - set: childTerminalReply
           value:
-            expr: "`${childCompletionToken} REQUESTER_ACTION: Call exec exactly once with this command: ${execCommand} Then reply with exactly the command's trimmed stdout.`"
+            expr: "`${childCompletionToken} If using Code Mode, return the whole shell exec result; its aggregated field contains the command output. REQUESTER_ACTION: Call exec exactly once with this command: ${execCommand} Then reply with exactly the command's trimmed stdout.`"
         - call: fs.writeFile
           args:
             - ref: helperPath
