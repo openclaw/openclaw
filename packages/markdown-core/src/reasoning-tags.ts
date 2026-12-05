@@ -164,56 +164,50 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
       reduceSafePrefix(emitted, limit, limit, output);
       return;
     }
-    if (
-      nonFinalFullParses > 0 &&
-      heldBacktickStart !== undefined &&
-      holdStart !== undefined &&
-      holdStart <= heldBacktickStart
-    ) {
-      holdStart = undefined;
-    }
-    if (holdStart !== undefined || emitted >= limit) {
-      return;
-    }
-    // Reuse the incoming chunk so emitted slices do not retain each growing
-    // flattened source prefix through the caller's accumulated output.
-    const appendedStart = source.length - (appended?.length ?? 0);
-    const useAppended = appended !== undefined && emitted >= appendedStart;
-    const scanSource = useAppended ? appended : source;
-    const scanOffset = useAppended ? appendedStart : 0;
-    while (emitted < limit && holdStart === undefined) {
-      let special = -1;
-      for (let index = emitted; index < limit; index += 1) {
-        const char = scanSource.charAt(index - scanOffset);
-        if (char === "<" || (char === "`" && heldBacktickStart === undefined)) {
-          special = index;
-          break;
-        }
-      }
-      const end = special === -1 ? limit : special;
-      if (special !== -1 && source.charAt(special) === "`") {
-        heldBacktickStart = special;
-        // Once the bounded ownership parse is spent, retain the delimiter for a
-        // future tag. Markdown cannot change the lane of intervening plain text.
-        if (nonFinalFullParses > 0) {
-          continue;
-        }
-        holdStart = emitted;
+    if (holdStart !== undefined) {
+      if (
+        nonFinalFullParses === 0 ||
+        heldBacktickStart === undefined ||
+        holdStart > heldBacktickStart
+      ) {
         return;
       }
-      const text = scanSource.slice(emitted - scanOffset, end - scanOffset);
+      holdStart = undefined;
+    }
+    // Prefer the incoming chunk so returned text does not retain each growing source prefix.
+    const start = emitted;
+    const appendedStart = source.length - (appended?.length ?? 0);
+    const scanText =
+      appended !== undefined && start >= appendedStart
+        ? appended.slice(start - appendedStart, limit - appendedStart)
+        : source.slice(start, limit);
+    while (emitted < limit && holdStart === undefined) {
+      const offset = emitted - start;
+      const tag = scanText.indexOf("<", offset);
+      const special = tag === -1 ? limit : start + tag;
+      const text = scanText.slice(offset, special - start);
+      if (heldBacktickStart === undefined) {
+        const tick = text.indexOf("`");
+        if (tick !== -1) {
+          heldBacktickStart = emitted + tick;
+          // A later tag may need Markdown ownership; ordinary text cannot change lanes.
+          if (nonFinalFullParses === 0) {
+            holdStart = emitted;
+            return;
+          }
+        }
+      }
       if (text) {
         merge(output, [{ kind: "text", text }]);
         if (text.trim()) {
           reduction.visibleEver = true;
         }
-        emitted = end;
+        emitted = special;
       }
-      if (special === -1) {
+      if (tag === -1) {
         return;
       }
-      const tail = source.slice(special, limit);
-      const parsed = parseReasoningTagAt(tail, 0, false);
+      const parsed = parseReasoningTagAt(scanText, tag, false);
       if (parsed.kind === "invalid") {
         merge(output, [{ kind: "text", text: "<" }]);
         reduction.visibleEver = true;
