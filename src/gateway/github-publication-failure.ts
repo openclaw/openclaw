@@ -175,6 +175,10 @@ export function gitHubPublicationPushFailure(
   } else if (rejection === "pre-receive hook declined" || rejection === "hook declined") {
     nextAction =
       "The remote hook rejected the push. Check the repository’s push requirements before publishing again.";
+  } else if (rejection === "failed to update ref") {
+    nextAction = /^remote: error: [^\r\n]*\bcannot lock ref /mu.test(stderr)
+      ? "The remote could not lock the branch to update it. Start a new publication; if it still fails, ask the repository administrator to inspect the branch lock."
+      : "The remote could not update the branch. If it persists, ask the repository administrator to inspect the failed branch update.";
   } else if (
     rejection === "non-fast-forward" ||
     rejection === "fetch first" ||

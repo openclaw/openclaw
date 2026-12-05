@@ -481,6 +481,23 @@ describe("GitHub publication branch history", () => {
     },
   );
 
+  it("explains when the remote cannot lock the branch for a fast-forward update", async () => {
+    await f.published("initial");
+    const before = await f.remoteHead();
+    await f.write("update\n");
+    const lock = path.join(f.remote, "refs", "heads", `${BRANCH}.lock`);
+    await fs.writeFile(lock, "");
+    const receipt = await f.publish("locked-ref");
+    expect(await f.remoteHead()).toBe(before);
+    expect(receipt).toMatchObject({
+      code: "push_rejected",
+      nextAction: expect.stringContaining("could not lock the branch"),
+    });
+    expect(JSON.stringify(receipt)).not.toContain(lock);
+    await fs.unlink(lock);
+    await f.published("lock-released");
+  });
+
   it("reports the HTTP status of a failed fast-forward push without exposing transport output", async () => {
     await f.published("initial");
     const before = await f.remoteHead();
