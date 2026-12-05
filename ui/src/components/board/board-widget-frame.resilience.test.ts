@@ -174,6 +174,9 @@ it("keeps a stalled inner document mounted, offers retry, and accepts only the c
   expect(frame.style.opacity).toBe("0");
   expect(root.querySelector("iframe")).toBe(frame);
   expect(root.querySelector('[role="alert"]')).toBeNull();
+  expect(root.querySelector('[role="status"]')?.textContent).toContain(
+    "Couldn’t load this widget.",
+  );
   const retry = root.querySelector<HTMLButtonElement>('[role="status"] button');
   expect(retry?.textContent).toContain("Retry");
   retry!.click();

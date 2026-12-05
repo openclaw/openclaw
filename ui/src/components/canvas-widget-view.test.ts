@@ -772,6 +772,8 @@ describe("Canvas widget view", () => {
   it("does not wake the agent for offline or resource-download errors", async () => {
     const { view, frame } = await loaded("cv_network_error");
     message(frame, { type: "openclaw:widget-runtime-error", message: "Failed to fetch" });
+    await settle(view);
+    expect(notice(view)).toContain("Couldn’t load this widget.");
     connection(view, "reconnecting");
     message(frame, { type: "openclaw:widget-runtime-error", message: "d3 is not defined" });
     await settle(view);
