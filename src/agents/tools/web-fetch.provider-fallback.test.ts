@@ -400,6 +400,7 @@ describe("web_fetch", () => {
 
   it.each([
     ["download", "application/pdf", "%PDF-1.6"],
+    ["report.csv", "application/vnd.ms-excel", "\x09\x04\x06\x00"],
     ["report.docx?download=1", "application/octet-stream", "PK\x03\x04"],
     [
       "asset-id",
@@ -651,6 +652,17 @@ describe("web_fetch", () => {
       vi.spyOn(webGuardedFetch, "fetchWithWebToolsNetworkGuard").mockImplementation(
         fetchWithWebToolsNetworkGuardMock,
       );
+    });
+
+    it("returns CSV rows when the server labels the download as Excel", async () => {
+      const csv = "region,revenue\nNorth,42";
+      mockHttpResponse(csv, {
+        headers: {
+          "content-type": "application/vnd.ms-excel",
+          "content-disposition": 'attachment; filename="report.csv"',
+        },
+      });
+      expect((await fetchContract("download")).text).toContain(csv);
     });
 
     it("preserves literal HTML text in HTTP failure diagnostics", async () => {

@@ -154,6 +154,14 @@ it("loads and inspects a chain with a large CA bundle and configured symlinks", 
   expect(exec).not.toHaveBeenCalled();
 });
 
+it("rejects a server chain whose issuer matches but whose signature does not", async () => {
+  const der = new X509Certificate(CERT_PEM).raw;
+  const last = der.length - 1;
+  der.writeUInt8(der.readUInt8(last) ^ 1, last);
+  const config = await createConfig(`${new X509Certificate(der).toString()}\n${CERT_PEM}`);
+  expect((await loadTls(config)).enabled).toBe(false);
+});
+
 it("preserves a valid CA certificate with a leading UTF-8 BOM", async () => {
   const config = await createConfig(CERT_PEM);
   const caPath = path.join(path.dirname(config.certPath), "ca.pem");

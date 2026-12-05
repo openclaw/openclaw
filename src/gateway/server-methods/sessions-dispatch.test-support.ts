@@ -174,6 +174,7 @@ type DispatchSessionEntry = Pick<
   | "modelOverride"
   | "permissionMode"
   | "sessionRoot"
+  | "sandbox"
 >;
 
 export function makeSessionTarget(entry?: DispatchSessionEntry) {
