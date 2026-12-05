@@ -114,7 +114,7 @@ import {
   ensureCodexSandboxExecServerEnvironment,
   releaseCodexSandboxExecServerEnvironment,
 } from "./sandbox-exec-server.js";
-import { createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
+import { createClient, createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
 import {
   createCodexTestBindingStore,
   resetCodexTestBindingStore,
@@ -784,7 +784,11 @@ describe("runCodexAppServerAttempt", () => {
         }
         throw new Error("unexpected method: " + method);
       });
-      const client = { ...(execServer ? mockClientRuntimeMethods() : {}), request };
+      const client = {
+        ...createClient(),
+        ...(execServer ? mockClientRuntimeMethods() : {}),
+        request,
+      };
       try {
         if (execServer) {
           params.config = {
@@ -872,6 +876,7 @@ describe("runCodexAppServerAttempt", () => {
         if (execServer) {
           await releaseCodexSandboxExecServerEnvironment(sandbox as never);
         }
+        client.close();
       }
     },
   );
