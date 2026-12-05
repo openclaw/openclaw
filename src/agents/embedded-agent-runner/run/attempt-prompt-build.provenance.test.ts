@@ -232,9 +232,10 @@ describe("prompt-build hook context input provenance", () => {
         sourceTool: "sessions_send",
       } as const;
       const prompt = annotateInterSessionPromptText("Reply with RECEIVED.", provenance);
-      const { attempt, assembly } = await assembleWithCapturedHookCtx({
+      const { attempt, assembly, prompts } = await assembleWithCapturedHookCtx({
         attempt: { prompt, transcriptPrompt: prompt, inputProvenance: provenance },
       });
+      expect(prompts).toEqual(["Reply with RECEIVED."]);
       const context = await prepareEmbeddedAttemptPromptContext({
         sessionVersion,
         attempt,
