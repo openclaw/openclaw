@@ -165,6 +165,20 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     },
   );
 
+  it("tells the requester not to repeat an update it already delivered", async () => {
+    await runFlow({
+      callGateway: callGatewayMock,
+      targetAgentId: "worker",
+      targetSessionKey: "agent:worker:main",
+      requesterSessionKey: "agent:main:main",
+      reply: visibleReply("Notice sent"),
+    });
+
+    expect(deliveredStep().extraSystemPrompt).toContain(
+      "If it only confirms or rewords that, send nothing (NO_REPLY)",
+    );
+  });
+
   it("passes threadId through to gateway send for Telegram forum topics", async () => {
     await runFlow({
       ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),
