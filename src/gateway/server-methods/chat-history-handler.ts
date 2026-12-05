@@ -46,7 +46,6 @@ import {
 import { resolveClaudeCliHistoryBinding } from "../cli-session-history.claude.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
-import { serializeGatewayFrame } from "../serialized-json.js";
 import { readPreparedGatewayModelMetadata } from "../server-model-catalog-view.js";
 import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
 import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
@@ -204,12 +203,6 @@ export async function handleChatHistoryRequest({
     // Bound default responses independently of recovery lookahead and explicit back-scroll budgets.
     const maxHistoryBytes = Math.min(maxBytes ?? Infinity, getMaxChatHistoryMessagesBytes());
     const maxResponseBytes = Math.min(maxBytes ?? 512 * 1024, maxHistoryBytes);
-    const compactWireLimit =
-      maxBytes === 64 * 1024 && isControlUiClient(client?.connect.client) ? maxBytes : undefined;
-    // The transcript budget excludes session facts, queue receipts and the response envelope.
-    const responseContentBytes = compactWireLimit
-      ? Math.min(maxResponseBytes, compactWireLimit - 24 * 1024)
-      : maxResponseBytes;
     const effectiveMaxChars = resolveEffectiveChatHistoryMaxChars(maxChars);
     const projectMentions = createChannelMentionProjector(context, client, canonicalKey);
     // Internal adapters may inspect message objects before responding.
@@ -256,7 +249,7 @@ export async function handleChatHistoryRequest({
       agentId: sessionAgentId,
       defaultAgentId: compatibilityOwnerAgentId,
     });
-    const initialPage = await readPage(responseContentBytes);
+    const initialPage = await readPage(maxResponseBytes);
     if (!initialPage) {
       return;
     }
@@ -317,25 +310,7 @@ export async function handleChatHistoryRequest({
       };
     };
     const respondHistory = (payload: Parameters<typeof presentHistory>[0]) => {
-      const projected = presentHistory(payload);
-      if (compactWireLimit !== undefined) {
-        const frame = serializeGatewayFrame({
-          type: "res",
-          id: req.id,
-          ok: true,
-          payload: projected,
-        });
-        const bytes = typeof frame === "string" ? Buffer.byteLength(frame) : frame.byteLength;
-        if (bytes > compactWireLimit) {
-          respond(
-            false,
-            undefined,
-            errorShape(ErrorCodes.UNAVAILABLE, "Chat history exceeds the compact response budget"),
-          );
-          return;
-        }
-      }
-      respond(true, projected);
+      respond(true, presentHistory(payload));
     };
     const readActiveRun = (read: SessionRowReadView) =>
       resolveVisibleActiveSessionRunState({
@@ -502,7 +477,7 @@ export async function handleChatHistoryRequest({
                 includePluginSteering: controlUi,
                 agentId: sessionAgentId,
                 cursor: deltaCursor,
-                maxBytes: responseContentBytes,
+                maxBytes: maxResponseBytes,
                 scope,
                 sessionKey: canonicalKey,
                 sessionSnapshot,
@@ -564,7 +539,7 @@ export async function handleChatHistoryRequest({
               messages: delta.messages,
               messagesBytes: delta.messagesBytes,
               encodeSnapshot: encodeResponse,
-              maxBytes: responseContentBytes - delta.activityBytes,
+              maxBytes: maxResponseBytes - delta.activityBytes,
             });
             const payload = {
               kind: "delta",
@@ -591,15 +566,15 @@ export async function handleChatHistoryRequest({
         messages,
         messagesBytes,
         encodeSnapshot: encodeResponse,
-        maxBytes: responseContentBytes,
+        maxBytes: maxResponseBytes,
         preambleSource,
         onPreambleBudgetMiss: (bytes, source) => {
           if (
             !messageId &&
             !offset &&
             isCurrentSession &&
-            responseHistoryBytes === responseContentBytes &&
-            bytes + 2 <= responseContentBytes
+            responseHistoryBytes === maxResponseBytes &&
+            bytes + 2 <= maxResponseBytes
           ) {
             preambleReserve = bytes;
             preambleSource = source;
@@ -663,7 +638,7 @@ export async function handleChatHistoryRequest({
     if (preambleReserve) {
       // Only a verified prefix that cannot fit beside the normal newest page earns a smaller
       // page. The same reader owns its back-scroll cursors; resolve the run and row again.
-      const page = await readPage(responseContentBytes - preambleReserve);
+      const page = await readPage(maxResponseBytes - preambleReserve);
       if (!page) {
         return;
       }
