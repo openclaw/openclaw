@@ -461,7 +461,7 @@ describe("shared worktree receipt observation", () => {
     vi.spyOn(publicationSource, "bindGitHubPublicationSource").mockImplementationOnce((...args) => {
       const bound = bind(...args);
       bumpAgentRunIndexVersion();
-      bumpAgentRunIndexVersion("publication-refresh", session);
+      bumpAgentRunIndexVersion(session);
       publishSubagentRunChanges();
       return bound;
     });
