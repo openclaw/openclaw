@@ -1262,42 +1262,55 @@ const configs: UserConfig[] = [
           entry,
           outDir: `dist/${surface}`,
           deps: unifiedDeps,
-          ...(retention && {
-            outputOptions: { codeSplitting: false },
-            plugins: [
-              {
-                name: "openclaw:retained-state-chunks",
-                generateBundle(_options, bundle) {
-                  // Rolldown can retain a disconnected dynamic cycle even with splitting off.
-                  // Keep every facade (including emitted URL targets) and its dependencies.
-                  const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
-                  const live = new Set(
-                    chunks
-                      .filter(
-                        (chunk) => chunk.isEntry || chunk.isDynamicEntry || chunk.facadeModuleId,
-                      )
-                      .map((chunk) => chunk.fileName),
-                  );
-                  for (const name of live) {
-                    const chunk = bundle[name];
-                    if (chunk?.type === "chunk") {
-                      for (const dep of [...chunk.imports, ...chunk.dynamicImports]) {
-                        live.add(dep);
-                      }
-                    }
-                  }
-                  for (const chunk of chunks) {
-                    if (!live.has(chunk.fileName)) {
-                      delete bundle[chunk.fileName];
-                      if (chunk.sourcemapFileName) {
-                        delete bundle[chunk.sourcemapFileName];
-                      }
-                    }
-                  }
+          ...(!retention && {
+            // The legacy plan adapter only defines functions. Do not retain its unused
+            // re-export or the dynamic state migration graph in config-only bundles.
+            treeshake: {
+              moduleSideEffects: [
+                {
+                  test: /[\\/]src[\\/]plugin-sdk[\\/]doctor-migration-plan-adapter\.ts$/u,
+                  sideEffects: false,
                 },
-              } satisfies TsdownPlugin,
-            ],
+              ],
+            },
           }),
+          ...(retention && { outputOptions: { codeSplitting: false } }),
+          plugins: [
+            {
+              name: "openclaw:retained-doctor-chunks",
+              generateBundle(_options, bundle) {
+                // Rolldown emits disconnected dynamic cycles after tree-shaking. Config-only
+                // entrypoints keep their reachable graph, not abandoned migration chunks.
+                // State retention preserves its existing facade and URL-target contract.
+                const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
+                const live = new Set(
+                  chunks
+                    .filter(
+                      (chunk) =>
+                        chunk.isEntry ||
+                        (retention && (chunk.isDynamicEntry || chunk.facadeModuleId)),
+                    )
+                    .map((chunk) => chunk.fileName),
+                );
+                for (const name of live) {
+                  const chunk = bundle[name];
+                  if (chunk?.type === "chunk") {
+                    for (const dep of [...chunk.imports, ...chunk.dynamicImports]) {
+                      live.add(dep);
+                    }
+                  }
+                }
+                for (const chunk of chunks) {
+                  if (!live.has(chunk.fileName)) {
+                    delete bundle[chunk.fileName];
+                    if (chunk.sourcemapFileName) {
+                      delete bundle[chunk.sourcemapFileName];
+                    }
+                  }
+                }
+              },
+            } satisfies TsdownPlugin,
+          ],
         },
         false,
       ),
