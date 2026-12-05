@@ -17,8 +17,7 @@ const enChatToolLabels = {
       agentsTimedOut: "{names} timed out",
       agentsFailed: "{names} failed",
       agentsStopped: "{names} stopped",
-      agentsTrackingInterrupted:
-        "Tracking stopped before OpenClaw could confirm a result for {names}",
+      agentsTrackingInterrupted: "Tracking stopped; result unconfirmed for {names}",
       completionAgent: "An agent",
       completionAgents: "{count} agents",
       summary: "Summary",
