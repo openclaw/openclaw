@@ -2244,6 +2244,7 @@ div.shell.shell--onboarding {
 
 /* Automations section: New automation and Run history, then grouped rows with a byline. */
 .sidebar-automations,
+.sidebar-portals,
 .sidebar-view-loading__rows {
   display: flex;
   flex-direction: column;
@@ -2285,6 +2286,8 @@ div.shell.shell--onboarding {
   padding-block: var(--sidebar-automations-row-pad);
 }
 
+.sidebar-portals__name,
+.sidebar-portals__byline,
 .sidebar-automations__name,
 .sidebar-automations__byline {
   overflow: hidden;
@@ -2301,6 +2304,30 @@ div.shell.shell--onboarding {
 }
 
 .sidebar-automations__byline {
+  color: color-mix(in srgb, var(--muted) 80%, transparent);
+  font-size: var(--control-ui-text-sm);
+  line-height: calc(16px * var(--control-ui-text-scale));
+}
+
+.sidebar-portals__row {
+  align-items: center;
+  gap: 8px;
+  height: auto;
+  padding: 6px 8px 6px calc(var(--sidebar-inset) + 2px);
+}
+.sidebar-portals__copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.sidebar-portals__name {
+  color: var(--text);
+  font-size: calc(13px * var(--control-ui-text-scale));
+  line-height: calc(18px * var(--control-ui-text-scale));
+}
+.sidebar-portals__byline {
   color: color-mix(in srgb, var(--muted) 80%, transparent);
   font-size: var(--control-ui-text-sm);
   line-height: calc(16px * var(--control-ui-text-scale));

@@ -10,8 +10,9 @@ import {
   latest,
   onCleanup,
   onSettled,
+  useContext,
 } from "solid-js";
-import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
+import { ShellLayoutBoundary, ShellLayoutProvider } from "../../app/shell-layout-traits-solid.tsx";
 import type { PortalPanelToggleDetail } from "../../components/panel-toggle-contract.ts";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
@@ -22,6 +23,7 @@ import { PanelEmptyState } from "../../components/solid/panel-empty-state.tsx";
 import { registerPortalsEnglish } from "../../i18n/locales/en-portals.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { registerPortalsSidebarSource } from "../../lib/portals-sidebar-source.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
@@ -42,6 +44,7 @@ const owners = new WeakMap<HTMLElement, PortalsModel>();
 
 function PortalsPageContent(props: PortalsPageProps, host: PortalsPageElement) {
   const model = createPortals(useApplication(), () => host);
+  onSettled(() => (host.embedded ? undefined : registerPortalsSidebarSource(model)));
   owners.set(host, model);
   onCleanup(() => owners.delete(host));
   return (
@@ -482,12 +485,15 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
       throw new Error(current.environmentFailure.message);
     }
   });
+  const layout = useContext(ShellLayoutProvider);
+  const sidebarLists = () => layout?.sidebarAlongsidePage === true;
   const selectedPortal = createMemo(() =>
     state().portals.find(
       (portal) =>
         portal.id === (props.model.presentation().requestedPortalId ?? state().selectedPortalId),
     ),
   );
+  const opened = () => (sidebarLists() ? selectedPortal() : undefined);
   return (
     <Show
       when={state().pendingEnvironmentId && (!state().connected || state().canReadPortalState)}
@@ -496,35 +502,56 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
           when={props.model.presentation().embedded}
           fallback={
             <ShellLayoutBoundary traits={{ portalsPage: true }}>
-              <HubPageHeader active="portals" docsUrl="https://docs.openclaw.ai/gateway/portals" />
+              <HubPageHeader
+                active="portals"
+                wide={Boolean(opened())}
+                title={opened()?.title}
+                subtitle={
+                  opened()
+                    ? [
+                        t("portalsPage.portLabel", { port: String(opened()!.port) }),
+                        opened()!.description,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")
+                    : undefined
+                }
+                docsUrl={opened() ? undefined : "https://docs.openclaw.ai/gateway/portals"}
+              />
               <PortalReadiness model={props.model} readReady={readReady}>
                 <Show when={selectedPortal()} fallback={<EmptyState model={props.model} />}>
-                  <section class="portals-layout">
-                    <aside class="portals-rail" aria-label={t("portalsPage.listLabel")}>
-                      <For each={state().portals} keyed={(portal) => portal.id}>
-                        {(portal) => (
-                          <button
-                            class={[
-                              "portals-rail__item",
-                              { active: portal().id === selectedPortal()!.id },
-                            ]}
-                            type="button"
-                            aria-current={portal().id === selectedPortal()!.id ? "true" : undefined}
-                            onClick={() => props.model.selectPortal(portal())}
-                          >
-                            <span class="portals-rail__title" title={portal().title}>
-                              <bdi>{portal().title}</bdi>
-                            </span>
-                            <span class="portals-rail__port">
-                              {t("portalsPage.portLabel", { port: String(portal().port) })}
-                            </span>
-                            <Show when={portal().description}>
-                              <span class="portals-rail__description">{portal().description}</span>
-                            </Show>
-                          </button>
-                        )}
-                      </For>
-                    </aside>
+                  <section class={sidebarLists() ? "portals-opened" : "portals-layout"}>
+                    <Show when={!sidebarLists()}>
+                      <aside class="portals-rail" aria-label={t("portalsPage.listLabel")}>
+                        <For each={state().portals} keyed={(portal) => portal.id}>
+                          {(portal) => (
+                            <button
+                              class={[
+                                "portals-rail__item",
+                                { active: portal().id === selectedPortal()!.id },
+                              ]}
+                              type="button"
+                              aria-current={
+                                portal().id === selectedPortal()!.id ? "true" : undefined
+                              }
+                              onClick={() => props.model.selectPortal(portal())}
+                            >
+                              <span class="portals-rail__title" title={portal().title}>
+                                <bdi>{portal().title}</bdi>
+                              </span>
+                              <span class="portals-rail__port">
+                                {t("portalsPage.portLabel", { port: String(portal().port) })}
+                              </span>
+                              <Show when={portal().description}>
+                                <span class="portals-rail__description">
+                                  {portal().description}
+                                </span>
+                              </Show>
+                            </button>
+                          )}
+                        </For>
+                      </aside>
+                    </Show>
                     <PortalPreview model={props.model} portal={selectedPortal()!} />
                   </section>
                 </Show>

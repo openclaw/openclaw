@@ -50,7 +50,8 @@ suite.define(() => {
         };
         const first = portalFixture("app-0", "First app", 3000);
         const second = portalFixture("app-1", "Second app", 3001);
-        const portals = [first, second];
+        const third = portalFixture("app-2", "Third app", 3002);
+        const portals = [first, second, third];
         for (const portal of portals) {
           await page.route(`${portal.publicUrl}*`, (route) =>
             route.fulfill({
@@ -76,27 +77,45 @@ suite.define(() => {
             exact: true,
           })
           .waitFor();
-        await page.getByRole("button", { name: "Second app" }).click();
+        const sidebar = page.getByRole("navigation", { name: "Portals", exact: true });
+        await sidebar.getByRole("link", { name: /Second app/ }).click();
         await page
           .frameLocator(".portals-preview__frame")
           .getByRole("heading", { name: "Second app" })
           .waitFor();
         expect(await page.locator(".portals-preview__error").count()).toBe(0);
-        await page.getByRole("button", { name: "First app" }).click();
+        await sidebar.getByRole("link", { name: /First app/ }).click();
         await page
           .getByText("Couldn’t close the portal. Try again. Synthetic first-app close failure", {
             exact: true,
           })
           .waitFor();
-        await gateway.setMethodResponse("portal.list", { portals: [second] });
+        await gateway.deferNext("portal.close");
         await page.getByRole("button", { name: "Close First app", exact: true }).click();
         await gateway.waitForRequest("portal.close", { after: 1, match: { id: first.id } });
+        await sidebar.getByRole("link", { name: /Third app/ }).click();
+        await gateway.setMethodResponse("portal.list", { portals: [second, third] });
+        await gateway.resolveDeferred("portal.close", { closed: true });
         expect((await gateway.getRequests("portal.close")).map(({ params }) => params)).toEqual([
           { id: first.id },
           { id: first.id },
         ]);
         await expect.poll(() => page.locator(".portals-preview__error").count()).toBe(0);
-        await expect.poll(() => page.getByRole("button", { name: "First app" }).count()).toBe(0);
+        await sidebar.getByRole("link", { name: /First app/ }).waitFor({ state: "detached" });
+        for (const selected of [third, second]) {
+          await sidebar
+            .getByRole("link", { name: new RegExp(selected.title), current: "page" })
+            .waitFor();
+          await page
+            .frameLocator(".portals-preview__frame")
+            .getByRole("heading", { name: selected.title })
+            .waitFor();
+          await expect.poll(() => new URL(page.url()).searchParams.get("portal")).toBe(selected.id);
+          if (selected === third) {
+            await gateway.setMethodResponse("portal.list", { portals: [second] });
+            await page.getByRole("button", { name: "Close Third app", exact: true }).click();
+          }
+        }
       },
     );
   });
@@ -204,6 +223,14 @@ suite.define(() => {
           },
         });
         await page.goto(`${suite.server.baseUrl}portals`);
+        if (kind !== "narrow") {
+          await page
+            .getByRole("navigation", { name: "Portals", exact: true })
+            .getByRole("link", { name: /Amber/ })
+            .waitFor();
+          expect(await page.locator(".portals-rail").count()).toBe(0);
+          await page.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
+        }
         await page.locator(".portals-rail").waitFor();
         await page.locator(".portals-preview__frame").waitFor();
         const choices = page
