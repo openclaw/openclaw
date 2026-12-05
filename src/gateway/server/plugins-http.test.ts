@@ -34,6 +34,7 @@ import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { setControlUiPluginAuthCookie } from "../control-ui-plugin-auth-cookie.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
+import type { HealthSummary } from "../health/types.js";
 import {
   authorizeControlUiPluginCookieRequest,
   resolveControlUiPluginAuthCookieGeneration,
@@ -224,14 +225,17 @@ describe("plugin HTTP route runtime scopes", () => {
   );
 
   it("dispatches Gateway methods only from routes with Gateway auth", async () => {
-    const context = createDirectChatContext();
+    const context = createDirectChatContext({
+      getHealthCache: () => null,
+      refreshHealthSnapshot: async () => ({ ok: true, ts: 1 }) as HealthSummary,
+    });
     const outcomes: Record<string, string> = {};
     const dispatchRoute = (auth: "plugin" | "gateway") =>
       createRoute({
         auth,
         gatewayMethodDispatchAllowed: true,
         handler: async () => {
-          outcomes[auth] = await dispatchGatewayMethod("models.list", {}).then(
+          outcomes[auth] = await dispatchGatewayMethod("health", {}).then(
             (result) => (result.ok ? "answered" : `refused: ${result.error?.message}`),
             (error: unknown) => `refused: ${String(error)}`,
           );
@@ -244,10 +248,10 @@ describe("plugin HTTP route runtime scopes", () => {
       });
       expect((await dispatchPluginRequest(handler)).handled).toBe(true);
     }
-    // Only admission is under test; the gateway route's handler outcome depends on fixture state.
-    expect(outcomes.plugin).toContain("requires an authenticated plugin request scope");
-    expect(outcomes.gateway).toBeDefined();
-    expect(outcomes.gateway).not.toContain("requires an authenticated plugin request scope");
+    expect(outcomes).toEqual({
+      plugin: expect.stringContaining("requires an authenticated plugin request scope"),
+      gateway: "answered",
+    });
   });
 
   it.each(["trusted-proxy", "token"] as const)(
