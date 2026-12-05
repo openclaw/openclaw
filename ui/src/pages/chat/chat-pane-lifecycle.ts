@@ -246,10 +246,10 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       return;
     }
     adoptedWorkContextAttachments.add(context);
-    void Promise.all([
-      this.chatState.composerPersistence.restoring,
-      import("./components/chat-work-context-attachment.ts"),
-    ]).then(([, { createChatWorkContextAttachment }]) => {
+    void (async () => {
+      await this.chatState.composerPersistence.restoring;
+      const { createChatWorkContextAttachment } =
+        await import("./components/chat-work-context-attachment.ts");
       if (this.state !== state || this.workContextAttachment !== context) {
         adoptedWorkContextAttachments.delete(context);
         return;
@@ -261,7 +261,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           ...state.chatAttachments.filter((attachment) => !attachment.workContext),
           createChatWorkContextAttachment(context),
         ]);
-    });
+    })();
   }
 
   protected readonly handleDocumentKeydown = (event: KeyboardEvent) => {
