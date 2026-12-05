@@ -85,21 +85,31 @@ it.each([
   },
 );
 
-it("names the blocked paired-device stop action without calling it a cloud device", () => {
-  const h = createHarness({ methods: ["sessions.reclaim"], scopes: ["operator.read"] });
-  expect(
-    sessionMenuReasons({
-      snapshot: h.scope.gateway.snapshot,
-      session: sessionRow(1),
-      cloudWorkerStopAction: {
-        method: "sessions.reclaim",
-        requiredScope: "operator.write",
-        blocksActiveRun: true,
-        copyKey: "sessionsView.stopWorker",
-      },
-    })["stop-cloud-worker"],
-  ).toBe("You don’t have permission to stop this session on its device.");
-});
+const stopWriteReason = "You need Gateway write access to stop this session on its device.";
+
+it.each([
+  ["sessionsView.stopWorker", ["operator.read"], stopWriteReason],
+  ["sessionsView.stopCloudWorker", ["operator.sessions.write"], stopWriteReason],
+  ["sessionsView.stopWorker", ["operator.write"], undefined],
+  ["sessionsView.stopCloudWorker", ["operator.write"], undefined],
+] as const)(
+  "distinguishes missing Gateway write for %s with scopes %j",
+  (copyKey, scopes, reason) => {
+    const h = createHarness({ methods: ["sessions.reclaim"], scopes: [...scopes] });
+    expect(
+      sessionMenuReasons({
+        snapshot: h.scope.gateway.snapshot,
+        session: sessionRow(1),
+        cloudWorkerStopAction: {
+          method: "sessions.reclaim",
+          requiredScope: "operator.write",
+          blocksActiveRun: true,
+          copyKey,
+        },
+      })["stop-cloud-worker"],
+    ).toBe(reason);
+  },
+);
 
 const actions = [
   { kind: "set-icon", icon: "book" },

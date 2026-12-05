@@ -25,7 +25,7 @@ const catalog = {
     deleteBatchPermissionDenied: "You don’t have permission to delete these sessions.",
     forkPermissionDenied:
       "You don’t have permission to fork this session or create a child session.",
-    stopWorkerPermissionDenied: "You don’t have permission to stop this session on its device.",
+    stopWorkerPermissionDenied: "You need Gateway write access to stop this session on its device.",
     assignPermissionDenied: "You need Gateway write access to assign this session.",
   },
 } satisfies TranslationMap;
