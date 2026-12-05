@@ -25,8 +25,10 @@ import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
 import type { ChatSplitLayout, ChatSplitColumn, ChatSplitPane } from "./split-layout-types.ts";
 import { findPane, splitRatio } from "./split-layout.ts";
 
-// An idle chat does not need the session-drag overlay. Drop admission remains synchronous.
-const ChatDropPreview = lazy(() => import("./chat-drop-preview.tsx"));
+// The overlay is optional: an unavailable chunk must not interrupt the draft or the drop.
+const ChatDropPreview = lazy(() =>
+  import("./chat-drop-preview.tsx").catch(() => ({ default: () => null })),
+);
 
 type ChatPagePaneRenderOptions = {
   active: boolean;

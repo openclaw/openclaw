@@ -63,17 +63,6 @@ export function composerSessionExtension(input: HTMLTextAreaElement, basePath: s
       if (!tr.docChanged) {
         return previous;
       }
-      if (!previous.size) {
-        let candidate = false;
-        tr.changes.iterChanges((_a, _b, start, _end, inserted) => {
-          candidate ||=
-            inserted.toString().includes("/chat?session=") ||
-            tr.newDoc.lineAt(start).text.includes("/chat?session=");
-        });
-        if (!candidate) {
-          return previous;
-        }
-      }
       return sessionLinkDecorations(tr.newDoc.toString(), basePath);
     },
     provide: (field) => [

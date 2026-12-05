@@ -168,6 +168,47 @@ suite.define(() => {
     });
   });
 
+  it("keeps the draft usable when the drag preview module fails", async () => {
+    const current = "agent:main:release-review";
+    const source = "agent:main:design-notes";
+    const { page, gateway } = await chatFixture(suite, {
+      sessionKey: current,
+      sessions: [sessionRow(current, "Release review", 2), sessionRow(source, "Design notes", 1)],
+    });
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, current));
+    const field = chatComposer(page);
+    await field.fill("Keep this draft.");
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const preview = "**/chat-drop-preview-*.js";
+    await page.route(preview, (route) =>
+      route.fulfill({
+        contentType: "text/javascript",
+        body: 'throw new Error("preview unavailable")',
+      }),
+    );
+    const row = page.locator('.sidebar-recent-session[data-session-key="' + source + '"]');
+    await row.hover();
+    await page.mouse.down();
+    await Promise.all([
+      page.waitForResponse(preview, { timeout: 6500 }),
+      field.hover().then(() => field.hover({ position: { x: 12, y: 10 } })),
+    ]);
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => done()));
+        }),
+    );
+    await page.mouse.up();
+    await page
+      .locator(".chat-composer-editor .markdown-session-link--titled")
+      .waitFor({ timeout: 6500 });
+    expect(await field.inputValue()).toContain("Keep this draft. [Design notes]");
+    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    expect(errors).toEqual([]);
+  });
+
   it("opens the conversation named by a released session link in a reply", async () => {
     const origin = "agent:main:session-a";
     const destination = "agent:main:session-b";
