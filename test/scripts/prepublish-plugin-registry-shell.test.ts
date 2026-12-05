@@ -240,6 +240,7 @@ if [ "$STAGE" = install ]; then
   node -e 'const assert=require("node:assert/strict"); assert.equal(require(process.env.npm_config_prefix+"/lib/node_modules/openclaw/node_modules/@openclaw/ai/package.json").provenance,"published");'
 else
   normalize_baseline
+  serving_candidate_identity=""
   mkdir -p "$ARTIFACT_ROOT/missing-load-path"
   run_missing_load_path_fixture baseline
 fi
