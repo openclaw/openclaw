@@ -98,8 +98,7 @@ struct RootSidebarSessionButton: View, Equatable {
         .accessibilityValue(RootSidebar.sessionAccessibilityValue(
             isPinned: session.pinned == true,
             isUnread: session.unread == true,
-            isWorking: mark == .working,
-            needsApproval: self.needsApproval))
+            isWorking: mark == .working))
     }
 }
 
@@ -149,44 +148,22 @@ private struct SessionRowWorkingRing: View {
 }
 
 struct RootSidebarApprovalLabel: ViewModifier {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let isVisible: Bool
 
     func body(content: Content) -> some View {
         let title = content.frame(maxWidth: .infinity, alignment: .leading)
         if self.isVisible {
-            let layout = self.dynamicTypeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                : AnyLayout(HStackLayout(spacing: 6))
-            layout {
+            HStack(spacing: 6) {
                 title
-                // AX2 is the largest full badge that fits in the Main chat title column.
-                RootSidebarApprovalBadge()
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                Image(systemName: "hand.raised.fill")
+                    .font(OpenClawType.footnoteSemiBold)
+                    .foregroundStyle(OpenClawBrand.warn)
+                    .accessibilityLabel("Needs approval")
                     .layoutPriority(1)
             }
         } else {
             title
         }
-    }
-}
-
-private struct RootSidebarApprovalBadge: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .caption2) private var badgeInset: CGFloat = 7
-
-    var body: some View {
-        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(self.dynamicTypeSize))
-        Text("Needs approval")
-            .font(OpenClawType.caption2Medium(compatibleWith: traits))
-            .lineLimit(1)
-            .minimumScaleFactor(0.5)
-            .padding(.horizontal, self.dynamicTypeSize.isAccessibilitySize ? self.badgeInset : 7)
-            .padding(.vertical, 3)
-            .foregroundStyle(OpenClawSidebarPalette.text)
-            .background(OpenClawBrand.warn.opacity(0.16), in: Capsule())
-            .accessibilityHidden(true)
-            .allowsHitTesting(false)
     }
 }
 

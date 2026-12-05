@@ -393,8 +393,7 @@ struct RootSidebar: View {
             .accessibilityValue(Self.sessionAccessibilityValue(
                 isPinned: false,
                 isUnread: mainSession?.unread == true,
-                isWorking: mark == .working,
-                needsApproval: needsApproval))
+                isWorking: mark == .working))
             .contextMenu { self.editPagesAction }
             .tint(.primary)
             if let mainSession {

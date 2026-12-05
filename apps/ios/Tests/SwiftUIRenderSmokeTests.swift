@@ -175,33 +175,20 @@ struct SwiftUIRenderSmokeTests {
         }
     }
 
-    @Test @MainActor func `sidebar approval keeps its own line and caps only its badge width`() {
-        func height(needsApproval: Bool, size: DynamicTypeSize, width: CGFloat) -> CGFloat {
-            let title = Text(verbatim: "Review the revised onboarding checklist before the release")
-                .font(OpenClawType.subheadMedium)
-                .lineLimit(1)
-                .modifier(RootSidebarApprovalLabel(isVisible: needsApproval))
-                .environment(\.dynamicTypeSize, size)
-            return UIHostingController(rootView: title).sizeThatFits(in: CGSize(width: width, height: 400)).height
+    @Test @MainActor func `sidebar approval reserves room for one hand beside the title at all text sizes`() {
+        func idealSize(_ view: some View, at size: DynamicTypeSize) -> CGSize {
+            let row = view.fixedSize().environment(\.dynamicTypeSize, size)
+            return UIHostingController(rootView: row).sizeThatFits(in: CGSize(width: 380, height: 400))
         }
-        for size in [DynamicTypeSize.accessibility1, .accessibility5] {
-            let wideHeight = height(needsApproval: true, size: size, width: 380)
-            #expect(wideHeight > height(needsApproval: false, size: size, width: 380))
-            #expect(height(needsApproval: true, size: size, width: 244) == wideHeight)
+        let title = Text(verbatim: "Main chat").font(OpenClawType.subheadMedium)
+        let hand = Image(systemName: "hand.raised.fill").font(OpenClawType.footnoteSemiBold)
+        for size in DynamicTypeSize.allCases {
+            let plain = idealSize(title.modifier(RootSidebarApprovalLabel(isVisible: false)), at: size)
+            let marked = idealSize(title.modifier(RootSidebarApprovalLabel(isVisible: true)), at: size)
+            let symbol = idealSize(hand, at: size)
+            #expect(abs(marked.width - plain.width - 6 - symbol.width) <= 1)
+            #expect(abs(marked.height - max(plain.height, symbol.height)) <= 1)
         }
-        // A short title lets the full badge determine the ideal width of the stacked row.
-        func badgeWidth(at size: DynamicTypeSize) -> CGFloat {
-            let row = Text(verbatim: "A")
-                .modifier(RootSidebarApprovalLabel(isVisible: true))
-                .fixedSize()
-                .environment(\.dynamicTypeSize, size)
-            return UIHostingController(rootView: row).sizeThatFits(in: CGSize(width: 380, height: 400)).width
-        }
-        let maximumWidth = badgeWidth(at: .accessibility2)
-        #expect(maximumWidth > badgeWidth(at: .accessibility1))
-        #expect(maximumWidth <= 244)
-        #expect(badgeWidth(at: .accessibility3) == maximumWidth)
-        #expect(badgeWidth(at: .accessibility5) == maximumWidth)
     }
 
     @Test @MainActor func `transcript skeleton sits on the default rows and grows with dynamic type`() {
