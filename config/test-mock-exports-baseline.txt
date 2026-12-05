@@ -3397,8 +3397,6 @@
 ["src/commands/doctor-usage-cost-cache.test.ts","../../packages/terminal-core/src/note.js","37412184cc3282e016b1748bb2a1a99e58e75ce323b4d18573c39a596044afb9",1]
 ["src/commands/doctor-web-fetch-proxy.test.ts","../infra/net/runtime-fetch.js","fb9ca8e30a84fc27b4a60e679e458d04e1bd7f91e6fb6942a64c7cc92a37ab73",1]
 ["src/commands/doctor-workspace-status.plugin-version-drift.test.ts","../agents/agent-scope.js","b8c9c095ca4360577b55eef3beed20b362e221218d707fa528d3e7ee9eb6aa7e",1]
-["src/commands/doctor-workspace-status.plugin-version-drift.test.ts","../plugins/status.js","cefb8c783ee645d74a1ee9f5076af0886ea296d3ce746bad497894098b690aa9",1]
-["src/commands/doctor-workspace-status.test.ts","../plugins/status.js","fc948358008b569a6d7c1d385d1e6a02b9129b4f33faf1530a97d623b70a8878",1]
 ["src/commands/doctor.e2e-harness.ts","../channels/plugins/bootstrap-registry.js","9d2a4248c26fa95a944fe6031d095f941e587b02ce84ef8b825c008143883bd8",1]
 ["src/commands/doctor.e2e-harness.ts","../channels/plugins/doctor-contract-api.js","dca944afae93797c8aceb5759a5e71a1937e4dd6d74d84f78162dccc88f8c417",1]
 ["src/commands/doctor.e2e-harness.ts","../channels/plugins/lifecycle-startup.js","f3de3d92235d4a55572ca183343f9a7857def22bbc34e19907b11313d697aa97",1]
