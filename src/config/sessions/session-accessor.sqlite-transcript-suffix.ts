@@ -229,7 +229,9 @@ function prepareIncrementalTranscriptSuffixMutation(
         selectActiveTranscriptIdentityRows(database)
           .select(["active.active_position", "identity.event_id"])
           .where("identity.session_id", "=", resolved.sessionId)
-          .where("identity.event_id", "=", anchorId),
+          .where("identity.event_id", "=", anchorId)
+          // A deleted anchor would cascade away rows counted as the retained prefix.
+          .where("identity.seq", "<", startSeq),
       )
     : undefined;
   const knownRelativeIds = new Set(anchorId ? [anchorId] : []);
