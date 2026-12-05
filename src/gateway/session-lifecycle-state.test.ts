@@ -168,17 +168,23 @@ describe("session lifecycle state", () => {
     const started = projectSessionLifecyclePatch(entry, start).patch;
     const marker = { sourceRunId: "successor", operatorSource };
     expect(started).toMatchObject({ lifecycleRunId: "successor", resumeAfterRestart: marker });
-    const stopped = projectSessionLifecyclePatch(
-      { ...entry, ...started },
-      {
-        ...start,
-        event: lifecycleEvent(
-          { phase: "end", aborted: true, stopReason: "restart" },
-          { runId: "successor" },
-        ),
-        restartOperatorSource: undefined,
-      },
-    ).patch;
+    const successor = { ...entry, ...started };
+    const completed = projectSessionLifecyclePatch(successor, {
+      ...start,
+      event: lifecycleEvent({ phase: "end", stopReason: "end_turn" }, { runId: "successor" }),
+    }).patch;
+    expect({ ...successor, ...completed }).toMatchObject({
+      status: "done",
+      resumeAfterRestart: undefined,
+    });
+    const stopped = projectSessionLifecyclePatch(successor, {
+      ...start,
+      event: lifecycleEvent(
+        { phase: "end", aborted: true, stopReason: "restart" },
+        { runId: "successor" },
+      ),
+      restartOperatorSource: undefined,
+    }).patch;
     expect(stopped).toMatchObject({
       status: "killed",
       lastRunId: "successor",

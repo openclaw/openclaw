@@ -468,6 +468,15 @@ export function projectSessionLifecyclePatch(
       sourceRunId: patch.lifecycleRunId,
       operatorSource: params.restartOperatorSource ?? { kind: "unavailable", reason: "no-source" },
     });
+  } else if (
+    params.gatewayShutdown &&
+    patch.status === "done" &&
+    eventRunId &&
+    entry.lifecycleRunId === eventRunId &&
+    entry.resumeAfterRestart?.sourceRunId === eventRunId
+  ) {
+    // The marked run finished before cancellation. Startup has nothing to continue.
+    patch.resumeAfterRestart = undefined;
   }
   if (
     params.gatewayShutdown &&
