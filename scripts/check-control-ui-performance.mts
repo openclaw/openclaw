@@ -132,11 +132,8 @@ const controlUiPerformanceBudgets = {
   // its stylesheet now counts here. Measured 351,912 B gzip / 1,799,387 B raw, plus 64 B each.
   // Settings → Updates history and debug report styles (2026-12-04): measured
   // 352,885 B gzip / 1,801,055 B raw (+909 B / +1,604 B over the prior ceiling), plus 64 B each.
-  // Settings → Updates history redesign for real histories (stat cards, paired bars, stage
-  // legend, grouped warnings; 2026-12-05): measured 353,963 B gzip / 1,805,067 B raw
-  // (+1,014 B / +3,948 B over the prior ceiling), plus 64 B each.
-  totalCssGzipBytes: 354_027,
-  totalCssRawBytes: 1_805_131,
+  totalCssGzipBytes: 352_949,
+  totalCssRawBytes: 1_801_119,
 } satisfies Record<string, number>;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
 

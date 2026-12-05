@@ -1,5 +1,6 @@
 // Update history: recent updates, one run's timing breakdown, and a redacted debug report.
 // The Gateway's run ledger owns every fact here; durations are derived, never stored.
+import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, Errored, For, Loading, Show } from "solid-js";
 import { UPDATE_RUN_PHASES } from "../../../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import {
@@ -140,7 +141,18 @@ function Duration(props: { span: UpdateRunSpan; nowMs?: number; live?: boolean }
 
 function StatusPill(props: { status: string; label: string }) {
   return (
-    <span class="updates-history__pill" data-status={props.status}>
+    <span
+      class={[
+        "chip",
+        props.status === "running" || props.status === "in_progress"
+          ? "chip-warn"
+          : {
+              "updates-history__danger":
+                props.status === "failed" || props.status === "rolled-back",
+            },
+      ]}
+      data-status={props.status}
+    >
       {props.label}
     </span>
   );
@@ -193,6 +205,33 @@ function stageLabel(key: string) {
   return key === "other" ? t("updates.history.other") : t(`updates.run.phase.${key}`);
 }
 
+const STAGE_COLORS: Record<string, string> = {
+  total: "var(--chart-series-1)",
+  requested: "color-mix(in srgb, var(--muted) 55%, transparent)",
+  staging: "var(--chart-series-1)",
+  validating: "var(--chart-series-3)",
+  activating: "var(--chart-series-4)",
+  restarting: "var(--chart-series-2)",
+  repairing: "var(--chart-series-5)",
+  verifying: "var(--chart-series-5)",
+};
+
+function stageColor(key: string) {
+  return STAGE_COLORS[key] ?? "var(--border-strong)";
+}
+
+function Stat(props: { label: string; children: JSX.Element; hint: JSX.Element }) {
+  return (
+    <div class="settings-group settings-summary__tile">
+      <dt>{props.label}</dt>
+      <dd>
+        {props.children}
+        <div class="label">{props.hint}</div>
+      </dd>
+    </div>
+  );
+}
+
 function UpdateStats(props: { attempts: TimedRun[]; quiet: number }) {
   const last = () => props.attempts.find((entry) => entry.run.status !== "running");
   const downtimes = () =>
@@ -207,70 +246,64 @@ function UpdateStats(props: { attempts: TimedRun[]; quiet: number }) {
   const releases = () =>
     props.attempts.filter((entry) => entry.timing.updater === "release").length;
   return (
-    <ul class="updates-history__stats">
+    <dl class="settings-summary">
       <Show when={last()}>
         {(entry) => (
           <>
-            <li class="updates-history__stat">
-              <span class="updates-history__stat-label">{t("updates.history.stats.last")}</span>
-              <span class="updates-history__stat-value">
-                <Duration span={entry().timing.total} />
-              </span>
-              <span class="updates-history__stat-hint">
-                {(getLocale(), formatDateMs(entry().run.createdAtMs, SHORT_DATE))} ·{" "}
-                {versionChange(entry().run)}
-              </span>
-            </li>
-            <li class="updates-history__stat">
-              <span class="updates-history__stat-label">{t("updates.history.stats.downtime")}</span>
+            <Stat
+              label={t("updates.history.stats.last")}
+              hint={
+                <>
+                  {(getLocale(), formatDateMs(entry().run.createdAtMs, SHORT_DATE))} ·{" "}
+                  {versionChange(entry().run)}
+                </>
+              }
+            >
+              <Duration span={entry().timing.total} />
+            </Stat>
+            <Stat
+              label={t("updates.history.stats.downtime")}
+              hint={t("updates.history.stats.lastUpdate")}
+            >
               <Show
                 when={entry().timing.downtime}
-                fallback={
-                  <span class="updates-history__stat-value updates-history__stat-value--muted">
-                    {t("updates.history.notRecorded")}
-                  </span>
-                }
+                fallback={<span class="muted">{t("updates.history.notRecorded")}</span>}
               >
                 {(downtime) => (
-                  <span class="updates-history__stat-value updates-history__stat-value--down">
+                  <span class="updates-history__down">
                     <Duration span={downtime()} />
                   </span>
                 )}
               </Show>
-              <span class="updates-history__stat-hint">
-                {t("updates.history.stats.lastUpdate")}
-              </span>
-            </li>
+            </Stat>
           </>
         )}
       </Show>
       <Show when={downtimes().length >= 2}>
-        <li class="updates-history__stat">
-          <span class="updates-history__stat-label">{t("updates.history.stats.typical")}</span>
-          <span class="updates-history__stat-value">{formatUpdateRunDuration(median())}</span>
-          <span class="updates-history__stat-hint">
-            {t("updates.history.stats.median", { count: String(downtimes().length) })}
-          </span>
-        </li>
+        <Stat
+          label={t("updates.history.stats.typical")}
+          hint={t("updates.history.stats.median", { count: String(downtimes().length) })}
+        >
+          {formatUpdateRunDuration(median())}
+        </Stat>
       </Show>
-      <li class="updates-history__stat">
-        <span class="updates-history__stat-label">{t("updates.history.stats.count")}</span>
-        <span class="updates-history__stat-value">{props.attempts.length}</span>
-        <span class="updates-history__stat-hint">
-          {[
-            releases() && releases() < props.attempts.length
-              ? t("updates.history.stats.kinds", {
-                  release: String(releases()),
-                  legacy: String(props.attempts.length - releases()),
-                })
-              : "",
-            props.quiet ? t("updates.history.stats.quiet", { count: String(props.quiet) }) : "",
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </span>
-      </li>
-    </ul>
+      <Stat
+        label={t("updates.history.stats.count")}
+        hint={[
+          releases() && releases() < props.attempts.length
+            ? t("updates.history.stats.kinds", {
+                release: String(releases()),
+                legacy: String(props.attempts.length - releases()),
+              })
+            : "",
+          props.quiet ? t("updates.history.stats.quiet", { count: String(props.quiet) }) : "",
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      >
+        {props.attempts.length}
+      </Stat>
+    </dl>
   );
 }
 
@@ -289,14 +322,14 @@ function HistoryRow(props: {
   return (
     <button
       type="button"
-      class={["updates-history__row", `updates-history__row--${run().status}`]}
+      class="updates-history__row"
       data-run-id={run().runId}
       aria-pressed={props.selected ? "true" : "false"}
       onClick={() => props.onSelect()}
     >
-      <span class="updates-history__row-label">
-        <span class="updates-history__version">{versionLabel(run())}</span>
-        <span class="updates-history__muted">
+      <span>
+        <strong>{versionLabel(run())}</strong>
+        <span class="muted">
           {(getLocale(), formatDateMs(run().createdAtMs, SHORT_DATE))}
           <Show when={run().status !== "succeeded"}>
             {" "}
@@ -314,13 +347,18 @@ function HistoryRow(props: {
               <span class="updates-history__fill" style={{ width: width(ms()) }}>
                 <Show
                   when={props.entry.staged}
-                  fallback={<span class="updates-history__seg updates-history__seg--total" />}
+                  fallback={
+                    <span
+                      class="updates-history__seg"
+                      style={{ background: stageColor("total") }}
+                    />
+                  }
                 >
                   <For each={stackSegments(timing())}>
                     {(segment) => (
                       <span
-                        class={["updates-history__seg", `updates-history__seg--${segment.key}`]}
-                        style={{ "flex-grow": segment.ms }}
+                        class="updates-history__seg"
+                        style={{ "flex-grow": segment.ms, background: stageColor(segment.key) }}
                       />
                     )}
                   </For>
@@ -330,10 +368,7 @@ function HistoryRow(props: {
           </Show>
         </span>
         <span
-          class={[
-            "updates-history__track",
-            { "updates-history__track--unrecorded": downtime() === undefined },
-          ]}
+          class={["updates-history__track", { "updates-history__hatch": downtime() === undefined }]}
         >
           <Show when={downtime()}>
             {(ms) => (
@@ -345,13 +380,13 @@ function HistoryRow(props: {
           </Show>
         </span>
       </span>
-      <span class="updates-history__row-meta">
+      <span>
         <span>
           <Show when={total() !== undefined}>
             <Duration span={timing().total} />
           </Show>
         </span>
-        <span class="updates-history__muted">
+        <span class="muted">
           <Show when={timing().downtime} fallback={t("updates.history.downtimeNotRecorded")}>
             {(span) => (
               <>
@@ -388,9 +423,9 @@ function HistoryList(props: {
   };
   return (
     <div class="updates-history__list">
-      <ul class="updates-history__legend" aria-hidden="true">
+      <ul class="chip-row label" aria-hidden="true">
         <li>
-          <span class="updates-history__swatch updates-history__seg--total" />
+          <span class="updates-history__swatch" style={{ background: stageColor("total") }} />
           {t("updates.history.total")}
         </li>
         <li>
@@ -398,7 +433,7 @@ function HistoryList(props: {
           {t("updates.history.downtime")}
         </li>
         <li>
-          <span class="updates-history__swatch updates-history__track--unrecorded" />
+          <span class="updates-history__swatch updates-history__hatch" />
           {t("updates.history.notRecorded")}
         </li>
       </ul>
@@ -411,7 +446,7 @@ function HistoryList(props: {
                   mixed() && props.attempts[index() - 1]?.timing.updater !== entry.timing.updater
                 }
               >
-                <li class="updates-history__divider" role="separator">
+                <li class="label updates-history__divider" role="separator">
                   {t(`updates.history.updaterGroup.${entry.timing.updater}`)}
                 </li>
               </Show>
@@ -430,15 +465,16 @@ function HistoryList(props: {
       <Show when={props.quiet.length}>
         <button
           type="button"
-          class="updates-history__quiet"
+          class="btn btn--sm btn--ghost updates-history__quiet"
           aria-expanded={showQuiet() ? "true" : "false"}
           onClick={() => setShowQuiet(!showQuiet())}
         >
+          {showQuiet() ? "− " : "+ "}
           {t("updates.history.quiet", { count: String(props.quiet.length) })}
-          <span class="updates-history__muted"> · {quietRange()}</span>
+          <span class="muted"> · {quietRange()}</span>
         </button>
         <Show when={showQuiet()}>
-          <ol class="updates-history__rows updates-history__rows--quiet">
+          <ol class="updates-history__rows">
             <For each={props.quiet}>
               {(entry) => (
                 <li>
@@ -491,17 +527,17 @@ function Warnings(props: { run: UpdateRunRecord }) {
   return (
     <Show when={count()}>
       <details class="updates-history__warnings">
-        <summary>{t("updates.history.warnings", { count: String(count()) })}</summary>
-        <ul>
+        <summary class="muted">{t("updates.history.warnings", { count: String(count()) })}</summary>
+        <ul class="card-sub">
           <For each={groups()}>
             {(group) => (
               <li>
                 <details class="updates-history__warning">
                   <summary>
-                    <span class="updates-history__warning-count">{group.texts.length}×</span>
+                    <strong class="updates-history__warning-count">{group.texts.length}×</strong>{" "}
                     <span class="updates-history__warning-text">{group.summary}</span>
                   </summary>
-                  <ul>
+                  <ul class="card-sub">
                     <For each={group.texts}>{(text) => <li>{text}</li>}</For>
                   </ul>
                 </details>
@@ -535,19 +571,18 @@ function RunBreakdown(props: { entry: TimedRun; nowMs?: number }) {
   const unplaced = () =>
     timing().unplaced.filter((step) => step.span.state === "measured" || step.status === "failed");
   return (
-    <div class="updates-history__breakdown" data-run-id={run().runId}>
-      <div class="updates-history__breakdown-head">
-        <h3>
-          {(getLocale(), formatDateMs(run().createdAtMs, SHORT_DATE))} · {versionChange(run())}
-        </h3>
+    <div class="card updates-history__breakdown" data-run-id={run().runId}>
+      <h3 class="card-title">
+        {(getLocale(), formatDateMs(run().createdAtMs, SHORT_DATE))} · {versionChange(run())}
         <Show when={run().status !== "succeeded"}>
+          {" "}
           <StatusPill
             status={run().status}
             label={t(`updates.history.runStatus.${run().status}`)}
           />
         </Show>
-      </div>
-      <p class="updates-history__facts">
+      </h3>
+      <p class="chip-row muted">
         <span>{t(`updates.history.trigger.${run().trigger}`)}</span>
         <span>{t(`updates.history.updater.${timing().updater}`)}</span>
         <Show when={(props.entry.staged || live()) && timing().total.state !== "skew"}>
@@ -559,7 +594,7 @@ function RunBreakdown(props: { entry: TimedRun; nowMs?: number }) {
         <span>
           <Show when={timing().downtime} fallback={t("updates.history.downtimeNotRecorded")}>
             {(downtime) => (
-              <strong>
+              <strong class="updates-history__down">
                 {t("updates.history.gatewayDown")} <Duration span={downtime()} />
               </strong>
             )}
@@ -567,10 +602,20 @@ function RunBreakdown(props: { entry: TimedRun; nowMs?: number }) {
         </span>
       </p>
       <Show when={admission().length}>
-        <ul class="updates-history__chips" aria-label={t("updates.history.admission.title")}>
+        <ul class="chip-row" aria-label={t("updates.history.admission.title")}>
           <For each={admission()}>
             {(check) => (
-              <li class="updates-history__chip" data-status={check.status}>
+              <li
+                class={[
+                  "chip updates-history__chip",
+                  check.status === "ok"
+                    ? "chip-ok"
+                    : check.status === "warn"
+                      ? "chip-warn"
+                      : "updates-history__danger",
+                ]}
+                data-status={check.status}
+              >
                 {t(`updates.history.admission.${check.name}`)}:{" "}
                 {t(`updates.history.admission.${check.status}`)}
               </li>
@@ -581,7 +626,7 @@ function RunBreakdown(props: { entry: TimedRun; nowMs?: number }) {
       <Show
         when={props.entry.staged || live()}
         fallback={
-          <p class="updates-history__unstaged">
+          <p class="muted updates-history__unstaged">
             <Show when={measuredMs(timing().total)}>
               {(ms) => (
                 <>{t("updates.history.totalOf", { total: formatUpdateRunDuration(ms()) })} </>
@@ -600,9 +645,8 @@ function RunBreakdown(props: { entry: TimedRun; nowMs?: number }) {
             <For each={segments()}>
               {(segment) => (
                 <span
-                  class={["updates-history__seg", `updates-history__seg--${segment.key}`]}
                   data-segment={segment.key}
-                  style={{ "flex-grow": segment.ms }}
+                  style={{ "flex-grow": segment.ms, background: stageColor(segment.key) }}
                   title={`${stageLabel(segment.key)}: ${formatUpdateRunDuration(segment.ms)}`}
                 >
                   {segment.percent >= 10 ? formatUpdateRunDuration(segment.ms) : ""}
@@ -615,29 +659,28 @@ function RunBreakdown(props: { entry: TimedRun; nowMs?: number }) {
           <For each={timing().phases}>
             {(phase) => (
               <li class="updates-history__step" data-step={phase.step}>
-                <span class={["updates-history__swatch", `updates-history__seg--${phase.step}`]} />
-                <span class="updates-history__step-body">
-                  <span class="updates-history__step-name">
+                <div>
+                  <div>
+                    <span
+                      class="updates-history__swatch"
+                      style={{ background: stageColor(phase.step) }}
+                    />
                     {stageLabel(phase.step)}
                     <Show when={phase.step === "restarting"}>
-                      <span class="updates-history__muted">
+                      <span class="muted">
                         {" "}
                         ({t("updates.history.restartPhase").toLowerCase()})
                       </span>
                     </Show>
-                  </span>
+                  </div>
                   <Show when={detail(phase.step)}>
-                    {(text) => (
-                      <span class="updates-history__step-detail" title={text()}>
-                        {text()}
-                      </span>
-                    )}
+                    {(text) => <div class="card-sub">{text()}</div>}
                   </Show>
                   <Show when={phase.children.length}>
-                    <span class="updates-history__substeps">
+                    <div class="chip-row label">
                       <For each={phase.children}>
                         {(child) => (
-                          <span class="updates-history__substep" data-step={child.step}>
+                          <span data-step={child.step}>
                             <code>{child.step}</code>{" "}
                             <Duration span={child.span} nowMs={props.nowMs} live={live()} />
                             <Show when={child.status !== "completed"}>
@@ -650,56 +693,57 @@ function RunBreakdown(props: { entry: TimedRun; nowMs?: number }) {
                           </span>
                         )}
                       </For>
-                    </span>
+                    </div>
                   </Show>
-                </span>
-                <span class="updates-history__step-end">
+                </div>
+                <div>
                   <Show when={phase.status !== "completed"}>
                     <StatusPill
                       status={phase.status}
                       label={t(`updates.run.step.${phase.status}`)}
-                    />
+                    />{" "}
                   </Show>
                   <Duration span={phase.span} nowMs={props.nowMs} live={live()} />
-                </span>
+                </div>
               </li>
             )}
           </For>
           <Show when={segments().find((segment) => segment.key === "other")}>
             {(other) => (
               <li class="updates-history__step" data-step="other">
-                <span class="updates-history__swatch updates-history__seg--other" />
-                <span class="updates-history__step-body">
-                  <span class="updates-history__step-name">{t("updates.history.other")}</span>
-                </span>
-                <span class="updates-history__step-end">
+                <div>
+                  <span
+                    class="updates-history__swatch"
+                    style={{ background: stageColor("other") }}
+                  />
+                  {t("updates.history.other")}
+                </div>
+                <div>
                   <span class="updates-history__duration">
                     {formatUpdateRunDuration(other().ms)}
                   </span>
-                </span>
+                </div>
               </li>
             )}
           </Show>
           <For each={unplaced()}>
             {(step) => (
               <li class="updates-history__step" data-step={step.step}>
-                <span class="updates-history__swatch" />
-                <span class="updates-history__step-body">
-                  <code class="updates-history__step-name">{step.step}</code>
+                <div>
+                  <code>{step.step}</code>
                   <Show when={detail(step.step)}>
-                    {(text) => (
-                      <span class="updates-history__step-detail" title={text()}>
-                        {text()}
-                      </span>
-                    )}
+                    {(text) => <div class="card-sub">{text()}</div>}
                   </Show>
-                </span>
-                <span class="updates-history__step-end">
+                </div>
+                <div>
                   <Show when={step.status !== "completed"}>
-                    <StatusPill status={step.status} label={t(`updates.run.step.${step.status}`)} />
+                    <StatusPill
+                      status={step.status}
+                      label={t(`updates.run.step.${step.status}`)}
+                    />{" "}
                   </Show>
                   <Duration span={step.span} nowMs={props.nowMs} live={live()} />
-                </span>
+                </div>
               </li>
             )}
           </For>
@@ -707,7 +751,7 @@ function RunBreakdown(props: { entry: TimedRun; nowMs?: number }) {
       </Show>
       <Show when={measuredMs(timing().pluginsTail)}>
         {(ms) => (
-          <p class="updates-history__muted">
+          <p class="muted">
             {t("updates.history.pluginsTail", { duration: formatUpdateRunDuration(ms()) })}
           </p>
         )}
@@ -751,7 +795,7 @@ function FailurePanel(props: {
     props.run.verification.rollbackOutcome?.status === "succeeded";
   return (
     <div
-      class="updates-history__failure"
+      class="callout danger updates-history__failure"
       role="group"
       aria-label={t("updates.history.failure.title")}
     >
@@ -775,7 +819,7 @@ function FailurePanel(props: {
         )}
       </Show>
       <Show when={facts().length}>
-        <ul class="updates-history__failure-facts">
+        <ul>
           <For each={facts()}>
             {(fact) => (
               <li>
@@ -819,9 +863,9 @@ function ReportPreview(props: { request: Promise<string>; onClose: () => void })
   const report = createMemo(async () => await props.request);
   const [copied, setCopied] = createSignal<boolean | null>(null);
   return (
-    <div class="updates-history__report-preview">
+    <div class="field updates-history__report-preview">
       <label for="updates-history-report">{t("updates.history.report.preview")}</label>
-      <p class="updates-history__muted">{t("updates.history.report.hint")}</p>
+      <p class="muted">{t("updates.history.report.hint")}</p>
       <textarea
         id="updates-history-report"
         readonly
@@ -829,7 +873,7 @@ function ReportPreview(props: { request: Promise<string>; onClose: () => void })
         value={report()}
         onFocus={(event) => event.currentTarget.select()}
       />
-      <div class="updates-history__report-actions">
+      <div class="chip-row">
         <button type="button" class="btn btn--sm" onClick={() => props.onClose()}>
           {t("updates.history.report.close")}
         </button>
@@ -883,11 +927,7 @@ function DebugReport(props: { client: GatewayBrowserClient; runId: string }) {
               </InlineAlert>
             )}
           >
-            <Loading
-              fallback={
-                <p class="updates-history__muted">{t("updates.history.report.preparing")}</p>
-              }
-            >
+            <Loading fallback={<p class="muted">{t("updates.history.report.preparing")}</p>}>
               <ReportPreview request={request.read} onClose={() => setRequested(null)} />
             </Loading>
           </Errored>
@@ -917,8 +957,8 @@ function OlderRuns(props: {
   const pages = () => Math.max(1, Math.ceil(older().length / OLDER_PAGE));
   const rows = () => older().slice(page() * OLDER_PAGE, (page() + 1) * OLDER_PAGE);
   return (
-    <div class="updates-history__older">
-      <table class="updates-history__table">
+    <div class="data-table-container updates-history__older">
+      <table class="data-table">
         <thead>
           <tr>
             <th scope="col">{t("updates.history.older.date")}</th>
@@ -940,7 +980,7 @@ function OlderRuns(props: {
                 <th scope="row">
                   <button
                     type="button"
-                    class="updates-history__link"
+                    class="btn btn--xs btn--ghost"
                     onClick={() => props.onSelect(entry)}
                   >
                     {(getLocale(), formatDateTimeMs(entry.run.createdAtMs))}
@@ -971,7 +1011,7 @@ function OlderRuns(props: {
         </tbody>
       </table>
       <Show when={pages() > 1}>
-        <div class="updates-history__pager">
+        <div class="chip-row">
           <button
             type="button"
             class="btn btn--sm"
@@ -1049,7 +1089,7 @@ function HistoryContent(props: UpdatesHistoryProps & { client: GatewayBrowserCli
   const latestFinished = () => attempts().find((entry) => entry.run.status !== "running");
   return (
     <>
-      <p class="updates-history__summary" data-testid="updates-history-summary">
+      <p data-testid="updates-history-summary">
         {
           (getLocale(),
           latestFinished()
@@ -1095,7 +1135,7 @@ function HistoryContent(props: UpdatesHistoryProps & { client: GatewayBrowserCli
       </Show>
       <button
         type="button"
-        class="btn btn--sm updates-history__older-toggle"
+        class="btn btn--sm"
         aria-expanded={showOlder() ? "true" : "false"}
         onClick={() => setShowOlder(!showOlder())}
       >
@@ -1125,7 +1165,7 @@ export function UpdatesHistory(props: UpdatesHistoryProps) {
         <Show
           when={props.client}
           fallback={
-            <p class="updates-history__muted">
+            <p class="muted">
               {t(props.latestRun ? "updates.run.restarting" : "updates.dialog.reconnecting")}
             </p>
           }
@@ -1141,9 +1181,7 @@ export function UpdatesHistory(props: UpdatesHistoryProps) {
                 </InlineAlert>
               )}
             >
-              <Loading
-                fallback={<p class="updates-history__muted">{t("updates.page.checking")}</p>}
-              >
+              <Loading fallback={<p class="muted">{t("updates.page.checking")}</p>}>
                 <HistoryContent {...props} client={client()} />
               </Loading>
             </Errored>

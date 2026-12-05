@@ -502,7 +502,7 @@ suite.define(() => {
       expect(await history.locator(".updates-history__row").count()).toBe(3);
       const quiet = history.locator(".updates-history__quiet");
       expect(await quiet.textContent()).toMatch(
-        /^Checks and rebuilds with no version change \(6\) · Sep \d+ – Sep \d+$/u,
+        /^\+ Checks and rebuilds with no version change \(6\) · Sep \d+ – Sep \d+$/u,
       );
       const breakdown = history.locator(".updates-history__breakdown");
       expect(await breakdown.getAttribute("data-run-id")).toBe(inPlaceRuns[0]!.runId);
