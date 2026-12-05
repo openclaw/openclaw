@@ -1,8 +1,166 @@
 diff --git a/dist/ghostty-web.js b/dist/ghostty-web.js
-index a4ca427b95288e70c782ce303013cd644893dcec..b92117bb878ba7f42b75f12d5126880518482ee5 100644
+index a4ca427b95288e70c782ce303013cd644893dcec..a2d1f7da3ffcb4333648f08b00ad8acdad9d65fa 100644
 --- a/dist/ghostty-web.js
 +++ b/dist/ghostty-web.js
-@@ -1900,6 +1900,9 @@ const L = class Y {
+@@ -1036,20 +1036,15 @@ class v {
+     const g = this.terminal.buffer.active.getLine(B);
+     if (!g || A < 0 || A >= g.length)
+       return;
+-    const E = g.getCell(A);
+-    if (!E)
++    if (!g.getCell(A))
+       return;
+-    const C = E.getHyperlinkId();
+-    if (C > 0) {
+-      const I = `h${C}`;
+-      if (this.linkCache.has(I))
+-        return this.linkCache.get(I);
+-    }
+-    if (this.scannedRows.has(B) || await this.scanRow(B), C > 0) {
+-      const I = `h${C}`, D = this.linkCache.get(I);
+-      if (D)
+-        return D;
+-    }
++    // ghostty-web 0.4.0 reports hyperlink_id as a 0/1 flag, so an id key would make every
++    // hyperlinked cell return the same cached link. Look links up by position instead
++    // (as upstream coder/ghostty-web#117 does).
++    for (const I of this.linkCache.values())
++      if (this.isPositionInLink(A, B, I))
++        return I;
++    this.scannedRows.has(B) || await this.scanRow(B);
+     for (const I of this.linkCache.values())
+       if (this.isPositionInLink(A, B, I))
+         return I;
+@@ -1073,22 +1068,8 @@ class v {
+    * Cache a link for fast lookup
+    */
+   cacheLink(A) {
+-    const { start: B } = A.range, g = this.terminal.buffer.active.getLine(B.y);
+-    if (g) {
+-      const D = g.getCell(B.x);
+-      if (!D) {
+-        const { start: w, end: s } = A.range, N = `r${w.y}:${w.x}-${s.x}`;
+-        this.linkCache.set(N, A);
+-        return;
+-      }
+-      const i = D.getHyperlinkId();
+-      if (i > 0) {
+-        this.linkCache.set(`h${i}`, A);
+-        return;
+-      }
+-    }
+-    const { start: E, end: C } = A.range, I = `r${E.y}:${E.x}-${C.x}`;
+-    this.linkCache.set(I, A);
++    const { start: B, end: g } = A.range, E = `r${B.y}:${B.x}-${g.y}:${g.x}`;
++    this.linkCache.has(E) || this.linkCache.set(E, A);
+   }
+   /**
+    * Check if a position is within a link's range
+@@ -1258,12 +1239,30 @@ const n = class r {
+    * Provide all regex-detected URLs on the given row
+    */
+   provideLinks(A, B) {
+-    const g = [], E = this.terminal.buffer.active.getLine(A);
+-    if (!E) {
++    const g = [], E = this.terminal.buffer.active;
++    if (!E.getLine(A)) {
+       B(void 0);
+       return;
+     }
+-    const C = this.lineToText(E);
++    // A URL longer than the terminal width continues on the next row, either soft-wrapped
++    // (isWrapped) or hard-broken by a TUI that prints each row of an OSC 8 link separately.
++    // Match on the whole logical line so the link opens in full, not cut at the row edge.
++    let top = A, bottom = A;
++    for (; top > 0 && A - top < r.MAX_JOINED_ROWS && this.continuesOnNextRow(top - 1); ) top--;
++    for (; bottom - A < r.MAX_JOINED_ROWS && this.continuesOnNextRow(bottom); ) bottom++;
++    // Build the text cell by cell and map every UTF-16 code unit back to its cell, so a
++    // wide or astral character earlier on a row cannot shift match positions.
++    let C = "";
++    const cells = [];
++    for (let y = top; y <= bottom; y++) {
++      const row = E.getLine(y), end = y < bottom ? this.joinedRowEnd(y) : row.length;
++      for (let x = 0; x < end; x++) {
++        const cell = row.getCell(x), cp = cell ? cell.getCodepoint() : 0, ch = cp === 0 || cp < 32 ? " " : String.fromCodePoint(cp);
++        C += ch;
++        for (let u = 0; u < ch.length; u++)
++          cells.push({ x, y });
++      }
++    }
+     r.URL_REGEX.lastIndex = 0;
+     let I = r.URL_REGEX.exec(C);
+     for (; I !== null; ) {
+@@ -1271,19 +1270,54 @@ const n = class r {
+       const i = I.index;
+       let w = I.index + D.length - 1;
+       const s = D.replace(r.TRAILING_PUNCTUATION, "");
+-      s.length < D.length && (D = s, w = i + D.length - 1), D.length > 8 && g.push({
+-        text: D,
++      s.length < D.length && (D = s, w = i + D.length - 1);
++      const url = D;
++      url.length > 8 && cells[i].y <= A && cells[w].y >= A && g.push({
++        text: url,
+         range: {
+-          start: { x: i, y: A },
+-          end: { x: w, y: A }
++          start: cells[i],
++          end: cells[w]
+         },
+         activate: (N) => {
+-          (N.ctrlKey || N.metaKey) && window.open(D, "_blank", "noopener,noreferrer");
++          (N.ctrlKey || N.metaKey) && window.open(url, "_blank", "noopener,noreferrer");
+         }
+       }), I = r.URL_REGEX.exec(C);
+     }
+     B(g.length > 0 ? g : void 0);
+   }
++  /**
++   * Whether text on row A continues on row A + 1: a soft wrap, or a hyperlinked run that
++   * fills row A to its last column and goes on at column 0 of the next row (TUIs break long
++   * OSC 8 links at the terminal width). 0.4.0 exposes only a 0/1 hyperlink flag, not the
++   * target, so a link that stops short of the edge, or a next row that starts a new URL
++   * scheme, is a separate link.
++   */
++  continuesOnNextRow(A) {
++    const B = this.terminal.buffer.active, g = B.getLine(A), E = B.getLine(A + 1);
++    if (!g || !E)
++      return !1;
++    if (E.isWrapped)
++      return !0;
++    const C = g.length - 1, D = g.getCell(C), I = E.getCell(0);
++    if (C < 0 || !D || !I || D.getHyperlinkId() === 0 || I.getHyperlinkId() === 0)
++      return !1;
++    if (!r.URL_CHAR.test(String.fromCodePoint(D.getCodepoint() || 32)) || !r.URL_CHAR.test(String.fromCodePoint(I.getCodepoint() || 32)))
++      return !1;
++    return r.URL_SCHEME_START.lastIndex = 0, !r.URL_SCHEME_START.test(this.lineToText(E));
++  }
++  /** Number of cells of row A that belong to the joined text (all of a soft-wrapped row). */
++  joinedRowEnd(A) {
++    const B = this.terminal.buffer.active, g = B.getLine(A), E = B.getLine(A + 1);
++    return E && E.isWrapped ? g.length : this.lastTextCell(g) + 1;
++  }
++  lastTextCell(A) {
++    for (let B = A.length - 1; B >= 0; B--) {
++      const g = A.getCell(B), E = g ? g.getCodepoint() : 0;
++      if (E > 32)
++        return B;
++    }
++    return -1;
++  }
+   /**
+    * Convert a buffer line to plain text string
+    */
+@@ -1305,6 +1339,9 @@ const n = class r {
+ };
+ n.URL_REGEX = /(?:https?:\/\/|mailto:|ftp:\/\/|ssh:\/\/|git:\/\/|tel:|magnet:|gemini:\/\/|gopher:\/\/|news:)[\w\-.~:\/?#@!$&*+,;=%]+/gi;
+ n.TRAILING_PUNCTUATION = /[.,;!?)\]]+$/;
++n.URL_CHAR = /[\w\-.~:\/?#@!$&*+,;=%]/;
++n.MAX_JOINED_ROWS = 32;
++n.URL_SCHEME_START = /^(?:https?:\/\/|mailto:|ftp:\/\/|ssh:\/\/|git:\/\/|tel:|magnet:|gemini:\/\/|gopher:\/\/|news:)/i;
+ let _ = n;
+ const f = {
+   foreground: "#d4d4d4",
+@@ -1900,6 +1937,9 @@ const L = class Y {
     * Cleanup resources
     */
    dispose() {
@@ -12,7 +170,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..b92117bb878ba7f42b75f12d51268805
      this.selectionChangedEmitter.dispose(), this.stopAutoScroll(), this.boundMouseUpHandler && (document.removeEventListener("mouseup", this.boundMouseUpHandler), this.boundMouseUpHandler = null), this.boundDocumentMouseMoveHandler && (document.removeEventListener("mousemove", this.boundDocumentMouseMoveHandler), this.boundDocumentMouseMoveHandler = null), this.boundContextMenuHandler && (this.renderer.getCanvas().removeEventListener("contextmenu", this.boundContextMenuHandler), this.boundContextMenuHandler = null), this.boundClickHandler && (document.removeEventListener("click", this.boundClickHandler), this.boundClickHandler = null);
    }
    // ==========================================================================
-@@ -1940,9 +1943,9 @@ const L = class Y {
+@@ -1940,9 +1980,9 @@ const L = class Y {
            this.selectionEnd = { col: i.col, absoluteRow: w }, this.requestRender();
          }
        }
@@ -24,7 +182,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..b92117bb878ba7f42b75f12d51268805
        if (this.isSelecting) {
          this.isSelecting = !1, this.stopAutoScroll();
          const g = this.getSelection();
-@@ -2070,21 +2073,25 @@ const L = class Y {
+@@ -2070,21 +2110,25 @@ const L = class Y {
     * Copy text to clipboard
     */
    async copyToClipboard(A) {
@@ -59,7 +217,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..b92117bb878ba7f42b75f12d51268805
    }
    /**
     * Request a render update (triggers selection overlay redraw)
-@@ -2206,6 +2213,7 @@ class IA {
+@@ -2206,6 +2250,7 @@ class IA {
        allowTransparency: A.allowTransparency ?? !1,
        convertEol: A.convertEol ?? !1,
        disableStdin: A.disableStdin ?? !1,

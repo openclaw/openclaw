@@ -265,6 +265,152 @@ suite.define(() => {
       },
     );
   });
+  it("opens links that continue past the row edge in full", async () => {
+    await suite.withPage(
+      { serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        await observeTerminalControllers(page);
+        const gateway = await installMockGateway(page, {
+          terminalEnabled: true,
+          featureMethods: [...defaultControlUiFeatureMethods, "terminal.open"],
+          methodResponses: {
+            "terminal.list": {
+              sessions: [{ ...terminalSession("wrap-terminal"), attached: true, createdAtMs: 1 }],
+            },
+            "terminal.input": { ok: true },
+            "terminal.resize": { ok: true },
+            "terminal.attach": {
+              agentId: "main",
+              confined: false,
+              cwd: "/workspace",
+              sessionId: "wrap-terminal",
+              shell: "/bin/bash",
+              buffer: "",
+              seq: 0,
+            },
+            "terminal.open": terminalSession("wrap-terminal"),
+          },
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        await waitForControlUiGatewayReady(page);
+        await page.locator(".agent-chat__composer-combobox textarea").waitFor();
+        await page.keyboard.press("Control+Backquote");
+        const panel = page
+          .locator("openclaw-terminal-panel")
+          .filter({ has: page.locator(".tp-host") });
+        const canvas = panel.locator("canvas");
+        await canvas.waitFor();
+        await gateway.waitForRequest("terminal.open");
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const cols = await canvas.evaluate(
+          (element) =>
+            window.terminalControllersForTest.get(element.closest(".tp-host") as HTMLElement)!
+              .terminal.cols,
+        );
+        expect(cols).toBeGreaterThan(40);
+
+        const osc8 = (target: string, text: string) =>
+          `\u001b]8;id=1;${target}\u0007${text}\u001b]8;;\u0007`;
+        // A TUI sign-in link (Claude Code prints these): one OSC 8 link, its text hard-broken
+        // at the terminal width, every row carrying the full target.
+        const signIn = `https://login.example.com/oauth/authorize?code=true&client_id=${"c".repeat(cols)}&state=${"s".repeat(40)}`;
+        const signInRows = Math.ceil(signIn.length / cols);
+        const signInText = Array.from({ length: signInRows }, (_, row) =>
+          osc8(signIn, signIn.slice(row * cols, (row + 1) * cols)),
+        ).join("\r\n");
+        // A plain URL wider than the terminal: the terminal soft-wraps it.
+        const wide = `https://example.com/${"p".repeat(cols * 2)}?end=1`;
+        const wideRows = Math.ceil(wide.length / cols);
+        const first = "https://first.example/one";
+        const second = "https://second.example/two";
+        const nextLine = "https://next.example/line";
+        // Separate OSC 8 links on adjacent rows, short ones and one that fills its row exactly.
+        const fullRow = `https://full.example/${"f".repeat(cols - 21)}`;
+        // A wide emoji (one UTF-16 surrogate pair, two cells) before URLs: one ending exactly at
+        // the row edge with the next word soft-wrapped, and one that soft-wraps itself.
+        const edgeUrl = `https://edge.example/${"e".repeat(cols - 3 - 21)}`;
+        const emojiWide = `https://emoji.example/${"w".repeat(cols * 2)}`;
+        const emojiWideRows = Math.ceil((3 + emojiWide.length) / cols);
+        const output = [
+          "$ sign-in",
+          signInText,
+          wide,
+          `${osc8(first, first)} ${osc8(second, second)}`,
+          first,
+          nextLine,
+          osc8(first, first),
+          osc8(second, second),
+          osc8(fullRow, fullRow),
+          osc8(nextLine, nextLine),
+          `\u{1F600} ${edgeUrl} more`,
+          `\u{1F600} ${emojiWide}`,
+          "$ ",
+        ].join("\r\n");
+        expect(fullRow).toHaveLength(cols);
+        expect(3 + edgeUrl.length).toBe(cols);
+        await gateway.emitGatewayEvent("terminal.data", {
+          sessionId: "wrap-terminal",
+          seq: output.length,
+          data: output,
+        });
+        const bounds = await canvas.boundingBox();
+        if (!bounds) {
+          throw new Error("Terminal canvas is not visible");
+        }
+        const metrics = await readTerminalCanvasState(canvas);
+        await page.evaluate(() => {
+          const opened: string[] = [];
+          Object.assign(window, { openedLinks: opened });
+          window.open = (target?: string | URL) => {
+            opened.push(String(target));
+            return null;
+          };
+        });
+        const ctrlClick = async (col: number, row: number) => {
+          await page.mouse.move(
+            bounds.x + metrics.cellWidth * (col + 0.5),
+            bounds.y + metrics.cellHeight * (row + 0.5),
+          );
+          await page.keyboard.down("Control");
+          await page.mouse.down();
+          await page.mouse.up();
+          await page.keyboard.up("Control");
+          return page.evaluate(() =>
+            (window as typeof window & { openedLinks: string[] }).openedLinks.splice(0),
+          );
+        };
+        const signInTop = 1;
+        const wideTop = signInTop + signInRows;
+        const pairRow = wideTop + wideRows;
+        const linkedRows = pairRow + 3;
+
+        // Any row of the hard-broken sign-in link opens all of it.
+        expect(await ctrlClick(5, signInTop)).toEqual([signIn]);
+        expect(await ctrlClick(5, signInTop + signInRows - 1)).toEqual([signIn]);
+        // So does the first and the last row of the soft-wrapped URL.
+        expect(await ctrlClick(3, wideTop)).toEqual([wide]);
+        expect(await ctrlClick(2, wideTop + wideRows - 1)).toEqual([wide]);
+        // Two links on one row each open their own target.
+        expect(await ctrlClick(3, pairRow)).toEqual([first]);
+        expect(await ctrlClick(first.length + 4, pairRow)).toEqual([second]);
+        // A plain URL followed by another line is not joined to it.
+        expect(await ctrlClick(3, pairRow + 1)).toEqual([first]);
+        expect(await ctrlClick(3, pairRow + 2)).toEqual([nextLine]);
+        // Separate OSC 8 links on adjacent rows stay separate, even when one fills its row.
+        expect(await ctrlClick(3, linkedRows)).toEqual([first]);
+        expect(await ctrlClick(3, linkedRows + 1)).toEqual([second]);
+        expect(await ctrlClick(3, linkedRows + 2)).toEqual([fullRow]);
+        expect(await ctrlClick(3, linkedRows + 3)).toEqual([nextLine]);
+        // After a wide emoji, links keep their cell boundaries across the soft wrap.
+        const emojiRow = linkedRows + 4;
+        expect(await ctrlClick(cols - 2, emojiRow)).toEqual([edgeUrl]);
+        expect(await ctrlClick(6, emojiRow)).toEqual([edgeUrl]);
+        expect(await ctrlClick(6, emojiRow + 2)).toEqual([emojiWide]);
+        expect(await ctrlClick(3, emojiRow + 2 + emojiWideRows - 1)).toEqual([emojiWide]);
+      },
+    );
+  });
+
   it("keeps app-handled keys out of terminal input without suppressing terminal controls", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       await loadRuntime(page);
