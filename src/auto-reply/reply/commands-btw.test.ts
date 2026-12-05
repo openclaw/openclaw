@@ -99,6 +99,7 @@ describe("handleBtwCommand", () => {
     params.command.to = "slash:transport";
     params.ctx.AccountId = "account-1";
     params.ctx.RuntimePolicySessionKey = "agent:main:runtime-policy";
+    params.runtimePolicySessionKey = "agent:main:runtime-policy";
     params.ctx.GroupChannel = "#ops";
     params.ctx.GroupSpace = "workspace-1";
     params.ctx.SenderId = "sender-1";
@@ -181,6 +182,7 @@ describe("handleBtwCommand", () => {
   it("prefers the target session entry for side-question context", async () => {
     const params = buildParams();
     params.sessionKey = "agent:worker-1:whatsapp:direct:12345";
+    params.runtimePolicySessionKey = params.sessionKey;
     params.sessionEntry = session("wrapper-session");
     params.sessionStore = {
       "agent:worker-1:whatsapp:direct:12345": session("target-session"),

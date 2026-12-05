@@ -50,6 +50,7 @@ async function runDirectiveStatus(
     sessionEntry,
     sessionStore: overrides.sessionStore ?? { [sessionKey]: sessionEntry },
     sessionKey,
+    runtimePolicySessionKey: sessionKey,
   });
   return { text: result?.text, sessionEntry };
 }

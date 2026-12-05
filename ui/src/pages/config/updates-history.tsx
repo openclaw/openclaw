@@ -16,6 +16,7 @@ import {
   type UpdateRunSpan,
   type UpdateRunTiming,
 } from "../../../../src/infra/update-run-timing.ts";
+import { isReportableUpdateRun } from "../../../../src/shared/update-outcome-classification.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { formatUpdateRunDuration } from "../../app/update-run-projection.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -391,6 +392,9 @@ function FailurePanel(props: {
   // A failure the serving Gateway has moved past is history: no retry advice for it.
   const historical = () => projectUpdateRunHistory(props.run, props.serving);
   const actionable = () => props.latest && !historical();
+  // A failed later step (plugins) after a finished core update gets its own retry from the
+  // outcome owner, never a core retry.
+  const coreFailed = () => isReportableUpdateRun(props.run);
   // A failing command also fails its enclosing phase; the command carries the output.
   const failedStep = () => {
     const failed = props.run.steps.filter((step) => step.status === "failed");
@@ -423,13 +427,15 @@ function FailurePanel(props: {
       <Show when={rolledBack() && props.run.before.version}>
         {(version) => (
           <p>
-            {/* Only the latest run may describe what the Gateway runs now. */}
-            {t(
-              props.latest
-                ? "updates.history.failure.rollback"
-                : "updates.history.failure.rollbackPast",
-              { version: version() },
-            )}
+            {/* Only the live Gateway version may describe what runs now. */}
+            {!props.latest || !props.serving?.version
+              ? t("updates.history.failure.rollbackPast", { version: version() })
+              : props.serving.version === version()
+                ? t("updates.history.failure.rollback", { version: version() })
+                : t("updates.history.failure.rollbackServing", {
+                    version: version(),
+                    serving: props.serving.version,
+                  })}
           </p>
         )}
       </Show>
@@ -450,9 +456,11 @@ function FailurePanel(props: {
       </Show>
       <p>
         {historical() ??
-          (actionable()
-            ? (props.run.origin.nextAction ?? t("updates.history.failure.nextStep"))
-            : "")}
+          (!actionable()
+            ? ""
+            : coreFailed()
+              ? (props.run.origin.nextAction ?? t("updates.history.failure.nextStep"))
+              : renderUpdateRunSummary(props.run).split("\n").at(-1))}
       </p>
       <Show when={stderr()}>
         {(output) => (
@@ -462,7 +470,7 @@ function FailurePanel(props: {
           </details>
         )}
       </Show>
-      <Show when={props.canRetry && actionable()}>
+      <Show when={props.canRetry && actionable() && coreFailed()}>
         <button type="button" class="btn btn--sm primary" onClick={() => props.onRetry()}>
           {t("updates.history.failure.retry")}
         </button>

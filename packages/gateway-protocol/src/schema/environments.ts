@@ -231,6 +231,7 @@ export const EnvironmentSummarySchema = closedObject({
 export const EnvironmentsListParamsSchema = closedObject({
   runtimeId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   projection: Type.Optional(Type.Literal("profiles")),
+  includeProfiles: Type.Optional(Type.Boolean()),
   includeDesktopSetup: Type.Optional(Type.Boolean()),
   includePreparedDetails: Type.Optional(Type.Boolean()),
 });

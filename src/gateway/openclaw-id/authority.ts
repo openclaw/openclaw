@@ -117,6 +117,7 @@ export function createOpenClawIdAuthority(
       record: StoredClaw,
       assertCurrent?: () => void,
       roles?: readonly PreparedMemberRole[],
+      onCommitted?: () => void,
     ) => Promise<void>;
     profiles?: OpenClawIdMemberProfiles;
   } = {
@@ -133,6 +134,12 @@ export function createOpenClawIdAuthority(
   const peopleListeners = new Set<() => void>();
   // Writes run one at a time so each sees the state the previous one committed.
   let queue: Promise<unknown> = Promise.resolve();
+  const settleRoles = (roles: readonly PreparedMemberRole[], recoveredCommit = false) =>
+    Promise.all(
+      [...new Map(roles.map((role) => [role.assignment.profileId, role])).values()].map((role) =>
+        role.settle(recoveredCommit),
+      ),
+    );
 
   // Complete local storage upgrades before publishing the loaded record or token bindings.
   const readInitial = async (): Promise<void> => {
@@ -145,10 +152,24 @@ export function createOpenClawIdAuthority(
       : stored;
     current = retainBrowserRequests(upgradeNodeCollections(current), nowSeconds());
     const retained = await retainMemberRecoveryUses(stored, current, profiles, memberRolesEnabled);
-    if (retained.record !== stored) {
-      await store.write(retained.record, retained.assertCurrent, retained.roles);
+    let committed = false;
+    try {
+      if (retained.record !== stored) {
+        try {
+          await store.write(retained.record, retained.assertCurrent, retained.roles, () => {
+            record = retained.record;
+            committed = true;
+          });
+        } catch (error) {
+          if (!committed) {
+            throw error;
+          }
+        }
+      }
+      record = retained.record;
+    } finally {
+      await settleRoles(retained.roles);
     }
-    record = retained.record;
   };
 
   // Check the live failure cell after awaits instead of retaining a narrowed pre-await value.
@@ -196,51 +217,75 @@ export function createOpenClawIdAuthority(
     );
     const next = prepared.record;
     const previous = record;
+    let committed = false;
+    let recoveredCommit = false;
+    const install = () => {
+      if (committed) {
+        return;
+      }
+      record = next;
+      committed = true;
+      // Publish only committed People/display facts, before any network side effects.
+      if (
+        previous?.authority !== next.authority ||
+        previous?.invite_reports !== next.invite_reports ||
+        previous?.member_browser_requests !== next.member_browser_requests ||
+        previous?.owner_profile !== next.owner_profile ||
+        previous?.discovery.owner_account_id !== next.discovery.owner_account_id
+      ) {
+        notifyListeners(peopleListeners, undefined);
+      }
+    };
     const assertCommitCurrent = () => {
       prepared.assertCurrent();
       assertCurrent?.();
     };
     assertCommitCurrent();
     try {
-      await store.write(next, assertCommitCurrent, prepared.roles);
-    } catch (error) {
-      // A rejected acknowledgement can follow a durable commit. Withdraw cached authority
-      // before reconciliation; no synchronous admission or later write may use a stale row.
-      writeFailure = new Error(
-        "OpenClaw ID storage outcome is uncertain; restart to reload authority",
-        { cause: error },
-      );
-      record = undefined;
-      notifyListeners(peopleListeners, undefined);
-      let stored: StoredClaw | undefined;
       try {
-        stored = await store.read();
-      } catch {
-        throw writeFailure;
-      }
-      if (!stored || !isDeepStrictEqual(clawStoreRows(stored), clawStoreRows(next))) {
-        if (
-          isDeepStrictEqual(stored && clawStoreRows(stored), previous && clawStoreRows(previous))
-        ) {
-          record = previous;
-          writeFailure = undefined;
+        await store.write(next, assertCommitCurrent, prepared.roles, install);
+      } catch (error) {
+        if (committed) {
+          // The compound writer's native receipt already proved this exact postimage.
+          return;
         }
-        throw error;
+        // A rejected acknowledgement can follow a durable commit. Withdraw cached authority
+        // before reconciliation; no synchronous admission or later write may use a stale row.
+        writeFailure = new Error(
+          "OpenClaw ID storage outcome is uncertain; restart to reload authority",
+          { cause: error },
+        );
+        record = undefined;
+        notifyListeners(peopleListeners, undefined);
+        let stored: StoredClaw | undefined;
+        try {
+          stored = await store.read();
+        } catch {
+          throw writeFailure;
+        }
+        if (!stored || !isDeepStrictEqual(clawStoreRows(stored), clawStoreRows(next))) {
+          if (
+            isDeepStrictEqual(stored && clawStoreRows(stored), previous && clawStoreRows(previous))
+          ) {
+            record = previous;
+            writeFailure = undefined;
+          }
+          throw error;
+        }
+        // One coherent read confirmed this exact postimage. Continue its effects once, no replay.
+        writeFailure = undefined;
+        recoveredCommit = true;
       }
-      // One coherent read confirmed this exact postimage. Continue its effects once, no replay.
-      writeFailure = undefined;
-    }
-    record = next;
-    await deleteEndedInvitePlaceholders(previous, next, profiles);
-    // Publish only committed People/display facts, before any network side effects.
-    if (
-      previous?.authority !== next.authority ||
-      previous?.invite_reports !== next.invite_reports ||
-      previous?.member_browser_requests !== next.member_browser_requests ||
-      previous?.owner_profile !== next.owner_profile ||
-      previous?.discovery.owner_account_id !== next.discovery.owner_account_id
-    ) {
-      notifyListeners(peopleListeners, undefined);
+      install();
+    } finally {
+      // Admission observes the committed membership before invalidation or Stop can yield.
+      try {
+        await settleRoles(prepared.roles, recoveredCommit);
+      } finally {
+        if (committed) {
+          await deleteEndedInvitePlaceholders(previous, next, profiles);
+        }
+      }
     }
   };
 
