@@ -454,6 +454,25 @@ it.each(["target replacement", "agent selection", "disconnect", "capability drop
     );
   },
 );
+it("shows the missing target fallback only when the row has no URL or command to display", async () => {
+  const { card, harness } = await mountCard({
+    servers: {
+      draft: { transport: "streamable-http" },
+      http: { url: "https://spruce.example.invalid/catalog" },
+      local: { command: "birch-fixture-tool", args: ["sample-leaf-label"] },
+      private: { url: "__OPENCLAW_REDACTED__", transport: "streamable-http" },
+    },
+  });
+  const target = (name: string) =>
+    card.querySelector(`[data-mcp-name="${name}"] .mcp-server-row__target`)?.textContent?.trim();
+  expect(target("draft")).toBe("No URL or command");
+  expect(target("http")).toBe("https://spruce.example.invalid/catalog");
+  expect(target("local")).toBe("birch-fixture-tool");
+  expect(target("private")).toBe("__OPENCLAW_REDACTED__");
+  openRow(card, "draft");
+  expect(target("draft")).toBe("No URL or command");
+  expect(harness.patch).not.toHaveBeenCalled();
+});
 it.each([
   [
     "docs",

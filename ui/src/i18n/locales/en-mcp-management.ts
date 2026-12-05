@@ -27,7 +27,7 @@ const enMcp = {
     sessionUnavailable: mcpRuntimeCopy.mcpServers.sessionUnavailable,
     nameTaken: mcpRuntimeCopy.mcpServers.nameTaken,
     missing: mcpRuntimeCopy.mcpServers.missing,
-    missingTransport: "Missing transport",
+    missingTransport: "No URL or command",
     addedSuccess: "Added MCP server {name}.",
     enabledSuccess: "Enabled MCP server {name}.",
     disabledSuccess: "Disabled MCP server {name}.",
