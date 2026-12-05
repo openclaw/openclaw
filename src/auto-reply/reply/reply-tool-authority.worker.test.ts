@@ -63,7 +63,10 @@ import {
   createTestReplyOperation,
   queueCurrentReplyRunMessage,
 } from "./reply-run-registry.test-helpers.js";
-import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
+import {
+  prepareReplyToolAuthority,
+  type ReplyToolAuthorityNarrow,
+} from "./reply-tool-authority.js";
 import { createQueueTestRun, toolAuthorityOverlay } from "./reply-tool-authority.test-support.js";
 import { admitReplyTurn } from "./reply-turn-admission.js";
 
@@ -368,7 +371,8 @@ it.each(["main", "policy", "borrowed"] as const)(
         });
         try {
           await operation.bindToolAuthoritySnapshotAsync(snapshot);
-          expect(initialEntries).toBe(policyAgent === "borrowed" ? 0 : 1);
+          // A separate policy row adds one read of the run session's own row for its sandbox grant.
+          expect(initialEntries).toBe(policyAgent === "borrowed" ? 0 : 2);
         } finally {
           initialRead.mockRestore();
         }
@@ -768,6 +772,46 @@ it("propagates a lineage database failure before submitTurn", async () => {
       expect(submitTurn).not.toHaveBeenCalled();
     } finally {
       admission.close();
+    }
+  });
+});
+
+it("keeps the run session's required sandbox when a direct-message peer key classifies the turn", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = { agents: { defaults: { sandbox: { mode: "off" } } } };
+    setRuntimeConfigSnapshot(config);
+    await seed("agent:main:main", {
+      sessionId: "main-session",
+      sandbox: "required",
+      createdActor: { type: "human", source: "profile", id: "guest" },
+    });
+    const run = makeRun({
+      sessionKey: "agent:main:main",
+      // A direct message sharing the main session classifies its mode under this rowless key.
+      runtimePolicySessionKey: "agent:main:telegram:default:direct:guest-peer",
+      config,
+    });
+    const narrow = vi.fn<ReplyToolAuthorityNarrow>((input) => input);
+    const snapshot = prepareReplyToolAuthority(run, narrow);
+    try {
+      const fingerprint = await snapshot.fingerprintAsync(run.run);
+      expect(narrow.mock.calls.at(-1)?.[1]).toMatchObject({
+        sandboxed: true,
+        sandboxRequired: true,
+        isolationSubject: { kind: "profile", profileId: "guest" },
+      });
+      // A continuation caller validates against the same classification.
+      await expect(
+        prepareReplyToolAuthorityCallerRead(
+          snapshot.projectAsync,
+          undefined,
+          fingerprint,
+          run.run,
+          () => {},
+        ),
+      ).resolves.toBeDefined();
+    } finally {
+      snapshot.close();
     }
   });
 });

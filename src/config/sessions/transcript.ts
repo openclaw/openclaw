@@ -433,7 +433,9 @@ async function appendExactAssistantMessageWithSource(
     return {
       ok: false,
       code: "session-rebound",
-      reason: `session rebound for sessionKey: ${sessionKey}`,
+      reason: entry
+        ? `session rebound for sessionKey: ${sessionKey}`
+        : `session-entry-missing for sessionKey: ${sessionKey}`,
     };
   }
   if (!entry && params.command) {

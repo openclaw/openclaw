@@ -331,9 +331,10 @@ describe("without the skill-workshop plugin", () => {
     expect(document.activeElement).toBe(enable);
     expect(enable.textContent).toBe("Turning on…");
     enable.click();
-    flush();
-    expect(request.mock.calls.filter(([method]) => method === "plugins.setEnabled")).toHaveLength(
-      1,
+    await waitForSolid(() =>
+      expect(request.mock.calls.filter(([method]) => method === "plugins.setEnabled")).toHaveLength(
+        1,
+      ),
     );
     expect(workshopCalls(request)).toEqual([]);
   });
@@ -585,6 +586,44 @@ it("compares saved metadata against today's", async () => {
   expect(diffText("remove")).toContain("description: Before");
   expect(diffText("add")).toContain(`description: ${skill.description}`);
 });
+
+it.each([
+  { label: "Compare", live: true },
+  { label: "View", live: false },
+])(
+  "opens an inline version with $label when live content is empty or absent",
+  async ({ label, live }) => {
+    const page = await mount(
+      gateway({
+        list: { ...list, skills: live ? [skill] : [], archived: [archived(SKILL, VERSION, live)] },
+        read: ({ versionId }) => ({
+          ...skillRead,
+          content: versionId
+            ? "---\ndescription: Saved summary\n---\n# Procedure\n\n    example"
+            : "",
+        }),
+      }),
+      { search: `?skill=${SKILL}` },
+    );
+    await click(page, /^History /);
+    const timeline = page.querySelector<HTMLElement>(".sw-timeline")!;
+    await click(timeline, label);
+    if (live) {
+      await waitForSolid(() =>
+        expect(text(timeline, ".sw-timeline__body > .sw-diff .sw-diff__key--remove")).toBe(
+          "Before",
+        ),
+      );
+      expect(text(timeline, ".sw-diff__key--add")).toBe("Today");
+      expect(text(timeline, ".sw-diff__line--remove .sw-diff__text")).toBe("---");
+    } else {
+      const body = ".sw-timeline__body > .sw-well > .sw-markdown.chat-text";
+      await waitForSolid(() => expect(text(timeline, `${body} h1`)).toBe("Procedure"));
+      expect(text(timeline, `${body} pre code`)).toBe("example\n");
+      expect(text(timeline, body)).not.toContain("Saved summary");
+    }
+  },
+);
 
 it.each([
   { accepted: true, label: "Propose", mode: "propose" },

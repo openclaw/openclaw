@@ -81,6 +81,12 @@
     <string name="selection_not_found" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Auswahl nicht mehr verfügbar"</string>
     <string name="message_not_sent" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Aktion nicht akzeptiert"</string>
     <string name="draft" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Entwurf"</string>
+    <string name="recovery_maybe" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Ihre Nachricht ist möglicherweise nicht angekommen."</string>
+    <string name="recovery_first_may_arrive" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Deine erste Nachricht kommt möglicherweise noch an."</string>
+    <string name="recovery_send_again" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Erneut senden"</string>
+    <string name="recovery_send_new" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Neue Nachricht senden"</string>
+    <string name="recovery_new_message" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Neue Nachricht"</string>
+    <string name="recovery_edit_copy" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Als neue Nachricht bearbeiten"</string>
     <string name="draft_sent" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Nachricht gesendet"</string>
     <string name="draft_sent_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"An den Chat gesendet, in dem Sie begonnen haben."</string>
     <string name="draft_saved" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Entwurf gespeichert"</string>

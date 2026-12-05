@@ -1,5 +1,8 @@
 import { createStatusReactionController } from "openclaw/plugin-sdk/channel-feedback";
-import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  buildChannelInboundEventContext,
+  createChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAcceptedWhatsAppSendResult } from "../../inbound/send-result.test-helper.js";
@@ -66,6 +69,7 @@ function message(overrides: MessageOverrides = {}): Message {
 }
 function prepare(overrides: Partial<PrepareParams> = {}) {
   return prepareWhatsAppInboundContext({
+    buildContext: buildChannelInboundEventContext,
     combinedBody: "hi",
     msg: message(),
     route: route(),
@@ -227,6 +231,34 @@ describe("prepared WhatsApp inbound boundary", () => {
     expectPortable(prepared.inbound);
     expect(prepared.inbound).not.toHaveProperty("platform");
     expect(prepared.inbound).not.toHaveProperty("admission");
+  });
+
+  it("exposes native third-party group mentions as structured ids without claiming the bot was mentioned", async () => {
+    const msg = message({
+      platform: { selfE164: "+15550009999", selfJid: "15550009999@s.whatsapp.net" },
+      admission: { conversation: { kind: "group", id: "123@g.us" } },
+      groupMention: { wasMentioned: false, requireMention: false },
+      group: { mentions: { jids: ["15550002222@s.whatsapp.net"] } },
+    });
+    const prepared = await prepare({ msg, sender: { id: "+15550001111", e164: "+15550001111" } });
+    expect(prepared.ctxPayload).toMatchObject({
+      MentionedUserIds: ["+15550002222"],
+      ExplicitlyMentionedBot: false,
+    });
+  });
+
+  it("flags a native mention of the bot account as an explicit bot mention", async () => {
+    const msg = message({
+      platform: { selfE164: "+15550009999", selfJid: "15550009999@s.whatsapp.net" },
+      admission: { conversation: { kind: "group", id: "123@g.us" } },
+      groupMention: { wasMentioned: true, requireMention: true },
+      group: { mentions: { jids: ["15550009999@s.whatsapp.net", "15550002222@s.whatsapp.net"] } },
+    });
+    const prepared = await prepare({ msg, sender: { id: "+15550001111", e164: "+15550001111" } });
+    expect(prepared.ctxPayload).toMatchObject({
+      MentionedUserIds: ["+15550009999", "+15550002222"],
+      ExplicitlyMentionedBot: true,
+    });
   });
 
   it("assigns unique portable identities without inventing native message IDs", async () => {

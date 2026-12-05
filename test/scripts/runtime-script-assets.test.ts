@@ -30,6 +30,7 @@ it("generates identical executable assets across dependency store locations", as
       "src/gateway/worker-environments/repository-node-requirement.ts",
       "resolveRepositoryNodeRequirement",
     ],
+    ["src/update/launcher-config.ts", "resolveLauncherConfig"],
   ] as const) {
     put(path.join(checkout, entry), `${source} export function ${exportName}() { return value; }`);
   }

@@ -47,6 +47,7 @@ export function synthesizeMediaGenerationCatalogEntries<TCapabilities>(params: {
   kind: MediaGenerationCatalogKind;
   provider: MediaGenerationCatalogProvider<TCapabilities>;
   modes?: readonly string[];
+  modesFromCapabilities?: (capabilities: TCapabilities) => readonly string[];
 }): Array<MediaGenerationCatalogEntry<TCapabilities>> {
   const defaultModel = normalizeOptionalString(params.provider.defaultModel);
   return listMediaGenerationProviderModels(params.provider).map((model) => {
@@ -75,7 +76,12 @@ export function synthesizeMediaGenerationCatalogEntries<TCapabilities>(params: {
     if (model === defaultModel) {
       entry.default = true;
     }
-    const modes = modelCatalogEntry?.modes ?? params.modes;
+    const modes =
+      modelCatalogEntry?.modes ??
+      (modelCatalogEntry?.capabilities == null
+        ? undefined
+        : params.modesFromCapabilities?.(modelCatalogEntry.capabilities)) ??
+      params.modes;
     if (modes) {
       entry.modes = modes;
     }

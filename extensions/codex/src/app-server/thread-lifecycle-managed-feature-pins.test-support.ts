@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { resolveCodexNativeExecutionPolicy } from "./native-execution-policy.js";
 import type {
   startOrResumeAttemptThreadWithoutSkills,
   CodexAttemptThreadInput as LifecycleInput,
@@ -44,12 +45,23 @@ const LEGACY_PINS = {
   alias: legacy({ collab: true }, ["features.collab"]),
 };
 
-/** Safe denies enforced by disabling a native feature must fail closed when managed config pins it on. */
+/** Feature restrictions must fail closed when managed config pins the feature on. */
 export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtures): void {
-  const run = (denied: string, configRead: unknown, requirements: unknown) => {
+  const run = (restriction: string, configRead: unknown, requirements: unknown) => {
     const { sessionFile, workspaceDir } = fixtures.createPaths();
     const params = fixtures.createParams(sessionFile, workspaceDir);
-    params.pluginHarnessToolPolicySafeDeniedTools = [denied];
+    if (restriction === "leaf") {
+      params.sessionKey = "agent:main:subagent:leaf";
+      params.config = { agents: { defaults: { subagents: { maxSpawnDepth: 1 } } } };
+    } else {
+      params.pluginHarnessToolPolicySafeDeniedTools = [restriction];
+    }
+    const nativeExecutionPolicy = resolveCodexNativeExecutionPolicy({
+      config: params.config,
+      sessionKey: params.sessionKey,
+      sessionEntry: { sessionId: params.sessionId, updatedAt: 1, spawnDepth: 1 },
+      sandboxAvailable: false,
+    });
     const request = vi.fn(async (method: string) => {
       if (method === "config/read") {
         return configRead;
@@ -68,35 +80,32 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
         client: { request } as never,
         params,
         userMcpServersEnabled: false,
+        nativeExecutionPolicy,
       }),
     };
   };
 
   it.each([
-    { denied: "image_generate", feature: "image_generation" },
-    // Session-tool denies are enforced by disabling native delegation.
-    { denied: "sessions_send", feature: "multi_agent" },
-    { denied: "sessions_send", feature: "multi_agent_v2" },
-    { denied: "sessions_send", feature: "collab" },
-    { denied: "agents_wait", feature: "multi_agent" },
-    { denied: "sessions", feature: "multi_agent_v2" },
-    { denied: "sessions_yield", feature: "collab" },
+    { restriction: "image_generate", feature: "image_generation" },
+    { restriction: "leaf", feature: "multi_agent" },
+    { restriction: "leaf", feature: "multi_agent_v2" },
+    { restriction: "leaf", feature: "collab" },
     // Goal and plugin-management denies fail closed when managed policy pins Codex counterparts on.
-    { denied: "get_goal", feature: "goals" },
-    { denied: "create_goal", feature: "goals" },
-    { denied: "update_goal", feature: "goals" },
-    { denied: "plugins", feature: "tool_suggest" },
-    { denied: "plugins", feature: "recommended_plugins" },
+    { restriction: "get_goal", feature: "goals" },
+    { restriction: "create_goal", feature: "goals" },
+    { restriction: "update_goal", feature: "goals" },
+    { restriction: "plugins", feature: "tool_suggest" },
+    { restriction: "plugins", feature: "recommended_plugins" },
     // Question and web-search denies fail closed when managed policy pins Codex counterparts on.
-    { denied: "ask_user", feature: "default_mode_request_user_input" },
-    { denied: "web_search", feature: "standalone_web_search" },
-    { denied: "web_search", feature: "web_search_cached" },
-    { denied: "web_search", feature: "web_search_request" },
+    { restriction: "ask_user", feature: "default_mode_request_user_input" },
+    { restriction: "web_search", feature: "standalone_web_search" },
+    { restriction: "web_search", feature: "web_search_cached" },
+    { restriction: "web_search", feature: "web_search_request" },
   ])(
-    "fails closed when requirements pin $feature on for a $denied deny",
-    async ({ denied, feature }) => {
+    "fails closed when requirements pin $feature on for a $restriction restriction",
+    async ({ restriction, feature }) => {
       const { request, result } = run(
-        denied,
+        restriction,
         { config: {}, layers: [] },
         {
           featureRequirements: { [feature]: true },
@@ -122,15 +131,25 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
   });
 
   it.each(Object.entries(LEGACY_PINS))(
-    "fails closed when a legacy managed layer pins delegation on (%s) for a session-tool deny",
+    "fails closed when a legacy managed layer pins delegation on (%s) for a leaf",
     async (_shape, configRead) => {
-      const { request, result } = run("sessions_send", configRead, {});
+      const { request, result } = run("leaf", configRead, {});
       await expect(result).rejects.toThrow(
         /cannot override managed feature multi_agent.*Ask your administrator to allow disabling features\..*tools\.deny; no turn was started\./,
       );
       expect(request.mock.calls.map(([method]) => method)).toEqual([...fixtures.preflightMethods]);
     },
   );
+
+  it("admits a leaf when only a session-overridable layer enables V2", async () => {
+    const { request, result } = run(
+      "leaf",
+      legacy({ multi_agent_v2: { enabled: true } }, ["features.multi_agent_v2.enabled"], USER_FILE),
+      {},
+    );
+    await expect(result).rejects.toThrow("admitted");
+    expect(request.mock.calls.map(([method]) => method)).toContain("thread/start");
+  });
 
   it.each([
     { denied: "create_goal", feature: "goals" },
@@ -167,6 +186,14 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
       "Codex tool policy cannot override managed feature tool_suggest: managed configuration pins features.tool_suggest on. Ask your administrator to allow disabling features.tool_suggest, or remove the conflicting tool from this agent's tools.deny; no turn was started.",
     );
     expect(request.mock.calls.map(([method]) => method)).toEqual([...fixtures.preflightMethods]);
+  });
+
+  it("admits a session-tool deny when managed requirements and config enable delegation", async () => {
+    const { request, result } = run("sessions_send", LEGACY_PINS.alias, {
+      featureRequirements: { multi_agent: true, multi_agent_v2: true },
+    });
+    await expect(result).rejects.toThrow("admitted");
+    expect(request.mock.calls.map(([method]) => method)).toContain("thread/start");
   });
 
   it.each([
@@ -225,15 +252,6 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
   );
 
   it.each([
-    {
-      name: "session-overridable V2 delegation layer",
-      denied: "sessions_send",
-      configRead: legacy(
-        { multi_agent_v2: { enabled: true } },
-        ["features.multi_agent_v2.enabled"],
-        USER_FILE,
-      ),
-    },
     {
       // Codex 0.172.0 emits built-in feature defaults (such as tool_suggest: true) with no origin.
       name: "built-in default tool_suggest without an origin",

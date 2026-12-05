@@ -682,6 +682,10 @@ const PRECISE_SOURCE_TEST_TARGETS = new Map<string, string[]>([
     ],
   ],
   [
+    "extensions/line/src/gateway.ts",
+    ["extensions/line/src/gateway.test.ts", "test/line-question-gateway.test.ts"],
+  ],
+  [
     "extensions/slack/src/monitor/enterprise-install.ts",
     [
       "extensions/slack/src/monitor/enterprise-install.test.ts",
@@ -1951,10 +1955,11 @@ export function resolveImportSpecifiers(
 
   // A .js runtime sibling must not hide the TypeScript source selected by
   // extension substitution. Combined graphs retain both kinds of consumers.
-  const resolved = [...new Set(candidates.filter((candidate) => fileSet.has(candidate)))];
-  return runtimeOnly || ![".js", ".jsx", ".mjs", ".cjs"].includes(ext)
-    ? resolved.slice(0, 1)
-    : resolved;
+  if (runtimeOnly || ![".js", ".jsx", ".mjs", ".cjs"].includes(ext)) {
+    const first = candidates.find((candidate) => fileSet.has(candidate));
+    return first === undefined ? [] : [first];
+  }
+  return [...new Set(candidates.filter((candidate) => fileSet.has(candidate)))];
 }
 
 // Full-inventory facts reached 16 MiB on main in October 2026; this is not a Git inventory.
@@ -4094,7 +4099,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   ],
   [/^scripts\/docker\/sandbox\/Dockerfile\.common$/u, [dockerCache]],
   [/^scripts\/e2e\/Dockerfile$/u, [dockerCache, dockerDigests, dockerBuild, dockerE2e]],
-  [/^scripts\/e2e\/Dockerfile\.qr-import$/u, [dockerCache, dockerDigests, dockerBuild]],
   [
     /^scripts\/e2e\/plugin-binding-command-escape\.Dockerfile$/u,
     [dockerDigests, dockerBuild, dockerE2e],

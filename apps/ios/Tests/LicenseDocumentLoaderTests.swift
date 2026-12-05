@@ -38,6 +38,19 @@ struct LicenseDocumentLoaderTests {
         #expect(LicenseDocumentLoader.title(from: "010-WebRTC.txt") == "010 WebRTC")
     }
 
+    @Test func `bundled licenses match the files on reopening`() throws {
+        let resources = try #require(Bundle.main.resourceURL)
+        let directory = resources.appendingPathComponent(LicenseDocumentLoader.directoryName, isDirectory: true)
+        let expected = LicenseDocumentLoader.documents(in: directory)
+        try #require(!expected.isEmpty)
+        for _ in 0..<2 {
+            let documents = LicenseDocumentLoader.bundledDocuments()
+            #expect(documents.map(\.filename) == expected.map(\.filename))
+            #expect(documents.map(\.title) == expected.map(\.title))
+            #expect(documents.map(\.body) == expected.map(\.body))
+        }
+    }
+
     @Test func `bundles third party attributions`() throws {
         let documents = LicenseDocumentLoader.bundledDocuments()
         let expected = [
@@ -48,8 +61,10 @@ struct LicenseDocumentLoaderTests {
             ("SwiftUI Siri Waveform.txt", "Copyright (c) 2019 Noah Chalifour", "MIT License"),
             ("Pele.txt", "Copyright (c) 2026 kepano", "MIT License"),
             ("DOMPurify.txt", "Mozilla Public License Version 2.0", "Apache License"),
-            ("Pele.txt", "Copyright (c) 2026 Lucide Icons and Contributors",
-             "Permission to use, copy, modify, and/or distribute"),
+            (
+                "Pele.txt",
+                "Copyright (c) 2026 Lucide Icons and Contributors",
+                "Permission to use, copy, modify, and/or distribute"),
         ]
         for (filename, attribution, license) in expected {
             let document = try #require(documents.first { $0.filename == filename })

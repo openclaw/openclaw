@@ -184,6 +184,7 @@ export async function executeJobCore(
   }
   let sessionPreparation: CronSessionRunPreparation | undefined;
   let occurrence: ScheduledOccurrence | undefined;
+  let settleSavedNotices: (() => Promise<void>) | undefined;
   try {
     if (preparesCronSessionEvents(job)) {
       const target = state.deps.resolveSessionEventTarget?.({
@@ -191,6 +192,7 @@ export async function executeJobCore(
         sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget),
       });
       if (target?.agentId && target.sessionKey) {
+        settleSavedNotices = await state.deps.restoreDeferredSessionEvents?.(job);
         const { prepareAutomationSystemEvents } = await import("../../infra/system-events.js");
         sessionPreparation = {
           agentId: target.agentId,
@@ -427,6 +429,12 @@ export async function executeJobCore(
   } finally {
     occurrence?.release();
     sessionPreparation?.notices.release();
+    await settleSavedNotices?.().catch((error: unknown) => {
+      state.deps.log.warn(
+        { jobId: job.id, error: String(error) },
+        "cron: adopted notices await cleanup",
+      );
+    });
   }
 }
 
@@ -567,6 +575,7 @@ async function executeDetachedCronJob(
 
   const res = await state.deps.runIsolatedAgentJob({
     occurrence,
+    manualRun: options?.manualRun,
     waitForIdle: options?.waitForIdle,
     deliveryAttemptFence: options?.deliveryAttemptFence ?? null,
     job,
@@ -594,7 +603,7 @@ async function executeDetachedCronJob(
     interruptedByRestart: res.interruptedByRestart,
     // Forward the post-run delivery failure recorded on an otherwise
     // successful run so the service can persist it as `lastDeliveryError` and
-    // emit it on the finished event for CLI/UI/API run logs (#95419).
+    // emit it on the finished event for CLI/UI/API run logs.
     deliveryError: res.deliveryError,
     deliverySuppressionReason: res.deliverySuppressionReason,
     deliveryState: res.deliveryState,

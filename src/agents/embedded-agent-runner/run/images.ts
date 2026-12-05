@@ -40,7 +40,11 @@ import {
   resolveSandboxedBridgeMediaPath,
 } from "../../sandbox-media-paths.js";
 import type { SandboxFsBridge } from "../../sandbox/fs-bridge.js";
-import { MAX_IMAGE_INPUT_BYTES, sanitizeImageBlocks } from "../../tool-images.js";
+import {
+  type ImageOmissionReason,
+  MAX_IMAGE_INPUT_BYTES,
+  sanitizeImageBlocks,
+} from "../../tool-images.js";
 import { getAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
 import {
@@ -192,6 +196,26 @@ function rawAliasDedupeKey(alias: string): string | undefined {
     : undefined;
 }
 
+const MEDIA_LOAD_REASON_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+
+/**
+ * Names why a media load failed without paths or file content. Error messages carry paths, so
+ * only an error code (from the error or its causes) or the error class name is reported.
+ */
+function describeMediaLoadFailure(error: unknown): string {
+  let current: unknown = error;
+  for (let depth = 0; current instanceof Error && depth < 4; depth++) {
+    const code = "code" in current ? current.code : undefined;
+    if (typeof code === "string" && MEDIA_LOAD_REASON_PATTERN.test(code)) {
+      return code;
+    }
+    current = current.cause;
+  }
+  return error instanceof Error && MEDIA_LOAD_REASON_PATTERN.test(error.name)
+    ? error.name
+    : "unknown";
+}
+
 async function loadMediaFromRef(
   ref: MediaFileRef & { workspaceDir?: string },
   options: PromptMediaOptions,
@@ -267,12 +291,16 @@ async function loadMediaFromRef(
 
     options.signal?.throwIfAborted();
     return media;
-  } catch {
+  } catch (error) {
     options.signal?.throwIfAborted();
-    log.warn(`${label}: failed to load`);
+    log.warn(
+      `${label}: failed to load (reason=${describeMediaLoadFailure(error)}, ref=${ref.type})`,
+    );
     return null;
   }
 }
+
+type PromptImageFailureReason = ImageOmissionReason | "no image available from source";
 
 export async function detectAndLoadPromptImages(
   params: Omit<PromptMediaOptions, "provider" | "signal" | "onCurrentTurnImageFailure"> & {
@@ -289,6 +317,7 @@ export async function detectAndLoadPromptImages(
   imageFactIndexes: ImageFactIndex[];
   detectedRefs: MediaFileRef[];
   failedMediaCount: number;
+  failedMediaReasons?: PromptImageFailureReason[];
   loadedCount: number;
   skippedCount: number;
 }> {
@@ -431,6 +460,7 @@ export async function detectAndLoadPromptImages(
   // A managed original's derivative is keyed by the limits it was resized to.
   const derivativeVariant = `${params.maxDimensionPx ?? DEFAULT_IMAGE_MAX_DIMENSION_PX}x${params.maxBytes ?? DEFAULT_IMAGE_MAX_BYTES}`;
   const promptImages: PromptImageEntry[] = [];
+  const failedMediaReasons = new Set<PromptImageFailureReason>();
   for (const slot of slots) {
     // Gateway-owned transcripts retain managed facts, not necessarily inline bytes.
     // A missing inline block must hydrate its exact fact on replay, just like an offloaded slot.
@@ -460,6 +490,7 @@ export async function detectAndLoadPromptImages(
     const image = ref?.hydrate ? await loadRef(ref, true) : null;
     if ((ref?.hydrate || slot.kind === "inline") && !image) {
       counts.failedMediaCount++;
+      failedMediaReasons.add("no image available from source");
     }
     if (image) {
       promptImages.push({ image, factIndex: ref?.factIndex ?? null, managedId });
@@ -477,6 +508,10 @@ export async function detectAndLoadPromptImages(
     maxDimensionPx: params.maxDimensionPx,
     verifyDecodability: true,
   };
+  const structuredImageSanitization = {
+    ...imageSanitization,
+    onOmission: (reason: ImageOmissionReason) => failedMediaReasons.add(reason),
+  };
   const sanitized: PromptImageEntry[] = [];
   let dropped = 0;
   for (const entry of promptImages) {
@@ -484,7 +519,11 @@ export async function detectAndLoadPromptImages(
       sanitized.push({ image: entry.image, factIndex: entry.factIndex });
       continue;
     }
-    const result = await sanitizeImageBlocks([entry.image], "prompt:images", imageSanitization);
+    const result = await sanitizeImageBlocks(
+      [entry.image],
+      "prompt:images",
+      entry.factIndex === null ? imageSanitization : structuredImageSanitization,
+    );
     const image = result.images[0];
     if (image) {
       // Attachment display metadata never belongs in the provider's image block.
@@ -514,9 +553,18 @@ export async function detectAndLoadPromptImages(
 
   return {
     ...finalizeRuntimePromptImages(sanitized),
+    ...(failedMediaReasons.size ? { failedMediaReasons: [...failedMediaReasons] } : {}),
     detectedRefs,
     ...counts,
   };
+}
+
+export function formatPromptImageHydrationError(
+  result: { failedMediaCount: number; failedMediaReasons?: PromptImageFailureReason[] },
+  input: "plugin harness" | "CLI",
+): string {
+  const reasons = result.failedMediaReasons?.join(", ");
+  return `failed to hydrate ${result.failedMediaCount} structured image attachment(s) for ${input} input${reasons ? ` (${reasons})` : ""}`;
 }
 
 type PromptMediaOptions = {

@@ -16,6 +16,7 @@ const SIDEBAR_ATTENTION_DISMISSAL_KINDS = [
   "openClawIdBrowserRequest",
   "openClawIdRecoveryUse",
   "updateAvailable",
+  "automationResult",
 ] as const;
 
 export type SidebarAttentionKind = (typeof SIDEBAR_ATTENTION_DISMISSAL_KINDS)[number];
@@ -142,6 +143,32 @@ export function dismissSidebarAttention(
   return next;
 }
 
+/** An automation keeps one read mark: its latest result read here replaces any earlier one. */
+export function markAutomationResultRead(
+  key: string | null,
+  jobId: string,
+  atMs: number,
+): SidebarAttentionDismissals {
+  if (!key) {
+    return {};
+  }
+  const stored = loadDismissals(key);
+  const signature = automationResultSignature(jobId, atMs);
+  const next = {
+    ...stored,
+    automationResult: [
+      ...(stored.automationResult ?? []).filter((entry) => !entry.startsWith(`${jobId}\n`)),
+      signature,
+    ],
+  };
+  saveDismissals(key, next);
+  return next;
+}
+
+export function automationResultSignature(jobId: string, atMs: number): string {
+  return `${jobId}\n${atMs}`;
+}
+
 export function resolveUpdateAttentionDismissal(params: {
   gatewayBootId?: string | null;
   updateAvailable?: UpdateAvailable | null;
@@ -197,9 +224,13 @@ export function reconcileSidebarAttentionDismissals(params: {
       continue;
     }
     const current = stored.filter((signature) => {
-      // Immutable events and grant deadlines cannot recur. Pending lazy inventories
-      // must not erase their saved dismissals before their notices have loaded.
-      if (kind === "openClawIdRecoveryUse" || kind === "modelAuthDeadline") {
+      // Immutable events, grant deadlines and read automation results cannot recur. Pending
+      // lazy inventories must not erase their saved dismissals before their notices have loaded.
+      if (
+        kind === "openClawIdRecoveryUse" ||
+        kind === "modelAuthDeadline" ||
+        kind === "automationResult"
+      ) {
         return true;
       }
       // A selected-agent response can only re-arm its own auth warnings.

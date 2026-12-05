@@ -586,9 +586,13 @@ protocol in this version. Use plugin-owned state and `host.ui.invalidate()`
 for interactive state shared with another view.
 
 - **Live:** the view appears as soon as its successful tool result arrives,
-  after its summary, without waiting for the agent final reply or expanding
-  tool details. Direct and nested Tool Search calls use their actual call identity.
-- **History:** reload reconstructs the display from the stored descriptor,
+  without waiting for the agent final reply or expanding tool details. A mounted
+  view uses its summary as an accessible label, not a second line in the chat.
+  If the view cannot mount, the summary appears as text instead. When tool calls
+  are visible, each view follows the call that produced it. Direct and nested
+  Tool Search calls use their actual call identity.
+- **History:** a mounted view keeps its local state when its saved tool result
+  replaces the live one. Reload reconstructs the display from the stored descriptor,
   never by rerunning the agent or tool. Only rows near the scroll viewport mount
   components. Offscreen instances are disposed/aborted; a measured-height
   placeholder preserves scrolling while the row remains present. Virtualization

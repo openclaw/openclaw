@@ -120,6 +120,7 @@ export function createControlUiDefaultResponses(scenario: {
     // supply explicit outcomes without materializing sessions during a read.
     "sessions.catalog.resolve": null,
     "beam.owned.resolve": null,
+    "mcp.authStatus": { servers: [] },
     "approval.history": { items: [] } satisfies ApprovalHistoryResult,
     "exec.approval.grants.list": { grants: [] } satisfies ExecApprovalGrantsListResult,
     "openclaw.setup.options": {
@@ -143,6 +144,7 @@ export function createControlUiDefaultResponses(scenario: {
         costDaily: [],
       },
     } satisfies SessionsUsageResult,
+    "environments.session.status": { attachment: null },
     "environments.list": {
       environments: [],
       profiles: [],

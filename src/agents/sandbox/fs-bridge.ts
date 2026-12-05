@@ -16,7 +16,11 @@ import {
   PINNED_MUTATION_ACTION_LABELS,
   type SandboxFsCommandPlan,
 } from "./fs-bridge-mutation-helper.js";
-import { SandboxFsPathGuard, type PinnedSandboxEntry } from "./fs-bridge-path-safety.js";
+import {
+  closeSandboxFileDescriptor,
+  SandboxFsPathGuard,
+  type PinnedSandboxEntry,
+} from "./fs-bridge-path-safety.js";
 import { parseSandboxStatMtimeMs, parseSandboxStatSize } from "./fs-bridge-stat-parse.js";
 import type { SandboxFsBridge, SandboxFsStat, SandboxResolvedPath } from "./fs-bridge.types.js";
 import {
@@ -318,7 +322,7 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
           mtimeMs: Math.trunc(opened.stat.mtimeMs),
         };
       } finally {
-        fs.closeSync(opened.fd);
+        await closeSandboxFileDescriptor(opened.fd);
       }
     }
     const resolved = await this.pathGuard.resolveCanonicalReadTarget(
@@ -413,7 +417,7 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
           : {}),
       };
     } finally {
-      fs.closeSync(opened.fd);
+      await closeSandboxFileDescriptor(opened.fd);
     }
   }
 

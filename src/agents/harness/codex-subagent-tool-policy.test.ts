@@ -90,7 +90,7 @@ describe("Codex subagent native tool policy", () => {
       tool: "fixture_lookup",
       restricted: true,
     },
-    { name: "mixed unsafe denial", tools: { deny: ["intent", "nodes"] }, restricted: true },
+    { name: "mixed unsafe denial", tools: { deny: ["intent", "computer"] }, restricted: true },
     { name: "wildcard denial", tools: { deny: ["intent*"] }, restricted: true },
     { name: "finite allowlist", tools: { allow: ["message"], deny: ["intent"] }, restricted: true },
     {
@@ -158,11 +158,10 @@ describe("Codex subagent native tool policy", () => {
     expect(policy.toolPolicyRestricted).toBe(false);
     const config = threadConfig(policy);
     expect(config["features.code_mode"]).toBe(true);
-    // sessions_spawn is the only subagent surface: every Codex thread disables native delegation.
-    expect(config["agents.enabled"]).toBe(false);
+    expect(config).not.toHaveProperty(["agents.enabled"]);
   });
 
-  it("preserves native tools when denying audited OpenClaw-only, goal, plugin, and session tools", async () => {
+  it("preserves native tools when denying audited OpenClaw-only, device, goal, plugin, and session tools", async () => {
     const deny = [
       "agents_wait",
       "code_execution",
@@ -171,8 +170,11 @@ describe("Codex subagent native tool policy", () => {
       "get_goal",
       "github_identity_status",
       "github_publish",
+      "mobile_ui",
+      "nodes",
       "plugins",
       "portal",
+      "presence",
       "screen",
       "secrets",
       "sessions",
@@ -204,7 +206,7 @@ describe("Codex subagent native tool policy", () => {
     expect(config["features.goals"]).toBe(false);
     expect(config["features.tool_suggest"]).toBe(false);
     expect(config["features.recommended_plugins"]).toBe(false);
-    expect(config["agents.enabled"]).toBe(false);
+    expect(config).not.toHaveProperty(["agents.enabled"]);
   });
 
   it("enforces web_search and ask_user denies natively without disabling native coding tools", async () => {
@@ -246,7 +248,7 @@ describe("Codex subagent native tool policy", () => {
     expect(config["features.view_image"]).not.toBe(false);
   });
 
-  it.each(["nodes", "computer", "browser", "mobile_ui", "view_image", "exec", "sessions_*"])(
+  it.each(["computer", "browser", "view_image", "exec", "sessions_*"])(
     "restricts the whole native surface for unaudited or indivisible denial %s",
     async (deniedTool) => {
       const policy = await prepare({
@@ -292,18 +294,16 @@ describe("Codex subagent native tool policy", () => {
       sessionId: "policy-child",
       config: { ...testCase.config, session: { store } },
     });
-    // Direct OpenClaw denial and native restriction must agree on the denied effect.
+    // The named OpenClaw tools stay denied without restricting Codex-native tools.
     for (const tool of ["gateway", "openclaw", "sessions_send", "conversations_turn"]) {
       expect(isToolAllowedByPolicies(tool, policy.runtimePolicies), tool).toBe(false);
     }
-    // Session and conversation denies keep the native shell and file surface;
-    // native delegation (the native tools that can address other threads) is
-    // disabled on every Codex thread.
+    // The child's depth policy, not these tool denies, owns native delegation.
     expect(policy.toolPolicyRestricted).toBe(false);
     const config = threadConfig(policy);
     expect(config["features.code_mode"]).toBe(true);
     for (const key of ["agents.enabled", "features.multi_agent", "features.multi_agent_v2"]) {
-      expect(config[key], key).toBe(false);
+      expect(config).not.toHaveProperty([key]);
     }
   });
 

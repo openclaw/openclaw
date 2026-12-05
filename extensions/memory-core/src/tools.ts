@@ -6,6 +6,8 @@ import {
 import {
   asToolParamsRecord,
   jsonResult,
+  memoryRecallResult,
+  normalizeMemoryArtifactRelativePath,
   readFiniteNumberParam,
   readPositiveIntegerParam,
   readStringParam,
@@ -504,7 +506,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                     outsideSearchMs: Math.max(0, elapsed - memoryValue.debug.searchMs),
                   }
                 : undefined;
-              return jsonResult({
+              const response = {
                 results: results.map((result) => presentation.get(result) ?? result),
                 provider: memoryValue?.provider,
                 model: memoryValue?.model,
@@ -517,7 +519,14 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                 // Another corpus can succeed while primary memory still needs repair.
                 ...(recovery?.action ? { action: recovery.action } : {}),
                 debug,
-              });
+              };
+              const untrusted = recalled.some(
+                (hit) =>
+                  hit.source === "memory" &&
+                  hit.provenance?.originClass === "untrusted" &&
+                  normalizeMemoryArtifactRelativePath(hit.path),
+              );
+              return memoryRecallResult(response, untrusted);
             },
           });
         } catch (error) {

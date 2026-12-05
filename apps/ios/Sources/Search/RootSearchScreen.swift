@@ -47,6 +47,9 @@ struct RootSearchScreen: View {
         .onChange(of: self.appModel.isOperatorGatewayConnected, initial: true) { _, connected in
             self.model.setOffline(!connected)
         }
+        .onChange(of: "\(self.appModel.operatorAuthorityGeneration):\(self.appModel.chatDeliveryAgentId ?? "")") {
+            self.model.serverScopeChanged()
+        }
         .onChange(of: self.model.query, initial: true) { _, _ in
             self.tab = .all
             self.captureSessionOrder()
@@ -201,6 +204,7 @@ struct RootSearchScreen: View {
             (.accessories, String(localized: "Accessories"), "applewatch"),
             (.storage, String(localized: "Storage"), "internaldrive"),
             (.chatPreferences, String(localized: "Chat"), "bubble.left"),
+            (.coding, String(localized: "Coding"), "chevron.left.forwardslash.chevron.right"),
             (.sidebarPages, String(localized: "Sidebar"), "sidebar.left"),
             (.skills, String(localized: "Skills"), "book"),
             (.plugins, String(localized: "Plugins"), "shippingbox"),

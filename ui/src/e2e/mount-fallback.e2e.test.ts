@@ -127,16 +127,16 @@ registeredElementSuite.define(() => {
           const probe = document.createElement("span");
           element.append(probe);
           probe.style.color = "var(--sidebar-rail-surface)";
-          const themeRail = getComputedStyle(probe).color;
+          const expectedRail = getComputedStyle(probe).color;
           probe.style.color = "var(--bg)";
-          const themePanel = getComputedStyle(probe).color;
+          const expectedPanel = getComputedStyle(probe).color;
           probe.remove();
           return {
             rail: getComputedStyle(element).backgroundColor,
             panel: getComputedStyle(element.querySelector(".status-sidebar__panel")!)
               .backgroundColor,
-            themeRail,
-            themePanel,
+            themeRail: expectedRail,
+            themePanel: expectedPanel,
           };
         });
         expect(rail).toBe(themeRail);

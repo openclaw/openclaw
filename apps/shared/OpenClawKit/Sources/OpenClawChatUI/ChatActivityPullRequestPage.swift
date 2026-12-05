@@ -7,18 +7,23 @@ struct ChatActivityPullRequestPage: View {
     let pullRequestID: String
     @Environment(\.openURL) private var openURL
 
-    @State private var overview: ChatPRReaderOverview?
-
     var body: some View {
         let snapshot = self.viewModel.sessionPullRequests?.key == self.viewModel.sessionKey
             ? self.viewModel.sessionPullRequests?.snapshot : nil
-        let pr = snapshot.flatMap { ChatActivityPullRequest.list($0).first { $0.id == self.pullRequestID } }
-        let url = pr.flatMap { URL(string: $0.url) }
+        let linked = snapshot.flatMap { ChatActivityPullRequest.list($0).first { $0.id == self.pullRequestID } }
+        // A link in a message can name a PR the chat doesn't link; the GitHub reader supplies its details.
+        let request = linked ?? ChatActivityPullRequest.unlinked(id: self.pullRequestID)
+        let reader = self.viewModel.pullRequestWatch.reader
+        let entry = request.flatMap { reader.entries[$0.url] }
+        let pr = linked ?? entry?.pullRequest
+        // What the reader just returned is current; a linked PR keeps its subscription's status.
+        let status = linked == nil ? "ready" : snapshot?.status ?? "ready"
+        let url = request.flatMap { URL(string: $0.url) }
         let page = ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                if let pr, let snapshot {
-                    ChatPRHeader(pr: pr, reader: self.overview?.url == pr.url ? self.overview : nil)
-                    let counts = pr.liveChecks(status: snapshot.status).map(ChatActivityCheckRow.rows) ?? []
+                if let pr {
+                    ChatPRHeader(pr: pr, reader: entry?.overview)
+                    let counts = pr.liveChecks(status: status).map(ChatActivityCheckRow.rows) ?? []
                     if !counts.isEmpty {
                         ChatPRGroupedCard {
                             if let first = counts.first {
@@ -27,7 +32,9 @@ struct ChatActivityPullRequestPage: View {
                                     symbol: "checklist",
                                     value: counts.map(\.label).joined(separator: ", "),
                                     mark: first.kind == .passed && counts.count > 1 ? nil : first.kind)
-                                if self.overview?.url == pr.url, let items = self.overview?.checks?.items {
+                                if linked == nil || entry?.details == pr.details,
+                                   let items = entry?.overview.checks?.items
+                                {
                                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                                         Divider()
                                         HStack(spacing: 10) {
@@ -43,9 +50,9 @@ struct ChatActivityPullRequestPage: View {
                             }
                         }
                     }
-                    if pr.details != nil, snapshot.status != "ready" {
+                    if pr.details != nil, status != "ready" {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(snapshot.status == "rate-limited"
+                            Text(status == "rate-limited"
                                 ?
                                 LocalizedStringKey(
                                     "GitHub limited updates for now. These are the last details received.")
@@ -54,6 +61,23 @@ struct ChatActivityPullRequestPage: View {
                             Button { self.viewModel.retrySessionPullRequests() } label: { Text("Try again") }
                                 .accessibilityIdentifier("chat-activity-try-again")
                         }
+                    }
+                } else if let request {
+                    let failed = reader.failures.contains(request.url)
+                    if entry != nil || failed || !(self.viewModel.transport is any ChatPRReaderTransport) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Couldn’t load this pull request.")
+                                .font(OpenClawChatTypography.footnote).foregroundStyle(.secondary)
+                            // An overview without a PR state is cached; retrying it would do nothing.
+                            if failed {
+                                Button { self.load(request) } label: { Text("Try again") }
+                                    .accessibilityIdentifier("chat-activity-try-again")
+                            }
+                        }
+                    } else {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, minHeight: 120)
+                            .accessibilityIdentifier("chat-activity-loading")
                     }
                 } else {
                     Text("This pull request is no longer linked to the chat.").foregroundStyle(.secondary)
@@ -74,12 +98,8 @@ struct ChatActivityPullRequestPage: View {
                 .accessibilityIdentifier("chat-activity-pr-open")
             }
         })
-        .task(id: pr?.url) {
-            self.overview = nil
-            guard let pr, let reader = self.viewModel.transport as? any ChatPRReaderTransport,
-                  let data = try? await reader.pullRequestOverview(url: pr.url, sessionKey: self.viewModel.sessionKey),
-                  !Task.isCancelled else { return }
-            self.overview = ChatPRReaderOverview.decode(data, for: pr.url)
+        .onChange(of: request, initial: true) { _, request in
+            if let request { self.load(request) }
         }
         .navigationTitle(Text("Pull request"))
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -89,6 +109,11 @@ struct ChatActivityPullRequestPage: View {
         } else {
             page
         }
+    }
+
+    private func load(_ pr: ChatActivityPullRequest) {
+        guard let reader = self.viewModel.transport as? any ChatPRReaderTransport else { return }
+        self.viewModel.pullRequestWatch.reader.load(pr, sessionKey: self.viewModel.sessionKey, transport: reader)
     }
 
     private func detailRow(

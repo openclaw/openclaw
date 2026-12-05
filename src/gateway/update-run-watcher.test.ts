@@ -39,6 +39,7 @@ vi.mock("./server-update-sentinel.js", async (importOriginal) => ({
   refreshLatestUpdateRestartSentinel: ledger.sentinel,
   getLatestUpdateRestartSentinel: () => null,
 }));
+// mock-isolation: Keep ledger reads synthetic; interruption tests cover real state ownership.
 vi.mock("../infra/update-run-ledger.js", () => ({
   reconcileAbandonedUpdateRunsAsync: async () => [],
   listUpdateRunsAsync: async () => {

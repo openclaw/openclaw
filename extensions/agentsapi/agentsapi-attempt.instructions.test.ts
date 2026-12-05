@@ -180,42 +180,95 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("captures plugin system instructions once and refreshes plugin context on resume", async () => {
-  const fixture = await createFixture({
-    trigger: "user",
-    toolAuthorityFingerprint: "fixture-prompt-authority",
-  });
-  promptFixture.declarations = toolDeclarations("memory_search", "memory_get");
-  const hook = vi.fn().mockReturnValue({
-    prependSystemContext: "Plugin system guidance one.",
-    prependContext: "Reminder one.",
-    appendContext: "Plugin trailing context.",
-  });
-  const recall = vi.fn().mockReturnValue({ prependContext: "Authorized recall context." });
-  promptHooks({ handler: hook }, { handler: recall, requiresToolAuthority: true });
+it.each([
+  {
+    environment: "openai_hosted",
+    instructions: "Use your hosted Linux workspace for commands and files.",
+    resumeThinkLevel: "adaptive",
+    resumeEffort: null,
+  },
+  {
+    environment: "self_hosted",
+    instructions: "Use your connected self-hosted executor for commands and workspace files.",
+    resumeThinkLevel: "high",
+    resumeEffort: "high",
+  },
+] as const)(
+  "captures $environment system instructions once and refreshes plugin context on resume",
+  async ({ environment, instructions, resumeThinkLevel, resumeEffort }) => {
+    const fixture = await createFixture(
+      {
+        model: createModel({ id: "model-fixture", reasoning: true }),
+        thinkLevel: "low",
+        trigger: "user",
+        toolAuthorityFingerprint: "fixture-prompt-authority",
+      },
+      { environment },
+    );
+    promptFixture.declarations = toolDeclarations("memory_search", "memory_get");
+    const hook = vi.fn().mockReturnValue({
+      prependSystemContext: "Plugin system guidance one.",
+      prependContext: "Reminder one.",
+      appendContext: "Plugin trailing context.",
+    });
+    const recall = vi.fn().mockReturnValue({ prependContext: "Authorized recall context." });
+    promptHooks({ handler: hook }, { handler: recall, requiresToolAuthority: true });
 
-  const binding = await fixture.run();
-  expect(hook).toHaveBeenCalledWith(
-    expect.objectContaining({ messages: [{ role: "user", content: "Earlier request" }] }),
-    expect.anything(),
-  );
-  expect(fixture.requests[0]?.agent.instructions).toContain("Plugin system guidance one.");
-  expect(promptFixture.turnInputs[0]).toContain(
-    "Reminder one.\n\nAuthorized recall context.\n\nFixture prompt\n\nPlugin trailing context.",
-  );
-  hook.mockReturnValue({
-    prependSystemContext: "Plugin system guidance two.",
-    prependContext: "Reminder two.",
-  });
-  await fixture.run(binding, { prompt: "Continued request" });
-  expect(fixture.requests[1]).toEqual({ agent: { reasoning: { effort: null } } });
-  expect(promptFixture.turnInputs[1]).toContain(
-    "Reminder two.\n\nAuthorized recall context.\n\nContinued request",
-  );
+    const binding = await fixture.run();
+    expect(hook).toHaveBeenCalledWith(
+      expect.objectContaining({ messages: [{ role: "user", content: "Earlier request" }] }),
+      expect.anything(),
+    );
+    expect(fixture.requests[0]).toMatchObject({
+      agent: { model: "model-fixture", reasoning: { effort: "low" } },
+      environment:
+        environment === "openai_hosted"
+          ? { type: "openai_hosted", files: [] }
+          : { type: "self_hosted", workspace_directory: fixture.executionWorkspace },
+    });
+    expect(fixture.requests[0]?.agent.instructions).toContain(instructions);
+    expect(fixture.requests[0]?.agent.instructions).toContain("Plugin system guidance one.");
+    expect(promptFixture.turnInputs[0]).toContain(
+      "Reminder one.\n\nAuthorized recall context.\n\nFixture prompt\n\nPlugin trailing context.",
+    );
+    hook.mockReturnValue({
+      prependSystemContext: "Plugin system guidance two.",
+      prependContext: "Reminder two.",
+    });
+    const requestCount = fetchWithSsrFGuardMock.mock.calls.length;
+    await fixture.run(binding, { prompt: "Continued request", thinkLevel: resumeThinkLevel });
+    expect(fixture.requests[1]).toEqual({ agent: { reasoning: { effort: resumeEffort } } });
+    const resumedInput = promptFixture.turnInputs[1];
+    expect(resumedInput).toContain(
+      "Reminder two.\n\nAuthorized recall context.\n\nContinued request",
+    );
+    expect(resumedInput).not.toContain("Reminder one.");
+    expect(resumedInput).not.toContain("Plugin trailing context.");
 
-  await fixture.run();
-  expect(fixture.requests[2]?.agent.instructions).toContain("Plugin system guidance two.");
-});
+    const sessionPath = "/v1/agents/sessions/session-fixture";
+    const posts = fetchWithSsrFGuardMock.mock.calls
+      .slice(requestCount)
+      .map(([request]) => request)
+      .filter((request) => request.init?.method === "POST");
+    expect(posts.map(({ url }) => new URL(url).pathname)).toEqual([
+      sessionPath,
+      `${sessionPath}/events`,
+    ]);
+    const eventRequest = posts[1];
+    assert(eventRequest, "Expected the SDK to serialize a resumed input event");
+    expect(await new Request(eventRequest.url, eventRequest.init).json()).toEqual({
+      events: [
+        {
+          type: "agent.session.input.message",
+          input: [{ role: "user", content: [{ type: "input_text", text: resumedInput }] }],
+        },
+      ],
+    });
+
+    await fixture.run();
+    expect(fixture.requests[2]?.agent.instructions).toContain("Plugin system guidance two.");
+  },
+);
 
 it("keeps ordinary context but grants no Gateway tool authority when forwarding is disabled", async () => {
   const fixture = await createFixture(

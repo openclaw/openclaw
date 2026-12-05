@@ -78,6 +78,7 @@ private final class TranscriptStreamingOwner {
         issue: OpenClawChatTalkIssue?)?
     /// Subscribed before chat.send so a fast terminal cannot outrun its owner.
     var completionEvents: AsyncStream<EventFrame>?
+    var liveMessageSubscription: [String: AnyCodable]?
 }
 
 private struct TalkGatewayContext: Sendable {
@@ -115,7 +116,6 @@ private final class TalkPushToTalkOnceOperation {
     }
 }
 
-// swiftlint:disable type_body_length file_length
 @MainActor
 @Observable
 final class TalkModeManager {
@@ -2090,6 +2090,10 @@ final class TalkModeManager {
             transcriptProcessingGeneration: generation,
             streamingOwner: streamingOwner)
         streamingOwner.task?.cancel()
+        if let params = streamingOwner.liveMessageSubscription {
+            _ = try? await context.gateway.request(
+                method: "sessions.messages.unsubscribe", params: params, timeoutMs: 5000, ifCurrentRoute: context.route)
+        }
         if let streamingTask = streamingOwner.task {
             await streamingTask.value
         }
@@ -2163,6 +2167,20 @@ final class TalkModeManager {
                 }
             }
             streamingOwner.completionEvents = completionEvents
+            if !self.runtimeRoute.usesGatewayTalkSpeak,
+               await gateway.supportsServerCapability(.sessionScopedStreamDeltas, ifCurrentRoute: context.route) == true
+            {
+                // A Watch or PTT turn can speak a session other than the visible chat. Its own wire
+                // observer preserves incremental speech without taking the chat presentation's lease.
+                let params: [String: AnyCodable] = ["key": .init(context.sessionKey), "subscriptionId": .init(runId)]
+                streamingOwner.liveMessageSubscription = params
+                // Interest is optional: if denied, the independently delivered terminal still speaks the reply.
+                _ = try? await gateway.request(
+                    method: "sessions.messages.subscribe",
+                    params: params,
+                    timeoutMs: 5000,
+                    ifCurrentRoute: context.route)
+            }
             guard self.isCurrentTranscriptProcessing(generation) else { return }
             let acknowledgement = try await sendChat(
                 prompt,
@@ -4844,5 +4862,3 @@ private struct IncrementalPrefetchedAudio {
     let chunks: [Data]
     let outputFormat: String?
 }
-
-// swiftlint:enable type_body_length file_length

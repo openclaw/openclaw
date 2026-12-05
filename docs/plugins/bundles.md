@@ -105,8 +105,9 @@ Reading these recommendations never executes bundle content.
   additional skill roots.
 - Cursor `.cursor/commands/` roots are treated as additional skill roots.
 
-Claude markdown command files and Cursor command markdown both work through the
-normal OpenClaw skill loader.
+Markdown files in a bundle's command directory appear as slash commands. For
+example, an enabled Cursor bundle's `.cursor/commands/triage.md` adds `/triage`
+to chat. No separate `SKILL.md` is required.
 
 #### Hook packs
 

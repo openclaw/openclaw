@@ -221,6 +221,7 @@ public enum ChatSessionSidebarModel {
         lineageRootKey: String? = nil,
         childMembership: [String: [String]] = [:],
         allowedAgentIDs: Set<String>? = nil,
+        placesFamilies: Bool = false,
         now: Date = .now) -> [Section]
     {
         let identity: (OpenClawChatSessionEntry) -> String = { row in
@@ -300,6 +301,14 @@ public enum ChatSessionSidebarModel {
             #else
             return sections
             #endif
+        }
+        if placesFamilies {
+            return self.familySections(
+                visible,
+                homeKeys: [mainSessionKey, resolvedMainSessionKey],
+                groups: groups,
+                pinnedOrder: pinnedOrder,
+                includeEmptyGroups: includeEmptyGroups)
         }
         // Explicit pin and category placement takes precedence over ancestry.
         let pinnedRows = visible.filter { $0.pinned == true }
@@ -413,7 +422,7 @@ public enum ChatSessionSidebarModel {
         }
     }
 
-    private static func node(session: OpenClawChatSessionEntry, children: [Node]) -> Node {
+    static func node(session: OpenClawChatSessionEntry, children: [Node]) -> Node {
         let status = session.status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isQueued = status == "queued"
         let isRunning = !isQueued &&

@@ -68,6 +68,8 @@ export type AgentJobTerminalSnapshot = Omit<AgentRunTerminalOutcome, "reason"> &
   pendingError?: boolean;
   terminalDelivery?: AgentRunTerminalDeliverySnapshot;
   terminalReceipt?: AgentRunTerminalReceipt;
+  /** Final payloads of an `ok` run, from its published result; agent.wait returns them. */
+  payloads?: unknown[];
   terminalReply?: AgentRunTerminalReplySnapshot;
 };
 

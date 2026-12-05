@@ -9,6 +9,7 @@ struct RootSidebar: View {
     @State private var scrollAnchor = RootSidebarScrollAnchor()
     @State private var pullToSearch = RootSidebarPullTracker()
     @State private var collapsedParents: Set<String> = []
+    @State private var shownChildren: [String: Int] = [:]
     @State private var presentedAttention: OpenClawChatAttentionPresentation?
     @State private var hasShownStartupSkeleton = false
     @AppStorage("sidebar.pinnedSessionsCollapsed") private var pinnedSessionsCollapsed = false
@@ -70,10 +71,15 @@ struct RootSidebar: View {
 
     private var agentHeader: some View {
         HStack(spacing: 8) {
-            // Until the first roster answer there is no agent to name; a placeholder word would swap.
             if let selectedAgent = self.selectedAgent {
                 RootSidebarAgentIdentity(selectedAgent: selectedAgent)
-                self.attentionBadges(for: self.model.sessions, targetID: "agent:\(selectedAgent.id)")
+            } else {
+                Image("OpenClawHorizontal")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 112)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .accessibilityLabel(Text(verbatim: "OpenClaw"))
             }
             Spacer(minLength: 0)
             self.headerIconButton(
@@ -247,28 +253,26 @@ struct RootSidebar: View {
                 }
                 .padding(.horizontal, 10)
             }
-            HStack(spacing: 0) {
-                self.sessionSectionHeader(
-                    String(localized: "Sessions"),
-                    isCollapsed: self.$sessionsCollapsed,
-                    id: "RootTabs.Sidebar.SessionsSection")
-                    .overlay(alignment: .trailing) {
-                        if self.model.showsRefreshIndicator(for: pendingOwner) {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(.secondary)
-                                .padding(.trailing, 10)
-                                .allowsHitTesting(false)
-                                .accessibilityIdentifier("RootTabs.Sidebar.SessionsRefreshProgress")
-                        }
+            self.sessionSectionHeader(
+                String(localized: "Sessions"),
+                isCollapsed: self.$sessionsCollapsed,
+                id: "RootTabs.Sidebar.SessionsSection")
+                .overlay(alignment: .trailing) {
+                    if self.model.showsRefreshIndicator(for: pendingOwner) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.secondary)
+                            .padding(.trailing, 10)
+                            .allowsHitTesting(false)
+                            .accessibilityIdentifier("RootTabs.Sidebar.SessionsRefreshProgress")
                     }
-                    .task(id: pendingOwner) { await self.model.delayRefreshIndicator(for: pendingOwner) }
-                self.attentionBadges(
-                    for: Self.flattened(sections.flatMap(\.nodes)).map(\.session),
-                    targetID: "section:recent")
-            }
+                }
+                .task(id: pendingOwner) { await self.model.delayRefreshIndicator(for: pendingOwner) }
             if !self.sessionsCollapsed {
-                let rows = Self.sessionRows(in: sections, collapsedParents: self.collapsedParents)
+                let rows = Self.sessionRows(
+                    in: sections,
+                    collapsedParents: self.collapsedParents,
+                    shownChildren: self.shownChildren)
                 if self.model.isRefreshing, self.model.sessions.isEmpty {
                     self.loadingSessionsRow
                 } else if rows.isEmpty, !hasPinnedSessions {
@@ -392,7 +396,9 @@ struct RootSidebar: View {
                 needsApproval: needsApproval))
             .contextMenu { self.editPagesAction }
             .tint(.primary)
-            self.attentionBadges(for: mainSession.map { [$0] } ?? [], targetID: "home")
+            if let mainSession {
+                self.questionBadge(for: mainSession)
+            }
         }
     }
 
@@ -498,13 +504,23 @@ struct RootSidebar: View {
         nodes.flatMap { [$0] + self.flattened($0.children) }
     }
 
+    /// The drawer lists families newest first, and stops before the family that would pass the cap, so a parent
+    /// never shows without the children it has open.
     static func sessionRows(
-        in sections: [ChatSessionSidebarModel.Section], collapsedParents: Set<String>) -> [ChatSessionSidebarModel.Row]
+        in sections: [ChatSessionSidebarModel.Section],
+        collapsedParents: Set<String>,
+        shownChildren: [String: Int] = [:]) -> [SessionFamilyRow]
     {
-        let rows = ChatSessionSidebarModel.rows(sections.flatMap(\.nodes), byConversationActivity: true) {
-            !collapsedParents.contains($0.id)
+        let roots = ChatSessionSidebarModel.rows(sections.flatMap(\.nodes), byConversationActivity: true) { _ in
+            false
+        }.map(\.node)
+        var rows: [SessionFamilyRow] = []
+        for root in roots {
+            let family = SessionFamilyRows.rows([root], collapsed: collapsedParents, shownChildren: shownChildren)
+            guard rows.isEmpty || rows.count + family.count <= Self.recentSessionCap else { break }
+            rows += family
         }
-        return Array(rows.prefix(Self.recentSessionCap))
+        return rows
     }
 
     static let recentSessionCap = 15
@@ -517,35 +533,51 @@ struct RootSidebar: View {
         let approvals: [OpenClawChatAttentionRequest]
     }
 
-    private func displayRows(_ nodes: [ChatSessionSidebarModel.Node]) -> [ChatSessionSidebarModel.Row] {
-        ChatSessionSidebarModel.rows(nodes) { node in
-            !self.collapsedParents.contains(node.id)
-        }
+    private func displayRows(_ nodes: [ChatSessionSidebarModel.Node]) -> [SessionFamilyRow] {
+        SessionFamilyRows.rows(nodes, collapsed: self.collapsedParents, shownChildren: self.shownChildren)
     }
 
+    /// Each level of children moves in by this much.
+    static let familyIndent: CGFloat = 18
+
+    @ViewBuilder
     private func sessionTreeRow(
-        _ row: ChatSessionSidebarModel.Row,
+        _ row: SessionFamilyRow,
         rowPass: SessionRowPass) -> some View
     {
-        HStack(spacing: 0) {
-            self.sessionButton(row.node, rowPass: rowPass)
-            if !row.node.children.isEmpty {
-                Button {
-                    if !self.collapsedParents.insert(row.id).inserted {
-                        self.collapsedParents.remove(row.id)
+        switch row {
+        case let .session(node, depth):
+            HStack(spacing: 0) {
+                self.sessionButton(node, rowPass: rowPass)
+                if !node.children.isEmpty {
+                    SessionFamilyDisclosure(
+                        parentID: node.id,
+                        childCount: node.children.count,
+                        isExpanded: !self.collapsedParents.contains(node.id),
+                        chevronFont: .system(size: 11, weight: .semibold))
+                    {
+                        withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
+                            if !self.collapsedParents.insert(node.id).inserted {
+                                self.collapsedParents.remove(node.id)
+                            }
+                        }
                     }
-                } label: {
-                    Image(systemName: self.collapsedParents.contains(row.id) ? "chevron.right" : "chevron.down")
-                        .font(OpenClawType.captionSemiBold)
-                        .frame(width: 32, height: 44)
+                    .font(OpenClawType.caption2Medium)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(self.collapsedParents.contains(row.id)
-                    ? String(localized: "Show Sub-sessions") : String(localized: "Hide Sub-sessions"))
             }
+            .padding(.leading, CGFloat(depth) * Self.familyIndent)
+            .modifier(RootSidebarAnchoredRow(id: node.id, anchor: self.scrollAnchor))
+        case let .showMore(parentID, depth, _, nextLimit):
+            SessionFamilyShowMoreButton(
+                leading: CGFloat(depth) * Self.familyIndent + 10)
+            {
+                withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
+                    self.shownChildren[parentID] = nextLimit
+                }
+            }
+            .font(OpenClawType.captionMedium)
+            .accessibilityIdentifier("RootTabs.Sidebar.ShowMore.\(parentID)")
         }
-        .padding(.leading, CGFloat(row.depth) * 12)
-        .modifier(RootSidebarAnchoredRow(id: row.id, anchor: self.scrollAnchor))
     }
 
     private func sessionButton(
@@ -567,7 +599,7 @@ struct RootSidebar: View {
                 performMutation: self.performSessionMutation,
                 fork: self.forkSession)
                 .equatable()
-            self.attentionBadges(for: Self.flattened([node]).map(\.session), targetID: "session:\(session.key)")
+            self.questionBadge(for: session)
         }
     }
 
@@ -585,25 +617,21 @@ struct RootSidebar: View {
         }
     }
 
-    private func attentionBadges(for sessions: [OpenClawChatSessionEntry], targetID: String) -> some View {
-        let questions = self.appModel.chatPresentation.isCurrent(appModel: self.appModel)
-            ? self.appModel.chatPresentation.viewModel?.pendingQuestionAttentionRequests ?? []
-            : []
-        let scopedSessions = sessions.filter {
-            ChatSessionSidebarModel.isSessionInActiveAgentScope(
-                key: $0.key, agentID: $0.agentId, activeAgentID: self.appModel.chatAgentId)
-        }
-        let summary = ChatSessionSidebarModel.attentionSummary(
-            requests: questions,
-            sessions: scopedSessions,
-            mainSessionKey: self.resolvedMainSessionKey,
-            activeAgentID: self.appModel.chatAgentId,
-            sessionRoutingContract: self.appModel.chatSessionRoutingContract)
-        return HStack(spacing: 0) {
-            if let summary {
-                OpenClawChatAttentionBadge(
-                    summary: summary, targetID: targetID, presentation: self.$presentedAttention)
-            }
+    @ViewBuilder
+    private func questionBadge(for session: OpenClawChatSessionEntry) -> some View {
+        if self.appModel.chatPresentation.isCurrent(appModel: self.appModel),
+           ChatSessionSidebarModel.isSessionInActiveAgentScope(
+               key: session.key, agentID: session.agentId, activeAgentID: self.appModel.chatAgentId),
+           let questions = self.appModel.chatPresentation.viewModel?.pendingQuestionAttentionRequests,
+           let summary = ChatSessionSidebarModel.attentionSummary(
+               requests: questions,
+               sessions: [session],
+               mainSessionKey: self.resolvedMainSessionKey,
+               activeAgentID: self.appModel.chatAgentId,
+               sessionRoutingContract: self.appModel.chatSessionRoutingContract)
+        {
+            OpenClawChatAttentionBadge(
+                summary: summary, targetID: session.key, presentation: self.$presentedAttention)
         }
     }
 
@@ -785,7 +813,7 @@ private struct RootSidebarAgentIdentity: View {
         HStack(spacing: 9) {
             self.agentAvatarBadge(agent, size: 36)
             Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
-                .font(OpenClawType.subheadSemiBold)
+                .font(OpenClawType.subheadSemiBold(growingBelowDefaultBy: 2))
                 .foregroundStyle(OpenClawSidebarPalette.textStrong)
                 .lineLimit(1)
             if showsPicker {

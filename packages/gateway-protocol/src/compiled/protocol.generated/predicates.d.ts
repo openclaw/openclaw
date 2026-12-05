@@ -1509,6 +1509,11 @@ export function isMcpAuthLogoutParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").McpAuthLogoutParamsSchema
 >;
+export function isMcpAuthStatusParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").McpAuthStatusParamsSchema
+>;
 export function isWizardNextParams(
   value: unknown,
 ): value is import("typebox").Static<
@@ -2721,6 +2726,11 @@ export function isWorktreesListParams(
   value: unknown,
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").WorktreesListParamsSchema
+>;
+export function isWorktreesSessionOwnersParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").WorktreesSessionOwnersParamsSchema
 >;
 export function isBoardGetParams(
   value: unknown,

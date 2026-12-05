@@ -85,10 +85,14 @@ struct ChatComposerAddSheet: View {
     /// settles, and the switch just flipped shows its new value.
     @State private var settled: ChatComposerCapabilityFacts?
     @State private var pending: [String: Bool] = [:]
-    /// The root's own height, so it rests without scrolling at every text size; measured at the root and kept
-    /// through a push.
-    /// The whole list's height, measured at the root and kept through a push.
-    @State private var fittedHeight: CGFloat = 436
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var fittedHeight: CGFloat?
+
+    private struct RootFit: Equatable {
+        let width: CGFloat
+        let type: DynamicTypeSize
+        let height: CGFloat
+    }
 
     var body: some View {
         let live = ChatComposerCapabilityFacts(self.viewModel)
@@ -103,7 +107,12 @@ struct ChatComposerAddSheet: View {
                 if !self.viewModel.composerCapabilitiesBusy { self.pending[key] = nil }
             })
         let showsBranches = self.viewModel.sessionBranches.count > 1
-        let showsReset = self.showsCapabilities && self.viewModel.composerToolOverrides.overrideCount > 0
+        let typeSize = self.dynamicTypeSize
+        let rows = self.viewModel.composerAddRows
+        let supported = self.viewModel.supportsComposerCapabilities
+        let showsSkills = rows?.skills ?? supported
+        let showsConnectors = rows?.connectors ?? supported
+        let showsReset = (rows?.settings ?? supported) && self.viewModel.composerToolOverrides.overrideCount > 0
         NavigationStack(path: self.$path) {
             List {
                 self.photoSection
@@ -115,24 +124,32 @@ struct ChatComposerAddSheet: View {
                     self.actionRow("Files", systemImage: "folder", id: "files") { self.onClose(.files) }
                         .disabled(!self.isAttachmentInputEnabled)
                 }
-                if self.showsCapabilities {
+                if showsSkills || showsConnectors {
                     Section {
-                        NavigationLink(value: Route.skills) {
-                            self.rowLabel("Use a skill", systemImage: "line.diagonal")
-                        }
-                        .accessibilityIdentifier("chat-composer-add-skills")
-                        NavigationLink(value: Route.connectors) {
-                            LabeledContent {
-                                if let count = caps.connectorsOnCount {
-                                    Text(verbatim: String(format: String(localized: "%lld on"), count))
-                                        .font(OpenClawChatTypography.settingsBody)
-                                }
-                            } label: {
-                                self.rowLabel("Connectors", systemImage: "powerplug")
+                        if showsSkills {
+                            NavigationLink(value: Route.skills) {
+                                self.rowLabel("Use a skill", systemImage: "line.diagonal")
                             }
+                            .accessibilityIdentifier("chat-composer-add-skills")
                         }
-                        .accessibilityIdentifier("chat-composer-add-connectors")
+                        if showsConnectors {
+                            NavigationLink(value: Route.connectors) {
+                                LabeledContent {
+                                    if let count = caps.allowedConnectorCount {
+                                        Text(verbatim: String(format: String(localized: "%lld allowed"), count))
+                                            .font(OpenClawChatTypography.settingsBody)
+                                    }
+                                } label: {
+                                    self.rowLabel("Connectors", systemImage: "powerplug")
+                                }
+                            }
+                            .accessibilityIdentifier("chat-composer-add-connectors")
+                        }
                     }
+                    // Use the same rows for the first read; they occupy their final space but aren't controls yet.
+                    .redacted(reason: rows == nil ? .placeholder : [])
+                    .disabled(!self.viewModel.composerCapabilityControlsAvailable)
+                    .accessibilityHidden(rows == nil)
                 }
                 if showsBranches {
                     Section {
@@ -161,10 +178,19 @@ struct ChatComposerAddSheet: View {
             // The first card sits under the title as in the model sheet and the system's own sheets.
             .contentMargins(.top, ChatModelPickerSheet.listTopMargin, for: .scrollContent)
             // The list's insets carry the bar and the home indicator.
-            .onScrollGeometryChange(for: CGFloat.self) {
-                $0.contentSize.height + $0.contentInsets.top + $0.contentInsets.bottom
-            } action: { _, height in
-                if self.path.isEmpty, height > 0 { self.fittedHeight = height }
+            .onScrollGeometryChange(for: RootFit.self) { geometry in
+                RootFit(
+                    width: geometry.containerSize.width,
+                    type: typeSize,
+                    height: geometry.contentSize.height > 0
+                        ? geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom : 0)
+            } action: { old, fit in
+                // A network reply must not move the presented sheet. Refit for a real layout change instead.
+                if self.path.isEmpty, fit.height > 0,
+                   self.fittedHeight == nil || fit.width != old.width || fit.type != old.type
+                {
+                    self.fittedHeight = fit.height
+                }
             }
             .navigationTitle(self.title)
             .navigationBarTitleDisplayMode(.inline)
@@ -216,10 +242,11 @@ struct ChatComposerAddSheet: View {
         .accessibilityIdentifier("chat-composer-add-sheet")
         .presentationDetents([.height(self.restingHeight), .large], selection: Binding(
             get: { self.detent ?? .height(self.restingHeight) },
-            set: { self.detent = $0 }))
+            set: { self.detent = $0 == .large ? .large : nil }))
         .presentationDragIndicator(.visible)
         // Below full height iOS draws a sheet as glass, which lets the composer's red button tint it.
         .presentationBackground(Color(uiColor: .systemGroupedBackground))
+        .task(id: self.library.refreshID) { await self.library.refresh() }
         .task(id: self.viewModel.composerCapabilityOwnerID) {
             // After a failed load, opening the sheet is the "Try again".
             await self.viewModel.loadComposerCapabilities(force: self.viewModel.composerCapabilityErrorMessage != nil)
@@ -256,7 +283,7 @@ struct ChatComposerAddSheet: View {
 
     /// Rests where the last group's footer gap meets the home indicator's inset, with nothing empty below.
     private var restingHeight: CGFloat {
-        self.fittedHeight - Self.emptySpaceAfterLastGroup
+        (self.fittedHeight ?? 436) - Self.emptySpaceAfterLastGroup
     }
 
     /// While photos are marked, the title counts them and the top bar offers Add.
@@ -277,10 +304,6 @@ struct ChatComposerAddSheet: View {
     /// "1 photo", "3 photos", inflected so plurals localize.
     static func photoCount(_ count: Int) -> String {
         String(AttributedString(localized: "^[\(count) photo](inflect: true)").characters)
-    }
-
-    private var showsCapabilities: Bool {
-        self.viewModel.supportsComposerCapabilities && self.viewModel.composerCapabilityControlsAvailable
     }
 
     private func attach(_ ids: [String]) {
@@ -363,7 +386,12 @@ private struct ChatComposerPhotoRow: View {
     var body: some View {
         let access = self.library.access
         Group {
-            if access == .limited || (access == .full && !self.library.assets.isEmpty) {
+            if access == .loading {
+                HStack(spacing: Self.spacing) {
+                    self.cameraTile
+                    ProgressView().frame(maxWidth: .infinity)
+                }
+            } else if access == .limited || (access == .full && !self.library.assets.isEmpty) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: Self.spacing) {
                         self.cameraTile
@@ -464,10 +492,10 @@ private struct ChatComposerPhotoRow: View {
         return ChatPhotoTileButton(
             menuTitle: self.library.addLabel(for: self.selection.attaching(id)),
             onAttach: { self.onAttach(id) },
-            preview: { Self.preview(asset, manager: self.library.imageManager) })
+            preview: { Self.preview(asset) })
             .frame(width: self.side, height: self.side)
             .background {
-                ChatRecentPhotoThumbnail(asset: asset, manager: self.library.imageManager, side: self.side)
+                ChatRecentPhotoThumbnail(asset: asset, side: self.side)
                     .frame(width: self.side, height: self.side)
                     .clipShape(Self.tileShape)
                     .overlay(alignment: .bottomTrailing) {
@@ -507,13 +535,13 @@ private struct ChatComposerPhotoRow: View {
     }
 
     /// The whole photo, fitted to a 360 by 480 pt box.
-    private static func preview(_ asset: PHAsset, manager: PHCachingImageManager) -> UIViewController {
+    private static func preview(_ asset: PHAsset) -> UIViewController {
         let width = CGFloat(max(asset.pixelWidth, 1))
         let height = CGFloat(max(asset.pixelHeight, 1))
         let scale = min(360 / width, 480 / height)
         let size = CGSize(width: width * scale, height: height * scale)
         let controller = UIHostingController(rootView: ChatRecentPhotoThumbnail(
-            asset: asset, manager: manager, side: max(size.width, size.height))
+            asset: asset, side: max(size.width, size.height))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Self.photoLabel(asset))
             .accessibilityIdentifier("chat-composer-recent-photo-preview"))
@@ -647,10 +675,6 @@ private struct ChatRecentPhotoMark: View {
 
 /// A skill the person can use in a chat: on for the Gateway, not blocked, nothing missing.
 extension OpenClawChatComposerSkill {
-    fileprivate var isUsable: Bool {
-        self.baseEnabled && !self.missingDependencies && !self.blocked
-    }
-
     fileprivate func matches(_ query: String) -> Bool {
         query.isEmpty || self.name.localizedCaseInsensitiveContains(query) ||
             self.key.localizedCaseInsensitiveContains(query) ||
@@ -902,7 +926,8 @@ private struct ChatComposerConnectorsPage: View {
                         let isOn = self.caps.isOn(ChatComposerCapabilityFacts.connector(connector.name))
                         NavigationLink(value: ChatComposerAddSheet.Route.connector(connector.name)) {
                             LabeledContent {
-                                Text(isOn ? "On" : "Off").font(OpenClawChatTypography.settingsBody)
+                                Text(verbatim: connector.listLabel(allowed: isOn))
+                                    .font(OpenClawChatTypography.settingsBody)
                             } label: {
                                 Text(verbatim: connector.title).font(OpenClawChatTypography.settingsBody)
                             }
@@ -939,15 +964,25 @@ private struct ChatComposerConnectorPage: View {
                     Toggle(isOn: self.caps.binding(ChatComposerCapabilityFacts.connector(connector.name)) {
                         self.viewModel.toggleComposerConnector(connector)
                     }) {
-                        Text("On for this chat").font(OpenClawChatTypography.settingsBody)
+                        Text("Allow in this chat").font(OpenClawChatTypography.settingsBody)
                     }
                     .tint(OpenClawChatTheme.switchOn)
                     .disabled(!canChange)
                     .accessibilityHint(self.viewModel.composerToolOverrideMutationDisabledReason ?? "")
                     .accessibilityIdentifier("chat-composer-connector-switch")
-                } footer: {
-                    if let notice = connector.notice?.trimmingCharacters(in: .whitespacesAndNewlines), !notice.isEmpty {
-                        Text(verbatim: notice).font(OpenClawChatTypography.settingsFootnote)
+                    if isOn, let status = connector.status {
+                        LabeledContent {
+                            Text(verbatim: status.label).font(OpenClawChatTypography.settingsBody)
+                        } label: {
+                            Text("Status").font(OpenClawChatTypography.settingsBody)
+                        }
+                        if case let .error(detail) = status, !detail.isEmpty {
+                            DisclosureGroup {
+                                Text(verbatim: detail).font(OpenClawChatTypography.settingsFootnote)
+                            } label: {
+                                Text("Error details").font(OpenClawChatTypography.settingsBody)
+                            }
+                        }
                     }
                 }
                 if !connector.tools.isEmpty {
@@ -972,7 +1007,7 @@ private struct ChatComposerConnectorPage: View {
                             .tint(OpenClawChatTheme.switchOn)
                             .disabled(!canChange || !catalog.toolAccessAvailable || !isOn)
                             .accessibilityHint(
-                                !isOn ? Text("Turn on the connector to change its tools.")
+                                !isOn ? Text("To change these tools, allow the connector.")
                                     : Text(verbatim: self.viewModel.composerToolOverrideMutationDisabledReason ?? ""))
                             .accessibilityIdentifier("chat-composer-tool-\(tool.name)")
                         }
@@ -1087,10 +1122,10 @@ struct ChatComposerCapabilityDisplay {
         })
     }
 
-    var connectorsOnCount: Int? {
+    var allowedConnectorCount: Int? {
         guard self.facts.catalog.connectorsAvailable else { return nil }
         let count = self.facts.catalog.connectors.count { self.isOn(ChatComposerCapabilityFacts.connector($0.name)) }
-        // Nothing on is the normal state: the row shows only its name.
+        // When none are allowed the row shows only its name.
         return count > 0 ? count : nil
     }
 }

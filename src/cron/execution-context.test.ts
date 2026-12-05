@@ -193,7 +193,7 @@ describe("buildScheduledExecutionContext principals", () => {
     });
   });
 
-  // Jobs created before #179062 name their conversation only by key.
+  // Older jobs name their conversation only by key.
   const KEY_OWNER = { agentId: "main", sessionKey: PARENT_KEY, accountId: "default" };
   const LIVE_ROW = {
     sessionId: "parent-session",
@@ -450,19 +450,7 @@ describe("buildScheduledExecutionContext scopes", () => {
     ).toEqual(["parent-row"]);
   });
 
-  it("records the inference account the job stored", () => {
-    const binding = {
-      version: 1,
-      provider: "openai",
-      profileId: "openai:p",
-      authorizationId: "auth",
-      authRequirement: "api-key",
-      source: "auto",
-    } as const;
-    expect(ready(parentLinked({ inferenceBinding: binding }), facts()).inference).toEqual({
-      kind: "bound",
-      binding,
-    });
+  it("records the job's runtime authority state", () => {
     expect(
       ready(parentLinked({ runtimeAuthorityRecoveryRequired: true }), facts()).inference,
     ).toEqual({ kind: "runtime-recovery-required" });

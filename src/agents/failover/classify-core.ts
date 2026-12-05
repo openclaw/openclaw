@@ -1,4 +1,5 @@
 /** Classifies prepared error facts without resolving provider runtime. */
+import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -25,6 +26,7 @@ import {
   classifyFailoverReasonFromCode,
   failoverReasonFromClassification,
   inferSignalStatus,
+  isRefusedProviderRoute,
   isClaudeCliAuthError,
   isExactUnknownNoDetailsError,
   isGenericUnknownStreamErrorMessage,
@@ -41,6 +43,7 @@ import {
   isAuthErrorMessage,
   isAuthPermanentErrorMessage,
   isBillingErrorMessage,
+  isModelLoadMemoryErrorMessage,
   isOverloadedErrorMessage,
   isPeriodicUsageLimitErrorMessage,
   isProviderCompletedErrorFinishReasonMessage,
@@ -77,6 +80,7 @@ const PRIORITY_MESSAGE_CLASSIFIERS: ReadonlyArray<
   [isSessionTranscriptValidationErrorMessage, "format"],
   [isCliSessionExpiredErrorMessage, "session_expired"],
   [isModelNotFoundErrorMessage, "model_not_found"],
+  [isModelLoadMemoryErrorMessage, "route_unavailable"],
   [(raw) => /\bworkers_ai\b.*\bquota limit exceeded\b/i.test(raw), "rate_limit"],
   [(raw) => /\bmodelnotreadyexception\b/i.test(raw), "overloaded"],
   // Groq does not currently ship a bundled provider hook.
@@ -195,6 +199,9 @@ function mergeMessageAndDetailClassification(
   }
   return detailClassification.kind === "context_overflow" ||
     (detailClassification.reason === "billing" && messageClassification.reason === "rate_limit") ||
+    (detailClassification.reason === "route_unavailable" &&
+      (messageClassification.reason === "server_error" ||
+        messageClassification.reason === "timeout")) ||
     messageClassification.reason === "format"
     ? detailClassification
     : messageClassification;
@@ -227,6 +234,10 @@ export function classifyFailoverSignalCore(
   signal: FailoverSignal,
   classifyProviderError?: ProviderErrorClassifier,
 ): FailoverClassification | null {
+  if (signal.code === LOCAL_SERVICE_ERROR_CODE) {
+    // The local provider needs setup/recovery; another configured route may work.
+    return { kind: "reason", reason: "route_unavailable", sameModelRetry: false };
+  }
   if (resolveExecutionApprovalFailureMessage(signal.message)) {
     return null;
   }
@@ -298,6 +309,9 @@ export function classifyFailoverSignalCore(
         }
       }
     }
+  }
+  if (isRefusedProviderRoute(providerPluginReason, signal)) {
+    return toReasonClassification("route_unavailable");
   }
   const tlsCertificateError = inspectTlsCertificateError(signal);
   if (!providerPluginReason && tlsCertificateError && inferredStatus === undefined) {

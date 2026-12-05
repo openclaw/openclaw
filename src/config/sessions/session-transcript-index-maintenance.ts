@@ -3,6 +3,8 @@ import { setImmediate as yieldToGateway } from "node:timers/promises";
 export type TranscriptIndexProgress = {
   hasMore: boolean;
   traversalComplete: boolean;
+  /** A readiness check classified pending work in its current transaction. */
+  foundPendingInBatch?: true;
   /** Clean fast receipts need no traversal history. */
   traversal?: { schemaVersion: number; completedTraversals: number };
 };
@@ -26,7 +28,7 @@ export async function drainTranscriptIndexStatus<Status extends TranscriptIndexP
       return { ...result, traversalComplete: true };
     }
     // At most 4,096 candidates per pass; the existing reconcile cadence resumes the cursor.
-    if (!result.hasMore || result.traversalComplete || batch === 31) {
+    if (result.foundPendingInBatch || !result.hasMore || result.traversalComplete || batch === 31) {
       return result;
     }
     await yieldToGateway();

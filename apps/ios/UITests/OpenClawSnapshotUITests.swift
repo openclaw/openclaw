@@ -293,23 +293,23 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(waiting.waitForNonExistence(timeout: 5))
     }
 
-    func testFinishedTurnShowsWaitingHelperAndOpensItsSession() throws {
-        self.launchApp(
-            for: Self.chatScreenshotTarget,
-            additionalArguments: ["--openclaw-subagent-wait-fixture"])
-        let app = try XCTUnwrap(self.app)
-        XCTAssertTrue(app.otherElements["chat-composer-surface"].waitForExistence(timeout: 8))
-        let waiting = app.staticTexts["Waiting on subagents"]
-        let isWaiting = waiting.waitForExistence(timeout: 5)
-        self.attachScreenshot(named: "subagent-wait-parent")
-        XCTAssertTrue(isWaiting, "Finished turn has no Waiting on subagents line")
-        let child = app.buttons["chat-subagent-wait-child"]
-        XCTAssertTrue(child.exists)
-        XCTAssertEqual(child.label, "Project helper")
-        child.tap()
-        XCTAssertTrue(waiting.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["OPENCLAW_HELPER_SESSION"].waitForExistence(timeout: 5))
-        self.attachScreenshot(named: "subagent-wait-child")
+    func testIdleParentShowsRunningSubagentOnlyAboveComposer() throws {
+        for appearance in ["light", "dark"] {
+            self.launchApp(for: Self.chatScreenshotTarget, appearance: appearance, additionalArguments: [
+                "--openclaw-reset-onboarding", "--openclaw-activity-fixture",
+                "--openclaw-activity-fixture-status-marks", "--openclaw-activity-fixture-working", "1",
+            ])
+            let app = try XCTUnwrap(self.app)
+            let subagents = app.buttons["chat-activity-pill-subagents"]
+            XCTAssertTrue(subagents.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.buttons["Stop response"].exists)
+            self.attachScreenshot(named: "idle-parent-subagent-" + appearance)
+            XCTAssertFalse(app.staticTexts["Waiting on subagents"].exists)
+            XCTAssertFalse(app.buttons["chat-subagent-wait-child"].exists)
+            subagents.tap()
+            XCTAssertTrue(app.buttons["chat-activity-child-agent:main:subagent:activity-working-0"]
+                .waitForExistence(timeout: 5))
+        }
     }
 
     func testAssistantRepliesNameTheSpeakerWhenTheAvatarIsHidden() throws {
@@ -568,29 +568,8 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(disclosure.exists)
     }
 
-    /// Pair with a test Gateway that has a pending system-agent approval in its main chat.
-    func testFirstWebReviewOpensTheChatApprovalAndReturnsToIt() throws {
-        guard let detail = ProcessInfo.processInfo.environment["OPENCLAW_IOS_SYSTEM_APPROVAL_DETAIL"] else {
-            throw XCTSkip("Requires a pending system-agent approval in the test Gateway’s main chat")
-        }
-        let app = try self.startPairedLiveGatewayApp(
-            initialTab: "chat",
-            initialDestination: "chat",
-            appearance: "light")
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
-        app.buttons["Go to Chat"].tap()
-        let review = app.buttons["approval-dashboard-review"].firstMatch
-        XCTAssertTrue(review.waitForExistence(timeout: 10))
-        review.tap()
-        let close = app.buttons["DashboardPage.Close"]
-        let hasClose = close.waitForExistence(timeout: 5)
-        let hasContent = hasClose && app.webViews.staticTexts[detail].firstMatch.waitForExistence(timeout: 15)
-        self.attachScreenshot(named: "first-approval-review-light")
-        XCTAssertTrue(hasClose, "The first presentation must not be an empty sheet")
-        XCTAssertTrue(app.navigationBars["Review approval"].exists)
-        XCTAssertTrue(hasContent, "The web page must show the selected approval’s details")
-        close.tap()
-        XCTAssertTrue(review.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    func testSystemApprovalLight() async throws {
+        try await self.exerciseSystemApproval(appearance: "light")
     }
 
     func testLiveGatewayApprovalNotificationsFromSettings() async throws {
@@ -871,6 +850,25 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(self.app?.keyboards.firstMatch.waitForNonExistence(timeout: 3) == true)
     }
 
+    func testClearingADraftRestoresTalkInTheSameSlot() throws {
+        self.launchApp(for: Self.chatScreenshotTarget)
+        let app = try XCTUnwrap(self.app)
+        let input = self.chatMessageInput(in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        input.tap()
+        let talk = app.buttons["chat-realtime-control"]
+        let send = app.buttons["chat-send-message"]
+        XCTAssertTrue(talk.waitForExistence(timeout: 3))
+        input.typeText("x")
+        XCTAssertTrue(send.waitForExistence(timeout: 3))
+        XCTAssertFalse(talk.exists)
+        let primaryX = send.frame.midX
+        input.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(talk.waitForExistence(timeout: 3))
+        XCTAssertFalse(send.exists)
+        XCTAssertEqual(talk.frame.midX, primaryX, accuracy: 1)
+    }
+
     func testChatComposerBlankDraftAreaFocusesInput() throws {
         self.launchApp(for: ScreenshotTarget(
             initialTab: "chat", initialDestination: "chat", name: "blank-draft-focus"))
@@ -1048,7 +1046,12 @@ extension OpenClawSnapshotUITests {
         effort.tap()
         self.attachScreenshot(named: "chat-effort-tap-active-response")
         // A reply in progress does not lock the levels; a change applies from the next message.
-        XCTAssertTrue(app.descendants(matching: .any)["chat-effort-bar"].waitForExistence(timeout: 3))
+        let bar = app.descendants(matching: .any)["chat-effort-bar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 3))
+        let composer = app.otherElements["chat-composer-surface"].frame
+        XCTAssertEqual(bar.frame.minX, composer.minX, accuracy: 1)
+        XCTAssertEqual(bar.frame.maxX, composer.maxX, accuracy: 1)
+        XCTAssertEqual(bar.frame.maxY, composer.minY - 8, accuracy: 1)
         XCTAssertTrue(app.descendants(matching: .any)["chat-effort-bar-slider"].isEnabled)
         XCTAssertFalse(app.descendants(matching: .any)["chat-effort-bar-locked"].exists)
         self.attachScreenshot(named: "chat-effort-bar-active-response")

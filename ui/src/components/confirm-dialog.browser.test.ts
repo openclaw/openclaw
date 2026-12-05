@@ -2,7 +2,7 @@ import { createRoot, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { createDeferred } from "../../../test/helpers/promise.ts";
-import { getRenderedModalDialog } from "../test-helpers/modal-dialog.ts";
+import { getRenderedModalDialog, nextFrame } from "../test-helpers/modal-dialog.ts";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { showConfirmChoiceDialog, showConfirmDialog } from "./confirm-dialog.ts";
 import { showInputDialog } from "./input-dialog.tsx";
@@ -12,8 +12,9 @@ let controller: AbortController;
 let trigger: HTMLButtonElement;
 async function setViewport(width: number, height: number) {
   await page.viewport(width, height);
-  // The parent viewport command can finish before the test iframe resizes.
+  // The iframe can reach the new width before WebKit delivers media query changes.
   await expect.poll(() => window.innerWidth).toBe(width);
+  await nextFrame();
 }
 beforeEach(async () => {
   await setViewport(1280, 720);

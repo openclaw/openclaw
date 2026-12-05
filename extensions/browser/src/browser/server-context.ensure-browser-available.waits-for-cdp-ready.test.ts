@@ -344,7 +344,7 @@ describe("browser server-context ensureBrowserAvailable", () => {
       "http://127.0.0.1:18800",
       launched.pid,
       expect.any(Number),
-      undefined,
+      { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
       expect.any(AbortSignal),
     );
     expect(chrome.stop).toHaveBeenCalledExactlyOnceWith(launched);
@@ -476,7 +476,7 @@ describe("browser server-context ensureBrowserAvailable", () => {
       [300, PROFILE_ATTACH_RETRY_TIMEOUT_MS].map((timeout) => [
         "http://127.0.0.1:18800",
         timeout,
-        undefined,
+        { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
         expect.any(AbortSignal),
       ]),
     );
@@ -537,14 +537,14 @@ describe("browser server-context ensureBrowserAvailable", () => {
     expect(chrome.reachable).toHaveBeenCalledWith(
       "ws://127.0.0.1:9222",
       state.resolved.remoteCdpTimeoutMs,
-      undefined,
+      { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
       expect.any(AbortSignal),
     );
     expect(chrome.ready).toHaveBeenCalledWith(
       "ws://127.0.0.1:9222",
       state.resolved.remoteCdpTimeoutMs,
       state.resolved.remoteCdpHandshakeTimeoutMs,
-      undefined,
+      { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
       { signal: expect.any(AbortSignal), onDiagnostic: expect.any(Function) },
     );
     expectNoProcessChanges();

@@ -12,7 +12,7 @@ import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { hasClaudeRawToolInvocation } from "./cli-output.js";
+import { isFailedClaudeResult } from "./cli-output.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
 import { prepareClaudeCliTransportArgs } from "./cli-runtime-args.js";
 import * as promptHooks from "./cli-runtime-prompt-context.js";
@@ -231,7 +231,6 @@ function createUserInput(
 ) {
   return {
     type: "user",
-    // Same-turn images go to the model as native content blocks; the first prompt uses @paths.
     message: {
       role: "user",
       content: images.length
@@ -322,7 +321,7 @@ function closeSession(session: ClaudeCliSession, error?: unknown) {
   session.transport?.close();
 }
 
-function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn) {
+function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn, failed = false) {
   // Nested Agent and Workflow descendants can outlive their foreground parent without a
   // parent-lane receipt. A warm process would lend them the next turn's tool and MCP authority.
   const holdsBackgroundTasks =
@@ -336,9 +335,11 @@ function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn) {
   );
   turn.controller.abort();
   turn.events.end();
-  if (!session.capability || holdsBackgroundTasks || orphanedInput) {
+  if (!session.capability || holdsBackgroundTasks || orphanedInput || failed) {
     // A failed parent does not stop native background continuations. Never lend them a new turn.
     // Input written into a turn that ended unanswered is the same kind of debt.
+    // A turn that ended in an error result (for example a usage limit) gains nothing from a
+    // warm process; keeping it would pile up idle processes through repeated failures.
     session.handle.close(holdsBackgroundTasks || orphanedInput ? "abort" : "idle");
   } else {
     session.idleTimer = setTimeout(() => session.handle.close("idle"), IDLE_TIMEOUT_MS);
@@ -478,6 +479,13 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   // A replay receipt acknowledges consumption within the current query. Keep its
   // queue slot until that query's result so it cannot acknowledge the next task twice.
   const replayedTaskId = tasks.readReplayedTaskId(message, turn.submittedInputUuids);
+  // Keep native receipts, not copies of submitted pixels in the host's diagnostic output.
+  const replay = message.type === "user" && message.isReplay === true ? message.message : undefined;
+  if (isRecord(replay) && Array.isArray(replay.content)) {
+    replay.content = replay.content.filter(
+      (block: unknown) => !isRecord(block) || block.type !== "image",
+    );
+  }
   if (replayedTaskId) {
     turn.pendingBackgroundTaskIds.delete(replayedTaskId);
     turn.foregroundTaskIds.delete(replayedTaskId);
@@ -498,11 +506,10 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   }
   let completesTurn = false;
   let holdsForInput = false;
+  let priorInputResult = false;
+  let failed = false;
   if (message.type === "result") {
-    const failed =
-      message.is_error === true ||
-      (typeof message.subtype === "string" && message.subtype.startsWith("error")) ||
-      (typeof message.result === "string" && hasClaudeRawToolInvocation(message.result));
+    failed = isFailedClaudeResult(message);
     const origin = isRecord(message.origin) ? message.origin : undefined;
     const taskNotification = origin?.kind === "task-notification" && origin.subkind === undefined;
     const runTaskId =
@@ -514,7 +521,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       : undefined;
     // A prior input's continuation answers that input, not this one. Without a run ID
     // the queue order is the only correlation, so a failure still ends this turn.
-    const priorInputResult =
+    priorInputResult =
       notifiedTaskId !== undefined &&
       session.taskOwners.get(notifiedTaskId) !== turn.inputUuid &&
       (!failed || runTaskId !== undefined);
@@ -556,13 +563,18 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   // delivered through normal reply hooks without waiting for the children.
   const outputMessage =
     message.type === "result" && !completesTurn
-      ? { ...message, openclaw_interim_result: true }
+      ? {
+          ...message,
+          openclaw_interim_result: true,
+          // Forward a prior input's answer without billing it to this turn.
+          usage: priorInputResult ? undefined : message.usage,
+        }
       : message;
   if (!turn.events.write(outputMessage)) {
     await once(turn.events, "drain", { signal: turn.controller.signal });
   }
   if (completesTurn) {
-    completeTurn(session, turn);
+    completeTurn(session, turn, failed);
   }
 }
 
@@ -713,7 +725,7 @@ export async function* executeClaudeCli(
       }
       context.registerTurnStatus?.(createClaudeTurnStatus(context, session, turn));
       context.registerTurnInterrupt?.({
-        async interrupt() {
+        async interrupt(reason) {
           context.assertCurrent?.();
           if (session.currentTurn !== turn && turn.sawTerminalResult) {
             return;
@@ -724,6 +736,15 @@ export async function* executeClaudeCli(
           turn.interrupted = true;
           // The host requests this only after a consumed yield or final source-reply result.
           // Native interrupt would persist a false user stop in the resumable transcript.
+          const sourceReply = reason === "source_reply";
+          const usage = sourceReply
+            ? await transport.drainReplyUsage(async (frame) => {
+                if (!turn.events.write(frame)) {
+                  await once(turn.events, "drain", { signal: turn.controller.signal });
+                }
+              })
+            : undefined;
+          turn.controller.signal.throwIfAborted();
           turn.sawTerminalResult = true;
           // Native output owns the session ID; the input ID may still name a fork's parent.
           if (
@@ -732,6 +753,7 @@ export async function* executeClaudeCli(
               subtype: "success",
               is_error: false,
               result: "",
+              ...(sourceReply ? { usage, openclaw_source_reply: true } : {}),
             })
           ) {
             await once(turn.events, "drain", { signal: turn.controller.signal });
@@ -742,7 +764,10 @@ export async function* executeClaudeCli(
         },
       });
       const hostGenerated = context.promptOrigin === "host";
-      await transport.send(createUserInput(context, context.prompt, turn.inputUuid, hostGenerated));
+      const images = context.promptContext?.forkInputImages;
+      await transport.send(
+        createUserInput(context, context.prompt, turn.inputUuid, hostGenerated, images),
+      );
       context.registerMessageInjection?.({
         isAvailable: () => canInjectInput(session, turn),
         acceptsImages: true,

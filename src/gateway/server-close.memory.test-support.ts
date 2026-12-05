@@ -63,7 +63,7 @@ export function createGatewayMemoryCloseRegistryFactory(config: OpenClawConfig) 
     builder.registry.plugins.push(memory);
     const api = builder.createApi(memory, { config });
     assert(api.lifecycle.runInBackgroundContext);
-    // Dreaming state is instance-owned (#167724): configure it where the memory
+    // Dreaming state is instance-owned: configure it where the memory
     // registration runs, as Memory Core's own register() does.
     api.lifecycle.runInBackgroundContext(() =>
       configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) =>

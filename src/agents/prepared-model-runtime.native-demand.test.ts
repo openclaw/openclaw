@@ -32,6 +32,7 @@ import { loadPreparedModelCatalogSnapshot as loadCatalog } from "./prepared-mode
 import { withPreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
 import {
   acquirePreparedModelRuntimeSnapshot,
+  loadPublishedGatewayReplyDispatchRuntime,
   publishPreparedModelRuntimeSnapshot,
   getPreparedModelRuntimeSnapshot as readSnapshot,
   markPreparedModelRuntimeSnapshotsStale as invalidate,
@@ -220,6 +221,12 @@ it("keeps headless picker discovery scoped and cached before full demand", async
   expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
 
   await owner.loadNativeModelCatalog!();
+  await using leases = new AsyncDisposableStack();
+  const reply = await loadPublishedGatewayReplyDispatchRuntime({
+    agentId: "pro",
+    onRuntimeLease: (lease) => leases.use(lease),
+  });
+  expect(reply?.modelCatalog.entries).toContainEqual(expect.objectContaining(native));
   expect(owner.readFullModelCatalog!()?.entries).toContainEqual(expect.objectContaining(native));
   await createPicker(config, { preparedOnly: true })();
   expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
@@ -333,6 +340,18 @@ it.each(["discovery failure", "superseded owner"])(
     const owner = await prepareOwner(config);
     expect(loadNative).not.toHaveBeenCalled();
     const pick = createPicker(config);
+    if (outcome === "discovery failure") {
+      const providerCatalog = await owner.loadFullModelCatalog!({
+        providerIds: [saved.provider],
+        refresh: true,
+        wait: true,
+        includeNative: false,
+      });
+      expect(providerCatalog.providerOutcomes).toContainEqual({
+        provider: saved.provider,
+        status: "ready",
+      });
+    }
     const respond = await pick();
     expect(loadNative).toHaveBeenCalledOnce();
     if (outcome !== "discovery failure") {
