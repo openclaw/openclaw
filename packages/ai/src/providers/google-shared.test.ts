@@ -434,6 +434,65 @@ it("omits optional metadata from normalized Gemini function declarations", () =>
   });
 });
 
+it("preserves open-record args in native Gemini parametersJsonSchema while stripping them for CLI", () => {
+  const dispatchParameters = {
+    type: "object",
+    properties: {
+      id: { type: "string", description: "Tool search result id or tool name." },
+      args: {
+        type: "object",
+        patternProperties: { "^.*$": {} },
+        description: "Tool input.",
+      },
+    },
+    required: ["id"],
+  };
+
+  for (const [modelProvider, modelApi] of [
+    ["google", "google-generative-ai"],
+    ["google-vertex", "google-vertex"],
+  ] as const) {
+    const parameters = normalizeToolParameterSchema(dispatchParameters, {
+      modelProvider,
+      modelId: "gemini-4-neon",
+      modelApi,
+    });
+    expect(
+      getFirstToolParameters(
+        convertGoogleTools([{ name: "dispatch_action", description: "Dispatch", parameters }]) ??
+          [],
+      ),
+    ).toStrictEqual({
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Tool search result id or tool name." },
+        args: { type: "object", description: "Tool input.", additionalProperties: true },
+      },
+      required: ["id"],
+    });
+  }
+
+  const cliParameters = normalizeToolParameterSchema(dispatchParameters, {
+    modelProvider: "google-gemini-cli",
+    modelId: "gemini-3-flash-preview",
+    modelApi: "google-gemini-cli",
+  });
+  expect(
+    getFirstToolParameters(
+      convertGoogleTools([
+        { name: "dispatch_action", description: "Dispatch", parameters: cliParameters },
+      ]) ?? [],
+    ),
+  ).toStrictEqual({
+    type: "object",
+    properties: {
+      id: { type: "string", description: "Tool search result id or tool name." },
+      args: { type: "object", description: "Tool input." },
+    },
+    required: ["id"],
+  });
+});
+
 const keywordTool = {
   name: "lookup",
   description: "Look up a value",

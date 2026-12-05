@@ -45,6 +45,92 @@ export const GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
   "not",
 ]);
 
+/**
+ * Unsupported schema keywords for native Gemini JSON Schema transports
+ * (`parametersJsonSchema` on `google-generative-ai` / `google-vertex`, and
+ * `parameters` on `google-interactions`), which accept `additionalProperties`.
+ */
+export const GEMINI_NATIVE_UNSUPPORTED_SCHEMA_KEYWORDS = new Set(
+  [...GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS].filter((keyword) => keyword !== "additionalProperties"),
+);
+
+export type CleanSchemaForGeminiOptions = {
+  /**
+   * Preserve JSON Schema `additionalProperties` and lower open-record catch-all
+   * `patternProperties` (`"^.*$"` / `".*"`) to `additionalProperties`.
+   */
+  preserveAdditionalProperties?: boolean;
+};
+
+const GEMINI_NATIVE_JSON_SCHEMA_APIS = new Set([
+  "google-generative-ai",
+  "google-vertex",
+  "google-interactions",
+]);
+
+const GEMINI_NATIVE_DEFAULT_PROVIDERS = new Set(["google", "google-vertex", "google-interactions"]);
+
+/**
+ * Returns whether the target Gemini transport accepts JSON Schema `additionalProperties`
+ * rather than Cloud Code Assist's stricter OpenAPI 3.0 subset.
+ */
+export function shouldPreserveGeminiAdditionalProperties(params?: {
+  provider?: string | null;
+  modelApi?: string | null;
+}): boolean {
+  const api = params?.modelApi?.trim().toLowerCase() ?? "";
+  if (api) {
+    return GEMINI_NATIVE_JSON_SCHEMA_APIS.has(api);
+  }
+  const provider = params?.provider?.trim().toLowerCase() ?? "";
+  return GEMINI_NATIVE_DEFAULT_PROVIDERS.has(provider);
+}
+
+/** Resolves the unsupported keyword set matching the selected Gemini schema cleaning mode. */
+export function resolveGeminiUnsupportedSchemaKeywords(
+  options?: CleanSchemaForGeminiOptions,
+): ReadonlySet<string> {
+  return options?.preserveAdditionalProperties === true
+    ? GEMINI_NATIVE_UNSUPPORTED_SCHEMA_KEYWORDS
+    : GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS;
+}
+
+function resolveOpenRecordPatternSchema(patternProperties: unknown): unknown {
+  if (!isRecord(patternProperties)) {
+    return undefined;
+  }
+  const entries = Object.entries(patternProperties);
+  if (entries.length !== 1) {
+    return undefined;
+  }
+  const [entry] = entries;
+  if (!entry) {
+    return undefined;
+  }
+  const [pattern, value] = entry;
+  return pattern === "^.*$" || pattern === ".*" ? value : undefined;
+}
+
+function cleanAdditionalPropertiesValue(
+  value: unknown,
+  visit: (value: unknown) => unknown,
+): unknown {
+  if (typeof value === "boolean") {
+    return value;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const cleaned = visit(value);
+  if (typeof cleaned === "boolean") {
+    return cleaned;
+  }
+  if (!isRecord(cleaned)) {
+    return undefined;
+  }
+  return Object.keys(cleaned).length === 0 ? true : cleaned;
+}
+
 const SCHEMA_META_KEYS = ["description", "title", "default"] as const;
 
 function copySchemaMeta(
@@ -157,16 +243,19 @@ function cleanSchemaForGeminiWithDefs(
   defs: SchemaDefs | undefined,
   refStack: Set<string> | undefined,
   budget: { truncated: boolean },
+  options: CleanSchemaForGeminiOptions | undefined,
   depth = 0,
 ): unknown {
   if (depth > MAX_TOOL_SCHEMA_DEPTH) {
     budget.truncated = true;
     return {};
   }
+  const unsupportedKeywords = resolveGeminiUnsupportedSchemaKeywords(options);
+  const preserveAdditionalProperties = options?.preserveAdditionalProperties === true;
   return walkSchemaValue(schema, (obj) => {
     const nextDefs = extendSchemaDefs(defs, obj);
     const visit = (value: unknown) =>
-      cleanSchemaForGeminiWithDefs(value, nextDefs, refStack, budget, depth + 1);
+      cleanSchemaForGeminiWithDefs(value, nextDefs, refStack, budget, options, depth + 1);
 
     const refValue = typeof obj.$ref === "string" ? obj.$ref : undefined;
     if (refValue) {
@@ -184,6 +273,7 @@ function cleanSchemaForGeminiWithDefs(
           nextDefs,
           nextRefStack,
           budget,
+          options,
           depth + 1,
         );
         if (!cleaned || typeof cleaned !== "object" || Array.isArray(cleaned)) {
@@ -223,7 +313,15 @@ function cleanSchemaForGeminiWithDefs(
     const cleaned: Record<string, unknown> = {};
 
     for (const [key, value] of Object.entries(obj)) {
-      if (GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS.has(key)) {
+      if (unsupportedKeywords.has(key)) {
+        continue;
+      }
+
+      if (key === "additionalProperties") {
+        const cleanedAdditionalProperties = cleanAdditionalPropertiesValue(value, visit);
+        if (cleanedAdditionalProperties !== undefined) {
+          cleaned.additionalProperties = cleanedAdditionalProperties;
+        }
         continue;
       }
 
@@ -290,6 +388,20 @@ function cleanSchemaForGeminiWithDefs(
       }
     }
 
+    if (
+      preserveAdditionalProperties &&
+      !Object.hasOwn(obj, "additionalProperties") &&
+      Object.hasOwn(obj, "patternProperties")
+    ) {
+      const openRecordSchema = resolveOpenRecordPatternSchema(obj.patternProperties);
+      if (openRecordSchema !== undefined) {
+        const cleanedAdditionalProperties = cleanAdditionalPropertiesValue(openRecordSchema, visit);
+        if (cleanedAdditionalProperties !== undefined) {
+          cleaned.additionalProperties = cleanedAdditionalProperties;
+        }
+      }
+    }
+
     for (const variants of [cleaned.anyOf, cleaned.oneOf]) {
       if (Array.isArray(variants)) {
         const flattened = flattenUnionFallback(cleaned, variants);
@@ -326,7 +438,11 @@ function flattenUnionFallback(
   return copySchemaMeta(obj, merged);
 }
 
-export function cleanSchemaForGemini(schema: unknown, toolName?: string): TSchema {
+export function cleanSchemaForGemini(
+  schema: unknown,
+  toolName?: string,
+  options?: CleanSchemaForGeminiOptions,
+): TSchema {
   const budget = { truncated: false };
   const boundedSchema = truncateToolSchemaDepth(schema, toolName);
   const normalized = cleanSchemaForGeminiWithDefs(
@@ -334,6 +450,7 @@ export function cleanSchemaForGemini(schema: unknown, toolName?: string): TSchem
     undefined,
     undefined,
     budget,
+    options,
   ) as TSchema;
   if (budget.truncated) {
     reportToolSchemaTruncation(schema, toolName);

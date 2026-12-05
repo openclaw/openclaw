@@ -357,6 +357,100 @@ it("preserves diagnostic paths and tool indices for gemini", () => {
   expect(tools).toEqual(originalTools);
 });
 
+it("aligns Gemini tool schema normalization and diagnostics across native and CLI transports", () => {
+  const hooks = buildProviderToolCompatFamilyHooks("gemini");
+  const dispatchTool = tool(
+    objectSchema(
+      {
+        id: string,
+        args: { type: "object", patternProperties: { "^.*$": {} }, description: "Tool input." },
+        closed: objectSchema(
+          { path: { type: "string", pattern: "^src/" } },
+          { additionalProperties: false },
+        ),
+      },
+      { required: ["id"] },
+    ),
+    "dispatch_action",
+  );
+
+  for (const ctxOptions of [
+    { provider: "google", modelApi: "google-generative-ai" },
+    { provider: "google-vertex", modelApi: "google-vertex" },
+    { provider: "google", modelApi: "google-interactions" },
+  ] as const) {
+    const normalized = hooks.normalizeToolSchemas(providerContext([dispatchTool], ctxOptions));
+    expect(normalized[0]?.parameters).toEqual(
+      objectSchema(
+        {
+          id: string,
+          args: { type: "object", description: "Tool input.", additionalProperties: true },
+          closed: objectSchema({ path: string }, { additionalProperties: false }),
+        },
+        { required: ["id"] },
+      ),
+    );
+    expect(hooks.inspectToolSchemas(providerContext(normalized, ctxOptions))).toEqual([]);
+    // Un-normalized patternProperties and nested unsupported keywords inside additionalProperties are still flagged.
+    expect(
+      hooks.inspectToolSchemas(
+        providerContext(
+          [
+            tool(
+              objectSchema({
+                raw: { type: "object", patternProperties: { "^.*$": {} } },
+                nested: {
+                  type: "object",
+                  additionalProperties: { type: "string", pattern: "^x$" },
+                },
+              }),
+              "raw_tool",
+            ),
+          ],
+          ctxOptions,
+        ),
+      ),
+    ).toEqual([
+      {
+        toolName: "raw_tool",
+        toolIndex: 0,
+        violations: [
+          "raw_tool.parameters.properties.raw.patternProperties",
+          "raw_tool.parameters.properties.nested.additionalProperties.pattern",
+        ],
+      },
+    ]);
+  }
+
+  const cliOptions = { provider: "google-gemini-cli", modelApi: "google-gemini-cli" };
+  const normalizedCli = hooks.normalizeToolSchemas(providerContext([dispatchTool], cliOptions));
+  expect(normalizedCli[0]?.parameters).toEqual(
+    objectSchema(
+      {
+        id: string,
+        args: { type: "object", description: "Tool input." },
+        closed: objectSchema({ path: string }),
+      },
+      { required: ["id"] },
+    ),
+  );
+  expect(hooks.inspectToolSchemas(providerContext(normalizedCli, cliOptions))).toEqual([]);
+  expect(
+    hooks.inspectToolSchemas(
+      providerContext(
+        [tool(objectSchema({}, { additionalProperties: true }), "open_tool")],
+        cliOptions,
+      ),
+    ),
+  ).toEqual([
+    {
+      toolName: "open_tool",
+      toolIndex: 0,
+      violations: ["open_tool.parameters.additionalProperties"],
+    },
+  ]);
+});
+
 it.each([
   ["gemini", "pattern", "^value$"],
   ["deepseek", "oneOf", [{ type: "string" }]],

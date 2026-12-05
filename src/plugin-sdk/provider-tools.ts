@@ -7,8 +7,10 @@ import {
   GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS,
   normalizeOpenAIStrictCompatSchema,
   inheritToolSchemaTruncation,
+  resolveGeminiUnsupportedSchemaKeywords,
   SCHEMA_MAP_KEYS,
   SCHEMA_NESTED_KEYS,
+  shouldPreserveGeminiAdditionalProperties,
   stripUnsupportedSchemaKeywords,
   truncateToolSchemaDepth,
   reportToolSchemaTruncation,
@@ -136,7 +138,13 @@ export function normalizeGeminiToolSchemas(
   /** Provider tool-schema normalization context containing the active tool list. */
   ctx: ProviderNormalizeToolSchemasContext,
 ): AnyAgentTool[] {
-  return normalizeToolSchemasIfChanged(ctx, cleanSchemaForGemini);
+  const preserveAdditionalProperties = shouldPreserveGeminiAdditionalProperties({
+    provider: ctx.model?.provider ?? ctx.provider,
+    modelApi: ctx.model?.api ?? ctx.modelApi,
+  });
+  return normalizeToolSchemasIfChanged(ctx, (schema, toolName) =>
+    cleanSchemaForGemini(schema, toolName, { preserveAdditionalProperties }),
+  );
 }
 
 /**
@@ -146,8 +154,14 @@ export function inspectGeminiToolSchemas(
   /** Provider tool-schema inspection context containing the active tool list. */
   ctx: ProviderNormalizeToolSchemasContext,
 ): ProviderToolSchemaDiagnostic[] {
+  const unsupportedKeywords = resolveGeminiUnsupportedSchemaKeywords({
+    preserveAdditionalProperties: shouldPreserveGeminiAdditionalProperties({
+      provider: ctx.model?.provider ?? ctx.provider,
+      modelApi: ctx.model?.api ?? ctx.modelApi,
+    }),
+  });
   return inspectToolSchemas(ctx, (schema, path) =>
-    inspectSchemaKeywords(schema, path, GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS),
+    inspectSchemaKeywords(schema, path, unsupportedKeywords),
   );
 }
 
