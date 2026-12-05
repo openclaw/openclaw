@@ -60,7 +60,7 @@ import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.j
 import { formatErrorMessage, isMissingPathError } from "../../infra/errors.js";
 import { withAgentExecApprovalsRemoved } from "../../infra/exec-approvals.js";
 import { isPathInside } from "../../infra/path-guards.js";
-import { retryAsync } from "../../infra/retry.js";
+import { retryAsync, type RetryOptions } from "../../infra/retry.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
   isSqliteWorkerError,
@@ -120,8 +120,24 @@ export async function deleteGatewayAgent(
   context: GatewayRequestContext,
   options: { recoveryOperationId?: string; writeOptions?: ConfigWriteOptions } = {},
 ): Promise<AgentsDeleteResult> {
+  // Post-commit ownership reads retry in place, sharing the whole request's retry budget.
+  let retriesLeft = 2;
+  const retry: RetryOptions = {
+    attempts: retriesLeft + 1,
+    minDelayMs: 100,
+    maxDelayMs: 200,
+    jitter: 0,
+    shouldRetry: (error) =>
+      retriesLeft > 0 &&
+      !hasSqliteWorkerOutcomeUnknown(error) &&
+      (isSqliteWorkerError(error, "overloaded") ||
+        (error instanceof WorkerTaskError && error.code === "overloaded")),
+    onRetry: () => {
+      retriesLeft--;
+    },
+  };
   // Each attempt releases its lease; retain only the journal identity it actually acquired.
-  const attemptOptions = { ...options };
+  const attemptOptions = { ...options, retry };
   const reportFailure = (reason: string) =>
     context.logGateway.warn(
       `Agent ${agentId} deletion failed: ${reason}. Resolve the reported failure, then retry agents.delete. Pending cleanup resumes after Gateway restart.`,
@@ -129,16 +145,7 @@ export async function deleteGatewayAgent(
   try {
     const result = await retryAsync(
       () => deleteGatewayAgentAttempt(agentId, requestedDeleteFiles, context, attemptOptions),
-      {
-        attempts: 3,
-        minDelayMs: 100,
-        maxDelayMs: 200,
-        jitter: 0,
-        shouldRetry: (error) =>
-          !hasSqliteWorkerOutcomeUnknown(error) &&
-          (isSqliteWorkerError(error, "overloaded") ||
-            (error instanceof WorkerTaskError && error.code === "overloaded")),
-      },
+      retry,
     );
     if (result.purgeFailed || result.failed?.length) {
       reportFailure(
@@ -170,7 +177,7 @@ async function deleteGatewayAgentAttempt(
   agentId: string,
   requestedDeleteFiles: boolean,
   context: GatewayRequestContext,
-  options: { recoveryOperationId?: string; writeOptions?: ConfigWriteOptions },
+  options: { recoveryOperationId?: string; writeOptions?: ConfigWriteOptions; retry: RetryOptions },
 ): Promise<AgentsDeleteResult> {
   const { recoveryOperationId, writeOptions } = options;
   let releaseIngress: (() => void) | undefined;
@@ -266,6 +273,7 @@ async function deleteGatewayAgentAttempt(
         await deletion.retire();
       }
       return await withAgentDeletionCommit(async (lockedConfig) => {
+        const assertCleanupCurrent = () => retryAsync(deletion.assertCurrentAsync, options.retry);
         const configured = isConfiguredAgent(lockedConfig, agentId);
         const deleteFiles = journal.deleteFiles;
         let rosterCommitted = !configured;
@@ -394,7 +402,7 @@ async function deleteGatewayAgentAttempt(
               deletion,
             ),
           );
-          await deletion.assertCurrentAsync();
+          await assertCleanupCurrent();
         } catch (error) {
           let canReleaseFence =
             !rosterCommitted &&
@@ -416,7 +424,10 @@ async function deleteGatewayAgentAttempt(
           throw error;
         }
 
-        await retireAgentDeleteRuntime(deletion, databasePlan?.agentDirs ?? [journal.agentDir]);
+        await retireAgentDeleteRuntime(
+          { entry: journal, assertCurrentAsync: assertCleanupCurrent },
+          databasePlan?.agentDirs ?? [journal.agentDir],
+        );
 
         const deleteResult = committed?.result ?? {
           agentDir: journal.agentDir,
