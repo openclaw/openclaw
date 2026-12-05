@@ -512,6 +512,7 @@ Without a scope flag, selections change only the current session. `agents.defaul
 - When inferring a provider, exact model ID case takes precedence over case-insensitive matches within the same configuration scope. A case-insensitive match is used only when it identifies one provider. Per-agent model entries take precedence over global entries and configured provider catalogs.
 - Provider IDs are normalized to lowercase. Model IDs follow the provider's normalization rules. Use the spelling advertised by the plugin.
 - Configured primary models also accept `provider/alias`. The alias resolves within that provider before inference, while an exact model ID configured for that provider keeps its literal identity. An optional auth-profile suffix such as `@work` stays separate from the model identity.
+- If a proxy model ID starts with the provider name, use the full `provider/model` ref to disambiguate it. For example, use `openai/openai/gpt-5.5` for the model ID `openai/gpt-5.5` under the `openai` provider. A shortened key from `openclaw models list` also works unless it selects a different exact configured ID.
 
 Full command behavior and config: [Slash commands](/tools/slash-commands).
 
