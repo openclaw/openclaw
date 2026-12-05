@@ -504,11 +504,13 @@ export function ChatClawHubCardBody(
     return context.gateway.snapshot.phase === "connected";
   };
   const statusSkeleton = (
-    <span class="chat-clawhub-card__status-skeleton">
+    <span class="row chat-clawhub-card__status-skeleton">
       <Show when={online()}>
         <span class="btn__spinner" aria-hidden="true" />
       </Show>
-      <span>{t(online() ? "chat.clawhub.checking" : "chat.clawhub.statusUnavailable")}</span>
+      <span class="text-ellipsis">
+        {t(online() ? "chat.clawhub.checking" : "chat.clawhub.statusUnavailable")}
+      </span>
     </span>
   );
   return (
@@ -528,7 +530,7 @@ export function ChatClawHubCardBody(
             busy={statusPending() || iconPending() || installing() || authorizing()}
           >
             <button
-              class="chat-clawhub-card__listing"
+              class="row chat-clawhub-card__listing"
               type="button"
               onClick={() => props.onOpenListing()}
             >
@@ -562,13 +564,15 @@ export function ChatClawHubCardBody(
                   )}
                 </Show>
               </span>
-              <span class="chat-clawhub-card__identity">
-                <span class="card-title chat-clawhub-card__name">
-                  <span title={current().name}>{current().name}</span>
+              <span class="stack chat-clawhub-card__identity">
+                <span class="card-title row chat-clawhub-card__name">
+                  <span class="text-ellipsis" title={current().name}>
+                    {current().name}
+                  </span>
                   <Show when={current().author}>
                     {(author) => (
                       <span
-                        class="plugin-card-author muted"
+                        class="text-ellipsis plugin-card-author muted"
                         title={"@" + author().replace(/^@+/, "")}
                       >
                         @{author().replace(/^@+/, "")}
@@ -599,7 +603,7 @@ export function ChatClawHubCardBody(
                       fallback={
                         <span
                           class={[
-                            "chat-clawhub-card__status-content",
+                            "row chat-clawhub-card__status-content",
                             { "chat-clawhub-card__installed": readyStatus()?.installed },
                           ]}
                         >
@@ -618,7 +622,9 @@ export function ChatClawHubCardBody(
                           >
                             <Icon name="check" style={{ width: "16px", height: "16px" }} />
                           </Show>
-                          <span title={statusLabel()}>{statusLabel()}</span>
+                          <span class="text-ellipsis" title={statusLabel()}>
+                            {statusLabel()}
+                          </span>
                         </span>
                       }
                     >
@@ -628,7 +634,7 @@ export function ChatClawHubCardBody(
                 </span>
               </span>
             </button>
-            <div class="chat-clawhub-card__actions">
+            <div class="row chat-clawhub-card__actions">
               <Show when={!authorizing()}>
                 <button
                   type="button"

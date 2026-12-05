@@ -4,7 +4,7 @@ import type { Element } from "solid-js";
 export function ChatClawHubCardRow(props: { id: string; busy: boolean; children: Element }) {
   return (
     <div
-      class="card chat-clawhub-card"
+      class="card row chat-clawhub-card"
       data-clawhub-id={props.id}
       aria-busy={props.busy ? "true" : "false"}
       onFocusIn={(event) => {
