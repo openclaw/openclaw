@@ -334,13 +334,21 @@ function fsyncPath(pathname: string, directory = false): void {
 export async function pruneGenerations(
   root: string,
   keepVersion: string,
-  pinnedVersions: ReadonlySet<string>,
+  pinnedVersions: () => readonly string[],
   ownedFiles: ReadonlySet<string>,
-  postgres: { config: OpenClawConfig; activeAnchors: string[]; warn: (message: string) => void },
-  defer?: (cleanup: StateUpgradeRecoveryCleanup) => boolean,
+  options: {
+    config: OpenClawConfig;
+    activeAnchors: string[];
+    warn: (message: string) => void;
+    defer?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;
+    deferOnly?: boolean;
+  },
 ): Promise<string[]> {
-  const keep = new Set([keepVersion, ...pinnedVersions]);
-  const databases = new Set(postgres.activeAnchors);
+  const databases = new Set(options.activeAnchors);
+  if (options.deferOnly && databases.size > 0) {
+    return [];
+  }
+  let keep: Set<string> | undefined;
   // Old manifests have no engine. Only known PostgreSQL stores need anchor reads;
   // untyped images are SQLite files and can be removed without opening them.
   const generations: Array<{
@@ -371,6 +379,7 @@ export async function pruneGenerations(
       }
       const identity = fs.lstatSync(absolute);
       if (identity.isFile()) {
+        keep ??= new Set([keepVersion, ...pinnedVersions()]);
         generations.push({
           absolute,
           retained: keep.has(generation!) || keep.has(absolute),
@@ -381,7 +390,7 @@ export async function pruneGenerations(
     }
   }
   const retainedAnchors = [
-    ...postgres.activeAnchors,
+    ...options.activeAnchors,
     ...generations
       .filter((entry) => entry.retained && entry.database)
       .map((entry) => entry.absolute),
@@ -401,9 +410,9 @@ export async function pruneGenerations(
       const engine = database ? readBackupEngineImage(absolute, absolute) : undefined;
       if (engine?.engine === "postgres" && !protectedNamespaces.has(engine.namespace)) {
         try {
-          await retirePostgresUpgrade(absolute, postgres.config, retainedAnchors);
+          await retirePostgresUpgrade(absolute, options.config, retainedAnchors);
         } catch (error) {
-          postgres.warn(
+          options.warn(
             `Previous PostgreSQL recovery data was kept because cleanup could not finish: ${formatErrorMessage(error)}. Run openclaw doctor to inspect retained recovery data.`,
           );
           continue;
@@ -439,11 +448,11 @@ export async function pruneGenerations(
   if (
     obsolete.length > 0 &&
     databases.size === 0 &&
-    defer?.(async (signal) => {
+    options.defer?.(async (signal) => {
       await remove(signal);
     })
   ) {
     return [];
   }
-  return await remove();
+  return options.deferOnly ? [] : await remove();
 }

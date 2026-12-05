@@ -277,18 +277,14 @@ export async function upgradeStateDirectory(params: {
         bestEffortOnly = outdated.length === 0 && snapshot.valid && !legacySources;
         // Additive-only schema work has no historical content repair to run.
         // Reader-floor upgrades retain the full Doctor detector after convergence.
-        if (
+        const current =
           outdated.length === 0 &&
           !configRepair &&
           !includeRepair &&
           !legacySources &&
           !hasDataWork &&
           (!convergenceNeeded ||
-            !inventory.targets.some((target) => target.kind === "state" && target.version > 0))
-        ) {
-          (await publishStateUpgradeRestore(restore, { targets: [], config }))?.();
-          return { status: "current" };
-        }
+            !inventory.targets.some((target) => target.kind === "state" && target.version > 0));
         if (process.platform === "linux" && (configRepair || includeRepair) && !snapshot.valid) {
           const rootTarget = fs.realpathSync(snapshot.path);
           if (
@@ -307,7 +303,7 @@ export async function upgradeStateDirectory(params: {
             };
           }
         }
-        if (restore) {
+        if (restore && !current) {
           if (includeRepair && includeTarget && !isUpgradeRestorePath(stateDir, includeTarget)) {
             const reason = `The release trial cannot restore changed included config ${includeTarget}. Run openclaw doctor --fix before retrying the update. Nothing live was changed.`;
             if (bestEffortOnly) {
@@ -325,43 +321,54 @@ export async function upgradeStateDirectory(params: {
             return { status: "refused", reason: refusal };
           }
         }
-        await closeOpenClawStateDatabaseAsync();
-        const restoreTargets = [
-          ...protectedTargets,
-          ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
-          ...(configWritePending || includeRepair
-            ? [{ path: snapshot.path, engine: "file" as const }]
-            : []),
-          ...(includeRepair && includeTarget
-            ? [{ path: includeTarget, engine: "file" as const }]
-            : []),
-        ];
-        // Reclaim disk space before migrating or writing new recovery images.
-        await pruneGenerations(
-          stateDir,
-          restore?.generation ?? buildId ?? VERSION,
-          new Set([
-            ...readPinnedVersions(path.join(stateDir, "state", "openclaw.sqlite")),
-            ...(restore?.existing?.files.flatMap(({ preimage }) => (preimage ? [preimage] : [])) ??
-              []),
-          ]),
-          new Set([
-            ...inventory.targets.map((target) => target.path),
-            snapshot.path,
-            ...(restore?.existing?.files.map((file) => file.live) ?? []),
-          ]),
-          {
-            config,
-            activeAnchors: inventory.targets
-              .filter((target) => target.engine === "postgres")
-              .map((target) => target.path),
-            warn: log.warn,
-          },
+        if (!current) {
+          await closeOpenClawStateDatabaseAsync();
+        }
+        const restoreTargets = current
+          ? []
+          : [
+              ...protectedTargets,
+              ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
+              ...(configWritePending || includeRepair
+                ? [{ path: snapshot.path, engine: "file" as const }]
+                : []),
+              ...(includeRepair && includeTarget
+                ? [{ path: includeTarget, engine: "file" as const }]
+                : []),
+            ];
+        const defer =
           outdated.length === 0 && (!restore || restoreTargets.length === 0)
             ? params.deferRecoveryCleanup
-            : undefined,
-        );
-        if (restore) {
+            : undefined;
+        // A previous serving process may have stopped before its deferred unlink.
+        // Reclaim space inline only on the existing maintenance path.
+        if (!current || defer) {
+          await pruneGenerations(
+            stateDir,
+            restore?.generation ?? buildId ?? VERSION,
+            () => [
+              ...readPinnedVersions(path.join(stateDir, "state", "openclaw.sqlite")),
+              ...(restore?.existing?.files.flatMap(({ preimage }) =>
+                preimage ? [preimage] : [],
+              ) ?? []),
+            ],
+            new Set([
+              ...inventory.targets.map((target) => target.path),
+              snapshot.path,
+              ...(restore?.existing?.files.map((file) => file.live) ?? []),
+            ]),
+            {
+              config,
+              activeAnchors: inventory.targets
+                .filter((target) => target.engine === "postgres")
+                .map((target) => target.path),
+              warn: log.warn,
+              defer,
+              deferOnly: current,
+            },
+          );
+        }
+        if (restore && !current) {
           const postgres = protectedTargets.filter((target) => target.engine === "postgres");
           if (postgres.length > 0) {
             await preflightPostgresUpgrade(
@@ -374,6 +381,10 @@ export async function upgradeStateDirectory(params: {
           targets: restoreTargets,
           config,
         });
+        if (current) {
+          completeRestore?.();
+          return { status: "current" };
+        }
         const migrationResult = await runWithDoctorMigrationBackup(
           captureFreshDoctorMigrationTables,
           async (): Promise<StateUpgradeResult> => {

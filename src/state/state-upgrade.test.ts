@@ -46,6 +46,7 @@ import { executeExistingOpenClawStateRead } from "./openclaw-state-db-readonly.j
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+import type { StateUpgradeRecoveryCleanup } from "./state-upgrade-restore.js";
 import { upgradeStateOnGatewayStart } from "./state-upgrade-startup.js";
 import { upgradeStateDirectory } from "./state-upgrade.js";
 
@@ -253,7 +254,7 @@ it.each(["valid", "invalid"] as const)(
   },
 );
 
-it("reports a config warning once and skips planning on the next boot", async () => {
+it("reports a config warning once and retries only recovery cleanup on the next boot", async () => {
   await withOpenClawTestState({ label: "boot-config-warning" }, async (state) => {
     await state.writeConfig({
       plugins: { enabled: false },
@@ -268,6 +269,9 @@ it("reports a config warning once and skips planning on the next boot", async ()
       return { ...result, warnings: [...(result.warnings ?? []), "Fixture migration advisory."] };
     });
     const warn = vi.fn();
+    const obsolete = state.statePath("state", "openclaw.sqlite.pre-obsolete");
+    fs.writeFileSync(obsolete, "obsolete recovery image");
+    const deferRecoveryCleanup = vi.fn((_cleanup: StateUpgradeRecoveryCleanup) => true);
     for (let boot = 0; boot < 2; boot++) {
       const lock = await acquireGatewayLock({
         env: state.env,
@@ -275,15 +279,27 @@ it("reports a config warning once and skips planning on the next boot", async ()
         allowInTests: true,
       });
       try {
-        await lock!.run(() => upgradeStateDirectory({ env: state.env, log: { info() {}, warn } }));
+        await lock!.run(() =>
+          upgradeStateDirectory({ env: state.env, log: { info() {}, warn }, deferRecoveryCleanup }),
+        );
       } finally {
         await lock?.release();
       }
+      expect(fs.existsSync(obsolete)).toBe(true);
+      expect(
+        deferRecoveryCleanup,
+        `boot ${boot + 1} should schedule cleanup`,
+      ).toHaveBeenCalledOnce();
       if (boot === 0) {
         expect(warn).toHaveBeenCalledWith(expect.stringContaining("Fixture migration advisory."));
+        expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeDefined();
+        await closeOpenClawStateDatabaseAsync();
         warn.mockClear();
+        deferRecoveryCleanup.mockClear();
       }
     }
+    await deferRecoveryCleanup.mock.calls[0]![0](new AbortController().signal);
+    expect(fs.existsSync(obsolete)).toBe(false);
     expect(planning).toHaveBeenCalledOnce();
     expect(warn).not.toHaveBeenCalled();
   });
