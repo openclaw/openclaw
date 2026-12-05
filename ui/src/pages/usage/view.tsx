@@ -5,12 +5,13 @@ import { SettingsPage } from "../../components/solid/settings-ui.tsx";
 import "../../components/tooltip.ts";
 import { registerUsageEnglish } from "../../i18n/locales/en-usage.ts";
 import "../../styles/usage.css";
+import { formatUsd } from "../../lib/format.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { isUsageCacheIncomplete } from "./cache-status.ts";
 import {
   buildPeakErrorHours,
-  formatHeadlineCost,
   formatUsageTokens,
+  unpricedCostLabel,
   usageThroughputStats,
 } from "./metrics.ts";
 import { UsageEmptyState } from "./page-shell.tsx";
@@ -123,13 +124,24 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
     const totals = displayTotals();
     const empty = t("usage.common.emptyValue");
     const sessions = displaySessionCount();
+    const partialReport = Boolean(props.data.partialNotice);
+    const missingCost = (totals?.missingCostEntries ?? 0) > 0;
+    const partialCost = partialReport || missingCost;
+    const sum = (value: string, partial: boolean) =>
+      partial ? t("usage.metrics.atLeast", { value }) : value;
     return [
-      [totals ? formatUsageTokens(totals.totalTokens) : empty, t("usage.metrics.tokens")],
-      // Usage without a known price is excluded from the total, so say so beside it.
       [
-        totals ? formatHeadlineCost(totals) : empty,
+        totals ? sum(formatUsageTokens(totals.totalTokens), partialReport) : empty,
+        t("usage.metrics.tokens"),
+      ],
+      // A lower bound must not round up to more than was measured.
+      [
+        totals
+          ? (unpricedCostLabel(totals.totalCost, totals.missingCostEntries) ??
+            sum(formatUsd(totals.totalCost, 2, partialCost ? "floor" : undefined), partialCost))
+          : empty,
         t("usage.metrics.cost"),
-        (totals?.missingCostEntries ?? 0) > 0,
+        missingCost,
       ],
       [totals ? sessions.toLocaleString() : empty, t("usage.overview.sessions")],
     ] as const;

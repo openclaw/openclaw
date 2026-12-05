@@ -271,12 +271,17 @@ export function formatCost(cost: number | null | undefined): string {
   return formatUsd(value, digits);
 }
 
-export function formatUsd(value: number, digits = 2): string {
+export function formatUsd(
+  value: number,
+  digits = 2,
+  roundingMode?: Intl.NumberFormatOptions["roundingMode"],
+): string {
   return formatNumber(value, {
     style: "currency",
     currency: "USD",
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
+    roundingMode,
   });
 }
 

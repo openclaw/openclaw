@@ -278,13 +278,17 @@ describe("renderUsage", () => {
   it("floors incomplete costs to cents and rounds fully priced costs normally", () => {
     const fixture = createRecordedCostUsage();
     const { container, setData } = mountReactiveUsage(usageFixture(fixture));
-    for (const [totalCost, missingCostEntries, value] of [
-      [0.0260781, 1, "at least $0.02"],
-      [0.0260781, 0, "$0.03"],
-      [0.0298551, 0, "$0.03"],
+    for (const [totalCost, missingCostEntries, partialNotice, value] of [
+      [0.0260781, 1, null, "at least $0.02"],
+      [0.0260781, 1, "Time budget exceeded", "at least $0.02"],
+      [0.0260781, 0, "Time budget exceeded", "at least $0.02"],
+      [0, 1, "Time budget exceeded", "Unpriced"],
+      [0.0260781, 0, null, "$0.03"],
+      [0.0298551, 0, null, "$0.03"],
     ] as const) {
       setData((data) => ({
         ...data,
+        partialNotice,
         totals: { ...fixture.totals, totalCost, missingCostEntries },
       }));
       flush();
