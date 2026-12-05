@@ -28,14 +28,18 @@ const reservedTrackedComponents = new Set([".git", ".local", "node_modules"]);
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function assert(condition, message) {
-  if (!condition) throw new Error(message);
+  if (!condition) {
+    throw new Error(message);
+  }
 }
 
 function stat(file) {
   try {
     return fs.lstatSync(file, { bigint: true });
   } catch (error) {
-    if (error.code === "ENOENT") return undefined;
+    if (error.code === "ENOENT") {
+      return undefined;
+    }
     throw error;
   }
 }
@@ -67,8 +71,9 @@ function identity(file, content = false) {
     result.bytes = String(before.size);
     result.mtime = String(before.mtimeNs);
     result.ctime = String(before.ctimeNs);
-    if (kind === "link") result.sha256 = digest(fs.readlinkSync(file, { encoding: "buffer" }));
-    else {
+    if (kind === "link") {
+      result.sha256 = digest(fs.readlinkSync(file, { encoding: "buffer" }));
+    } else {
       const hash = createHash("sha256");
       const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
       try {
@@ -78,8 +83,9 @@ function identity(file, content = false) {
           "Recovery file changed while opening",
         );
         const chunk = Buffer.alloc(64 * 1024);
-        for (let count; (count = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0;)
+        for (let count; (count = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0;) {
           hash.update(chunk.subarray(0, count));
+        }
       } finally {
         fs.closeSync(fd);
       }
@@ -109,7 +115,12 @@ function same(actual, expected, message) {
 
 function trackedPath(name) {
   assert(
-    typeof name === "string" && name && !/[\\\x00-\x1f\x7f]/u.test(name),
+    typeof name === "string" &&
+      name &&
+      !name.includes("\\") &&
+      !Array.from(name).some(
+        (character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
+      ),
     "Invalid recovery path",
   );
   assert(
@@ -277,8 +288,9 @@ function checkoutPolicy(c, entries, missing) {
     );
   }
   const files = [path.resolve(c.cwd, c.text(["rev-parse", "--git-path", "info/attributes"]))];
-  for (const variable of ["GIT_ATTR_GLOBAL", "GIT_ATTR_SYSTEM"])
+  for (const variable of ["GIT_ATTR_GLOBAL", "GIT_ATTR_SYSTEM"]) {
     files.push(c.text(["var", variable]));
+  }
   const attributes = files.map((file) => ({
     path: file,
     identity: stat(file) ? identity(file, true) : null,
@@ -369,12 +381,14 @@ function inventory(c, journal = "") {
         value.isDirectory() && !value.isSymbolicLink(),
         "Recovery ancestor is not a directory",
       );
-      if (!directories.has(relative))
+      if (!directories.has(relative)) {
         directories.set(relative, identity(path.join(c.cwd, relative)));
+      }
     }
     const value = absent ? undefined : stat(path.join(c.cwd, entry.path));
-    if (!value) missing.push(entry);
-    else {
+    if (!value) {
+      missing.push(entry);
+    } else {
       assert(
         (entry.mode === "120000" && value.isSymbolicLink()) ||
           (entry.mode !== "120000" && value.isFile()),
@@ -413,7 +427,7 @@ function inventory(c, journal = "") {
       Number.isSafeInteger(size) && bytes <= MAX_BYTES,
       "Recovery source exceeds its byte bound",
     );
-    return { ...entry, bytes: size };
+    return Object.assign({}, entry, { bytes: size });
   });
   return {
     head,
@@ -444,8 +458,12 @@ function holders(c) {
   let pid = "";
   for (const field of decoder.decode(scan.stdout).split("\0")) {
     const record = field.replace(/^\n/u, "");
-    if (record.startsWith("p")) pid = record.slice(1);
-    if (!record.startsWith("n")) continue;
+    if (record.startsWith("p")) {
+      pid = record.slice(1);
+    }
+    if (!record.startsWith("n")) {
+      continue;
+    }
     const name = record.slice(1);
     // This process reads from the native worktree; no other process may retain it.
     assert(
@@ -476,7 +494,9 @@ function publicationBudget(c, entries, reserve) {
     const parts = entry.path.split("/");
     for (let i = 1; i < parts.length; i++) {
       const name = parts.slice(0, i).join("/");
-      if (!stat(path.join(c.cwd, name))) directories.add(name);
+      if (!stat(path.join(c.cwd, name))) {
+        directories.add(name);
+      }
     }
   }
   return bytes + directories.size * block;
@@ -540,11 +560,12 @@ async function createPlan(c, output) {
         (entry.mode !== "120000" && value.kind === "file"),
       "Staged entry kind differs",
     );
-    if (value.kind === "file")
+    if (value.kind === "file") {
       assert(
         Boolean(Number(value.mode) & 0o100) === (entry.mode === "100755"),
         "Staged executable mode differs",
       );
+    }
     materializedBytes += Number(value.bytes);
     assert(materializedBytes <= materializedLimit, "Materialized recovery exceeds its bound");
     return { path: entry.path, identity: value };
@@ -608,7 +629,9 @@ function validatePlan(c, plan, bytes, expected) {
       plan.limits.reserve === RESERVE_BYTES,
     "Invalid recovery plan",
   );
-  for (const entry of plan.snapshot.missing) trackedPath(entry.path);
+  for (const entry of plan.snapshot.missing) {
+    trackedPath(entry.path);
+  }
 }
 
 async function requireNative() {
@@ -639,8 +662,9 @@ async function applyPlan(c, planPath, expected) {
     original.missing.map((entry) => entry.path),
     "Recovery staged paths differ",
   );
-  for (const entry of staged)
+  for (const entry of staged) {
     same(identity(path.join(stage, entry.path), true), entry.identity, "Recovery stage changed");
+  }
   holders(c);
   if (!stat(directory)) {
     same(inventory(c), original, "Recovery checkout changed since planning");
@@ -690,19 +714,23 @@ async function applyPlan(c, planPath, expected) {
     ]) {
       same(current[key], original[key], "Recovery " + key + " changed");
     }
-    for (const [name, value] of Object.entries(original.directories))
+    for (const [name, value] of Object.entries(original.directories)) {
       same(current.directories[name], value, "Recovery ancestor changed");
+    }
     const survivors = new Map(current.survivors.map((entry) => [entry.path, entry.identity]));
-    for (const entry of original.survivors)
+    for (const entry of original.survivors) {
       same(survivors.get(entry.path), entry.identity, "Recovery survivor changed");
+    }
     for (const entry of original.missing) {
-      if (completed.has(entry.path))
+      if (completed.has(entry.path)) {
         same(
           survivors.get(entry.path),
           completed.get(entry.path),
           "Published recovery entry changed",
         );
-      else assert(!survivors.has(entry.path), "Unreceipted recovery destination appeared");
+      } else {
+        assert(!survivors.has(entry.path), "Unreceipted recovery destination appeared");
+      }
     }
   };
   checkpoint();
@@ -730,7 +758,9 @@ async function applyPlan(c, planPath, expected) {
   let expectedLog = log;
   try {
     for (const entry of staged) {
-      if (completed.has(entry.path)) continue;
+      if (completed.has(entry.path)) {
+        continue;
+      }
       const source = path.join(stage, entry.path);
       same(identity(source, true), entry.identity, "Recovery stage changed before publication");
       const sourceMetadata = metadata(source);
@@ -781,10 +811,11 @@ async function applyPlan(c, planPath, expected) {
       fs.fsyncSync(journalFd);
       expectedLog += line.toString();
       completed.set(entry.path, published);
-      if (completed.size % 256 === 0)
+      if (completed.size % 256 === 0) {
         console.log(
           JSON.stringify({ status: "restoring", completed: completed.size, total: staged.length }),
         );
+      }
     }
   } finally {
     clearTimeout(deadlineTimer);
@@ -831,8 +862,11 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
       "Invalid recovery arguments",
     );
     const c = context(pr, repository, lockRef, lockOid, workflow, binding, outcome, nativeState);
-    if (mode === "plan") await createPlan(c, selected);
-    else await applyPlan(c, selected, expected);
+    if (mode === "plan") {
+      await createPlan(c, selected);
+    } else {
+      await applyPlan(c, selected, expected);
+    }
   } catch (error) {
     console.error(`PR worktree recovery refused: ${error.message}`);
     process.exitCode = 1;
