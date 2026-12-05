@@ -28,6 +28,7 @@ export type SessionArchivePruningRead = {
   expectedIdentity: { physicalIdentity: string; nativeLocation: string };
   limit?: number;
   offset?: number;
+  createdBefore?: number;
 };
 
 export type SessionArchivePruningSnapshot = {
@@ -44,7 +45,10 @@ export type SessionArchivePruningOperations = {
   withWriter: <T>(run: () => Promise<T>) => Promise<T>;
   revalidateSource: () => Promise<void>;
   read: () => Promise<PublishedSessionTranscriptArchive | null>;
-  readRetentionCandidates: (offset?: number) => Promise<PublishedSessionTranscriptArchive[]>;
+  readRetentionCandidates: (input: {
+    offset: number;
+    createdBefore: number;
+  }) => Promise<PublishedSessionTranscriptArchive[]>;
   pruneRetention: (input: SessionArchiveRetentionDelete) => Promise<number>;
   removeLegacy: (filePath: string) => Promise<SessionLegacyArchiveRemovalResult>;
   deletePublished: (archive: PublishedSessionTranscriptArchive) => Promise<void>;

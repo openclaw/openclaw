@@ -106,7 +106,11 @@ function updateArchive(sessionId: string, patch: Partial<Archive>) {
     db().updateTable("session_transcript_archives").set(patch).where("session_id", "=", sessionId),
   );
 }
-function seed(sessionId: string, overrides: Partial<Archive> = {}) {
+function seed(
+  sessionId: string,
+  overrides: Partial<Archive> = {},
+  blob = Buffer.from("synthetic history"),
+) {
   const row = {
     session_id: sessionId,
     session_key: `agent:main:${sessionId}`,
@@ -122,7 +126,7 @@ function seed(sessionId: string, overrides: Partial<Archive> = {}) {
   rows(
     db()
       .insertInto("session_transcript_archives")
-      .values({ ...row, archive_blob: Buffer.from("synthetic history") }),
+      .values({ ...row, archive_blob: blob }),
   );
   return row;
 }
@@ -156,6 +160,24 @@ it("preserves reason, age, path, and file retention rules", async () => {
   expect(await prune()).toBe(2);
   expect(retainedIds()).toEqual(["boundary", "outside", "pending", "reset"]);
   expect(fs.existsSync(path.join(directory, present.archive_name))).toBe(false);
+});
+
+it("does not read published archive metadata at or after the earliest eligible cutoff", async () => {
+  const blob = Buffer.alloc(256 * 1024);
+  seed("future-archive", { created_at: 91 }, blob);
+  seed("boundary-archive", { created_at: 90 }, blob);
+  const selections: string[][] = [];
+  interceptArchives((archives) => ({
+    readRetentionCandidates: async (input) => {
+      const candidates = await archives.readRetentionCandidates(input);
+      selections.push(candidates.map((row) => row.session_id));
+      return candidates;
+    },
+  }));
+
+  expect(await prune()).toBe(0);
+  expect(selections).toEqual([[]]);
+  expect(retainedIds()).toEqual(["boundary-archive", "future-archive"]);
 });
 
 it("drains eligible pages and continues past retained prefixes", async () => {
@@ -243,10 +265,10 @@ it("admits foreground writes during retention selection and between deletion bat
   let selectionWrite: Promise<unknown> | undefined;
   let foreground: Promise<unknown> | undefined;
   interceptArchives((archives) => ({
-    readRetentionCandidates: async () => {
+    readRetentionCandidates: async (input) => {
       entered.resolve();
       await release.promise;
-      return archives.readRetentionCandidates();
+      return archives.readRetentionCandidates(input);
     },
     pruneRetention: async (retention) => {
       const removed = await archives.pruneRetention(retention);

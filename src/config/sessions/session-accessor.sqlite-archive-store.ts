@@ -193,12 +193,14 @@ export async function prunePublishedSessionArchivesByRetention(params: {
     toDatabaseOptions(params.scope),
     async (_reclaim, assertCurrent, _options, archives) => {
       const now = params.nowMs ?? Date.now();
+      // Bound the scan by the shortest active rule; each reason still has its own cutoff.
+      const createdBefore = now - Math.min(...rules.values());
       const archiveDirectory = resolveSqliteTranscriptArchiveDirectory(params.scope);
       let removed = 0;
       let offset = 0;
       // Drain bounded pages so an older retained prefix cannot starve later eligible rows.
       while (true) {
-        const candidates = await archives.readRetentionCandidates(offset);
+        const candidates = await archives.readRetentionCandidates({ offset, createdBefore });
         assertCurrent();
         if (candidates.length === 0) {
           break;

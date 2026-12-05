@@ -30,29 +30,35 @@ export function readSessionArchivePruningInDatabase(
   database: OpenClawAgentReadOnlyDatabase,
   limit = 1,
   offset = 0,
+  createdBefore?: number,
 ): SessionArchivePruningSnapshot {
   const freePages = isPostgresSqlConnection(database.db) ? 0 : readSqliteFreePageCount(database.db);
   if (!tableExists(database.db, "session_transcript_archives")) {
     return { archives: [], freePages };
   }
   const db = getSessionKysely(database.db);
+  const published = db
+    .selectFrom("session_transcript_archives")
+    .select([
+      "archive_name",
+      "archive_sha256",
+      "created_at",
+      "encoding",
+      "generation",
+      "published_at",
+      "reason",
+      "session_id",
+      "session_key",
+    ])
+    .where("published_at", "is not", null)
+    .$narrowType<{ published_at: number }>();
+  const candidates =
+    createdBefore !== undefined && Number.isFinite(createdBefore)
+      ? published.where("created_at", "<", createdBefore)
+      : published;
   const rows = executeSqliteQuerySync(
     database.db,
-    db
-      .selectFrom("session_transcript_archives")
-      .select([
-        "archive_name",
-        "archive_sha256",
-        "created_at",
-        "encoding",
-        "generation",
-        "published_at",
-        "reason",
-        "session_id",
-        "session_key",
-      ])
-      .where("published_at", "is not", null)
-      .$narrowType<{ published_at: number }>()
+    candidates
       .orderBy("created_at", "asc")
       .orderBy("session_id", "asc")
       .orderBy("generation", "asc")
@@ -76,7 +82,12 @@ export function readSessionArchivePruningInWorker(
       ) {
         throw new Error("SQLite archive pruning database owner changed");
       }
-      const value = readSessionArchivePruningInDatabase(database, request.limit, request.offset);
+      const value = readSessionArchivePruningInDatabase(
+        database,
+        request.limit,
+        request.offset,
+        request.createdBefore,
+      );
       assertExistingDatabaseIdentity(request.database.path, identity);
       return value;
     },
