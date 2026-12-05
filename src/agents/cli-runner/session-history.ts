@@ -496,7 +496,7 @@ function renderCliPreservedTurns(
   );
   const renderTurn = (
     entry: SessionEntry,
-    requesterInput: (entry: SessionMessageEntry) => boolean,
+    requesterInput: (entry: SessionMessageEntry, slot?: number, url?: string) => boolean,
   ) => {
     if (
       entry.type !== "message" ||
@@ -526,7 +526,7 @@ function renderCliPreservedTurns(
     const media =
       params.forkImageInput && requesterInput(entry) ? readPersistedMediaFacts(message) : undefined;
     const layout = media && readPersistedMediaImageLayout(message);
-    const images = layout?.slots.flatMap(({ factIndex }) => {
+    const images = layout?.slots.flatMap(({ factIndex }, slot) => {
       const fact =
         factIndex !== undefined && !layout.suppressedFactIndexes?.includes(factIndex)
           ? media?.[factIndex]
@@ -534,13 +534,11 @@ function renderCliPreservedTurns(
       return fact &&
         isImageMediaFact(fact) &&
         !fact.hydrationSuppressed &&
-        fact.url?.startsWith("media://inbound/")
-        ? [{ kind: "image" as const, url: fact.url }]
+        fact.url?.startsWith("media://inbound/") &&
+        requesterInput(entry, slot, fact.url)
+        ? [{ kind: "image" as const, url: fact.url, entryId: entry.id, slot }]
         : [];
     });
-    if (copiedThrough !== undefined && !images?.length) {
-      return undefined; // Text-only fresh history already goes through reseeding.
-    }
     const content = annotateInterSessionPromptText(
       coerceHistoryText(message.content) || (images?.length ? "[Image attachment]" : ""),
       provenance,
@@ -548,7 +546,7 @@ function renderCliPreservedTurns(
     return content ? { entry, images, message: { role: message.role, content } } : undefined;
   };
   const opener =
-    params.nativeSessionId && params.liveForkRequester
+    params.liveForkRequester && (params.nativeSessionId || params.liveForkRequester.freshImages)
       ? entries.find((entry) => entry.id === params.forkRequesterUserEntryId)
       : undefined;
   const requester =
@@ -556,11 +554,17 @@ function renderCliPreservedTurns(
       ? params.liveForkRequester
       : undefined;
   const inherited = resolveInheritedCliForkReplay(binding, requester?.opening);
-  const isRequesterInput = (entry: SessionMessageEntry) =>
+  const freshImages = copiedThrough !== undefined ? requester?.freshImages : undefined;
+  const isRequesterInput = (entry: SessionMessageEntry, slot?: number, url?: string) =>
     entry.message.role === "user" &&
     (entry.id === params.forkRequesterUserEntryId ||
       inherited?.userEntryIds.has(entry.id) === true ||
-      matchCliTranscriptRun(entry.message, requester?.runId) === "steer");
+      matchCliTranscriptRun(entry.message, requester?.runId) === "steer" ||
+      freshImages?.some(
+        (source) =>
+          source.entryId === entry.id &&
+          (slot === undefined || (source.slot === slot && source.url === url)),
+      ) === true);
   const candidates = selectCliResumeEntries(
     entries,
     inherited && binding ? { ...binding, sessionId: inherited.checkpointSessionId } : binding,
@@ -570,7 +574,11 @@ function renderCliPreservedTurns(
     isRequesterInput,
     copiedThrough === undefined ? undefined : { copiedThrough, currentUserEntryId },
   );
-  const turns = candidates.flatMap((entry) => renderTurn(entry, isRequesterInput) ?? []);
+  const turns = candidates.flatMap((entry) => {
+    const turn = renderTurn(entry, isRequesterInput);
+    // Text-only fresh history already goes through reseeding.
+    return turn && (copiedThrough === undefined || turn.images?.length) ? [turn] : [];
+  });
   if (!turns.length && !binding?.forkNextResume) {
     return undefined;
   }
@@ -651,6 +659,7 @@ export async function loadCliSessionPromptContext(
         sessionGapContext: undefined,
         resumeContext: undefined,
         forkImages: undefined,
+        freshImageSources: undefined,
         forkReplay: undefined,
         transcriptCursor: undefined,
       };
@@ -712,6 +721,16 @@ export async function loadCliSessionPromptContext(
         ? handoff?.context + "\n[Some requester images could not be included.]"
         : handoff?.context,
     forkImages: loaded?.images,
+    freshImageSources:
+      copiedThrough >= 0 && loaded
+        ? new Map(
+            loaded.images.flatMap((image, i) => {
+              const index = loaded.imageFactIndexes[i];
+              const source = index != null ? media[index] : undefined;
+              return source ? [[image, source] as const] : [];
+            }),
+          )
+        : undefined,
     forkReplay: handoff?.forkReplay,
     transcriptCursor,
   };

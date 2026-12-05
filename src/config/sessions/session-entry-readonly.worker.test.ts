@@ -35,10 +35,10 @@ import * as entryReads from "./session-accessor.sqlite-entry-read.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import {
   loadSessionEntryReadOnlyInScope,
-  loadSessionEntryReadOnlyResultInScope,
   replaceSessionEntrySync,
   patchSessionEntryCore,
 } from "./session-accessor.sqlite-entry.js";
+import { loadSessionEntryReadOnlyResultInScope } from "./session-accessor.sqlite-exact-read.js";
 import { captureCanonicalSessionReaderContinuation } from "./session-canonical-key.js";
 import { assertSessionEntryCurrentAdmission } from "./session-entry-current-admission.js";
 import { captureSessionEntryCurrentRead } from "./session-entry-current-runtime.js";

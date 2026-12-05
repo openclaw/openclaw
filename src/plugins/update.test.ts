@@ -576,8 +576,7 @@ describe("updateNpmInstalledPlugins", () => {
     installPluginFromClawHubMock.mockReset();
     fetchClawHubPackageDetailMock.mockReset();
     installPluginFromGitSpecMock.mockReset();
-    resolveBundledPluginSourcesMock.mockReset();
-    resolveBundledPluginSourcesMock.mockReturnValue(new Map());
+    resolveBundledPluginSourcesMock.mockReset().mockReturnValue(new Map());
     runCommandWithTimeoutMock.mockReset();
     validatePackageExtensionEntriesForInstallMock.mockReset();
   });
@@ -2840,6 +2839,7 @@ describe("updateNpmInstalledPlugins", () => {
 
 describe("syncPluginsForUpdateChannel", () => {
   beforeEach(() => {
+    fetchClawHubPackageDetailMock.mockReset();
     installPluginFromNpmSpecMock.mockReset();
     installPluginFromClawHubMock.mockReset();
     installPluginFromGitSpecMock.mockReset();
@@ -2946,7 +2946,6 @@ describe("syncPluginsForUpdateChannel", () => {
       const pluginId = "diagnostics-otel";
       const npmSpec = "@openclaw/diagnostics-otel";
       const clawhubSpec = `clawhub:${npmSpec}`;
-      const coreVersion = "2026.8.1-beta.3";
       const clawhubBetaSpec = `${clawhubSpec}@beta`;
       if (source !== "clawhub") {
         mockNpmViewMetadata({ name: npmSpec, version: "2026.7.1-beta.1" });
@@ -2979,11 +2978,11 @@ describe("syncPluginsForUpdateChannel", () => {
 
       const result = await syncExternalizedPlugin({
         channel: "beta",
-        coreVersion,
+        coreVersion: "2026.8.1-beta.3",
         bridge: {
           bundledPluginId: pluginId,
           npmSpec: source === "clawhub" ? undefined : npmSpec,
-          clawhubSpec: source === "npm" ? undefined : clawhubSpec,
+          clawhubSpec,
           expectedIntegrity: "sha512-catalog-default",
           channelIds: [pluginId],
         },
@@ -2997,6 +2996,7 @@ describe("syncPluginsForUpdateChannel", () => {
           : [{ spec: `${npmSpec}@2026.8.0`, expectedIntegrity: undefined }]),
         ...(source === "npm" ? [] : [{ spec: clawhubBetaSpec }, { spec: clawhubSpec }]),
       ]);
+      expect(fetchClawHubPackageDetailMock).toHaveBeenCalledTimes(source === "npm" ? 0 : 1);
       expect(result.config.plugins?.installs?.[pluginId]).toMatchObject({
         source: source === "npm" ? "npm" : "clawhub",
         spec: source === "npm" ? npmSpec : clawhubSpec,

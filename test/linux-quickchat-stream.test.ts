@@ -352,7 +352,7 @@ this.harness = {
   advanceTime(ms) { return advanceTime(ms); },
   emitGatewayState(payload) { setGatewayState({gatewayGeneration: 1, ...payload}); },
   accent() { return document.documentElement.style.getPropertyValue("--accent"); },
-  setMessage(value) { elements.input.value = value; updateSendButton(); },
+  setMessage(value) { elements.input.value = value; elements.input.dispatchEvent({type: "input"}); updateSendButton(); },
   pendingCount() { return pendingChatEvents.length; },
   activeRunId() { return activeReply?.runId ?? null; },
   replyText() { return elements.replyText.textContent; },
@@ -649,6 +649,28 @@ test("widget URLs stay inside the capability-scoped Canvas host", () => {
   ]) {
     assert.equal(resolveInlineWidgetUrl(base, document), null);
   }
+});
+
+test("a reconnect cannot confirm a new recipient for a draft", async () => {
+  const harness = createQuickChatHarness({ initialize: true });
+  await harness.initialized();
+  harness.setGatewayUp();
+  await harness.drain();
+  harness.setMessage("For Work");
+  harness.emitGatewayState({ state: "down" });
+  harness.setDefaultAgent("writer", "Writer");
+  harness.setGatewayUp();
+  await harness.drain();
+  const first = harness.send(false);
+  assert.equal(harness.callsFor("quickchat_send")[0].args.displayedAgentId, undefined);
+  harness.rejectSend("Check the recipient and send again.");
+  await first;
+  await harness.drain();
+  expectState(harness, { draft: "For Work", composerAgentName: "Writer" });
+  const confirmed = harness.send(false);
+  assert.equal(harness.callsFor("quickchat_send")[1].args.displayedAgentId, "writer");
+  harness.resolveSend({ ...chatTarget("confirmed"), agentId: "writer" });
+  await confirmed;
 });
 
 test("a confirmed silent retry finishes the reply and unlocks the next draft", async () => {

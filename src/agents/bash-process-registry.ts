@@ -160,6 +160,7 @@ export interface ProcessSession {
   };
   /** PTY cursor key mode: unknown until a PTY reports smkx/rmkx. */
   cursorKeyMode: "unknown" | "normal" | "application";
+  /** Undefined for pipes; a terminal starts with bracketed paste disabled. */
   bracketedPasteEnabled?: boolean;
 }
 
@@ -536,8 +537,8 @@ export function markExited(
   wakeSessionPolls(session);
   if (session.backgrounded) {
     queueProcessChange(session);
-    exitWakeRecorder?.exited(session);
   }
+  exitWakeRecorder?.exited(session);
   if (!session.finalizing) {
     settleExecSessionFinalization(session);
   }

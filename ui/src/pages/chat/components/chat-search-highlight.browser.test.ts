@@ -88,7 +88,7 @@ it("updates changed text without replacing other blocks or panes and retires clo
   expect(CSS.highlights.has(CHAT_SEARCH_HIGHLIGHT)).toBe(false);
 });
 
-it("expands a collapsed code block that holds a match", async () => {
+it("reveals a matching code block inside closed sections without expanding summary-only hits", async () => {
   const root = document.body.appendChild(document.createElement("section"));
   root.addEventListener("click", handleMarkdownCodeBlockClick);
   const search = watchSearch(root);
@@ -96,9 +96,11 @@ it("expands a collapsed code block that holds a match", async () => {
   block.className = "chat-text";
   const lines = Array.from({ length: 12 }, (_, index) => `echo step${index}`);
   lines[9] = "echo RELEASE_CHECKPOINT";
-  block.innerHTML = renderMarkdownCodeBlock(lines.join("\n"), "bash", {
+  const code = renderMarkdownCodeBlock(lines.join("\n"), "bash", {
     codeBlockInteraction: "interactive",
   });
+  block.innerHTML = `<details><summary>Notes</summary><details><summary>Steps</summary>${code}</details></details>
+    <details><summary><b>RELEASE_CHECKPOINT</b></summary>Other notes</details>`;
   const release = registerChatSearchTextBlock(block);
   onTestFinished(() => {
     search.close();
@@ -107,6 +109,11 @@ it("expands a collapsed code block that holds a match", async () => {
   });
   search.setQuery(compileTranscriptSearch("release_checkpoint"));
   await nextFrame();
+  expect(Array.from(block.querySelectorAll("details"), (section) => section.open)).toEqual([
+    true,
+    true,
+    false,
+  ]);
   expect(block.querySelector(".code-block-wrapper")!.classList).toContain("is-expanded");
 });
 

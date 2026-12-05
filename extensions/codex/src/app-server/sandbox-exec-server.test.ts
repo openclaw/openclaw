@@ -366,8 +366,7 @@ it("rejects WebSocket clients that do not know the exec-server capability path",
   const client = createClient();
   await register(createSandboxContext({}), client);
   const unauthorizedUrl = execServerUrlFromClient(client).replace(/\/openclaw-[^/?#]+/u, "/wrong");
-  const socket = await openSocket(unauthorizedUrl);
-  await expect(waitForSocketClose(socket)).resolves.toEqual({ code: 1008 });
+  await expect(openSocket(unauthorizedUrl)).rejects.toThrow("Unexpected server response: 401");
 });
 
 it("rejects WebSocket request targets that do not parse as a URL", async () => {
@@ -375,8 +374,9 @@ it("rejects WebSocket request targets that do not parse as a URL", async () => {
   await register(createSandboxContext({}), client);
   const origin = new URL(execServerUrlFromClient(client)).origin;
   for (const target of ["//", "///", "//:80"]) {
-    const socket = await openSocket(`${origin}${target}`);
-    await expect(waitForSocketClose(socket)).resolves.toEqual({ code: 1008 });
+    await expect(openSocket(`${origin}${target}`)).rejects.toThrow(
+      "Unexpected server response: 401",
+    );
   }
 });
 

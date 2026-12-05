@@ -100,7 +100,8 @@ truncated. The caller's requested URL is preserved.
   </Step>
   <Step title="Cache">
     Results are cached for 15 minutes (configurable) to reduce repeated
-    fetches of the same URL.
+    fetches of the same URL. A result is reused only if it was fetched with the
+    same effective `maxResponseBytes` limit.
   </Step>
 </Steps>
 
@@ -323,6 +324,9 @@ and a **Full output** location. Use `read` with that path and bounded `offset`/`
 arguments to retrieve the omitted content. Saved output retains the untrusted-content
 warning and is capped at 2,000,000 characters; `spill.truncated` indicates an
 incomplete saved response.
+
+This also applies when Firecrawl extracts a document: a short inline limit does
+not discard the rest of the extracted text from the saved file.
 
 Local Docker and Podman sandboxes save this output in their existing private
 input-staging area, accessible through the sandbox reader. Cached saved paths remain

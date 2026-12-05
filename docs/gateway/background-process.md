@@ -57,6 +57,7 @@ Behavior:
 - A failed background command wakes its originating session even when other sessions or automations are busy. If that session is still running, the completion waits until it is free. This also applies when a watcher exits before the work it was watching finishes.
 - Ordinary Gateway-hosted background processes still end with the Gateway, and their in-memory handles and requester continuations are not restored after restart. A command whose exit would wake its conversation is reported after the restart instead; see [lost background commands](#lost-background-commands). Use `durable: true` on a supported Linux or macOS Gateway when the physical process must survive. A surviving durable process is not reported as lost. Check saved output and side effects before repeating work whose outcome is unknown.
 - A completion that wakes its conversation is saved in that conversation when the command exits, before its turn starts, together with the requester who started the command. The turn appends it to the transcript once. If the Gateway restarts first, the completion turn runs after the restart as that requester, admitted again against current access: a requester who lost session write access gets the saved completion shown as not run, with its cause. A configured channel owner is admitted again against the current `commands.ownerAllowFrom`; a sender no longer listed gets the saved completion shown as not run. A completion saved by an older version runs with the session principal's current authority. If the completion turn cannot start, OpenClaw tries one more time from the saved completion; if that also fails, the saved completion shows as not run with its cause. An active Goal waits for a saved completion: the completion turn runs first, then the Goal continues.
+- If OpenClaw temporarily cannot check access for a private completion, a later channel message does not pick up the command output. OpenClaw retries the original notification once before it starts; if that still fails, use `process log` to inspect retained output. The command itself is not run again.
 - Timeouts also wake the session when the command produced no output. The completion includes retry-safety guidance: verify any external side effects before retrying.
 - Manually canceled commands do not trigger completion notifications, even when they produced output. Retained output remains available through `process poll` or `process log`. Cleanup failures from `process kill` still notify; request Stop reports cleanup failures through its error response without starting a completion turn.
 - Request Stop also retires the ordinary command's queued or running completion turn, including after its retained process output expires. A stopped continuation cannot deliver a late reply or retry itself. Unrelated queued events and later human requests remain eligible to run.
@@ -173,8 +174,9 @@ outside the Gateway's cgroup. When the root command exits, the unit stays loaded
 (`RemainAfterExit=yes`) with the real exit status, whatever that status is, so processes
 the command left running keep running in the unit's cgroup. `KillMode=control-group`
 lets `process kill` stop the entire tree through `systemctl --user stop` while the root
-runs. The registry releases the unit once its cgroup is empty; if those processes outlive
-the completed record, the empty unit stays loaded until the user manager restarts.
+runs. Clearing or expiring the completed command removes it from the process list.
+If its unit still holds processes, the log keeps its name so you can inspect their output.
+The registry releases the unit and removes the expired log once the cgroup is empty.
 On macOS, each durable command is a transient `ai.openclaw.durable-proc.<opaque id>` launchd job
 in the user's `gui/<uid>` domain, loaded from a plist under `$OPENCLAW_STATE_DIR/processes/`
 rather than `~/Library/LaunchAgents`, so it is never reloaded at login. launchd starts a
@@ -434,7 +436,7 @@ Actions:
 | `submit`    | Send Enter/carriage return to a PTY-backed session.                           |
 | `paste`     | Send literal text, optionally wrapped in bracketed paste mode.                |
 | `kill`      | Request termination, or return retained terminal facts if already finished.   |
-| `clear`     | Remove a finished retained session, including its durable record and log.     |
+| `clear`     | Remove a finished retained session and schedule its durable log for cleanup.  |
 | `remove`    | Kill if running, otherwise clear if finished.                                 |
 
 Notes:
@@ -455,7 +457,7 @@ Notes:
 - `process list` includes a derived `name` (command verb + target) for quick scans.
 - `process list`, `poll`, and `log` report `waitingForInput` only when the session still has writable stdin and has been idle longer than the input-wait threshold (default 15000 ms, `OPENCLAW_PROCESS_INPUT_WAIT_IDLE_MS`).
 - `process log` uses line-based `offset`/`limit`. When both are omitted, it returns the last 200 lines with a paging hint. When `offset` is set and `limit` isn't, it returns from `offset` to the end (not capped to 200).
-- `process poll` and `process log` distinguish output discarded at the aggregate retention cap from output merely omitted by the pending buffer or retained tail. Paged logs can inspect only the retained portion. When earlier output is saved, the note names the [output file](/tools/exec) or, for a durable command, its existing log. Workspace-only `read` can page a new durable log from the transcript that started the command. Older logs without a transcript owner stay outside the workspace. Clearing the durable process record also removes its log.
+- `process poll` and `process log` distinguish output discarded at the aggregate retention cap from output merely omitted by the pending buffer or retained tail. Paged logs can inspect only the retained portion. When earlier output is saved, the note names the [output file](/tools/exec) or, for a durable command, its existing log. Workspace-only `read` can page a new durable log from the transcript that started the command. Older logs without a transcript owner stay outside the workspace. On Linux, if the durable unit still holds processes when you clear the record, the log remains at its original path until the unit is empty.
 - `poll`'s `timeout` waits up to that many milliseconds before returning; values above 30000 are clamped to 30000. The wait ends as soon as the process owner records new output or completion.
 - Polling is for on-demand status, not wait-loop scheduling. If the work should happen later, use cron.
 

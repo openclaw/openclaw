@@ -39,6 +39,18 @@ import type {
 
 type SessionListRowLookup = (key: string, agentId?: string | null) => GatewaySessionRow | undefined;
 
+function changesOwnerExecution(reason: string | null | undefined, phase: unknown): boolean {
+  return (
+    phase === "start" ||
+    phase === "end" ||
+    phase === "error" ||
+    reason === "run-capacity" ||
+    reason === "subagent-status" ||
+    reason === "agent.run.started" ||
+    reason === "agent.input.settled"
+  );
+}
+
 /** Config and profile-targeted pin writes can move a window boundary without a row event. */
 export function isSessionListInvalidation(event: GatewayEventFrame): boolean {
   if (event.event !== "users.prefs.changed") {
@@ -83,7 +95,7 @@ export function canApplySessionListSnapshot(
   ) {
     return false;
   }
-  const [, event] = parsed;
+  const [change, event] = parsed;
   if (
     !asOptionalRecord(event.session) ||
     event.catalogChanged === true ||
@@ -94,6 +106,7 @@ export function canApplySessionListSnapshot(
   }
   const snapshots = sessionChangedSnapshots(payload);
   const complete = Array.isArray(event.ancestorSessions);
+  const ownerExecutionChanged = countsOnly && changesOwnerExecution(change.reason, event.phase);
   let covered = false;
   for (const snapshot of snapshots) {
     const parsedSnapshot = parseSessionChangedEvent(snapshot);
@@ -108,6 +121,11 @@ export function canApplySessionListSnapshot(
       normalizeAgentId(options.agentId) !== normalizeAgentId(agentId)
     ) {
       continue;
+    }
+    // A worker or a readable ancestor is in scope. Another descriptor can already
+    // hold the new execution state while the count still reflects the old one.
+    if (ownerExecutionChanged) {
+      return false;
     }
     // The owner-count adapter consumes the aggregate, not the single sampled row.
     let existing =
@@ -160,7 +178,7 @@ export function canApplySessionListSnapshot(
     ) {
       return false;
     }
-    if (subagentExcluded) {
+    if (subagentExcluded && !countsOnly) {
       covered = true;
       continue;
     }
@@ -267,6 +285,7 @@ export function canApplySessionListSnapshot(
         (existing.hasActiveRun !== next.hasActiveRun ||
           existing.hasActiveSubagentRun !== next.hasActiveSubagentRun ||
           existing.status !== next.status ||
+          existing.subagentRunState !== next.subagentRunState ||
           existing.visibility !== next.visibility ||
           existing.sharingRole !== next.sharingRole ||
           existing.category !== next.category ||
@@ -362,13 +381,24 @@ function sessionListSnapshotMatcher(payload: unknown) {
     source?.parentSessionKey,
     event?.parentSessionKey,
   ];
+  // A patch reports the current sidebar placement, without listing the fields that changed.
+  // Persistent workers can leave or rejoin their requester's running total when promoted or nested.
+  const possibleWorkerPlacement =
+    info?.reason === "patch" &&
+    !isSubagentSessionKey(info.key) &&
+    typeof source?.sidebarRoot === "boolean" &&
+    (source.sidebarRoot || owners.some((owner) => typeof owner === "string" && owner.length > 0));
+  const countWithoutAncestry =
+    !Array.isArray(event?.ancestorSessions) &&
+    (possibleWorkerPlacement || changesOwnerExecution(info?.reason, event?.phase));
   return (scope: SessionListScope, result?: SessionsListResult | null): boolean => {
     const parent = scope.spawnedBy;
     if (parent && info && areUiSessionKeysEquivalent(info.key, parent)) {
       return true;
     }
     if (!matchesAgent(scope.agentId)) {
-      return false;
+      // A worker may contribute to a different agent's owner count through an unreported ancestor.
+      return scope.includeOwnerSessionCounts === true && countWithoutAncestry;
     }
     if (!parent || !info) {
       return true;

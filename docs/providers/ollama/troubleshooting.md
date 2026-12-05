@@ -126,12 +126,10 @@ sidebarTitle: "Troubleshooting"
     If a small local model still fails on tool schemas, set
     `compat.supportsTools: false` on that model entry and retest.
 
-    When a reply consists of a structured tool-call attempt naming an available
-    tool, including wrapped XML, ReAct `Action`/`Action Input`, and legacy
-    `[TOOL_CALL]` blocks, OpenClaw asks the model once to call the tool natively
-    when recovery is safe. Earlier side effects can prevent that retry. A repeated text call
-    fails visibly instead of reporting success. Text calls are never executed
-    by this guard; examples in substantive answers remain text.
+    On embedded runs, supported standalone text can call an available tool with
+    the usual permissions and approvals. If a tool request did not run, OpenClaw
+    can ask once for a native call when replay is safe. “No tool ran for that
+    call” refers only to that attempt. Examples in ordinary answers remain text.
     The original reply and corrective continuation remain in session history.
 
     If tool calls still arrive as text, try [llmman](/providers/llmman#advanced-configuration)

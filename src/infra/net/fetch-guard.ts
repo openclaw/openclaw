@@ -709,6 +709,10 @@ async function fetchWithSsrFGuardInternal(
           hostnameAllowlist: params.retainAuthorizationRedirectHostnameAllowlist,
         });
         const crossOrigin = nextParsedUrl.origin !== parsedUrl.origin;
+        // The guard follows redirects manually, so enforce the caller's request mode before the next hop.
+        if (crossOrigin && currentInit?.mode === "same-origin") {
+          throw new Error("Cross-origin redirect refused for same-origin request");
+        }
         if (crossOrigin && hasTrustedHostPodmanGatewayLinkLocalExemption(policyForUrl)) {
           throw new SsrFBlockedError(
             "Blocked cross-origin redirect from configured Podman host gateway",

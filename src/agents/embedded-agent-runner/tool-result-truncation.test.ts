@@ -17,6 +17,8 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
+import { freezeTranscriptSnapshot } from "../../config/sessions/transcript-snapshot.js";
 import type { SessionEntry as SessionStoreEntry } from "../../config/sessions/types.js";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
@@ -31,6 +33,7 @@ import {
   retainEmbeddedSessionPromptState,
   type ToolResultPromptProjectionState,
 } from "./session-prompt-state.js";
+import { bindToolResultPromptProjectionKeys } from "./tool-result-projection-key.js";
 import { getToolResultTextBudget } from "./tool-result-text-budget.js";
 import {
   toolResultWarningDedupe,
@@ -76,6 +79,25 @@ function toolResult(text: string, toolCallId = "call_1", details?: unknown): Too
     timestamp: nextTimestamp(),
   };
 }
+
+it("carries transcript ownership only to plain projection envelopes", () => {
+  const plain = toolResult("Retained result");
+  const imported = toolResult("Imported result");
+  Object.defineProperty(imported, "__proto__", { enumerable: true, value: { imported: true } });
+  freezeTranscriptSnapshot({
+    events: [plain, imported].map((message) => ({ type: "message", message })),
+    version: { generation: "synthetic", rawSeq: 2, updatedAt: 2 },
+  });
+
+  const [projected, projectedImport] = bindToolResultPromptProjectionKeys(
+    [plain, imported],
+    createToolResultPromptProjectionState(),
+  );
+  expect(isOwnedTranscriptPayload(projected!)).toBe(true);
+  expect(Object.isFrozen(projected)).toBe(true);
+  expect(projected?.role === "toolResult" && projected.content).toBe(plain.content);
+  expect(isOwnedTranscriptPayload(projectedImport!)).toBe(false);
+});
 
 async function prepareProjection(
   messages: AgentMessage[],

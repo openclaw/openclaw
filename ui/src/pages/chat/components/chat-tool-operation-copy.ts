@@ -318,6 +318,12 @@ export function catalogToolOperation(
       : outcome === "succeeded"
         ? "done"
         : "action";
+  if (name === "session_project" && operation === "move" && phase === "done") {
+    // The call yields before checkout preparation. Only the move result confirms the change.
+    const status =
+      asNullableRecord(card.details)?.status ?? safeParseJsonRecord(card.outputText ?? "")?.status;
+    phase = status === "started" ? "requested" : status === "moved" ? "done" : "action";
+  }
   if (mediaGenerator && operation === "generate" && phase === "done") {
     phase = completedMediaGenerationPhase(card, name.slice(0, -"_generate".length));
   }

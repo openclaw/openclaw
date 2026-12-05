@@ -52,6 +52,11 @@ export type UsageCostQuarterSnapshotEntry = {
   envelope?: UsageCostRollupEnvelope;
   /** Validity and freshness facts: the envelope's, or the ones stored beside report rows. */
   facts?: UsageCostRollupFacts;
+  /**
+   * Validity and freshness already decided in SQL from the source's fact columns; the
+   * envelope and facts were not read (`readSessionUsageSourceStatesInDatabase`).
+   */
+  checked?: { fresh: boolean; scannedAt: number };
   /** Present only when the caller asked for untimestamped usage. */
   body?: Uint8Array | null;
   /** Expected in-range months, each with its stored quarter row once paired with its partition. */
@@ -62,6 +67,63 @@ export type UsageCostQuarterSnapshotEntry = {
   /** The report rows' source id, with `currentRows`. */
   sourceId?: number;
 };
+
+/**
+ * Every rollup's partitions in the range's months, each with its quarter row while both
+ * share `updated_at` (`null` otherwise: the month awaits its backfill). One scan binds no
+ * session list; SQLite decodes the rollup key from the partition key.
+ */
+export function readUsageCostQuarterMonthsInDatabase(
+  db: EngineConnection,
+  params: { startMs: number; endMs: number },
+): Map<string, Pick<UsageCostQuarterSnapshotEntry, "months" | "missingMonths">> {
+  const startMonth = monthKey(params.startMs, "");
+  const endMonth = monthKey(params.endMs, "\uffff");
+  const query = getNodeSqliteKysely<CacheDatabase>(db)
+    .selectFrom("cache_entries as p")
+    .leftJoin("cache_entries as q", (join) =>
+      join
+        .on("q.scope", "=", USAGE_COST_QUARTER_SCOPE)
+        .onRef("q.key", "=", "p.key")
+        .onRef("q.updated_at", "=", "p.updated_at"),
+    )
+    .select((eb) => {
+      // Partition keys are the quoted rollup key, ":" and the `YYYY-MM-01` month.
+      const dateStart = eb(eb.fn<number>("length", ["p.key"]), "-", eb.val(9));
+      return [
+        eb
+          .fn<string>("json_extract", [
+            eb.fn<string>("substr", ["p.key", eb.val(1), eb(dateStart, "-", eb.val(2))]),
+            eb.val("$"),
+          ])
+          .as("rollup_key"),
+        eb.fn<string>("substr", ["p.key", dateStart]).as("date"),
+        "q.value_json",
+        "q.blob",
+      ];
+    })
+    .where("p.scope", "=", USAGE_COST_PARTITION_SCOPE)
+    .where((eb) => {
+      const month = eb.fn<string>("substr", [
+        "p.key",
+        eb(eb.fn<number>("length", ["p.key"]), "-", eb.val(9)),
+      ]);
+      return eb.and([eb(month, ">=", startMonth), eb(month, "<=", endMonth)]);
+    });
+  const found = new Map<string, Pick<UsageCostQuarterSnapshotEntry, "months" | "missingMonths">>();
+  for (const row of iterateSqliteQuerySync(db, query)) {
+    let entry = found.get(row.rollup_key);
+    if (!entry) {
+      entry = { months: [], missingMonths: 0 };
+      found.set(row.rollup_key, entry);
+    }
+    entry.months.push({ date: row.date, valueJson: row.value_json, blob: row.blob });
+    if (row.value_json === null) {
+      entry.missingMonths += 1;
+    }
+  }
+  return found;
+}
 
 /** Rollup rows of the given keys, while each row keeps the observed `updated_at`. */
 export function readUsageCostRollupRowsInDatabase(

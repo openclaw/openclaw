@@ -18,6 +18,7 @@ export function buildSubagentActiveDescendants<T extends SubagentRunReadRecord>(
     { count: number; dynamic: Map<string, number>; nextChange: number }
   >();
   const activeRequesters = new Set<string>();
+  const activeChildDeadlines = new Map<string, number>();
   const dynamic = new Set<string>();
   const dirtyBoundaries = new Set<string>();
   let initialized = false;
@@ -64,6 +65,11 @@ export function buildSubagentActiveDescendants<T extends SubagentRunReadRecord>(
       } else {
         activeRequesters.delete(root);
       }
+    }
+    if (active) {
+      activeChildDeadlines.set(child, boundary);
+    } else {
+      activeChildDeadlines.delete(child);
     }
     contribution.active = active;
     if (unended) {
@@ -120,6 +126,7 @@ export function buildSubagentActiveDescendants<T extends SubagentRunReadRecord>(
   return {
     activeByRoot,
     activeRequesters,
+    activeChildDeadlines,
     prepare: prepareActive,
     patch(affected: Iterable<string>, membershipChanged: boolean, clock: number) {
       if (initialized) {
@@ -127,6 +134,7 @@ export function buildSubagentActiveDescendants<T extends SubagentRunReadRecord>(
           contributions.clear();
           activeByRoot.clear();
           activeRequesters.clear();
+          activeChildDeadlines.clear();
           dynamic.clear();
           dirtyBoundaries.clear();
           nextChange = Infinity;
