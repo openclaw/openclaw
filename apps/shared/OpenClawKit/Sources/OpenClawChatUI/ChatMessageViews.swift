@@ -774,9 +774,11 @@ extension ChatMessageBubble {
             #endif
 
             ForEach(self.inlineWidgets.indices, id: \.self) { idx in
-                ChatInlineWidgetView(preview: self.inlineWidgets[idx])
-                    // A retained row must not lend its browser or callbacks to another chat owner.
-                        .id(self.inlineWidgetScope)
+                let preview = self.inlineWidgets[idx]
+                let widgetID = ChatInlineWidgetID(
+                    scope: self.inlineWidgetScope, row: self.message.presentationID, index: idx, viewID: preview.viewId)
+                ChatInlineWidgetView(preview: preview, widgetID: widgetID)
+                    .id(widgetID)
             }
 
             #if !os(iOS)
