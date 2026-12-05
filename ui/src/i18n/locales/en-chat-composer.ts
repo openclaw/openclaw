@@ -133,7 +133,8 @@ const catalog = {
         "Couldn’t access microphones. Check this browser’s microphone permission and try again.",
       microphoneAccessPending:
         "Waiting for microphone access. Bring this tab to the foreground and allow access if prompted.",
-      microphoneBusy: "Microphone inputs are busy or unavailable to the browser.",
+      microphoneBusy:
+        "This browser can’t use the microphone right now. If another app is using it, close that app and try again.",
       microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
       microphoneFallback: "Microphone {number}",
       microphoneInput: "Microphone input",
@@ -145,9 +146,9 @@ const catalog = {
       noCameras: "No additional cameras found",
       noMicrophones: "No additional microphones found",
       microphoneNoneFound: "No microphone found. Plug one in and it appears here.",
-      microphonePageInactive: "Microphone inputs are unavailable while this page is inactive.",
+      microphonePageInactive: "The browser couldn’t use the microphone from this page. Try again.",
       microphonePermissionBlocked:
-        "Microphone access is blocked. Allow it in browser site settings to list inputs.",
+        "Microphone access is blocked. If this site is blocked in your browser settings, allow microphone access and try again.",
       realtimeTalkCapability: "Tap to talk",
       dictationCapability: "Dictation",
       realtimeTalkProviderUnavailable: "No realtime voice provider is configured.",

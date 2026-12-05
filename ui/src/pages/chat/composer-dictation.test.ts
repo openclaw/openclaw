@@ -561,7 +561,7 @@ describe("ComposerDictationOwner", () => {
   it.each([
     [
       new DOMException("blocked", "NotAllowedError"),
-      "Microphone access is blocked. Allow it in browser site settings to list inputs.",
+      "Microphone access is blocked. If this site is blocked in your browser settings, allow microphone access and try again.",
     ],
     [
       Object.assign(new Error("Invalid constraint"), {
@@ -622,7 +622,7 @@ describe("ComposerDictationOwner", () => {
         permission.reject(new DOMException("denied", "NotAllowedError"));
         await waitForFast(() =>
           expect(onError).toHaveBeenCalledWith(
-            "Microphone access is blocked. Allow it in browser site settings to list inputs.",
+            "Microphone access is blocked. If this site is blocked in your browser settings, allow microphone access and try again.",
             { kind: "start", preservesText: false },
           ),
         );
