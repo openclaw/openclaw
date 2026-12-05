@@ -164,7 +164,11 @@ function Collection(props: {
                       : item().status}
                 </span>
                 <Show when={conflictReason(item())}>
-                  {(reason) => <small class="memory-import__file-reason">{reason()}</small>}
+                  {(reason) => (
+                    <small class="settings-row__value" style={{ "grid-column": "2" }}>
+                      {reason()}
+                    </small>
+                  )}
                 </Show>
               </li>
             )}
