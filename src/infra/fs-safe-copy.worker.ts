@@ -21,6 +21,7 @@ import type {
 } from "../agents/workspace-filesystem.types.js";
 import { hasErrnoCode } from "./errno.js";
 import type {
+  FsSafeCanonicalPathsCommand,
   FsSafeCopyRead,
   FsSafeCopyReply,
   FsSafeCopyWrite,
@@ -143,11 +144,29 @@ if (parentPort) {
     | WorkspaceFilesystemReadCommand
     | FsSafeStoreCommand
     | FsSafeExecCommand
+    | FsSafeCanonicalPathsCommand
     | ScratchTreeRequest
   >(async (command, channel, control) => {
     let copyDetails: ProvisionCopyDetails | undefined;
     try {
       switch (command.type) {
+        case "canonical-path-pair":
+          return await control.runNativeSection(async () => {
+            const { canonicalPathFromExistingAncestor } =
+              await import("@openclaw/fs-safe/advanced");
+            const [root, target] = command.paths;
+            return {
+              type: "canonical-path-pair",
+              paths: await withWorkerFsSafeNativeMode(command.nativeMode, () =>
+                Promise.all([
+                  command.requireExistingRoot
+                    ? fs.realpath(root)
+                    : canonicalPathFromExistingAncestor(root),
+                  canonicalPathFromExistingAncestor(target),
+                ]),
+              ),
+            };
+          });
         case "exec-scratch":
           return await control.runNativeSection(async () => {
             const { prepareExecScratchDirectory } = await import("./exec-scratch-filesystem.js");

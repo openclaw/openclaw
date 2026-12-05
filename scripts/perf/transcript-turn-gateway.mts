@@ -44,6 +44,7 @@ const { values } = parseArgs({
     "require-no-sync-directories": { type: "boolean", default: false },
     "global-session": { type: "boolean", default: false },
     exec: { type: "boolean", default: false },
+    "workspace-write": { type: "boolean", default: false },
     "state-fixture": { type: "string" },
     turns: { type: "string", default: "3" },
     live: { type: "boolean", default: false },
@@ -62,7 +63,12 @@ const { values } = parseArgs({
 assert(values.root, "--root must name a new synthetic directory");
 assert(values.engine === "sqlite" || values.engine === "postgres");
 assert(values.engine !== "postgres" || values.connection, "PostgreSQL needs --connection");
-assert(!values.exec || !values.live);
+const workspaceWrite = values["workspace-write"];
+assert(!values.exec || !workspaceWrite, "Select one synthetic tool");
+assert(
+  !(values.exec || workspaceWrite) || !values.live,
+  "Synthetic tools require a loopback model",
+);
 assert(!values["directory-census"] || values["sync-fs"]);
 assert(
   !values["require-no-sync-directories"] ||
@@ -104,7 +110,7 @@ const tracePreload = new URL(
 ).href;
 const config: OpenClawConfig = {
   ...structuredClone(BASE_GATEWAY_BENCH_CONFIG),
-  tools: { codeMode: false },
+  tools: { codeMode: false, ...(workspaceWrite ? { fs: { workspaceOnly: true } } : {}) },
   agents: { defaults: { skipBootstrap: true } },
   cron: { enabled: false },
   session: {
@@ -113,12 +119,14 @@ const config: OpenClawConfig = {
   },
 };
 applyMockOpenAiModelConfig(config, { mockPort, modelRef: "openai/gpt-4.1" });
-if (values.exec) {
+if (values.exec || workspaceWrite) {
   const provider = config.models!.providers!.openai!;
   provider.api = "openai-completions";
   for (const model of provider.models) {
     model.api = "openai-completions";
   }
+}
+if (values.exec) {
   config.tools!.exec = {
     host: values.sandbox ? "sandbox" : "gateway",
     security: "full",
@@ -340,15 +348,13 @@ try {
       : `Synthetic prompt ${windowTurn}.`;
     const answer = `Synthetic answer ${windowTurn}.`;
     const execMarker = `SYNTHETIC_EXEC_${windowTurn}`;
-    writeFileSync(
-      control,
-      JSON.stringify({
-        text: answer,
-        ...(values.exec
-          ? { toolCall: { name: "exec", arguments: { command: `printf '%s\\n' ${execMarker}` } } }
-          : {}),
-      }),
-    );
+    const writeFile = `fixture-${windowTurn}.txt`;
+    const toolCall = values.exec
+      ? { name: "exec", arguments: { command: `printf '%s\\n' ${execMarker}` } }
+      : workspaceWrite
+        ? { name: "write", arguments: { path: writeFile, content: execMarker } }
+        : undefined;
+    writeFileSync(control, JSON.stringify({ text: answer, toolCall }));
     if (probePort && (!steadyMs || windowTurn === 2)) {
       const probe = new URL(`http://127.0.0.1:${probePort}/start`);
       probe.searchParams.set("delayMs", String(turn > 1 ? delayMs : 0));
@@ -373,7 +379,10 @@ try {
     assert(isRecord(started) && started.status === "started" && typeof started.runId === "string");
     const settled = await rpc("agent.wait", { runId: started.runId, timeoutMs: 100_000 });
     const end = performance.timeOrigin + performance.now();
-    assert(isRecord(settled) && settled.status === "ok");
+    assert(
+      isRecord(settled) && settled.status === "ok",
+      `Turn ${turn} returned agent.wait status ${isRecord(settled) ? String(settled.status) : "missing"}`,
+    );
     if (probePort && !steadyMs) {
       filesystem.push({
         turn,
@@ -408,13 +417,19 @@ try {
       );
       assert.equal(history.at(-1)?.role, "assistant");
       assert(history.at(-1)?.text.trim(), "The live turn must produce a final answer");
-    } else if (values.exec) {
+    } else if (values.exec || workspaceWrite) {
       assert(
         history
           .slice(previousHistoryLength)
-          .some((item) => item.role === "toolResult" && item.text.includes(execMarker)),
-        "Each exec turn must actually run the fixture command",
+          .some(
+            (item) =>
+              item.role === "toolResult" && (workspaceWrite || item.text.includes(execMarker)),
+          ),
+        "Each synthetic tool turn must return a tool result",
       );
+      if (workspaceWrite) {
+        assert.equal(readFileSync(path.join(workspace, writeFile), "utf8"), execMarker);
+      }
       assert.deepEqual(history.at(-1), { role: "assistant", text: answer });
     } else {
       assert.deepEqual(history, expected);

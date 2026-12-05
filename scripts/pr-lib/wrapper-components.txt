@@ -2002,6 +2002,7 @@ src/process/gateway-work-admission.ts
 src/process/idle-io-priority.ts
 src/process/kill-tree.ts
 src/process/linux-core-dump.ts
+src/process/linux-exec-cgroup-controllers.ts
 src/process/linux-exec-cgroup-device.ts
 src/process/linux-exec-cgroup.ts
 src/process/linux-oom-score-spawn.ts
