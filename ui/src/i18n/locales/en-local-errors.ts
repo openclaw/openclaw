@@ -19,9 +19,8 @@ const enLocalErrors = {
     enableFirst: "Enable notifications before changing notification preferences.",
     vapidMismatch:
       "This browser’s notification subscription doesn’t match this Gateway. Use this Gateway’s own Control UI address, or ask whoever runs the mutually trusted Gateways to use matching notification keys.",
-    permission: "Your browser didn’t grant notification permission ({permission}).",
-    permissionDenied:
-      "Notifications are blocked. Allow notifications in this site’s browser permissions.",
+    permission: "Notification permission wasn’t granted ({permission}).",
+    permissionDenied: "Notifications are blocked. Allow notifications in this site’s browser permissions.",
   },
   nativeDeviceEditError: "Native settings returned an invalid edit result",
 } satisfies TranslationMap;
