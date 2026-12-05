@@ -525,7 +525,9 @@ it("includes failed fetch time in the probe interval instead of delaying the nex
         );
       }),
   );
-  await vi.advanceTimersByTimeAsync(12_500);
+  // The first stale-opening check falls at 8.75 s. Two 5 s deadlines
+  // consume the retry intervals, so the third probe starts before 19 s.
+  await vi.advanceTimersByTimeAsync(19_000);
   expect(fetchProbe).toHaveBeenCalledTimes(3);
   expect(connect).not.toHaveBeenCalled();
 });
