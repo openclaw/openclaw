@@ -1,14 +1,21 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it } from "vitest";
-import { readSessionEventTargetCommandOwner } from "../auto-reply/reply/session-event-target.js";
+import { resolveRuntimePolicySessionKey } from "../auto-reply/reply/runtime-policy-session-key.js";
+import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
+import {
+  combineSessionEventTargetsForHost,
+  readSessionEventTargetCommandOwner,
+} from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { prepareExecExitNotification } from "./bash-tools.exec-notify.js";
+import { resolvePreparedSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 it.each([
@@ -54,3 +61,73 @@ it.each([
     });
   },
 );
+
+it("retains the producing DM policy key for threaded exec continuations", async () => {
+  await withOpenClawTestState({ label: "exec-policy-key" }, async (state) => {
+    const sessionKey = "agent:main:main";
+    const policyKey = "agent:main:slack:default:direct:u123";
+    const cfg: OpenClawConfig = {
+      agents: {
+        entries: { main: {} },
+        defaults: { sandbox: { mode: "non-main", scope: "agent" } },
+      },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    openOpenClawStateDatabase({ env: state.env });
+    const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+    writeSessionEntry(database, sessionKey, {
+      sessionId: "exec-policy-key",
+      updatedAt: Date.now(),
+      chatType: "direct",
+      deliveryContext: { channel: "slack", to: "user:U123", accountId: "default" },
+    });
+    const process = createProcessSessionFixture({
+      id: "exec-policy-key",
+      backgrounded: true,
+    });
+    Object.assign(process, {
+      agentId: "main",
+      sessionKey,
+      notifyOnExit: true,
+    });
+    await prepareExecExitNotification(process, false, false, policyKey);
+    const target = expectDefined(process.notifySessionTarget, "exec completion destination");
+    const ctx = buildSessionEventContext({
+      cfg,
+      agentId: "main",
+      sessionKey,
+      text: "Exec finished",
+      options: { source: "exec" },
+      occurrenceId: "exec-policy-key",
+      deliveryContext: {
+        channel: "slack",
+        to: "user:U123",
+        accountId: "default",
+        threadId: "123.456",
+      },
+      target,
+      assertCurrent() {},
+    });
+    expect(ctx.ChatType).toBeUndefined();
+    expect(ctx.RuntimePolicySessionKey).toBe(policyKey);
+    const resolved = resolveRuntimePolicySessionKey({ cfg, ctx, sessionKey });
+    expect(resolved).toBe(policyKey);
+    expect(
+      resolvePreparedSandboxRuntimeStatus({
+        cfg,
+        sessionKey: resolved,
+        preparedSessionEntry: null,
+      }).sandboxed,
+    ).toBe(true);
+    await prepareExecExitNotification(
+      process,
+      false,
+      false,
+      "agent:main:slack:default:direct:u456",
+    );
+    const other = expectDefined(process.notifySessionTarget, "second exec destination");
+    expect(() => combineSessionEventTargetsForHost([target, other])).toThrow(
+      "different captured destinations",
+    );
+  });
+});

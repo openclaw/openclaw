@@ -53,6 +53,7 @@ export function prepareExecExitNotification(
   session: ProcessSession,
   subagentSession: boolean,
   sessionsYieldAvailable: boolean,
+  runtimePolicySessionKey?: string,
 ): Promise<void> | undefined {
   if (!session.notifyOnExit || !session.sessionKey) {
     return undefined;
@@ -75,6 +76,7 @@ export function prepareExecExitNotification(
   return captureSessionEventTarget(owner, targetKey, {
     operatorAuthority: getGatewayToolCallerIdentity()?.operatorAuthority,
     retainScheduledOrigin: true,
+    runtimePolicySessionKey: targetKey === session.sessionKey ? runtimePolicySessionKey : undefined,
     // The completion continues the requester's own command, not a new sender's request.
     retainRequesterOwner: true,
   }).then(

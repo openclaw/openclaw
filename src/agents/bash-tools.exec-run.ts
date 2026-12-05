@@ -614,6 +614,11 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           ...processOwnership(params.background === true),
           scopeKey: defaults?.scopeKey,
           sessionKey: notifySessionKey,
+          // The producing turn's policy key applies only when the notice returns to its own session.
+          runtimePolicySessionKey:
+            notifySessionKey === (defaults?.runSessionKey ?? defaults?.sessionKey)
+              ? defaults?.sessionKey
+              : undefined,
           agentId,
           eventRouting: defaults?.eventRouting,
           notifyDeliveryContext,
