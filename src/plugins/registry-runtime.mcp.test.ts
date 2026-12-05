@@ -166,9 +166,9 @@ it("lists only an owned signed-in server and dispatches only from its plugin's a
       };
       const invoke = (
         method: string,
-        { direct = true, signal }: { direct?: boolean; signal?: AbortSignal } = {},
+        { direct = true, signal: requestSignal }: { direct?: boolean; signal?: AbortSignal } = {},
       ) => {
-        const requestScope = { ...scope, signal };
+        const requestScope = { ...scope, signal: requestSignal };
         const frame = { type: "req", id: "test", method } as const;
         if (direct) {
           bindDirectGatewayRequest(frame);
