@@ -216,7 +216,7 @@ const catalog = {
       askHistoryUnavailable: "Couldn’t load this session’s history. Try again.",
       askMissing: "This session is no longer available.",
       askModelUnavailable:
-        "No model is available for Side chat. Set agents.defaults.utilityModel or choose a model in the Side chat model picker.",
+        "No model is available for Side chat. If the model picker lists a model, choose it and select Retry.",
       askImageUnsupported:
         "This side chat model can’t read images. Choose a model that supports images, then try again.",
       askRateLimited: "Side chat reached its question limit. Try again shortly.",
@@ -225,7 +225,7 @@ const catalog = {
       askStopped: "Answer stopped.",
       askStopFailed: "Couldn’t stop the side chat answer. Try again.",
       askStillWaiting: "Still waiting for an answer",
-      askUnavailable: "Side chat cannot answer right now.",
+      askUnavailable: "Side chat couldn’t answer this question.",
       askRetry: "Retry",
     },
     sessionDiff: {
