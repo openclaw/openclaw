@@ -19,13 +19,12 @@ struct NativeToolSettingsFeedback: View {
 /// "● Enabled": a dot in the state's color beside its word. Only attention states color the word.
 struct NativeToolStatusLabel: View {
     let status: NativeToolStatus
-    let font: Font
 
     var body: some View {
         HStack(spacing: 6) {
             Circle().fill(self.dot).frame(width: 7, height: 7)
             Text(verbatim: self.status.label)
-                .font(self.font)
+                .font(SettingsType.description)
                 .foregroundStyle(self.status.needsAttention ? self.dot : SettingsInk.secondary)
                 .lineLimit(1)
         }

@@ -71,8 +71,11 @@ const PATTERNS = [
     "giu",
   ),
   new RegExp(String.raw`/\^?[^/\n]*(?:${VENDORS})[^/\n]*/[a-z]*\.test\(`, "giu"),
-  // Membership of an identity field in a list or set.
-  new RegExp(String.raw`\.(?:has|includes)\(\s*[\w.?]*${IDENTITY}\s*\)`, "gu"),
+  // Declared v2 applicability is data. Other identity membership still counts.
+  new RegExp(
+    String.raw`(?:\.has|(?<!\.appliesTo\??\.providers\??)\.includes)\(\s*[\w.?]*${IDENTITY}\s*\)`,
+    "gu",
+  ),
 ];
 // Type checks and imports name no branch.
 const IGNORED = [/\btypeof\s+[\w$.?]+\s*[!=]==?\s*["'`]\w+["'`]/gu, /^import\s[^;]*;/gmu];

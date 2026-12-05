@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import type { ObservedToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import type * as Loopback from "../../gateway/mcp-http.loopback-runtime.js";
 import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
@@ -6,7 +7,9 @@ import { readToolResultDetails } from "../tool-result-error.js";
 import { resolveQuestionTimeoutMs } from "../tools/ask-user-tool-normalization.js";
 
 type McpTerminalOutcome = Loopback.McpLoopbackToolCallTerminalOutcome;
-export type CliToolTerminalOutcome = McpTerminalOutcome | { outcome: "completed" };
+export type CliToolTerminalOutcome = (McpTerminalOutcome | { outcome: "completed" }) & {
+  resultContentSource?: ObservedToolResultContentSource;
+};
 export type CliLoopbackCall = {
   admitted: Loopback.McpLoopbackToolCallStart;
   current: Loopback.McpLoopbackToolCallStart;

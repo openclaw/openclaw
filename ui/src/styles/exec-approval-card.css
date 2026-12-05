@@ -14,6 +14,18 @@
   margin-top: 10px;
 }
 
+@media (max-width: 640px) {
+  .exec-approval-card--modal:has(> .exec-approval-list) > .exec-approval-modal-content {
+    flex-shrink: 0;
+    max-height: 50dvh;
+  }
+
+  .exec-approval-card--modal > .exec-approval-list {
+    min-height: 0;
+    overflow-y: auto;
+  }
+}
+
 .exec-approval-card--severity-warning {
   --exec-approval-accent: var(--warn);
 }

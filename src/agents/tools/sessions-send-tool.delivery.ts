@@ -103,6 +103,7 @@ export async function notifySessionsSendSession(params: {
           {
             sessionKey: params.sessionKey,
             contextKey: `session-notify:${params.runId}`,
+            inputProvenance: params.inputProvenance,
           },
           params.targetAgentId,
         ),
@@ -496,6 +497,7 @@ export async function startSessionsSendAgentRun(
             agentToolCaller: {
               agentId: caller.agentId,
               sessionKey: caller.sessionKey,
+              runtimePolicySessionKey: caller.runtimePolicySessionKey,
               requesterOrigin: selection.requesterOrigin,
             },
           }

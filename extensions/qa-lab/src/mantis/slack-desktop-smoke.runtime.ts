@@ -958,5 +958,3 @@ exit 0
     videoPath: summary.artifacts.videoPath,
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

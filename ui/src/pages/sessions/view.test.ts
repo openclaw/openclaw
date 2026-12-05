@@ -354,6 +354,9 @@ describe("sessions view", () => {
       ],
     });
     expectTexts(selector, ["z", "a", "rail", "archived"]);
+    expect(
+      Array.from(queryAll(".session-data-row"), (row) => row.textContent.includes("Pinned")),
+    ).toEqual([true, true, false, false]);
     await renderSettled(rows, {
       personalSidebarEntries: ["session:a", "session:z"],
       sortColumn: "key",
@@ -442,7 +445,7 @@ describe("sessions view", () => {
         Array.from(thinking?.options ?? [])
           .find((option) => option.value === value)
           ?.textContent?.trim(),
-      ).toBe(binary ? "On" : "Maximum");
+      ).toBe(binary ? "On" : "Max");
       change(thinking!, value);
       expect(onPatch).toHaveBeenCalledWith("agent:main:main", { thinkingLevel: value });
     },

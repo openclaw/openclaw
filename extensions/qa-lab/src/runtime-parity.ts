@@ -744,6 +744,36 @@ function aggregateUsage(records: RuntimeParityTranscriptRecord[]) {
   return { usage: totals, usageRuntimes: [...usageRuntimes] };
 }
 
+export function hasCompleteCodexYieldUsage(cell: RuntimeParityCell): boolean {
+  const yieldCount = cell.toolCalls.filter((call) => call.tool === "sessions_yield").length;
+  if (!yieldCount) {
+    return true;
+  }
+  const billedTurns = new Set<string>();
+  const yieldedTurns: string[] = [];
+  for (const message of readQaTranscriptMessages(cell.transcriptBytes ?? "")) {
+    const metadata = asOptionalRecord(message["__openclaw"]);
+    if (message.role !== "assistant" || metadata?.mirrorOrigin !== "codex-app-server") {
+      continue;
+    }
+    // Tool mirrors and the billed assistant share a native turn prefix. A resumed
+    // turn's receipt cannot account for the model work that requested the yield.
+    const turnId = readNonEmptyString(metadata.mirrorIdentity)?.split(":", 1)[0];
+    if (!turnId) {
+      continue;
+    }
+    if (readAssistantUsage(message).totalTokens > 0) {
+      billedTurns.add(turnId);
+    }
+    for (const call of readQaMessageToolCalls(message)) {
+      if (call.tool === "sessions_yield") {
+        yieldedTurns.push(turnId);
+      }
+    }
+  }
+  return yieldedTurns.length === yieldCount && yieldedTurns.every((id) => billedTurns.has(id));
+}
+
 function isHardFailureRuntimeError(errorClass: string | undefined) {
   return (
     errorClass === "missing-api-key" ||
@@ -1221,5 +1251,3 @@ export async function runRuntimeParityScenario(params: {
     ...(drift.driftDetails ? { driftDetails: drift.driftDetails } : {}),
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -12,21 +12,20 @@ import "../../../lib/toast-host.tsx";
 import { createGatewayBrowserClientFixture } from "../chat-application-context.test-support.ts";
 import { readFileDraft, setFileDraft } from "./chat-file-drafts.ts";
 import { createSessionWorkspaceHost } from "./chat-session-workspace-host.test-support.ts";
+import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
+import {
+  pinSessionWorkspacePreview,
+  requestCloseSessionWorkspacePreview,
+} from "./chat-session-workspace-reader.ts";
 import {
   clearSessionWorkspacePreviews,
   openSessionWorkspacePreview,
-  pinSessionWorkspacePreview,
-  requestCloseSessionWorkspacePreview,
   selectSessionWorkspacePreview,
   getSessionWorkspace,
   loadSessionWorkspace,
   sessionWorkspaceForHost,
 } from "./chat-session-workspace-state.ts";
-import {
-  createSessionWorkspaceProps,
-  openSessionWorkspaceFile,
-  type SessionWorkspaceHost,
-} from "./chat-session-workspace.ts";
+import { openSessionWorkspaceFile, type SessionWorkspaceHost } from "./chat-session-workspace.ts";
 import type { SessionWorkspacePreview } from "./chat-sidebar-content-types.ts";
 import "./chat-files-panel.tsx";
 

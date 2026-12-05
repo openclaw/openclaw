@@ -14,9 +14,14 @@ import {
   type ChatMessageRecovery,
 } from "./chat-message-recovery.ts";
 import { subagentCompletionText } from "./chat-spawned-subagent.ts";
+import {
+  createSearchHighlightMatcher,
+  type SearchHighlightMatcher,
+} from "./components/chat-search-highlight-matcher.ts";
 
 export type TranscriptSearchQuery = {
   query: string;
+  highlightMatcher?: SearchHighlightMatcher;
   matches?: (
     message: unknown,
     recovery?: ChatMessageRecovery,
@@ -86,6 +91,7 @@ export function compileTranscriptSearch(query: string): TranscriptSearchQuery {
   };
   return {
     query,
+    highlightMatcher: createSearchHighlightMatcher(phrase),
     matches,
     matchesStreams: (items, prepare) =>
       items.some((item) => item.kind === "stream" && matches(prepare(item).message)),

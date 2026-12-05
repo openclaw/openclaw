@@ -16,8 +16,11 @@ async function createHarness() {
       preamble: { retainedText: "" },
       ...options,
     });
-  const tool = (toolCallId: string, phase: "start" | "result") =>
-    send("agent", { stream: "tool", data: { phase, name: "read", toolCallId } });
+  const tool = (toolCallId: string, phase: "start" | "result", textLengthBeforeTool?: number) =>
+    send("agent", {
+      stream: "tool",
+      data: { phase, name: "read", toolCallId, textLengthBeforeTool },
+    });
   const round = async (id = "read") => {
     await tool(id, "start");
     await tool(id, "result");
@@ -40,7 +43,7 @@ async function createHarness() {
         ? [`${update.toolCallId}:${update.status}`]
         : [];
     });
-  return { answer, chat, preamble, tool, round, finish, updates };
+  return { ...harness, answer, chat, preamble, tool, round, finish, updates, runId };
 }
 
 let h: Awaited<ReturnType<typeof createHarness>>;
@@ -76,6 +79,57 @@ it("delivers the complete answer after two tool rounds", async () => {
   }
   await expect(h.answer(answer)).resolves.toEqual({ stopReason: "end_turn" });
   expect(h.updates()).toEqual([...expected, answer]);
+});
+
+it("finishes a partially streamed answer when the final omits the pre-tool text", async () => {
+  await h.chat("Checking.");
+  await h.tool("read", "start", "Checking.".length);
+  await h.tool("read", "result");
+  await h.chat("Checking.\n\nIt's");
+  await h.chat("", { replace: true });
+  await expect(h.finish("It's noon.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["Checking.", ...readUpdates, "\n\nIt's", " noon."]);
+});
+
+it("finishes the answer after reconnecting during an unseen tool call", async () => {
+  const text = "Reading the file.";
+  const { runId } = h;
+  const start = { runId, stream: "tool", data: { phase: "start", bufferEnd: text.length } };
+  const next = { runId, stream: "tool", data: { phase: "start" } };
+  h.request.mockImplementation(async (method) =>
+    method === "chat.history" ? { inFlightRun: { runId, text, events: [start, next] } } : {},
+  );
+  await h.chat(text);
+  h.agent.handleGatewayDisconnect("closed");
+  h.agent.handleGatewayReconnect();
+  await h.chat(text + "\n\nThe file");
+  await expect(h.finish("The file names two colors.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([text, "\n\nThe file", " names two colors."]);
+});
+
+it("delivers the answer after disconnecting partway through narration", async () => {
+  const { runId } = h;
+  const narration = "Reading the file.";
+  const answer = "The file names two colors.";
+  await h.chat("Reading");
+  h.agent.handleGatewayDisconnect("closed");
+  const events = [{ runId, stream: "tool", data: { phase: "start", bufferEnd: narration.length } }];
+  h.request.mockImplementation(async (method) =>
+    method === "chat.history"
+      ? { inFlightRun: { runId, text: narration + "\n\nThe file", events } }
+      : { status: "timeout" },
+  );
+  h.agent.handleGatewayReconnect();
+  await expect(h.finish(answer)).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["Reading", answer]);
+});
+
+it("ignores an incompatible final when a live tool offset exceeds the displayed text", async () => {
+  await h.chat("Earlier answer.");
+  await h.tool("read", "start", 40);
+  await h.tool("read", "result");
+  await expect(h.finish("Rewritten answer.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["Earlier answer.", ...readUpdates]);
 });
 
 it("streams preamble-only snapshots once per item before the tool", async () => {

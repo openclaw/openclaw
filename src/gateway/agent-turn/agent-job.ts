@@ -18,6 +18,7 @@ import {
 } from "../../agents/agent-run-terminal-reply.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
 import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { setSafeTimeout } from "../../utils/timer-delay.js";
@@ -232,6 +233,28 @@ function recordAgentRunSnapshot(
   for (const waiter of agentRunWaiters.get(entry.runId) ?? []) {
     waiter();
   }
+}
+
+/** The writer has already yielded. Record its committed Stop for agent.wait, not RPC replay. */
+export function recordYieldedAgentJobStop(
+  chat: ChatRef,
+  event: Pick<AgentEventPayload, "runId" | "sessionId" | "lifecycleGeneration" | "data">,
+) {
+  // The job kept its own read scope at yield; a child's spawn-time pin can be older.
+  const session = getAgentJobSession(event.runId) ?? captureAgentJobSession({ ...chat, ...event });
+  if (
+    session?.sessionKey !== chat.sessionKey ||
+    (session.agentId && session.agentId !== chat.agentId)
+  ) {
+    return;
+  }
+  const snapshot = createSnapshotFromLifecycleEvent({
+    runId: event.runId,
+    phase: "end",
+    data: event.data,
+    session,
+  });
+  recordAgentRunSnapshot(snapshot, snapshot.version);
 }
 
 function clearPendingAgentRunTerminals(runId: string) {

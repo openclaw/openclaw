@@ -152,7 +152,7 @@ beforeEach(() => {
         config: storedConfig,
         hash: storedHash,
         queueFollowUp: vi.fn(),
-        reply: replyWithBillingRouteWarnings(respond, [], undefined),
+        reply: replyWithBillingRouteWarnings(respond, []),
       };
     },
   );
@@ -220,7 +220,7 @@ it.each(["config.set", "config.patch", "config.apply"] as const)(
         hash: "deferred-hash",
         application: Promise.resolve(application),
         queueFollowUp,
-        reply: replyWithBillingRouteWarnings(respond, [], undefined),
+        reply: replyWithBillingRouteWarnings(respond, []),
       }),
     );
     const { harness, operation } = startConfigWrite(method, { raw: config, baseHash: "base-hash" });
@@ -276,7 +276,7 @@ it.each([
         hash: "restart-hash",
         application: Promise.resolve(outcome),
         queueFollowUp,
-        reply: replyWithBillingRouteWarnings(respond, [], undefined),
+        reply: replyWithBillingRouteWarnings(respond, []),
       }),
     );
 
@@ -315,7 +315,7 @@ it("acknowledges a CLI-routed config.patch accepted for restart like the offline
       hash: "restart-hash",
       application: Promise.resolve("restart-pending"),
       queueFollowUp,
-      reply: replyWithBillingRouteWarnings(respond, [], undefined),
+      reply: replyWithBillingRouteWarnings(respond, []),
     }),
   );
   // `openclaw config set` connects as the CLI; Control UI and RPC callers keep the error above.

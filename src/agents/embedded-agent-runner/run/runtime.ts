@@ -79,6 +79,7 @@ export async function prepareEmbeddedRunRuntime(
         effectiveModel: transport === initial ? admitted.effectiveModel : transportModel,
         transportConfig,
         thinkLevel: admitted.thinkLevel,
+        preparedModelProfile: admitted.preparedModelProfile,
         modelContextWindow: admitted.modelContextWindow,
         contextTokenBudget: admitted.contextTokenBudget,
         authoredContextTokenCap: admitted.authoredContextTokenCap,
@@ -133,7 +134,6 @@ export async function prepareEmbeddedRunRuntime(
           initialSnapshot.pluginHarnessOwnsTransport ||
           initial.nativeModelOwned ||
           params.preparedModelRuntimeMode === "isolated-read-only" ||
-          params.authProfileBinding ||
           params.authProfileId ||
           resolveRequestStreamTransportOverrides(params.streamParams) ||
           initial.profileCandidates.some((profileId) => profileId !== undefined) ||
@@ -196,6 +196,7 @@ export async function prepareEmbeddedRunRuntime(
                     modelId: initial.modelId,
                     api: initialSnapshot.effectiveModel.api,
                     harnessId: initialSnapshot.agentHarness.id,
+                    preparedModelProfile: initialSnapshot.preparedModelProfile,
                   },
                   preparedModelRuntime: fresh,
                   runParams: {

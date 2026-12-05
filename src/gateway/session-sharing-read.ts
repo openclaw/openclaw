@@ -36,6 +36,7 @@ import { authenticatedProfileUnavailableError } from "./server-methods/gateway-c
 import type { GatewayClient, SessionMutationAuthorization } from "./server-methods/types.js";
 import { isSessionCreatorProfile, prepareSessionCreatorProfile } from "./session-creator.js";
 import { resolveSessionMemberAccess } from "./session-member-access.js";
+import { prepareSessionMemberProfile, readSessionMemberProfile } from "./session-member-profile.js";
 import {
   SessionMutationAuthorizationChangedError,
   SessionSharingProfileFactsChangedError,
@@ -141,16 +142,21 @@ export function prepareSessionSharing(
 ) {
   const identity = sharingIdentity(params.client, resolveGatewayOperatorRoleActor(params.client));
   const isCreator = prepareSessionCreatorProfile(identity?.id, prepared?.aliases);
+  const readMember = prepareSessionMemberProfile(identity?.id, prepared?.aliases);
+  const memberForTarget = (target: SessionSharingTarget) =>
+    prepared
+      ? readMember(
+          (id) => prepared.isMember(target, id),
+          prepared.memberAccess && ((id) => prepared.memberAccess!(target, id)),
+        )
+      : { present: false };
   const sessionCap = prepared
     ? prepared.sessionCap
     : params.cfg && operatorSessionCap(params.client, params.cfg);
   const cap = { value: sessionCap };
   const resolveRole = prepareSessionSharingRole(params, cap, isCreator);
   const roleForTarget = (target: SessionSharingTarget, isMember?: boolean) =>
-    resolveRole(
-      target,
-      isMember ?? (prepared && Boolean(identity && prepared.isMember(target, identity.id))),
-    );
+    resolveRole(target, isMember ?? (prepared && memberForTarget(target).present));
   const entryFilter = createSessionListEntryFilter(params, isCreator, { sessionCap });
   const policy = prepared
     ? prepared.policy
@@ -162,10 +168,7 @@ export function prepareSessionSharing(
       scopes: params.client?.connect.scopes ?? [],
       creator: role === "owner",
       admin: role === "admin",
-      member: {
-        present: Boolean(identity && prepared?.isMember(target, identity.id)),
-        access: identity ? prepared?.memberAccess?.(target, identity.id) : undefined,
-      },
+      member: memberForTarget(target),
       visibility: resolveSessionVisibility(target.entry),
       incognito: target.entry.incognito === true || isIncognitoSessionKey(target.canonicalKey),
     });
@@ -179,12 +182,13 @@ export function prepareSessionSharing(
       entryFilter?.(
         target.storeKey,
         target.entry,
-        Boolean(sessionCap === "invited" && identity && prepared?.isMember(target, identity.id)),
+        sessionCap === "invited" && memberForTarget(target).present,
       ) ?? true,
     roleForTarget,
     accessForTarget,
     invitedAccessCeiling: policy?.sessions.maxInvitedAccess,
     invitedTools: resolveParticipationTools(policy?.sessions),
+    usesDefaultInvitedTools: policy?.sessions.invitedTools === undefined,
     invitedPermission: policy?.sessions.invitedPermission ?? "workspace",
     authorizeRun: (target: SessionSharingTarget, participation = false) =>
       authorizeSessionAgentRun(
@@ -700,7 +704,8 @@ export function createProfileSessionEntryFilter(
   return (
     sessionKey: string | undefined,
     entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito">,
-    isMember = params.membership?.has(params.profileId),
+    isMember = params.membership &&
+      readSessionMemberProfile(params.profileId, params.membership).present,
   ) =>
     entry.incognito !== true &&
     !isIncognitoSessionKey(sessionKey) &&

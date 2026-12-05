@@ -773,7 +773,8 @@ public actor GatewayNodeSession {
         params: [String: AnyCodable]?,
         timeoutMs: Double = 15000,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
-        distinguishPreDispatchRouteChange: Bool = false) async throws -> Data
+        distinguishPreDispatchRouteChange: Bool = false,
+        reportSocketLoss: Bool = false) async throws -> Data
     {
         if let expectedRoute, !self.isCurrentRoute(expectedRoute) {
             if distinguishPreDispatchRouteChange {
@@ -794,7 +795,14 @@ public actor GatewayNodeSession {
                     method: method,
                     params: params,
                     timeoutMs: timeoutMs,
-                    ifCurrentConnectionGeneration: expectedRoute.socketGeneration))
+                    ifCurrentConnectionGeneration: expectedRoute.socketGeneration,
+                    reportSocketLoss: reportSocketLoss))
+            } catch let loss as GatewayRequestSocketLost {
+                // This is not a response from a retired route. Only report loss
+                // to the opted-in caller when the connection context still owns it.
+                try Task.checkCancellation()
+                guard self.channel === channel else { throw CancellationError() }
+                throw loss
             } catch {
                 result = .failure(error)
             }

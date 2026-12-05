@@ -30,6 +30,11 @@ export const placementGrantWatchedRows = [
   },
 ] as const;
 
+// The table names keep these exact scopes distinct from session and caller-certified keys.
+export function sqliteWatchedRowScope(table: string, key: string): string {
+  return JSON.stringify([table, key]);
+}
+
 export type OpenClawStateWatchedRow = readonly [
   table: (typeof placementGrantWatchedRows)[number]["table"],
   key: string,

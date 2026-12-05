@@ -1219,6 +1219,17 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     }
   });
 
+  it("runs the resident JavaScript entry with Node on Windows", () => {
+    const entry = String.raw`C:\OpenClaw State\git-install\openclaw\openclaw.mjs`;
+    expect(
+      resolveInstalledCliInvocation(entry, ["plugins", "install"], { platform: "win32" }),
+    ).toEqual({
+      command: process.execPath,
+      args: [entry, "plugins", "install"],
+      shell: false,
+    });
+  });
+
   it("wraps installed Windows CLI cmd fallbacks without Node shell argv", () => {
     expect(
       resolveInstalledCliInvocation(

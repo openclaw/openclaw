@@ -622,6 +622,7 @@ export function prepareProjectedSessionPresentation(
     active,
     sharing,
     target,
+    canReadLinkedEntry: entryFilter ? canReadLinkedEntry : undefined,
     present(captured: records.MaterializedRow, options = DEFAULT_PRESENTATION_OPTIONS) {
       const record = projection.describe(
         { agentId: captured.agentId, key: captured.key, storePath: captured.storeTarget.storePath },

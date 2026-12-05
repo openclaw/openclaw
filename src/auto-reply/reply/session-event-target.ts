@@ -7,6 +7,7 @@ import {
 import type { TurnGrant } from "../../agents/admitted-run-operator-authority.types.js";
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import type { ModelRef } from "../../agents/model-ref-shared.js";
 import {
   resolveRequesterPrincipalKey,
   requesterCreatorProfileId,
@@ -75,6 +76,9 @@ const targetScopes = resolveGlobalSingleton(
         operatorSource?: RestartRecoveryOperatorSource;
         hasOriginatingCaller?: true;
         scheduledOrigin?: true;
+        /** The producing run's model; the event turn uses it in place of the agent default. */
+        producingRunModel?: ModelRef;
+        runtimePolicySessionKey?: string;
         /** The captured requester keys the authority, whose source label is shared by owners. */
         commandOwner?: {
           authority: PreparedCommandOwnerAuthority;
@@ -122,9 +126,11 @@ export async function captureSessionEventTargetForHost(
   requestedSessionKey: string,
   options: {
     env?: NodeJS.ProcessEnv;
+    runtimePolicySessionKey?: string;
     assertCurrent?: () => void;
     /** Submitting invocation authority ends after capture/acceptance, not event settlement. */
     assertCaptureCurrent?: () => void;
+    requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
     /** Prepared host policy survives adapters that translate or clear the original tool cap. */
     producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
     /** Original host-issued source; the producer owns its lifetime until enqueue. */
@@ -175,6 +181,8 @@ export async function captureSessionEventTargetForHost(
       lookupCronRunExecSource(callerRunId)?.agentId === agentId)
       ? true
       : undefined;
+  // In memory only: after a Gateway restart a pending wake runs on the agent default.
+  const producingRunModel = callerAgentMatches ? caller.sessionEventModel : undefined;
   const preparedCaller =
     callerAgentMatches && caller?.operationalRunInstance
       ? await prepareGatewayToolCallerAssertion()
@@ -275,6 +283,7 @@ export async function captureSessionEventTargetForHost(
       toolsAllow,
       deliver: hiddenSubagent ? false : deliver,
       assertCurrent: options.assertCurrent,
+      requiredQueuedStartScope: options.requiredQueuedStartScope,
       // Empty identity pins absence until normal admission creates the first session.
       sessionId: entry?.sessionId ?? "",
       lifecycleRevision: entry?.lifecycleRevision,
@@ -291,6 +300,8 @@ export async function captureSessionEventTargetForHost(
       operatorAuthority,
       operatorSource: options.operatorSource,
       scheduledOrigin,
+      producingRunModel,
+      runtimePolicySessionKey: options.runtimePolicySessionKey,
       ...(options.scheduledRequester ||
       options.operatorSource ||
       (callerAgentMatches &&
@@ -551,6 +562,18 @@ export function readSessionEventTargetScheduledOrigin(
   return targetScopes.get(target)?.scheduledOrigin;
 }
 
+export function readSessionEventTargetProducingRunModel(
+  target: SessionEventTarget,
+): ModelRef | undefined {
+  return targetScopes.get(target)?.producingRunModel;
+}
+
+export function readSessionEventTargetRuntimePolicySessionKey(
+  target: SessionEventTarget,
+): string | undefined {
+  return targetScopes.get(target)?.runtimePolicySessionKey;
+}
+
 /** A host-recorded requester and the grant the event's start admitted it with. */
 export type SessionEventScheduledRequester = Readonly<{
   requester: Extract<ScheduledRequesterRef, { kind: "channel" | "profile" }>;
@@ -648,6 +671,8 @@ export function combineSessionEventTargetsForHost(
       hasSessionEventOriginatingCaller(target) !== hasSessionEventOriginatingCaller(first) ||
       readSessionEventTargetScheduledOrigin(target) !==
         readSessionEventTargetScheduledOrigin(first) ||
+      readSessionEventTargetRuntimePolicySessionKey(target) !==
+        readSessionEventTargetRuntimePolicySessionKey(first) ||
       requesterKey(readSessionEventTargetCommandOwner(target)?.requester) !==
         requesterKey(readSessionEventTargetCommandOwner(first)?.requester) ||
       // The combined turn restores the first target's requester for every target.

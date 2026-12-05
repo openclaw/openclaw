@@ -1,4 +1,5 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { ObservedToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { stripMixedSilentReplyTokens } from "../../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { projectAgentToolActivity } from "../../infra/agent-activity-events.js";
@@ -102,7 +103,7 @@ export function createCliEventHandlers(params: {
   const emitToolEvent = (
     data: Parameters<typeof projectAgentToolActivity>[0] & {
       result?: unknown;
-      resultContentSource?: "network";
+      resultContentSource?: ObservedToolResultContentSource;
       followsAssistantText?: true;
     },
     execution?: { args: unknown; requestedArgs?: unknown },
@@ -152,7 +153,17 @@ export function createCliEventHandlers(params: {
     tools: [...toolSummaryNames],
     failures: Array.from(toolSummaryById.values()).filter((entry) => entry.failed).length,
   });
-  const emitToolUseStart = (event: CliToolUseStartDelta, tracked: boolean) => {
+  const emitToolUseStart = (
+    event: CliToolUseStartDelta,
+    tracked: boolean,
+    deadlineAtMs?: number,
+  ) => {
+    runParams.diagnosticOwner?.watchdogAttempt?.toolEvent({
+      phase: "start",
+      toolName: event.name,
+      toolCallId: event.toolCallId,
+      deadlineAtMs,
+    });
     observedCliActivity = true;
     // Empty arguments are meaningful: progress-card calls use {} to clear the card.
     toolArgsByCallId.set(event.toolCallId, {
@@ -202,6 +213,11 @@ export function createCliEventHandlers(params: {
     });
   };
   const emitToolResult = (event: CliToolResultDelta, tracked: boolean) => {
+    runParams.diagnosticOwner?.watchdogAttempt?.toolEvent({
+      phase: "end",
+      toolName: event.name,
+      toolCallId: event.toolCallId,
+    });
     observedCliActivity = true;
     // Claude reports content blocks bare; OpenClaw tool results carry them as `content`.
     const readResult = prepareToolResult(
@@ -313,7 +329,8 @@ export function createCliEventHandlers(params: {
     if (emitLiveEvents) {
       const strippedName = stripOpenClawMcpToolPrefix(event.name);
       const resultContentSource = tracked
-        ? context.resultContentSourceByToolName?.get(strippedName)
+        ? (context.resultContentSourceByToolName?.get(strippedName) ??
+          loopbackOutcome?.resultContentSource)
         : undefined;
       const startedArgs = startedCall?.args;
       const planUpdate =
@@ -386,18 +403,12 @@ export function createCliEventHandlers(params: {
       timeoutMs !== undefined && event.name.startsWith("mcp__openclaw__")
         ? startedAt + timeoutMs
         : undefined;
-    runParams.diagnosticOwner?.watchdogAttempt?.toolEvent({
-      phase: "start",
-      toolName: event.name,
-      toolCallId: event.toolCallId,
-      deadlineAtMs,
-    });
     emitTrustedDiagnosticEvent(
       deadlineAtMs === undefined
         ? diagnosticEvent
         : markToolExecutionLivenessDiagnosticEvent(diagnosticEvent, { deadlineAtMs }),
     );
-    emitToolUseStart(event, true);
+    emitToolUseStart(event, true, deadlineAtMs);
   };
   const emitParsedToolTerminal = (event: {
     toolCallId: string;
@@ -409,13 +420,6 @@ export function createCliEventHandlers(params: {
     activeParsedTools.delete(event.toolCallId);
     const trustedOutcome = params.toolTracking.resolveCliLoopbackTerminalOutcome(event.toolCallId);
     const toolName = activeTool?.toolName ?? event.name;
-    if (!event.incomplete) {
-      runParams.diagnosticOwner?.watchdogAttempt?.toolEvent({
-        phase: "end",
-        toolName,
-        toolCallId: event.toolCallId,
-      });
-    }
     const now = Date.now();
     const trustedTerminalReason =
       trustedOutcome &&

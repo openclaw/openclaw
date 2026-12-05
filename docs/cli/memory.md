@@ -96,6 +96,10 @@ configured, falls back to the default agent.
 | `--json`    | Print JSON.                                                                                                                                                                                                                                                                       |
 | `--verbose` | Emit detailed per-phase logs.                                                                                                                                                                                                                                                     |
 
+With `--index`, the embedding probe runs before indexing. In JSON, `embeddingProbe`
+records that check; `status.vector.semanticAvailable` reports readiness after indexing
+when known.
+
 With local llama.cpp embeddings, `--deep` and `--index` also show available
 server, model, capability, and endpoint diagnostics.
 
@@ -154,6 +158,18 @@ command reports the resolved workspace path and that nothing was indexed, and
 leaves the missing `memory/` directory for the first memory write to create.
 An index request that joins an active pass also processes newly observed
 memory-file changes before reporting completion.
+
+`memory index` and `memory status --index` report indexing failures and exit with
+code 1, including local embedding failures recorded during the sync. When a
+configured embedding fallback takes over, explicit indexing finishes rebuilding
+with that provider before reporting success. Keyword-only indexing still succeeds.
+If vectors are enabled but unavailable, `memory index` warns that vector recall
+is degraded. Background keyword-search fallback is unchanged.
+
+Offline indexing can use the OpenAI key saved by reference during onboarding.
+If an earlier run built a keyword-only index instead, stop the Gateway and rerun
+`openclaw memory index --agent main` with the referenced key available.
+
 Internal Active Memory recall, dreaming-narrative, cron, and heartbeat session transcripts are
 excluded from indexing, including retained compressed narrative archives whose
 original sessions are no longer active. Sessions previously selected by
