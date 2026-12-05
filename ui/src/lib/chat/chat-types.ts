@@ -53,6 +53,8 @@ export type ChatAttachment = {
   /** UI-local context that must remain coupled to its annotated screenshot. */
   browserAnnotation?: BrowserAnnotationAttachment;
   selectionAnnotation?: ChatSelectionAnnotation;
+  /** Context-only plugin reference; sends carry it as work context, never as a file. */
+  workContext?: ChatWorkContext;
 };
 
 // Shared payload contract: draft and outbox storage must not import each other's runtime.
