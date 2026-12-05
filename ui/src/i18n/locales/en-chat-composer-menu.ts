@@ -40,8 +40,9 @@ const catalog = {
         connectors: "Plugins",
         webSearch: "Web search",
         webSearchGloballyDisabled:
-          "Web search is off in Gateway config (tools.web.search.enabled). It can’t be turned on for a single session.",
-        webSearchClearStaleEnable: "Web search is off in Settings. Remove this session’s override.",
+          "Web search is off for this Gateway. It can’t be turned on for a single session.",
+        webSearchClearStaleEnable:
+          "Web search is off for this Gateway. Select Web search to clear this session’s choice to turn it on.",
         managePlugins: "Manage plugins",
         manageSkills: "Manage skills",
         addMcpServer: "Add MCP server",

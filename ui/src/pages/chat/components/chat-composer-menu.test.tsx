@@ -797,6 +797,42 @@ it("filters skills across groups and restores the catalog when header search clo
   );
 });
 
+it.each([
+  {
+    stale: false,
+    hint: "Web search is off for this Gateway. It can’t be turned on for a single session.",
+  },
+  {
+    stale: true,
+    hint: "Web search is off for this Gateway. Select Web search to clear this session’s choice to turn it on.",
+  },
+])(
+  "describes Web search when Gateway search is off (stale choice: $stale)",
+  async ({ stale, hint }) => {
+    const patch = vi.fn();
+    const skills = { "fixture-skill": false };
+    const menu = makeMenu({
+      open: true,
+      toolOverrides: stale ? { webSearch: true, skills } : null,
+      capabilityMenu: makeCapabilities({
+        webSearchBaseEnabled: false,
+        onPatchToolOverrides: patch,
+      }),
+    });
+    const view = mountSolid(() => <ChatComposerPlusMenu menu={menu} />);
+    const row = await view.findByRole("menuitemcheckbox", { name: "Web search", hidden: true });
+    expect(row.getAttribute("title")).toBe(hint);
+    expect(row.getAttribute("aria-checked")).toBe("false");
+    expect(row.hasAttribute("disabled")).toBe(!stale);
+    row.click();
+    if (stale) {
+      expect(patch).toHaveBeenCalledExactlyOnceWith({ skills });
+    } else {
+      expect(patch).not.toHaveBeenCalled();
+    }
+  },
+);
+
 it("expands one server at a time and keeps switch and bulk tool actions separate", async () => {
   const effectiveTools = docsTools(true);
   effectiveTools.groups[0]!.tools[1]!.label = "find";
