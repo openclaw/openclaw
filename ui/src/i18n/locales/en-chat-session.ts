@@ -38,7 +38,8 @@ const enChatSession = {
       automationUpdateError: "Couldn’t update automations. Try again.",
       automationShowMore: "Show more",
       automationUnavailable: en.chat.sessionDetails.automationUnavailable,
-      automationOffline: "Disconnected · last-known automations",
+      automationOffline:
+        "You’re disconnected from the Gateway. Any automations shown are from an earlier connection.",
       automationLoading: en.chat.sessionDetails.automationLoading,
       automationEmpty: en.chat.sessionDetails.automationEmpty,
       automationMore: en.chat.sessionDetails.automationMore,
