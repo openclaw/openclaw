@@ -294,6 +294,33 @@ it("readmits pending native child and scheduled work under current invitation bo
       if (!job) {
         throw new Error("Model did not create its pending job");
       }
+      // Another participant at the same agent, session and account cannot pause Carol’s job.
+      await sender.request(
+        "session.members.add",
+        { ...target, identityId: fixture.dave.id, access: "send" },
+        { signal },
+      );
+      const dave = await fixture.connectMember("dave", "other-scheduler");
+      step = 0;
+      providerReplies.reply = (_body, response) => {
+        if (step++ === 0) {
+          writeToolCall(response, "automations", {
+            action: "update",
+            jobId: job.id,
+            job: { enabled: false },
+          });
+        } else {
+          reply(response);
+        }
+      };
+      await dave.request(
+        "chat.send",
+        { ...target, message: "Pause the job", idempotencyKey: "other-scheduler" },
+        { signal },
+      );
+      await wait("other-scheduler");
+      const afterUpdate = (await loadCronJobsStore()).jobs.find((item) => item.id === job.id);
+      expect(afterUpdate?.enabled).toBe(true);
       const childEntered = createDeferred<{ sessionKey: string; runId: string }>();
       const releaseChild = createDeferred();
       const childFinished = createDeferred<unknown>();

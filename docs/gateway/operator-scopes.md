@@ -486,7 +486,9 @@ list is empty. With neither field set, the defaults are:
 `sessions_yield`, `session_project`, `github_publish`, `skills_search`, `skills_read`, `web_search`,
 `web_fetch`, `tool_search`, `tool_describe`, `dispatch_action`, `view_image`, and
 `progress_card`. A participant who already has automation access can also find and
-edit their own automations. This does not give them the inviter’s automations.
+edit their own automations. Explicitly allowing `automations` also lets them create
+jobs within the invitation’s permissions. Sharing a conversation does not grant access
+to another participant’s automations.
 `invitedTools: []` permits no tools; `invitedAlsoAllow: []` keeps the defaults.
 
 For example, replace a role's participant tools with file reads and discovery:

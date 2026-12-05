@@ -27,7 +27,7 @@ import {
 } from "../cron-creator-authority-context.js";
 import { CRON_TOOL_DISPLAY_SUMMARY } from "../tool-description-presets.js";
 import { setToolTerminalPresentation } from "../tool-terminal-presentation.js";
-import { AUTOMATIONS_TOOL_NAME, isPersonalAutomationEditAction } from "./automations-tool-name.js";
+import { AUTOMATIONS_TOOL_NAME, isPersonalAutomationAction } from "./automations-tool-name.js";
 import {
   type AnyAgentTool,
   jsonResult,
@@ -184,8 +184,11 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       const params = args as Record<string, unknown>;
       const action = readToolStringParam(params, "action", { required: true });
       if (
-        !isPersonalAutomationEditAction(action) &&
-        (personal?.editsOnly || (personalTask && action !== "plan" && action !== "add"))
+        (personal?.editsOnly || personalTask) &&
+        !isPersonalAutomationAction(
+          action,
+          !personal?.editsOnly || personal.callerScopedCreation === true,
+        )
       ) {
         throw new Error(
           operatorRefusalText("tool-policy-denies", `run the automation ${action} action`),

@@ -282,7 +282,10 @@ export function readCronCallerScope(
     ...(grantProvenance?.personalProfileId
       ? { personalProfileId: grantProvenance.personalProfileId }
       : {}),
-    ...(grantProvenance?.personalEditsOnly ? { personalEditsOnly: true } : {}),
+    ...(grantProvenance?.personalEditsOnly ||
+    client?.internal?.operatorRunAuthority?.participationCeiling
+      ? { personalEditsOnly: true }
+      : {}),
     ...(grantProvenance?.creatorProfileId
       ? { creatorProfileId: grantProvenance.creatorProfileId }
       : {}),
@@ -445,6 +448,12 @@ export function cronPersonalJobMatches(job: CronStoredJob, scope?: CronCallerSco
   );
 }
 
+function usesOnlyPersonalJobs(scope: CronCallerScope) {
+  return (
+    scope.personalEditsOnly || (scope.personalProfileId && isSubagentSessionKey(scope.sessionKey))
+  );
+}
+
 export function cronJobMatchesCallerScope(params: {
   job: CronJob;
   callerScope: CronCallerScope | undefined;
@@ -457,13 +466,6 @@ export function cronJobMatchesCallerScope(params: {
   if (params.callerScope.manageAll) {
     params.callerScope.manageAll();
     return true;
-  }
-  // A personal-only grant cannot use the chat/account fallback to read or change another job.
-  if (
-    params.callerScope.personalEditsOnly ||
-    (params.callerScope.personalProfileId && isSubagentSessionKey(params.callerScope.sessionKey))
-  ) {
-    return false;
   }
   // Command cron is an operator-admin automation surface, not a model-visible
   // agent tool capability. Hide it before owner/routing fallback can expose
@@ -481,6 +483,10 @@ export function cronJobMatchesCallerScope(params: {
     cronCallerRunsJob(params.job, params.callerScope, params.defaultAgentId)
   ) {
     return true;
+  }
+  // Neither a participant nor a personal task can fall back to the shared conversation’s jobs.
+  if (usesOnlyPersonalJobs(params.callerScope)) {
+    return false;
   }
   // Account jobs retain the exact creator session's scheduled authority. Trusted jobs stay
   // visible to their recorded owner conversation; edits that change what runs narrow them.
@@ -519,12 +525,11 @@ export function cronJobMatchesDeclarationScope(params: {
   defaultAgentId?: string;
 }): boolean {
   if (params.callerScope) {
-    if (
-      params.callerScope.personalProfileId &&
-      isSubagentSessionKey(params.callerScope.sessionKey)
-    ) {
+    if (usesOnlyPersonalJobs(params.callerScope)) {
       return (
         params.job.scheduledToolPolicy?.mode !== "trusted" &&
+        (!params.job.ownerProfileId ||
+          params.job.ownerProfileId === params.callerScope.personalProfileId) &&
         cronPersonalJobMatches(params.job, params.callerScope) &&
         cronTrustedJobOwnedByCaller(params.job, params.callerScope, { requireAccount: true })
       );

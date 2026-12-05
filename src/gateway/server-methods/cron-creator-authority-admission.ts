@@ -6,12 +6,10 @@ import {
   createCronCreatorAuthorityCapability,
   readPersonalCronGrant,
 } from "../../agents/cron-creator-authority-context.js";
-import { participationAllowsTool } from "../../agents/participation-ceiling.js";
 import {
   consumeRequesterCronAuthorityAdmission,
   revokeRequesterCronAuthority,
 } from "../../agents/subagents/requester-cron-authority.js";
-import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { resolvePersonalCronProfileId } from "../../cron/personal-management.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
@@ -88,12 +86,14 @@ function resolveDirectOperatorAuthority(
   const parent = params.child && parentRunId ? readPersonalCronGrant(parentRunId) : undefined;
   const personalProfileId =
     !params.child || parent?.profileId === requesterProfileId ? requesterProfileId : undefined;
-  const editsOnly =
+  const ceiling = params.operatorAuthority?.participationCeiling;
+  const withoutCreation =
     params.personalEditsOnly ||
     isIncognitoSessionKey(params.resolvedSessionKey) ||
     parent?.editsOnly ||
-    params.operatorAuthority?.participationCeiling?.personalAutomationEdits;
-  if (editsOnly && !personalProfileId) {
+    ceiling?.personalAutomationEdits;
+  const personalOnly = withoutCreation || Boolean(ceiling);
+  if (personalOnly && !personalProfileId) {
     return undefined;
   }
   const isDirectTurn = isDirectGatewayUserTurn(params);
@@ -112,7 +112,7 @@ function resolveDirectOperatorAuthority(
     ((isDirectTurn || personalFollowup || params.child) && params.grant?.automations) || "none";
   const personalTask = personalProfileId && isSubagentSessionKey(params.resolvedSessionKey);
   const manage =
-    !editsOnly &&
+    !personalOnly &&
     !callerScopedOnly &&
     !personalFollowup &&
     !personalTask &&
@@ -124,11 +124,8 @@ function resolveDirectOperatorAuthority(
         runId: params.runId.trim(),
         callerOrigin: local ? { kind: "local" as const } : { kind: "unknown" as const },
         ...(manage ? { managementEntitlement: { source: "operator" as const } } : {}),
-        ...(editsOnly
-          ? { personalEditsOnly: true as const }
-          : !local
-            ? { callerScopedCreation: true as const }
-            : {}),
+        ...(personalOnly ? { personalEditsOnly: true as const } : {}),
+        ...(!withoutCreation && !local ? { callerScopedCreation: true as const } : {}),
         ...(personalProfileId ? { personalProfileId } : {}),
       })
     : undefined;
@@ -275,18 +272,14 @@ export function resolveGatewayChatCronCreatorAuthorityAdmission(
   params: GatewayChatUserTurn,
 ): GatewayCronCreatorAuthorityAdmission | undefined {
   const source = directChatUserSource(params);
-  const ceiling = params.operatorAuthority?.participationCeiling;
   return resolveDirectOperatorAuthority(
     {
       ...source,
       // A fresh human message is not the scheduled run whose history is in this chat.
-      personalEditsOnly:
-        params.isIncognito ||
-        params.hasRestoredCronContinuation ||
-        (ceiling && !participationAllowsTool(ceiling, AUTOMATIONS_TOOL_NAME)),
+      personalEditsOnly: params.isIncognito || params.hasRestoredCronContinuation,
     },
-    // Neither an invitation nor a handed-off chat lends global cron management.
-    Boolean(ceiling) || params.isUncontrolledDashboardChild === true,
+    // Restoring direct input never gives a handed-off chat global cron management.
+    params.isUncontrolledDashboardChild === true,
   );
 }
 
