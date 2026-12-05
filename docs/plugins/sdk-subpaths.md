@@ -107,7 +107,7 @@ viewer cannot open displays the pane's normal error state. Docking grants no
 additional session access.
 
 The optional `context` supplies an untrusted reference that the composer shows
-as a removable attachment labeled with `title`, or with the dock `label` when
+as a removable "Working on" line naming `title`, or the dock `label` when
 `title` is omitted. It joins the next accepted send only: a send the host
 refuses keeps it attached, and each `openSession` call attaches it again.
 `page` can name a plugin page; `detail` is a flat record of string fields.
