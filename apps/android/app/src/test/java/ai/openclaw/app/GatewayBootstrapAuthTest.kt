@@ -888,6 +888,36 @@ class GatewayBootstrapAuthTest {
   @Test
   fun connect_basicProxyChangedPinSwitchClearsPinAndUsesPlatformTrust() = assertChangedPinSystemTrustRecovery(basicProxy = true)
 
+  @Test
+  fun refreshGatewayConnection_reviewsChangedPinOnExistingBasicProxyConnection() {
+    val oldFingerprint = "aa".repeat(32)
+    val newFingerprint = "bb".repeat(32)
+    val presentedFingerprint = AtomicReference(oldFingerprint)
+    val (_, prefs, runtime) =
+      gatewayFixture { _, _ -> GatewayTlsProbeResult(fingerprintSha256 = presentedFingerprint.get(), systemTrusted = true) }
+    val endpoint = tlsGatewayEndpoint()
+    neutralizeColdStartAutoConnect(runtime)
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+    prefs.saveGatewayCredentials(endpoint.stableId, token = "test-token-placeholder")
+    prefs.saveGatewayTlsFingerprint(endpoint.stableId, oldFingerprint)
+    assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, GatewayProxyCredentials("alice", "secret")))
+    runtime.connect(endpoint)
+    waitForDesiredConnection(runtime, "nodeSession")
+
+    presentedFingerprint.set(newFingerprint)
+    runtime.refreshGatewayConnection()
+
+    val prompt = waitForGatewayTrustPrompt(runtime)
+    assertEquals(oldFingerprint, prompt.previousFingerprintSha256)
+    assertEquals(newFingerprint, prompt.fingerprintSha256)
+    assertTrue(prompt.systemTrustAvailable)
+    assertEquals(oldFingerprint, prefs.loadGatewayTlsFingerprint(endpoint.stableId))
+    runtime.useSystemGatewayTrustPrompt(prompt)
+    val tls = readField<GatewayTlsParams>(waitForDesiredConnection(runtime, "nodeSession"), "tls")
+    assertNull(tls.expectedFingerprint)
+    assertTrue(tls.requireSystemTrust)
+  }
+
   private fun assertChangedPinSystemTrustRecovery(basicProxy: Boolean) {
     val oldFingerprint = "aa".repeat(32)
     val newFingerprint = "bb".repeat(32)

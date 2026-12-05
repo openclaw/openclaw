@@ -4479,24 +4479,13 @@ class NodeRuntime internal constructor(
     intent.manualTlsTrust = manualTlsTrust
     intent.handedOff = true
     launchGatewayLifecycle(intent) {
-      val endpoint = connectedEndpoint
+      val endpoint = connectedEndpoint ?: resolvePreferredGatewayEndpoint()
       if (endpoint == null) {
-        val preferred = resolvePreferredGatewayEndpoint()
-        if (preferred == null) {
-          finishGatewayConnectionOperation(intent)
-          setStandaloneGatewayStatus("Failed: no saved gateway endpoint")
-        } else {
-          launchConnect(preferred, explicitAuth = null, intent = intent)
-        }
-        return@launchGatewayLifecycle
-      }
-      finishGatewayConnectionOperation(intent)
-      updateStatus {
-        operatorStatusText = "Connecting…"
-        operatorConnectionProblem = null
-      }
-      connectWithAuth(endpoint = endpoint, auth = resolveGatewayConnectAuth(endpoint)) {
-        beginConnectAttempt(endpoint)
+        finishGatewayConnectionOperation(intent)
+        setStandaloneGatewayStatus("Failed: no saved gateway endpoint")
+      } else {
+        // Explicit reconnect must revisit TLS admission so a changed pin can be reviewed.
+        launchConnect(endpoint, explicitAuth = null, intent = intent)
       }
     }
   }
