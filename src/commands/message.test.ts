@@ -198,6 +198,129 @@ function expectBroadcastPlan(
 }
 
 describe("messageCommand", () => {
+  it.each(["sent", "suppressed"] as const)(
+    "reports a %s Gateway-owned send through the existing CLI output",
+    async (deliveryStatus) => {
+      const receipt = {
+        channel: "matrix",
+        to: "room:!example:matrix.test",
+        via: "direct",
+        mediaUrl: null,
+        deliveryStatus,
+        ...(deliveryStatus === "sent"
+          ? { result: { channel: "matrix", messageId: "$send" } }
+          : { suppressionReason: "cancelled_by_message_sending_hook" }),
+      };
+      const requestOwner = vi.fn().mockResolvedValue(receipt);
+      await messageCommand(
+        {
+          action: "send",
+          channel: "matrix",
+          accountId: "secondary",
+          target: receipt.to,
+          message: "hi",
+          mediaUrls: ["./image.png", "https://example.test/image.png"],
+          json: true,
+        },
+        makeDeps(),
+        runtime,
+        { config: {}, requestOwner },
+      );
+      expect(requestOwner).toHaveBeenCalledExactlyOnceWith("message.action", {
+        channel: "matrix",
+        action: "send",
+        agentId: "main",
+        accountId: "secondary",
+        conversationReadOrigin: "direct-operator",
+        params: expect.objectContaining({
+          target: receipt.to,
+          accountId: "secondary",
+          mediaUrls: [expect.stringMatching(/[/\\]image\.png$/), "https://example.test/image.png"],
+        }),
+        idempotencyKey: expect.any(String),
+      });
+      expect(runMessageActionMock).not.toHaveBeenCalled();
+      expect(resolveCommandConfigWithSecrets).not.toHaveBeenCalled();
+      expect(jsonOutput()).toMatchObject({
+        channel: "matrix",
+        action: "send",
+        handledBy: "core",
+        payload: receipt,
+        ...(deliveryStatus === "sent"
+          ? { messageId: "$send" }
+          : { ok: false, deliveryStatus: "suppressed" }),
+      });
+    },
+  );
+
+  it("preserves a confirmed partial receipt from the selected Gateway", async () => {
+    const cause = Object.assign(new Error("second attachment rejected"), {
+      name: "GatewayClientRequestError",
+      details: { partialDelivery: { messageIds: ["$first"], visibleReplySent: true } },
+    });
+    const requestOwner = vi.fn().mockRejectedValue(new Error("Gateway send failed", { cause }));
+    await messageCommand(
+      { action: "send", channel: "matrix", target: "room:!example:matrix.test", json: true },
+      makeDeps(),
+      runtime,
+      { config: {}, requestOwner },
+    );
+    expect(requestOwner).toHaveBeenCalledOnce();
+    expect(runMessageActionMock).not.toHaveBeenCalled();
+    expect(jsonOutput()).toMatchObject({
+      ok: false,
+      deliveryStatus: "partial_failed",
+      sentBeforeError: true,
+      messageId: "$first",
+    });
+  });
+
+  it("infers the channel from the Gateway configuration and forwards the explicit account", async () => {
+    const requestOwner = vi
+      .fn()
+      .mockResolvedValueOnce({
+        channelAccounts: {
+          matrix: [{ accountId: "main", configured: true, enabled: true }],
+          slack: [{ accountId: "disabled", configured: true, enabled: false }],
+        },
+      })
+      .mockRejectedValueOnce(new Error("Invalid account ID"));
+    await expect(
+      messageCommand(
+        { action: "send", accountId: "///", target: "room:!example:matrix.test", json: true },
+        makeDeps(),
+        runtime,
+        { config: {}, requestOwner },
+      ),
+    ).rejects.toThrow("Invalid account ID");
+    expect(requestOwner).toHaveBeenNthCalledWith(1, "channels.status", {});
+    expect(requestOwner).toHaveBeenNthCalledWith(
+      2,
+      "message.action",
+      expect.objectContaining({
+        channel: "matrix",
+        accountId: "///",
+        params: expect.objectContaining({ accountId: "///" }),
+      }),
+    );
+    expect(runMessageActionMock).not.toHaveBeenCalled();
+  });
+
+  it("surfaces an uncertain Gateway result without attempting a direct send", async () => {
+    const failure = new Error("Gateway outcome unknown");
+    const requestOwner = vi.fn().mockRejectedValue(failure);
+    await expect(
+      messageCommand(
+        { action: "send", channel: "matrix", target: "room:!example:matrix.test", json: true },
+        makeDeps(),
+        runtime,
+        { config: {}, requestOwner },
+      ),
+    ).rejects.toBe(failure);
+    expect(requestOwner).toHaveBeenCalledOnce();
+    expect(runMessageActionMock).not.toHaveBeenCalled();
+  });
+
   it("includes aggregate broadcast failure and every target row in JSON output", async () => {
     const results: Extract<MessageActionResult, { kind: "broadcast" }>["payload"]["results"] = [
       { channel: "telegram", to: "123", ok: true },
