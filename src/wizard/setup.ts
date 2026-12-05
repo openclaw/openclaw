@@ -25,6 +25,7 @@ import { t } from "./i18n/index.js";
 import { runWizardWithPromptNavigation } from "./navigation-prompter.js";
 import type { WizardPrompter } from "./prompts.js";
 import { completeSetupModelAuth } from "./setup.inference-verification.js";
+import { resolveSetupLocalProbeSecret } from "./setup.local-probe-secret.js";
 import {
   detectSetupMigrationSources,
   listSetupMigrationOptions,
@@ -35,7 +36,6 @@ import {
   SetupMigrationTargetChangedError,
 } from "./setup.migration-snapshot.js";
 import { runSetupModelAuthStep, type SetupModelAuthCandidate } from "./setup.model-auth.js";
-import { resolveSetupSecretInputString } from "./setup.secret-input.js";
 import {
   hasQuickstartGatewayOverrides,
   formatQuickstartGatewaySummary,
@@ -58,10 +58,12 @@ export async function runSetupWizard(
   opts: OnboardOptions,
   runtimeInput: RuntimeEnv | undefined,
   prompter: WizardPrompter,
+  signal?: AbortSignal,
 ) {
   await runWizardWithPromptNavigation(
     prompter,
-    async (navigationPrompter) => await runSetupWizardOnce(opts, runtimeInput, navigationPrompter),
+    async (navigationPrompter) =>
+      await runSetupWizardOnce(opts, runtimeInput, navigationPrompter, signal),
   );
 }
 
@@ -69,6 +71,7 @@ async function runSetupWizardOnce(
   initialOpts: OnboardOptions,
   runtimeInput: RuntimeEnv | undefined,
   prompter: WizardPrompter,
+  signal?: AbortSignal,
 ) {
   let opts = initialOpts;
   const runtime = runtimeInput ?? defaultRuntime;
@@ -235,6 +238,7 @@ async function runSetupWizardOnce(
         prompter,
         runtime,
         readConfigFile: readValidSetupConfigFile,
+        ...(signal ? { signal } : {}),
         async commitConfigFile(cfg, expectedConfig) {
           const latest = await readSetupConfigFileSnapshot();
           if (!latest.valid) {
@@ -322,36 +326,20 @@ async function runSetupWizardOnce(
 
   const localPort = quickstartGateway.port;
   const localUrl = `ws://127.0.0.1:${localPort}`;
-  const resolveLocalProbeSecret = async (
-    key: "token" | "password",
-    fallback: string | undefined,
-  ) => {
-    const field = `gateway.auth.${key}`;
-    try {
-      return (
-        (await resolveSetupSecretInputString({
-          config: baseConfig,
-          value: quickstartGateway[key],
-          path: field,
-          env: process.env,
-        })) || fallback
-      );
-    } catch (error) {
-      await prompter.note(
-        [t("wizard.setup.secretRefProbeFailed", { field }), formatErrorMessage(error)].join("\n"),
-        t("wizard.gateway.auth"),
-      );
-      return fallback;
-    }
-  };
-  const localGatewayToken = await resolveLocalProbeSecret(
-    "token",
-    process.env.OPENCLAW_GATEWAY_TOKEN,
-  );
-  const localGatewayPassword = await resolveLocalProbeSecret(
-    "password",
-    process.env.OPENCLAW_GATEWAY_PASSWORD,
-  );
+  const localGatewayToken = await resolveSetupLocalProbeSecret({
+    config: baseConfig,
+    prompter,
+    key: "token",
+    value: quickstartGateway.token,
+    fallback: process.env.OPENCLAW_GATEWAY_TOKEN,
+  });
+  const localGatewayPassword = await resolveSetupLocalProbeSecret({
+    config: baseConfig,
+    prompter,
+    key: "password",
+    value: quickstartGateway.password,
+    fallback: process.env.OPENCLAW_GATEWAY_PASSWORD,
+  });
 
   const localProbe = await onboardHelpers.probeGatewayReachable({
     url: localUrl,
@@ -564,6 +552,7 @@ async function runSetupWizardOnce(
       pendingAgent: firstAgent && { ...firstAgent, workspaceDir },
       preserveExistingModelSelection: keepExistingModelConfig,
       assertCurrent: assertConfigCurrent,
+      ...(signal ? { signal } : {}),
     });
     nextConfig = stagedModelAuth.config;
   }
@@ -615,6 +604,7 @@ async function runSetupWizardOnce(
     keepExistingModelConfig,
     importedInferenceVerified,
     assertCurrent: assertConfigCurrent,
+    ...(signal ? { signal } : {}),
     configTarget: createWizardInferenceConfigTarget(commitSetupConfigFile),
   });
   nextConfig = modelAuth.config;

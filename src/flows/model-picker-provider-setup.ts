@@ -37,6 +37,7 @@ export async function applyProviderModelSelection(params: {
   agentDir?: string;
   workspaceDir?: string;
   runtime?: RuntimeEnv;
+  signal?: AbortSignal;
 }): Promise<{ model?: string; config?: OpenClawConfig }> {
   let pluginResolution: string | null = null;
   let pluginProviders: ProviderPlugin[] = [];
@@ -130,6 +131,7 @@ export async function applyProviderModelSelection(params: {
     method: resolved.method,
     agentDir: params.agentDir,
     workspaceDir: params.workspaceDir,
+    ...(params.signal ? { signal: params.signal } : {}),
   });
   if (applied.defaultModel) {
     await runProviderModelSelectedHook({
