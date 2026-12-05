@@ -29,6 +29,7 @@ import {
   type UsageQuarterRange,
 } from "./session-cost-usage-quarters.js";
 import {
+  USAGE_COST_ROLLUP_FACTS_PREFIX,
   USAGE_COST_ROLLUP_SCOPE,
   USAGE_COST_UNPRICED_FINGERPRINT,
 } from "./session-cost-usage-rollup-codec.js";
@@ -341,7 +342,8 @@ windowed AS MATERIALIZED (
   SELECT w.session_id, w.session_key, w.transcript_updated_at AS mtime_ms, n.updated_at, s.source_id,
     CASE WHEN rollup.key IS NULL OR s.checkpoint_mtime_ms IS NULL
         OR s.pricing_fingerprint NOT IN (${params.pricingFingerprint}, ${USAGE_COST_UNPRICED_FINGERPRINT})
-        OR s.checkpoint_generation IS NOT rw.generation THEN 2
+        OR s.checkpoint_generation IS NOT rw.generation
+        OR substr(s.rollup_facts, 1, ${USAGE_COST_ROLLUP_FACTS_PREFIX.length}) IS NOT ${USAGE_COST_ROLLUP_FACTS_PREFIX} THEN 2
       WHEN s.timed = 1 AND s.checkpoint_mtime_ms >= coalesce(w.transcript_updated_at, 0) THEN 0
       ELSE 1 END AS state,
     coalesce(s.scanned_at, 0) AS scanned_at
