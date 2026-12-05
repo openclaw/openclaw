@@ -471,7 +471,12 @@ export function projectActivityHistory(
         row.message.status = status;
       }
     }
-    if (oversized || view !== "exec" || !includeTools) {
+    if (
+      oversized ||
+      view !== "exec" ||
+      !includeTools ||
+      (failuresOnly && status !== "failed" && status !== "blocked")
+    ) {
       continue;
     }
     const row = group.rows[0]!;

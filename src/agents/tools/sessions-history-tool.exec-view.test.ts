@@ -262,6 +262,57 @@ it("filters recorded command failures without treating tool acceptance or prose 
   }
 });
 
+it("does not read successful command output in a failures-only view", async () => {
+  const successes = Array.from({ length: 31 }, (_, i) => `ok-${i}`);
+  const log = "x".repeat(2048);
+  let successfulTextReads = 0;
+  const { tool } = historyFixture({
+    messages: [
+      {
+        role: "assistant",
+        content: [...successes, "failed", "blocked"].map((id) => call(id, "exec", { command: id })),
+      },
+      ...successes.map((id) => ({
+        ...result(id, ""),
+        details: { exitCode: 0 },
+        content: [
+          {
+            type: "text",
+            get text() {
+              successfulTextReads++;
+              return log;
+            },
+          },
+        ],
+      })),
+      { ...result("failed", "exit diagnostic"), details: { exitCode: 7 } },
+      { ...result("blocked", "approval denied"), details: { status: "declined" } },
+    ],
+  });
+  const params = { view: "exec", includeTools: true };
+  expect((await readHistory(tool, params)).messages).toContainEqual({
+    command: "ok-0",
+    toolCallId: "ok-0",
+    status: "succeeded",
+    exitCode: 0,
+    output: log,
+  });
+  expect(successfulTextReads).toBeGreaterThanOrEqual(successes.length);
+
+  successfulTextReads = 0;
+  expect((await readHistory(tool, { ...params, failuresOnly: true })).messages).toEqual([
+    {
+      command: "failed",
+      toolCallId: "failed",
+      status: "failed",
+      exitCode: 7,
+      output: "exit diagnostic",
+    },
+    { command: "blocked", toolCallId: "blocked", status: "blocked", output: "approval denied" },
+  ]);
+  expect(successfulTextReads).toBe(0);
+});
+
 it("returns only recorded file operations, paths, anchors and call outcomes", async () => {
   const patch = [
     "*** Begin Patch",
