@@ -324,6 +324,7 @@ export async function runExecProcess({
         ...(opts.independentService ? { independentService: true as const } : {}),
         accessLossOwners: opts.accessLossOwners,
         cursorKeyMode: opts.usePty ? "unknown" : "normal",
+        bracketedPasteEnabled: opts.usePty ? false : undefined,
       },
       opts.requestOwners,
     ),
@@ -390,7 +391,7 @@ export async function runExecProcess({
     if (sequence === "?1h" || sequence === "?1l") {
       session.cursorKeyMode = sequence === "?1h" ? "application" : "normal";
     } else if (
-      (usingPty || (opts.sandbox && opts.usePty)) &&
+      session.bracketedPasteEnabled !== undefined &&
       (sequence === "\x1bc" || /^\?(?:\d+;)*2004(?:;\d+)*[hl]$/.test(sequence))
     ) {
       session.bracketedPasteEnabled = sequence.endsWith("h");
@@ -689,6 +690,7 @@ export async function runExecProcess({
         );
         opts.warnings.push(warning);
         usingPty = false;
+        session.bracketedPasteEnabled = undefined;
         await launchLifecycle.prepare(beforeSpawn);
       }
     }
