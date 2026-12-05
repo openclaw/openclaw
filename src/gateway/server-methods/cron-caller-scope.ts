@@ -519,11 +519,19 @@ export function cronJobMatchesCallerScope(params: {
 }
 
 export function cronJobMatchesDeclarationScope(params: {
-  job: CronJob;
+  job: CronStoredJob;
   input: CronJobCreate;
   callerScope: CronCallerScope | undefined;
+  creatorProfileId?: string;
   defaultAgentId?: string;
 }): boolean {
+  // A participant's declaration shares the chat and account, not another human's key space.
+  if (
+    params.job.operatorSource?.source.snapshot.participationCeiling &&
+    (!params.creatorProfileId || params.job.ownerProfileId !== params.creatorProfileId)
+  ) {
+    return false;
+  }
   if (params.callerScope) {
     if (usesOnlyPersonalJobs(params.callerScope)) {
       return (

@@ -90,9 +90,8 @@ function resolveDirectOperatorAuthority(
   const withoutCreation =
     params.personalEditsOnly ||
     isIncognitoSessionKey(params.resolvedSessionKey) ||
-    parent?.editsOnly ||
     ceiling?.personalAutomationEdits;
-  const personalOnly = withoutCreation || Boolean(ceiling);
+  const personalOnly = withoutCreation || Boolean(ceiling || parent?.editsOnly);
   if (personalOnly && !personalProfileId) {
     return undefined;
   }
@@ -119,13 +118,15 @@ function resolveDirectOperatorAuthority(
     automations === "manage";
   // Local-host provenance is recorded on the jobs this turn creates; it grants nothing more.
   const local = manage && !params.child && params.client?.internal?.isLocalClient === true;
+  const create =
+    !withoutCreation && !local && (!params.child || !personalOnly || parent?.callerScopedCreation);
   return automations !== "none"
     ? Object.freeze({
         runId: params.runId.trim(),
         callerOrigin: local ? { kind: "local" as const } : { kind: "unknown" as const },
         ...(manage ? { managementEntitlement: { source: "operator" as const } } : {}),
         ...(personalOnly ? { personalEditsOnly: true as const } : {}),
-        ...(!withoutCreation && !local ? { callerScopedCreation: true as const } : {}),
+        ...(create ? { callerScopedCreation: true as const } : {}),
         ...(personalProfileId ? { personalProfileId } : {}),
       })
     : undefined;
