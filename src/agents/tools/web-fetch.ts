@@ -627,7 +627,7 @@ export function createWebFetchTool(options?: {
             try {
               rawPayload = await providerFallback.definition.execute(
                 { url: urlToFetch, extractMode, maxChars: fetchMaxChars },
-                { signal },
+                { signal, sourceMaxChars: Math.max(fetchMaxChars, WEB_FETCH_SPILL_MAX_CHARS) },
               );
             } catch (error) {
               // Cancellation wins over a provider failure arriving after the caller abandoned it.

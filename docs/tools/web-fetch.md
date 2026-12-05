@@ -325,6 +325,9 @@ arguments to retrieve the omitted content. Saved output retains the untrusted-co
 warning and is capped at 2,000,000 characters; `spill.truncated` indicates an
 incomplete saved response.
 
+This also applies when Firecrawl extracts a document: a short inline limit does
+not discard the rest of the extracted text from the saved file.
+
 Local Docker and Podman sandboxes save this output in their existing private
 input-staging area, accessible through the sandbox reader. Cached saved paths remain
 scoped to the requesting session and sandbox workspace. Recovery also works when
