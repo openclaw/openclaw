@@ -210,12 +210,16 @@ export function createWorkerGatewayToolRuntime(params: {
         try {
           const execute: AnyAgentTool["execute"] = () =>
             Promise.reject(new Error("Schema projection cannot execute tools"));
-          const tools = surface.tools.map(({ definition, plugin }) => {
+          const tools = surface.tools.map(({ id, definition, plugin }) => {
             const tool: AnyAgentTool = Object.assign({ execute }, definition);
             if (plugin) {
               setPluginToolMeta(tool, plugin);
             }
-            return tool;
+            // A refused handle stays listed but must not read as granted in the directory.
+            const handle = issuedTools?.get(id);
+            return handle && !isAgentToolExecutionAvailable(handle)
+              ? markAgentToolExecutionUnavailable(tool)
+              : tool;
           });
           const projected = runtime
             .compactTools(tools, { prepared: { preserveToolNames: [] } })

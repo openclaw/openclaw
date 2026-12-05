@@ -432,19 +432,32 @@ it("prepares deferred discovery guidance with the model tool projection", async 
   expect(guidance).not.toContain("Call a unique name directly");
 });
 
-it("carries the run-granted listing that the cached deferred directory omits", async () => {
-  const { runtime } = fixture([], async () => ({
-    tools: [tool("web_fetch"), tool("skill_library")],
-    policy,
-    presentation: createToolSurfacePresentationForTest({
-      tools: { codeMode: false, toolSearch: { enabled: true, mode: "tools" } },
-    }),
-  }));
-  const projection = await runtime.getPromptProjection(identity);
-  expect(projection.toolSchemaDirectoryPrompt?.split("\n")[0]).toBe("Deferred tools: web_fetch");
-  expect(projection.toolSchemaDirectoryPrompt).not.toContain("skill_library");
-  expect(projection.runGrantedToolDirectory).toContain("- skill_library (core)");
-});
+it.each([
+  { toolsAllow: undefined, granted: true },
+  { toolsAllow: ["web_fetch"], granted: false },
+])(
+  "carries the run-granted listing only for a callable grant (toolsAllow=$toolsAllow)",
+  async ({ toolsAllow, granted }) => {
+    const { runtime } = fixture([], async () => ({
+      tools: [tool("web_fetch"), tool("skill_library")],
+      policy,
+      presentation: createToolSurfacePresentationForTest({
+        tools: { codeMode: false, toolSearch: { enabled: true, mode: "tools" } },
+      }),
+    }));
+    await runtime.getSurface(identity);
+    runtime.applyPromptToolsAllow(toolsAllow);
+    const projection = await runtime.getPromptProjection(identity);
+    expect(projection.toolSchemaDirectoryPrompt?.split("\n")[0]).toBe("Deferred tools: web_fetch");
+    expect(projection.toolSchemaDirectoryPrompt).not.toContain("skill_library");
+    // A prompt-hook refusal keeps skill_library listed but out of the granted listing.
+    if (granted) {
+      expect(projection.runGrantedToolDirectory).toContain("- skill_library (core)");
+    } else {
+      expect(projection.runGrantedToolDirectory).not.toContain("skill_library");
+    }
+  },
+);
 
 it.each([{ toolsAllow: undefined }, { toolsAllow: ["remote", "ready"] }])(
   "keeps every definition and refuses calls a prompt-hook allowlist omits (toolsAllow=$toolsAllow)",
