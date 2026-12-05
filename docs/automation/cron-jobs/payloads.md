@@ -291,6 +291,15 @@ To change an account deliberately, update the job with a model/profile selection
 for example `--model "openai/gpt-4.1@work"`. This captures a fresh authorization.
 To list accounts while the Gateway runs, use `openclaw gateway call models.authStatus`.
 
+A recorded account also records the runtime the job runs on, and an account edit keeps
+that runtime. Changing a model's `agentRuntime` later applies to chats and new jobs,
+not to saved ones. To move a saved job to the runtime its route selects now, for
+example after switching `openai/*` from `codex` to `openclaw`, run
+`openclaw automations edit <jobId> --rebind-runtime`. The job keeps its ID, schedule,
+history, model and account, and who it runs for: its recorded requester and
+authenticated source stay as they were. The rebind changes nothing else, so select
+another account with a separate `--model <provider/model>@<profileId>` edit first.
+
 If no account on that provider can run the job, the run fails with the provider's
 sign-in error and the job stays enabled on its normal schedule. The failure alert is
 sent as plain text, without a model turn, and names the sign-in step. The same

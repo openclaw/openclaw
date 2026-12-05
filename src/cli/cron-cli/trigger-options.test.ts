@@ -117,6 +117,10 @@ it.each`
   },
 );
 
+it("asks the Gateway to rebind only the runtime", async () => {
+  await edit(["--rebind-runtime"], {}, { rebindRuntime: true });
+});
+
 it.each(["display-name", "agent", "session-key", "model", "thinking", "thread-id"])(
   "rejects simultaneous --%s and its clear flag",
   async (flag) => {

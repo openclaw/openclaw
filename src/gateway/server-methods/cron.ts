@@ -63,10 +63,13 @@ import {
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
 import {
+  captureCronRebindRuntime,
   captureCronUpdatedInferenceBinding,
+  CRON_REBIND_RUNTIME_USAGE,
   resolveCronReminderAccountEdit,
 } from "./cron-inference-account.js";
 import {
+  assertValidCronSessionTarget,
   assertValidCronUpdatePatch,
   captureCronCreatorSession,
   captureCronPromptInference,
@@ -150,6 +153,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       jobId?: string;
       patch: Record<string, unknown>;
       expectedConfigRevision?: string;
+      rebindRuntime?: true;
     };
     const callerScope = readCronCallerScope(client);
     const jobId = resolveCronJobId(p);
@@ -179,6 +183,11 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
+    // A runtime rebind changes only the runtime; account and other edits stay separate.
+    if (p.rebindRuntime && Object.keys(patch).length > 0) {
+      respondInvalidCronParams(respond, "cron.update", CRON_REBIND_RUNTIME_USAGE);
+      return;
+    }
     const { accountOnly, convertsUnboundReminder } = resolveCronReminderAccountEdit(
       currentJob,
       patch,
@@ -191,9 +200,11 @@ export const cronHandlers: GatewayRequestHandlers = {
     let needsOwnerConsent = false;
     let keepExecutionSource = false;
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
+    // These edits are captured from the loaded definition, so a concurrent edit conflicts
+    // instead of being overwritten with a stale account.
     const expectedRevision =
       p.expectedConfigRevision ??
-      (personalEdit || accountOnly || convertsUnboundReminder
+      (personalEdit || accountOnly || convertsUnboundReminder || p.rebindRuntime
         ? resolveCronJobConfigRevision(currentJob)
         : undefined);
     let assertOwnerSelectionCurrent: (() => void) | undefined;
@@ -212,6 +223,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         : callerScope && { ...callerScope, manageAll: undefined };
     let capture: ReturnType<typeof resolveCronCreatorAuthorityCapture>;
     let inference: Awaited<ReturnType<typeof captureCronUpdatedInferenceBinding>>;
+    let rebindInferenceRuntime: string | undefined;
     let operatorCapture:
       | (Awaited<ReturnType<typeof captureCronCreatorSession>> & {
           assertOperatorSourceCurrent?: () => void;
@@ -334,9 +346,12 @@ export const cronHandlers: GatewayRequestHandlers = {
     };
     try {
       streamExecPolicy = resolveCronStreamExecPolicy(client, requiresStreamExec);
-      capture = currentJob.requiresOperatorSource
-        ? undefined
-        : resolveCronCreatorAuthorityCapture(creatorScope);
+      // A runtime rebind keeps who the job runs for exactly as it was, so it captures no new
+      // creator authority or operator source, even for a job that has none.
+      capture =
+        currentJob.requiresOperatorSource || p.rebindRuntime
+          ? undefined
+          : resolveCronCreatorAuthorityCapture(creatorScope);
       const runtimeAuthority = capture?.captureRuntimeAuthority();
       capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
       if ((touchesToolRuntime && !accountOnly) || narrowsTrustedJob) {
@@ -387,20 +402,22 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
-      const captureSource = currentJob.requiresOperatorSource
-        ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
-          resolveCronOperatorExecutionRevision(currentJob)
-        : creatorScope ||
-          // Explicit UI enable also reauthorizes historical jobs that predate source capture.
-          // The capture owner still validates the live direct-device authority.
-          (!sealed &&
-            patch.enabled === true &&
-            client?.internal?.authenticatedControlUi === true) ||
-          (sourceBound &&
-            (requiresStreamExec ||
-              patch.enabled === true ||
-              sealed?.executionRevision !== operatorSourceExecutionRevision ||
-              accountOnly));
+      const captureSource = p.rebindRuntime
+        ? false
+        : currentJob.requiresOperatorSource
+          ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
+            resolveCronOperatorExecutionRevision(currentJob)
+          : creatorScope ||
+            // Explicit UI enable also reauthorizes historical jobs that predate source capture.
+            // The capture owner still validates the live direct-device authority.
+            (!sealed &&
+              patch.enabled === true &&
+              client?.internal?.authenticatedControlUi === true) ||
+            (sourceBound &&
+              (requiresStreamExec ||
+                patch.enabled === true ||
+                sealed?.executionRevision !== operatorSourceExecutionRevision ||
+                accountOnly));
       if (captureSource && !transferredCreator && !keepExecutionSource) {
         operatorCapture = await captureCronCreatorSession(
           nextJob,
@@ -439,8 +456,17 @@ export const cronHandlers: GatewayRequestHandlers = {
           "This automation’s runtime owns its account; a host account cannot replace it.",
         );
       }
-      if (!runtimeAuthority && !transferredCreator && !keepExecutionSource) {
-        const caller = { client, context, signal };
+      const caller = { client, context, signal };
+      if (p.rebindRuntime) {
+        if (runtimeAuthority) {
+          throw new TypeError(CRON_REBIND_RUNTIME_USAGE);
+        }
+        // The same target checks creation applies, such as a locked target session.
+        await assertValidCronSessionTarget(nextJob, cfg);
+        const rebind = await captureCronRebindRuntime(nextJob, cfg, caller);
+        inference = rebind;
+        rebindInferenceRuntime = rebind.runtime;
+      } else if (!runtimeAuthority && !transferredCreator && !keepExecutionSource) {
         inference = convertsUnboundReminder
           ? await captureCronPromptInference(nextJob, cfg, caller, {
               editingScope: creatorScope,
@@ -478,9 +504,11 @@ export const cronHandlers: GatewayRequestHandlers = {
       ...(adoptPersonalOwner ? { adoptPersonalOwner } : {}),
       ...(operatorSource ? { operatorSource, operatorSourceExecutionRevision } : {}),
       ...toolOptions,
-      ...(inference?.inferenceBinding !== undefined
-        ? { inferenceBinding: inference.inferenceBinding }
-        : {}),
+      ...(rebindInferenceRuntime !== undefined
+        ? { rebindInferenceRuntime }
+        : inference?.inferenceBinding !== undefined
+          ? { inferenceBinding: inference.inferenceBinding }
+          : {}),
       commitGuard,
       ...(capture ? { captureRuntimeAuthority: capture.captureRuntimeAuthority } : {}),
     };

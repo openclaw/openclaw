@@ -112,6 +112,11 @@ export function registerCronEditCommand(cron: Command) {
         "Remove the per-job model override (restore normal cron model precedence)",
         false,
       )
+      .option(
+        "--rebind-runtime",
+        "Record the runtime the job's model route selects now for its recorded account; changes nothing else",
+        false,
+      )
       .option("--no-light-context", "Disable lightweight bootstrap context for agent jobs")
       .option("--clear-tools", "Remove tool allow-list (use all tools)", false)
       .option("--clear-channel", "Unset the delivery channel", false)
@@ -707,6 +712,7 @@ export function registerCronEditCommand(cron: Command) {
             id,
             patch,
             ...(expectedConfigRevision !== undefined ? { expectedConfigRevision } : {}),
+            ...(opts.rebindRuntime ? { rebindRuntime: true } : {}),
           });
           defaultRuntime.writeJson(res);
           if (droppedEnvKeys.length > 0) {

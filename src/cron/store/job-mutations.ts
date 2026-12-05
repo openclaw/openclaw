@@ -328,6 +328,15 @@ export function planCronJobMutation(
     } else if (mutation.kind === "update" && options.inferenceBinding === null) {
       delete nextJob.inferenceBinding;
     }
+    if (mutation.kind === "update" && options.rebindInferenceRuntime !== undefined) {
+      if (!previousJob?.inferenceBinding || options.inferenceBinding !== undefined) {
+        throw new TypeError("Only a recorded account's runtime can be rebound.");
+      }
+      nextJob.inferenceBinding = {
+        ...previousJob.inferenceBinding,
+        runtime: options.rebindInferenceRuntime,
+      };
+    }
     const explicitlyMutatesToolsAllow =
       mutation.kind === "add"
         ? mutation.input.payload.toolsAllow !== undefined
@@ -359,14 +368,19 @@ export function planCronJobMutation(
     ) {
       delete nextJob.systemEventAccount;
     }
+    // An explicit runtime move changes where the job runs, not who it runs for.
+    const authorityPreviousJob =
+      options.rebindInferenceRuntime !== undefined
+        ? alignRuntimeOnlyRebind(previousJob, nextJob)
+        : previousJob;
     reconcileCronChannelRequesterAuthority({
       job: nextJob,
       // Bind only records the parent link; the authenticated requester stays bound to an
       // unchanged executable definition, so compare against the same link.
       previousJob:
-        previousJob && options.bindSourceConversation
-          ? { ...previousJob, sourceConversation: nextJob.sourceConversation }
-          : previousJob,
+        authorityPreviousJob && options.bindSourceConversation
+          ? { ...authorityPreviousJob, sourceConversation: nextJob.sourceConversation }
+          : authorityPreviousJob,
       toolsAllowProvenance: options.toolsAllowProvenance,
       reauthorize: mutation.kind === "add" || explicitlyMutatesToolsAllow,
       reauthorizeCallerOrigin: mutation.kind === "update" && explicitlyMutatesToolsAllow,
@@ -375,7 +389,7 @@ export function planCronJobMutation(
     if (!options.requireOwnerReauthorization) {
       reconcileCronOperatorSource({
         job: nextJob,
-        previousJob,
+        previousJob: authorityPreviousJob,
         captured: options.operatorSource,
         requestedExecutionRevision,
         capturedExecutionRevision:
@@ -446,4 +460,28 @@ export function planCronJobMutation(
     }
   }
   return plan;
+}
+
+/**
+ * For an explicit runtime move, returns the previous job with the new runtime, so requester and
+ * operator-source reconciliation see an unchanged executable definition. When anything else in
+ * the definition changed, returns the previous job as it was.
+ */
+function alignRuntimeOnlyRebind(
+  previousJob: CronStoredJob | undefined,
+  nextJob: CronStoredJob,
+): CronStoredJob | undefined {
+  if (!previousJob) {
+    return previousJob;
+  }
+  const aligned: CronStoredJob = { ...previousJob, inferenceBinding: nextJob.inferenceBinding };
+  const alignedRevision = resolveCronOperatorExecutionRevision(aligned);
+  if (alignedRevision !== resolveCronOperatorExecutionRevision(nextJob)) {
+    return previousJob;
+  }
+  const source = previousJob.operatorSource;
+  if (source?.executionRevision === resolveCronOperatorExecutionRevision(previousJob)) {
+    aligned.operatorSource = { ...source, executionRevision: alignedRevision };
+  }
+  return aligned;
 }

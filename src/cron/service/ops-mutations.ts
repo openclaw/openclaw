@@ -301,6 +301,7 @@ async function updateLoadedJob(params: {
       watchedCommandExited: opts?.watchedCommandExited,
       requireOwnerReauthorization: opts?.requireOwnerReauthorization,
       adoptPersonalOwner: opts?.adoptPersonalOwner,
+      rebindInferenceRuntime: opts?.rebindInferenceRuntime,
       captured: false,
     },
   };

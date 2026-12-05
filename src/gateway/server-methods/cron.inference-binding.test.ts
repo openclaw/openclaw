@@ -1,7 +1,13 @@
-import { describe, expect, test } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core";
+import { describe, expect, test, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { removeAuthProfilesAcrossOwnerStores } from "../../agents/auth-profiles/profiles.js";
+import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
+import { registerAgentHarness } from "../../agents/harness/registry.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.entry.js";
+import { createTestCronOperatorSource } from "../../cron/execution-context.test-support.js";
 import type { CronRuntimeAuthority } from "../../cron/runtime-authority.js";
+import { CronService } from "../../cron/service.js";
 import { saveCronJobsStore } from "../../cron/store.js";
 import { recordCronRun } from "../../cron/store/run-history.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -10,6 +16,7 @@ import {
   mintCronCreatorAuthorityGrant,
   revokeCronCreatorAuthorityRunScope,
 } from "../cron-creator-authority-grant.js";
+import { normalizeGatewayOperatorRecoverySnapshot } from "../operator-run-recovery-source.codec.js";
 import { historyRecord } from "./cron-read.test-support.js";
 import {
   createParams,
@@ -155,6 +162,382 @@ describe("cron handler inference binding persistence", () => {
       { expectedSuccess: false },
     );
     expect(await fixture.reload()).toEqual(after);
+  });
+
+  it("moves a Codex-recorded job to its route's current runtime only when the edit asks to rebind", async ({
+    fixture,
+  }) => {
+    const routeRuntime = (id: string) => {
+      const agents = fixture.getConfig().agents!;
+      fixture.publish({
+        agents: {
+          ...agents,
+          defaults: { ...agents.defaults, models: { "openai/gpt-4.1": { agentRuntime: { id } } } },
+        },
+      });
+    };
+    const model = `openai/gpt-4.1@${subscriptionId}`;
+    const accountEdit = { payload: { kind: "agentTurn" as const, model } };
+    routeRuntime("codex");
+    await fixture.invoke("cron.add", modelParams(model));
+    const created = await fixture.reload();
+    expect(created.inferenceBinding).toMatchObject({ profileId: subscriptionId, runtime: "codex" });
+
+    routeRuntime("openclaw");
+    await fixture.invoke("cron.update", { id: created.id, patch: accountEdit });
+    expect((await fixture.reload()).inferenceBinding).toMatchObject({ runtime: "codex" });
+    // A runtime-only rebind keeps the job's model, account and account source.
+    await fixture.invoke("cron.update", { id: created.id, patch: {}, rebindRuntime: true });
+    const rebound = await fixture.reload();
+    expect(rebound).toMatchObject({
+      id: created.id,
+      schedule: created.schedule,
+      payload: created.payload,
+    });
+    expect(rebound.inferenceBinding).toEqual({ ...created.inferenceBinding, runtime: "openclaw" });
+
+    await fixture.invoke(
+      "cron.update",
+      {
+        id: created.id,
+        patch: { payload: { kind: "agentTurn", model: "openai/gpt-4.1" } },
+        rebindRuntime: true,
+      },
+      null,
+      { expectedSuccess: false },
+    );
+    expect(await fixture.reload()).toEqual(rebound);
+
+    // Account replacement stays a separate edit.
+    routeRuntime("codex");
+    await fixture.invoke(
+      "cron.update",
+      { id: created.id, patch: accountEdit, rebindRuntime: true },
+      null,
+      { expectedSuccess: false },
+    );
+    expect(await fixture.reload()).toEqual(rebound);
+  });
+
+  it("refuses a runtime rebind when an account edit lands while it is pending", async ({
+    fixture,
+  }) => {
+    const agents = fixture.getConfig().agents!;
+    const routeRuntime = (id: string) =>
+      fixture.publish({
+        agents: {
+          ...agents,
+          defaults: { ...agents.defaults, models: { "openai/gpt-4.1": { agentRuntime: { id } } } },
+        },
+      });
+    routeRuntime("codex");
+    await fixture.invoke("cron.add", modelParams(`openai/gpt-4.1@${subscriptionId}`));
+    const created = await fixture.reload();
+    routeRuntime("openclaw");
+
+    // Another operator selects a different account after the rebind loaded the job.
+    // Only the first call is intercepted; the rebind's own call then reaches the service.
+    vi.spyOn(CronService.prototype, "updateWithPrecondition").mockImplementationOnce(
+      async function (this: CronService, ...args) {
+        await updateModel(fixture, created.id, `openai/gpt-4.1@${platformId}`);
+        return await this.updateWithPrecondition(...args);
+      },
+    );
+    await fixture.invoke("cron.update", { id: created.id, patch: {}, rebindRuntime: true }, null, {
+      expectedSuccess: false,
+    });
+
+    // The account edit stands, with the runtime it kept; the rebind wrote nothing back.
+    const after = await fixture.reload();
+    expect(after.inferenceBinding).toMatchObject({ profileId: platformId, runtime: "codex" });
+  });
+
+  it("refuses a runtime rebind for a job in a locked main session, as creation does", async ({
+    fixture,
+  }) => {
+    registerAgentHarness({
+      id: "codex",
+      label: "Synthetic Codex",
+      supports: () => ({ supported: true }),
+      runAttempt: async () => {
+        throw new Error("not used");
+      },
+    });
+    const agents = fixture.getConfig().agents!;
+    const routeRuntime = (id: string) =>
+      fixture.publish({
+        agents: {
+          ...agents,
+          defaults: { ...agents.defaults, models: { "openai/gpt-4.1": { agentRuntime: { id } } } },
+        },
+      });
+    routeRuntime("codex");
+    await fixture.invoke("cron.add", modelParams(`openai/gpt-4.1@${subscriptionId}`, "main"));
+    const created = await fixture.reload();
+    expect(created.inferenceBinding).toMatchObject({ runtime: "codex" });
+
+    routeRuntime("openclaw");
+    await upsertSessionEntryCore(
+      { sessionKey: "agent:main:main", agentId: "main" },
+      { sessionId: "synthetic-main-session", updatedAt: 1, modelSelectionLocked: true },
+    );
+    await fixture.invoke("cron.update", { id: created.id, patch: {}, rebindRuntime: true }, null, {
+      expectedSuccess: false,
+    });
+    expect(await fixture.reload()).toEqual(created);
+  });
+
+  it.for([
+    { target: `session:${sessionKey}`, conversation: sessionKey },
+    { target: "main", conversation: "agent:main:main" },
+  ])(
+    "rebinds a $target job without its own model to its conversation's model route",
+    async ({ target, conversation }, { fixture }) => {
+      const routes = (runtimes: Record<string, string>) => {
+        const agents = fixture.getConfig().agents!;
+        fixture.publish({
+          agents: {
+            ...agents,
+            defaults: {
+              ...agents.defaults,
+              models: Object.fromEntries(
+                Object.entries(runtimes).map(([ref, id]) => [ref, { agentRuntime: { id } }]),
+              ),
+            },
+          },
+        });
+      };
+      // Session-target creation checks the target's harness, so stand in for the Codex plugin.
+      registerAgentHarness({
+        id: "codex",
+        label: "Synthetic Codex",
+        supports: () => ({ supported: true }),
+        runAttempt: async () => {
+          throw new Error("not used");
+        },
+      });
+      // The agent default stays on Codex; the target session runs another model.
+      routes({ "openai/gpt-4.1": "codex", "openai/gpt-4o": "codex" });
+      await upsertSessionEntryCore(
+        { sessionKey: conversation, agentId: "main" },
+        {
+          sessionId: "synthetic-target-session",
+          updatedAt: 1,
+          providerOverride: "openai",
+          modelOverride: "gpt-4o",
+          modelOverrideSource: "user",
+        },
+      );
+      await fixture.invoke("cron.add", modelParams(undefined, target));
+      const created = await fixture.reload();
+      expect(created.payload).not.toHaveProperty("model");
+      expect(created.inferenceBinding).toMatchObject({ runtime: "codex" });
+
+      // Only the target session's model moves to OpenClaw.
+      routes({ "openai/gpt-4.1": "codex", "openai/gpt-4o": "openclaw" });
+      await fixture.invoke("cron.update", { id: created.id, patch: {}, rebindRuntime: true });
+
+      expect((await fixture.reload()).inferenceBinding).toEqual({
+        ...created.inferenceBinding,
+        runtime: "openclaw",
+      });
+    },
+  );
+
+  it("keeps an automation without an operator identity without one after a rebind", async ({
+    fixture,
+  }) => {
+    const agents = fixture.getConfig().agents!;
+    const routeRuntime = (id: string) =>
+      fixture.publish({
+        agents: {
+          ...agents,
+          defaults: { ...agents.defaults, models: { "openai/gpt-4.1": { agentRuntime: { id } } } },
+        },
+      });
+    registerAgentHarness({
+      id: "codex",
+      label: "Synthetic Codex",
+      supports: () => ({ supported: true }),
+      runAttempt: async () => {
+        throw new Error("not used");
+      },
+    });
+    routeRuntime("codex");
+    await fixture.setCreator(subscriptionId);
+    // The job runs in its creator's conversation, which can carry an operator identity.
+    await fixture.invoke(
+      "cron.add",
+      modelParams(`openai/gpt-4.1@${subscriptionId}`, `session:${sessionKey}`),
+      creatorClient(),
+    );
+    const added = await fixture.reload();
+    // A job saved before identities were recorded, or by a caller without one.
+    delete added.operatorSource;
+    await fixture.stop();
+    await saveCronJobsStore(fixture.storePath, { version: 1, jobs: [added] });
+    const before = await fixture.reload();
+    expect(before.operatorSource).toBeUndefined();
+
+    routeRuntime("openclaw");
+    // The editing session carries an operator identity it could seal onto the job.
+    const editor = creatorClient();
+    editor.internal = {
+      ...editor.internal,
+      operatorRunAuthority: createTestOperatorAuthority({
+        profileId: "synthetic-operator",
+        scopes: ["operator.cron"],
+        recoverySnapshot: expectDefined(
+          normalizeGatewayOperatorRecoverySnapshot({
+            ...createTestCronOperatorSource(sessionKey).source.snapshot,
+            scopes: ["operator.cron"],
+          }),
+          "operator snapshot",
+        ),
+      }),
+    };
+    await fixture.invoke("cron.update", { id: before.id, patch: {}, rebindRuntime: true }, editor);
+
+    const { updatedAtMs: _updatedAtMs, state: _state, ...after } = await fixture.reload();
+    const { updatedAtMs: _before, state: _beforeState, ...expected } = before;
+    expect(after).toEqual({
+      ...expected,
+      inferenceBinding: { ...before.inferenceBinding, runtime: "openclaw" },
+    });
+  });
+
+  it("refuses a runtime rebind for a job whose target session is locked, as creation does", async ({
+    fixture,
+  }) => {
+    registerAgentHarness({
+      id: "codex",
+      label: "Synthetic Codex",
+      supports: () => ({ supported: true }),
+      runAttempt: async () => {
+        throw new Error("not used");
+      },
+    });
+    const agents = fixture.getConfig().agents!;
+    const routeRuntime = (id: string) =>
+      fixture.publish({
+        agents: {
+          ...agents,
+          defaults: { ...agents.defaults, models: { "openai/gpt-4.1": { agentRuntime: { id } } } },
+        },
+      });
+    routeRuntime("codex");
+    await fixture.invoke(
+      "cron.add",
+      modelParams(`openai/gpt-4.1@${subscriptionId}`, `session:${sessionKey}`),
+    );
+    const created = await fixture.reload();
+    expect(created.inferenceBinding).toMatchObject({ runtime: "codex" });
+
+    routeRuntime("openclaw");
+    await upsertSessionEntryCore(
+      { sessionKey, agentId: "main" },
+      { sessionId: "synthetic-target-session", updatedAt: 1, modelSelectionLocked: true },
+    );
+    await fixture.invoke("cron.update", { id: created.id, patch: {}, rebindRuntime: true }, null, {
+      expectedSuccess: false,
+    });
+    expect(await fixture.reload()).toEqual(created);
+  });
+
+  it("refuses a runtime rebind onto a CLI runtime that would not run the recorded account", async ({
+    fixture,
+  }) => {
+    // A CLI backend that signs in through its own login and never forwards a stored account.
+    cliBackendsTesting.setDepsForTest({
+      resolveRuntimeCliBackends: () => [
+        {
+          id: "synthetic-cli",
+          modelProvider: "openai",
+          pluginId: "synthetic",
+          config: { command: "synthetic" },
+        },
+      ],
+      resolvePluginSetupCliBackend: () => undefined,
+    });
+    await fixture.invoke(
+      "cron.add",
+      modelParams(`openai/gpt-4.1@${subscriptionId}`, `session:${sessionKey}`),
+    );
+    const created = await fixture.reload();
+    expect(created.inferenceBinding).toMatchObject({ profileId: subscriptionId });
+
+    // The job's conversation now runs on that CLI, while the model's route stays embedded.
+    await upsertSessionEntryCore(
+      { sessionKey, agentId: "main" },
+      {
+        sessionId: "synthetic-target-session",
+        updatedAt: 1,
+        agentRuntimeOverride: "synthetic-cli",
+      },
+    );
+    const failure = await fixture.invoke(
+      "cron.update",
+      { id: created.id, patch: {}, rebindRuntime: true },
+      null,
+      { expectedSuccess: false },
+    );
+    expect(failure).toMatchObject({ message: expect.stringContaining("runtime synthetic-cli") });
+    expect(await fixture.reload()).toEqual(created);
+  });
+
+  it("rebinds a main job with its own account onto its main conversation's runtime", async ({
+    fixture,
+  }) => {
+    registerAgentHarness({
+      id: "codex",
+      label: "Synthetic Codex",
+      supports: () => ({ supported: true }),
+      runAttempt: async () => {
+        throw new Error("not used");
+      },
+    });
+    const agents = fixture.getConfig().agents!;
+    fixture.publish({
+      agents: {
+        ...agents,
+        defaults: {
+          ...agents.defaults,
+          models: { "openai/gpt-4.1": { agentRuntime: { id: "codex" } } },
+        },
+      },
+    });
+    const model = `openai/gpt-4.1@${subscriptionId}`;
+    await fixture.invoke("cron.add", modelParams(model, "main"));
+    const created = await fixture.reload();
+    expect(created.inferenceBinding).toMatchObject({ profileId: subscriptionId, runtime: "codex" });
+
+    // The model's configured route stays on Codex; the main conversation now runs on OpenClaw.
+    await upsertSessionEntryCore(
+      { sessionKey: "agent:main:main", agentId: "main" },
+      { sessionId: "synthetic-main-session", updatedAt: 1, agentRuntimeOverride: "openclaw" },
+    );
+    await fixture.invoke("cron.update", { id: created.id, patch: {}, rebindRuntime: true });
+
+    expect((await fixture.reload()).inferenceBinding).toEqual({
+      ...created.inferenceBinding,
+      runtime: "openclaw",
+    });
+  });
+
+  it("refuses a runtime rebind for an automation without a recorded account", async ({
+    fixture,
+  }) => {
+    await fixture.invoke("cron.add", {
+      ...createParams(),
+      sessionTarget: "main",
+      payload: { kind: "systemEvent", text: "Reminder" },
+    });
+    const created = await fixture.reload();
+    expect(created.inferenceBinding).toBeUndefined();
+    await fixture.invoke("cron.update", { id: created.id, patch: {}, rebindRuntime: true }, null, {
+      expectedSuccess: false,
+    });
+    expect(await fixture.reload()).toEqual(created);
   });
 
   it("recovers a bound system event onto an environment key after account removal", async ({

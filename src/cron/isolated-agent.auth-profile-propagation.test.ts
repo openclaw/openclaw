@@ -28,6 +28,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
+import type { CronInferenceBinding } from "./inference-binding.js";
 import {
   makeIsolatedAgentJobFixture,
   makeIsolatedAgentParamsFixture,
@@ -44,7 +45,7 @@ const { resolveAgentDir } = await import("./isolated-agent/run.runtime.js");
 // Install the harness before capture loads the shared scheduled-model selector.
 const { captureCronInferenceBinding } = await import("./inference-binding.runtime.js");
 const { prepareCronRunInference } = await import("./run-inference.js");
-const { captureCronUpdatedInferenceBinding } =
+const { captureCronRebindRuntime, captureCronUpdatedInferenceBinding } =
   await import("../gateway/server-methods/cron-inference-account.js");
 const platformId = "openai:platform";
 const subscriptionId = "openai:subscription";
@@ -406,6 +407,76 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect(h.runEmbeddedAgentMock).toHaveBeenCalledOnce();
     expect(h.runCliAgentMock).not.toHaveBeenCalled();
   });
+
+  // A job saved while its OpenAI route ran on Codex keeps `runtime: "codex"`. After operators
+  // move the route to OpenClaw's own runtime (and remove the Codex plugin), its scheduled runs
+  // still ask for Codex. Only an explicit rebind moves it; a plain account edit keeps Codex.
+  it.each([
+    { edit: "an account edit", rebindRuntime: false, runtime: "codex" },
+    { edit: "a runtime rebind", rebindRuntime: true, runtime: "openclaw" },
+  ])(
+    "runs a Codex-recorded job on $runtime after $edit once its route moved to openclaw",
+    async ({ rebindRuntime, runtime }) => {
+      await saveProfiles({ [subscriptionId]: oauth() });
+      const cfg = config();
+      const ref = "openai/gpt-4.1";
+      cfg.agents!.defaults!.models = { [ref]: { agentRuntime: { id: "codex" } } };
+      const payload = {
+        kind: "agentTurn" as const,
+        message: "check status",
+        model: `${ref}@${subscriptionId}`,
+      };
+      const recorded = await capture(cfg, payload.model);
+      expect(recorded).toMatchObject({
+        provider: "openai",
+        profileId: subscriptionId,
+        runtime: "codex",
+      });
+
+      // The operator moves the route to OpenClaw's own runtime, then edits the job.
+      cfg.agents!.defaults!.models = { [ref]: { agentRuntime: { id: "openclaw" } } };
+      const job = makeAuthJob({ payload, inferenceBinding: recorded });
+      const caller = {} as Parameters<typeof captureCronUpdatedInferenceBinding>[3];
+      let editedBinding: CronInferenceBinding | undefined;
+      if (rebindRuntime) {
+        // The store writes only this runtime onto the recorded account.
+        const rebind = await captureCronRebindRuntime(job, cfg, caller);
+        rebind.disposeInferenceAuthorization();
+        editedBinding = recorded ? { ...recorded, runtime: rebind.runtime } : undefined;
+      } else {
+        const edited = await captureCronUpdatedInferenceBinding(job, { payload }, cfg, caller);
+        edited?.disposeInferenceAuthorization();
+        editedBinding = edited?.inferenceBinding ?? undefined;
+      }
+      expect(editedBinding).toMatchObject({
+        provider: "openai",
+        profileId: subscriptionId,
+        source: "user",
+        runtime,
+      });
+      expect(job.inferenceBinding).toBe(recorded);
+
+      // The scheduled run asks for the runtime the edited binding records.
+      const { resolveEffectiveAgentRuntime } = await vi.importActual<
+        typeof import("../agents/thinking-runtime.js")
+      >("../agents/thinking-runtime.js");
+      h.resolveEffectiveAgentRuntimeMock.mockImplementation(resolveEffectiveAgentRuntime);
+      h.runEmbeddedAgentMock.mockImplementation(async (request: AgentRequest) => {
+        expect(request.authProfileBinding?.profileId).toBe(subscriptionId);
+        expect(request.agentHarnessRuntimeOverride).toBe(runtime);
+        request.userTurnTranscriptRecorder?.markBlocked();
+        return { payloads: [{ text: "scheduled reply" }], meta: { agentMeta: {} } };
+      });
+
+      const result = await runWithConfig(
+        cfg,
+        makeAuthJob({ payload, inferenceBinding: editedBinding }),
+      );
+
+      expect(result.status, result.error).toBe("ok");
+      expect(h.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+    },
+  );
 
   // Claude CLI forwards a stored Anthropic account the same way interactive chat does.
   const claudeCliConfig = async (): Promise<OpenClawConfig> => {

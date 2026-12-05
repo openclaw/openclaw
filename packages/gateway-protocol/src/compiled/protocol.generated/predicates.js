@@ -1182,7 +1182,7 @@ var External = [
     /(^mode$|^to$)/u,
     /(^mode$|^channel$|^threadId$|^accountId$|^bestEffort$|^failureDestination$|^to$)/u,
     /(^threadId$|^after$|^channel$|^to$|^cooldownMs$|^includeSkipped$|^mode$|^accountId$)/u,
-    /(^id$|^patch$|^expectedConfigRevision$)/u,
+    /(^id$|^patch$|^expectedConfigRevision$|^rebindRuntime$)/u,
     /(^ownerProfileId$|^name$|^displayName$|^agentId$|^sessionKey$|^description$|^enabled$|^deleteAfterRun$|^schedule$|^pacing$|^activeHours$|^idleOnly$|^cyberAccessProgram$|^trigger$|^sessionTarget$|^wakeMode$|^payload$|^delivery$|^failureAlert$|^state$)/u,
     /\S/u,
     /(^min$|^max$)/u,
@@ -1197,7 +1197,7 @@ var External = [
     /(^mode$|^to$)/u,
     /(^threadId$|^after$|^channel$|^to$|^cooldownMs$|^includeSkipped$|^mode$|^accountId$)/u,
     /(^nextRunAtMs$|^runningAtMs$|^lastRunAtMs$|^lastRunStatus$|^lastStatus$|^lastError$|^lastErrorReason$|^lastDurationMs$|^consecutiveErrors$|^consecutiveSkipped$|^lastDelivered$|^lastDeliveryStatus$|^lastDeliveryError$|^lastFailureNotificationDelivered$|^lastFailureNotificationDeliveryStatus$|^lastFailureNotificationDeliveryError$|^lastFailureAlertAtMs$|^lastTriggerEvalAtMs$|^triggerEvalCount$|^lastTriggerFireAtMs$|^triggerState$|^streamStatus$|^streamError$|^streamConsecutiveFailures$|^streamRestartExhausted$|^streamDroppedBatches$|^streamCoalescedBatches$|^streamLastStartedAtMs$|^streamLastExitAtMs$)/u,
-    /(^jobId$|^patch$|^expectedConfigRevision$)/u,
+    /(^jobId$|^patch$|^expectedConfigRevision$|^rebindRuntime$)/u,
     /(^id$|^expectedConfigRevision$)/u,
     /(^jobId$|^expectedConfigRevision$)/u,
     /(^id$|^mode$|^expectedProcessInstanceId$|^waitTimeoutMs$)/u,
@@ -11382,7 +11382,10 @@ var External = [
     check_1695(value.patch) &&
     (value.expectedConfigRevision === void 0 ||
       !("expectedConfigRevision" in value) ||
-      check_264(value.expectedConfigRevision)),
+      check_264(value.expectedConfigRevision)) &&
+    (value.rebindRuntime === void 0 ||
+      !("rebindRuntime" in value) ||
+      check_332(value.rebindRuntime)),
   check_1695 = (value) =>
     typeof value == "object" &&
     value !== null &&
@@ -11791,7 +11794,10 @@ var External = [
     check_1695(value.patch) &&
     (value.expectedConfigRevision === void 0 ||
       !("expectedConfigRevision" in value) ||
-      check_264(value.expectedConfigRevision)),
+      check_264(value.expectedConfigRevision)) &&
+    (value.rebindRuntime === void 0 ||
+      !("rebindRuntime" in value) ||
+      check_332(value.rebindRuntime)),
   check_1764 = (value) => check_1765(value),
   check_1765 = (value) => check_1766(value) || check_1767(value),
   check_1766 = (value) =>
