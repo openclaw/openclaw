@@ -22,11 +22,10 @@ DMs, original posts, likes, and follows are not supported.
 
 ## Setup
 
-The plugin is bundled with builds that include `extensions/x`. To add it to an
-OpenClaw 2026.9.8 installation from a local checkout:
+From the root of an OpenClaw checkout that includes `extensions/x`, install the bundled X plugin by ID:
 
 ```bash
-openclaw plugins install --link ./extensions/x
+pnpm openclaw plugins install x
 ```
 
 Use an X confidential OAuth2 application and authorize the bot account with
@@ -181,12 +180,18 @@ Runtime queue acknowledgments and steering refusal notices are posted without a
 model success tag. These notices report the actual admission decision; they do
 not declare that the agent's work succeeded.
 
+Replies delivered after a queued mention or helper completion use the same
+success-tag requirement. They are withheld if the author's access tier has
+changed. Withheld replies on these delivery paths are logged with
+`delivery=routed`; they do not send a failure-route notice.
+
 Without a failure route, withheld replies are discarded and logged as
 `reply withheld post=<id> reason=<failure|error|unclassified> route=none`. With
 `failureRoute`, OpenClaw sends a notice through the target channel's normal
 outbound delivery: the mention's post URL, the author's handle, and a redacted
-summary of at most 500 characters. Delivery is best-effort; a failed notice is
-logged with its result and never falls back to X.
+summary of at most 500 characters. The summary is text only. Mentions, attachment
+directives, reply tags, Markdown images, and local file links in it are not acted on. Delivery is
+best-effort; a failed notice is logged with its result and never falls back to X.
 
 ```json5
 {

@@ -81,6 +81,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
         runtime.nativeExecutionPolicy.source?.();
       },
       assertCurrentAsync: runtime.nativeExecutionPolicy.assertCurrent,
+      nativeExecutionPolicy: runtime.nativeExecutionPolicy.policy,
       authority: connection.authority,
       attemptClientFactory,
       callerOwnedAttemptClient,
@@ -108,7 +109,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       effectiveWorkspace,
       effectiveCwd,
       dynamicTools: toolBridge.specs,
-      askUserAvailable: toolBridge.availableTools.some((tool) => tool.name === "ask_user"),
+      askUserAvailable: toolBridge.callableTools.some((tool) => tool.name === "ask_user"),
       persistentWebSearchAllowed: toolState.persistentWebSearchAllowed,
       webSearchAllowed: toolState.webSearchAllowed,
       developerInstructions,

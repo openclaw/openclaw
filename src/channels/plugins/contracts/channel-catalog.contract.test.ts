@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { isAgentToolExecutionAvailable } from "../../../agents/agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../../agents/agent-tools.js";
 import { resolveRuntimeChannelPromptContext } from "../../../agents/runtime-capabilities.js";
 import { buildAgentSystemPrompt } from "../../../agents/system-prompt.js";
@@ -116,7 +117,10 @@ it.each([
         includePluginTools: false,
       },
     });
-    expect(tools.some((tool) => tool.name === "ask_user")).toBe(available);
+    // ask_user stays listed for the session; the inbound channel decides whether it can ask.
+    const askUser = tools.find((tool) => tool.name === "ask_user");
+    expect(askUser !== undefined).toBe(!deny);
+    expect(askUser !== undefined && isAgentToolExecutionAvailable(askUser)).toBe(available);
   },
 );
 it.each([{ capabilities: undefined }, { capabilities: ["inlineButtons"] }])(

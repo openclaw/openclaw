@@ -6,6 +6,7 @@ import {
   postgresIndexOrderingMigration,
   withLegacyPostgresIndexOrdering,
 } from "../infra/database-engine/postgres-index-ordering.js";
+import { postgresTranscriptSearchFunctionSql } from "../infra/database-engine/postgres-search-schema.js";
 import { VERSION } from "../version.js";
 import {
   AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION,
@@ -74,6 +75,7 @@ import {
 import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
   AGENT_STRICT_READER_FLOOR,
+  AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 
 export function withoutAgentPostgresArchiveUndo(schema: string): string {
@@ -84,6 +86,12 @@ export function withoutAgentPostgresArchiveUndo(schema: string): string {
 export function createAgentPostgresMigrations(
   agentPostgresSql: string,
 ): StoreSchema["postgresMigrations"] {
+  const transcriptTriggerSchema = {
+    postgres: agentPostgresSql,
+    postgresVectorDecoderVersion: 2,
+    postgresVectorSearchVersion: 2,
+    postgresTextSearchVersion: 2,
+  } as const;
   const agentPostgresV44Sql = withoutAgentPostgresArchiveUndo(agentPostgresSql);
   const agentPostgresV43Sql = withoutAgentPostgresMemberAccess(agentPostgresV44Sql);
   const agentPostgresV42Sql = withoutAgentPostgresPendingInputEndings(agentPostgresV43Sql);
@@ -406,14 +414,20 @@ export function createAgentPostgresMigrations(
         postgresVectorSearchVersion: 2,
         postgresTextSearchVersion: 2,
       },
-      schema: {
-        postgres: agentPostgresSql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
+      schema: transcriptTriggerSchema,
       sql: `ALTER TABLE session_nodes ADD COLUMN archive_undo_marker TEXT COLLATE "C";
         UPDATE schema_meta SET schema_version = ${AGENT_ARCHIVE_UNDO_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION,
+      minReader: AGENT_STRICT_READER_FLOOR,
+      fromSchema: transcriptTriggerSchema,
+      schema: transcriptTriggerSchema,
+      sql: `${postgresTranscriptSearchFunctionSql}
+        UPDATE schema_meta SET schema_version = ${AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION},
           app_version = '${VERSION.replaceAll("'", "''")}',
           updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
         WHERE meta_key = 'primary';`,

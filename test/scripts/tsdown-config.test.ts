@@ -176,7 +176,7 @@ it("keeps database-opening workers outside update migration attribution", async 
   }
 });
 
-it("keeps the standalone launcher bootstrap within its measured metadata-only boundary", async () => {
+it("keeps the standalone launcher bootstrap within its measured profile-and-state boundary", async () => {
   const selected = configs.find((config) =>
     hasWorkerEntry(config, "node-host-launcher-bootstrap", "src/node-host/launcher-bootstrap.ts"),
   );
@@ -215,11 +215,21 @@ it("keeps the standalone launcher bootstrap within its measured metadata-only bo
       modules.filter(
         (id) =>
           /^src\/(?:agents|gateway|tui|cron)\//u.test(id) ||
+          id === "src/cli/program/core-command-descriptors.ts" ||
+          id === "src/cli/program/subcli-command-metadata.ts" ||
           id === "src/cli/program/subcli-descriptors.ts",
       ),
     ).toEqual([]);
-    expect(modules).toContain("src/cli/program/subcli-command-metadata.ts");
-    // Corrected canonical output measured 60,979 bytes; allow a small metadata margin.
+    expect(modules).toEqual(
+      expect.arrayContaining([
+        "cli-root-options.mjs",
+        "src/cli/argv.ts",
+        "src/cli/profile.ts",
+        "src/config/state-dir.ts",
+        "src/infra/dotenv-global-core.ts",
+      ]),
+    );
+    // Keep profile and state selection within the existing standalone size budget.
     expect(
       fs.statSync(path.join(root, "node-host-launcher-bootstrap.js")).size,
     ).toBeLessThanOrEqual(64 * 1024);
@@ -275,11 +285,17 @@ const workerBuildTargets = [
   ],
   ["code-mode-node", "worker/code-mode-node.worker", "src/agents/code-mode-node.worker.ts"],
   [
+    "code-mode-quickjs",
+    "worker/code-mode-quickjs.worker",
+    "extensions/code-mode-quickjs/src/code-mode.worker.ts",
+  ],
+  [
     "file-tool-planning",
     "worker/file-tool-planning.worker",
     "src/worker/worker-deploy-file-tool-planning.ts",
   ],
   ["file-tool-read", "worker/file-tool-read.worker", "src/worker/worker-deploy-file-tool-read.ts"],
+  ["fs-safe-copy", "worker/fs-safe-copy.worker", "src/infra/fs-safe-copy.worker.ts"],
   [
     "gateway-state-owner-heartbeat",
     "worker/gateway-state-owner-heartbeat.worker",
@@ -1005,6 +1021,10 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
             .map((chunk) => [chunk.fileName, chunk] as const),
         ),
       );
+      // The updater counts every emitted chunk, even ones no repair imports.
+      for (const chunk of chunks.values()) {
+        expect(chunk.code, chunk.fileName).not.toContain("src/gateway/operator-session-run.ts");
+      }
       const queue = Object.keys(entries).map((entry) => `${entry}.js`);
       const visited = new Set<string>();
       const dependencies = JSON.parse(fs.readFileSync("package.json", "utf8")).dependencies;
@@ -1247,12 +1267,6 @@ console.log("relocated Bash parser works without native grammar package");
       fs.writeFileSync(path.join(installed, "package.json"), JSON.stringify({ type: "module" }));
       fs.renameSync(outDir, path.join(installed, "dist"));
       const require = createRequire(import.meta.url);
-      // Install only the entity decoder the highlighter keeps external.
-      fs.cpSync(
-        fs.realpathSync(path.resolve("node_modules/entities")),
-        path.join(installed, "node_modules/entities"),
-        { recursive: true },
-      );
       expect(fs.readFileSync(path.join(installed, "dist/highlight.js.LICENSE"))).toEqual(
         fs.readFileSync(
           path.join(path.dirname(require.resolve("highlight.js/package.json")), "LICENSE"),

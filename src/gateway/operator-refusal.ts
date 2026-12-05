@@ -70,6 +70,10 @@ const refusalCauses = {
     why: "The access of the person who started it has ended.",
     nextStep: "Ask them or a Gateway admin to restore that access, then start the task again.",
   },
+  "requester-source-unavailable": {
+    why: "The original requester's sign-in was not saved, so its permissions cannot be checked.",
+    nextStep: "Send a new message to start the task with your current permissions.",
+  },
   "invitation-ended": {
     why: "The invitation you joined this session with has ended.",
     nextStep: "Ask the session owner to invite you again.",
@@ -103,10 +107,10 @@ const refusalCauses = {
     why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
     nextStep: "Ask one of them in chat, or use the Automations page.",
   },
-  "automation-account-unrecorded": {
-    why: "It has no recorded inference account, so OpenClaw refused the selected credentials.",
+  "automation-account-missing": {
+    why: "Its pinned inference account no longer exists.",
     nextStep:
-      "Select an authorized stored account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or use a configured provider key. For eligible host-managed accounts, `openclaw doctor --fix` can record the account.",
+      "Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
   },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",
@@ -158,6 +162,14 @@ export class OperatorRefusalError extends Error {
     super(operatorRefusalText(refusal, options?.action), options);
     this.name = "OperatorRefusalError";
   }
+}
+
+/** A scheduled run stops once, before inference, when the job's own pinned account is gone. */
+export function refuseMissingCronPinnedAccount(cause: unknown): OperatorRefusalError {
+  return new OperatorRefusalError("automation-account-missing", {
+    action: "run this automation",
+    cause,
+  });
 }
 
 /** The model gets the person's sentence and is told not to retry, so it invents no other reason. */

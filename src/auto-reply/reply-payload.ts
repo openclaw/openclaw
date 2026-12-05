@@ -365,6 +365,10 @@ export type ReplyPayloadMetadata = {
   beforeAgentRunBlocked?: boolean;
   /** Payload preparation generated this provider error; it is not an authored answer. */
   terminalProviderError?: true;
+  /** Host-owned failure final, distinct from a tool warning or other error-shaped reply. */
+  runFailureReply?: true;
+  /** Exact dispatch whose reply hook changed this failure final's normalized text. */
+  rewrittenFailure?: { runId: string; originalText?: string };
   /** Model fallback uses observed failure facts, never the displayed wording. */
   providerFailure?: {
     reason: FailoverReason | null;

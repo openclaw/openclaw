@@ -8,6 +8,7 @@ import {
   publishedDriverSqliteTargets,
 } from "../../scripts/e2e/lib/upgrade-survivor/published-driver-sqlite.mjs";
 import {
+  assertPublishedDriverResidentVerification,
   publishedDriverFixtureVersion,
   readPublishedDriverConfigBackup,
   withPublishedDriverUpdate,
@@ -17,6 +18,25 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeTarball } from "./prepublish-plugin-registry.fixture.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("requires durable resident verification of the exact candidate build", () => {
+  const build = { version: "2026.12.2", buildId: "candidate-build" };
+  const verification = {
+    booted: true,
+    serviceRunning: true,
+    coreReady: true,
+    versionMatch: true,
+    runningVersion: build.version,
+    runningBuildId: build.buildId,
+  };
+  expect(() => assertPublishedDriverResidentVerification(verification, build)).not.toThrow();
+  expect(() =>
+    assertPublishedDriverResidentVerification(
+      { ...verification, runningBuildId: "old-build" },
+      build,
+    ),
+  ).toThrow("candidate serving build");
+});
 
 it.each([
   ["2026.10.33", "2026.9.37", "2026.10.33"],

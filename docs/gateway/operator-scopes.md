@@ -71,10 +71,9 @@ the connection must hold `operator.admin`. The deployment-level
 The **Owner** field under **Agent** shows the human responsible for an automation.
 Its current human owner or an administrator can select another existing profile.
 Transferring ownership pauses the automation, cancels any active occurrence, and
-retires captured credentials and operator authority; it does not lend the previous
-owner's account to the recipient.
-The recipient must select an available inference account or recapture runtime
-authority before resuming model execution.
+retires captured operator authority. Model execution uses the owning agent's
+normal credentials or the automation's explicit `model@profile` pin.
+The recipient must recapture runtime authority when required before resuming model execution.
 Existing jobs inherit a human owner from trusted creator provenance when available.
 Jobs without that provenance remain administrator-managed.
 
@@ -485,8 +484,11 @@ list is empty. With neither field set, the defaults are:
 `read`, `write`, `edit`, `apply_patch`, `ls`, `exec`, `process`, `sessions_spawn`,
 `sessions_yield`, `session_project`, `github_publish`, `skills_search`, `skills_read`, `web_search`,
 `web_fetch`, `tool_search`, `tool_describe`, `dispatch_action`, `view_image`, and
-`progress_card`. `invitedTools: []` permits no tools; `invitedAlsoAllow: []` keeps
-the defaults.
+`progress_card`. A participant who already has automation access can also find and
+edit their own automations. Explicitly allowing `automations` also lets them create
+jobs within the invitation’s permissions. Sharing a conversation does not grant access
+to another participant’s automations.
+`invitedTools: []` permits no tools; `invitedAlsoAllow: []` keeps the defaults.
 
 For example, replace a role's participant tools with file reads and discovery:
 
@@ -706,6 +708,8 @@ per-member migration marker prevents later starts or admissions from restoring a
 cleared assignment. Removing and inviting a member again assigns the new invite's
 role. Role changes immediately disconnect the person's connections, including
 tunnels, and revoke their active runs, queued input, child runs, and resumed runs.
+Approving a profile's first membership does the same when the newly enforced role
+reduces its access, even if the saved role name is unchanged.
 An individual request already admitted may finish, including a pending history
 or file read. An open history stream can receive later canonical messages, and a
 previously issued connection-bound file ticket may start a later HTTP read within
@@ -891,6 +895,23 @@ not establish which model a native runtime actually uses. Isolated prompt-only
 completions keep their separate exact-route contract and bind the selected model
 through completion and cleanup.
 
+Talk sessions (`talk.client.create`, and `talk.session.create` in realtime or
+streaming transcription mode) check the realtime voice or transcription model
+the same way when the session starts, whether the request, Talk configuration,
+or the provider default chose it. A denied model is refused with the role
+refusal before any provider session is opened; the Gateway does not substitute
+another model. The `image_generate`, `video_generate`, and `music_generate` tools
+refuse a requested model the role denies, and skip denied models in the
+configured generation chain; a chain with no permitted model is refused.
+
+A policy without `allow` follows the configured models of each kind, minus
+`deny`: the source agent's text models, and the configured Talk voice and
+transcription models, generation chains, and image and PDF models. A model the
+request names (the tool's `model` argument, or a Talk `provider` or `model`
+parameter) must be one of the source agent's text models and not denied. With
+`allow`, every model, configured or requested, must match `allow`, for example
+`openai/gpt-realtime-*` or `openai/gpt-image-*`.
+
 Progress narration uses the turn's role: execution skips utility models the role
 refuses, and a role that refuses every utility model gets no narration. Session
 observer digests use the session owner's role, resolved once when a run's
@@ -957,6 +978,11 @@ The Gateway records the authenticated creator and their sandbox requirement
 together before a new session first runs, including chat, the OpenAI-compatible
 HTTP endpoints, Talk, recovery, forks, checkpoint branches, cron, outbound
 messages, and spawned children.
+Voice Call keeps the requirement of whoever placed a call (the `voicecall.initiate`
+or `voicecall.start` caller, or the session that used the `voice_call` tool) on
+the call and its callbacks. A required call's turns run in a session created with
+that requirement; a call routed to an existing session without it, or to a
+non-agent key such as `global`, does not start a turn.
 Delegated child work inherits a required parent's original creator and sandbox
 policy, even after role changes. Recovery and branching requested by another
 person use that person's own role rather than the source session's policy.
@@ -969,11 +995,15 @@ overwrites emit a `session-sqlite` warning. Inspect them with
 whose creator does not require sandboxing retain their existing behavior.
 
 Session-run admission rejects a target lacking the required sandbox stamp, even
-when the requester is explicitly invited. For a required session's exec and file
-tools, an unavailable sandbox backend or failed provisioning is an error, not a
-fallback to the Gateway or a node. `/elevated`, `exec` host overrides, and
-configured host targets do not bypass that exec-tool policy. This is not a
-restriction on every execution path available to the role.
+when the requester is explicitly invited. A `wake` without `sessionKey` is
+admitted as a run in the agent's main session. For a required session's exec and
+file tools, an unavailable sandbox backend or failed provisioning is an error,
+not a fallback to the Gateway or a node. `/elevated`, `exec` host overrides, and
+configured host targets do not bypass that exec-tool policy. Direct messages and
+side questions keep the session's requirement when their sandbox mode is
+classified under a per-sender key, the chat bash command (`!`, `/bash`) runs in
+the session's sandbox, and automation scripts of a child of a required session do not run.
+This is not a restriction on every execution path available to the role.
 
 By default, the agent's managed GitHub identity is not injected into sandboxed
 execution: `GH_CONFIG_DIR` is absent, and `GH_TOKEN` and `GITHUB_TOKEN` are blanked.

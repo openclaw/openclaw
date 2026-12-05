@@ -6,7 +6,7 @@ import {
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
-import type { WorkerProfile, WorkerSshEndpoint } from "../../plugins/capability-provider.types.js";
+import type { WorkerSshEndpoint } from "../../plugins/capability-provider.types.js";
 import { requireWorkerResourceReceipt } from "../../plugins/worker-resource-receipt.js";
 import { requireWorkerEnvironmentRetention } from "../../plugins/worker-retention.js";
 import type {
@@ -25,14 +25,16 @@ import type {
 import { readWorkerEnvironmentPreparation } from "./prepared-environment-store.js";
 import { readWorkerEnvironmentSessionAttachments } from "./session-attachment-store.js";
 import { parseWorkerEnvironmentState } from "./state.js";
+import { unreadableWorkerEnvironmentMessage } from "./store-errors.js";
 import {
   assertShape,
+  assertWorkerProfileSnapshot,
   normalizeAttachedSessionIds,
   normalizeBootstrapReceipt,
   normalizeCredentialHash,
   normalizeWorkerSshEndpoint,
 } from "./store-validation.js";
-import type { WorkerEnvironmentFacts } from "./store.types.js";
+import type { WorkerEnvironmentFacts, WorkerEnvironmentRowResult } from "./store.types.js";
 type WorkerDb = Pick<
   StateDatabase,
   | "device_pair_setup_completions"
@@ -99,12 +101,13 @@ export function decodeWorkerEnvironmentRow(
   row: Row,
   fallbackPorts: readonly number[],
 ): WorkerEnvironmentRecord {
+  const profileSnapshot: unknown = JSON.parse(row.profile_snapshot_json);
+  assertWorkerProfileSnapshot(profileSnapshot);
   const record = {
     environmentId: row.environment_id,
     providerId: row.provider_id,
     profileId: row.profile_id,
-    // SAFETY: this store writes profile_snapshot_json from its typed profile snapshot.
-    profileSnapshot: JSON.parse(row.profile_snapshot_json) as WorkerProfile,
+    profileSnapshot,
     preparation: readWorkerEnvironmentPreparation(row),
     provisionOperationId: row.provision_operation_id,
     ...(row.provision_source_json === null
@@ -188,7 +191,7 @@ function environmentRows(db: EngineConnection) {
     .orderBy("worker_environments.environment_id")
     .orderBy("ports.position");
 }
-function recordsFromRows(rows: readonly RowWithFallbackPort[]): WorkerEnvironmentRecord[] {
+function recordsFromRows(rows: readonly RowWithFallbackPort[]): WorkerEnvironmentRowResult[] {
   const groups = new Map<string, { row: Row; ports: number[] }>();
   for (const row of rows) {
     const group = groups.get(row.environment_id) ?? { row, ports: new Array<number>() };
@@ -197,14 +200,35 @@ function recordsFromRows(rows: readonly RowWithFallbackPort[]): WorkerEnvironmen
     }
     groups.set(row.environment_id, group);
   }
-  return Array.from(groups.values(), ({ row, ports }) => decodeWorkerEnvironmentRow(row, ports));
+  return Array.from(groups.values(), ({ row, ports }) => {
+    try {
+      return { kind: "readable", record: decodeWorkerEnvironmentRow(row, ports) };
+    } catch (error) {
+      return {
+        kind: "unreadable",
+        environmentId: row.environment_id,
+        // Decoder exceptions can contain stored JSON. Keep those bytes out of diagnostics.
+        reason:
+          error instanceof SyntaxError
+            ? "Saved environment JSON is malformed."
+            : "Saved environment fields are invalid.",
+      };
+    }
+  });
+}
+function requireReadableEnvironment(result: WorkerEnvironmentRowResult): WorkerEnvironmentRecord {
+  if (result.kind === "unreadable") {
+    throw new Error(unreadableWorkerEnvironmentMessage(result));
+  }
+  return result.record;
 }
 export function findWorkerEnvironment(db: EngineConnection, environmentId: string) {
   const rows = executeSqliteQuerySync(
     db,
     environmentRows(db).where("worker_environments.environment_id", "=", environmentId),
   ).rows;
-  return recordsFromRows(rows)[0];
+  const result = recordsFromRows(rows)[0];
+  return result && requireReadableEnvironment(result);
 }
 export function findCredential(db: EngineConnection, environmentId: string) {
   const row = executeSqliteQueryTakeFirstSync(
@@ -223,8 +247,20 @@ export function getRequiredWorkerEnvironment(db: EngineConnection, environmentId
   }
   return record;
 }
+export function readWorkerEnvironmentRows(db: EngineConnection, ids?: readonly string[]) {
+  return recordsFromRows(
+    ids?.length === 0
+      ? []
+      : executeSqliteQuerySync(
+          db,
+          ids
+            ? environmentRows(db).where("worker_environments.environment_id", "in", ids)
+            : environmentRows(db),
+        ).rows,
+  );
+}
 export function listRows(db: EngineConnection): WorkerEnvironmentRecord[] {
-  return recordsFromRows(executeSqliteQuerySync(db, environmentRows(db)).rows);
+  return readWorkerEnvironmentRows(db).map(requireReadableEnvironment);
 }
 
 /** Prepared inside the owning transaction; absent rows are explicit deletion facts. */
@@ -232,12 +268,9 @@ export function readWorkerEnvironmentFacts(
   db: EngineConnection,
   ids?: readonly string[],
 ): WorkerEnvironmentFacts {
-  const environments = ids
-    ? ids.flatMap((id) => {
-        const row = findWorkerEnvironment(db, id);
-        return row ? [row] : [];
-      })
-    : listRows(db);
+  const results = readWorkerEnvironmentRows(db, ids);
+  const environments = results.flatMap((row) => (row.kind === "readable" ? [row.record] : []));
+  const unreadable = results.filter((row) => row.kind === "unreadable");
   const credentialQuery = queryWorkerEnvironmentStore(db)
     .selectFrom("worker_environment_credentials")
     .selectAll();
@@ -250,8 +283,13 @@ export function readWorkerEnvironmentFacts(
         ).rows.map(credentialFromRow);
   const attachments = readWorkerEnvironmentSessionAttachments(db, ids);
   return {
-    ids: ids ? [...ids] : environments.map((row) => row.environmentId),
+    ids: ids
+      ? [...ids]
+      : results.map((row) =>
+          row.kind === "readable" ? row.record.environmentId : row.environmentId,
+        ),
     environments,
+    ...(unreadable.length ? { unreadable } : {}),
     credentials,
     attachments,
   };

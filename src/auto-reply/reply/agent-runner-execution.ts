@@ -21,7 +21,6 @@ import { prepareChildSessionPublication } from "../../channels/message-access/ch
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { prepareCronRunInference, type CronRunInference } from "../../cron/run-inference.js";
 import type { CronWorkspaceLease } from "../../cron/run-workspace.js";
 import { logVerbose } from "../../globals.js";
 import {
@@ -95,7 +94,6 @@ async function executeAgentTurnInternalLoop(
   deferredLifecycle: DeferredEmbeddedRunLifecycleManager,
   compaction: AgentTurnCompaction,
   scheduledMessageActionTurnCapability?: string,
-  scheduledInference?: CronRunInference,
 ): Promise<AgentTurnInternalResult> {
   let params = inputParams;
   // Direct delivery receipts retain settlement facts across fallback candidates.
@@ -406,7 +404,6 @@ async function executeAgentTurnInternalLoop(
       const cycleParams: AgentFallbackCycleParams = {
         preparedRunAdmission,
         scheduledMessageActionTurnCapability,
-        scheduledInference,
         turn: params,
         effectiveRun,
         runtimeConfig,
@@ -609,7 +606,6 @@ async function executeAgentTurnOutcome(
     const internal = await withAgentRunLifecycleGeneration(lifecycleGeneration, async () => {
       try {
         const execution = await prepareReplyTurnExecution(executionParams, runId);
-        let scheduledInference: CronRunInference | undefined;
         let workspaceLease: CronWorkspaceLease | undefined;
         try {
           execution.preparedRunAdmission.assertSourceCurrent();
@@ -631,16 +627,6 @@ async function executeAgentTurnOutcome(
             run.workspaceDir = workspace.workspaceDir;
             run.cwd = workspace.cwd;
           }
-          const scheduledJob = run.scheduledAutomation?.job;
-          const binding = scheduledJob?.inferenceBinding;
-          if (scheduledJob && binding) {
-            scheduledInference = await prepareCronRunInference({
-              job: scheduledJob,
-              binding,
-              cfg: selectLiveRuntimeConfig(executionParams.followupRun.run.config),
-              agentDir: executionParams.followupRun.run.agentDir,
-            });
-          }
           execution.preparedRunAdmission.assertSourceCurrent();
           return await executeAgentTurnInternalLoop(
             executionParams,
@@ -652,17 +638,12 @@ async function executeAgentTurnOutcome(
             execution.deferredLifecycle,
             compaction,
             execution.scheduledMessageActionTurnCapability,
-            scheduledInference,
           );
         } finally {
           try {
             await execution.close();
           } finally {
-            try {
-              scheduledInference?.dispose();
-            } finally {
-              await workspaceLease?.release();
-            }
+            await workspaceLease?.release();
           }
         }
       } finally {

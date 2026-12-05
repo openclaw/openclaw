@@ -6,6 +6,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as gitCommands from "../infra/git-exec.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { linkCanonicalUserProfileEmail } from "../state/user-profile-writes.js";
 import {
@@ -519,11 +520,44 @@ describe("imported PR source refresh", () => {
       expect(await readiness()).toMatchObject({
         baseRefresh: { status: "interrupted", baseCommit },
       });
-      expect(await refresh()).toMatchObject({
+      const conflicts = {
         status: "conflicts",
         baseCommit,
         conflictPaths: ["artifact.txt"],
-      });
+      };
+      const response = createDeferredCore<unknown>();
+      const releaseResponse = createDeferredCore();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const outcome = f
+        .invoke({ action: "refresh_base", pullRequestUrl: undefined }, f.sandbox, undefined, {
+          beforeResponse: async (result) => {
+            response.resolve(result);
+            await releaseResponse.promise;
+          },
+        })
+        .catch((error: unknown) => error);
+      try {
+        // Hold delivery after the Gateway has recorded the result, then expire the real tool wait.
+        expect(await Promise.race([response.promise, outcome])).toMatchObject(conflicts);
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(await outcome).toMatchObject({
+          name: "GatewayProtocolRequestTimeoutError",
+          method: "sessions.github.action",
+          timeoutMs: 600_000,
+          requestSent: true,
+        });
+      } finally {
+        releaseResponse.resolve();
+        vi.useRealTimers();
+        await outcome;
+      }
+      const conflictedFile = path.join(f.projection, "artifact.txt");
+      const conflictedContents = await fs.readFile(conflictedFile, "utf8");
+      expect(conflictedContents).toContain("<<<<<<<");
+      const commandsBeforeReadiness = mocks.runCommand.mock.calls.length;
+      expect(await readiness()).toMatchObject({ baseRefresh: conflicts });
+      expect(mocks.runCommand.mock.calls).toHaveLength(commandsBeforeReadiness);
+      expect(await fs.readFile(conflictedFile, "utf8")).toBe(conflictedContents);
       await upstreamGit("checkout", f.pr.base.ref);
       await fs.writeFile(path.join(f.upstream, "later-target.txt"), "advanced during conflict\n");
       await upstreamGit("add", "later-target.txt");

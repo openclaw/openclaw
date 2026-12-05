@@ -20,7 +20,11 @@ let recordLineSentMessages: typeof import("./outbound-message-log.js").recordLin
 
 beforeEach(async () => {
   const { setLineRuntime } = await import("./runtime.js");
-  setLineRuntime(createPluginRuntimeMock());
+  setLineRuntime(
+    createPluginRuntimeMock({
+      channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+    }),
+  );
 });
 
 beforeAll(async () => {
@@ -181,7 +185,6 @@ describe("LINE admission facts on the dispatched turn", () => {
         async () => {},
       );
       await handleLineWebhookEvents([event], {
-        buildContext: buildChannelInboundEventContext,
         cfg,
         account,
         runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },

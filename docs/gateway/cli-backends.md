@@ -14,6 +14,10 @@ OpenClaw can run agent turns through a local AI CLI, such as Claude Code or Gemi
 - Sessions are supported, so follow-up turns stay coherent. During a Claude CLI session turn, the context meter updates when the parent model call reports usage. It does not count a subagent’s context or use the whole turn’s billing total. Backends that report usage only at the end do not show a new measurement mid-turn.
 - Images pass through if the CLI accepts image paths.
 
+If Claude continues a turn after a background task finishes, the saved turn usage
+includes both the original query and the continuation. The context meter still
+shows the latest parent call, not the sum.
+
 With Claude CLI, a successful `sessions_yield` closes the current subprocess after
 its tool result is consumed and suppresses later reply text. A confirmed final
 `message` reply to the current conversation ends the turn the same way, so the chat
@@ -661,7 +665,7 @@ imageMode: "repeat"
 
 For path-based input, OpenClaw writes base64 images to temp files. If `imageArg` is set, those paths are passed as CLI args. If not, OpenClaw appends the file paths to the prompt (path injection), which works for CLIs that auto-load local files from plain paths.
 
-On the Gateway host, a Claude CLI fork can receive up to eight saved requester images as native image blocks, with or without a caption. The child’s own images take priority. Requester images that do not fit are omitted; file paths mentioned in history are not reopened.
+On the Gateway host, a Claude CLI fork can receive up to eight saved requester images as native image blocks, with or without a caption. If the child starts without a compatible native checkpoint, its first turn can still receive images from the spawning message and from steering the parent accepted during that turn. If it delegates again during that turn, the next child can receive the images the first child actually received. The child’s own images take priority. Requester images that do not fit are omitted; file paths mentioned in history are not reopened.
 
 Images come from the current turn's attachments and explicit image references, including reply-to media supplied by the channel. Image paths in injected conversation history or runtime context do not become new attachments on later text-only turns. Starting a new session with `/new` still clears the native conversation binding.
 

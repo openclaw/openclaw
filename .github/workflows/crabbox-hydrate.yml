@@ -50,6 +50,15 @@ jobs:
         shell: bash
         run: bash .github/actions/setup-node-env/ensure-git.sh
 
+      - &crabbox_prepare_unzip_step
+        name: Prepare unzip for pinned Bun
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null; then
+            sudo apt-get update --allow-releaseinfo-change-label
+            sudo apt-get install -y --no-install-recommends unzip
+          fi
+
       - name: Setup Node.js
         shell: bash
         run: |
@@ -703,6 +712,7 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
 
+      - *crabbox_prepare_unzip_step
       - *crabbox_retire_dependency_link_step
 
       - name: Setup Node environment

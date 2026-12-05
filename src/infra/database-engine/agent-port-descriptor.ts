@@ -214,11 +214,12 @@ export async function loadAgentPortDescriptor(
     // Schema 43 adds pending-input endings and reserved provenance columns.
     // Schema 44 adds optional member access levels.
     // Schema 45 adds the private session-node archive undo marker.
+    // Schema 46 replaces only the built-in transcript search function.
     // Pin the remaining shared layout so future DDL gets its own descriptor.
     if (
       backup ||
-      OPENCLAW_AGENT_SCHEMA_VERSION !== 45 ||
-      ![27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44].includes(
+      OPENCLAW_AGENT_SCHEMA_VERSION !== 46 ||
+      ![27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45].includes(
         sourceVersion,
       )
     ) {
@@ -344,6 +345,7 @@ export async function loadAgentPortDescriptor(
         1,
         1,
         sourceVersion >= AGENT_TEXT_SEARCH_SCHEMA_VERSION ? 2 : 1,
+        sourceVersion,
       ),
     postgresSourcePostData: agentSourceSearchPostData,
     postgresDerivedTables: ["session_transcript_fts"],

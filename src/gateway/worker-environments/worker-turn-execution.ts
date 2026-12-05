@@ -4,11 +4,14 @@ import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "../../../packages/gat
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
+import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.async.js";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { gateEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { admitEmbeddedContextEngine } from "../../agents/embedded-agent-runner/run/context-engine-admission.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
+import { listsFixedToolSet } from "../../agents/tool-search-config.js";
 import { createSkillLibraryTool } from "../../agents/tools/skill-library-tool.js";
 import { registerAgentRunDelegatedAuthorityClosedHandler } from "../../infra/agent-run-registry.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
@@ -314,6 +317,8 @@ export async function executeWorkerTurn(
         defaultTarget: "personal" as const,
       };
       const skillLibrary = skillLibraryAuthoring && createSkillLibraryTool(skillLibraryAuthoring);
+      // Launch authority covers the tools this turn may call, not every listed definition.
+      let callableToolNames: ReadonlySet<string> = new Set();
       toolRuntime = createWorkerGatewayToolRuntime({
         assertCurrent: assertToolSurfaceCurrent,
         signal,
@@ -374,8 +379,11 @@ export async function executeWorkerTurn(
                   additionalInheritedToolNamesRef.length = 0;
                   return [];
                 }
+                // A session lists one tool set; the turn allowlist refuses calls instead.
                 return filterWorkerPlacementTools(
-                  applyEmbeddedAttemptToolsAllow(prepared, turn.toolsAllow),
+                  listsFixedToolSet(turn.sandboxSessionKey ?? placement.sessionKey)
+                    ? gateEmbeddedAttemptToolsAllow(prepared, turn.toolsAllow)
+                    : applyEmbeddedAttemptToolsAllow(prepared, turn.toolsAllow),
                   new Set(placementTools.map((tool) => tool.name)),
                   launchToolNames,
                 );
@@ -386,6 +394,18 @@ export async function executeWorkerTurn(
             throw new Error("Gateway tool surface is unavailable");
           }
           assertToolSurfaceCurrent();
+          const retained = retainWorkerTurnTools(tools, {
+            localMcpNodeId:
+              capabilityProfile.policy.requesterPolicySource === "completion-handoff"
+                ? undefined
+                : localMcpNodeId,
+            config: turn.config,
+            agentId: placement.agentId,
+            runPrepared,
+          });
+          callableToolNames = new Set(
+            retained.filter(isAgentToolExecutionAvailable).map((tool) => tool.name),
+          );
           return {
             policy: toolPolicy,
             presentation,
@@ -393,15 +413,7 @@ export async function executeWorkerTurn(
               additionalInheritedToolNamesRef.map((name) => ({ name })),
               turn.toolsAllow,
             ).map((tool) => tool.name),
-            tools: retainWorkerTurnTools(tools, {
-              localMcpNodeId:
-                capabilityProfile.policy.requesterPolicySource === "completion-handoff"
-                  ? undefined
-                  : localMcpNodeId,
-              config: turn.config,
-              agentId: placement.agentId,
-              runPrepared,
-            }),
+            tools: retained,
           };
         },
       });
@@ -461,9 +473,15 @@ export async function executeWorkerTurn(
       };
       const promptContext = await runPrepared(() => prepareWorkerTurnPrompt(promptPreparation));
       using mcpQuestions = new DisposableStack();
+      // Prompt hooks may refuse more tools after construction; launch only what stays callable.
+      const launchRuntime = toolRuntime;
+      const launchCallableNames = new Set(
+        [...callableToolNames].filter((name) => launchRuntime.isToolCallable(name)),
+      );
       const { allowedToolNames, issueAuthority, bindAuthority } = await prepareWorkerLaunchTools({
         ...turnOwner,
         surface,
+        callableToolNames: launchCallableNames,
         localMcpNodeId,
         exec,
         memoryBoundary: params.environments.resolveExecMemoryBoundary?.(placement.environmentId),

@@ -284,6 +284,9 @@ internal class WearSendAttemptTracker(
 internal val WearProxyException.definitelyRejectedSend: Boolean
   get() = code == "invalid_request" || code == "INVALID_REQUEST" || code == "gateway_changed"
 
+internal val WearProxyException.cancelledInput: Boolean
+  get() = code == "chat-input-cancelled"
+
 internal class WearGatewayRepository(
   private val requester: WearRpcRequester,
 ) {

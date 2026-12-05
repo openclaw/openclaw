@@ -34,8 +34,8 @@ const modifiableNamedKeys = new Map<string, string>([
   ["down", `${ESC}[B`],
   ["right", `${ESC}[C`],
   ["left", `${ESC}[D`],
-  ["home", `${ESC}[1~`],
-  ["end", `${ESC}[4~`],
+  ["home", `${ESC}[H`],
+  ["end", `${ESC}[F`],
   ["pageup", `${ESC}[5~`],
   ["pgup", `${ESC}[5~`],
   ["ppage", `${ESC}[5~`],
@@ -120,6 +120,7 @@ export function hasCursorModeSensitiveKeys(request: KeyEncodingRequest): boolean
 export function encodeKeySequence(
   request: KeyEncodingRequest,
   cursorKeyMode?: "normal" | "application",
+  terminalName?: string,
 ): KeyEncodingResult {
   const warnings: string[] = [];
   const hexBytes: number[] = [];
@@ -132,7 +133,7 @@ export function encodeKeySequence(
     hexBytes.push(byte);
   }
   const keys = request.keys
-    ?.map((token) => encodeKeyToken(token, warnings, cursorKeyMode))
+    ?.map((token) => encodeKeyToken(token, warnings, cursorKeyMode, terminalName))
     .join("");
   // Hex values are already bytes; only text fragments pass through UTF-8 encoding.
   const data = Buffer.concat([
@@ -154,6 +155,7 @@ function encodeKeyToken(
   raw: string,
   warnings: string[],
   cursorKeyMode?: "normal" | "application",
+  terminalName?: string,
 ): string {
   const token = raw.trim();
   if (!token) {
@@ -176,12 +178,15 @@ function encodeKeyToken(
   }
 
   // DECCKM only changes unmodified cursor keys; modified keys use xterm modifier scheme.
-  if (
-    modifiableNamedKeys.has(baseLower) &&
-    cursorKeyMode === "application" &&
-    !hasAnyModifier(parsed.mods)
-  ) {
-    const ss3Seq = DECCKM_SS3_KEYS[baseLower];
+  if (modifiableNamedKeys.has(baseLower) && !hasAnyModifier(parsed.mods)) {
+    // Screen advertises the same Home/End keys in both cursor modes.
+    if (
+      (baseLower === "home" || baseLower === "end") &&
+      /^screen(?:[.-]|$)/.test(terminalName ?? "")
+    ) {
+      return baseLower === "home" ? `${ESC}[1~` : `${ESC}[4~`;
+    }
+    const ss3Seq = cursorKeyMode === "application" && DECCKM_SS3_KEYS[baseLower];
     if (ss3Seq) {
       return ss3Seq;
     }
@@ -190,10 +195,8 @@ function encodeKeyToken(
   const baseSeq = namedKeyMap.get(baseLower);
   if (baseSeq) {
     if (modifiableNamedKeys.has(baseLower) && hasAnyModifier(parsed.mods)) {
-      // Modified cursor keys use the cursor final (including H/F) in every mode.
-      const seq = DECCKM_SS3_KEYS[baseLower] ?? baseSeq;
-      const parameter = seq.slice(2, -1) || "1";
-      return `${ESC}[${parameter};${xtermModifier(parsed.mods)}${seq.at(-1)}`;
+      const parameter = baseSeq.slice(2, -1) || "1";
+      return `${ESC}[${parameter};${xtermModifier(parsed.mods)}${baseSeq.at(-1)}`;
     }
     return applyCharModifiers(baseSeq, parsed.mods);
   }

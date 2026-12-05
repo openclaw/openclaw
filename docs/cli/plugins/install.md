@@ -124,7 +124,8 @@ plugin API or OpenClaw version and asks you to upgrade or choose an explicit
 compatible plugin version.
 Fresh beta-channel installs with bare/default or `@latest` intent target the
 installed core's exact beta version for eligible official npm and trusted
-official ClawHub plugins. If the core is not a beta release, they target `@beta`.
+official ClawHub plugins. If the core is not a beta release, they target the newer
+of the package's `beta` and `latest` releases.
 The selected release must exist in a declared source; pass an explicit version
 to choose another release. Doctor, onboarding, and plugin-update recovery paths
 can fall back to the recorded or default selector with a visible warning.
@@ -228,7 +229,7 @@ Community ClawHub installs check the selected release's trust record before down
 
 `plugins install` is also the install surface for hook packs that expose `openclaw.hooks` in `package.json`. Use `openclaw hooks` for filtered hook visibility and per-hook enablement, not package installation.
 
-Npm specs are **registry-only** (package name plus optional **exact version** or **dist-tag**). Git/URL/file specs and semver ranges are rejected. Dependency installs run in one managed npm project per plugin with `--ignore-scripts` for safety, even when your shell has global npm install settings. Managed plugin npm projects inherit the npm-compatible parts of OpenClaw's dependency overrides. pnpm parent-child selectors are skipped; npm aliases remain unless the installed npm version rejects them.
+Npm specs are **registry-only** (package name plus optional **exact version** or **dist-tag**). Git/URL/file specs and semver ranges are rejected. Dependency installs run in one managed npm project per plugin with `--ignore-scripts` for safety, even when your shell has global npm install settings. Registry lookups and installs use OpenClaw-owned directories. Configure your registry through user or global npm settings, or through environment variables. A project `.npmrc` in the directory where you run the command isn't used. Managed plugin npm projects inherit the npm-compatible parts of OpenClaw's dependency overrides. pnpm parent-child selectors are skipped; npm aliases remain unless the installed npm version rejects them.
 
 Use `npm:<package>` for npm resolution. Package specs without a source prefix
 default to ClawHub. Bare plugin ids without a version or tag can select a bundled
@@ -247,6 +248,9 @@ for example `npm:@scope/diffs`.
 ### Git repositories
 
 Use `git:<repo>` to install directly from a git repository. Supported forms: `git:github.com/owner/repo`, `git:owner/repo`, full `https://`, `ssh://`, `git://`, `file://`, and `git@host:owner/repo.git` clone URLs. Add `@<ref>` or `#<ref>` to check out a branch, tag, or commit before install.
+
+For a local checkout, run `openclaw plugins install git:./my-plugin --force` from its parent directory. Use `git:../my-plugin` from a sibling directory.
+In `git:./checkouts/@acme/demo@v1`, `@acme` is a directory and `v1` is the ref. Omit `@v1` to install the default branch.
 
 Git installs clone into a temporary directory, check out the requested ref when present, then use the normal plugin directory installer, so manifest validation, operator install policy, package-manager install work, and install records behave like npm installs. Recorded git installs include the source URL/ref plus the resolved commit so `openclaw plugins update` can re-resolve the source later.
 
@@ -312,6 +316,11 @@ listing and operations on uniquely named plugins remain available.
 </Tabs>
 
 ### Local paths and bundle formats
+
+The `clawhub:`, `npm:`, `npm-pack:`, and `git:` prefixes select their named
+source. To install a local directory or archive whose name starts with one of
+these prefixes, use an explicit path such as `./npm:my-plugin` or
+`file:./npm:my-plugin`.
 
 For local paths and archives, OpenClaw auto-detects:
 

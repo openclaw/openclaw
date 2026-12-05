@@ -359,6 +359,31 @@ it.each([" ", "="])("rejects shell startup options with %j separators", async (s
   }
 });
 
+it.each(["-norc", "-noediting"])("matches the script Bash runs after %s", async (option) => {
+  if (process.platform === "win32") {
+    return;
+  }
+  const f = scriptFixture();
+  f.write("scripts/other.sh", "echo blocked\n");
+  await f.expectAllowed(`bash ${option} scripts/save_crystal.sh`, [{ pattern: f.script }], true);
+  await f.expectAllowed(
+    `bash ${option} scripts/other.sh scripts/save_crystal.sh`,
+    [{ pattern: f.script }],
+    false,
+  );
+});
+
+it.each(["-rcfile", "-init-file"])("does not persist a Bash %s startup script", async (option) => {
+  if (process.platform === "win32") {
+    return;
+  }
+  const f = scriptFixture();
+  f.write("scripts/evilrc", "echo blocked\n");
+  const command = `bash ${option} scripts/evilrc scripts/save_crystal.sh`;
+  expect((await f.persist(command)).persisted).toStrictEqual([]);
+  await f.expectAllowed(command, [{ pattern: f.script }], false);
+});
+
 it("rejects startup shell inline payloads for persistence and inline-chain fallback", async () => {
   if (process.platform === "win32") {
     return;

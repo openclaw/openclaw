@@ -18,8 +18,8 @@ export type CronAddOptions = {
   pluginCommandSourceDigest?: string;
   operatorSource?: NonNullable<CronStoredJob["operatorSource"]>["source"];
   operatorSourceExecutionRevision?: string;
-  /** Null authorizes a native CLI account transition on explicit updates only. */
-  inferenceBinding?: CronStoredJob["inferenceBinding"] | null;
+  /** Null removes an inference account that an older release recorded; updates only. */
+  inferenceBinding?: null;
   sourceConversation?: CronStoredJob["sourceConversation"];
   /** Logical sandbox target captured from the admitted creator, never public input. */
   streamSandbox?: CronStoredJob["streamSandbox"];

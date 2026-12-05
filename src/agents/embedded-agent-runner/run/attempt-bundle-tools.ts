@@ -40,6 +40,7 @@ import {
   shouldCreateBundleMcpRuntimeForAttempt,
 } from "./attempt-tool-construction-plan.js";
 import type { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
+import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PreparedToolBase = Awaited<ReturnType<typeof prepareEmbeddedAttemptToolBase>>;
@@ -56,6 +57,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     cronCreatorToolAllowlist,
     cronCreatorToolAllowlistCaptureRef,
     effectiveToolsAllow,
+    fixedListing,
     inheritedToolAllowlist,
     additionalInheritedToolNamesRef,
     localModelLeanPreserveToolNames,
@@ -127,6 +129,9 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         ],
       )
     : params.attempt.toolsAllow;
+  // A fixed session listing builds bundle tools whatever this turn's run allowlist says, so a
+  // later turn can call them; the allowlist refuses them below. Participation still narrows.
+  const bundleRuntimeAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
   const bundleMetadataSnapshot = params.setup.getCurrentAttemptPluginMetadataSnapshot();
   // Scoped registries are partial views; only complete snapshots can bypass bundle discovery.
   const bundleManifestRegistry =
@@ -142,7 +147,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   };
   const bundleMcpEnabled = shouldCreateBundleMcpRuntimeForAttempt({
     toolsEnabled: auxiliaryToolsEnabled,
-    toolsAllow: bundleToolsAllow,
+    toolsAllow: bundleRuntimeAllow,
     resolveConfiguredMcpNamespaces: () => {
       const configuredNames = Object.keys(params.attempt.config?.mcp?.servers ?? {});
       if (configuredNames.length === 0) {
@@ -209,7 +214,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     phases.mark("attempt.bundle-tools.lsp");
     const bundleLspEnabled = shouldCreateBundleLspRuntimeForAttempt({
       toolsEnabled: auxiliaryToolsEnabled,
-      toolsAllow: bundleToolsAllow,
+      toolsAllow: bundleRuntimeAllow,
     });
     bundleLspRuntime = bundleLspEnabled
       ? await createBundleLspToolRuntime({
@@ -238,9 +243,16 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         conversationCapabilityProfile: runtimeCapabilityProfile,
         warn: (message) => log.warn(message),
       });
+    // A fixed session listing keeps bundled tools the run allowlist omits and refuses them.
+    const listRuntimeAllowlist = (bundleTools: typeof toolsRaw) =>
+      fixedListing
+        ? gateEmbeddedAttemptToolsAllow(bundleTools, effectiveToolsAllow, {
+            toolMeta: getPluginToolMeta,
+          })
+        : applyRuntimeAllowlist(bundleTools);
     const filteredBundledTools = applyBundlePolicy([
-      ...applyRuntimeAllowlist(bundleMcpRuntime?.tools ?? []),
-      ...applyRuntimeAllowlist(bundleLspRuntime?.tools ?? []),
+      ...listRuntimeAllowlist(bundleMcpRuntime?.tools ?? []),
+      ...listRuntimeAllowlist(bundleLspRuntime?.tools ?? []),
     ]);
     if (bundleMcpRuntime?.restrictAppTools) {
       // The view outlives this attempt; capture policy against the complete MCP catalog now.
