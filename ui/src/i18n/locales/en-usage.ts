@@ -14,7 +14,6 @@ const enUsage = {
     metrics: {
       tokens: "Tokens",
       cost: "Cost",
-      atLeast: "at least {value}",
     },
     heatmap: {
       cellTokens: "{tokens} tokens",
@@ -152,6 +151,7 @@ const enUsage = {
       toolResults: "tool results",
       avgTokens: "Avg tokens / msg",
       missingCostHint: "Some usage has no cost data.",
+      atLeastCost: "at least {cost}",
       acrossMessages: "Across {count} messages",
       sessions: "Sessions",
       throughput: "Throughput",

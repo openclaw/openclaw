@@ -749,6 +749,20 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  fun silentFinalAcrossSequenceGapAllowsFollowUpInSameChat() =
+    withFlow { flow ->
+      flow.send()
+      assertEquals(flow.runId, flow.state.pendingReply?.runId)
+      flow.historyMessages = """[{"role":"user","content":"Hello"}]"""
+      // The phone skipped event 1. History covers final 2 but has no silent assistant row.
+      flow.emit("final", eventSequence = 2)
+      assertEquals(listOf("Hello"), flow.state.messages.map { it.text })
+      flow.vm.sendReply("Follow-up")
+      flow.idle()
+      assertEquals(listOf("Hello", "Follow-up"), flow.sentMessages)
+    }
+
+  @Test
   fun terminalOnlyFinalCanFinishAfterHistoryConfirmsNoAssistantReply() =
     withFlow { flow ->
       flow.send()
