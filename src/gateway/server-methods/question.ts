@@ -28,10 +28,11 @@ import { OperatorRefusalError } from "../operator-refusal.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
 import { authorizeGatewaySessionCreation, hasOperatorBoundary } from "../operator-role-policy.js";
 import { canSelectQuestion, usesOwnRunQuestionAccess } from "../question-access.js";
-import { questionForClient } from "../question-client-presentation.js";
+import { questionForClient, supportsQuestionRequester } from "../question-client-presentation.js";
 import { QuestionManager, type QuestionObservation } from "../question-manager.js";
 import {
   prepareQuestionProducer,
+  prepareQuestionRequester,
   withQuestionSessionAccess,
   withPreparedQuestionSessions,
   type PreparedQuestionSession,
@@ -94,6 +95,22 @@ async function normalizeQuestions(
   });
 }
 
+function questionForReader(
+  options: GatewayRequestHandlerOptions,
+  observation: QuestionObservation,
+  worker?: PreparedQuestionSession,
+) {
+  const { client } = options;
+  const caps = client?.connect.caps;
+  return questionForClient(
+    observation.record,
+    caps,
+    client && supportsQuestionRequester(caps)
+      ? prepareQuestionRequester(options.context, observation, worker)?.(client)
+      : undefined,
+  );
+}
+
 /** Creates the lazily loaded question RPC surface for one Gateway lifetime. */
 export function createQuestionHandlers(
   manager: QuestionManager,
@@ -117,7 +134,7 @@ export function createQuestionHandlers(
       question,
       observation,
       authorize,
-      withCurrent<T>(consume: () => T) {
+      withCurrent<T>(consume: (worker?: PreparedQuestionSession) => T) {
         return withPreparedQuestionSessions(
           options,
           [authorize.target],
@@ -127,7 +144,7 @@ export function createQuestionHandlers(
               options.respond(false, undefined, error);
               return undefined;
             }
-            return consume();
+            return consume(prepared);
           },
           {
             assertCurrent: authorize.assertCurrent,
@@ -299,9 +316,15 @@ export function createQuestionHandlers(
               cfg: context.getRuntimeConfig(),
               isPublishing: () => publishing,
             });
+            const questionRequesterSessionKey =
+              expectedRecord && prepareQuestionRequester(context, observation, current);
             try {
-              if (scoped || retained) {
-                context.broadcast(event, payload, { ...scoped, ...retained });
+              if (scoped || retained || questionRequesterSessionKey) {
+                context.broadcast(event, payload, {
+                  ...scoped,
+                  ...retained,
+                  ...(questionRequesterSessionKey ? { questionRequesterSessionKey } : {}),
+                });
               } else {
                 context.broadcast(event, payload);
               }
@@ -627,15 +650,10 @@ export function createQuestionHandlers(
         return;
       }
       await selected
-        .withCurrent(() => {
+        .withCurrent((worker) => {
           respond(
             true,
-            {
-              question: questionForClient(
-                selected.observation!.record,
-                options.client?.connect?.caps,
-              ),
-            },
+            { question: questionForReader(options, selected.observation!, worker) },
             undefined,
           );
         })
@@ -673,7 +691,7 @@ export function createQuestionHandlers(
             observation?.record === question &&
             question.status === "pending" &&
             !authorize.authorize(prepared[index])
-              ? [questionForClient(question, options.client?.connect?.caps)]
+              ? [questionForReader(options, observation, prepared[index])]
               : [],
           );
           respond(true, { questions }, undefined);

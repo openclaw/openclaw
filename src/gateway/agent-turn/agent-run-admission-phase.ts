@@ -33,6 +33,7 @@ import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { prepareGatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
+import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
 import { assertParentSubagentResumeSuccessorCurrent } from "../session-subagent-resume.js";
 import { formatForLog } from "../ws-log.js";
 import { createAgentPreacceptRefusal } from "./agent-admission-refusal.js";
@@ -251,6 +252,21 @@ export async function prepareAgentRunDispatch(
       });
     }
     if (params.resolvedSessionKey) {
+      const delivery = readSessionSendDeliveryAdmission({
+        runId: params.runId,
+        sessionKey: params.resolvedSessionKey,
+        sessionId: params.getAdmittedSessionId(),
+        agentId: params.activeSessionAgentId,
+      })?.delivery;
+      if (
+        delivery &&
+        !delivery.returnedResult &&
+        (delivery.source.sessionKey !== delivery.target.sessionKey ||
+          delivery.source.agentId !== delivery.target.agentId)
+      ) {
+        const { agentId, sessionKey } = delivery.source;
+        activeRunAbort.entry.adapter.questionRequester = { agentId, sessionKey };
+      }
       claimAgentRunContext(params.runId, {
         ...(params.suppressVisibleSessionEffects ? {} : { sessionKey: params.resolvedSessionKey }),
         agentId: getRpcSourceIdentity(activeRunAbort.entry).agentId,

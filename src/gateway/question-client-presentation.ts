@@ -4,8 +4,19 @@ import {
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { QuestionRecord } from "../../packages/gateway-protocol/src/schema/questions.js";
 
+export function supportsQuestionRequester(caps?: string[]) {
+  return hasGatewayClientCap(caps, GATEWAY_CLIENT_CAPS.QUESTION_REQUESTER_SESSION);
+}
+
 /** Older clients validate closed question records. Keep the explanation visible in their existing prompt. */
-export function questionForClient(record: QuestionRecord, caps?: string[]): QuestionRecord {
+export function questionForClient(
+  record: QuestionRecord,
+  caps?: string[],
+  requesterSessionKey?: string | null,
+): QuestionRecord {
+  if (requesterSessionKey !== undefined && supportsQuestionRequester(caps)) {
+    record = { ...record, requesterSessionKey };
+  }
   if (!record.message || hasGatewayClientCap(caps, GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE)) {
     return record;
   }

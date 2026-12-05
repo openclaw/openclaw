@@ -1,9 +1,11 @@
 import fs from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import * as sessionEntryReads from "../../config/sessions/session-entry-read-runtime.js";
+import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
 import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { releaseAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
@@ -38,6 +40,7 @@ import {
   requestParams,
   secretRequestParams,
 } from "./question.test-support.js";
+import { registerRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
 import type { GatewayClient } from "./types.js";
 
 installQuestionTestHooks();
@@ -183,6 +186,71 @@ function withQuestionFixture(
     await run(await fixture(state), state);
   });
 }
+
+it("discloses the peer assignment only to an answerer who can participate in its chat", () =>
+  withQuestionFixture(async (f) => {
+    const requester = { agentId: "main", sessionKey: "global" };
+    const requesterMember = roleClient("view", "requester-member");
+    requesterMember.connect.scopes = ["operator.write", "operator.questions"];
+    await upsertSessionEntryCore(requester, { ...f.entry, sessionId: "requesting-chat" });
+    addSessionMember(requester, {
+      identityId: requesterMember.authenticatedUserProfile!.profileId,
+      addedBy: f.owner.authenticatedUserProfile!.profileId,
+      expectedSessionId: "requesting-chat",
+    });
+    const projection = await createSessionRowProjection({ cfg: f.cfg });
+    sourceReleases.add(() => projection.dispose());
+    await projection.ensureMaterialized();
+    const registration = registerRpcSourceForTest({
+      sessionKey: requestParams.sessionKey,
+      sessionId: f.entry.sessionId,
+      runId: requestParams.runId,
+      operationalRunInstance: requesterAuthority.operationalRunInstance,
+    });
+    registration.entry.adapter.questionRequester = requester;
+    const peer = (client: GatewayClient, name: string, modern = true) =>
+      questionPeer(
+        {
+          ...client,
+          connect: {
+            ...client.connect,
+            caps: [
+              GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
+              ...(modern ? [GATEWAY_CLIENT_CAPS.QUESTION_REQUESTER_SESSION] : []),
+            ],
+          },
+        },
+        name,
+      );
+    const peers = [
+      [peer(f.owner, "both"), "agent:main:global"],
+      [peer(broadQuestionClient(f.owner), "answer-but-no-chat-send"), null],
+      [peer(requesterMember, "chat-send-but-no-worker-answer"), null],
+      [peer(f.owner, "old-client", false), undefined],
+    ] as const;
+    useBroadcaster(peers.map(([p]) => p));
+    const call = (method: string, params: Record<string, unknown>, client: GatewayClient) =>
+      callQuestionRpc(method, params, { client, cfg: f.cfg, registered: true, projection });
+    const id = "peer-question";
+    expect((await call("question.request", { ...requestParams, id }, f.producer))[0]).toBe(true);
+    const original = manager.get(id)!;
+    expect(original).not.toHaveProperty("requesterSessionKey");
+    for (const [p, key] of peers) {
+      const expected = key === undefined ? original : { ...original, requesterSessionKey: key };
+      expectEvents(p, ["question.requested"]);
+      expect(JSON.parse(p.send.mock.calls[0]![0]).payload).toEqual(expected);
+      expect(await call("question.get", { id }, p.ws)).toEqual([
+        true,
+        { question: expected },
+        undefined,
+      ]);
+      expect(await call("question.list", {}, p.ws)).toEqual([
+        true,
+        { questions: [expected] },
+        undefined,
+      ]);
+    }
+  }));
 
 it("keeps a trusted narrow question on worker-backed RPCs and fanout through label changes and completion", () =>
   withQuestionFixture(async (f) => {

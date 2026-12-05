@@ -20,7 +20,7 @@ import {
   type PreparePresenceProjection,
   type PresenceDelivery,
 } from "./presence-delivery.js";
-import { questionForClient } from "./question-client-presentation.js";
+import { questionForClient, supportsQuestionRequester } from "./question-client-presentation.js";
 import { SerializedGatewayFrame } from "./serialized-json.js";
 import {
   createGatewayLiveTextDelivery,
@@ -538,6 +538,7 @@ export function createGatewayBroadcaster(params: {
       // detector at once — a synchronized reconnect storm with no evidence.
       const useDelta = delivery.canSendDelta(state, live, publication);
       const projection = live?.projection;
+      let requesterQuestionFrame: FrameBase | undefined;
       const getDeliveryFrameBase = () => {
         if (
           isUpdateShutdown &&
@@ -550,6 +551,21 @@ export function createGatewayBroadcaster(params: {
             frames.shutdownWithoutUpdate = frameBaseFor(notice);
           }
           return frames.shutdownWithoutUpdate;
+        }
+        if (
+          event === "question.requested" &&
+          opts?.questionRequesterSessionKey &&
+          supportsQuestionRequester(c.connect.caps)
+        ) {
+          // SAFETY: question.requested carries the worker's canonical QuestionRecord. Its viewer-specific
+          // route must not enter the shared snapshot or the notification intent.
+          return (requesterQuestionFrame ??= frameBaseFor(
+            questionForClient(
+              payload as QuestionRecord,
+              c.connect.caps,
+              opts.questionRequesterSessionKey(c),
+            ),
+          ));
         }
         if (
           event === "question.requested" &&
