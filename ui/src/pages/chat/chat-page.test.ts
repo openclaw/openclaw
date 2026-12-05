@@ -743,9 +743,11 @@ describe("chat page split layout host", () => {
       dispatchSessionDrag(header, "dragover", 200);
       frame?.(0);
       await settleChatPage(page);
-      const indicator = expectDefined(
-        page.querySelector<HTMLElement>(".chat-split-view__drop-indicator--center"),
-        ".chat-split-view__drop-indicator--center",
+      const indicator = await vi.waitFor(() =>
+        expectDefined(
+          page.querySelector<HTMLElement>(".chat-split-view__drop-indicator--center"),
+          ".chat-split-view__drop-indicator--center",
+        ),
       );
       expect(indicator.style.left).toBe("0px");
       expect(indicator.style.top).toBe("0px");

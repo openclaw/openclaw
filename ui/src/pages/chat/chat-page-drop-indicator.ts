@@ -1,10 +1,7 @@
 import { createSignal, onSettled } from "solid-js";
 import { formatComposerSessionLink } from "../../lib/chat/composer-session-link.ts";
-import {
-  focusComposerInput,
-  readComposerEditor,
-  selectComposerInput,
-} from "../../lib/composer-input.ts";
+import { focusComposerInput, readComposerEditor } from "../../lib/composer-input.ts";
+import { cancelLayout, scheduleLayout } from "../../lib/layout-frame.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import {
   readSessionDragData,
@@ -12,92 +9,81 @@ import {
   sessionDragActive,
 } from "../../lib/sessions/drag.ts";
 import type { ChatPaneElement } from "./chat-pane-elements.ts";
-import {
-  resolveSplitDropZone,
-  splitDropIndicatorRect,
-  type SplitDropRect,
-  type SplitDropZone,
-} from "./split-drop-zone.ts";
+import { resolveSplitDropZone, type SplitDropZone } from "./split-drop-zone.ts";
 
 export type DropIndicator = {
+  pane: ChatPaneElement;
   paneId: string;
-  zone: SplitDropZone | { kind: "reference" };
-  rect: SplitDropRect;
+  composer?: Element | null;
+  x: number;
+  y: number;
 };
-
-function resolveDropIndicator(
-  container: HTMLElement | undefined,
-  pane: ChatPaneElement,
-  x: number,
-  y: number,
-  composer?: Element,
-): DropIndicator | null {
-  const paneId = pane.paneId ?? pane.dataset.unboundPaneId;
-  if (!paneId || !container) {
-    return null;
-  }
-  const bounds = (composer ?? pane).getBoundingClientRect();
-  const zone = composer ? { kind: "reference" as const } : resolveSplitDropZone(bounds, x, y);
-  const indicatorRect = zone.kind === "reference" ? bounds : splitDropIndicatorRect(bounds, zone);
-  const containerRect = container.getBoundingClientRect();
-  return {
-    paneId,
-    zone,
-    rect: {
-      left: indicatorRect.left - containerRect.left,
-      top: indicatorRect.top - containerRect.top,
-      width: indicatorRect.width,
-      height: indicatorRect.height,
-    },
-  };
-}
 
 export function createChatPageDropIndicator(
   host: HTMLElement,
   options: {
     basePath: () => string;
     sessionSplitAvailable: () => boolean;
-    narrow: () => boolean;
     applySessionDrop: (sessionKey: string, paneId: string, zone: SplitDropZone) => void;
   },
 ) {
   const [indicator, setIndicator] = createSignal<DropIndicator | null>(null);
-  let container: HTMLElement | undefined;
   let dragDepth = 0;
-  let dragFrame = 0;
-  let pendingDragOver: { pane: ChatPaneElement; x: number; y: number; composer?: Element } | null =
-    null;
 
-  // The composer owns session drops before the native field or rich editor inserts text/plain.
-  // Other targets keep their own bubbling handlers (including dashboard widgets and pane splits).
-  function composerDrag(event: DragEvent) {
-    if (!sessionDragActive(event.dataTransfer) || !(event.target instanceof Element)) {
+  // Admit the composer in capture before a native/rich field inserts text/plain;
+  // pane splitting stays in bubble so nested widgets can claim their own drops.
+  function drag(event: DragEvent, capture = false) {
+    const transfer = event.dataTransfer;
+    if (!transfer || !sessionDragActive(transfer)) {
       return;
     }
-    const composer = event.target.closest(".agent-chat__input--chat");
-    const pane = composer?.closest<ChatPaneElement>("openclaw-chat-pane");
-    const input = pane?.composerElement;
-    if (!pane || !composer || !input || !composer.contains(input)) {
+    const over = event.type === "dragover";
+    const target = event.target instanceof Element ? event.target : null;
+    const pane = target?.closest<ChatPaneElement>("openclaw-chat-pane, [data-unbound-pane-id]");
+    const composer = capture ? target?.closest(".agent-chat__input--chat") : undefined;
+    const input = capture ? pane?.composerElement : undefined;
+    if (capture) {
+      if (!input || !composer?.contains(input)) {
+        return;
+      }
+      event.stopPropagation();
+    } else if (!options.sessionSplitAvailable()) {
+      if (over) {
+        clear();
+      }
       return;
     }
     event.preventDefault();
-    event.stopPropagation();
-    const editable = !input.disabled && !input.readOnly;
-    if (event.dataTransfer) {
-      event.dataTransfer.dropEffect = editable ? "copy" : "none";
+    const editable = !input?.disabled && !input?.readOnly;
+    if (over || capture) {
+      transfer.dropEffect = editable ? "copy" : "none";
     }
-    if (event.type === "dragover" && editable) {
-      preview(pane, event, composer);
-      return;
+    if (pane && host.contains(pane) && editable) {
+      const paneId = pane.paneId ?? pane.dataset.unboundPaneId;
+      if (over && paneId) {
+        preview({ pane, paneId, x: event.clientX, y: event.clientY, composer });
+        return;
+      }
+      clear();
+      const key = !over && readSessionDragData(transfer);
+      if (key && input) {
+        appendReference(input, key, transfer);
+      } else if (key && paneId) {
+        options.applySessionDrop(
+          key,
+          paneId,
+          resolveSplitDropZone(pane.getBoundingClientRect(), event.clientX, event.clientY),
+        );
+      }
+    } else {
+      clear();
     }
-    clear();
-    const key = readSessionDragData(event.dataTransfer);
-    if (event.type !== "drop" || !editable || !key) {
-      return;
-    }
+  }
+
+  function appendReference(input: HTMLTextAreaElement, key: string, transfer: DataTransfer) {
     // Append the address, never the transcript. Reading it still uses normal session-tool access.
     const end = input.value.length;
-    const title = readSessionDragTitle(event.dataTransfer);
+    const title = readSessionDragTitle(transfer);
     const reference = title ? formatComposerSessionLink(title, key, options.basePath()) : key;
     const text = `${/\S$/u.test(input.value) ? " " : ""}${reference} `;
     focusComposerInput(input, { preventScroll: true });
@@ -105,7 +91,7 @@ export function createChatPageDropIndicator(
     if (editor) {
       editor.replace(text, end, end);
     } else {
-      selectComposerInput(input, end, end);
+      input.setSelectionRange(end, end);
       if (!input.ownerDocument.execCommand("insertText", false, text)) {
         input.setRangeText(text, end, end, "end");
         input.dispatchEvent(
@@ -115,130 +101,46 @@ export function createChatPageDropIndicator(
     }
   }
 
-  const handleDragEnter = (event: DragEvent) => {
-    if (!sessionDragActive(event.dataTransfer)) {
-      return;
-    }
-    dragDepth += 1;
-  };
-
-  const handleDragOver = (event: DragEvent) => {
-    if (!sessionDragActive(event.dataTransfer)) {
-      return;
-    }
-    if (!options.sessionSplitAvailable()) {
-      clear();
-      return;
-    }
-    event.preventDefault();
-    if (event.dataTransfer) {
-      event.dataTransfer.dropEffect = "copy";
-    }
-    const target = event.target instanceof Element ? event.target : null;
-    const pane = target?.closest<ChatPaneElement>("openclaw-chat-pane, [data-unbound-pane-id]");
-    if (!pane || !host.contains(pane)) {
-      clear();
-      return;
-    }
-    preview(pane, event);
-  };
-
-  function preview(pane: ChatPaneElement, event: DragEvent, composer?: Element) {
-    pendingDragOver = { pane, x: event.clientX, y: event.clientY, composer };
-    if (dragFrame) {
-      return;
-    }
-    dragFrame = window.requestAnimationFrame(() => {
-      dragFrame = 0;
-      const pending = pendingDragOver;
-      pendingDragOver = null;
-      if (!pending || (!pending.composer && options.narrow()) || !host.isConnected) {
-        return;
+  function preview(target: DropIndicator) {
+    // The page shares the layout frame with the chat. The newest target wins.
+    scheduleLayout(setIndicator, () => () => {
+      if (host.isConnected && (target.composer || options.sessionSplitAvailable())) {
+        setIndicator(target);
       }
-      const next = resolveDropIndicator(
-        container,
-        pending.pane,
-        pending.x,
-        pending.y,
-        pending.composer,
-      );
-      if (!next) {
-        clear();
-        return;
-      }
-      setIndicator((current) =>
-        current?.paneId === next.paneId &&
-        current.zone.kind === next.zone.kind &&
-        (next.zone.kind !== "edge" ||
-          (current.zone.kind === "edge" && current.zone.edge === next.zone.edge))
-          ? current
-          : next,
-      );
     });
   }
 
-  const handleDragLeave = (event: DragEvent) => {
+  const depth = (event: DragEvent) => {
     if (!sessionDragActive(event.dataTransfer)) {
       return;
     }
-    dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0) {
+    dragDepth += event.type === "dragenter" ? 1 : -1;
+    if (dragDepth <= 0) {
       clear();
-    }
-  };
-
-  const handleDrop = (event: DragEvent) => {
-    if (!options.sessionSplitAvailable() || !sessionDragActive(event.dataTransfer)) {
-      return;
-    }
-    event.preventDefault();
-    const sessionKey = readSessionDragData(event.dataTransfer);
-    const target = event.target instanceof Element ? event.target : null;
-    const pane = target?.closest<ChatPaneElement>("openclaw-chat-pane, [data-unbound-pane-id]");
-    clear();
-    const paneId = pane?.paneId ?? pane?.dataset.unboundPaneId;
-    if (sessionKey && pane && paneId && host.contains(pane)) {
-      options.applySessionDrop(
-        sessionKey,
-        paneId,
-        resolveSplitDropZone(pane.getBoundingClientRect(), event.clientX, event.clientY),
-      );
     }
   };
 
   const clear = () => {
     dragDepth = 0;
-    pendingDragOver = null;
-    if (dragFrame) {
-      window.cancelAnimationFrame(dragFrame);
-      dragFrame = 0;
-    }
+    cancelLayout(setIndicator);
     setIndicator(null);
   };
 
   onSettled(() => {
+    const composerDrag = (event: DragEvent) => drag(event, true);
     const stop = [
       listen(host, "dragover", composerDrag, true),
       listen(host, "drop", composerDrag, true),
-      listen(host, "dragenter", { handleEvent: handleDragEnter }),
-      listen(host, "dragover", { handleEvent: handleDragOver }),
-      listen(host, "dragleave", { handleEvent: handleDragLeave }),
-      listen(host, "drop", { handleEvent: handleDrop }),
+      listen(host, "dragenter", depth),
+      listen(host, "dragover", drag),
+      listen(host, "dragleave", depth),
+      listen(host, "drop", drag),
       listen(window, "dragend", clear),
     ];
     return () => {
       stop.forEach((release) => release());
-      pendingDragOver = null;
-      if (dragFrame) {
-        window.cancelAnimationFrame(dragFrame);
-      }
+      clear();
     };
   });
-  return {
-    indicator,
-    clear,
-    containerRef: (element: HTMLElement) => {
-      container = element;
-    },
-  };
+  return { indicator, clear };
 }

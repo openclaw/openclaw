@@ -138,7 +138,9 @@ suite.define(() => {
       title !== "Design notes",
     );
     expect(await label.evaluate((node) => getComputedStyle(node).textOverflow)).toBe("ellipsis");
-    await page.mouse.move(24, 790);
+    // Move into empty transcript space and let the sidebar preview close before capturing the chips.
+    await page.mouse.move(1020, 490);
+    await page.locator(".session-hovercard:visible").first().waitFor({ state: "hidden" });
     await captureUiProof(
       suite,
       page,
