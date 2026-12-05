@@ -29,6 +29,7 @@ import {
   readVisibleSessionTranscriptMessageEntries,
 } from "../../../plugin-sdk/session-transcript-runtime.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import type { AgentHarness } from "../../harness/types.js";
 import { createResolvedEmbeddedRunnerModel } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { prepareTerminalWithSettledTurnFinalization } from "./settled-turn-finalization.js";
 import {
@@ -258,6 +259,7 @@ it.each(["HTTP", "WebSocket", "terminated"])("finalizes after %s failure", async
       config: {},
       provider: model.provider,
       modelId: model.id,
+      thinkLevel: "off",
       resolvedApiKey: apiKey,
       agentId: target.agentId,
       sessionKey: target.sessionKey,
@@ -265,7 +267,7 @@ it.each(["HTTP", "WebSocket", "terminated"])("finalizes after %s failure", async
       promptCacheKey: conversationCacheKey,
       authProfileStore: { version: 1, profiles: {} },
     });
-    const finalize = vi.fn<NonNullable<typeof input.finalization.harness.finalizeSettledTurn>>(
+    const finalize = vi.fn<NonNullable<AgentHarness["finalizeSettledTurn"]>>(
       async ({ attempt: prepared, settledAttempt }) => {
         expect(prepared).toMatchObject({
           disableTools: true,
