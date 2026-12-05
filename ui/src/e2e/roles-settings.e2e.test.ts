@@ -88,7 +88,7 @@ async function openRoles(
   scopes?: string[],
   search = "",
   options: {
-    config?: ReturnType<typeof rolesConfig>;
+    config?: Record<string, unknown>;
     selfProfileId?: string;
     usersList?: unknown;
   } = {},
@@ -450,6 +450,49 @@ suite.define(() => {
       await expect
         .poll(async () => (await gateway.getRequests("config.get")).length)
         .toBeGreaterThan(reads);
+    });
+  });
+
+  it("explains why the only unused role cannot be deleted", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const { collaborator, reviewer, operator } = rolesConfig().gateway.roles.definitions;
+      const config = { gateway: { roles: { definitions: { collaborator } } } };
+      const gateway = await openRoles(page, undefined, "?role=collaborator", {
+        config,
+        usersList: { profiles: [] },
+      });
+      await page.getByRole("button", { name: "Delete", exact: true }).click();
+      const dialog = page.locator(".roles-dialog");
+      const submit = dialog.getByRole("button", { name: "Delete", exact: true });
+      await dialog.getByText("Nobody has this role.", { exact: true }).waitFor();
+      expect(await submit.isDisabled()).toBe(true);
+      expect(await dialog.textContent()).toContain(
+        "At least one role must remain. Create another role before deleting this one.",
+      );
+      expect(await dialog.getByRole("combobox").count()).toBe(0);
+
+      const refresh = async (definitions: Record<string, unknown>, hash: string) => {
+        const next = { gateway: { roles: { definitions } } };
+        await gateway.setMethodResponse("config.get", {
+          ...configSnapshot(next, hash),
+          appliedConfigHash: hash,
+          sourceConfig: next,
+        });
+        await gateway.emitGatewayEvent("config.changed", { hash });
+      };
+      await refresh({ collaborator, reviewer }, "roles-hash-2");
+      const replacement = dialog.getByRole("combobox");
+      await replacement.waitFor();
+      expect(await replacement.inputValue()).toBe("");
+      expect(await submit.isDisabled()).toBe(true);
+      await replacement.selectOption("reviewer");
+      await expect.poll(() => submit.isDisabled()).toBe(false);
+      await refresh({ collaborator, operator }, "roles-hash-3");
+      await replacement.locator('option[value="operator"]').waitFor({ state: "attached" });
+      await expect.poll(() => replacement.inputValue()).toBe("");
+      expect(await submit.isDisabled()).toBe(true);
+      await replacement.selectOption("operator");
+      await expect.poll(() => submit.isDisabled()).toBe(false);
     });
   });
 
