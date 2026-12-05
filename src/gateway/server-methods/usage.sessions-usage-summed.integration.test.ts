@@ -161,6 +161,21 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
       expect(settled(summed.creatorOptions)).toEqual(settled(exact.creatorOptions));
       expect(summed.cacheStatus).toMatchObject({ status: "fresh", cachedFiles: 28 });
       expect(summed.partial).toBeUndefined();
+      // Table order and page boundaries come from the statement; ties break by label after.
+      for (const order of [
+        { sort: "tokens" },
+        { sort: "cost", sortDirection: "asc", offset: 7 },
+        { sort: "messages", offset: 20 },
+        { sort: "errors", sortDirection: "asc" },
+        { sort: "recent", sortDirection: "asc", offset: 27 },
+      ]) {
+        const sorted = await readUsage({ ...request, ...order });
+        const sortedExact = await readUsage({ ...request, ...order, groupBy: "family" });
+        expect(settled(rows(sorted)), JSON.stringify(order)).toEqual(settled(rows(sortedExact)));
+        expect(settled(sorted.overview), JSON.stringify(order)).toEqual(
+          settled(sortedExact.overview),
+        );
+      }
     } finally {
       await sessionRows.dispose();
     }
