@@ -74,6 +74,25 @@ function continuesPausedSubagentRun(row: SubagentRunRecord): boolean {
   );
 }
 
+/**
+ * Deterministic replacement IDs (such as `announce:requester-settle:...`) may be retried after a
+ * prior unstarted attempt settled as a terminal error on the same child session. Allow replacing
+ * that dead error row while continuing to reject active, paused, unsettled, successful, or foreign
+ * collisions.
+ */
+function canReuseSettledFailedReplacementRunId(
+  existing: SubagentRunRecord,
+  source: SubagentRunRecord,
+): boolean {
+  return (
+    matchesSubagentChildSessionOwner(existing, source.childSessionKey, source.childAgentId) &&
+    existing.execution.status === "terminal" &&
+    existing.execution.outcome?.status === "error" &&
+    existing.cleanupHandled === true &&
+    !isSubagentPausedByYield(existing)
+  );
+}
+
 export class SubagentRecoveryManager extends SubagentWaitManager {
   protected captureAdmissionRejection(
     entry: SubagentRunRecord,
@@ -382,7 +401,13 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       ),
       ...(selected.requesterSettleWake?.batchRunIds ?? []),
     ]);
-    let replacement: { source: SubagentRunRecord; next: SubagentRunRecord } | undefined;
+    let replacement:
+      | {
+          source: SubagentRunRecord;
+          next: SubagentRunRecord;
+          replacedFailedNext?: SubagentRunRecord;
+        }
+      | undefined;
     let publishedNext: SubagentRunRecord | undefined;
     try {
       if (refreshCompletionAuthority) {
@@ -409,6 +434,10 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             return { value: undefined };
           }
           const absorbed = replaceParams.successor ? rows.get(nextRunId) : undefined;
+          const existingNext =
+            !replaceParams.successor && previousRunId !== nextRunId
+              ? rows.get(nextRunId)
+              : undefined;
           if (replaceParams.successor) {
             if (
               !isSubagentPausedByYield(source) ||
@@ -419,7 +448,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             ) {
               return { value: undefined };
             }
-          } else if (previousRunId !== nextRunId && rows.get(nextRunId)) {
+          } else if (existingNext && !canReuseSettledFailedReplacementRunId(existingNext, source)) {
             throw new SubagentRegistryMutationRejectedError(
               "Replacement subagent id already exists",
             );
@@ -435,7 +464,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           }
           const now = Date.now();
           const generation = nextSubagentRunGeneration(
-            [...siblings, source],
+            [...siblings, source, ...(existingNext ? [existingNext] : [])],
             source.childSessionKey,
             source.childAgentId,
           );
@@ -573,7 +602,11 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           } else if (previousRunId !== nextRunId) {
             postimages.set(previousRunId, null);
           }
-          return { value: { source, next }, postimages, removalReason: "superseded" };
+          return {
+            value: { source, next, ...(existingNext ? { replacedFailedNext: existingNext } : {}) },
+            postimages,
+            removalReason: "superseded",
+          };
         },
         {
           runs: this.options.runs,
@@ -636,6 +669,9 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             if (replaceParams.successor) {
               subagentRuns.releaseCompletionAuthority(replaceParams.successor);
             }
+            if (value.replacedFailedNext) {
+              subagentRuns.releaseCompletionAuthority(value.replacedFailedNext);
+            }
             if (!preserveCompletedRun && previousRunId !== nextRunId) {
               // Remapped cohorts must not queue behind their replaced input.
               retireSubagentControllerInputs(value.source);
@@ -673,6 +709,10 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
         next,
         preserve: replaceParams.preserveRequesterSettleWake === true,
       });
+    }
+    if (replacement.replacedFailedNext) {
+      this.options.clearPendingLifecycleError(nextRunId);
+      this.options.resumedRuns.delete(getSubagentRunRuntimeKey(replacement.replacedFailedNext));
     }
     if (preserveCompletedRun && !source.cleanupHandled) {
       this.options.resumedRuns.delete(getSubagentRunRuntimeKey(source));
