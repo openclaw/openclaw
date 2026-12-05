@@ -321,7 +321,7 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
         action: "delete",
         channel: "telegram",
         accountId,
-        params: { target: `telegram:${target}`, messageId },
+        params: { target, messageId },
       });
 
       for (const callerOrigin of [
