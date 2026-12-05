@@ -96,6 +96,52 @@ test("registered sandbox read tools recall the requesting human's independent se
         );
       }
     }
+    // Shared rows the requester created: a dashboard session is theirs to read. Rows many people
+    // write to are not: direct senders collapse into the agent main row, and group and channel
+    // chats collect every member. Ambient recall also leaves out individual cron runs.
+    const ownShared = "agent:main:dashboard:own-shared";
+    const otherShared = "agent:main:dashboard:other-shared";
+    const hubs = [
+      "agent:main:main",
+      "agent:main:discord:group:hub-group",
+      "agent:main:slack:channel:hub-channel",
+      // A group row whose stored chat type was never stamped is still a group by its key.
+      "agent:main:telegram:group:hub-unstamped",
+    ] as const;
+    const cronRun = "agent:main:cron:nightly:run:hub-run";
+    for (const [key, creator, chatType] of [
+      [ownShared, human.id, "direct"],
+      [otherShared, foreign.id, "direct"],
+      [hubs[0], human.id, "direct"],
+      [hubs[1], human.id, "group"],
+      [hubs[2], human.id, "channel"],
+      [hubs[3], human.id, undefined],
+      [cronRun, human.id, "direct"],
+    ] as const) {
+      const sessionId = expectDefined(key.split(":").at(-1), "fixture session id");
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: key },
+        {
+          sessionId,
+          updatedAt: Date.now(),
+          visibility: "shared",
+          ...(chatType ? { chatType } : {}),
+          createdActor: { type: "human", source: "profile", id: creator },
+        },
+      );
+      await persistSessionTranscriptTurn(
+        { agentId: "main", sessionKey: key, sessionId },
+        {
+          cwd: "/fixture",
+          updateMode: "none",
+          messages: ["first", "second"].map((sender) => ({
+            eventId: `${sessionId}-${sender}`,
+            message: { role: "user" as const, content: `quartz ${sessionId} from ${sender}` },
+            now: Date.now(),
+          })),
+        },
+      );
+    }
     const client = identifiedClient(human.id);
     const context = requestContext(config);
     context.getRuntimeConfig = () => config;
@@ -155,9 +201,16 @@ test("registered sandbox read tools recall the requesting human's independent se
         results: expect.arrayContaining([
           expect.objectContaining({ sessionKey: own, snippet: "quartz independent" }),
           expect.objectContaining({ sessionKey: crossAgent, snippet: "quartz remote" }),
+          expect.objectContaining({ sessionKey: ownShared }),
         ]),
       });
-      expect.soft(recall.details).toHaveProperty("results.length", 2);
+      // Not another person's row, not a hub, and not an individual cron run, even one the
+      // requester created: recall still drops cron runs.
+      for (const key of [other, otherShared, ...hubs, cronRun]) {
+        expect.soft(recall.details, key).toMatchObject({
+          results: expect.not.arrayContaining([expect.objectContaining({ sessionKey: key })]),
+        });
+      }
       expect(
         (await invoke("sessions_search", { query: "quartz", sessionKey: own })).details,
       ).toMatchObject({
@@ -176,6 +229,33 @@ test("registered sandbox read tools recall the requesting human's independent se
         expect((await invoke(name, { sessionKey: other, query: "quartz" })).details).toMatchObject({
           status: "forbidden",
         });
+      }
+      expect((await invoke("sessions_list", {})).details).toMatchObject({
+        sessions: expect.arrayContaining([expect.objectContaining({ key: ownShared })]),
+      });
+      expect((await invoke("sessions_history", { sessionKey: ownShared })).details).toMatchObject({
+        messages: expect.arrayContaining([expect.objectContaining({ role: "user" })]),
+      });
+      expect(
+        (await invoke("sessions_search", { query: "quartz", sessionKey: ownShared })).details,
+      ).toMatchObject({
+        results: expect.arrayContaining([expect.objectContaining({ sessionKey: ownShared })]),
+      });
+      await expect(invoke("session_status", { sessionKey: ownShared })).resolves.toMatchObject({
+        details: { ok: true, sessionKey: ownShared },
+      });
+      for (const key of [otherShared, ...hubs]) {
+        expect.soft((await invoke("sessions_list", {})).details, key).toMatchObject({
+          sessions: expect.not.arrayContaining([expect.objectContaining({ key })]),
+        });
+        for (const name of ["sessions_history", "sessions_search"]) {
+          expect
+            .soft((await invoke(name, { sessionKey: key, query: "quartz" })).details, key)
+            .toMatchObject({ status: "forbidden" });
+        }
+        await expect
+          .soft(invoke("session_status", { sessionKey: key }), key)
+          .rejects.toThrow(/restricted|visible/);
       }
       await expect(invoke("session_status", { sessionKey: other })).rejects.toThrow(
         /restricted|visible/,
