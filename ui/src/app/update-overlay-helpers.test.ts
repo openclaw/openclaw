@@ -257,6 +257,11 @@ describe("update status localization", () => {
   it.each([
     { reason: "dirty", key: "dirty", guidance: "Commit or stash changes, then retry." },
     {
+      reason: "not-git-install",
+      key: "notGitInstall",
+      guidance: "Use the original install method to update OpenClaw.",
+    },
+    {
       reason: "managed-service-handoff-unavailable",
       key: "managedServiceHandoffUnavailable",
       guidance:

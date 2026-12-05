@@ -610,8 +610,7 @@ const startupEnglish = {
     failureReasons: {
       dirty: "Commit or stash changes, then retry.",
       noUpstream: "Set an upstream branch, then retry.",
-      notGitInstall:
-        "Not a git checkout. Run `openclaw update` from the CLI for a global reinstall.",
+      notGitInstall: "Use the original install method to update OpenClaw.",
       notOpenclawRoot:
         "Run the update from an OpenClaw checkout or use the CLI global reinstall path.",
       depsInstallFailed: "Couldn’t install dependencies. Fix the install error and retry.",
