@@ -70,7 +70,6 @@ import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   isReplyPayloadTerminalContent,
-  markReplyPayloadForSourceSuppressionDelivery,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
@@ -475,9 +474,11 @@ export function buildExternalRunFailureReply(
 }
 
 export function markAgentRunFailureReplyPayload<T extends ReplyPayload>(payload: T): T {
-  const marked = markReplyPayloadForSourceSuppressionDelivery(payload);
-  marked.isError = true;
-  return marked;
+  payload.isError = true;
+  return setReplyPayloadMetadata(payload, {
+    deliverDespiteSourceReplySuppression: true,
+    runFailureReply: true,
+  });
 }
 
 export function markPostCompactionModelFailurePayload(
