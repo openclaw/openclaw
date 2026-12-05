@@ -491,6 +491,23 @@ it.each([{ toolsAllow: undefined }, { toolsAllow: ["remote", "ready"] }])(
   },
 );
 
+it("answers a prompt-hook refusal of a placement tool at the Gateway", async () => {
+  const execute = vi.fn<AnyAgentTool["execute"]>();
+  const exec = tool("exec", execute);
+  bindAgentToolExecutionLocation(exec, { kind: "placement" });
+  const { runtime } = fixture([exec, tool("ready")]);
+  const surface = await runtime.getSurface(identity);
+  const execRequest = request(surface, "exec-call", 0);
+  expect(runtime.applyPromptToolsAllow(["ready"])).toEqual(["ready"]);
+  expect(surface.tools.find(({ definition }) => definition.name === "exec")?.execution).toBe(
+    "gateway",
+  );
+  await expect(runtime.invoke(identity, execRequest, sink)).resolves.toMatchObject({
+    details: { gated: true },
+  });
+  expect(execute).not.toHaveBeenCalled();
+});
+
 it("issues one finite surface and invokes only an issued Gateway handle with valid arguments", async () => {
   const execute = vi.fn(async () => success);
   const remote = tool("remote", execute);

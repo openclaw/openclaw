@@ -14,8 +14,13 @@ import { formatToolArgumentErrors } from "../../../packages/llm-core/src/validat
 import {
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
+  markAgentToolExecutionUnavailable,
 } from "../../agents/agent-tool-availability.js";
-import { getAgentToolExecutionLocation } from "../../agents/agent-tool-metadata.js";
+import {
+  bindAgentToolExecutionLocation,
+  copyAgentToolMetadata,
+  getAgentToolExecutionLocation,
+} from "../../agents/agent-tool-metadata.js";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../agents/harness/tool-surface-bridge.js";
 import { consumeMcpCodeModeGuestResult } from "../../agents/mcp-content.js";
@@ -95,13 +100,18 @@ export function createWorkerGatewayToolRuntime(params: {
         if (!allowed.has(tool.name)) {
           refusedIds.add(id);
           if (isAgentToolExecutionAvailable(tool)) {
-            handles.set(
-              id,
-              gateAgentToolExecution(
+            const refused = markAgentToolExecutionUnavailable(
+              copyAgentToolMetadata(
                 tool,
-                `${tool.name} is outside the tools this run allows. Do not retry ${tool.name}.`,
+                gateAgentToolExecution(
+                  tool,
+                  `${tool.name} is outside the tools this run allows. Do not retry ${tool.name}.`,
+                ),
               ),
             );
+            // The refusal answers at the Gateway, whatever the tool's own placement.
+            bindAgentToolExecutionLocation(refused, { kind: "gateway" });
+            handles.set(id, refused);
           }
         } else if (isAgentToolExecutionAvailable(tool)) {
           callableNames.add(tool.name);
