@@ -14,6 +14,7 @@ import { withinTest } from "../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../test/helpers/sqlite-worker-fault.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { readSqliteCleanCloseSeal } from "../infra/sqlite-clean-close-seal.js";
 import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
@@ -29,6 +30,7 @@ import {
 import { createDeferredCore } from "../shared/deferred.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
+import { openOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly.js";
 import { revokeAgentDatabaseResources } from "./openclaw-agent-db-resources.js";
 import { withOpenClawAgentDatabaseWrite } from "./openclaw-agent-db-write.js";
 import {
@@ -541,6 +543,34 @@ function proofDatabase() {
   db.exec("CREATE TABLE worker_proof (value TEXT NOT NULL)");
   return db;
 }
+
+it("seals the last worker write after shutdown drains a pinned reader", async () => {
+  proofDatabase();
+  await closeOpenClawAgentDatabasesAsync(root);
+  const worker = await openV2Worker();
+  await worker.execute(append("before"), allow);
+  const reader = openOpenClawAgentDatabaseReadOnly(options, { lifecycle: "agent" });
+  if (!reader.found) {
+    throw new Error("Missing agent reader");
+  }
+  try {
+    reader.database.db.exec("BEGIN");
+    expectValues(reader.database.db, ["before"]);
+    markGatewayRestartDraining();
+    beginGatewayShutdownCleanup();
+    await worker.execute(append("cleanup"), allow);
+    await worker.close();
+    expectValues(reader.database.db, ["before"]);
+    await closeOpenClawAgentDatabasesAsync(root);
+    expect(
+      readSqliteCleanCloseSeal(options.path, fs.statSync(options.path, { bigint: true })),
+    ).toBeDefined();
+  } finally {
+    reader.database.close();
+    resetGatewayWorkAdmission();
+  }
+});
+
 async function expectReadmission(
   db: ReturnType<typeof proofDatabase>,
   worker: V2Worker,

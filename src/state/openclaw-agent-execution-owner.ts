@@ -27,9 +27,11 @@ import {
   registerAgentDeletionExecutionCleanup,
 } from "./agent-deletion-cleanup.js";
 import type { OpenClawAgentDatabaseOptions } from "./openclaw-agent-db-contract.js";
+import { readOpenClawAgentDatabaseIdentity } from "./openclaw-agent-db-identity.js";
 import { agentDatabaseLifecycle } from "./openclaw-agent-db-lifecycle.js";
 import {
   drainAgentDatabaseResources,
+  hasOpenClawAgentDatabaseAsyncResources,
   registerOpenClawAgentDatabaseAsyncResource,
 } from "./openclaw-agent-db-resources.js";
 import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execution-admission-contract.js";
@@ -394,6 +396,21 @@ export function createAgentDatabaseExecution(
       timer.unref();
       return;
     }
+    if (cleanupSignal.aborted && generation && fileIdentity) {
+      for (const alias of aliases.keys()) {
+        const host = agentDatabaseLifecycle.databases.get(alias);
+        if (
+          host?.db.isOpen &&
+          readOpenClawAgentDatabaseIdentity(host).identity === fileIdentity.physicalIdentity
+        ) {
+          continue; // The cached writer owns the final checkpoint for this path.
+        }
+        if (hasOpenClawAgentDatabaseAsyncResources({ path: alias, beforeNativeOnly: true })) {
+          // Leave the last writer to the reader-first drain. A dependent can be awaiting this release.
+          return;
+        }
+      }
+    }
     // The completed command stays acknowledged; the resource owner retains cleanup.
     await owner.closeIdle().catch(reportCleanupFailure);
   };
@@ -624,7 +641,7 @@ export function createAgentDatabaseExecution(
       return borrowed;
     },
     async closeIdle() {
-      // Shutdown drains retained idle owners after readers; active borrowers still join close.
+      // Shutdown drains retained idle owners after readers; independent last releases still join close.
       if (getGatewayShutdownCleanupSignal().aborted && executionState.idle.has(owner)) {
         return;
       }

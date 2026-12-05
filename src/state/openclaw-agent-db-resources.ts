@@ -54,11 +54,13 @@ const resources = resolveGlobalSingleton<{
 
 /** Query existing close custody without admitting or revoking another resource. */
 export function hasOpenClawAgentDatabaseAsyncResources(
-  selection?: AgentDatabaseCloseSelection,
+  selection?: AgentDatabaseCloseSelection & { beforeNativeOnly?: true },
 ): boolean {
   return selection
-    ? [...resources.active, ...resources.closing.keys()].some((resource) =>
-        matchesAgentDatabaseClose(selection, resource),
+    ? [...resources.active, ...resources.closing.keys()].some(
+        (resource) =>
+          (!selection.beforeNativeOnly || !resource.retireAfterResources) &&
+          matchesAgentDatabaseClose(selection, resource),
       )
     : resources.active.size > 0 || resources.closing.size > 0;
 }
