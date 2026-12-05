@@ -164,23 +164,35 @@ describe("wake (cron timer)", () => {
   );
 
   it.each([
-    ["00:03", "waiting"],
-    ["00:08", "open"],
-  ])(
-    "selects the first runnable one-shot when the waiting window opens at %s",
-    async (start, expected) => {
+    ["00:03", false, "waiting"],
+    ["00:08", false, "open"],
+    ["00:08", true, "repeat"],
+  ] as const)(
+    "selects the notice receiver when the one-shot opens at %s (competing cron: %s)",
+    async (start, competingCron, expected) => {
       const waiting = receiverJob({
         id: "waiting",
         schedule: oneShot,
         activeHours: { ...restrictedHours, start },
       });
-      const at = 240_000;
+      const at = 300_000;
       const open = receiverJob({
         id: "open",
         schedule: { kind: "at", at: new Date(at).toISOString() },
         state: { nextRunAtMs: at },
       });
-      const { state, deferSessionEvent } = createState([waiting, open]);
+      const jobs = [waiting, open];
+      if (competingCron) {
+        jobs.push(
+          receiverJob({
+            id: "repeat",
+            schedule: { kind: "cron", expr: "2,4 * * * *", tz: "UTC" },
+            activeHours: { ...restrictedHours, start: "00:04", end: "00:06" },
+            state: { nextRunAtMs: 120_000 },
+          }),
+        );
+      }
+      const { state, deferSessionEvent } = createState(jobs);
       await wake(state, { mode: "next-heartbeat", text: "ping" });
       expect(deferSessionEvent.mock.calls.map(([, job]) => job.id)).toEqual([expected]);
     },
