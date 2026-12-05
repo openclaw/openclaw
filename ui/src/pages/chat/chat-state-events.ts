@@ -42,7 +42,10 @@ import {
 } from "./run-lifecycle.ts";
 import { applySessionApprovalEvent } from "./session-approval-projection.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
-import { rememberAuthoritativeTerminal } from "./terminal-message-identity.ts";
+import {
+  isLiveTerminalForRun,
+  rememberAuthoritativeTerminal,
+} from "./terminal-message-identity.ts";
 
 const BRANCH_TOPOLOGY_REASONS = new Set(["rewind", "branch-switch", "fork", "reset", "new"]);
 const PENDING_INPUT_REASONS = new Set([
@@ -67,7 +70,11 @@ export function reconcileChatRunAfterSessionPublication(
 ): boolean {
   const runId = state.chatRunId;
   const reconciled = reconcileChatRunAfterSessionStatePublication(state);
-  if (runId && reconciled) {
+  if (
+    runId &&
+    reconciled &&
+    !state.chatMessages.some((message) => isLiveTerminalForRun(message, runId))
+  ) {
     // A terminal row settles activity, not the transcript. Recover the saved reply now.
     refreshChatEventHistory(state, presented, true);
   }
@@ -109,6 +116,14 @@ function finishSessionMessageRunReconcile(
   if (cleared) {
     clearPendingQueueItemsForRun(state, runId ?? undefined);
   }
+  if (
+    cleared &&
+    runId &&
+    state.chatMessages.some((message) => isLiveTerminalForRun(message, runId))
+  ) {
+    void flushChatQueueForEvent(state);
+    return true;
+  }
   // A different completed run cannot settle local ownership without a fresh read.
   void loadChatHistory(state, {
     deferBranches: !presentation(),
@@ -135,8 +150,8 @@ function handleSessionMessageEvent(
     return false;
   }
   const matchesChat = visibleSessionMatches(state, event.key, event.agentId ?? undefined);
-  const isUserMessage =
-    readSessionMessageIdentity(asNullableRecord(payload)?.message)?.role === "user";
+  const incoming = readSessionMessageIdentity(asNullableRecord(payload)?.message);
+  const isUserMessage = incoming?.role === "user";
   if (matchesChat) {
     invalidateChatBranches(state);
     // A pre-commit snapshot can erase even an admitted live reply when its leaf advances.
@@ -202,7 +217,13 @@ function handleSessionMessageEvent(
   }
   if (matchesChat) {
     state.pendingSessionMessageReloadSessionKey = null;
-    refreshChatEventHistory(state, presentation());
+    const delivered =
+      incoming?.role === "assistant" &&
+      incoming.id &&
+      state.chatMessages.some((message) => readSessionMessageIdentity(message)?.id === incoming.id);
+    if (!delivered) {
+      refreshChatEventHistory(state, presentation());
+    }
   }
   return matchesChat;
 }

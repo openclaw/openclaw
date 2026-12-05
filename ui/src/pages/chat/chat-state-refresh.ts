@@ -11,9 +11,17 @@ import {
   loadChatMetadataRefresh,
   retireChatMetadataRefresh,
 } from "../../lib/chat/chat-metadata-store.ts";
+import {
+  prioritizeChatWork,
+  scheduleChatOptionalRead,
+  waitForChatCriticalWork,
+} from "../../lib/chat/chat-read-scheduling.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { loadModelAuthStatus } from "../../lib/model-auth.ts";
-import { hasUnrestrictedModelCatalogSnapshot } from "../../lib/model-catalog-cache.ts";
+import {
+  hasUnrestrictedModelCatalogSnapshot,
+  startDeferredModelCatalogSnapshot,
+} from "../../lib/model-catalog-cache.ts";
 import {
   loadModelCatalog,
   peekModelCatalog,
@@ -23,6 +31,7 @@ import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { reconcileSessionHistory } from "../../lib/sessions/reconcile.ts";
 import {
   isUiSelectedGlobalSessionKey,
+  resolveUiConversationIdentity,
   parseAgentSessionKey,
   createUiSessionRowMatcher,
 } from "../../lib/sessions/session-key.ts";
@@ -55,6 +64,7 @@ type ChatRefreshOptions = {
   scheduleScroll?: boolean;
   awaitHistory?: boolean;
   startup?: boolean;
+  resumeOutboxes?: () => Promise<void>;
 };
 
 type ChatMetadataBinding = {
@@ -223,7 +233,13 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
             // The foreground picker already owns replacement of its retired catalog read.
             return;
           }
-          void refreshChatMetadata(host);
+          // Connection publications can invalidate the catalog before pane startup
+          // has registered its history reconciliation on this same turn.
+          queueMicrotask(() => {
+            if (binding.isCurrent()) {
+              void refreshChatMetadata(host);
+            }
+          });
           return;
         }
         if (update.type !== "loading") {
@@ -251,7 +267,7 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
 
 export async function refreshChatMetadata(
   host: ChatPageHost,
-  options?: { startup?: boolean },
+  options?: { startup?: boolean; revalidateMetadata?: () => boolean },
 ): Promise<void> {
   const binding = bindChatMetadata(host);
   if (!binding) {
@@ -260,8 +276,22 @@ export async function refreshChatMetadata(
   if (host.chatMetadataIsPresented?.() === false) {
     return;
   }
+  applyCachedChatModelCatalog(host, binding);
+  return scheduleChatOptionalRead(binding.client, async () => {
+    if (binding.isCurrent() && host.chatMetadataIsPresented?.() !== false) {
+      await readChatMetadata(host, binding, options);
+    }
+  });
+}
+
+async function readChatMetadata(
+  host: ChatPageHost,
+  binding: ChatMetadataBinding,
+  options?: { startup?: boolean; revalidateMetadata?: () => boolean },
+) {
   const refresh = loadChatMetadataRefresh(binding.client, binding.scope, {
-    kind: options?.startup ? "startup" : undefined,
+    kind: options?.revalidateMetadata ? "metadata" : options?.startup ? "startup" : undefined,
+    revalidateMetadata: options?.revalidateMetadata,
   });
   const freshCatalog = applyChatModelCatalogSnapshot(host);
   if (binding.refreshPending?.refresh === refresh) {
@@ -381,8 +411,12 @@ export async function refreshChatModelAuthStatus(host: ChatPageHost, runId?: str
     host.sessionKey === sessionKey &&
     resolveChatAgentId(host) === agentId;
   try {
-    const result = await loadModelAuthStatus(client, { agentId, refreshUsage: Boolean(runId) });
-    if (!ownsRequest()) {
+    const result = runId
+      ? await loadModelAuthStatus(client, { agentId, refreshUsage: true })
+      : await scheduleChatOptionalRead(client, async () =>
+          ownsRequest() ? loadModelAuthStatus(client, { agentId }) : null,
+        );
+    if (!result || !ownsRequest()) {
       return;
     }
     host.modelAuthStatusResult = result;
@@ -539,32 +573,38 @@ export async function refreshChatModelCatalogOnDemand(host: ChatPageHost): Promi
   }
 }
 
+export function releaseChatStartupModelCatalog(host: ChatPageHost): void {
+  const { client, hello, sessionKey } = host;
+  if (!client?.defersModelCatalog || !client.recoveryScopeReady) {
+    return;
+  }
+  const isCurrent = captureChatConnectionOwner(host);
+  const agentId = resolveAgentIdForSession(host);
+  void waitForChatCriticalWork(client).then(() => {
+    if (
+      isCurrent() &&
+      host.hello === hello &&
+      host.sessionKey === sessionKey &&
+      resolveAgentIdForSession(host) === agentId
+    ) {
+      startDeferredModelCatalogSnapshot(
+        client,
+        resolveUiConversationIdentity(host, sessionKey, agentId),
+      );
+    }
+  });
+}
+
 export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOptions) {
   const binding = opts?.startup ? bindChatMetadata(host) : undefined;
   const publication = binding
     ? beginChatMetadataPublication(binding.client, binding.scope)
     : undefined;
-  if (binding) {
-    void refreshChatMetadata(host, { startup: true });
-  }
   const refreshOptions = { ...opts };
-  const onStartupMetadata = async (metadata: Partial<ChatMetadataResult> | undefined) => {
-    // The publication belongs to the shared scope, not the pane that started history.
-    // Final subscriber release or invalidation retires it; one pane closing must not.
-    if (!binding || !publication?.isCurrent()) {
-      return;
-    }
-    if (metadata) {
-      publication.publish(metadata);
-    } else {
-      // Startup can omit its bounded projection. Read the same session scope without history.
-      const fallback = loadChatMetadataRefresh(binding.client, binding.scope, {
-        kind: "metadata",
-        revalidateMetadata: () => publication.isCurrent(),
-      });
-      await fallback.completed;
-    }
-  };
+  if (binding) {
+    applyCachedChatModelCatalog(host, binding);
+  }
+  const client = host.client;
   const refreshedSessions = host.sessions;
   const refreshConnectionIsCurrent = captureChatConnectionOwner(host);
   const refreshedSessionKey = host.sessionKey;
@@ -575,6 +615,12 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
     host.sessionKey === refreshedSessionKey &&
     resolveAgentIdForSession(host) === refreshedAgentId;
   const previousSessionsResult = host.sessionsResult;
+  // Register before history publishes its loading state: that publication can
+  // synchronously release the shell's foreground bootstrap gate.
+  const { promise: chatFirst, resolve: releaseChatFirst } = Promise.withResolvers<void>();
+  if (client) {
+    prioritizeChatWork(client, chatFirst);
+  }
   const historyLoad =
     refreshOptions?.historyLoad ??
     loadChatHistory(host, {
@@ -686,34 +732,57 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
       reconcileChatRunFromCurrentSessionRow(host, { publishRunStatus: true });
     }
   });
-  const startupMetadataRefresh =
-    refreshOptions.startup === true
-      ? historyLoad.then(
-          (history) => onStartupMetadata(history?.metadata),
-          () => onStartupMetadata(undefined),
-        )
-      : Promise.resolve();
-  flushChatQueueAfterIdleSessionReconciliation(
+  const flush = flushChatQueueAfterIdleSessionReconciliation(
     host,
     refreshedSessionKey,
     historyRefresh,
     sessionsRefresh,
     previousSessionsResult,
-    () => void flushChatQueueForEvent(host),
+    async () => {
+      if (ownsRefresh()) {
+        await flushChatQueueForEvent(host);
+      }
+    },
   );
-  void Promise.allSettled([sessionsRefresh, startupMetadataRefresh]);
-
-  const sessionKey = host.sessionKey;
-  const connectionIsCurrent = captureChatConnectionOwner(host);
-  scheduleChatMetadataRefresh(() => {
-    if (!connectionIsCurrent() || host.sessionKey !== sessionKey) {
+  const critical = flush.then(async () => {
+    if (ownsRefresh()) {
+      await refreshOptions.resumeOutboxes?.();
+    }
+  });
+  void critical.then(releaseChatFirst, releaseChatFirst);
+  if (refreshOptions.startup) {
+    releaseChatStartupModelCatalog(host);
+  }
+  const publishStartupMetadata = (history?: ObservedChatHistoryResult) => {
+    if (!publication?.isCurrent()) {
       return;
     }
-    void Promise.allSettled([
-      refreshChatAvatar(host),
-      ...(!opts?.startup ? [refreshChatMetadata(host)] : []),
-    ]);
-  });
+    if (history?.metadata) {
+      publication.publish(history.metadata);
+    }
+    if (ownsRefresh()) {
+      void refreshChatMetadata(host, {
+        startup: true,
+        revalidateMetadata: history?.metadata ? undefined : () => publication.isCurrent(),
+      });
+    }
+  };
+  if (refreshOptions.startup) {
+    void historyLoad.then(publishStartupMetadata, () => publishStartupMetadata());
+  }
+  void critical.then(
+    () => {
+      scheduleChatMetadataRefresh(() => {
+        if (ownsRefresh()) {
+          void refreshChatAvatar(host);
+          if (!refreshOptions.startup) {
+            void refreshChatMetadata(host);
+          }
+        }
+      });
+    },
+    () => {},
+  );
   if (refreshOptions.awaitHistory === true) {
     await historyRefresh;
   }

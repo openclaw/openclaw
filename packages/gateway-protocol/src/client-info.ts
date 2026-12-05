@@ -102,6 +102,8 @@ export const GATEWAY_CLIENT_CAPS = {
   HELLO_PRESENCE_SELF: "hello-presence-self",
   INLINE_WIDGETS: "inline-widgets",
   INVITE_PENDING_PROFILES: "invite-pending-profiles",
+  MODEL_CATALOG_RELEASE: "model-catalog-release",
+  MODEL_CATALOG_REVISION: "model-catalog-revision",
   MODEL_CATALOG_SNAPSHOT: "model-catalog-snapshot",
   MODEL_SELECTION_POLICY: "model-selection-policy",
   MODEL_WAIT_STATUS: "model-wait-status",

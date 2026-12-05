@@ -62,6 +62,10 @@ function cachedHealthDiffersFromRuntime(
 
 export const healthHandlers: GatewayRequestHandlers = {
   health: async ({ respond, context, params, client }) => {
+    if (params?.livenessOnly === true && params?.probe !== true) {
+      respond(true, { ok: true });
+      return;
+    }
     const { getHealthCache, refreshHealthSnapshot, logHealth } = context;
     const wantsProbe = params?.probe === true;
     const includeSensitive = client?.connect.scopes?.includes(ADMIN_SCOPE) ?? false;

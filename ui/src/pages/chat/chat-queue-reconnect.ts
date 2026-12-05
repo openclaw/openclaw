@@ -98,9 +98,9 @@ export function flushChatQueueAfterIdleSessionReconciliation(
   historyRefresh: Promise<ChatHistoryResult | undefined>,
   sessionsRefresh: Promise<unknown>,
   previousSessionsResult: SessionsListResult | null | undefined,
-  flushQueue: () => void,
+  flushQueue: () => Promise<void>,
 ) {
-  void Promise.allSettled([historyRefresh, sessionsRefresh]).then((results) => {
+  return Promise.allSettled([historyRefresh, sessionsRefresh]).then((results) => {
     const historyRefreshSettled = results[0];
     const sessionsRefreshSettled = results[1];
     const freshSessionsResult = host.sessionsResult;
@@ -145,6 +145,6 @@ export function flushChatQueueAfterIdleSessionReconciliation(
     ) {
       return;
     }
-    flushQueue();
+    return flushQueue();
   });
 }

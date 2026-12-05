@@ -69,6 +69,8 @@ const EXCLUDED_SCHEMA_EXPORTS = [
   "MigrationsMemoryApplyParamsSchema",
   "MigrationsMemoryPlanParamsSchema",
   "ModelCatalogProviderOutcomeSchema",
+  "ModelCatalogRevisionSchema",
+  "ModelCatalogTargetSchema",
   "PersonalGitHubAccountSchema",
   "PersonalGitHubGenerationSchema",
   "PlacedSessionsSendSchema",

@@ -62,6 +62,7 @@ import { createGatewayAuthenticatedRequestDispatcher } from "./authenticated-req
 import { claimsWorkerConnectionIdentity, isStartupNodeConnect } from "./connect-admission.js";
 import { authenticateGatewayConnect } from "./connect-auth.js";
 import { authorizeGatewayConnectDevice } from "./connect-device-pairing.js";
+import { deferConnectModelCatalog } from "./connect-model-catalog-release.js";
 import { publishConnectModelCatalog } from "./connect-model-catalog.js";
 import { attachAuthenticatedGatewayConnect } from "./connect-session.js";
 import { resolveHandshakeBrowserSecurityContext } from "./handshake-auth-helpers.js";
@@ -176,6 +177,12 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
       )
       .catch(onError);
   };
+
+  const scheduleModelCatalog = () =>
+    runDetachedConnectWork(
+      () => publishConnectModelCatalog(params, authenticatedRequestDispatcher),
+      (error) => logGateway.debug(`connection model catalog unavailable: ${formatForLog(error)}`),
+    );
 
   const rejectOversizedPreauthFrame = (data: GatewayConnectionFrame): boolean => {
     const payloadBytes = rawDataByteLength(data);
@@ -394,6 +401,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
             .catch(() => {});
         };
 
+        let modelCatalogDeferred = false;
         const phaseContext = {
           handler: {
             ...params,
@@ -439,6 +447,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           sendHandshakeErrorResponse,
           sendFrame: writeHandshakeResponse,
           onHelloDelivered: () => {
+            modelCatalogDeferred = deferConnectModelCatalog(getClient(), scheduleModelCatalog);
             helloDelivered = true;
             flushQueuedHandshakeFrames();
           },
@@ -480,13 +489,9 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
                 }
                 connectPhase = "attach";
                 await attachAuthenticatedGatewayConnect(phaseContext, deviceAuthorized);
-                runDetachedConnectWork(
-                  () => publishConnectModelCatalog(params, authenticatedRequestDispatcher),
-                  (error) =>
-                    logGateway.debug(
-                      `connection model catalog unavailable: ${formatForLog(error)}`,
-                    ),
-                );
+                if (!modelCatalogDeferred) {
+                  scheduleModelCatalog();
+                }
               } finally {
                 if (rejectionWrite) {
                   await rejectionWrite;

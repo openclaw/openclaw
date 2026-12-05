@@ -39,6 +39,12 @@ export class EarlyGateway {
     const currentOptions = () => this.owner ?? options;
     this.client = new GatewayBrowserClient({
       ...options,
+      get knownModelCatalogRevision() {
+        return currentOptions().knownModelCatalogRevision;
+      },
+      get deferModelCatalog() {
+        return currentOptions().deferModelCatalog;
+      },
       get modelCatalog() {
         return currentOptions().modelCatalog;
       },

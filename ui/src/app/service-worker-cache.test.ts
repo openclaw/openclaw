@@ -777,7 +777,7 @@ describe("Control UI offline app shell", () => {
         url: worker.scope + "settings/connection",
         mode: "navigate",
       });
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(30_000);
       expect(await (await pending)?.text()).toBe("shell");
       expect(worker.fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
       expect(vi.getTimerCount()).toBe(0);

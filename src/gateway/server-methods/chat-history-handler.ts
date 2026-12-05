@@ -309,6 +309,9 @@ export async function handleChatHistoryRequest({
           : {}),
       };
     };
+    const respondHistory = (payload: Parameters<typeof presentHistory>[0]) => {
+      respond(true, presentHistory(payload));
+    };
     const readActiveRun = (read: SessionRowReadView) =>
       resolveVisibleActiveSessionRunState({
         ...runtimeScope,
@@ -549,7 +552,7 @@ export async function handleChatHistoryRequest({
               ...(boundedInFlightRun ? { inFlightRun: boundedInFlightRun } : {}),
               ...(startupMetadata ? { metadata: startupMetadata } : {}),
             };
-            respond(true, presentHistory(payload));
+            respondHistory(payload);
             return undefined;
           });
         };
@@ -621,10 +624,10 @@ export async function handleChatHistoryRequest({
               ((await retainedTranscript.verifyRetainedState?.()) ?? true),
             requireCurrentSession: retainedTranscript.requireCurrentSession === true,
             sharing: currentSharing,
-            publish: () => respond(true, presentHistory(payload)),
+            publish: () => respondHistory(payload),
           });
       }
-      respond(true, presentHistory(payload));
+      respondHistory(payload);
       return undefined;
     };
     const presentPage = (page: PreparedPage) =>

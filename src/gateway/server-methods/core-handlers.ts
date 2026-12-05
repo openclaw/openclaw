@@ -87,6 +87,8 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./mcp-auth-status.js").then((module) => module.mcpAuthStatusHandlers),
   "models-auth-order": () =>
     import("./models-auth-order.js").then((module) => module.modelsAuthOrderHandlers),
+  "models-snapshot-release": () =>
+    import("./models-snapshot-release.js").then((module) => module.modelsSnapshotReleaseHandlers),
   models: () => import("./models.js").then((module) => module.modelsHandlers),
   "models-probe": () => import("./models-probe.js").then((module) => module.modelsProbeHandlers),
   "web-search": () => import("./web-search.js").then((module) => module.webSearchHandlers),

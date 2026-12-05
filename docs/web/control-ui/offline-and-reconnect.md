@@ -42,9 +42,11 @@ and cancellation still apply. Other requests can proceed independently while an
 agent or method is starting.
 
 An unanswered send starts a liveness check after about five seconds. Any inbound
-frame proves the connection is alive; otherwise, ten more seconds without a
-response moves the UI into reconnecting so queued input can recover. Idle
-connections keep their longer heartbeat window.
+frame proves the connection is alive; otherwise, two consecutive 10-second
+windows without a response move the UI into reconnecting, so recovery starts
+about 25 seconds after the send. Waking the page probes at once and starts
+recovery after about 20 seconds; an idle, visible tab starts after its longer
+heartbeat window plus the same two windows (about 80 seconds by default).
 
 If an update or rollback leaves a tab using an incompatible connection protocol,
 the Control UI stops reconnecting and reloads the document served by the same
@@ -564,11 +566,14 @@ Server retry hints remain minimum waits and can extend beyond that normal cap, w
 peers on the server, but browsers cannot observe those frames or receive a close
 over a silently dead link. A connected, visible tab checks inbound silence every
 five seconds. After two advertised heartbeat intervals (60 seconds by default),
-or 15 seconds after the first request sent since the last inbound frame, it sends
-one read-only `health` request without active integration probing. Sent requests
+or five seconds after the first request sent since the last inbound frame, it sends
+a read-only `health` request without active integration probing. Sent requests
 still count after they time out; any inbound event or response resets that clock.
-It reconnects only if no event or response
-arrives during the next 10 seconds. A locally closed socket is retired immediately;
+It reconnects only if no event or response arrives during two consecutive
+10-second windows. Without a native close event, recovery therefore starts about
+80 seconds after the last inbound frame in an idle tab (default heartbeat), about
+25 seconds after an unanswered send, and about 20 seconds after a page wake.
+These are times to start recovery, not to admit the replacement socket. A locally closed socket is retired immediately;
 recovery does not wait for an unreachable peer to finish the WebSocket closing handshake.
 Any inbound traffic proves the link is alive;
 a responsive but busy Gateway is not reconnected just because application ticks

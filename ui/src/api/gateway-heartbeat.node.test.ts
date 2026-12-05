@@ -49,7 +49,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       expect(probes(ws)).toHaveLength(1);
       const probe = probes(ws)[0];
       assert(probe);
-      expect(probe.params).toEqual({ probe: false });
+      expect(probe.params).toEqual({ probe: false, livenessOnly: true });
       ws.emitMessage({ type: "res", id: probe.id, ok, payload: {} });
       await vi.advanceTimersByTimeAsync(59_999);
       expect(ws.lastClose).toBeNull();
@@ -75,6 +75,9 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     expect(ws.lastClose).toBeNull();
     expect(probes(ws)).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
+    expect(ws.lastClose).toBeNull();
+    expect(probes(ws)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(ws.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
     expect(client.connected).toBe(false);
     expect(client.hello).toBeNull();
@@ -102,17 +105,17 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
   ])("accepts other inbound traffic during the probe: $type", async (frame) => {
     const client = createClient();
     const ws = await connect(client);
-    await vi.advanceTimersByTimeAsync(65_000);
-    expect(probes(ws)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(75_000);
+    expect(probes(ws)).toHaveLength(2);
     ws.emitMessage(frame);
     await vi.advanceTimersByTimeAsync(59_999);
     expect(ws.lastClose).toBeNull();
-    expect(probes(ws)).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1);
     expect(probes(ws)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(probes(ws)).toHaveLength(3);
   });
 
-  it("probes five seconds after an unanswered send and reconnects within sixteen seconds", async () => {
+  it("probes five seconds after an unanswered send and reconnects within twenty-six seconds", async () => {
     const client = createClient();
     const ws = await connect(client);
     await vi.advanceTimersByTimeAsync(5_001);
@@ -125,6 +128,9 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     expect(probes(ws)).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(await request).toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true });
+    expect(ws.lastClose).toBeNull();
+    expect(probes(ws)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(ws.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
   });
 
@@ -206,7 +212,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     await vi.advanceTimersByTimeAsync(501);
 
     expect(ws.lastClose).toBeNull();
-    expect(client.needsWakeReconnect).toBe(true);
+    expect(client.needsWakeReconnect).toBe(false);
     for (let round = 0; round < 3; round += 1) {
       await vi.advanceTimersByTimeAsync(round === 0 ? 2_500 : 5_000);
       expect(probes(ws)).toHaveLength(round + 1);
@@ -234,7 +240,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
   });
 
   it.each([Number.MAX_SAFE_INTEGER, 2 ** 32 + 1])(
-    "clamps the advertised heartbeat %d when deciding whether a tab is stale",
+    "clamps the advertised heartbeat %d before probing an idle socket",
     async (advertisedTickIntervalMs) => {
       const client = createClient();
 
@@ -242,10 +248,12 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       await vi.advanceTimersByTimeAsync(0);
 
       vi.setSystemTime(Date.now() + 4_294_967_293);
-      expect(ws.lastClose).toBeNull();
-      expect(client.needsWakeReconnect).toBe(false);
+      client.checkInboundSilence();
+      expect(probes(ws)).toHaveLength(0);
       vi.setSystemTime(Date.now() + 1);
-      expect(client.needsWakeReconnect).toBe(true);
+      client.checkInboundSilence();
+      expect(probes(ws)).toHaveLength(1);
+      expect(ws.lastClose).toBeNull();
     },
   );
 

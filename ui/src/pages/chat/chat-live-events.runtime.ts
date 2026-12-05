@@ -31,7 +31,6 @@ import {
   retireDeliveredQueuedUserTurn,
 } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { refreshChatModelAuthStatus } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import {
   refreshSessionWorkspace,
@@ -212,8 +211,6 @@ function applyPageGatewayEvent(
           }
           if (terminalPayload && sessionMatches) {
             clearPendingQueueItemsForRun(state, terminalPayload.runId);
-            // Refresh stale usage after a run; split panes share the Gateway deadline.
-            void refreshChatModelAuthStatus(state, terminalPayload.runId);
           }
           if (shouldRefreshPullRequests && payload) {
             refreshPullRequestsForFinalReply(state, payload.runId, payload.message);
@@ -235,6 +232,14 @@ function applyPageGatewayEvent(
             // A final persisted after this read catches up through session events or Refresh.
             // The history owner already rejects results for a replaced connection/session.
             refreshChatEventHistory(state, isPresented(), true);
+          } else if (
+            payload?.state === "final" &&
+            finalMessage &&
+            readSessionProjectionFinalMessageIdentity(projectAssistantDisplayContent(finalMessage))
+          ) {
+            if (sessionMatches) {
+              state.pendingSessionMessageReloadSessionKey = null;
+            }
           } else {
             replayPendingSessionMessageReload(state, payload, isPresented);
           }

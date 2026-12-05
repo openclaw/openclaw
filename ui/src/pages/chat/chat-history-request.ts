@@ -1,4 +1,3 @@
-import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import {
@@ -149,12 +148,10 @@ export function requestSharedHistory(
   const requests = owners.get(owner) ?? new Map<string, SharedChatHistoryRequest>();
   owners.set(owner, requests);
   let shared = requests.get(requestKey);
-  const existingOwner =
-    shared && [...shared.consumers].some((entry) => entry.owner === consumerOwner);
   const consumer: SharedChatHistoryConsumer = { owner: consumerOwner, ...consumerObservation };
   // Last-consumer abort is synchronous; its promise cleanup may still be queued.
   // A returning pane must never inherit that retired producer's rejection.
-  if (!shared || shared.controller.signal.aborted || existingOwner) {
+  if (!shared || shared.controller.signal.aborted) {
     let prepared =
       method === "chat.startup" &&
       initialHistory?.isCurrent() &&
@@ -187,7 +184,7 @@ export function requestSharedHistory(
           ? (initial.result.payload as ChatHistoryResponse) // SAFETY: canonical chat.startup payload.
           : await client.request<ChatHistoryResponse>(method, params, {
               signal: controller.signal,
-              timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+              timeoutMs: null,
             }),
       );
       if (!(isHistoryCursor(response) && response.kind === "reset") && historyState) {
@@ -311,7 +308,7 @@ export async function requestOlderChatHistoryPage(
             maxBytes: CHAT_HISTORY_OLDER_PAGE_MAX_BYTES,
             ...selector,
           },
-          { signal: readSignal },
+          { signal: readSignal, timeoutMs: null },
         ),
     }),
   );

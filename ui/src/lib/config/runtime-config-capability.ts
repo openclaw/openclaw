@@ -2,6 +2,7 @@ import { registerListener } from "../../../../src/shared/listeners.js";
 import type { ConfigSnapshot } from "../../api/types.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
+import { ConditionalGatewayRead, reconnectReadScope } from "../conditional-gateway-read.ts";
 import { formatUiError } from "../format-error.ts";
 import { canCallGatewayMethod } from "../gateway-methods.ts";
 import { createAppliedConfigRefreshOwner } from "./applied-refresh.ts";
@@ -49,6 +50,7 @@ export function createRuntimeConfigCapability(
   let suspension: Parameters<RuntimeConfigEditor["setWritesSuspended"]> = [false];
   let stopEditor: (() => void) | undefined;
   let updateEditorConnection: ((snapshot: RuntimeConfigGateway["snapshot"]) => void) | undefined;
+  const displayReceipt = new ConditionalGatewayRead<ConfigSnapshot>();
   let displayRead: Promise<boolean> | null = null;
   const publish = () => {
     if (!disposed) {
@@ -85,9 +87,29 @@ export function createRuntimeConfigCapability(
     options: { background?: boolean } = {},
     isCurrent?: () => boolean,
   ): Promise<boolean> {
+    const { client, hello } = gateway.snapshot;
+    const scope = client && reconnectReadScope(client, hello);
+    const applied = hello?.snapshot?.appliedConfigHash;
     const result = loadConfigSnapshot(
       state,
-      { ...options, snapshotOwner: displaySnapshotOwner },
+      {
+        ...options,
+        snapshotOwner: displaySnapshotOwner,
+        ...(client && scope && applied
+          ? {
+              requestSnapshot: (current: () => boolean) =>
+                displayReceipt.read({
+                  client,
+                  method: "config.get",
+                  params: {},
+                  scope,
+                  key: applied,
+                  epoch: currentConfigConnectionEpoch(state),
+                  isCurrent: () => current() && gateway.snapshot.hello === hello,
+                }),
+            }
+          : {}),
+      },
       isCurrent,
     );
     // Claim the read before observers can ask for the missing snapshot again.
@@ -144,6 +166,9 @@ export function createRuntimeConfigCapability(
       state.client !== snapshot.client ||
       state.connected !== (snapshot.phase === "connected") ||
       accessLost;
+    if (snapshot.phase === "connected" && !nextCanRead) {
+      displayReceipt.clear();
+    }
     const nextPluginGeneration = snapshot.pluginCapabilities?.generation;
     const pluginsChanged =
       nextPluginGeneration !== undefined && nextPluginGeneration !== pluginGeneration;
@@ -167,7 +192,8 @@ export function createRuntimeConfigCapability(
       state.connected &&
       state.client &&
       !accessLost &&
-      ((connectionChanged && (hadDisplaySnapshot || !state.bootstrapConfig)) ||
+      // The application shell admits the unseeded display fallback after profile resolution.
+      ((connectionChanged && !bootstrap && (hadDisplaySnapshot || !state.bootstrapConfig)) ||
         (pluginsChanged && state.configSnapshot))
     ) {
       void refreshDisplay();
@@ -406,6 +432,7 @@ export function createRuntimeConfigCapability(
     subscribe: (listener) => registerListener(listeners, listener),
     dispose() {
       disposed = true;
+      displayReceipt.clear();
       stopGateway();
       stopBootstrap?.();
       stopEditor?.();

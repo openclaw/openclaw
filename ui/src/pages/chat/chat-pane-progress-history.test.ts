@@ -135,10 +135,10 @@ it("hides the history owner's card only in this pane without rekeying the compos
       sessionKey: "notes",
       knownState: {},
       limit: 24,
-      maxBytes: 256 * 1024,
+      maxBytes: 64 * 1024,
       toolResultMaxChars: 2_000,
     },
-    { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+    { signal: expect.any(AbortSignal), timeoutMs: null },
   );
   await vi.waitFor(() => expect(pane.chatProps?.progressCard).toEqual(f.card));
   expect(request).toHaveBeenLastCalledWith("progressCard.get", {
