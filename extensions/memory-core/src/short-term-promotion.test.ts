@@ -2821,7 +2821,7 @@ describe("short-term promotion", () => {
           ]) {
             await fs.symlink(target, memoryPath);
             await expect(applyAllCandidates(workspaceAlias, ranked)).rejects.toThrow(
-              "symlinked MEMORY.md",
+              "Memory promotion cannot use a symlinked MEMORY.md. Preserve the target's contents, replace the workspace link with a regular MEMORY.md, and retry.",
             );
             expect(await fs.readlink(memoryPath)).toBe(target);
             await fs.unlink(memoryPath);

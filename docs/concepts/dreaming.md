@@ -54,8 +54,9 @@ archive.
 
 Long-term promotion still writes only to `MEMORY.md`.
 For a local workspace, `MEMORY.md` must be a regular file. If it is a symbolic
-link, promotion stops and leaves the link and its target unchanged. Replace the
-link with a regular `MEMORY.md` to resume promotion.
+link, promotion stops and leaves the link and its target unchanged. Preserve the
+target's contents, then replace the link with a regular `MEMORY.md` to resume
+promotion.
 Deep reports summarize why ranked candidates were not promoted, using counts by
 rejection category without copying rejected snippets or source identifiers.
 These counts cover candidates that reached promotion; they do not describe

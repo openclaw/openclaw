@@ -111,7 +111,10 @@ async function assertMemoryFileEntry(filePath: string): Promise<void> {
     throw error;
   });
   if (stat?.isSymbolicLink()) {
-    throw new Error(`Memory promotion cannot use a symlinked ${path.basename(filePath)}.`);
+    const name = path.basename(filePath);
+    throw new Error(
+      `Memory promotion cannot use a symlinked ${name}. Preserve the target's contents, replace the workspace link with a regular ${name}, and retry.`,
+    );
   }
   if (stat && !stat.isFile()) {
     throw new Error(`Memory promotion requires a regular file: ${filePath}`);
