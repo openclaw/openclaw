@@ -34,7 +34,7 @@ const catalog = {
         serverNoResponse: "The server didn’t respond.",
         serverStartFailed: "{name} couldn't start.",
         noServers: "No MCP servers yet. Add one to give the agent new tools.",
-        pluginSettingsRestricted: "Plugin settings aren’t available for this account.",
+        pluginSettingsRestricted: "You need Gateway read access to see configured MCP servers.",
         pluginSettingsUnavailable: "The MCP server list isn’t available.",
         skills: "Skills",
         connectors: "Plugins",

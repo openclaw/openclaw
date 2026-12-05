@@ -295,7 +295,7 @@ describe("ChatComposerCapabilityHost", () => {
         ).toBe(message),
       );
     const add = () => view.getByRole("menuitem", { name: "Add MCP server", hidden: true });
-    await expectMessage("Plugin settings aren’t available for this account.");
+    await expectMessage("You need Gateway read access to see configured MCP servers.");
     expect(add().hasAttribute("disabled")).toBe(true);
 
     context.gateway.snapshot.hello = sessionMutationGatewayHello(["operator.read"]);
@@ -328,7 +328,7 @@ describe("ChatComposerCapabilityHost", () => {
 
     context.gateway.snapshot.hello = guest;
     refresh();
-    await expectMessage("Plugin settings aren’t available for this account.");
+    await expectMessage("You need Gateway read access to see configured MCP servers.");
     expect(view.queryByRole("switch", { name: "docs", hidden: true })).toBeNull();
     expect(add().hasAttribute("disabled")).toBe(true);
   });
