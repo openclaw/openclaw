@@ -50,14 +50,11 @@ function toSanitizedMarkdownPreview(markdown: string, limit: number): string {
 
 export default function ChatPositionRailPreview(props: {
   marker: PositionRailViewParams["markers"][number];
-  assistant: PositionRailViewParams["assistant"];
+  rail: PositionRailViewParams;
   markerLabel: string;
-  bindPreview: PositionRailViewParams["bindPreview"];
-  dismissPreview: PositionRailViewParams["dismissPreview"];
-  resolveLiveMessage: PositionRailViewParams["resolveLiveMessage"];
 }) {
   const source = createMemo(
-    () => props.resolveLiveMessage?.(props.marker.message) ?? props.marker.message,
+    () => props.rail.resolveLiveMessage?.(props.marker.message) ?? props.marker.message,
   );
   const message = createMemo(() => normalizeMessage(source()));
   const sender = () => (message().role === "user" ? message().sender : undefined);
@@ -68,7 +65,7 @@ export default function ChatPositionRailPreview(props: {
   let label!: HTMLElement;
   let copy!: HTMLElement;
   onSettled(() => {
-    const bind = props.bindPreview;
+    const bind = props.rail.bindPreview;
     bind((marker, center, height) => {
       if (!marker) {
         return;
@@ -80,7 +77,7 @@ export default function ChatPositionRailPreview(props: {
       preview.style.setProperty("--chat-position-preview", `${center}px`);
       preview.style.visibility = center < 0 || center > height ? "hidden" : "";
     });
-    const stop = listen(preview.ownerDocument.defaultView!, "keydown", props.dismissPreview);
+    const stop = listen(preview.ownerDocument.defaultView!, "keydown", props.rail.dismissPreview);
     return () => {
       stop();
       bind();
@@ -94,11 +91,11 @@ export default function ChatPositionRailPreview(props: {
     >
       <div class="chat-position-rail__preview-header">
         <Show
-          when={props.marker.role === "assistant" && props.assistant}
+          when={props.marker.role === "assistant" && props.rail.assistant}
           fallback={<ChatAuthorAvatar sender={sender()} />}
         >
           <span class="chat-author-avatar" role="img" aria-label={props.markerLabel}>
-            <AgentIdentityAvatar agent={props.assistant!} />
+            <AgentIdentityAvatar agent={props.rail.assistant!} />
           </span>
         </Show>
         <span ref={(element) => (label = element)} class="chat-position-rail__preview-label">

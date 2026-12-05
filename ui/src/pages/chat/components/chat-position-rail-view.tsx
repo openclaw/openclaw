@@ -184,14 +184,7 @@ export function ChatPositionRailView(props: PositionRailViewParams) {
         <Show when={props.previewMarker}>
           {(marker) => (
             <Loading>
-              <Preview
-                marker={marker()}
-                markerLabel={markerLabel(marker())}
-                assistant={props.assistant}
-                resolveLiveMessage={props.resolveLiveMessage}
-                bindPreview={props.bindPreview}
-                dismissPreview={props.dismissPreview}
-              />
+              <Preview marker={marker()} markerLabel={markerLabel(marker())} rail={props} />
             </Loading>
           )}
         </Show>

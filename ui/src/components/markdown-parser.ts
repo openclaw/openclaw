@@ -688,15 +688,16 @@ export function createMarkdownParser(): MarkdownItParser {
   markdownParser.renderer.rules.hex_color = (tokens, index, _options, env) => {
     const token = tokens[index]!;
     const color = token.content;
-    if (!env.hexPalette || (typeof env.hexPalette === "function" && !env.hexPalette(color))) {
+    const palette = env?.hexPalette;
+    if (!palette || (typeof palette === "function" && !palette(color))) {
       return color;
     }
     // Only the validated hex token enters this image; no style or HTML allowlist expansion.
     const image = encodeURIComponent(
       `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><path fill="${color}" d="M0 0h16v16H0z"/></svg>`,
     );
-    const palette = env.hexPalette === "stream" ? ` ${token.markup || "hex-pending"}` : "";
-    return `<span class="markdown-hex-color${palette}"><img class="markdown-hex-color__swatch" src="data:image/svg+xml,${image}" alt="" aria-hidden="true">${color}</span>`;
+    const liveClass = palette === "stream" ? ` ${token.markup || "hex-pending"}` : "";
+    return `<span class="markdown-hex-color${liveClass}"><img class="markdown-hex-color__swatch" src="data:image/svg+xml,${image}" alt="" aria-hidden="true">${color}</span>`;
   };
   return markdownParser;
 }
