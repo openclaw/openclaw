@@ -266,6 +266,30 @@ it("keeps a verified task PR readable without checkout-owned CI actions", async 
   expect(actions?.textContent).not.toMatch(/Checks|CI monitoring/);
 });
 
+it("describes a failed status refresh on mobile pull request details", async () => {
+  const request = pullRequest();
+  const { view, element, navigate, show, query } = await mountMobileHost(
+    details({ pullRequests: [request] }),
+  );
+  try {
+    query('[data-details-page="root"] .chat-pr-mobile__row')!.click();
+    await show(navigate.mock.calls[0]![0]);
+    element.bindings = {
+      ...element.bindings!,
+      pullRequests: {
+        snapshot: { pullRequests: [request], rateLimited: false, status: "unavailable" },
+        requestRefresh: () => false,
+      },
+    };
+    await settle(element);
+    expect(query('[data-details-page="pull-request"] [role="status"] strong')?.textContent).toBe(
+      "Couldn’t refresh this pull request’s status",
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 it("routes current mobile PRs to Checks and rejects hidden or superseded navigation", async () => {
   const request = pullRequest({
     title: "Current PR",
