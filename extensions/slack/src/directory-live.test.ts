@@ -41,13 +41,48 @@ describe("slack directory live cursor pagination", () => {
     expect(slackClientMocks.usersList).toHaveBeenCalledTimes(2);
   });
 
+  it("fills the cap with valid canonical matches without requesting another page", async () => {
+    const name = "Mu\u0308ller";
+    slackClientMocks.usersList
+      .mockResolvedValueOnce({
+        members: [{ name }, { id: "U0", name: "other" }, { id: "U1", name, is_bot: true }],
+        response_metadata: { next_cursor: "cursor-1" },
+      })
+      .mockResolvedValueOnce({ members: [], response_metadata: { next_cursor: "cursor-2" } })
+      .mockResolvedValueOnce({
+        members: [{ id: "U2", name }],
+        response_metadata: { next_cursor: "unused" },
+      })
+      .mockRejectedValueOnce(new Error("Unexpected suffix request"));
+
+    const rows = await listSlackDirectoryPeersLive({ ...params, query: "Müller", limit: 2 });
+    expect(rows.map((row) => [row.id, row.name])).toEqual([
+      ["user:U1", name],
+      ["user:U2", name],
+    ]);
+    expect(slackClientMocks.usersList).toHaveBeenCalledTimes(3);
+  });
+
+  it("propagates an error from a page still needed to fill the group cap", async () => {
+    slackClientMocks.conversationsList
+      .mockResolvedValueOnce({
+        channels: [{ id: "C1", name: "matching" }, { id: "C2" }],
+        response_metadata: { next_cursor: "cursor-1" },
+      })
+      .mockRejectedValueOnce(new Error("Slack request failed"));
+
+    await expect(listSlackDirectoryGroupsLive({ ...params, limit: 2 })).rejects.toThrow(
+      "Slack request failed",
+    );
+  });
+
   it("rejects a repeated users.list cursor instead of paginating forever", async () => {
     slackClientMocks.usersList.mockResolvedValue({
       members: [],
       response_metadata: { next_cursor: "cursor-loop" },
     });
 
-    await expect(listSlackDirectoryPeersLive(params)).rejects.toThrow(
+    await expect(listSlackDirectoryPeersLive({ ...params, limit: 1 })).rejects.toThrow(
       "Slack cursor pagination repeated a cursor",
     );
     expect(slackClientMocks.usersList).toHaveBeenCalledTimes(2);

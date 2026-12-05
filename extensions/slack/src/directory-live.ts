@@ -10,7 +10,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveSlackAccount } from "./accounts.js";
 import { createSlackLookupClient } from "./client.js";
-import { collectSlackCursorPages, fetchSlackChannelListPage } from "./cursor-pages.js";
+import { fetchSlackChannelListPage, iterateSlackCursorPages } from "./cursor-pages.js";
 
 type SlackUser = NonNullable<UsersListResponse["members"]>[number];
 
@@ -69,7 +69,7 @@ export async function getSlackDirectorySelfLive(
 }
 
 function createSlackDirectoryLister<T>(options: {
-  fetchRows: (client: WebClient) => Promise<T[]>;
+  fetchPages: (client: WebClient) => AsyncIterable<T[]>;
   searchValues: (row: T) => unknown[];
   toEntry: (row: T) => ChannelDirectoryEntry | null;
 }) {
@@ -80,24 +80,38 @@ function createSlackDirectoryLister<T>(options: {
     }
     // Canonical forms compare equal here; directory entries keep their original spelling.
     const query = normalizeLowercaseStringOrEmpty(params.query).normalize("NFC");
-    const rows = (await options.fetchRows(client))
-      .filter((row) => {
-        const candidates = options
-          .searchValues(row)
-          .map((value) => normalizeOptionalLowercaseString(value)?.normalize("NFC"));
-        return !query || candidates.some((candidate) => candidate?.includes(query));
-      })
-      .map(options.toEntry)
-      .filter((entry) => entry !== null);
-    return typeof params.limit === "number" && params.limit > 0
-      ? rows.slice(0, params.limit)
-      : rows;
+    const limit =
+      typeof params.limit === "number" && params.limit > 0 ? Math.trunc(params.limit) : undefined;
+    const entries: ChannelDirectoryEntry[] = [];
+    for await (const page of options.fetchPages(client)) {
+      for (const row of page) {
+        if (
+          query &&
+          !options
+            .searchValues(row)
+            .some((value) =>
+              normalizeOptionalLowercaseString(value)?.normalize("NFC").includes(query),
+            )
+        ) {
+          continue;
+        }
+        const entry = options.toEntry(row);
+        if (!entry) {
+          continue;
+        }
+        entries.push(entry);
+        if (entries.length === limit) {
+          return entries;
+        }
+      }
+    }
+    return limit === 0 ? [] : entries;
   };
 }
 
 export const listSlackDirectoryPeersLive = createSlackDirectoryLister({
-  fetchRows: (client) =>
-    collectSlackCursorPages({
+  fetchPages: (client) =>
+    iterateSlackCursorPages({
       fetchPage: (cursor) => client.users.list({ limit: 200, cursor }),
       collectPageItems: (res) => (Array.isArray(res.members) ? res.members : []),
     }),
@@ -110,8 +124,8 @@ export const listSlackDirectoryPeersLive = createSlackDirectoryLister({
 });
 
 export const listSlackDirectoryGroupsLive = createSlackDirectoryLister({
-  fetchRows: (client) =>
-    collectSlackCursorPages({
+  fetchPages: (client) =>
+    iterateSlackCursorPages({
       fetchPage: (cursor) => fetchSlackChannelListPage(client, cursor),
       collectPageItems: (res) => (Array.isArray(res.channels) ? res.channels : []),
     }),

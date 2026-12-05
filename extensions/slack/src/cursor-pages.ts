@@ -28,23 +28,24 @@ export const fetchSlackChannelListPage = (
     cursor,
   });
 
-export async function collectSlackCursorPages<
-  TItem,
-  TResponse extends SlackCursorResponse,
->(params: {
+type SlackCursorPageSource<TItem, TResponse extends SlackCursorResponse> = {
   fetchPage: (cursor?: string) => Promise<TResponse>;
   collectPageItems: (response: TResponse) => TItem[];
-}): Promise<TItem[]> {
-  const items: TItem[] = [];
+};
+
+export async function* iterateSlackCursorPages<TItem, TResponse extends SlackCursorResponse>(
+  params: SlackCursorPageSource<TItem, TResponse>,
+): AsyncGenerator<TItem[]> {
   let cursor: string | undefined;
   const seenCursors = new Set<string>();
 
   for (let pageCount = 1; pageCount <= SLACK_CURSOR_PAGE_LIMIT; pageCount += 1) {
     const response = await params.fetchPage(cursor);
-    items.push(...params.collectPageItems(response));
+    // Inspect the next cursor only if the caller needs another page.
+    yield params.collectPageItems(response);
     const nextCursor = response.response_metadata?.next_cursor?.trim() || undefined;
     if (!nextCursor) {
-      return items;
+      return;
     }
     if (seenCursors.has(nextCursor)) {
       throw new Error(`Slack cursor pagination repeated a cursor after ${pageCount} pages`);
@@ -54,4 +55,14 @@ export async function collectSlackCursorPages<
   }
 
   throw new Error(`Slack cursor pagination exceeded ${SLACK_CURSOR_PAGE_LIMIT} pages`);
+}
+
+export async function collectSlackCursorPages<TItem, TResponse extends SlackCursorResponse>(
+  params: SlackCursorPageSource<TItem, TResponse>,
+): Promise<TItem[]> {
+  const items: TItem[] = [];
+  for await (const page of iterateSlackCursorPages(params)) {
+    items.push(...page);
+  }
+  return items;
 }
