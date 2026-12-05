@@ -444,6 +444,7 @@ export async function discoverOpenAICompatibleLocalModels(
           api: "openai-completions",
           baseUrl: params.baseUrl,
           tokens,
+          observedAt: result.fetchedAt,
         });
       }
     }
