@@ -1939,6 +1939,7 @@ update_candidate() {
   fi
   serving_candidate_identity="$candidate_identity"
   if [ "$verify_restart" = "1" ]; then
+    local STATUS_JSON="$observation_root/serving-status.json" STATUS_ERR="$observation_root/serving-status.err"
     check_gateway_status || return "$?"
   fi
   if [ "$switch_to_stable" = "1" ]; then

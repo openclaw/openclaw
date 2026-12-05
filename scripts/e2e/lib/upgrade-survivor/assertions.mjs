@@ -1764,16 +1764,25 @@ function assertOptionalConfiguredPluginIndex(
   }
 }
 
-function assertStatusJson([file, candidate, trial]) {
+function assertStatusJson([file, candidate, trialFile, updateFile]) {
   const status = readJson(file);
   if (candidate) {
     assertStrict.equal(status.rpc?.ok, true, "Updated Gateway must answer RPC");
     const build = readJson(candidate);
-    assertServingUpdate(
-      build.buildId,
-      status.rpc.server?.buildId,
-      trial ? readJson(trial) : undefined,
-    );
+    let trial;
+    if (updateFile) {
+      const receipt = readUpdateJson(updateFile);
+      const run = receipt.run ?? receipt;
+      if (run.phase === "activating" || fs.statSync(trialFile, { throwIfNoEntry: false })) {
+        trial = readJson(trialFile);
+        assert(trial.runId && trial.runId === run.runId, "Launcher settled a different update");
+      } else {
+        assertCompletedUpdate(receipt);
+      }
+    } else if (trialFile) {
+      trial = readJson(trialFile);
+    }
+    assertServingUpdate(build.buildId, status.rpc.server?.buildId, trial);
     assertStrict.equal(
       status.rpc.server?.version,
       build.version,
