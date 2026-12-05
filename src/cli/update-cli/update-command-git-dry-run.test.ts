@@ -130,6 +130,41 @@ it("explains when a dry-run cannot hydrate a promised target manifest", async ()
   expect(git(checkout, "rev-parse", "origin/main")).toBe(targetBefore);
 });
 
+it.each(["stable", "beta"] as const)(
+  "previews the %s release from the updater's selected remote",
+  async (channel) => {
+    const base = tempDirs.make("git-release-preview-");
+    const { checkout, source } = createGitFixture(base);
+    for (const [tag, engine] of [
+      ["v2026.9.2", ">=24.0.0"],
+      ["v2026.9.3-beta.1", ">=26.0.0"],
+    ] as const) {
+      commitFile(source, "package.json", JSON.stringify({ engines: { node: engine } }));
+      git(source, "tag", "-a", tag, "-m", "release");
+    }
+    git(source, "push", "origin", "main", "--tags");
+    git(checkout, "fetch", "origin", "--tags");
+    git(checkout, "remote", "rename", "origin", "upstream");
+    const unrelated = path.join(base, "unrelated.git");
+    git(base, "init", "--bare", "--initial-branch=main", unrelated);
+    commitFile(source, "package.json", '{"engines":{"node":">=999.0.0"}}');
+    git(source, "tag", "v2099.1.1");
+    git(source, "push", unrelated, "HEAD:refs/heads/main", "refs/tags/v2099.1.1");
+    git(checkout, "remote", "add", "origin", unrelated);
+    git(checkout, "fetch", "origin");
+    const refs = git(checkout, "show-ref");
+    const head = git(checkout, "rev-parse", "HEAD");
+    const config = fs.readFileSync(path.join(checkout, ".git", "config"), "utf8");
+
+    expect(
+      await inspectGitDryRunTargetSchemaVersions({ root: checkout, channel, timeoutMs: 5000 }),
+    ).toMatchObject({ nodeEngine: channel === "stable" ? ">=24.0.0" : ">=26.0.0" });
+    expect(git(checkout, "show-ref")).toBe(refs);
+    expect(git(checkout, "rev-parse", "HEAD")).toBe(head);
+    expect(fs.readFileSync(path.join(checkout, ".git", "config"), "utf8")).toBe(config);
+  },
+);
+
 it.each(["incompatible", "compatible", "uncached"] as const)(
   "reports the %s Git target Node requirement without updating the checkout",
   async (scenario) => {

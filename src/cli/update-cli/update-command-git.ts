@@ -31,7 +31,12 @@ import {
 import { buildUpdateCommandRunner } from "../../infra/update-runner-command.js";
 import { updateGitRelease } from "../../infra/update-runner-git-release.js";
 import { readGitTargetSchemaVersions } from "../../infra/update-runner-git-schema.js";
-import { readBranchName, selectChannelTag } from "../../infra/update-runner-git-target.js";
+import {
+  readBranchName,
+  readRemoteTagRevisions,
+  selectChannelTag,
+  selectGitReleaseRemote,
+} from "../../infra/update-runner-git-target.js";
 import type {
   CommandRunner as UpdateRunnerCommandRunner,
   UpdateRunnerOptions,
@@ -266,26 +271,6 @@ function readExactRemoteRevision(stdout: string, ref: string): string | null {
   return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
-function readRemoteTagRevisions(stdout: string): Map<string, string> | null {
-  const direct = new Map<string, string>();
-  const peeled = new Map<string, string>();
-  for (const line of stdout.split("\n")) {
-    const [sha = "", ref = "", extra] = line.trim().split(/\s+/u);
-    if (extra || !/^[0-9a-f]{40,64}$/iu.test(sha)) {
-      if (line.trim()) {
-        return null;
-      }
-      continue;
-    }
-    const match = /^refs\/tags\/(v.+?)(\^\{\})?$/u.exec(ref);
-    if (!match) {
-      return null;
-    }
-    (match[2] ? peeled : direct).set(match[1]!, sha);
-  }
-  return new Map([...direct, ...peeled]);
-}
-
 async function resolveCurrentRemoteTagRevision(
   params: GitInspectionParams & { channel: Exclude<UpdateChannel, "dev" | "extended-stable"> },
 ): Promise<{ revision?: string; metadataUnreadable?: string }> {
@@ -297,26 +282,24 @@ async function resolveCurrentRemoteTagRevision(
     .split("\n")
     .map((value) => value.trim())
     .filter(Boolean);
-  if (remotes.length === 0) {
+  const tracked = await runReadOnlyGitCommand({
+    ...params,
+    args: ["config", "--get", `branch.${DEV_BRANCH}.remote`],
+  });
+  if (!tracked || (tracked.code !== 0 && tracked.code !== 1)) {
+    return { metadataUnreadable: "could not inspect configured Git release remote" };
+  }
+  const remote = selectGitReleaseRemote(remotes, tracked.stdout.trim());
+  if (!remote) {
     return { metadataUnreadable: "could not resolve a remote for the selected Git release" };
   }
-  const tagRevisions = new Map<string, string>();
-  for (const remote of remotes) {
-    const result = await runReadOnlyGitCommand({
-      ...params,
-      args: ["ls-remote", "--tags", remote, "refs/tags/v*"],
-    });
-    const remoteTags = result?.code === 0 ? readRemoteTagRevisions(result.stdout) : null;
-    if (!remoteTags) {
-      return { metadataUnreadable: `could not inspect current release tags from ${remote}` };
-    }
-    for (const [tag, revision] of remoteTags) {
-      const existing = tagRevisions.get(tag);
-      if (existing && existing !== revision) {
-        return { metadataUnreadable: `release tag ${tag} resolves differently across remotes` };
-      }
-      tagRevisions.set(tag, revision);
-    }
+  const result = await runReadOnlyGitCommand({
+    ...params,
+    args: ["ls-remote", "--tags", "--", remote, "refs/tags/v*"],
+  });
+  const tagRevisions = result?.code === 0 ? readRemoteTagRevisions(result.stdout) : null;
+  if (!tagRevisions) {
+    return { metadataUnreadable: `could not inspect current release tags from ${remote}` };
   }
   const tag = selectChannelTag([...tagRevisions.keys()], params.channel);
   return tag
