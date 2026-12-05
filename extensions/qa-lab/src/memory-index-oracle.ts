@@ -7,6 +7,11 @@ function assertQaMemoryIndexStatus(payload: unknown, selectedAgent?: string): vo
     throw new Error("Memory indexing reported success without an agent index status");
   }
   for (const entry of payload) {
+    if (isRecord(entry) && entry.memoryCore === "consolidation-sidecar") {
+      throw new Error(
+        "Cannot verify the Memory Core sidecar index: memory status reports the selected plugin’s health, not the published index model",
+      );
+    }
     if (
       !isRecord(entry) ||
       typeof entry.agentId !== "string" ||
