@@ -103,3 +103,17 @@ it("preserves child connections and follows only the current provider through re
   await h.focus();
   await expectText("Replacement gateway");
 });
+
+it("shows late progress for a focused session outside the sidebar list", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const h = createHovercard({ sessionKey: key, browser: true, holdProgress: true });
+  h.provider.lookupSidebarRow = null;
+  mountedProviders.push(h.provider);
+  await h.mount();
+  h.trigger.focus();
+  await drainTurn();
+  expect(portal()).toBeNull();
+  await h.releaseProgress();
+  await expectText("research progress");
+  expect(document.activeElement).toBe(h.trigger);
+});

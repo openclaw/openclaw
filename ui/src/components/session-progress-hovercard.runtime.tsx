@@ -1,12 +1,13 @@
 import "../styles/session-progress-hovercard.css";
 import type { ProgressCard, ProgressCardGetParams } from "@openclaw/gateway-protocol";
-import { render, spread } from "@solidjs/web";
-import { createMemo, onSettled, runWithOwner, Show } from "solid-js";
+import { insert, spread } from "@solidjs/web";
+import { createMemo, onSettled, Show } from "solid-js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { resolveControlUiAvatarAuth } from "../app/control-ui-auth.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { t } from "../i18n/index.ts";
+import { createDetachedRoot } from "../lib/reactive/detached-root.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { projectSource } from "../lib/reactive/projection.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
@@ -409,7 +410,7 @@ function createSessionProgressHovercard(
       card.dataset.instant = "true";
     }
     const stopPointerLeave = listen(card, "pointerleave", hovercard.handleCardPointerLeave);
-    let dispose: (() => void) | undefined = undefined;
+    let dispose: (() => void) | undefined;
     hovercard.mount(target, card, sessionProgressHoverPlacementForTarget(target), false, () => {
       stopPointerLeave();
       dispose?.();
@@ -417,40 +418,37 @@ function createSessionProgressHovercard(
     if (!isCurrentCard()) {
       return;
     }
-    dispose = runWithOwner(null, () =>
-      render(() => {
-        let pending: typeof next | undefined;
-        const read = createMemo<HovercardFrame>((previous = next) =>
-          isCurrentCard() ? (projection.read() ?? previous) : previous,
-        );
-        const commit = () => {
-          const frame = pending;
-          pending = undefined;
-          frame?.commit(card);
-        };
-        spread(
-          card,
-          () => {
-            const frame = read();
-            pending = frame;
-            renderedRevision = frame.revision;
-            // A second settle follows the Markdown islands' DOM-writing effects.
-            onSettled(() => onSettled(commit));
-            return { "aria-label": t("sessionHovercard.ariaLabel") };
-          },
-          true,
-        );
-        return (
-          <HovercardControlsContext value={controlsForHovercard(card)}>
-            <SessionHovercard {...read().input} />
-          </HovercardControlsContext>
-        );
-      }, card),
-    );
-    // An empty initial render can retire its portal before render() returns its disposer.
-    if (!isCurrentCard()) {
-      dispose?.();
-    }
+    // A held preview can gain content during a Solid commit; do not start another render flush.
+    createDetachedRoot((stop) => {
+      dispose = stop;
+      let pending: typeof next | undefined;
+      const read = createMemo<HovercardFrame>((previous = next) =>
+        isCurrentCard() ? (projection.read() ?? previous) : previous,
+      );
+      const commit = () => {
+        const frame = pending;
+        pending = undefined;
+        frame?.commit(card);
+      };
+      spread(
+        card,
+        () => {
+          const frame = read();
+          pending = frame;
+          renderedRevision = frame.revision;
+          // A second settle follows the Markdown islands' DOM-writing effects.
+          onSettled(() => onSettled(commit));
+          return { "aria-label": t("sessionHovercard.ariaLabel") };
+        },
+        true,
+      );
+      insert(
+        card,
+        <HovercardControlsContext value={controlsForHovercard(card)}>
+          <SessionHovercard {...read().input} />
+        </HovercardControlsContext>,
+      );
+    });
     if (animateEntry) {
       void card.offsetWidth;
       window.setTimeout(() => {
