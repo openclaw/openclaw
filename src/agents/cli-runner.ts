@@ -603,7 +603,7 @@ async function runPreparedCliAgentOwned(
           context.backendResolved.pluginId === "anthropic" &&
           context.backendResolved.id === "claude-cli"
         ) {
-          const { env } = resolveCliChildEnv(context.preparedBackend, params);
+          const { env } = resolveCliChildEnv(context.preparedBackend);
           childUsage = await readClaudeChildUsage(output.childRuns, {
             workspaceDir: context.cwd ?? context.workspaceDir,
             homeDir: env.HOME,
