@@ -70,7 +70,6 @@ import {
 import { itemNotification, rawItemCompleted, turnCompleted } from "./protocol.test-helpers.js";
 import { registerCodexFastModeTests } from "./run-attempt-fast-mode.test-support.js";
 import {
-  CODEX_ATTEMPT_STARTUP_REQUEST_METHODS,
   expectResumeRequest,
   expectRetainedSuccessfulThread,
   observeAttemptProjectionReady,
@@ -283,7 +282,9 @@ function tokenUsage(inputTokens: number, outputTokens: number, cachedInputTokens
 
 function expectLifecycleRequests(requests: AttemptHarness["requests"], ...methods: string[]) {
   expect(withoutCodexSkillDiscovery(requestMethods(requests))).toEqual([
-    ...CODEX_ATTEMPT_STARTUP_REQUEST_METHODS,
+    "configRequirements/read",
+    "config/read",
+    "configRequirements/read",
     ...methods,
   ]);
 }
@@ -3779,7 +3780,7 @@ describe("runCodexAppServerAttempt", () => {
     const { result, requests, client } = await runSettledFailureClientReplacementTest();
     expect(readAttemptTerminal(result).aborted).toBe(false);
     expect(requests.map(withoutCodexSkillDiscovery)).toEqual([
-      [...CODEX_ATTEMPT_STARTUP_REQUEST_METHODS, "thread/read"],
+      ["configRequirements/read", "config/read", "configRequirements/read", "thread/read"],
       [
         "configRequirements/read",
         "config/read",
@@ -3798,7 +3799,7 @@ describe("runCodexAppServerAttempt", () => {
       runSettledFailureClientReplacementTest({ denyReplacementShell: true, requests }),
     ).rejects.toThrow("Codex native code mode requires shell_tool");
     expect(requests.map(withoutCodexSkillDiscovery)).toEqual([
-      [...CODEX_ATTEMPT_STARTUP_REQUEST_METHODS, "thread/read"],
+      ["configRequirements/read", "config/read", "configRequirements/read", "thread/read"],
       ["configRequirements/read", "config/read", "configRequirements/read"],
     ]);
   });

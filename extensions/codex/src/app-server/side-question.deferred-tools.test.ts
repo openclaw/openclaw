@@ -11,7 +11,6 @@ const {
   createFakeClient,
   getSharedCodexAppServerClientMock,
   isCodexAppServerNativeAuthProfileMock,
-  isCodexModelListedForCodeModeMock,
   platformPreparedRuntimeAuth,
   readCodexAppServerBindingMock,
   runCodexAppServerSideQuestion,
@@ -25,20 +24,38 @@ useProviderToolSchemaRuntimeForTest(["openai", "codex"]);
 useSideQuestionTestSetup();
 
 it.each([true, false, undefined])(
-  "preserves an unlisted side fork's tools when parent deferred state is %s",
+  "selects side-fork code mode for the opted-in endpoint with parent deferred state %s",
   async (dynamicToolsContainDeferred) => {
     const client = createFakeClient();
+    const endpoint = "https://inference.example.test/v1";
+    const baseRequest = client.request.getMockImplementation()!;
+    client.request.mockImplementation(async (method, requestParams) => {
+      if (method === "config/read") {
+        return {
+          config: {
+            model_provider: "local",
+            model_providers: {
+              local: { name: "Local", base_url: endpoint, wire_api: "responses" },
+            },
+          },
+        };
+      }
+      if (method === "account/read") {
+        return { account: null, requiresOpenaiAuth: false };
+      }
+      return baseRequest(method, requestParams);
+    });
     getSharedCodexAppServerClientMock.mockResolvedValue(client);
-    isCodexModelListedForCodeModeMock.mockResolvedValue(false);
     isCodexAppServerNativeAuthProfileMock.mockReturnValue(false);
     readCodexAppServerBindingMock.mockReturnValue({
       threadId: "parent-thread",
       cwd: "/tmp/workspace",
       model: "glm-5.3",
-      modelProvider: "openai",
+      modelProvider: "local",
       ...(dynamicToolsContainDeferred === undefined ? {} : { dynamicToolsContainDeferred }),
     });
     const params = sideParams({
+      provider: "codex",
       model: "glm-5.3",
       authProfileId: undefined,
       authProfileIdSource: undefined,
@@ -52,17 +69,28 @@ it.each([true, false, undefined])(
     });
     params.preparedRuntimeAuth.plan.modelRoute!.modelId = params.model;
 
-    await expect(runCodexAppServerSideQuestion(params)).resolves.toEqual({ text: "Side answer." });
+    await expect(
+      runCodexAppServerSideQuestion(params, {
+        pluginConfig: { appServer: { directToolEndpoints: [endpoint] } },
+      }),
+    ).resolves.toEqual({ text: "Side answer." });
     const fork = client.request.mock.calls.find(([method]) => method === "thread/fork")?.[1];
     expect(fork).toMatchObject({
       model: "glm-5.3",
+      modelProvider: "local",
       config: {
-        "features.code_mode": dynamicToolsContainDeferred === true ? true : { enabled: false },
+        "features.code_mode": dynamicToolsContainDeferred === false ? { enabled: false } : true,
         "features.shell_tool": true,
       },
     });
-    expect(isCodexModelListedForCodeModeMock).toHaveBeenCalledTimes(
-      dynamicToolsContainDeferred === true ? 0 : 1,
+    expect(fork).not.toHaveProperty("dynamicTools");
+    const methods = client.request.mock.calls.map(([method]) => method);
+    expect(methods).not.toContain("model/list");
+    expect(methods.filter((method) => method === "config/read")).toHaveLength(
+      dynamicToolsContainDeferred === false ? 1 : 0,
     );
+    if (dynamicToolsContainDeferred !== false) {
+      expect(methods).not.toContain("account/read");
+    }
   },
 );

@@ -4,7 +4,10 @@ import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerRuntimeOptions } from "./config.js";
-import { resolveCodexProviderWebSearchSupport } from "./provider-capabilities.js";
+import {
+  resolveCodexProviderWebSearchSupport,
+  usesCodexDirectToolEndpoint,
+} from "./provider-capabilities.js";
 import {
   createIsolatedCodexAppServerClient,
   type CodexAppServerClientFactory,
@@ -194,5 +197,69 @@ describe("resolveCodexProviderWebSearchSupport", () => {
   it("resolves an OpenAI override without probing native capabilities", async () => {
     await expect(resolveSupport({ modelProviderOverride: " OpenAI " })).resolves.toBe("supported");
     expect(clientFactory).not.toHaveBeenCalled();
+  });
+});
+
+describe("usesCodexDirectToolEndpoint", () => {
+  const strict = "http://127.0.0.1:8000/strict/v1";
+  const config = {
+    model_provider: "openai",
+    openai_base_url: strict,
+    model_providers: {
+      strict: { base_url: strict + "/" },
+      permissive: { base_url: "http://127.0.0.1:8000/other/v1" },
+    },
+  };
+  it("uses the selected endpoint and its auth, not the daemon's hosted default", async () => {
+    const rpc = vi
+      .fn()
+      .mockResolvedValueOnce({ config })
+      .mockResolvedValueOnce({ requirements: null });
+    const params = { endpoints: [strict], cwd: "/fixture", request: rpc };
+    await expect(
+      usesCodexDirectToolEndpoint({ ...params, modelProvider: "permissive" }),
+    ).resolves.toBe(false);
+    rpc.mockResolvedValueOnce({ config }).mockResolvedValueOnce({ requirements: null });
+    await expect(usesCodexDirectToolEndpoint({ ...params, modelProvider: "strict" })).resolves.toBe(
+      true,
+    );
+    expect(rpc.mock.calls.map(([call]) => call.method)).not.toContain("account/read");
+    rpc
+      .mockResolvedValueOnce({ config })
+      .mockResolvedValueOnce({ account: { type: "chatgpt" }, requiresOpenaiAuth: true });
+    await expect(
+      usesCodexDirectToolEndpoint({ ...params, modelProvider: undefined }),
+    ).resolves.toBe(false);
+  });
+  it.each([
+    { required: "strict", requested: "permissive", direct: true },
+    { required: "permissive", requested: "strict", direct: false },
+  ])(
+    "honors the required native provider $required over requested $requested",
+    async ({ required, requested, direct }) => {
+      const rpc = vi
+        .fn()
+        .mockResolvedValueOnce({ config: { ...config, model_provider: required } })
+        .mockResolvedValueOnce({ requirements: { modelProvider: required } });
+      await expect(
+        usesCodexDirectToolEndpoint({
+          endpoints: [strict],
+          cwd: "/fixture",
+          modelProvider: requested,
+          request: rpc,
+        }),
+      ).resolves.toBe(direct);
+    },
+  );
+  it("keeps the default without an opt-in or an available endpoint snapshot", async () => {
+    const rpc = vi.fn().mockRejectedValue(new Error("offline"));
+    const params = { cwd: "/fixture", modelProvider: "strict", request: rpc };
+    await expect(usesCodexDirectToolEndpoint({ ...params, endpoints: undefined })).resolves.toBe(
+      false,
+    );
+    expect(rpc).not.toHaveBeenCalled();
+    await expect(usesCodexDirectToolEndpoint({ ...params, endpoints: [strict] })).resolves.toBe(
+      false,
+    );
   });
 });

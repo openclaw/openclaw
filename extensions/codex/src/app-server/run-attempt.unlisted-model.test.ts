@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
+import { CodexAppServerStartupError } from "./attempt-timeouts.js";
 import { flattenSpecsWithNamespace } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
-import { createModelFixture } from "./model-fixture.test-support.js";
+import { isJsonObject } from "./protocol.js";
 import type { CodexThreadStartParams } from "./protocol.js";
 import {
   createCodexRuntimePlanFixture,
@@ -15,45 +16,73 @@ import {
 
 setupRunAttemptTestHooks();
 
+const strict = "http://127.0.0.1:18411/strict/v1";
+const permissive = "http://127.0.0.1:18411/permissive/v1";
+
 it.each([
-  { name: "a listed model", listed: true },
-  { name: "a model the catalog does not list (#203038)", listed: false },
-])("chooses code mode and tool loading for $name", async ({ listed }) => {
-  const params = createTestParams();
-  params.modelId = "glm-5.3";
-  params.disableTools = false;
-  setCodexTestModelSupportsTools(params, true);
-  params.runtimePlan = createCodexRuntimePlanFixture();
-  setCodexTestToolFactory(params, () => [createRuntimeDynamicTool("cron")]);
-  const harness = createStartedThreadHarness(async (method) => {
-    if (method === "account/read") {
-      return { account: null, requiresOpenaiAuth: false };
-    }
-    if (method === "model/list") {
-      return {
-        data: [createModelFixture("gpt-5.5"), ...(listed ? [createModelFixture("glm-5.3")] : [])],
-        nextCursor: null,
-      };
-    }
-    return undefined;
-  });
-
-  const run = runCodexAppServerAttempt(params);
-  await Promise.race([run, harness.waitForMethod("turn/start")]);
-  await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
-  await run;
-
-  const startParams = harness.requests.find((request) => request.method === "thread/start")
-    ?.params as CodexThreadStartParams | undefined;
-  const codeMode = startParams?.config?.["features.code_mode"];
-  const tools = flattenSpecsWithNamespace(startParams?.dynamicTools ?? []);
-  expect(
-    typeof codeMode === "object" && codeMode !== null && !Array.isArray(codeMode)
-      ? codeMode.enabled
-      : codeMode,
-  ).toBe(listed);
-  expect(startParams?.config?.["features.shell_tool"]).toBe(true);
-  const cron = tools.find((tool) => tool.name === "cron");
-  expect(cron).toBeDefined();
-  expect(cron?.deferLoading === true).toBe(listed);
-});
+  { endpoint: strict, direct: true, timeout: false },
+  { endpoint: permissive, direct: false, timeout: false },
+  { endpoint: strict, direct: false, timeout: true },
+])(
+  "chooses declarations by endpoint $endpoint (probe timeout: $timeout)",
+  async ({ endpoint, direct, timeout }) => {
+    const params = createTestParams();
+    params.modelId = "fixture-amber";
+    params.disableTools = false;
+    setCodexTestModelSupportsTools(params, true);
+    params.runtimePlan = createCodexRuntimePlanFixture();
+    setCodexTestToolFactory(params, () => [createRuntimeDynamicTool("color_card")]);
+    let acquisitions = 0;
+    const nativeCwd = "/native/workspace";
+    const harness = createStartedThreadHarness(
+      async (method, arg) => {
+        if (method === "config/read") {
+          // A host-local cwd would identify a different project on this native app-server.
+          return {
+            config: {
+              model_provider: "openai",
+              openai_base_url: isJsonObject(arg) && arg.cwd === nativeCwd ? endpoint : permissive,
+            },
+            origins: {},
+            layers: [],
+          };
+        }
+        if (method === "account/read") {
+          return { account: { type: "apiKey" }, requiresOpenaiAuth: true };
+        }
+        return undefined;
+      },
+      {
+        onStart: () => {
+          if (++acquisitions === 1 && timeout) {
+            throw new CodexAppServerStartupError("timed_out");
+          }
+        },
+      },
+    );
+    const run = runCodexAppServerAttempt(params, {
+      pluginConfig: {
+        appServer: { remoteWorkspaceRoot: nativeCwd, directToolEndpoints: [strict] },
+      },
+    });
+    await Promise.race([run, harness.waitForMethod("turn/start")]);
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+    const start = harness.requests.find((r) => r.method === "thread/start")?.params as
+      | CodexThreadStartParams
+      | undefined;
+    const feature = start?.config?.["features.code_mode"];
+    expect(start?.cwd).toBe(nativeCwd);
+    expect(isJsonObject(feature) ? feature.enabled : feature).toBe(!direct);
+    expect(start?.config?.["features.shell_tool"]).toBe(true);
+    expect(
+      start?.baseInstructions?.includes("Batch independent reads in one `functions.exec`"),
+    ).toBe(!direct);
+    const color = flattenSpecsWithNamespace(start?.dynamicTools ?? []).find(
+      (tool) => tool.name === "color_card",
+    );
+    expect(color).toBeDefined();
+    expect(color?.deferLoading === true).toBe(!direct);
+    expect(harness.requests.some((r) => r.method === "model/list")).toBe(false);
+  },
+);

@@ -42,16 +42,8 @@ import {
   mergeCodexThreadConfigs,
   shouldBuildCodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
-import {
-  flattenCodexDynamicToolFunctions,
-  isJsonObject,
-  type CodexDynamicToolSpec,
-} from "./protocol.js";
-import {
-  isCodexModelListedForCodeMode,
-  resolveCodexProviderWebSearchSupportForClient,
-} from "./provider-capabilities.js";
-import type { CodexAppServerScopedRequest } from "./request.js";
+import { isJsonObject, type CodexDynamicToolSpec } from "./protocol.js";
+import { resolveCodexProviderWebSearchSupportForClient } from "./provider-capabilities.js";
 import { readCodexAppServerClientDesktopGenerationFingerprint } from "./shared-client.js";
 import { isCodexDynamicToolExcluded } from "./shell-dynamic-tools.js";
 import {
@@ -59,10 +51,7 @@ import {
   fingerprintUserMcpServersConfigPatch,
 } from "./thread-fingerprints.js";
 import { buildDeveloperInstructions } from "./thread-prompt.js";
-import {
-  buildCodexThreadConfiguration,
-  CODEX_UNLISTED_MODEL_THREAD_CONFIG,
-} from "./thread-requests.js";
+import { buildCodexThreadConfiguration } from "./thread-requests.js";
 import { resolveCodexWebSearchPlan } from "./web-search.js";
 
 type Created = Awaited<ReturnType<PluginRuntime["agent"]["session"]["createSessionEntry"]>>;
@@ -136,17 +125,6 @@ export async function prepareCanonicalCodexFork(params: {
     modelProviderOverride: params.modelProvider,
     signal: AbortSignal.timeout(appServer.requestTimeoutMs),
   });
-  assertCurrent();
-  const codeModeAvailable =
-    appServer.codeModeOnly ||
-    flattenCodexDynamicToolFunctions(dynamicTools).some((tool) => tool.deferLoading === true) ||
-    (await isCodexModelListedForCodeMode({
-      model: params.model,
-      request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
-        context.client.request<T>(method, requestParams, {
-          timeoutMs: appServer.requestTimeoutMs,
-        }),
-    }));
   assertCurrent();
   const webSearch = resolveCodexWebSearchPlan({
     config,
@@ -292,7 +270,6 @@ export async function prepareCanonicalCodexFork(params: {
   const threadConfig = applyCodexNativeSkillIsolation(
     mergeCodexThreadConfigs(
       bundleConfig,
-      codeModeAvailable ? undefined : CODEX_UNLISTED_MODEL_THREAD_CONFIG,
       userMcp,
       apps?.configPatch,
       appServer.networkProxy?.configPatch,

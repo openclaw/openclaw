@@ -591,7 +591,7 @@ export function resolveCodexSandboxEnvironmentSelection(
 export function resolveCodexAppServerExecutionCwd(params: {
   effectiveCwd: string;
   localWorkspaceRoot: string;
-  environment?: CodexSandboxExecEnvironment;
+  environment?: Pick<CodexSandboxExecEnvironment, "cwd">;
   nativeToolSurfaceEnabled: boolean;
   remoteWorkspaceRoot?: string;
 }): string {

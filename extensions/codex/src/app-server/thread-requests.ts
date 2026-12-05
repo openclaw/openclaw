@@ -65,9 +65,8 @@ const CODEX_CODE_MODE_THREAD_CONFIG: JsonObject = {
   suppress_unstable_features_warning: true,
 };
 
-/** Keeps the shell for a model the app-server catalog does not list, whose code mode Codex
- * would build with a grammar-format `exec` tool that vLLM-style servers reject. */
-export const CODEX_UNLISTED_MODEL_THREAD_CONFIG: JsonObject = {
+/** Preserve native shell and hook settings while requesting direct tool schemas. */
+export const CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG: JsonObject = {
   "features.code_mode": { enabled: false },
 };
 

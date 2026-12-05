@@ -1,10 +1,18 @@
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerRuntimeOptions } from "./config.js";
-import { readProviderField } from "./inference-provider-config.js";
-import { listAllCodexAppServerModels } from "./models.js";
-import type { CodexGetAccountResponse } from "./protocol.js";
+import { readProviderBaseUrl, readProviderField } from "./inference-provider-config.js";
+import type {
+  CodexConfigReadResponse,
+  CodexConfigRequirementsReadResponse,
+  CodexGetAccountResponse,
+} from "./protocol.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
+import { CODEX_RESPONSES_OAUTH_PROVIDER } from "./responses-oauth.js";
+import {
+  CodexAppServerLocalRequestCancellationError,
+  CodexAppServerScopedRequestRejectedError,
+} from "./rpc-error.js";
 import {
   releaseCodexProbeClient,
   type CodexAppServerClientOptions,
@@ -112,62 +120,70 @@ export async function resolveCodexProviderWebSearchSupport(params: {
   }
 }
 
-/**
- * Codex 0.172.0 gives a model it has no catalog metadata for the code-mode tool surface whenever
- * `features.code_mode` is on, and code mode's `exec` tool declares a grammar format that
- * OpenAI-compatible servers such as vLLM reject. Reports whether the app-server catalog lists
- * `model`; a ChatGPT account or a failed read counts as listed.
- */
-export async function isCodexModelListedForCodeMode(params: {
+/** Opt in by the native inference base URL, never the model slug or app-server transport URL. */
+export async function usesCodexDirectToolEndpoint(params: {
+  endpoints: readonly string[] | undefined;
+  modelProvider: string | undefined;
+  cwd: string;
   request: CodexAppServerScopedRequest;
-  model: string;
 }): Promise<boolean> {
+  if (!params.endpoints?.length) {
+    return false;
+  }
   try {
-    // ChatGPT sign-in on the OpenAI provider serves catalog models, and its model/list can
-    // refetch the remote catalog (see model-catalog.ts).
-    const current = await params.request<CodexGetAccountResponse>({
+    const { config } = await params.request<CodexConfigReadResponse>({
+      method: "config/read",
+      requestParams: { cwd: params.cwd, includeLayers: false },
+    });
+    let provider = config.model_provider ?? "openai";
+    if (params.modelProvider && params.modelProvider !== provider) {
+      // config/read already contains the required provider table. Only a conflicting thread
+      // selection needs disambiguation: Codex gives a managed provider pin precedence over it.
+      const { requirements } = await params.request<CodexConfigRequirementsReadResponse>({
+        method: "configRequirements/read",
+      });
+      provider =
+        requirements === null
+          ? params.modelProvider
+          : (requirements.modelProvider ?? params.modelProvider);
+    }
+    // Codex supplies these OSS providers itself and ignores model_providers.*.base_url for them.
+    if (
+      typeof provider !== "string" ||
+      provider === CODEX_RESPONSES_OAUTH_PROVIDER ||
+      provider === "lmstudio" ||
+      provider === "ollama"
+    ) {
+      return false;
+    }
+    const url = readProviderBaseUrl(config, provider);
+    if (
+      typeof url !== "string" ||
+      !params.endpoints.some((endpoint) => endpoint.replace(/\/+$/, "") === url.replace(/\/+$/, ""))
+    ) {
+      return false;
+    }
+    // account/read describes the daemon default, not a per-thread provider override. A custom
+    // provider with its own auth must not inherit the default OpenAI account's tool decision.
+    if (
+      provider !== "openai" &&
+      readProviderField(config, provider, "requires_openai_auth") !== true
+    ) {
+      return true;
+    }
+    const account = await params.request<CodexGetAccountResponse>({
       method: "account/read",
       requestParams: { refreshToken: false },
     });
-    if (current.requiresOpenaiAuth && current.account?.type === "chatgpt") {
-      return true;
+    return account.requiresOpenaiAuth && account.account?.type === "apiKey";
+  } catch (error) {
+    if (
+      error instanceof CodexAppServerScopedRequestRejectedError ||
+      (error instanceof CodexAppServerLocalRequestCancellationError && error.reason === "aborted")
+    ) {
+      throw error;
     }
-    const { models } = await listAllCodexAppServerModels({
-      includeHidden: true,
-      request: params.request,
-    });
-    // OpenClaw may run a provider-qualified ref ("openai/gpt-5.5") for a catalog slug.
-    return models.some(
-      (entry) => entry.model === params.model || params.model.endsWith(`/${entry.model}`),
-    );
-  } catch {
-    return true;
-  }
-}
-
-export async function resolveCodexNativeCodeModeAvailable(params: {
-  clientFactory: CodexAppServerClientFactory;
-  callerOwnedClient?: boolean;
-  clientOptions: CodexAppServerClientOptions;
-  model: string;
-  timeoutMs: number;
-  signal: AbortSignal;
-}): Promise<boolean> {
-  let client: CodexAppServerClient | undefined;
-  try {
-    client = await params.clientFactory(params.clientOptions);
-    const probeClient = client;
-    const options = { timeoutMs: params.timeoutMs, signal: params.signal };
-    return await isCodexModelListedForCodeMode({
-      model: params.model,
-      request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
-        probeClient.request<T>(method, requestParams, options),
-    });
-  } catch {
-    return true;
-  } finally {
-    if (client) {
-      await releaseCodexProbeClient(client, params.clientFactory, params.callerOwnedClient);
-    }
+    // Unknown endpoint/auth must preserve the existing native tool surface.
+    return false;
   }
 }

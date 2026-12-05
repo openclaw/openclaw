@@ -214,9 +214,8 @@ export function registerCodexFastModeTests({
           data: expect.objectContaining({ phase: "turn_starting", serviceTier: "priority" }),
         });
       }
-      // The initial capability probe is separate from any Ultrafast catalog lookup.
       expect(harness.requests.filter((request) => request.method === "model/list")).toHaveLength(
-        1 + (fastMode === "ultrafast" && enableUltrafast ? 1 : 0),
+        fastMode === "ultrafast" && enableUltrafast ? 1 : 0,
       );
     },
   );
@@ -279,7 +278,7 @@ export function registerCodexFastModeTests({
         undefined,
       ]);
       expect(harness.requests.filter((request) => request.method === "model/list")).toHaveLength(
-        2 + (fastMode === "ultrafast" ? 2 : 1),
+        fastMode === "ultrafast" ? 2 : 1,
       );
     },
   );

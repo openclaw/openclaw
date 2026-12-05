@@ -764,17 +764,6 @@ export async function runCodexAppServerSideQuestion(
                 }
               }
               assertCurrentBinding();
-              const threadConfig = await buildCodexSideForkThreadConfig({
-                webSearchThreadConfig: webSearchPlan.threadConfig,
-                nativeToolSurfaceEnabled,
-                parentHasDeferredTools: binding.dynamicToolsContainDeferred === true,
-                appServer,
-                model: modelSelection.model,
-                request: <T>(req: Parameters<CodexAppServerScopedRequest>[0]) =>
-                  forkClient.request<T>(req.method, req.requestParams, currentRequestOptions()),
-                nativeHookRelayConfig,
-                pluginAppsConfigPatch,
-              }).finally(assertCurrentBinding);
               const response = assertCodexThreadForkResponse(
                 await forkCodexSideThread(
                   forkClient,
@@ -794,7 +783,25 @@ export async function runCodexAppServerSideQuestion(
                         approvalsReviewer: appServer.approvalsReviewer,
                         ...(sandboxEnvironment || appServer.networkProxy ? {} : { sandbox }),
                         ...(serviceTier ? { serviceTier } : {}),
-                        config: threadConfig,
+                        config: await buildCodexSideForkThreadConfig({
+                          webSearchThreadConfig: webSearchPlan.threadConfig,
+                          nativeToolSurfaceEnabled,
+                          parentHasDeferredTools: binding.dynamicToolsContainDeferred,
+                          appServer,
+                          directToolEndpoints: usesSupervisionConnection
+                            ? undefined
+                            : pluginConfig.appServer?.directToolEndpoints,
+                          modelProvider: modelSelection.modelProvider,
+                          cwd: executionCwd,
+                          request: <T>(req: Parameters<CodexAppServerScopedRequest>[0]) =>
+                            forkClient.request<T>(
+                              req.method,
+                              req.requestParams,
+                              currentRequestOptions(),
+                            ),
+                          nativeHookRelayConfig,
+                          pluginAppsConfigPatch,
+                        }).finally(assertCurrentBinding),
                         developerInstructions: SIDE_DEVELOPER_INSTRUCTIONS,
                         ephemeral: true,
                         excludeTurns: true,

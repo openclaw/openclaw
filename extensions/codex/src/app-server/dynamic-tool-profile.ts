@@ -85,7 +85,6 @@ export function resolveCodexDynamicToolsLoadingForRuntime(
   options: {
     connectionClass?: CodexAppServerConnectionClass;
     nativeToolSurfaceEnabled?: boolean;
-    nativeCodeModeAvailable?: boolean;
   } = {},
 ): CodexDynamicToolsLoading {
   // Without native JavaScript discovery, model metadata may also omit tool_search.
@@ -93,7 +92,6 @@ export function resolveCodexDynamicToolsLoadingForRuntime(
   const loading = resolveCodexDynamicToolsLoading(config);
   return loading === "searchable" &&
     (options.nativeToolSurfaceEnabled === false ||
-      options.nativeCodeModeAvailable === false ||
       shouldDisableCodexToolSearchForModel(modelId) ||
       options.connectionClass === "remote")
     ? "direct"
