@@ -108,6 +108,7 @@ type ActiveNodeInvoke = {
 };
 
 const MAX_PENDING_INVOKE_INPUT_BYTES = 64 * 1024;
+declare const WORKER_DEPLOY_BUILD: boolean;
 
 function ensureNodePathEnv(): string {
   ensureOpenClawCliOnPath();
@@ -277,10 +278,20 @@ export async function prepareNodeHostRuntime(params?: {
       : undefined;
   const skills =
     commandAllowlist || config.nodeHost?.skills?.enabled === false ? null : scanNodeHostedSkills();
+  // node-pty's platform binary is an optional dependency. Check once, without launching a shell.
+  const systemRunPty =
+    platform === "linux" &&
+    !(typeof WORKER_DEPLOY_BUILD === "boolean" && WORKER_DEPLOY_BUILD) &&
+    (!commandAllowlist || commandAllowlist.has("system.run")) &&
+    (await import("@lydell/node-pty").then(
+      () => true,
+      () => false,
+    ));
   const buildManifest = (pluginManifest: typeof pluginNodeHost) =>
     buildNodeHostManifest({
       pluginManifest,
       commandAllowlist,
+      systemRunPty,
       claudeEnabled: Boolean(claudePath),
       installedAppsSharingEnabled,
       desktopStreamingEnabled: desktopHostConfig.enabled,

@@ -144,6 +144,26 @@ function buildFailureAlert(
 
 type CronSaveResult = { saved: false } | { saved: true; jobId: string };
 
+/** Accept only the displayed definition, signed in as the named recipient. */
+export async function acceptCronHandoff(state: CronState, job: CronJob, receiver: string) {
+  if (
+    !job.pendingOwnerProfileId ||
+    (job.pendingOwnerProfileId !== receiver && job.ownerProfileId !== receiver)
+  ) {
+    return;
+  }
+  await withCronBusy(state, job, async (client, _feedback, isCurrent) => {
+    const saved = await patchCronJobDefinition(client, job, { ownerProfileId: receiver });
+    if (!isCurrent()) {
+      return;
+    }
+    if (state.cronEditingJob?.id === saved.id) {
+      startCronEdit(state, saved);
+    }
+    await reloadCronJobsSnapshot(state);
+  });
+}
+
 export async function addCronJob(state: CronState): Promise<CronSaveResult> {
   let result: CronSaveResult = { saved: false };
   await withCronBusy(state, undefined, async (client, reportFeedback, isCurrent) => {
@@ -223,7 +243,12 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
                       (previousDelivery?.directPolicy ? null : undefined)
                     : undefined,
                 accountId: deliveryAccountId,
-                bestEffort: form.deliveryBestEffort,
+                bestEffort:
+                  !editingJob ||
+                  form.deliveryBestEffort ||
+                  editingJob.delivery?.bestEffort !== undefined
+                    ? form.deliveryBestEffort
+                    : undefined,
               }),
           threadId:
             (!ownerTarget ? form.deliveryThreadId : undefined) ??

@@ -7,6 +7,7 @@ import type {
   ImageGenerationResult,
 } from "openclaw/plugin-sdk/image-generation";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
+import { splitTrailingAuthProfile } from "openclaw/plugin-sdk/model-ref-parse";
 import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
 import type { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
@@ -35,6 +36,7 @@ import {
   resolveOpenAIImageRequestSize,
   resolveOutputMime,
 } from "./image-generation-request-options.js";
+import { OPENAI_CHATGPT_MODERN_MODEL_IDS } from "./model-route-contract.js";
 import { resolveModelAuthPolicy } from "./provider-policy-api.js";
 import { resolveConfiguredOpenAIBaseUrl } from "./shared.js";
 
@@ -304,12 +306,15 @@ async function resolveCodexImageRetryModels(cfg: OpenClawConfig = {}): Promise<s
     resolveAgentModelPrimaryValue(agentModel),
     ...resolveAgentModelFallbackValues(agentModel),
   ]) {
-    const modelRef = ref?.trim();
-    if (!modelRef) {
+    if (!ref) {
       continue;
     }
-    const resolved = resolveModelRefFromString({ ...selection, aliasIndex, raw: modelRef });
-    const qualified = resolved?.alias ? `${resolved.ref.provider}/${resolved.ref.model}` : modelRef;
+    const { model: modelRef } = splitTrailingAuthProfile(ref);
+    const resolved = resolveModelRefFromString({ ...selection, aliasIndex, raw: ref });
+    const qualified =
+      resolved && (resolved.alias || OPENAI_CHATGPT_MODERN_MODEL_IDS.includes(modelRef))
+        ? `${resolved.ref.provider}/${resolved.ref.model}`
+        : modelRef;
     if (!qualified.startsWith(OPENAI_MODEL_REF_PREFIX)) {
       continue;
     }

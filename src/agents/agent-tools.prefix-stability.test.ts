@@ -17,7 +17,7 @@ import { createSessionConversationTestRegistry } from "../test-utils/session-con
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
-import { createOpenClawCodingTools } from "./agent-tools.js";
+import { createOpenClawCodingTools, createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import {
   applyCodeModeCatalog,
   buildCodeModeCatalogPrompt,
@@ -32,6 +32,7 @@ import {
   retainEmbeddedSessionPromptState,
 } from "./embedded-agent-runner/session-prompt-state.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
+import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
 import type { SessionEntry } from "./sessions/session-manager-types.js";
 import { createStableSkillAuthoring } from "./stable-skill-authoring.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
@@ -722,3 +723,60 @@ it.each<[string, NonNullable<OpenClawConfig["tools"]>, boolean]>([
     expect(JSON.stringify(refused.content)).toContain("ask again from the open Control UI");
   },
 );
+
+it("lists one tool set for a run allowlist and a per-sender deny, and refuses their calls", async () => {
+  const { sessionConfig, operator } = await webchatSession();
+  const deniedConfig: OpenClawConfig = {
+    ...sessionConfig,
+    tools: {
+      ...sessionConfig.tools,
+      toolsBySender: { "id:guest": { deny: ["web_fetch"] } },
+    },
+  };
+  setRuntimeConfigSnapshot(deniedConfig);
+  const owner: ToolOptions = { ...operator, config: deniedConfig };
+  // A cron wake into the same session that may only read.
+  const wake: ToolOptions = {
+    ...owner,
+    senderId: undefined,
+    senderIsOwner: false,
+    trigger: "cron",
+    runtimeToolAllowlist: ["read"],
+  };
+  const guest: ToolOptions = { ...owner, senderId: "guest", senderIsOwner: false };
+  const full = createOpenClawCodingTools(owner);
+  const narrowed = createOpenClawCodingTools(wake);
+  const denied = createOpenClawCodingTools(guest);
+  // The run allowlist refuses at dispatch (attempt-tool-prepare); the list stays the same.
+  expect(surface(narrowed)).toEqual(surface(full));
+  expect(surface(denied)).toEqual(surface(full));
+  const guestFetch = denied.find((tool) => tool.name === "web_fetch")!;
+  expect(isAgentToolExecutionAvailable(guestFetch)).toBe(false);
+  expect(isAgentToolExecutionAvailable(full.find((tool) => tool.name === "web_fetch")!)).toBe(true);
+  expect((await guestFetch.execute("fetch", { url: "https://example.com" })).details).toMatchObject(
+    { gated: true },
+  );
+});
+
+it("keeps one owner list across a participant turn in a shared session", async () => {
+  const { sessionKey, operator } = await webchatSession();
+  const participant = prepareParticipationTestRun({
+    kind: "send",
+    profileId: "guest-profile",
+    sessionKey,
+  });
+  const ownerBefore = createOpenClawCodingTools(operator);
+  const guestTurn = createOpenClawCodingToolsInternal({
+    ...operator,
+    unverifiedExecutionPolicy: true,
+    senderId: "guest",
+    senderIsOwner: false,
+    pluginExecutionAuthority: participant.pluginExecutionAuthority,
+  });
+  const ownerAfter = createOpenClawCodingTools(operator);
+  // An owner's turns share one hash; a participant has its own requester-class list.
+  expect(surface(ownerAfter)).toEqual(surface(ownerBefore));
+  const ownerNames = new Set(ownerBefore.map((tool) => tool.name));
+  expect(guestTurn.length).toBeLessThan(ownerNames.size);
+  expect(guestTurn.filter((tool) => !ownerNames.has(tool.name))).toEqual([]);
+});

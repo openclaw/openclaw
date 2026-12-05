@@ -34,7 +34,7 @@ const REPLAY_TOOL_CALL_NAME_MAX_CHARS = 64;
 function isReplaySafeThinkingTurn(
   content: unknown[],
   allowedToolNames: Set<string> | undefined,
-  isCompleted: ReturnType<typeof createCompletedToolCallPredicate>,
+  isCompleted: (block: RunnerToolCallBlock) => boolean,
 ): boolean {
   const seenToolCallIds = new Set<string>();
   for (const block of content) {
@@ -82,17 +82,27 @@ function sanitizeReplayToolCallInputs(
   allowedToolNames?: Set<string>,
   allowProviderOwnedThinkingReplay?: boolean,
 ) {
-  let changed = false;
+  let out: AgentMessage[] | undefined;
   let droppedAssistantMessages = 0;
-  const out: AgentMessage[] = [];
   const preservedThinkingToolCallIds = new Set<string>();
   const priorToolCallIds = allowProviderOwnedThinkingReplay ? new Set<string>() : undefined;
-  const pairing = classifyToolUseResultPairing(messages);
-  const isCompleted = createCompletedToolCallPredicate(messages, pairing);
+  let pairing: ReturnType<typeof classifyToolUseResultPairing> | undefined;
+  let completed: ReturnType<typeof createCompletedToolCallPredicate> | undefined;
+  // Completion only affects names that the current catalog would otherwise change or drop.
+  const isCompleted = (block: RunnerToolCallBlock) =>
+    Boolean(
+      allowedToolNames?.size &&
+      typeof block.name === "string" &&
+      !allowedToolNames.has(block.name.trim()) &&
+      (completed ??= createCompletedToolCallPredicate(
+        messages,
+        (pairing ??= classifyToolUseResultPairing(messages)),
+      ))(block),
+    );
 
   for (const [index, message] of messages.entries()) {
     if (!message) {
-      changed = true;
+      out ??= messages.slice(0, index);
       continue;
     }
     if (
@@ -100,7 +110,7 @@ function sanitizeReplayToolCallInputs(
       message.role !== "assistant" ||
       !Array.isArray(message.content)
     ) {
-      out.push(message);
+      out?.push(message);
       continue;
     }
     if (allowProviderOwnedThinkingReplay && isSignedThinkingReplayAssistantSpan(message)) {
@@ -124,10 +134,12 @@ function sanitizeReplayToolCallInputs(
           preservedThinkingToolCallIds.add(toolCall.id);
           priorToolCallIds?.add(toolCall.id);
         }
-        changed ||= followingToolResults.displaced;
-        out.push(message);
+        if (followingToolResults.displaced) {
+          out ??= messages.slice(0, index);
+        }
+        out?.push(message);
       } else {
-        changed = true;
+        out ??= messages.slice(0, index);
         droppedAssistantMessages += 1;
       }
       continue;
@@ -159,21 +171,20 @@ function sanitizeReplayToolCallInputs(
       }
     }
 
-    changed ||= nextContent !== undefined;
-    if (nextContent?.length === 0) {
-      droppedAssistantMessages += 1;
-      continue;
+    if (nextContent) {
+      out ??= messages.slice(0, index);
+      if (!nextContent.length) {
+        droppedAssistantMessages += 1;
+        continue;
+      }
     }
-    const nextMessage = nextContent
-      ? replaceCompactionReplayOwnerContent(message, nextContent)
-      : message;
-    out.push(nextMessage);
+    out?.push(nextContent ? replaceCompactionReplayOwnerContent(message, nextContent) : message);
   }
 
   return {
-    messages: changed ? out : messages,
+    messages: out ?? messages,
     droppedAssistantMessages,
-    pairing: changed ? undefined : pairing,
+    pairing: out ? undefined : pairing,
   };
 }
 

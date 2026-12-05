@@ -12,6 +12,8 @@ extension EnvironmentValues {
     @Entry public var openClawChatDraftIdentity: AnyView?
     @Entry public var openClawChatShowsDisconnectNotice = true
     @Entry public var openClawChatNewSessionOptionsPresented: Binding<Bool>?
+    /// Pulling the transcript past its end opens this; nil turns the pull off.
+    @Entry public var openClawChatEndPull: OpenClawChatEndPull?
 }
 
 /// The transcript's visible height, between the chat header and the composer. The composer's slash panel sits

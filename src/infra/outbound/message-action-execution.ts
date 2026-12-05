@@ -375,6 +375,7 @@ export async function executeMessagePoll(ctx: ResolvedActionContext): Promise<Me
         requesterSenderId: input.requesterSenderId,
         conversationReadOrigin: input.conversationReadOrigin,
         sessionKey: input.sessionKey,
+        sourceReplySessionKey: input.sourceReplySessionKey,
         sessionId: input.sessionId,
         inboundEventKind: input.inboundEventKind,
         toolContext: input.toolContext,

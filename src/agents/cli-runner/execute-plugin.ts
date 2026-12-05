@@ -490,8 +490,12 @@ export async function executePluginOwnedProcess(params: {
       env: params.env,
       prompt: params.prompt,
       ...(params.promptContext ? { promptContext: params.promptContext } : {}),
-      ...(params.context.params.promptOrigin === "host" ||
-      isHostGeneratedInputProvenance(params.context.params.inputProvenance)
+      // The recorded fork task owns its chat row, including when the native image receipt
+      // is too large for history import to recover the task text.
+      ...(run.promptOrigin === "host" ||
+      isHostGeneratedInputProvenance(run.inputProvenance) ||
+      (params.promptContext?.forkInputImages?.length &&
+        run.userTurnTranscriptRecorder?.getAdmissionReceipt())
         ? { promptOrigin: "host" as const }
         : {}),
       modelId: params.context.normalizedModel,

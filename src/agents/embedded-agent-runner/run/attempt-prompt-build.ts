@@ -10,7 +10,10 @@ import {
   freezeDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
-import { buildInterSessionPromptContext } from "../../../sessions/input-provenance.js";
+import {
+  buildInterSessionPromptContext,
+  readInterSessionPromptEnvelope,
+} from "../../../sessions/input-provenance.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../../sessions/user-turn-transcript-admission.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
@@ -21,7 +24,7 @@ import {
   resolveInternalEventPromptBody,
 } from "../../internal-events.js";
 import type { RuntimeContextFragment } from "../../internal-runtime-context.js";
-import { buildRuntimeFactsContext } from "../../runtime-facts-prompt.js";
+import { buildRuntimeFactsContext, omitCarriedSnapshots } from "../../runtime-facts-prompt.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { AgentSession, SessionManager } from "../../sessions/index.js";
 import {
@@ -124,17 +127,15 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         attempt.internalEvents,
         attempt.inputProvenance,
       );
+  const interSession = attempt.inputProvenance?.kind === "inter_session";
+  const envelope = interSession ? readInterSessionPromptEnvelope(effectivePrompt) : undefined;
+  // Hooks and the prefilter read the relayed text without its envelope.
+  const relayedPrompt = effectivePrompt.slice(envelope?.length ?? 0);
+  // A caller-annotated prompt already carries the one envelope the model sees.
   const originContext =
-    !preserveExactPrompt && attempt.inputProvenance?.kind === "inter_session"
+    !preserveExactPrompt && interSession && !envelope
       ? buildInterSessionPromptContext(attempt.inputProvenance)
       : undefined;
-  if (
-    originContext &&
-    (effectivePrompt === originContext.text ||
-      effectivePrompt.startsWith(`${originContext.text}\n`))
-  ) {
-    effectivePrompt = effectivePrompt.slice(originContext.text.length).replace(/^\n/, "");
-  }
   const hookCtx = {
     ...buildEmbeddedAgentHookContext(
       attempt,
@@ -150,7 +151,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   const promptBuildMessages = input.activeSession.messages;
   // A reload continuation's prompt is synthetic; prompt hooks see the user's request.
   const promptEvent = {
-    prompt: attempt.pluginRuntimeRefreshUserPrompt ?? effectivePrompt,
+    prompt: attempt.pluginRuntimeRefreshUserPrompt ?? relayedPrompt,
     messages: promptBuildMessages,
   };
   const hookResult = preserveExactPrompt
@@ -164,16 +165,10 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         refreshContinuation: attempt.pluginRuntimeRefreshUserPrompt !== undefined,
       });
 
-  const assertAdmittedActive = resolveAdmittedRunActiveAssertion(
+  const assertHostActive = resolveAdmittedRunActiveAssertion(
     attempt.admittedRunContext,
     activeAbortSignal,
   );
-  const assertHostActive = attempt.authProfileBinding
-    ? () => {
-        assertAdmittedActive?.();
-        attempt.authProfileBinding?.assertCurrent();
-      }
-    : assertAdmittedActive;
   assertHostActive?.();
   const hasPendingActionInstructions = Boolean(
     // Authorized enrichment runs after policy; do not pre-empt its required actions.
@@ -204,7 +199,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     decisionPrefilter = await evaluateAttemptDecisionToolPrefilter({
       config: readConfig(),
       agentId: input.sessionAgentId,
-      userMessage: effectivePrompt,
+      userMessage: relayedPrompt,
       messages: promptBuildMessages,
       promptBuildFields: hookResult?.decisionPromptBuildFields,
       currentInputExcluded: Boolean(
@@ -462,10 +457,27 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   }
 
   const escapedProjection = !input.isRawModelRun && usesEscapedRuntimeContext(input.sessionVersion);
+  // Diff base: earlier carriers this request sends. Routes that do not retain carriers
+  // send none; routes that clear turn-scoped updates drop those.
+  const omitCarried = omitCarriedSnapshots(
+    input.appendOnlyRuntimeContext
+      ? sessionMessages.filter(
+          (message) =>
+            !input.clearsTurnScopedSystemUpdates ||
+            !(
+              "details" in message &&
+              typeof message.details === "object" &&
+              message.details !== null &&
+              "turnScoped" in message.details &&
+              message.details.turnScoped === true
+            ),
+        )
+      : [],
+  );
   const eventFragments: RuntimeContextFragment[] = [
     ...buildAgentInternalEventContext(attempt.internalEvents),
     ...(attempt.runtimeContextFragments ?? []),
-    ...(input.systemPromptRuntimeContextFragments ?? []),
+    ...omitCarried(input.systemPromptRuntimeContextFragments ?? []),
     ...buildMcpDiagnosticPromptFragments(input.mcpDiagnostics ?? []),
     ...(input.prompt.originContext
       ? escapedProjection
@@ -502,31 +514,18 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   const runtimeFacts =
     input.isRawModelRun || attempt.operation === "settled-tool-finalization"
       ? []
-      : await buildRuntimeFactsContext({
-          capabilityToolNames: input.capabilityToolNames,
-          executionHost: input.executionHost,
-          cfg: attempt.config ?? {},
-          sessionKey: attempt.sessionKey,
-          sessionId: attempt.sessionId,
-          sessionTarget: attempt.sessionTarget,
-          runId: attempt.runId,
-          agentId: input.sessionAgentId,
-          // Diff base: earlier carriers this request sends. Routes that do not retain
-          // carriers send none; routes that clear turn-scoped updates drop those.
-          sentHistory: input.appendOnlyRuntimeContext
-            ? sessionMessages.filter(
-                (message) =>
-                  !input.clearsTurnScopedSystemUpdates ||
-                  !(
-                    "details" in message &&
-                    typeof message.details === "object" &&
-                    message.details !== null &&
-                    "turnScoped" in message.details &&
-                    message.details.turnScoped === true
-                  ),
-              )
-            : [],
-        });
+      : omitCarried(
+          await buildRuntimeFactsContext({
+            capabilityToolNames: input.capabilityToolNames,
+            executionHost: input.executionHost,
+            cfg: attempt.config ?? {},
+            sessionKey: attempt.sessionKey,
+            sessionId: attempt.sessionId,
+            sessionTarget: attempt.sessionTarget,
+            runId: attempt.runId,
+            agentId: input.sessionAgentId,
+          }),
+        );
   // A dispatched user's projection is frozen. Fresh fallback hooks belong to
   // the continuation context, never a second copy of the user or their images.
   const fallbackHookFragments: RuntimeContextFragment[] = isDispatchedCanonicalFallback

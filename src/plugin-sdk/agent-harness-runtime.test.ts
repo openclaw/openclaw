@@ -49,6 +49,7 @@ import {
   type EmbeddedRunAttemptParamsV2 as EmbeddedAttemptV2,
   type HarnessContextEngine,
 } from "./agent-harness-runtime.js";
+import type { OpenClawPluginApi } from "./plugin-entry.js";
 
 type Handle = Parameters<typeof register>[1];
 type Cleanup = ReturnType<typeof register>;
@@ -224,6 +225,22 @@ describe("agent harness runtime SDK facade", () => {
       runSideQuestion: async (_params: SideQuestion) => ({ text: "legacy" }),
     } satisfies AgentHarness).toMatchTypeOf<AgentHarness>();
     expectTypeOf<AgentHarnessV2>().toMatchTypeOf<AgentHarness>();
+    type RegistrationInput = Parameters<OpenClawPluginApi["registerAgentHarness"]>[0];
+    expectTypeOf<RegistrationInput>().toEqualTypeOf<AgentHarness | AgentHarnessV2>();
+    expectTypeOf<AgentHarness>().toMatchTypeOf<RegistrationInput>();
+    expectTypeOf<AgentHarnessV2>().toMatchTypeOf<RegistrationInput>();
+    expectTypeOf<Pick<Attempt, "thinkLevel">>().toEqualTypeOf<{
+      thinkLevel: Attempt["thinkLevel"];
+    }>();
+    expectTypeOf<Pick<AttemptV2, "thinkLevel">>().toEqualTypeOf<{
+      thinkLevel: AttemptV2["thinkLevel"];
+    }>();
+    expectTypeOf<Pick<EmbeddedAttempt, "thinkLevel">>().toEqualTypeOf<{
+      thinkLevel: EmbeddedAttempt["thinkLevel"];
+    }>();
+    expectTypeOf<Pick<EmbeddedAttemptV2, "thinkLevel">>().toEqualTypeOf<{
+      thinkLevel: EmbeddedAttemptV2["thinkLevel"];
+    }>();
     expectTypeOf<Omit<AttemptV2, "onSettledTurn">>().toMatchTypeOf<AttemptV2>();
     expectTypeOf<WithoutHost<Attempt>>().toMatchTypeOf<
       Parameters<NonNullable<AgentHarness["finalizeSettledTurn"]>>[0]["attempt"]

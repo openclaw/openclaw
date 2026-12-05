@@ -588,7 +588,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
               }
             };
             if (typeof requestIdleCallback === "function") {
-              const id = requestIdleCallback(start);
+              const id = requestIdleCallback(start, { timeout: 1500 });
               return () => cancelIdleCallback(id);
             }
             const timer = setTimeout(start, 1500);

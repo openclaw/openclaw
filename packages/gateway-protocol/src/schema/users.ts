@@ -87,6 +87,8 @@ export const UserProfileSchema = closedObject({
   roleSource: Type.Optional(
     Type.Union([Type.Literal("assigned"), Type.Literal("githubLogin"), Type.Literal("default")]),
   ),
+  /** Invited and not yet joined; sent only to clients advertising `invite-pending-profiles`. */
+  invitePending: Type.Optional(Type.Literal(true)),
 });
 
 export const UsersListParamsSchema = closedObject({

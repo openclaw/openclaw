@@ -8,6 +8,10 @@ title: "openclaw status"
 
 Diagnostics for channels + sessions.
 
+If the CLI uses a separate state directory and reaches the local profile's
+Gateway, status shows both folders only when it can verify that they differ.
+Gateway reachability does not test your model. See [Multiple gateways](/gateway/multiple-gateways#isolation-checklist).
+
 JSON includes `databaseEngines.families` (configured choices) and
 `databaseEngines.stores` (available physical/admitted evidence). The retained
 `databaseEngines.experimental` boolean means an experimental engine/search
@@ -209,7 +213,8 @@ the workspace shown in the Skills row. Missing prerequisites use the same catego
 `openclaw skills check`: intentionally disabled skills and skills blocked by the
 bundled allowlist are excluded; agent allowlist exclusions remain independent.
 Unmet OS requirements are included in this count, although Doctor does not disable
-skills for OS incompatibility.
+skills for OS incompatibility. On a node-only host without a local agent workspace,
+`status --all` omits the Skills row.
 Use `openclaw skills check --agent <id>` to inspect the missing requirements.
 
 ## Session and model resolution

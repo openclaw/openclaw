@@ -78,7 +78,7 @@ export function createPersistentModelCatalogAccess(
   { seedInventory, ...params }: PreparedModelRuntimeCatalogAccessParams,
   normalizeProvider: ReturnType<typeof createPreparedModelCatalogProviderNormalizer>,
   eligibleProviders: readonly string[],
-  currentAuth: PreparedModelCatalogAuth,
+  initialAuth: PreparedModelCatalogAuth,
 ): PreparedModelRuntimeCatalogAccess {
   const accountCatalog = createPreparedAccountCatalogAccess(
     params.isCurrent,
@@ -107,12 +107,14 @@ export function createPersistentModelCatalogAccess(
   const publishInventory = createCatalogInventoryPublisher(params.inventoryOwner);
   const {
     retainedInventory,
+    retainedOAuthRefreshProviders,
     providerSources,
     unretainedProviders,
     inventoryKey,
     nativeSource,
     pluginFingerprint,
   } = prepareRetainedProviderCatalog(params, normalizeProvider, eligibleProviders, seedInventory);
+  const currentAuth = { ...initialAuth, oauthRefreshProviders: retainedOAuthRefreshProviders };
   const attempt = createCatalogAttemptReporter(
     params.inventoryOwner,
     { key: inventoryKey, pluginFingerprint, credentials: params.agentFacts.credentials },
@@ -629,7 +631,11 @@ export function createPersistentModelCatalogAccess(
       return acquireCatalog(options, trigger);
     }
     if (trigger === "request") {
-      attempt.setPending(fullRefresh || providers.length ? providers : undefined);
+      // A replacement owns the scoped replay across both the provider and native phases.
+      attempt.setPending(
+        fullRefresh || providers.length ? providers : undefined,
+        requireNativeProviderOwnership ? "replay" : "provider",
+      );
     }
     // Each failed demand advances backoff once; worker recovery and rejection share it.
     let providerFailureRecorded = false;
@@ -681,6 +687,9 @@ export function createPersistentModelCatalogAccess(
       return catalog;
     }).finally(() => {
       pending = undefined;
+      if (requireNativeProviderOwnership) {
+        attempt.setPending(undefined, "replay");
+      }
       retryFailedDiscovery();
     });
     pending = { ...demand, promise };

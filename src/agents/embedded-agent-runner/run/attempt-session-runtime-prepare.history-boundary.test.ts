@@ -112,23 +112,19 @@ async function openSession(sessionId: string) {
   return { run, open: () => SessionManager.openAsync(scope) };
 }
 
-/** A session whose one compaction summary (about 5 KB) fits an 8 KB window until a large turn follows. */
+/** The summary alone exceeds the 8 KiB window but fits the wider reads. */
 async function openCompactedSession(sessionId: string) {
   const session = await openSession(sessionId);
   const source = await session.open();
   const kept = await source.appendMessageAsync(makeUserMessage("Earlier turn", 1));
-  await source.appendCompactionAsync("Summary. ".repeat(550), kept!, 10_000);
-  const pushOut = async () =>
-    await (await session.open()).appendMessageAsync(makeUserMessage("x".repeat(5_000), 2));
-  return { ...session, pushOut };
+  await source.appendCompactionAsync("Summary. ".repeat(1_024), kept!, 10_000);
+  return session;
 }
 
 it("keeps the series across runs when the bounded window drops an old compaction", async () => {
   const session = await openCompactedSession("history-boundary-window");
-  const first = await session.run();
+  const first = await session.run(undefined, 65_536);
   expect(hasCompaction(first.manager)).toBe(true);
-  // A later large turn pushes the compaction summary out of the next run's byte window.
-  await session.pushOut();
   const second = await session.run();
   expect(second.manager.getBoundaryCount()).toBe(1);
   expect(hasCompaction(second.manager)).toBe(false);
@@ -158,7 +154,6 @@ it("restarts a legacy series once, then keeps it when the boundary returns", asy
     ...data,
     historyId: null,
   });
-  await session.pushOut();
   const runs = [];
   for (const maxBytes of [8_192, 65_536, 8_192, 65_536]) {
     const { prepared, manager } = await session.run(`P${runs.length + 2}`, maxBytes);
@@ -205,9 +200,6 @@ it("records the boundary count on a legacy checkpoint that names the visible bou
   await (await session.open()).appendCustomEntryAsync(checkpoint.customType, data);
   const statuses = [];
   for (const maxBytes of [65_536, 8_192, 65_536]) {
-    if (maxBytes === 8_192) {
-      await session.pushOut();
-    }
     statuses.push((await session.run("P1", maxBytes)).prepared);
   }
   expect(statuses).toMatchObject([
@@ -219,7 +211,6 @@ it("records the boundary count on a legacy checkpoint that names the visible bou
 
 it("keeps the first history's series after a rewind past a later compaction", async () => {
   const session = await openCompactedSession("history-boundary-rewind");
-  await session.pushOut();
   // Count 1 with the compaction outside the window: the series is named unknown:1.
   const first = await session.run("P1");
   expect(hasCompaction(first.manager)).toBe(false);
