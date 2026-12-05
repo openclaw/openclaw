@@ -6,7 +6,7 @@
 // same transaction, anything ambiguous (leaf controls, branch switches)
 // marks the session dirty for its write or maintenance owner to rebuild from
 // the canonical visible-path resolver.
-import { sql, type Expression } from "kysely";
+import { expressionBuilder, sql, type Expression, type SqlBool } from "kysely";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -50,6 +50,7 @@ type TranscriptIndexDatabase = Pick<
   OpenClawAgentKyselyDatabase,
   | "session_windows"
   | "session_transcript_active_events"
+  | "session_transcript_cold_archives"
   | "session_transcript_fts_rows"
   | "session_transcript_index_state"
   | "transcript_events"
@@ -175,10 +176,51 @@ function readSessionTranscriptProjectionState(
   };
 }
 
+/**
+ * Counters still count rows the projection lost from its start (key lookups only; a full count would
+ * scan every row per turn). Only the rebuild selection asks this; readiness checks stay on the
+ * watermark, so readers never wait on a repair nobody started.
+ * Cold archives keep no bodies for a hot rebuild; restoring makes the session hot again.
+ */
+function selectLeadingRowsMissing(
+  db: EngineConnection,
+  sessionId: string | Expression<string>,
+): Expression<SqlBool> {
+  const kysely = getIndexKysely(db);
+  const eb = expressionBuilder<TranscriptIndexDatabase>();
+  return eb.and([
+    eb.exists(
+      kysely
+        .selectFrom("session_transcript_index_state")
+        .select("session_id")
+        .where("session_id", "=", sessionId)
+        .where("active_event_count", ">", 0),
+    ),
+    eb.not(
+      eb.exists(
+        kysely
+          .selectFrom("session_transcript_cold_archives")
+          .select("session_id")
+          .where("session_id", "=", sessionId),
+      ),
+    ),
+    eb.not(
+      eb.exists(
+        kysely
+          .selectFrom("session_transcript_active_events")
+          .select("session_id")
+          .where("session_id", "=", sessionId)
+          .where("active_position", "=", 0),
+      ),
+    ),
+  ]);
+}
+
 /** The projection owner supplies the same readiness predicate to compound readers. */
 export function selectSessionTranscriptIndexStatus(
   db: EngineConnection,
   sessionId: string | Expression<string>,
+  options: { leadingGap?: boolean } = {},
 ) {
   const kysely = getIndexKysely(db);
   const postgres = isPostgresSqlConnection(db);
@@ -203,19 +245,7 @@ export function selectSessionTranscriptIndexStatus(
           eb("state.needs_rebuild", distinct, 0),
           eb("state.indexed_seq", distinct, eb.ref("latest.seq")),
           eb("state.has_unclassified", "=", postgres ? sql.lit(true) : 1),
-          // Cascaded event deletes can drop the oldest projected rows while the counters stay.
-          eb.and([
-            eb("state.active_event_count", ">", 0),
-            eb.not(
-              eb.exists(
-                kysely
-                  .selectFrom("session_transcript_active_events")
-                  .select("session_id")
-                  .where("session_id", "=", sessionId)
-                  .where("active_position", "=", 0),
-              ),
-            ),
-          ]),
+          ...(options.leadingGap ? [selectLeadingRowsMissing(db, sessionId)] : []),
         ])
         .as("needs_reconcile"),
     );
@@ -727,18 +757,7 @@ function selectSessionsNeedingTranscriptIndexReconcile(db: EngineConnection) {
                 .where("pending.context_eligible", "is", null),
             ),
           ]),
-          eb.and([
-            eb("st.active_event_count", ">", 0),
-            eb.not(
-              eb.exists(
-                eb
-                  .selectFrom("session_transcript_active_events as first")
-                  .select("first.session_id")
-                  .whereRef("first.session_id", "=", "session_windows.session_id")
-                  .where("first.active_position", "=", 0),
-              ),
-            ),
-          ]),
+          selectLeadingRowsMissing(db, eb.ref("session_windows.session_id")),
         ]),
       )
       // Ordering keeps the session-window scan and one latest-row index seek per session.

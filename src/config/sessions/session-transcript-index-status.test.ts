@@ -219,6 +219,18 @@ it("does not reconcile an empty transcript because of orphaned or another sessio
   expect(sessionTranscriptIndexNeedsReconcile(db, "other")).toBe(true);
 });
 
+it("queues a lost projection prefix for rebuild but not an emptied transcript", () => {
+  const db = createDatabase();
+  seedCleanSession(db, "gap");
+  seedCleanSession(db, "empty");
+  // Counters still count rows the projection lost; the emptied session keeps only its watermark.
+  db.exec(`UPDATE session_transcript_index_state SET active_event_count = 2;
+    DELETE FROM session_transcript_active_events WHERE session_id = 'gap';
+    DELETE FROM transcript_events WHERE session_id = 'empty';`);
+  expect(sessionTranscriptIndexNeedsReconcile(db, "gap")).toBe(false);
+  expect(maintain(db).sessionIds).toEqual(["gap"]);
+});
+
 it("bounds admission and detects writes behind its cursor without starving later sessions", () => {
   const db = createDatabase();
   seedSessions(db, "z-");

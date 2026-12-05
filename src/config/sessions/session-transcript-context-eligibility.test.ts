@@ -6,13 +6,15 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState as withState } from "../../test-utils/openclaw-test-state.js";
-import { persistSessionTranscriptTurn } from "./session-accessor.js";
+import { persistSessionTranscriptTurn, replaceSessionEntrySync } from "./session-accessor.js";
 import {
   readRecentSessionTranscriptActiveEvents,
   readSessionTranscriptMessageEventPage as readMessagePage,
 } from "./session-accessor.sqlite-active-events.js";
 import { withCurrentProjectionSnapshot } from "./session-accessor.sqlite-active-projection.js";
 import { readActiveTranscriptStats as readStats } from "./session-accessor.sqlite-history.test-support.js";
+import { resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
+import { readActiveTranscriptEntryAnchorInTransaction } from "./session-accessor.sqlite-transcript-anchor.js";
 import { rotateTranscriptGenerationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import {
   appendTranscriptEventsInTransaction as appendEvents,
@@ -22,6 +24,7 @@ import {
 } from "./session-accessor.sqlite-transcript-store.js";
 import { appendTranscriptEvent } from "./session-accessor.sqlite-transcript-write.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { readPendingInputSourceInDatabase } from "./session-pending-input-source.kernel.js";
 import {
   listSessionsNeedingTranscriptIndexReconcile,
   sessionTranscriptIndexNeedsReconcile as needsReconcile,
@@ -226,19 +229,85 @@ it("rebuilds a clean-watermark projection whose oldest rows are gone", () =>
     const db = open();
     const expectedRows = projectionRows(db);
 
-    // Cascaded event deletes removed leading rows and left the counters in place.
+    // Leading projection rows went missing while the counters stayed.
     db.prepare(
       "DELETE FROM session_transcript_active_events WHERE session_id = ? AND active_position < 2",
     ).run(sessionId);
     expect(indexState("needs_rebuild, indexed_seq")).toEqual({ needs_rebuild: 0, indexed_seq: 3 });
-    expect(needsReconcile(db, sessionId)).toBe(true);
+    // Readiness keeps the watermark verdict; the rebuild selection alone repairs the lost prefix.
+    expect(needsReconcile(db, sessionId)).toBe(false);
     expect(listSessionsNeedingTranscriptIndexReconcile(db)).toContain(sessionId);
     // No write marks this session dirty; the maintenance pass must find it on its own.
     await reconcileSessionTranscriptIndexes(scope);
 
-    expect(needsReconcile(db, sessionId)).toBe(false);
+    expect(listSessionsNeedingTranscriptIndexReconcile(db)).not.toContain(sessionId);
     expect(projectionRows(db)).toEqual(expectedRows);
     expect(readMessagePage(scope, { offset: 0, maxMessages: 10 }).totalMessages).toBe(3);
+  }));
+
+it("keeps retries working in a projection whose oldest rows are gone", () =>
+  withState({ label: "transcript-leading-gap-retry" }, async (state) => {
+    const { scope, db: open } = projectionFixture(state.env);
+    replaceSessionEntrySync(scope, { sessionId, updatedAt: Date.now() });
+    for (const [eventId, parentId, idempotencyKey] of [
+      ["first", null, "first:user"],
+      ["second", "first", "second:user"],
+    ] as const) {
+      await persistSessionTranscriptTurn(scope, {
+        messages: [
+          { eventId, parentId, message: { role: "user", content: eventId, idempotencyKey } },
+        ],
+        touchSessionEntry: false,
+      });
+    }
+    await reconcile(scope);
+    open()
+      .prepare(
+        "DELETE FROM session_transcript_active_events WHERE session_id = ? AND active_position = 0",
+      )
+      .run(sessionId);
+
+    runOpenClawAgentWriteTransaction((database) => {
+      // A background reply retry still owns its stored entry.
+      expect(
+        readActiveTranscriptEntryAnchorInTransaction({
+          database,
+          resolved: resolveSqliteTranscriptScope(scope),
+          entryId: "second",
+        }),
+      ).toBeDefined();
+      // A resent input still returns its stored message.
+      expect(
+        readPendingInputSourceInDatabase(database, {
+          kind: "source",
+          sessionKey: scope.sessionKey,
+          sessionId,
+          idempotencyKey: "second:user",
+          pendingOnly: false,
+        }).committed,
+      ).toBeDefined();
+    }, scope);
+  }));
+
+it("leaves a cold-archived projection with missing rows to its restore", () =>
+  withState({ label: "transcript-leading-gap-cold" }, async (state) => {
+    const { scope, db: open } = projectionFixture(state.env);
+    runOpenClawAgentWriteTransaction((database) => {
+      expect(appendEvents(database, scope, entries)).toBe(entries.length);
+    }, scope);
+    const db = open();
+    db.prepare(
+      "DELETE FROM session_transcript_active_events WHERE session_id = ? AND active_position < 2",
+    ).run(sessionId);
+    // A hot rebuild cannot decode archived bodies; the restore makes the session hot first.
+    db.prepare(
+      `INSERT INTO session_transcript_cold_archives
+        (session_id, generation, archive_name, archive_sha256, event_count, raw_bytes,
+         archive_bytes, last_seq, archived_at, storage)
+        VALUES (?, 'g', 'cold.zst', ?, 4, 0, 0, 3, 0, 'file')`,
+    ).run(sessionId, "0".repeat(64));
+
+    expect(listSessionsNeedingTranscriptIndexReconcile(db)).not.toContain(sessionId);
   }));
 
 it("reclassifies exact rewrites in both directions and deletes eligibility with the transcript", () =>
