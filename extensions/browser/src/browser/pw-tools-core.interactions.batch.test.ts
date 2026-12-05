@@ -207,6 +207,7 @@ describe("executeActViaPlaywright batches", () => {
       expect(withPageNavigationRequestGuard).toHaveBeenCalledWith({
         ...guard,
         action: expect.any(Function),
+        tolerateSubframeDenial: true,
         onPolicyCheckStarted: expect.any(Function),
         onPolicyDenied: expect.any(Function),
       });
