@@ -87,6 +87,10 @@ OpenClaw's normal execution and approval flow. The helper is started for model
 requests; no HTTP server, launch agent, or separate model daemon is installed.
 OpenClaw retains ownership of tool execution and its normal approval checks.
 
+Each generation is limited to 120 seconds by default. Set
+`models.providers.apple-fm.timeoutSeconds` to change this limit; availability
+checks remain limited to 15 seconds. Canceling the run still stops the helper.
+
 Utility calls power short internal tasks such as session titles and progress
 narration through OpenClaw's existing utility-model routing. Apple is not selected
 as the ordinary agent's primary model by onboarding.
