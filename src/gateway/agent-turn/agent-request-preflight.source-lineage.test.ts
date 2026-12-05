@@ -209,8 +209,12 @@ it("keeps parent assignment context only for an attested visible child's own spa
         "Save the demo profile.",
         result?.inputProvenance,
       );
-      expect(prompt.startsWith("[Spawning-parent assignment]"), spec.name).toBe(spec.assignment);
+      expect(prompt.includes("spawning parent"), spec.name).toBe(spec.assignment);
+      expect(prompt.includes("not a direct end-user instruction"), spec.name).toBe(
+        !spec.assignment,
+      );
       expect(result?.inputProvenance?.sourceRelation === "parent", spec.name).toBe(spec.relation);
+      expect(prompt.includes("sourceRelation=parent"), spec.name).toBe(spec.relation);
     }
   });
 });
