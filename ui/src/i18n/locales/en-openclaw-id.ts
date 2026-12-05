@@ -7,7 +7,7 @@ const enOpenClawId = {
     errorApprovalBrowser:
       "This browser cannot approve another browser. Use a different approved owner browser or your recovery kit.",
     errorApprovalTab:
-      "Another tab is waiting for browsers to approve. Use that tab, or close it and retry here.",
+      "Another tab is handling access requests. Use that tab, or close it and try again here.",
     errorApprovalExpired:
       "This access request expired or was canceled. Start a new request on the device that asked for access.",
     errorApprovalWait:

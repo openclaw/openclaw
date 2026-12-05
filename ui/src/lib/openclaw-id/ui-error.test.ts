@@ -68,6 +68,16 @@ describe("OpenClaw ID display errors", () => {
     );
   });
 
+  it("explains how to continue when another tab owns the approval reader", () => {
+    const diagnostic =
+      "Another tab is listening for owner approval. Use that tab, or close it and Retry here.";
+    expect(openClawIdUiError(diagnostic, "approvalRead")).toEqual({
+      message:
+        "Another tab is handling access requests. Use that tab, or close it and try again here.",
+      detail: diagnostic,
+    });
+  });
+
   it("reads publication codes and redacts secrets before bounding diagnostic text", () => {
     const result = openClawIdUiError({
       code: "registration_mismatch",
