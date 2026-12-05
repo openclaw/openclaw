@@ -236,6 +236,7 @@ export function createCodexSessionCatalogControl(params: {
     agentId: string | undefined;
     source: CodexCatalogControlSource | undefined;
     options: CodexCatalogRequestOptions;
+    pluginConfig: ReturnType<typeof readCodexPluginConfig>;
   };
   const indexes = new Map<string, { index: CodexCatalogIndex; binding: ResidentBinding }>();
   const directHomes = new Map<string, Promise<string>>();
@@ -264,6 +265,7 @@ export function createCodexSessionCatalogControl(params: {
         binding.agentId = agentId;
         binding.source = current;
         binding.options = resolveRequestOptions(current.appServer.start, agentId, current);
+        binding.pluginConfig = readCodexPluginConfig(params.getPluginConfig());
       } else {
         indexes.delete(id);
         closing.push(index.close());
@@ -303,9 +305,8 @@ export function createCodexSessionCatalogControl(params: {
     if (closed) {
       throw new Error("Codex resident catalog is closed");
     }
-    const runtime =
-      source?.appServer ??
-      resolveRuntimeOptions({ pluginConfig: readCodexPluginConfig(params.getPluginConfig()) });
+    const pluginConfig = readCodexPluginConfig(params.getPluginConfig());
+    const runtime = source?.appServer ?? resolveRuntimeOptions({ pluginConfig });
     const requestOptions = resolveRequestOptions(runtime.start, agentId, source);
     // Direct controls without discovery have no current inventory to adopt.
     observeHomes(requestOptions.config, agentId, source ? [source] : []);
@@ -350,7 +351,7 @@ export function createCodexSessionCatalogControl(params: {
               "sessions",
             )
           : undefined);
-      const binding: ResidentBinding = { agentId, source, options: requestOptions };
+      const binding: ResidentBinding = { agentId, source, options: requestOptions, pluginConfig };
       let nativeAttempt: ReturnType<CodexCatalogSourceBackoff["begin"]> | undefined;
       // A smaller wire limit belongs to this resident home and resets with its index.
       let nativePageLimit = Infinity;
@@ -403,7 +404,7 @@ export function createCodexSessionCatalogControl(params: {
                 }
               : undefined,
             Math.min(64, remainingRows),
-            binding.options,
+            binding,
           );
           const attempt = foreground
             ? requests.beginList(foreground)
@@ -517,12 +518,13 @@ export function createCodexSessionCatalogControl(params: {
     catalogPreview?: true,
     catalogPreviewCache?: CodexCatalogPreviewCache,
     catalogRows?: number,
-    preparedRequestOptions?: CodexCatalogRequestOptions,
+    resident?: ResidentBinding,
   ): CodexSessionCatalogRequestSnapshot => {
-    const pluginConfig = readCodexPluginConfig(params.getPluginConfig());
+    // Resident hydration outlives the call that read the scoped settings.
+    const pluginConfig = resident?.pluginConfig ?? readCodexPluginConfig(params.getPluginConfig());
     const runtime = source?.appServer ?? resolveRuntimeOptions({ pluginConfig });
     const requestOptions =
-      preparedRequestOptions ?? resolveRequestOptions(runtime.start, agentId, source);
+      resident?.options ?? resolveRequestOptions(runtime.start, agentId, source);
     return createCodexCatalogRequestSnapshot(
       runtime.requestTimeoutMs,
       async (method, requestParams, timeoutMs, assertCurrent, observation) => {

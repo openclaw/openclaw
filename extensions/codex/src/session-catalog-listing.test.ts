@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { expect, it, vi } from "vitest";
 import { bridgeCodexAppServerStartOptions } from "./app-server/auth-bridge.js";
@@ -99,6 +100,22 @@ async function homeFixture(label: string) {
     runtimeConfig,
   };
 }
+
+it("hydrates the catalog with request settings after the service start call has ended", async () => {
+  const startup = new AsyncLocalStorage<boolean>();
+  const factory = createFactory({
+    getPluginConfig: () => {
+      assert(!startup.getStore(), "the service start call no longer owns a config read");
+      return defaultPluginConfig;
+    },
+  });
+  await startup.run(true, () => factory.start());
+  fixture.commandRpcMocks.codexControlRequest.mockResolvedValue({ data: [nativeThread("cold")] });
+  const home = (await factory.homesForAgent("main"))[0]!;
+  await expect(
+    registeredProvider(factory).list({ agentId: "main", hostIds: [home.hostId] }),
+  ).resolves.toMatchObject([{ connected: true, sessions: [{ threadId: "cold" }] }]);
+});
 
 it("waits for the registered provider's first page and then serves its resident host", async () => {
   const pending = createDeferred<{ data: ReturnType<typeof fixture.idleThread>[] }>();
