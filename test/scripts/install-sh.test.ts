@@ -1503,7 +1503,7 @@ EOF
       if [[ ${verifyExit} == 0 ]]; then
         refresh_gateway_service_if_loaded() { printf 'gateway-refresh-called\\n'; }
         run_doctor() { printf 'doctor-called\\n'; return 0; }
-        is_gateway_daemon_loaded() { printf 'gateway-probe-called\\n'; return 1; }
+        gateway_service_refresh_mode() { printf 'gateway-probe-called\\n'; return 1; }
       fi
       resolve_openclaw_version() { printf 'test-version\\n'; }
       maybe_open_dashboard() { :; }
@@ -1682,7 +1682,7 @@ EOF
           has_openclaw_config() { [[ "$SCENARIO_CONFIGURED" == 1 ]]; }
           refresh_gateway_service_if_loaded() { printf 'event:service-refresh-mocked\\n'; }
           has_controlling_tty() { return 1; }
-          is_gateway_daemon_loaded() { return 1; }
+          gateway_service_refresh_mode() { echo unloaded; }
           is_promptable() {
             printf 'event:onboarding-handoff-probe\\n'
             return 1
@@ -1931,9 +1931,8 @@ EOF
       executable: "openclaw",
       timeout: "0.01",
       fixture: 'if [[ "$1 $2 $3" == "daemon status --json" ]]; then sleep 2; exit 0; fi\nexit 1',
-      invoke:
-        'if is_gateway_daemon_loaded "$FIXTURE_COMMAND"; then printf "loaded\\n"; else printf "not-loaded\\n"; fi',
-      expected: "not-loaded",
+      invoke: 'gateway_service_refresh_mode "$FIXTURE_COMMAND"',
+      expected: "unknown",
     },
   ])(
     "bounds finalization probe $name",
@@ -3101,7 +3100,7 @@ EOF
       OPENCLAW_BIN=${JSON.stringify(openclawBin)}
       ORIGINAL_PATH=${JSON.stringify(`${staleBin}:${currentBin}:/usr/bin:/bin`)}
       VERIFY_INSTALL=1
-      is_gateway_daemon_loaded() { return 0; }
+      gateway_service_refresh_mode() { echo restart; }
       run_quiet_step() {
         case "$1" in
           "Checking gateway service") return 1 ;;
@@ -3117,6 +3116,26 @@ EOF
     expect(result.stdout).not.toContain(`Run: ${quotedBin} gateway restart`);
     expect(result.stdout).toContain(`Run: ${quotedBin} gateway status --deep`);
   });
+
+  it.runIf(process.platform === "linux")(
+    "refreshes an inactive service without starting it",
+    () => {
+      const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      OPENCLAW_BIN=fixture_claw
+      fixture_claw() {
+        case "$*" in
+          'daemon status --json') echo '{"service":{"loaded":true,"runtime":{"state":"inactive"}}}' ;;
+          'gateway install --force --stage-only') touch "$HOME/refreshed" ;;
+          'gateway install --force') touch "$HOME/started" ;;
+        esac
+      }
+      refresh_gateway_service_if_loaded
+      [[ -e "$HOME/refreshed" && ! -e "$HOME/started" ]]
+    `);
+      expect(result.status, result.stderr || result.stdout).toBe(0);
+    },
+  );
 
   it.each(["none", "unsupported", "missing"])(
     "reports a successful runtime replacement (%s) without restarting again",
@@ -3143,7 +3162,7 @@ EOF
         set -euo pipefail
         source "${SCRIPT_PATH}"
         OPENCLAW_BIN=${JSON.stringify(openclawBin)}
-        is_gateway_daemon_loaded() { return 0; }
+        gateway_service_refresh_mode() { echo restart; }
         run_quiet_step() {
           local title="$1"
           shift
@@ -3197,7 +3216,7 @@ EOF
         "set -euo pipefail",
         `source ${JSON.stringify(SCRIPT_PATH)}`,
         `OPENCLAW_BIN=${JSON.stringify(openclaw)}`,
-        "is_gateway_daemon_loaded() { return 0; }",
+        "gateway_service_refresh_mode() { echo restart; }",
         "set -x",
         "refresh_gateway_service_if_loaded",
         "printf 'INSTALL_COMPLETE\\n'",
