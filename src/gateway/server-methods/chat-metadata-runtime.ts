@@ -399,13 +399,28 @@ export function createGatewayChatMetadataRuntime(params: {
     if (!generation) {
       throw lastError ?? new ChatMetadataSnapshotUnavailableError();
     }
-    const readProjection = await project(generation);
-    assertOpen();
-    if (!readProjection.isCurrent()) {
-      throw new ChatMetadataSnapshotUnavailableError();
+    const readGeneration = async (source: PreparedMetadataGeneration) => {
+      const projection = await project(source);
+      assertOpen();
+      if (!projection.isCurrent()) {
+        throw new ChatMetadataSnapshotUnavailableError();
+      }
+      assertAgentDatabaseReadAdmitted(agentId);
+      return projection.read();
+    };
+    try {
+      return await readGeneration(generation);
+    } catch (error) {
+      // Retry once only if a replacement published while this read was preparing.
+      if (
+        error instanceof ChatMetadataSnapshotUnavailableError &&
+        current &&
+        current !== generation
+      ) {
+        return await readGeneration(current);
+      }
+      throw error;
     }
-    assertAgentDatabaseReadAdmitted(agentId);
-    return readProjection.read();
   };
 
   // Retained rows remain visible only while their provider config and credentials are unchanged.
