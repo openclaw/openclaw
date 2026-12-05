@@ -57,7 +57,7 @@ function waitForReplacementWorker(worker: ServiceWorker, timeoutMs: number): Pro
   });
 }
 
-async function readWorkerBuild(worker: ServiceWorker): Promise<unknown> {
+async function readWorkerBuild(worker: ServiceWorker, timeoutMs: number): Promise<unknown> {
   const channel = new MessageChannel();
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let stopMessage: (() => void) | undefined;
@@ -65,7 +65,7 @@ async function readWorkerBuild(worker: ServiceWorker): Promise<unknown> {
     return await new Promise<unknown>((resolve) => {
       // Older workers do not answer probes. Bound the wait and release both
       // ports so an unavailable worker cannot strand terminal reconnect work.
-      timeout = setTimeout(() => resolve(null), 1_000);
+      timeout = setTimeout(() => resolve(null), timeoutMs);
       stopMessage = listen(channel.port1, "message", (event) => resolve(event.data));
       channel.port1.start();
       probeWorker(worker, [channel.port2]);
@@ -81,12 +81,13 @@ async function readWorkerBuild(worker: ServiceWorker): Promise<unknown> {
 async function reconcileActiveWorker(
   registration: ServiceWorkerRegistration,
   isCurrent: () => boolean,
+  deadline: number,
 ): Promise<boolean> {
   const worker = registration.active;
   if (!worker || !isCurrent()) {
     return false;
   }
-  const message = await readWorkerBuild(worker);
+  const message = await readWorkerBuild(worker, Math.max(0, deadline - performance.now()));
   // Activation or foreground recovery picks up a replacement after this query.
   if (
     !isCurrent() ||
@@ -137,7 +138,7 @@ async function refresh(isCurrent: () => boolean, deadline: number): Promise<bool
     } catch (error) {
       // A failed update check must not hide a replacement that already activated
       // while the page slept. Preserve the failure unless recovery can proceed.
-      if (await reconcileActiveWorker(registration, isCurrent)) {
+      if (await reconcileActiveWorker(registration, isCurrent, deadline)) {
         return true;
       }
       throw error;
@@ -154,5 +155,5 @@ async function refresh(isCurrent: () => boolean, deadline: number): Promise<bool
     return false;
   }
   // Query even when no update was discovered: activation may be long finished.
-  return reconcileActiveWorker(registration, isCurrent);
+  return reconcileActiveWorker(registration, isCurrent, deadline);
 }

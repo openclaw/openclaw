@@ -24,7 +24,7 @@ const RENDER_RELOAD_STORAGE_KEY = "openclaw.controlUi.renderErrorReloadAttempted
 // Bounds document probes across rapid re-renders of the same error state.
 const ATTEMPT_COOLDOWN_MS = 5_000;
 // Allow slow links to answer; callers share the in-flight probe.
-const DOCUMENT_PROBE_TIMEOUT_MS = 10_000;
+const DOCUMENT_PROBE_TIMEOUT_MS = 20_000;
 const BUILD_RELOAD_JITTER_MS = 2_000;
 const RELOAD_GUARD_WINDOW_MS = 30_000;
 
@@ -35,6 +35,7 @@ const MODULE_IMPORT_ERROR_PATTERN =
 type StaleChunkReloadDeps = {
   buildId?: string;
   reloadOnce?: boolean;
+  joinPending?: boolean;
   storage?: Pick<Storage, "getItem" | "setItem"> | null;
   reload?: () => void;
   canReload?: () => boolean;
@@ -192,7 +193,10 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
     return false;
   }
   const storage = deps.storage === undefined ? getSafeSessionStorage() : deps.storage;
-  const buildId = deps.buildId ?? CONTROL_UI_BUILD_INFO.buildId;
+  const storageIdentity = storage ?? unavailableStorage;
+  let recovery = recoveryByStorage.get(storageIdentity);
+  const joining = deps.joinPending && Boolean(recovery?.pending);
+  const buildId = (joining ? recovery?.buildId : deps.buildId) ?? CONTROL_UI_BUILD_INFO.buildId;
   // A recent automatic reload of this build defers the next one instead of refusing it:
   // a broken build reloads at most once per window, while a later network blip still
   // recovers on its own.
@@ -215,8 +219,6 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
     // Unreadable storage follows the same safe path as unavailable storage.
   }
   const now = Date.now();
-  const storageIdentity = storage ?? unavailableStorage;
-  let recovery = recoveryByStorage.get(storageIdentity);
   // This document already issued a reload and is being replaced.
   if (recovery?.buildId === null) {
     return false;
@@ -226,7 +228,8 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
   if (deps.buildId === undefined && recovery?.pending && recovery.buildId !== buildId) {
     return false;
   }
-  const supersedesClassification = recovery?.checkServingBuild && !deps.checkServingBuild;
+  const supersedesClassification =
+    !joining && recovery?.checkServingBuild && !deps.checkServingBuild;
   if (
     recovery?.buildId === buildId &&
     !recovery.pending &&
@@ -251,7 +254,7 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
     const wait = () =>
       waitForReachableControlUiDocument(
         {
-          timeoutMs: deps.buildId === undefined ? Infinity : undefined,
+          timeoutMs: deps.buildId === undefined && !deps.joinPending ? Infinity : undefined,
           checkServingBuild: deps.checkServingBuild,
         },
         () =>

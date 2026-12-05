@@ -51,7 +51,7 @@ import { changedServerUiPrefs } from "./server-prefs-intent.ts";
 import { isApplyingServerUiPrefs, pushServerUiPrefs } from "./server-prefs.ts";
 import { setSettingsChangeListener } from "./settings.ts";
 import { ShellLayoutOwner } from "./shell-layout-owner.ts";
-import { retryStaleChunkReloadWhenReachable } from "./stale-chunk-reload.ts";
+import { scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
 
 export class ShellOwner
   extends ShellPresentation
@@ -445,7 +445,8 @@ export class ShellOwner
     if (!context) {
       return Promise.resolve(false);
     }
-    return retryStaleChunkReloadWhenReachable({
+    return scheduleStaleChunkReload({
+      joinPending: true,
       ...createGatewayControlUiReloadOptions(
         context.gateway,
         () => this.context === context && context.overlays.snapshot.controlUiRefreshRequired,
