@@ -265,23 +265,16 @@ export function buildGatewayCronService(params: {
         await watchers.stop(jobId, "removed");
         return;
       }
-      if (
-        job.schedule.kind === "stream" &&
-        job.enabled &&
-        !job.state.streamRestartExhausted &&
-        cronEnabled &&
-        cronTriggersEnabled
-      ) {
-        await watchers.start(job);
-        return;
-      }
       const reason = resolveStreamStopReason({
-        triggersEnabled: cronTriggersEnabled,
+        job,
         cronEnabled,
-        restartExhausted: job.state.streamRestartExhausted === true,
-        isStream: job.schedule.kind === "stream",
+        triggersEnabled: cronTriggersEnabled,
       });
-      await watchers.stop(jobId, reason, job);
+      if (reason) {
+        await watchers.stop(jobId, reason, job);
+      } else {
+        await watchers.start(job);
+      }
     } finally {
       streamWatcherReconciliations -= 1;
     }

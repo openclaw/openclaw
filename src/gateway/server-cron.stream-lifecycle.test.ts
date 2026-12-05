@@ -281,6 +281,17 @@ describe("buildGatewayCronService stream lifecycle", () => {
     },
   );
 
+  it("reports an exhausted source as stopped after pause without restarting it", async () => {
+    const { state, spawn } = watchSource("pause-exhausted");
+    const { id } = await addSource(state, "exhausted source");
+    await state.cron.update(id, { state: { streamRestartExhausted: true, streamError: "failed" } });
+    await state.cron.update(id, { enabled: false });
+    const paused = (await state.cron.readJob(id))?.state;
+    expect(paused).toMatchObject({ streamStatus: "stopped", streamRestartExhausted: true });
+    expect(paused?.streamError).toBeUndefined();
+    expect(spawn).toHaveBeenCalledOnce();
+  });
+
   it.each(["enable", "clear exhaustion"] as const)(
     "keeps %s recovery in effect after retryable cleanup succeeds",
     async (recovery) => {

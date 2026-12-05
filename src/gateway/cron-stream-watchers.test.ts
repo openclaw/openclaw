@@ -835,8 +835,7 @@ describe("resolveStreamStopReason", () => {
   const base = {
     triggersEnabled: true,
     cronEnabled: true,
-    restartExhausted: false,
-    isStream: true,
+    job: job(),
   };
 
   it("selects trust-disabled when triggers are off, even if cron is also off", () => {
@@ -851,12 +850,20 @@ describe("resolveStreamStopReason", () => {
     expect(resolveStreamStopReason({ ...base, cronEnabled: false })).toBe("cron-disabled");
   });
 
-  it("prefers restart-exhausted over the generic disabled reason", () => {
-    expect(resolveStreamStopReason({ ...base, restartExhausted: true })).toBe("restart-exhausted");
+  it("only stops an enabled stream when its retries are exhausted", () => {
+    expect(resolveStreamStopReason(base)).toBeUndefined();
+    expect(
+      resolveStreamStopReason({ ...base, job: job({ state: { streamRestartExhausted: true } }) }),
+    ).toBe("restart-exhausted");
   });
 
-  it("uses disabled for a live stream job and schedule-update otherwise", () => {
-    expect(resolveStreamStopReason(base)).toBe("disabled");
-    expect(resolveStreamStopReason({ ...base, isStream: false })).toBe("schedule-update");
+  it("stops paused streams and replaced schedules", () => {
+    expect(resolveStreamStopReason({ ...base, job: job({ enabled: false }) })).toBe("disabled");
+    expect(
+      resolveStreamStopReason({
+        ...base,
+        job: job({ schedule: { kind: "every", everyMs: 1000 } }),
+      }),
+    ).toBe("schedule-update");
   });
 });

@@ -29,19 +29,21 @@ type CronStreamWatchers = {
 export function resolveStreamStopReason(input: {
   triggersEnabled: boolean;
   cronEnabled: boolean;
-  restartExhausted: boolean;
-  isStream: boolean;
-}): CronStreamStopReason {
+  job: CronStoredJob;
+}): CronStreamStopReason | undefined {
   if (!input.triggersEnabled) {
     return "trust-disabled";
   }
   if (!input.cronEnabled) {
     return "cron-disabled";
   }
-  if (input.restartExhausted) {
-    return "restart-exhausted";
+  if (!isCronStreamJob(input.job)) {
+    return "schedule-update";
   }
-  return input.isStream ? "disabled" : "schedule-update";
+  if (!input.job.enabled) {
+    return "disabled";
+  }
+  return input.job.state.streamRestartExhausted ? "restart-exhausted" : undefined;
 }
 
 /** Supervise line-producing cron sources through one serialized owner per job. */
@@ -217,15 +219,7 @@ export function createCronStreamWatchers({
       if (stopped) {
         return;
       }
-      const stopReason = !enabled
-        ? triggersEnabled
-          ? "cron-disabled"
-          : "trust-disabled"
-        : !job.enabled
-          ? "disabled"
-          : job.state.streamRestartExhausted
-            ? "restart-exhausted"
-            : undefined;
+      const stopReason = resolveStreamStopReason({ job, cronEnabled: enabled, triggersEnabled });
       if (stopReason) {
         await stopOwnerLogged(owner, stopReason, job);
         continue;
