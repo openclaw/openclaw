@@ -724,7 +724,7 @@ it("repairs an archived scribe by restoring its conversation and turning it on",
   });
   ui.s.scribe = "claim-consolidation";
   const view = await render();
-  expect(view.querySelector(".scribe-chip-warn")?.textContent).toBe("Session not found");
+  expect(view.querySelector(".scribe-chip-warn")?.textContent).toBe("Session unavailable");
   expect(buttonNamed(view, "Run now")).toBeUndefined();
   buttonNamed(view, "Repair").click();
   await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("cron.update"));

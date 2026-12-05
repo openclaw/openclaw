@@ -9,7 +9,7 @@ export default {
       attention: "Needs attention",
       failing: "Failing",
       done: "Done",
-      missing: "Session not found",
+      missing: "Session unavailable",
     },
     schedule: {
       daily: "Daily, {time}",
