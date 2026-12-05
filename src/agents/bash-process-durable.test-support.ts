@@ -13,6 +13,9 @@ import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
+import { GatewayConnectionWork } from "../gateway/server-connection-work.js";
+import { prepareGatewayRunShutdown } from "../gateway/server-run-shutdown.js";
+import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import { enqueueSystemEvent, peekSystemEventEntries } from "../infra/system-events.js";
 import {
   resetGatewayWorkAdmission,
@@ -27,6 +30,7 @@ import {
   publishSecretEgressProxy,
 } from "../secrets/egress-proxy/registry.js";
 import { writeSecretStoreEntry } from "../secrets/store/secret-store.js";
+import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   createAgentDatabaseInspectionRefusal,
@@ -228,7 +232,7 @@ async function scenario(
   });
 }
 
-async function launch(state: OpenClawTestState, notifyOnExit: boolean) {
+async function launch(state: OpenClawTestState, notifyOnExit: boolean, yieldMs?: number) {
   const tool = createExecTool({
     host: "gateway",
     security: "full",
@@ -252,7 +256,7 @@ async function launch(state: OpenClawTestState, notifyOnExit: boolean) {
   });
   const result = await tool.execute("durable-launch", {
     command: "printf worker --credential synthetic-command-secret",
-    background: true,
+    ...(yieldMs === undefined ? { background: true } : { yieldMs }),
     durable: true,
     timeoutSeconds: 60,
   });
@@ -288,6 +292,71 @@ void it("observes durable completion outside the initiating request context", as
     assert.equal(context, undefined);
     t.mock.timers.reset();
     t.mock.restoreAll();
+  });
+});
+
+void it("retires a chat admission with a yielded durable exec and a pending status check", async (t) => {
+  await scenario(async (state) => {
+    const connection = new GatewayConnectionWork();
+    await initializeDurableProcesses({ observationSignal: connection.signal });
+    const records = createDurableProcessStore();
+    const entered = createDeferredCore<{
+      id: string;
+      before: Awaited<ReturnType<typeof records.list>>;
+    }>();
+    const held = createDeferredCore<{ state: "missing" }>();
+    const resolveGatewayContext = () => undefined;
+    const effect = await beginSessionEffect({
+      scope: state.stateDir,
+      identities: [sessionKey],
+      resolveGatewayContext,
+      isSettling: () => true,
+    });
+    const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+    const observed = connection
+      .track(() =>
+        effect.run(() =>
+          withExecRequestTurn(
+            { identity: { sessionKey, sessionId }, abortSignal: connection.signal },
+            async () => {
+              const { id } = await launch(state, false, 10);
+              const before = await records.list();
+              t.mock.method(systemdDurableSupervisor, "read", () => {
+                entered.resolve({ id, before });
+                return held.promise;
+              });
+              return await tool.execute("poll", { action: "poll", sessionId: id });
+            },
+          ),
+        ),
+      )
+      .finally(() => effect.release());
+    const outcome = observed.then(
+      () => "completed",
+      (error: unknown) => (error instanceof Error ? error.name : "unexpected rejection"),
+    );
+    const { id, before } = await Promise.race([
+      entered.promise,
+      observed.then(() => assert.fail("Expected a pending status check")),
+    ]);
+    try {
+      const admissions = await prepareGatewayRunShutdown({
+        resolveGatewayContext,
+        warnings: [],
+        cancelReceivedWork: (reason) => connection.beginClose(reason),
+      });
+      assert.equal(
+        await Promise.race([outcome, nextTurn("still waiting for observation")]),
+        "AbortError",
+      );
+      await Promise.all([admissions.released, connection.drain()]);
+    } finally {
+      // A late manager response must never turn the deferred read into a lost exec.
+      held.resolve({ state: "missing" });
+      await outcome;
+    }
+    assert.deepEqual(await records.list(), before);
+    assert.equal(getSession(id)?.exited, false);
   });
 });
 

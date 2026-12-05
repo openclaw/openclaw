@@ -3,6 +3,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import { resolveStateDir } from "../config/paths.js";
+import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { hasErrnoCode } from "../infra/errors.js";
 import type { GatewayRestartResumeWindows } from "../infra/gateway-boot-lifecycle.js";
 import { logWarn } from "../logger.js";
@@ -47,7 +48,10 @@ import { settleExecProcessExit } from "./bash-tools.exec-settlement.js";
 import { ensureDurableLogDir, type SpillOwner } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
 
-let store: ReturnType<typeof createDurableProcessStore> | undefined;
+type DurableProcessStore = ReturnType<typeof createDurableProcessStore> & {
+  observationSignal?: AbortSignal;
+};
+let store: DurableProcessStore | undefined;
 // Linux user services and macOS launchd jobs supervise behind the same operations.
 const supervisor = () =>
   process.platform === "darwin" ? launchdDurableSupervisor : systemdDurableSupervisor;
@@ -230,6 +234,7 @@ async function settleLostOrdinaryProcess(
 export async function initializeDurableProcesses(
   options: {
     assertCurrent?: () => void;
+    observationSignal?: AbortSignal;
     /** Unclean Gateway lifetimes per agent, from the boot lifecycle owner. */
     crashWindows?: GatewayRestartResumeWindows;
   } = {},
@@ -237,14 +242,17 @@ export async function initializeDurableProcesses(
   if (store) {
     throw new Error("Durable processes already have a Gateway owner");
   }
-  const current = createDurableProcessStore({
-    assertCurrent: () => {
-      options.assertCurrent?.();
-      if (store !== current) {
-        throw new Error("Durable process Gateway owner is closed");
-      }
-    },
-  });
+  const current: DurableProcessStore = Object.assign(
+    createDurableProcessStore({
+      assertCurrent: () => {
+        options.assertCurrent?.();
+        if (store !== current) {
+          throw new Error("Durable process Gateway owner is closed");
+        }
+      },
+    }),
+    { observationSignal: options.observationSignal },
+  );
   store = current;
   setExitWakeRecorder(ordinaryExitWakeRecorder);
   for (const record of await current.list()) {
@@ -407,9 +415,10 @@ export async function startDurableExecProcess(
 function bind(
   session: ProcessSession,
   record: DurableProcessRecord,
-  persistence: ReturnType<typeof createDurableProcessStore>,
+  persistence: DurableProcessStore,
 ): ManagedRun {
   const broker = getSpawnBroker();
+  const { observationSignal } = persistence;
   const exit = createDeferredCore<RunExit>();
   let evictedBeforeNotification = false;
   let removal: Promise<void> | undefined;
@@ -432,7 +441,14 @@ function bind(
     }
     const observed = record.result
       ? { state: "missing" as const }
-      : await supervisor().read(record.unitName);
+      : await racePromiseWithAbortSignal(
+          () => supervisor().read(record.unitName, observationSignal),
+          observationSignal,
+          () =>
+            createAbortError(
+              "Gateway shutdown interrupted this status check. OpenClaw will check the durable command again after startup.",
+            ),
+        );
     const file = await open(record.logPath, "r").catch((error: unknown) => {
       if (!hasErrnoCode(error, "ENOENT")) {
         throw error;
