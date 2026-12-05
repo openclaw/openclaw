@@ -230,7 +230,7 @@ function assembleWorkspaceSkillCommandSpecs(
     // A chat can hide an eligible command, not grant one excluded by its channel or agent.
     if (
       !isSkillUserInvocable(entry) ||
-      (opts?.skillOverrides && !isSkillEntrySelected(entry, undefined, opts.skillOverrides))
+      !isSkillEntrySelected(entry, undefined, opts?.skillOverrides)
     ) {
       continue;
     }
