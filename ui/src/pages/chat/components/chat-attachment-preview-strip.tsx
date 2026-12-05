@@ -262,7 +262,6 @@ export function AttachmentPreviewStrip(props: {
   entries: readonly AttachmentPreviewEntry[];
   controls: ChatAttachmentControlsProps;
 }) {
-  // A plugin reference reads as one quiet line, like the reply line, not as a file tile.
   return (
     <>
       <For
