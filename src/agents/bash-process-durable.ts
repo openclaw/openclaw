@@ -233,7 +233,6 @@ async function settleLostOrdinaryProcess(
 /** Restore registry entries, never a second process manager; exits admit saved requesters again. */
 export async function initializeDurableProcesses(
   options: {
-    assertCurrent?: () => void;
     observationSignal?: AbortSignal;
     /** Unclean Gateway lifetimes per agent, from the boot lifecycle owner. */
     crashWindows?: GatewayRestartResumeWindows;
@@ -245,7 +244,7 @@ export async function initializeDurableProcesses(
   const current: DurableProcessStore = Object.assign(
     createDurableProcessStore({
       assertCurrent: () => {
-        options.assertCurrent?.();
+        // Accepted terminal writes retain this owner through the shutdown join.
         if (store !== current) {
           throw new Error("Durable process Gateway owner is closed");
         }
@@ -435,15 +434,15 @@ function bind(
   // Observation timers detach request context; retain only the process transport owner.
   const enqueue = (work: () => Promise<void>) =>
     (pending = pending.catch(warn).then(() => runWithSpawnBroker(broker, work)));
-  const observeUnit = async () => {
+  const observeUnit = async (signal?: AbortSignal) => {
     if (terminal) {
       return;
     }
     const observed = record.result
       ? { state: "missing" as const }
       : await racePromiseWithAbortSignal(
-          () => supervisor().read(record.unitName, observationSignal),
-          observationSignal,
+          () => supervisor().read(record.unitName, signal),
+          signal,
           () =>
             createAbortError(
               "Gateway shutdown interrupted this status check. OpenClaw will check the durable command again after startup.",
@@ -517,6 +516,7 @@ function bind(
     // running, and a job that still holds it is released at retention end or restart.
     await supervisor().cleanup(record.unitName, { assertCurrent: persistence.assertCurrent });
   };
+  const observeStatus = () => enqueue(() => observeUnit(observationSignal));
   const cancel = (reason: TerminationReason, assertSource?: () => void) => {
     const assertCurrent = () => {
       persistence.assertCurrent();
@@ -532,6 +532,7 @@ function bind(
       await persistence.upsert(record, assertCurrent);
       await supervisor().stop(record.unitName, { assertCurrent });
       stopReason ??= reason;
+      // An accepted Stop owns terminal settlement even when status polls are retired.
       await observeUnit();
     });
   };
@@ -539,7 +540,7 @@ function bind(
     watchHostExecMemory({
       readUsage: async () => {
         if (!cgroupDirectory && !terminal) {
-          await enqueue(observeUnit);
+          await observeStatus();
         }
         if (terminal) {
           return { memoryBytes: 0, swapBytes: 0 };
@@ -554,7 +555,7 @@ function bind(
             throw error;
           }
           // The retained unit may have finished between the observation and sample.
-          await enqueue(observeUnit);
+          await observeStatus();
           if (terminal) {
             return { memoryBytes: 0, swapBytes: 0 };
           }
@@ -568,7 +569,7 @@ function bind(
   const removeRecord = () =>
     (removal ??= exit.promise.then(() => enqueue(() => removeDurableRecord(record, persistence))));
   session.durable = {
-    observe: () => enqueue(observeUnit),
+    observe: observeStatus,
     cancel: (assertSource) => {
       void cancel("manual-cancel", assertSource).catch(warn);
     },

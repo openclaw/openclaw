@@ -45,6 +45,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { createDurableProcessStore } from "./bash-durable-process-store.js";
+import { captureExecRequestCancellation } from "./bash-process-control.js";
 import {
   disposeDurableProcesses,
   initializeDurableProcesses,
@@ -66,6 +67,7 @@ import { systemdDurableSupervisor } from "./bash-process-systemd.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import { createAgentRunRestartAbortError } from "./run-termination.js";
 import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
 
 assert.equal(isMainThread, true, "Durable exec requires the host SQLite writer broker");
@@ -232,7 +234,12 @@ async function scenario(
   });
 }
 
-async function launch(state: OpenClawTestState, notifyOnExit: boolean, yieldMs?: number) {
+async function launch(
+  state: OpenClawTestState,
+  notifyOnExit: boolean,
+  yieldMs?: number,
+  signal?: AbortSignal,
+) {
   const tool = createExecTool({
     host: "gateway",
     security: "full",
@@ -254,12 +261,16 @@ async function launch(state: OpenClawTestState, notifyOnExit: boolean, yieldMs?:
     },
     preparedSubagentExecution: false,
   });
-  const result = await tool.execute("durable-launch", {
-    command: "printf worker --credential synthetic-command-secret",
-    ...(yieldMs === undefined ? { background: true } : { yieldMs }),
-    durable: true,
-    timeoutSeconds: 60,
-  });
+  const result = await tool.execute(
+    "durable-launch",
+    {
+      command: "printf worker --credential synthetic-command-secret",
+      ...(yieldMs === undefined ? { background: true } : { yieldMs }),
+      durable: true,
+      timeoutSeconds: 60,
+    },
+    signal,
+  );
   assert.ok(result.details?.status === "running", JSON.stringify(result));
   assert.ok(result.details.sessionId);
   return { id: result.details.sessionId, content: result.content };
@@ -268,23 +279,20 @@ async function launch(state: OpenClawTestState, notifyOnExit: boolean, yieldMs?:
 void it("observes durable completion outside the initiating request context", async (t) => {
   await scenario(async (state, managerFile) => {
     const request = new AsyncLocalStorage<string>();
-    let launching = true;
     const observation = createDeferredCore<string | undefined>();
     let now = Math.floor(performance.now());
     t.mock.method(performance, "now", () => now);
     t.mock.timers.enable({ apis: ["setTimeout"] });
-    await initializeDurableProcesses({
-      assertCurrent: () => {
-        if (!launching) {
-          observation.resolve(request.getStore());
-        }
-      },
-    });
+    await initializeDurableProcesses();
     const { id } = await request.run("expired-request", () => launch(state, false));
     const session = getSession(id)!;
     const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
     await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited" }));
-    launching = false;
+    const readUnit = systemdDurableSupervisor.read.bind(systemdDurableSupervisor);
+    t.mock.method(systemdDurableSupervisor, "read", (...args: Parameters<typeof readUnit>) => {
+      observation.resolve(request.getStore());
+      return readUnit(...args);
+    });
     now += 1000;
     t.mock.timers.tick(1000);
     const context = await observation.promise;
@@ -357,6 +365,71 @@ void it("retires a chat admission with a yielded durable exec and a pending stat
     }
     assert.deepEqual(await records.list(), before);
     assert.equal(getSession(id)?.exited, false);
+  });
+});
+
+void it("releases a durable exec invocation interrupted before it yields for restart", async (t) => {
+  await scenario(async (state) => {
+    await initializeDurableProcesses();
+    const launched = createDeferredCore();
+    const launchUnit = systemdDurableSupervisor.launch.bind(systemdDurableSupervisor);
+    t.mock.method(
+      systemdDurableSupervisor,
+      "launch",
+      async (params: Parameters<typeof launchUnit>[0]) => {
+        const result = await launchUnit(params);
+        launched.resolve();
+        return result;
+      },
+    );
+    const controller = new AbortController();
+    const reason = createAgentRunRestartAbortError();
+    const outcome = launch(state, false, 120_000, controller.signal).then(
+      () => "returned a handle",
+      (error: unknown) => error,
+    );
+    await Promise.race([
+      launched.promise,
+      outcome.then(() => assert.fail("Expected a durable launch")),
+    ]);
+    await nextTurn();
+    const records = createDurableProcessStore();
+    const before = await records.list();
+    controller.abort(reason);
+    try {
+      assert.equal(await Promise.race([outcome, nextTurn("still waiting to yield")]), reason);
+      assert.deepEqual(await records.list(), before);
+    } finally {
+      await outcome;
+    }
+  });
+});
+
+void it("settles an accepted durable exec Stop when Gateway close interrupts observation", async (t) => {
+  await scenario(async (state) => {
+    const connection = new GatewayConnectionWork();
+    await initializeDurableProcesses({ observationSignal: connection.signal });
+    await withExecRequestTurn({ identity: { sessionKey, sessionId } }, () =>
+      launch(state, false, 10),
+    );
+
+    const stopUnit = systemdDurableSupervisor.stop.bind(systemdDurableSupervisor);
+    t.mock.method(
+      systemdDurableSupervisor,
+      "stop",
+      async (...args: Parameters<typeof stopUnit>) => {
+        await stopUnit(...args);
+        connection.beginClose(createAgentRunRestartAbortError());
+      },
+    );
+    const stopped = captureExecRequestCancellation({ sessionKey, sessionId });
+    assert.equal(stopped.cancel(), true);
+    await disposeDurableProcesses();
+    assert.partialDeepStrictEqual((await createDurableProcessStore().list())[0], {
+      cancellationRequested: true,
+      result: { reason: "manual-cancel" },
+    });
+    await stopped.settle();
   });
 });
 
