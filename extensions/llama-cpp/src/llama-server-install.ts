@@ -113,7 +113,7 @@ async function runExpand(command: string, args: string[], signal?: AbortSignal):
   });
 }
 
-const DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
+const DOWNLOAD_IDLE_TIMEOUT_MS = 5 * 60_000;
 const PROBE_TIMEOUT_MS = 15_000;
 // Version checks initialize backends and can trigger macOS security assessment.
 // Publication or a previous successful launch does not guarantee a warm runtime.
@@ -268,10 +268,10 @@ export async function downloadVerifiedFile(params: {
   const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } =
     await import("openclaw/plugin-sdk/ssrf-runtime");
   try {
-    const { response, release } = await fetchWithSsrFGuard({
+    const { response, release, refreshTimeout } = await fetchWithSsrFGuard({
       url: params.url,
       signal: params.signal,
-      timeoutMs: DOWNLOAD_TIMEOUT_MS,
+      timeoutMs: DOWNLOAD_IDLE_TIMEOUT_MS,
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.url),
       requireHttps: true,
       auditContext: "llama-cpp-download",
@@ -299,6 +299,7 @@ export async function downloadVerifiedFile(params: {
       try {
         // Unlock on every exit; the guard owns aborting an unfinished download.
         for await (const value of response.body.values({ preventCancel: true })) {
+          refreshTimeout?.();
           const chunk = Buffer.from(value);
           await handle.writeFile(chunk);
           hash.update(chunk);
