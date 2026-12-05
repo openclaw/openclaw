@@ -117,3 +117,29 @@ it("shows late progress for a focused session outside the sidebar list", async (
   await expectText("research progress");
   expect(document.activeElement).toBe(h.trigger);
 });
+
+it("opens a person's activity from the portaled session preview", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const h = fixture("Original gateway");
+  const navigate = vi.fn();
+  Object.assign(h.provider.context!, { navigate });
+  h.updateRow({
+    createdActor: {
+      type: "human",
+      id: "alice",
+      identity: { type: "profile", id: "alice" },
+      label: "Alice",
+    },
+  });
+  await h.mount();
+  await h.focus();
+  await expectText("Alice");
+  const link = portal()!.querySelector<HTMLAnchorElement>("a.person-activity-link")!;
+  link.href = "#native-fallback";
+  link.click();
+  expect(navigate).toHaveBeenCalledWith(
+    "activity",
+    expect.objectContaining({ pathname: "/activity/alice" }),
+  );
+  expect(portal()).toBeNull();
+});
