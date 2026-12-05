@@ -20,6 +20,7 @@ it("reads hydrated tool history without detaching it for background result place
     const seed = await SessionManager.openAsync(scope);
     const message = { ...toolResult("ordinary tool result"), details: { files: [["one"]] } };
     const id = await seed.appendMessageAsync(message);
+    assert(id);
     const clone = vi.spyOn(transcriptSnapshot, "cloneTranscriptView");
     try {
       for (let turn = 0; turn < 3; turn++) {
