@@ -11,6 +11,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
+import { readQueuedSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import {
   acknowledgeRestartResumeMarker,
   reconcileInterruptedShellCalls,
@@ -443,6 +444,29 @@ async function resumeRestartStore(
             }
             const skip = restartResumeSkipReason(sessionKey, selected);
             let parked = resolveSessionYieldWait(sessionKey, selected, agentId);
+            const writer = selected.activeWriterRunId;
+            if (
+              !parked &&
+              !skip &&
+              writer &&
+              selected.lifecycleRunId &&
+              writer !== selected.lifecycleRunId &&
+              selected.status === undefined &&
+              Number.isFinite(selected.endedAt) &&
+              !selected.pendingFinalDelivery
+            ) {
+              // A queued settle can claim the writer before it consumes input or starts its lifecycle.
+              const queued = await readQueuedSessionSubmittedInput(
+                { ...target, agentId, sessionKey, sessionId: selected.sessionId },
+                `${writer}:user`,
+              );
+              if (
+                queued?.run_id === writer &&
+                ownsInput(queued, agentId, selected.lifecycleRunId)
+              ) {
+                parked = "waiting";
+              }
+            }
             if (parked === "unreachable" && !skip) {
               parked = "resume";
             }

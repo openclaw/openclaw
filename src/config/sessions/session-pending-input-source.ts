@@ -97,6 +97,15 @@ async function readPendingInputSource<T>(
   );
 }
 
+/** A writer claim can precede input consumption. Return only its still-queued row. */
+export function readQueuedSessionSubmittedInput(scope: PendingInputScope, idempotencyKey: string) {
+  return readPendingInputSource(scope, idempotencyKey, true, false, ({ current, pending }) =>
+    current && pending?.state === "queued" && pending.consumed_event_id === null
+      ? pending
+      : undefined,
+  );
+}
+
 /** Read one admitted source for explicit retry comparison; this never authorizes replay. */
 export function readSessionSubmittedInput(
   scope: PendingInputScope,
