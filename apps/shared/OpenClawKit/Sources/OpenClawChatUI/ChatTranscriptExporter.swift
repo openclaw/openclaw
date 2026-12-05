@@ -14,7 +14,7 @@ public enum ChatTranscriptExporter {
         timestampFormatter.timeZone = TimeZone(secondsFromGMT: 0)
 
         var sections = ["# \(title)"]
-        for row in ChatTranscriptRow.build(from: messages) {
+        for row in ChatTranscriptRow.build(from: messages.map(\.retiringPrivateCommandDisplay)) {
             switch row {
             case let .message(message):
                 guard let body = self.body(for: message) else { continue }

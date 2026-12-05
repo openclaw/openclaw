@@ -284,10 +284,14 @@ final class RootSearchModel {
         let session = appModel.operatorSession
         guard let route = await session.currentRoute() else { return }
         let agentID = appModel.chatAgentId
+        let namesOnly = await session.supportsServerCapability(.skillPluginCatalogNames, ifCurrentRoute: route) == true
+        let projection: [String: AnyCodable] = namesOnly ? ["projection": AnyCodable("names")] : [:]
+        var skillParams = projection
+        skillParams["agentId"] = AnyCodable(agentID)
         if await session.supportsServerMethod("skills.status", ifCurrentRoute: route) == true,
            let data = try? await session.request(
                method: "skills.status",
-               params: ["agentId": AnyCodable(agentID)],
+               params: skillParams,
                ifCurrentRoute: route),
            let report = try? JSONDecoder().decode(NamedReport.self, from: data)
         {
@@ -302,7 +306,7 @@ final class RootSearchModel {
         }
         guard !Task.isCancelled else { return }
         if await session.supportsServerMethod("plugins.list", ifCurrentRoute: route) == true,
-           let data = try? await session.request(method: "plugins.list", params: [:], ifCurrentRoute: route),
+           let data = try? await session.request(method: "plugins.list", params: projection, ifCurrentRoute: route),
            let report = try? JSONDecoder().decode(NamedReport.self, from: data)
         {
             self.plugins = (report.plugins ?? []).map {

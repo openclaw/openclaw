@@ -70,6 +70,7 @@ import {
   resolveEmbeddedAttemptToolConstructionPlan,
 } from "./attempt-tool-construction-plan.js";
 import { buildEmbeddedAttemptToolRunContext } from "./attempt-tool-run-context.js";
+import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -192,9 +193,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
   // A run's allowlist refuses what it does not name instead of narrowing a fixed listing.
-  const fixedListing =
-    attempt.trigger !== "memory" &&
-    listsFixedToolSet(toolSearchConfig, toolSearchControlsEnabledForRun, attempt.sessionKey);
+  // A memory flush keeps its own narrow list; every other session turn lists the session's set.
+  const fixedListing = attempt.trigger !== "memory" && listsFixedToolSet(attempt.sessionKey);
   const toolsAllowGated = attempt.toolsAllow !== undefined && fixedListing;
   const toolConstructionPlan = resolveEmbeddedAttemptToolConstructionPlan({
     disableTools: attempt.disableTools,
@@ -526,11 +526,14 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         );
       }
       params.markCoreToolStage("attempt:create-openclaw-coding-tools");
-      // On a fixed listing the assembly's turn policy already refuses what the allowlist omits.
+      // A fixed listing keeps what the allowlist omits, including host ring-zero tools that
+      // join after the assembly's turn policy, and refuses their calls.
       constructedToolsRaw = toolsAllowGated
-        ? boundTools
+        ? gateEmbeddedAttemptToolsAllow(boundTools, effectiveToolsAllow, {
+            toolMeta: getPluginToolMeta,
+          })
         : applyEmbeddedAttemptToolsAllow(boundTools, effectiveToolsAllow, {
-            toolMeta: (tool) => getPluginToolMeta(tool),
+            toolMeta: getPluginToolMeta,
           });
       params.markCoreToolStage("attempt:tools-allow");
     }

@@ -59,8 +59,10 @@ restart recovery). A tool that a later turn builds but the series did not send
 waits for the next series; a pinned tool that a turn did not build stays listed
 and refuses its calls. A tool or plugin configuration change starts a new pin.
 
-With Tool Search on (`tools.toolSearch` enabled in `mode: "tools"` without
-`include` or `exclude` selections), every turn of a session builds the same list:
+Every turn of a session builds the same list, whatever the Tool Search settings
+(`tools.toolSearch` on or off, any `mode`, `include` or `exclude` selections) and
+whether the run uses Code Mode. A per-turn limit refuses a call instead of removing
+the tool from the list:
 
 - `message` is listed on every turn of a session that has a supported source or a
   configured messaging route: user, cron, wake, subagent completion, and
@@ -73,19 +75,30 @@ With Tool Search on (`tools.toolSearch` enabled in `mode: "tools"` without
   listed and refuse each call they do not allow with a visible message, including
   calls made through `dispatch_action`. They refuse the same calls as when they
   removed those tools from the list, so every sender in a group chat sends one list.
+- Tools that need a client capability, such as `screen` and plugin tools with
+  `requiredClientCaps`, are listed on every turn. A turn whose client lacks the
+  capability refuses the call and names it. `ask_user` is listed on every turn
+  too; a turn whose channel or client cannot take a question refuses the call and
+  asks the agent to put the question in its reply.
 - The deferred MCP tool directory is part of the system prompt's deferred-tool
   section, not the `tool_search` definition. An MCP server that connects,
   disconnects, or changes its tools later reaches the model as an appended
   prompt update.
 
-With Tool Search off (including Code Mode), selectors, or `mode: "directory"`,
-`message`, `toolsAllow`, and sender policy still filter the list. Later turns can
-add tools such as `skills_read`. A memory flush reuses matching session prompts
-and tools without widening what it can execute; overflow recovery and flushes
-without a usable pin keep their smaller request.
+A shared session lists one set per requester class, not one set per session: an
+invited participant's turn lists only the tools its participation allows, because
+that list is the boundary between two people, so each switch between the owner and
+a participant starts the prompt cache again while every owner turn shares one list.
 
-A tool already in the pinned list keeps its pinned definition on every surface,
-including these. A turn that builds it with a different description or schema
+An isolated cron run is the exception: it has one request series of its own, so
+its turn policy still narrows its list. On-demand promotion of a tool found
+through the catalog is the one way a tool joins a series after its first request.
+A memory flush reuses matching session prompts and tools without widening what it
+can execute; overflow recovery and flushes without a usable pin keep their smaller
+request.
+
+A tool already in the pinned list keeps its pinned definition. A turn that builds
+it with a different description or schema
 (for example, a `message` tool shaped by the current client) is sent the pinned
 definition, its calls are validated against that definition, and the Gateway
 logs `tool definition differs from the session pin` once per session and tool,
@@ -802,12 +815,16 @@ previous one byte for byte: system prompt, tools, and every earlier message stay
 unchanged, and earlier runtime-context carriers stay in history.
 
 State snapshots in those carriers (active exec sessions, subagents,
-media-generation tasks, approved executables, temporal context) are sent only
-when they change. A turn compares each snapshot with the latest copy the request
-already carries and omits an identical one, so history does not grow with
+media-generation tasks, approved executables, temporal context, watched
+sessions, and the deferred tools the turn's requester was granted) are sent
+only when they change. A turn compares each snapshot with the latest copy the
+request already carries and omits an identical one, so history does not grow with
 repeated state. A snapshot the request does not carry, for example after
 compaction or on a route that clears turn-scoped updates, is sent in full,
-including its empty form.
+including its empty form. The granted-tools list is the exception: a missing
+copy means no grant, so its empty form (`none`) is sent only to revoke an
+earlier grant. Execution still checks each call against the current turn's
+grant.
 
 Mid-session changes (skills, workspace files, permissions, exec wakes,
 inter-session input, subagent completions) go out as appended deltas: an
