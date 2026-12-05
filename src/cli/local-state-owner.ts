@@ -220,22 +220,21 @@ export async function runWithLocalStateOwner<T>(params: {
         ? parent.holdsOfflineTarget
         : undefined;
     try {
-      return await localOwnerScope.run(
-        { method: params.method, assertCurrent, holdsOfflineTarget },
-        () =>
-          params.runLocal({
-            env,
-            // Loading config can write state. Config-free owners must reach their own admission first.
-            get config() {
-              assertCurrent();
-              config ??= loadConfig();
-              assertCurrent();
-              return config;
-            },
-            signal: controller.signal,
-            assertCurrent,
-            ...(holdsOfflineTarget ? { localGatewayAbsent: true } : {}),
-          }),
+      const scope = { method: params.method, assertCurrent, holdsOfflineTarget };
+      return await localOwnerScope.run(scope, () =>
+        params.runLocal({
+          env,
+          // Loading config can write state. Config-free owners must reach their own admission first.
+          get config() {
+            assertCurrent();
+            config ??= loadConfig();
+            assertCurrent();
+            return config;
+          },
+          signal: controller.signal,
+          assertCurrent,
+          ...(holdsOfflineTarget ? { localGatewayAbsent: true } : {}),
+        }),
       );
     } finally {
       active = false;

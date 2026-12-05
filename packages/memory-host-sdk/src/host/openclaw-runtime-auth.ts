@@ -5,9 +5,12 @@ export { requireApiKey } from "../../../../src/agents/model-auth-runtime-shared.
 
 /** Resolve a provider API key through the core model-auth runtime. */
 export const resolveApiKeyForProvider: typeof ResolveApiKeyForProvider = async (params) => {
-  const [{ resolveApiKeyForProviderCore }, { withEmbeddingAccountLookup }] = await Promise.all([
-    import("../../../../src/agents/model-auth.js"),
-    import("../../../../src/agents/auth-profiles/oauth.js"),
-  ]);
-  return withEmbeddingAccountLookup(params.agentDir, () => resolveApiKeyForProviderCore(params));
+  const { resolveApiKeyForProviderCore } = await import("../../../../src/agents/model-auth.js");
+  const lookup = () => resolveApiKeyForProviderCore(params);
+  if (params.provider !== "openai" || params.capability !== "embedding") {
+    return lookup();
+  }
+  const { withEmbeddingAccountLookup } =
+    await import("../../../../src/agents/auth-profiles/oauth.js");
+  return withEmbeddingAccountLookup(params.agentDir, lookup);
 };
