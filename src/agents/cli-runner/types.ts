@@ -283,7 +283,7 @@ export type PreparedCliRunContext = {
   /** Quoted updates for the prepared native resume or the stopped turns after its fork checkpoint. */
   resumeContext?: string;
   forkImages?: RunCliAgentParams["images"];
-  freshImageSources?: ReadonlyMap<ImageContent, CliForkImageSource>;
+  forkImageSources?: ReadonlyMap<ImageContent, CliForkImageSource>;
   forkReplay?: import("../../config/sessions/cli-session-binding.js").CliForkReplay;
   transcriptCursor?: CliSessionBinding["transcriptCursor"];
   /** The account this turn runs under and whether saved history may enter its prompt. */

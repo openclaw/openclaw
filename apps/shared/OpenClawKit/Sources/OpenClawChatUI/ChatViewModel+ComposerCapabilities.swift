@@ -62,14 +62,6 @@ extension OpenClawChatViewModel {
             : OpenClawChatComposerCapabilityCatalog()
     }
 
-    var composerAddRows: ChatComposerAddRows? {
-        self.composerCapabilityOwnerMatches ? self.composerCapabilityState.addRows : nil
-    }
-
-    var composerAddLoadError: String? {
-        self.composerAddCatalog.loadFailureMessage
-    }
-
     var composerCapabilityControlsAvailable: Bool {
         self.composerCapabilityCatalog.sessionSettingsAvailable
     }
@@ -328,14 +320,6 @@ extension OpenClawChatViewModel {
 
     func composerConnectorEnabled(_ connector: OpenClawChatComposerConnector) -> Bool {
         self.composerCapabilitySwitches.connectorEnabled(connector)
-    }
-
-    func composerToolEnabled(server: String, tool: String) -> Bool {
-        let catalogTool = self.composerAddCatalog.connectors
-            .first(where: { $0.name == server })?.tools
-            .first(where: { $0.name == tool })
-        guard let catalogTool else { return false }
-        return self.composerCapabilitySwitches.toolEnabled(catalogTool, server: server)
     }
 
     func loadComposerCapabilities(force: Bool = false) async {
