@@ -9,7 +9,7 @@ import type { TranscriptSearchProps } from "./chat-transcript-search.tsx";
 registerEnglishCatalog(registerChatSessionEnglish);
 
 export function TranscriptSearchContent(props: TranscriptSearchProps & { query: string }) {
-  let retryReveal: (() => void) | undefined;
+  let pendingReveal: (() => void) | undefined;
   onSettled(() => {
     const search = props.search;
     let reading = false;
@@ -27,7 +27,9 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
           if (!presented || !page?.connected || page.error || !(await page.onSearchEarlier?.())) {
             break;
           }
-          retryReveal?.();
+          if (pendingReveal) {
+            onSettled(pendingReveal);
+          }
         }
       } finally {
         reading = false;
@@ -36,7 +38,7 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
     search.resumeEarlierHistory = resume;
     void resume();
     return () => {
-      retryReveal = undefined;
+      pendingReveal = undefined;
       if (search.resumeEarlierHistory === resume) {
         search.resumeEarlierHistory = undefined;
       }
@@ -74,39 +76,36 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
             const search = props.search;
             const changed = query !== search.snapshot.query.trim();
             search.setQuery(compileTranscriptSearch(value));
-            if (query && changed) {
+            if (!query) {
+              pendingReveal = undefined;
+            } else if (changed) {
               void search.resumeEarlierHistory?.();
               // Reveal the first match after its filtered rows commit, not on Escape.
               const transcript = props.chat.transcript;
-              onSettled(() => {
-                if (transcript.scrollElement && search.snapshot.query.trim() === query) {
+              const revealWhenReady = () => {
+                // An empty filtered transcript has no scroll element until a matching page commits.
+                if (
+                  pendingReveal === revealWhenReady &&
+                  transcript.scrollElement &&
+                  search.snapshot.query.trim() === query
+                ) {
+                  pendingReveal = undefined;
                   // Rows for the new offset and sections Find opens can appear after it settles.
-                  let framesLeft = 0;
-                  // A late page renews the pending reveal, never a match already shown.
-                  const rearm = () => {
-                    if (!framesLeft) {
-                      requestAnimationFrame(reveal);
-                    }
-                    framesLeft = 60;
-                  };
-                  retryReveal = rearm;
+                  let frames = 0;
                   const reveal = () => {
                     const element = transcript.scrollElement;
                     const matcher = search.snapshot.highlightMatcher;
-                    if (
-                      !element ||
-                      !matcher ||
-                      retryReveal !== rearm ||
-                      search.snapshot.query.trim() !== query
-                    ) {
+                    if (!element || !matcher || search.snapshot.query.trim() !== query) {
                       return;
                     }
                     const viewport = element.getBoundingClientRect();
                     let first: DOMRect | undefined;
+                    let shown = false;
                     let hidden = false;
                     for (const bubble of transcript.messageElements?.elements.values() ?? []) {
                       const box = bubble.getBoundingClientRect();
                       if (box.bottom > viewport.top && box.top < viewport.bottom) {
+                        shown = true;
                         const entry = matcher.matchBlock(bubble).nodes[0];
                         const match = entry?.matches[0];
                         if (entry && match) {
@@ -121,26 +120,36 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                         }
                       }
                     }
-                    if ((!first || hidden) && --framesLeft > 0) {
+                    if ((!shown || hidden) && ++frames < 60) {
                       requestAnimationFrame(reveal);
-                      return;
-                    }
-                    if (!first) {
-                      return;
-                    }
-                    retryReveal = undefined;
-                    if (first.top < viewport.top || first.bottom > viewport.bottom) {
+                    } else if (
+                      first &&
+                      (first.top < viewport.top || first.bottom > viewport.bottom)
+                    ) {
+                      // Measuring a newly mounted row can move its range during this scroll.
+                      const height = element.scrollHeight;
                       transcript.scrollToOffset(
                         element.scrollTop +
                           first.top -
                           viewport.top -
                           (viewport.height - first.height) / 2,
+                        () => {
+                          if (++frames < 60) {
+                            requestAnimationFrame(() => {
+                              if (element.scrollHeight !== height) {
+                                reveal();
+                              }
+                            });
+                          }
+                        },
                       );
                     }
                   };
-                  transcript.scrollToOffset(0, rearm);
+                  transcript.scrollToOffset(0, () => requestAnimationFrame(reveal));
                 }
-              });
+              };
+              pendingReveal = revealWhenReady;
+              onSettled(revealWhenReady);
             }
           }}
         />

@@ -337,6 +337,7 @@ suite.define(() => {
         const history = await holdOlderHistory(page, key);
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
         await waitForControlUiGatewayReady(page);
+        await assertServedUi(page, suite.server.baseUrl);
         const { pane } = chatControls(page);
         await pane.getByText("Inspection update 98.", { exact: true }).waitFor();
         await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
@@ -344,7 +345,9 @@ suite.define(() => {
         const release = await history.received;
         await page.evaluate(async () => {
           for (let i = 0; i < 150; i++) {
-            await new Promise<number>((resolve) => requestAnimationFrame(resolve));
+            await new Promise<number>((resolve) => {
+              requestAnimationFrame(resolve);
+            });
           }
         });
         release();
@@ -355,10 +358,10 @@ suite.define(() => {
           await expect
             .poll(() =>
               thread.evaluate((el) => {
-                const viewport = el.getBoundingClientRect();
+                const bounds = el.getBoundingClientRect();
                 return Array.from(CSS.highlights.get("openclaw-chat-search") ?? [], (range) => {
                   const box = (range as Range).getBoundingClientRect();
-                  return box.height > 0 && box.top >= viewport.top && box.bottom <= viewport.bottom;
+                  return box.height > 0 && box.top >= bounds.top && box.bottom <= bounds.bottom;
                 });
               }),
             )
