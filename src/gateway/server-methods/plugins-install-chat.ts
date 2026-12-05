@@ -9,21 +9,22 @@ import type { GatewayRequestHandlerOptions, SessionMutationAuthorization } from 
 
 export async function continueChatAfterPluginInstall(
   invocation: GatewayRequestHandlerOptions,
-  target: NonNullable<SessionMutationAuthorization["admittedTarget"]>,
+  { agentId, sessionKey }: NonNullable<SessionMutationAuthorization["admittedTarget"]>,
   plugin: { name: string; id: string },
 ): Promise<void> {
   // The install receipt is final. Chat owns queueing, deduplication and the visible reply.
   const idempotencyKey =
-    "plugins.install:" + sha256Hex(JSON.stringify([target, invocation.req.id, plugin.id]));
+    "plugins.install:" +
+    sha256Hex(JSON.stringify([agentId, sessionKey, invocation.req.id, plugin.id]));
   const chat = bindGatewayRequestHandlerMutationAuthority(
     invocation,
     {
       ...invocation,
       req: { ...invocation.req, method: "chat.send" },
       params: {
-        sessionKey: target.sessionKey,
-        agentId: target.agentId,
-        expectedSessionId: target.sessionId,
+        // The retained chat.send authorization owns the physical target through admission.
+        sessionKey,
+        agentId,
         idempotencyKey,
         queueMode: "followup",
         deliver: false,

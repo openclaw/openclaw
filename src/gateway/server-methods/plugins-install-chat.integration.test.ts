@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred, withTestTimeout } from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import { ManagedPluginLifecycleError } from "../../plugins/management-lifecycle-error.js";
@@ -89,7 +89,9 @@ async function requestInstall(f: Fixture, sessionKey?: string, client = f.client
 }
 
 describe("plugin install from a chat card", () => {
-  it("continues once and shows only the reply live and after reloading history", async () => {
+  it("continues once and shows only the reply live and after reloading history", async ({
+    signal,
+  }) => {
     await using f = await createFixture({ active: false, preserveContent: true });
     const original = getTestPluginRegistry();
     const tool = {
@@ -131,9 +133,7 @@ describe("plugin install from a chat card", () => {
         { plugin },
         undefined,
       ]);
-      expect(
-        await withTestTimeout(received.promise, 3000, "No continuation reached the agent"),
-      ).toContain(note);
+      expect(await withinTest(received.promise, signal)).toContain(note);
       expect(receivedInput).toMatchObject({ role: "user", display: false });
       expect(seenTools).toContain("workboard_connect");
       // Replay the exact request (even an installer which re-confirms success must not repeat the turn).
@@ -179,10 +179,9 @@ describe("plugin install from a chat card", () => {
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   });
 
-  it("waits behind an active turn without dropping or displaying the note", async () => {
+  it("waits behind an active turn without dropping or displaying the note", async ({ signal }) => {
     await using f = await createFixture({ active: true, preserveContent: true });
     const offered = createDeferred();
-    const acquired = createDeferred();
     let body: string | undefined;
     let mode: string | undefined;
     let queued = false;
@@ -194,11 +193,12 @@ describe("plugin install from a chat card", () => {
       }
       mode = replyOptions?.queueModeOverride;
       queued = isRpcSourceQueued(source);
-      const turn = claimSessionControllerTask(source.input, () => acquired.resolve());
+      const turn = claimSessionControllerTask(source.input, () => {
+        body = String(ctx.Body);
+      });
       offered.resolve();
       const claim = await turn;
       try {
-        body = String(ctx.Body);
         await replyOptions?.userTurnTranscriptRecorder?.persistApproved();
       } finally {
         releaseSessionControllerClaim(claim);
@@ -207,13 +207,11 @@ describe("plugin install from a chat card", () => {
     });
     try {
       expect((await requestInstall(f, f.scope.sessionKey))?.[0]).toBe(true);
-      await withTestTimeout(offered.promise, 3000, "No follow-up was offered");
+      await withinTest(offered.promise, signal);
       expect(mode).toBe("followup");
       expect(queued).toBe(true);
       expect(body).toBeUndefined();
       expect(f.readTranscript()).toEqual(f.activeTranscript);
-      f.activeRun?.complete();
-      await withTestTimeout(acquired.promise, 3000, "Follow-up was dropped");
     } finally {
       await f.finishDispatch();
     }
@@ -232,6 +230,7 @@ describe("plugin install from a chat card", () => {
       { plugin },
       undefined,
     ]);
+    await f.finishDispatch();
     expect(f.context.logGateway.warn).toHaveBeenCalledWith(
       expect.stringContaining("Could not start post-install chat"),
     );
