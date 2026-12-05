@@ -63,7 +63,7 @@ it.each(["resolve", "reject"] as const)(
   async (outcome) => {
     vi.useFakeTimers();
     vi.spyOn(process, "argv", "get").mockReturnValue(["node", "openclaw", "gateway", "run"]);
-    const entered = createDeferredCore<void>();
+    const entered = createDeferredCore();
     const done = createDeferredCore<string>();
     const result = measureGatewayBootstrapStep("cli.bootstrap.state-upgrade", () => {
       entered.resolve();
