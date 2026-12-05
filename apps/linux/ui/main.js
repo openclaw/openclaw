@@ -305,8 +305,9 @@ async function connect(action) {
     eyebrow: "GATEWAY",
     title: "One moment",
   } : {
-    activity: "Checking local services…",
-    description: "Finding your gateway and preparing OpenClaw.",
+    activity: "Preparing OpenClaw…",
+    description:
+      "Finding your gateway and preparing OpenClaw. The first launch can take a few minutes while the local runtime is set up.",
     title: "Connecting to OpenClaw",
   });
   try {
