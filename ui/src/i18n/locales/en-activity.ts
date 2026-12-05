@@ -191,7 +191,7 @@ const enActivity = {
         corrupt: {
           title: "Identity evidence is corrupt",
           description:
-            "The Gateway found evidence for this run but could not validate the stored identity context.",
+            "The Gateway found a record for this run but couldn’t verify its identity evidence.",
         },
         ambiguous: {
           title: "Multiple executions match this run",
@@ -206,7 +206,7 @@ const enActivity = {
         unknown: {
           title: "Identity evidence unknown",
           description:
-            "The path promises evidence, but the expected record is missing, unreadable, or otherwise unavailable.",
+            "The Gateway couldn’t read or link the records it needs to show identity evidence.",
         },
       },
       candidates: {

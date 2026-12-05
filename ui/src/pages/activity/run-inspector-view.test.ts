@@ -153,6 +153,41 @@ it.each([
   );
 });
 
+it.each([
+  [
+    "identity_context_corrupt",
+    "known",
+    "Identity evidence is corrupt",
+    "The Gateway found a record for this run but couldn’t verify its identity evidence.",
+  ],
+  [
+    "decision_context_link_missing",
+    "known",
+    "Identity evidence unknown",
+    "The Gateway couldn’t read or link the records it needs to show identity evidence.",
+  ],
+  [
+    "run_evidence_unreadable",
+    "unknown",
+    "Identity evidence unknown",
+    "The Gateway couldn’t read or link the records it needs to show identity evidence.",
+  ],
+] as const)(
+  "describes %s without asserting that the run did not happen",
+  (reasonCode, status, title, copy) => {
+    const result: RunInspectorResult = {
+      ...unavailableResult(reasonCode),
+      run: { runId: "run-1", status },
+      identity: { state: "unknown", reasonCode, missingEvidence, remediation: [] },
+      coverage: { state: "unknown", missingEvidence },
+    };
+
+    const notice = renderState(ready(result)).querySelector(".run-inspector__result-state");
+    expect(notice?.querySelector("h3")?.textContent).toBe(title);
+    expect(notice?.querySelector("p")?.textContent).toBe(copy);
+  },
+);
+
 it("describes 30-day expiry as a limit on identity evidence, not the run", () => {
   const result = unavailableResult("identity_context_unavailable", [
     { code: "run_again_after_expiry", text: "Fixture next step" },
