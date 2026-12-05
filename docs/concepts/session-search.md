@@ -112,27 +112,14 @@ and result order can differ from SQLite. See
 [PostgreSQL search](/reference/database-engines#search-on-postgresql) for extension
 requirements and supported modes.
 
-SQLite also finds Chinese, Japanese, and Korean text inside words. For example, a
-search for `東京` can return both `東京` and `明日は東京で会議を開きます`. Relevance
-searches prefer word matches; recent searches combine both kinds by message time.
-Other terms keep their word or prefix matching. Existing stores build the additional
-index in bounded batches while the Gateway runs. Until it catches up, SQLite keeps its
-previous search behavior: it returns word matches and checks for interior matches only
-when there are no word matches in scope. Search reports `indexing: true` during the rebuild.
-No configuration change is needed.
+SQLite finds Chinese, Japanese, and Korean text inside words. A search for `東京`
+can return both `東京` and `明日は東京で会議を開きます`. Relevance search puts word
+matches first; recent search orders both kinds by message time.
 
-The additional SQLite index records which characters and adjacent pairs occur in
-each message. For longer terms it checks the original text to confirm the match.
-Its checkpoints commit with each batch and resume after restart. Deleting or
-replacing a message removes its index entry with the original search row. This
-does not change the agent schema version or reader floor: a compatible older
-writer can use the same store, and its new rows are indexed on re-upgrade.
-Git backups omit the index along with the other derived transcript search data.
-After restore it rebuilds from the retained messages. Physical backups are unchanged.
-
-PostgreSQL retries these terms as literal substrings only when the word search
-returns no matches. This retry scans text in the selected scope, so narrow the
-session selection for large histories.
+On upgrade or after a Git restore, SQLite builds the extra index in the background.
+Until it catches up, search works as before: it returns word matches if there are
+any in the selected chats and checks inside words only if there are none.
+PostgreSQL also uses that word-first behavior. No setting change is needed.
 
 Agent namespace prefixes are literal, including underscores in agent IDs.
 The default-agent PostgreSQL RPC search uses a planner-selective prefix predicate
