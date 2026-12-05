@@ -15,13 +15,21 @@ const SOURCE = `SELECT s.applied_seq,
     (SELECT max(seq) FROM transcript_events e WHERE e.session_id = s.session_id) AS max_seq,
     (SELECT json_object('tokens', sum(total_tokens), 'cost', round(sum(total_cost), 9),
         'messages', sum(messages_total), 'user', sum(messages_user),
-        'latency', sum(latency_count), 'latencySum', sum(latency_sum))
-      FROM session_usage_quarters q WHERE q.source_id = s.source_id) AS totals
+        'latency', sum(latency_count), 'latencySum', sum(latency_sum),
+        'missing', sum(missing_cost_entries))
+      FROM session_usage_quarters q WHERE q.source_id = s.source_id) AS totals,
+    (SELECT json_group_array(json_array(quarter_time, first_offset_ms, last_offset_ms,
+        latency_min, latency_max, latency_p95))
+      FROM (SELECT * FROM session_usage_quarters q WHERE q.source_id = s.source_id
+        ORDER BY quarter_time)) AS quarters,
+    (SELECT json_group_array(json_array(quarter_time, provider, model, calls, missing_cost_entries, round(total_cost, 9)))
+      FROM (SELECT * FROM session_usage_models m WHERE m.source_id = s.source_id
+        ORDER BY quarter_time, provider, model)) AS models
   FROM session_usage_sources s WHERE s.session_id = ?`;
 
 async function withUsageSession(
   run: (session: {
-    turn: (tokens: number, cost: number) => Promise<void>;
+    turn: (tokens: number, cost: number, status?: "partial" | "unavailable") => Promise<void>;
     refresh: () => Promise<{ totalTokens: number; totalCost: number; latencyCount: number }>;
     source: () => { applied_seq: number; max_seq: number; totals: Record<string, number> };
     db: ReturnType<typeof openOpenClawAgentDatabase>["db"];
@@ -39,14 +47,18 @@ async function withUsageSession(
     };
     let now = Date.now() - 3_600_000;
     await upsertSessionEntryCore(scope, { sessionId, updatedAt: now });
-    const turn = async (tokens: number, cost: number) => {
+    const turn = async (tokens: number, cost: number, status?: "partial" | "unavailable") => {
       now += 60_000;
+      const reply = usageMessage(tokens, now + 1_500, cost, 2);
+      if (status) {
+        reply.usage.cost.status = status;
+      }
       await persistSessionTranscriptTurn(scope, {
         cwd: state.workspaceDir,
         updateMode: "none",
         messages: [
           { message: { role: "user", content: "question", timestamp: now }, now },
-          { message: usageMessage(tokens, now + 1_500, cost, 2), now: now + 1_500 },
+          { message: reply, now: now + 1_500 },
         ],
       });
     };
@@ -164,5 +176,24 @@ it("stops applying after a removed tail, and the next refresh recounts the sourc
 
     await turn(400, 0.04);
     expect(source().totals).toMatchObject({ tokens: 800, cost: 0.08, messages: 6, latency: 3 });
+  });
+});
+
+it("counts partial and unavailable turn costs as missing, exactly as a recount does", async () => {
+  await withUsageSession(async ({ turn, refresh, source, db, scope }) => {
+    await turn(100, 0.01);
+    await refresh();
+    // A turn whose folded internal agent work was only partly priced, then an unpriced one.
+    await turn(200, 0.02, "partial");
+    await turn(300, 0, "unavailable");
+    const written = source();
+    expect(written.applied_seq).toBe(written.max_seq);
+    expect(written.totals).toMatchObject({ tokens: 600, cost: 0.03, missing: 2 });
+
+    db.prepare("UPDATE session_usage_sources SET applied_seq = NULL WHERE session_id = ?").run(
+      scope.sessionId,
+    );
+    await refresh();
+    expect(source()).toEqual(written);
   });
 });

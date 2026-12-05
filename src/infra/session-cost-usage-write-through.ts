@@ -6,6 +6,7 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
+import { quarterUsageBucket } from "./session-cost-usage-partitions.js";
 import {
   hasSessionUsageTables,
   type UsageTablesDatabase,
@@ -270,7 +271,14 @@ export function applyTranscriptEventUsageInTransaction(
         if (entry.role === "user" && timestamp !== undefined) {
           cursor.lastUserTimestamp = timestamp;
         }
-        const month = sessionUsageRowsFromMonth(rollup);
+        const month = sessionUsageRowsFromMonth({
+          buckets: Object.fromEntries(
+            Object.values(rollup.buckets).map((bucket) => {
+              const quartered = quarterUsageBucket(bucket);
+              return [String(quartered.timestampMs), quartered];
+            }),
+          ),
+        });
         const untimestamped = sessionUsageRowsFromUntimestamped(rollup.untimestamped);
         addSessionUsageRows(db, sourceId, {
           quarters: [...untimestamped.quarters, ...month.quarters],
