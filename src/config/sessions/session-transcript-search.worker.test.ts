@@ -12,6 +12,7 @@ import {
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { resolveCliDatabaseProcessRole } from "../../cli/database-process-role.js";
 import * as processRole from "../../infra/database-engine/admission-scope.js";
+import { initializeGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import * as sqliteWorkerStore from "../../infra/sqlite-worker-store.js";
@@ -693,6 +694,67 @@ it.for([false, true])(
     });
   },
 );
+
+it("keeps a lean lane's read open while an idle sibling lane of the shared host retires", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { database, request } = await searchFixture(
+      state,
+      "hosted-lanes",
+      "hosted-needle",
+      "Hosted lane needle",
+    );
+    await closeOpenClawAgentDatabaseByPathAsync(database.path, "main");
+    initializeGatewayResourceProfile({ profile: "lean" });
+    const reading = createSessionTranscriptHistoryPool(1);
+    const sibling = createSessionTranscriptHistoryPool(1);
+    const entered = createDeferred();
+    const release = createDeferred();
+    try {
+      const warm = {
+        kind: "projection-status" as const,
+        database,
+        env: state.env,
+        sessionId: "hosted-lanes",
+      };
+      await reading.run(warm, {});
+      await sibling.run(warm, {});
+      expect(
+        workerCpu
+          .getTrackedWorkerPoolSnapshot()
+          .workerCensus.find((row) => row.kind === "shared-worker-host.worker.js"),
+      ).toMatchObject({ count: 1, hostedEndpoints: 2 });
+      // The search holds its database scope across the host's candidate filter.
+      const search = reading.run(
+        { kind: "transcript-search", database, params: { ...request, filterCandidates: true } },
+        {
+          timeoutMs: 20_000,
+          onRequest: async (value: unknown) => {
+            if (!Array.isArray(value)) {
+              return { input: false, timeoutMs: 20_000 };
+            }
+            entered.resolve();
+            await release.promise;
+            return { input: value.map(() => true), timeoutMs: 20_000 };
+          },
+        },
+      );
+      search.catch(() => undefined);
+      await withinTest(entered.promise, signal);
+      await sibling.rotate();
+      release.resolve();
+      await expect(withinTest(search, signal)).resolves.toMatchObject({
+        ok: true,
+        value: { result: { hits: [{ messageId: "hosted-needle" }] } },
+      });
+    } finally {
+      release.resolve();
+      await Promise.allSettled([reading.close(), sibling.close()]);
+      initializeGatewayResourceProfile({ profile: "standard" });
+    }
+  });
+});
 
 it("releases a projection status execution when canceled during async capture", async (test) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
