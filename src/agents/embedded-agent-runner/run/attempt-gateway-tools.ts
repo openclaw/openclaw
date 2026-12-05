@@ -19,6 +19,7 @@ export function withPreparedEmbeddedGatewayTools<T>(
     | "agentAccountId"
     | "currentThreadTs"
     | "sessionId"
+    | "sandboxSessionKey"
     | "disableTools"
     | "sessionPersistence"
     | "githubPublicationAvailable"
@@ -29,6 +30,7 @@ export function withPreparedEmbeddedGatewayTools<T>(
     admittedRunContext: attempt.admittedRunContext,
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
+    runtimePolicySessionKey: attempt.sandboxSessionKey,
     turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
     turnSourceLocal:
       (!attempt.messageChannel &&

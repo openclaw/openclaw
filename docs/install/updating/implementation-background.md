@@ -1070,6 +1070,12 @@ up; a tool that keeps the database open for the whole update still stops the
 migration, and the error names the database it could not take over. Close that
 tool, then run `openclaw update repair`.
 
+The 2026.9.9 updater itself keeps its shared state database open while waiting
+for Doctor. If the older updater's fingerprint matches and SQLite admits a
+writer beside the WAL reader, Doctor can migrate shared state under its normal
+maintenance transactions and use fresh migration backups. It does not authorize
+the old updater to restore its snapshot over writes it could not attribute.
+
 The post-plugin Doctor runs for plugin changes, deferred model retirement, and
 pending deferred plugin migrations. Before each Doctor, the updater observes its
 own state database after ledger writes; Doctor then publishes the settled

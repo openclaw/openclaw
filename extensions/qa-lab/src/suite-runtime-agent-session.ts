@@ -441,6 +441,31 @@ async function readQaSessionTranscriptEvents(
   return { normalizedSessionKey, events, selectedEvents, sessionId };
 }
 
+export async function hasQaSessionModelOutput(env: QaSuiteRuntimeEnv, sessionKey: string) {
+  const transcript = await readQaSessionTranscriptEvents(env, sessionKey).catch(() => null);
+  return (
+    transcript?.events.some((event) => {
+      const message = readSessionTranscriptEventMessage(event);
+      if (message?.role !== "assistant") {
+        return false;
+      }
+      const meta = readOpenClawMeta(message);
+      return (
+        Boolean(readNonEmptyString(message.responseId)) ||
+        (message.stopReason === "toolUse" &&
+          Array.isArray(message.content) &&
+          message.content.some((block) => isRecord(block) && block.type === "toolCall")) ||
+        (message.stopReason === "stop" &&
+          meta?.mirrorOrigin === "codex-app-server" &&
+          /^[^:]+:(?:assistant(?::.+)?|commentary:.+)$/u.test(
+            readNonEmptyString(meta.mirrorIdentity) ?? "",
+          ) &&
+          Boolean(extractGatewayMessageText(message)))
+      );
+    }) ?? false
+  );
+}
+
 function describeNativeCheckpointWait(
   events: unknown[],
   needle: string,

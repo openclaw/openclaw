@@ -237,6 +237,16 @@ suite.define(() => {
           await expect
             .poll(() => history.getByTestId("updates-history-summary").textContent())
             .toBe("Updated to 2026.12.2 in 2m 10s · Gateway was down 26s.");
+          // The launcher's ready check, which ends the restart, is the release update's verification.
+          const attempt = page.locator("openclaw-update-run-view").first();
+          const checklist = attempt.locator(".update-run-view__phases");
+          await expect
+            .poll(() => checklist.locator('[data-step="restarting"]').getAttribute("data-status"))
+            .toBe("completed");
+          await attempt.screenshot({
+            path: path.join(suite.artifactDir, `updates-latest-attempt-${width}.png`),
+          });
+          expect(await checklist.locator('[data-step="verifying"]').count()).toBe(0);
           expect(await history.locator(".updates-history__strip-run").count()).toBe(4);
           // The legacy run sits behind a divider for the updater change.
           expect(await history.locator(".updates-history__divider").textContent()).toBe(
