@@ -15,8 +15,10 @@ export class SystemAgentChatHistory {
     }
   }
 
-  appendTurn(userText: string, assistantText: string): void {
-    this.turns.push({ role: "user", text: userText });
+  appendTurn(userText: string | undefined, assistantText: string): void {
+    if (userText !== undefined) {
+      this.turns.push({ role: "user", text: userText });
+    }
     this.appendAssistant(assistantText || undefined);
   }
 
