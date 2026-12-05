@@ -306,6 +306,13 @@ export async function recoverEmbeddedRunAttempt(input: {
       ? undefined
       : settledEvidence.allToolsProvenSettled && toolsAllowContinuation,
   );
+  const currentAuthProfileId = runtime.lastProfileId ?? preparedRuntime.preferredProfileId;
+  const currentAuthProfileIdSource =
+    currentAuthProfileId && currentAuthProfileId === preparedRuntime.lockedProfileId
+      ? "user"
+      : runtime.lastProfileId
+        ? "auto"
+        : params.authProfileIdSource;
   const requestedSelection = await shouldSwitchToLiveModel({
     cfg: params.config,
     sessionPersistence: params.sessionPersistence,
@@ -317,14 +324,8 @@ export async function recoverEmbeddedRunAttempt(input: {
     currentModel: preparedRuntime.modelId,
     currentAgentRuntimeOverride: params.agentHarnessRuntimeOverride,
     currentAgentRuntime: runtime.agentHarness?.id,
-    currentAuthProfileId: preparedRuntime.preferredProfileId ?? runtime.lastProfileId,
-    currentAuthProfileIdSource: preparedRuntime.preferredProfileId
-      ? params.authProfileIdSource
-      : preparedRuntime.lockedProfileId
-        ? "user"
-        : runtime.lastProfileId
-          ? "auto"
-          : params.authProfileIdSource,
+    currentAuthProfileId,
+    currentAuthProfileIdSource,
   });
   if (
     currentAttemptReplaySafe &&

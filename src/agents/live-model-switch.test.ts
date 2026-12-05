@@ -267,6 +267,35 @@ it("still switches between openclaw and codex when the effective runtime differs
   expect(
     await resolvePendingSelection(
       {
+        providerOverride: "anthropic",
+        modelOverride: "claude-sonnet-4-6",
+      },
+      {
+        cfg: {
+          ...completionParams.cfg,
+          agents: {
+            defaults: {
+              models: {
+                "anthropic/claude-sonnet-4-6": { agentRuntime: { id: "codex" } },
+              },
+            },
+          },
+        },
+        currentProvider: "anthropic",
+        currentModel: "claude-sonnet-4-6",
+        currentAgentRuntimeOverride: "openclaw",
+      },
+    ),
+  ).toEqual({
+    provider: "anthropic",
+    model: "claude-sonnet-4-6",
+    authProfileId: undefined,
+    authProfileIdSource: undefined,
+  });
+
+  expect(
+    await resolvePendingSelection(
+      {
         providerOverride: "openai",
         modelOverride: "gpt-5.4",
       },
@@ -276,7 +305,31 @@ it("still switches between openclaw and codex when the effective runtime differs
           agents: {
             defaults: {
               models: {
-                "openai/gpt-5.4": { runtime: { id: "codex" } },
+                "openai/gpt-5.4": { agentRuntime: { id: "openclaw" } },
+              },
+            },
+          },
+        },
+        currentProvider: "openai",
+        currentModel: "gpt-5.4",
+        currentAgentRuntimeOverride: "openclaw",
+      },
+    ),
+  ).toBeUndefined();
+
+  expect(
+    await resolvePendingSelection(
+      {
+        providerOverride: "openai",
+        modelOverride: "gpt-5.4",
+      },
+      {
+        cfg: {
+          ...completionParams.cfg,
+          agents: {
+            defaults: {
+              models: {
+                "openai/gpt-5.4": { agentRuntime: { id: "codex" } },
               },
             },
           },
