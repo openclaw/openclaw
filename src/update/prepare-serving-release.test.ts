@@ -26,12 +26,6 @@ async function selectedRelease() {
   const git = (...args: string[]) => exec("git", ["-C", fixture.checkout, ...args]);
   await git("config", "user.email", "prepare@example.invalid");
   await git("config", "user.name", "Prepare Fixture");
-  await fs.writeFile(
-    path.join(fixture.checkout, ".gitignore"),
-    "dist/\nsteps.txt\nui-builds.txt\n",
-  );
-  await git("add", ".gitignore");
-  await git("commit", "-m", "ignore generated build files");
   const servingSha = (await git("rev-parse", "HEAD")).stdout.trim();
   const prefix = resolvePrefix();
   let serving = path.join(prefix, "releases", "serving", "openclaw");

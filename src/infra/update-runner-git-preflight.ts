@@ -89,11 +89,12 @@ async function testPreflightCandidate(
     mergeLocalHistory: boolean;
   },
 ): Promise<PreflightCandidateResult> {
+  const handedOffWalk = params.devTarget?.mode === "detached" && params.devTarget.walk;
   const structuralFailure = (step?: UpdateStepResult): PreflightCandidateResult => ({
     status:
       step && classifyPreflightFailure(step) === "insufficient-space"
         ? "insufficient-space"
-        : "selection" in params
+        : "selection" in params || handedOffWalk
           ? "stopped"
           : "failed",
   });
@@ -277,7 +278,7 @@ async function testPreflightCandidate(
     }
     if (failure) {
       if (
-        release &&
+        (release || handedOffWalk) &&
         (isInterruptedGitStep(failure) ||
           failure.killed ||
           failure.outputLimitExceeded ||

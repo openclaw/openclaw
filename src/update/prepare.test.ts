@@ -23,6 +23,8 @@ import {
   listUpdateRunsAsync,
 } from "../infra/update-run-reader.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
+import { buildUpdateCommandRunner } from "../infra/update-runner-command.js";
+import { updateGitRelease } from "../infra/update-runner-git-release.js";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
 import * as commands from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
@@ -275,7 +277,7 @@ describe("release preparation", () => {
     it.each(["1.0.0", null])(
       "leaves a lower-version or unversioned dev switch (%s) to the in-place installer",
       async (version) => {
-        const { checkout, sha, git, remote } = await repository(
+        const { source, checkout, sha, git, remote } = await repository(
           false,
           ">=1",
           true,
@@ -286,7 +288,10 @@ describe("release preparation", () => {
         const switchOptions = { ...opts, fullIntegrityCheck: version === null };
         const prepared = await prepareUpdateCommand(switchOptions);
 
-        await git("commit", "--allow-empty", "-m", "captured upstream");
+        if (version) {
+          await fs.writeFile(path.join(source, "build.cjs"), "process.exit(130);");
+        }
+        await git("commit", "--allow-empty", "-am", "captured upstream");
         await git("push", remote, "HEAD:main");
         const tip = (await git("rev-parse", "HEAD")).stdout.trim();
         await git("commit", "--allow-empty", "-m", "unrelated branch");
@@ -327,6 +332,28 @@ describe("release preparation", () => {
         ).toBe("");
         expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
         expect((await readUpdateChannelConfig(false)).storedChannel).not.toBe("dev");
+        if (version) {
+          const legacy = await updateGitRelease({
+            ...(await buildUpdateCommandRunner()),
+            gitRoot: checkout,
+            previousPackageRoot: pkg,
+            timeoutMs: 30_000,
+            startedAt: Date.now(),
+            opts: {
+              channel: "dev",
+              devTarget: prepared.devTarget,
+              inspectGitTarget: async () => {},
+              beforeGitMutation: async () => {},
+              validateCandidate: async () => [],
+            },
+          });
+          expect(
+            legacy.steps
+              .filter(({ name }) => name === "preflight-build")
+              .map(({ exitCode }) => exitCode),
+          ).toEqual([130]);
+          expect(legacy.status).toBe("error");
+        }
       },
     );
 
