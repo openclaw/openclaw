@@ -194,23 +194,32 @@ export async function ensureCodexComputerUse(
  * Computer Use plugin (configured, legacy and unified, from any marketplace) is
  * disabled. Sibling plugins that share an MCP server name, such as chrome-internal's
  * node_repl, stay active because Codex registers servers only for active plugins.
+ * Codex applies `plugins.<id>.enabled` to remote installs too, but those come from
+ * its remote snapshot rather than config, so known marketplaces are always listed.
  */
 export async function buildCodexComputerUseDeniedThreadConfig(
   params: Pick<CodexComputerUseSetupParams, "pluginConfig" | "client" | "timeoutMs" | "signal">,
 ): Promise<JsonObject> {
+  const config = resolveComputerUseConfig(params);
   const names = new Set([
-    resolveComputerUseConfig(params).pluginName,
+    config.pluginName,
     DEFAULT_CODEX_COMPUTER_USE_PLUGIN_NAME,
     UNIFIED_COMPUTER_USE_PLUGIN,
   ]);
-  const { config } = await createComputerUseRequest(params)<CodexConfigReadResponse>(
-    "config/read",
-    { includeLayers: false },
-  );
-  const installed = isJsonObject(config.plugins) ? Object.keys(config.plugins) : [];
+  const marketplaces = new Set([
+    ...COMPUTER_USE_MARKETPLACE_NAME_PRIORITY,
+    ...(config.marketplaceName ? [config.marketplaceName] : []),
+  ]);
+  // config/read adds installs from custom local marketplaces that no fixed name covers.
+  const read = await createComputerUseRequest(params)<CodexConfigReadResponse>("config/read", {
+    includeLayers: false,
+  });
+  const installed = isJsonObject(read.config.plugins) ? Object.keys(read.config.plugins) : [];
   const pluginIds = new Set([
-    // Bundled ids also cover an install that lands after this read.
-    ...[...names].map((name) => `${name}@${BUNDLED_MARKETPLACE_NAME}`),
+    // Known marketplaces also cover an install that lands after this read.
+    ...[...names].flatMap((name) =>
+      [...marketplaces].map((marketplace) => `${name}@${marketplace}`),
+    ),
     ...installed.filter((id) => names.has(id.slice(0, id.lastIndexOf("@")))),
   ]);
   return {

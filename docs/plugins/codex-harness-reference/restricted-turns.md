@@ -49,16 +49,14 @@ restricts the native surface because `browser` is not in the audited set.
 
 Denying `computer` removes Codex Computer Use and keeps the turn unrestricted.
 OpenClaw does not set up Computer Use for that turn and disables every installed
-Computer Use plugin (the configured plugin and the legacy and unified bundled
-plugins) for the thread. Shell, `view_image`, and browser plugins such as
-chrome-internal, which shares the `node_repl` MCP server name, stay available. A
-change to the deny applies from the next turn: the harness resumes the existing
-thread with the new plugin settings. When legacy managed config pins one of those
-plugins on, the turn fails before inference instead of re-enabling it. An MCP
-server that you add under your own name is yours and is not affected. Codex
-keeps its own settings for a Computer Use plugin installed from the remote
-`openai-curated-remote` catalog, so the deny cannot disable that install; use
-the bundled or local Computer Use plugin when you rely on the deny.
+Computer Use plugin (the configured plugin and the legacy and unified plugins,
+including installs from the remote plugin catalog) for the thread. Shell,
+`view_image`, and browser plugins such as chrome-internal, which shares the
+`node_repl` MCP server name, stay available. A change to the deny applies from
+the next turn: the harness resumes the existing thread with the new plugin
+settings. When legacy managed config pins one of those plugins on, the turn fails
+before inference instead of re-enabling it. An MCP server that you add under your
+own name is yours and is not affected.
 
 Plugin-owned names must also be present in the current plugin manifest metadata.
 For example, denying Memory Core `intent` blocks that tool without disabling

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
+import zlib from "node:zlib";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -41,7 +43,10 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
       if (args.url !== "https://api.openai.com/v1/responses") {
         return actual.fetchWithSsrFGuard(args);
       }
-      const body: unknown = await new Response(args.init?.body).json();
+      // Codex compresses request bodies with zstd under ChatGPT auth.
+      const bytes = Buffer.from(await new Response(args.init?.body).arrayBuffer());
+      const zstd = bytes.readUInt32LE(0) === 0xfd2fb528;
+      const body: unknown = JSON.parse((zstd ? zlib.zstdDecompressSync(bytes) : bytes).toString());
       assert(isJsonObject(body));
       upstream.bodies.push(body);
       args.beforeRequest?.();
@@ -90,6 +95,7 @@ setupRunAttemptTestHooks();
 const MODEL = "gpt-5.6-luna";
 const LEGACY_PLUGIN = "computer-use@openai-bundled";
 const UNIFIED_PLUGIN = "unified-computer-use@openai-bundled";
+const REMOTE_PLUGIN = "unified-computer-use@openai-curated-remote";
 
 // Minimal MCP stdio server: one tool named by argv[2].
 const MCP_SERVER = `
@@ -111,7 +117,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 });
 `;
 
-// Installed bundled plugins as Codex lays them out: plugins/cache/<marketplace>/<name>/local.
+// Installed plugins as Codex lays them out: plugins/cache/<marketplace>/<name>/<version>.
 // Codex defers plugin MCP tools and lists each server as an `mcp__<server>` namespace.
 const PLUGINS = [
   {
@@ -127,6 +133,14 @@ const PLUGINS = [
     server: "node_repl",
     tool: "fixture_eval",
     namespace: "mcp__node_repl",
+  },
+  // Installed from the remote catalog: listed by the ChatGPT backend, not in config.toml.
+  {
+    id: REMOTE_PLUGIN,
+    server: "cua_remote",
+    tool: "fixture_remote",
+    namespace: "mcp__cua_remote",
+    version: "1.0.0",
   },
 ];
 
@@ -186,9 +200,13 @@ describe("native Codex computer deny", () => {
     await fs.writeFile(serverScript, MCP_SERVER);
     for (const plugin of PLUGINS) {
       const [name = "", marketplace = ""] = plugin.id.split("@");
-      const root = path.join(native.codexHome, "plugins/cache", marketplace, name, "local");
+      const version = plugin.version ?? "local";
+      const root = path.join(native.codexHome, "plugins/cache", marketplace, name, version);
       await fs.mkdir(path.join(root, ".codex-plugin"), { recursive: true });
-      await fs.writeFile(path.join(root, ".codex-plugin/plugin.json"), JSON.stringify({ name }));
+      await fs.writeFile(
+        path.join(root, ".codex-plugin/plugin.json"),
+        JSON.stringify({ name, ...(plugin.version ? { version } : {}) }),
+      );
       await fs.writeFile(
         path.join(root, ".mcp.json"),
         JSON.stringify({
@@ -203,12 +221,78 @@ describe("native Codex computer deny", () => {
         }),
       );
     }
+    // The ChatGPT backend's installed-plugins list. The bundle is already in the cache,
+    // because release binaries only download bundles over https.
+    const backend = http.createServer((request, response) => {
+      response.setHeader("content-type", "application/json");
+      if (request.url?.startsWith("/ps/plugins/installed")) {
+        response.end(
+          JSON.stringify({
+            plugins: [
+              {
+                id: "plugins~Plugin_00000000000000000000000000000001",
+                name: REMOTE_PLUGIN.split("@")[0],
+                scope: "GLOBAL",
+                installation_policy: "AVAILABLE",
+                authentication_policy: "ON_USE",
+                release: {
+                  version: "1.0.0",
+                  display_name: "Computer Use",
+                  description: "fixture",
+                  bundle_download_url: "https://example.invalid/bundle",
+                  interface: {},
+                },
+                enabled: true,
+              },
+            ],
+            pagination: { limit: 200, next_page_token: null },
+          }),
+        );
+        return;
+      }
+      response.statusCode = 404;
+      response.end("{}");
+    });
+    const listening = Promise.withResolvers<void>();
+    backend.listen(0, "127.0.0.1", listening.resolve);
+    await listening.promise;
+    const backendAddress = backend.address();
+    assert(backendAddress && typeof backendAddress === "object");
+    // ChatGPT auth turns on Codex's remote plugin catalog; the tokens are unsigned fixtures.
+    const jwtPart = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const idToken = [
+      jwtPart({ alg: "none", typ: "JWT" }),
+      jwtPart({
+        email: "fixture@example.invalid",
+        "https://api.openai.com/auth": {
+          chatgpt_plan_type: "pro",
+          chatgpt_user_id: "user-123",
+          chatgpt_account_id: "account-123",
+        },
+      }),
+      jwtPart({ signature: true }),
+    ].join(".");
+    await fs.writeFile(
+      path.join(native.codexHome, "auth.json"),
+      JSON.stringify({
+        auth_mode: "chatgpt",
+        OPENAI_API_KEY: null,
+        tokens: {
+          id_token: idToken,
+          access_token: "chatgpt-token",
+          refresh_token: "refresh-token",
+          account_id: "account-123",
+        },
+        last_refresh: new Date().toISOString(),
+      }),
+    );
     await fs.writeFile(
       path.join(native.codexHome, "config.toml"),
       [
         `model="${MODEL}"`,
         'model_provider="computer-deny-fixture"',
-        'cli_auth_credentials_store="ephemeral"',
+        `chatgpt_base_url="http://127.0.0.1:${backendAddress.port}"`,
+        'cli_auth_credentials_store="file"',
         'web_search="disabled"',
         'approval_policy="never"',
         'sandbox_mode="read-only"',
@@ -216,11 +300,14 @@ describe("native Codex computer deny", () => {
         "[features]",
         "shell_snapshot=false",
         "plugins=true",
+        "remote_plugin=true",
         "[analytics]",
         "enabled=false",
         "[feedback]",
         "enabled=false",
-        ...PLUGINS.flatMap((plugin) => [`[plugins."${plugin.id}"]`, "enabled=true"]),
+        ...PLUGINS.flatMap((plugin) =>
+          plugin.id === REMOTE_PLUGIN ? [] : [`[plugins."${plugin.id}"]`, "enabled=true"],
+        ),
         "[model_providers.computer-deny-fixture]",
         'name="OpenAI"',
         'base_url="https://api.openai.com/v1"',
@@ -256,6 +343,10 @@ describe("native Codex computer deny", () => {
         },
       });
       const request = created.request.bind(created);
+      // A desktop client syncs remote installs before threads start; do the same here.
+      for (const method of ["plugin/installed", "plugin/reconcile"]) {
+        await (request as (...args: unknown[]) => Promise<unknown>)(method, {});
+      }
       vi.spyOn(created, "request").mockImplementation((async (
         method: string,
         ...rest: unknown[]
@@ -360,12 +451,14 @@ describe("native Codex computer deny", () => {
       expect(resumeConfig.plugins).toMatchObject({
         [LEGACY_PLUGIN]: { enabled: false },
         [UNIFIED_PLUGIN]: { enabled: false },
+        [REMOTE_PLUGIN]: { enabled: false },
       });
       expect(resumeConfig.plugins).not.toHaveProperty(["chrome-internal@openai-bundled"]);
       const denied = deferredNamespaces(upstream.bodies[0]);
       expect(denied).toContain("mcp__node_repl");
       expect(denied).not.toContain("mcp__computer_use");
       expect(denied).not.toContain("mcp__cua_repl");
+      expect(denied).not.toContain("mcp__cua_remote");
       const nativeSurface = JSON.stringify(upstream.bodies[0]);
       for (const nativeTool of ["exec_command", "write_stdin", "view_image"]) {
         expect(nativeSurface).toContain(nativeTool);
@@ -385,6 +478,7 @@ describe("native Codex computer deny", () => {
       if (client) {
         expect(await client.closeAndWait()).toMatchObject({ exited: true });
       }
+      backend.close();
     }
   }, 180_000);
 });
