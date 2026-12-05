@@ -27,6 +27,7 @@ import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import type { PaneSessionChangeOptions } from "../chat-pane-shared.ts";
 import { endedWithoutFinishing, isUnfinishedSubagent } from "../chat-spawned-subagent.ts";
+import { SubagentReaderHeader } from "../chat-subagent-reader-header.tsx";
 import type { ChildView } from "../subagents-panel-children.ts";
 import { SubagentsPanelData, type SubagentsPanelRow } from "../subagents-panel-data.ts";
 import {
@@ -610,7 +611,10 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                 prop:compact={true}
                 prop:active={false}
                 prop:presented={props.presented}
-                prop:onBackToSubagents={() => setSelected(null)}
+                prop:subagentReader={{
+                  component: SubagentReaderHeader,
+                  onBack: () => setSelected(null),
+                }}
                 prop:onPaneSessionChange={(
                   _paneId: string,
                   key: string,

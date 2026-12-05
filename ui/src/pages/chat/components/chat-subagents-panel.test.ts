@@ -124,7 +124,7 @@ it("retains detail while hidden and applies a show request after its complete sc
       expect.objectContaining({ spawnedBy: "global", agentId: "worker" }),
     ),
   );
-  pane()!.onBackToSubagents?.();
+  pane()!.subagentReader?.onBack();
   await panel.updateComplete;
   expect(pane()).toBeNull();
   await setPresented(false);
@@ -438,7 +438,7 @@ it.each([undefined, false, true])(
     f.panel.showRequest = () => last.key;
     const detail = () => f.panel.querySelector("openclaw-chat-pane");
     await waitForSolid(() => expect(detail()?.sessionKey).toBe(last.key));
-    detail()!.onBackToSubagents?.();
+    detail()!.subagentReader?.onBack();
     await waitForSolid(() => expect(detail()).toBeNull());
 
     more()!.click();
@@ -747,7 +747,7 @@ it.each([undefined, true])(
       }
       f.find(openSelector(mobile))!.click();
       await waitForSolid(() => expect(f.panel.querySelector("openclaw-chat-pane")).not.toBeNull());
-      f.panel.querySelector("openclaw-chat-pane")!.onBackToSubagents?.();
+      f.panel.querySelector("openclaw-chat-pane")!.subagentReader?.onBack();
       await waitForSolid(() => expect(document.activeElement).toBe(retry()));
     }
     retry()!.click();
@@ -786,7 +786,7 @@ it("keeps desktop row Stop feedback independent, preserves navigation, and relea
       "opens detail while Stop is held",
     ).not.toBeNull(),
   );
-  f.panel.querySelector("openclaw-chat-pane")!.onBackToSubagents?.();
+  f.panel.querySelector("openclaw-chat-pane")!.subagentReader?.onBack();
   await waitForSolid(() => expect(f.panel.querySelector("openclaw-chat-pane")).toBeNull());
   expect(f.panel.querySelector(".subagents-desktop__open")).toBe(retainedOpen);
   holdRefresh = true;
