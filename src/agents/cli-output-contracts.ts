@@ -63,6 +63,8 @@ export type CliOutput = {
    * live reply and context accounting keep using `usage`.
    */
   diagnosticUsage?: CliUsage;
+  /** Native child and prompt IDs; a null receipt means the child could not be measured. */
+  childRuns?: { nativeSessionId?: string; runs: Array<[string, string] | null> };
   toolSummary?: ToolSummaryTrace;
   /** Completed native compactions this run observed, with the latest one's sizes. */
   nativeCompaction?: {

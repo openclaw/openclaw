@@ -392,13 +392,12 @@ inter-session user turns that only have provenance metadata.
 - Trailing assistant prefill turns are stripped from outgoing Anthropic
   Messages payloads when thinking is enabled, including Cloudflare AI
   Gateway routes.
-- Pre-compaction assistant thinking signatures are stripped before provider
-  replay when a session has been compacted. On prefix-binding models,
-  compaction changes the signed prefix (summarized content replaces the
-  original), so replaying the original signatures can cause Anthropic to
-  reject the request with "Invalid signature in thinking block". The
-  thinking text is preserved as an unsigned block and then handled by the
-  rule below.
+- Pre-compaction assistant thinking is dropped before provider replay when a
+  session has been compacted, including the in-flight tool turn a mid-turn
+  compaction keeps. On prefix-binding models, compaction changes the signed
+  prefix (summarized content replaces the original), so replaying the original
+  signatures can cause Anthropic to reject the request with "Invalid signature
+  in thinking block". Every later request replays those turns the same way.
 - Thinking blocks with missing, empty, or blank replay signatures are
   stripped before provider conversion. If that empties an assistant turn,
   OpenClaw keeps turn shape with non-empty omitted-reasoning text.
@@ -413,9 +412,8 @@ inter-session user turns that only have provenance metadata.
   synthetic assistant prefill without rewriting the stored transcript.
 - Zero-usage empty stop turns are dropped too; billed silent replies and errors
   with real assistant content retain their existing replay handling.
-- Pre-compaction assistant thinking signatures are stripped before Converse
-  replay when a session has been compacted, for the same reason as
-  Anthropic above.
+- Pre-compaction assistant thinking is dropped before Converse replay when a
+  session has been compacted, for the same reason as Anthropic above.
 - Claude thinking blocks with missing, empty, or blank replay signatures
   are stripped before Converse replay. If that empties an assistant turn,
   OpenClaw keeps turn shape with non-empty omitted-reasoning text.
