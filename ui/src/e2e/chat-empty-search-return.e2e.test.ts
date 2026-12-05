@@ -266,6 +266,12 @@ suite.define(() => {
       const pane = page.locator(".chat-pane-cache__pane--active");
       const match = pane.getByRole("cell", { name: query, exact: true });
       await match.waitFor();
+      const tableViewport = pane.locator(".markdown-table__viewport");
+      await tableViewport.hover();
+      await page.mouse.wheel(125, 0);
+      const originalColumn = () => tableViewport.evaluate((table) => table.scrollLeft);
+      await expect.poll(originalColumn).toBeGreaterThan(0);
+      const beforeFind = await originalColumn();
       await browserExpect(match).not.toBeInViewport();
       await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
       await pane.getByRole("textbox", { name: "Search loaded messages" }).fill(query);
@@ -285,6 +291,8 @@ suite.define(() => {
           }),
         )
         .toBe(true);
+      await pane.getByRole("textbox", { name: "Search loaded messages" }).press("Escape");
+      await expect.poll(originalColumn).toBe(beforeFind);
     });
   });
 
