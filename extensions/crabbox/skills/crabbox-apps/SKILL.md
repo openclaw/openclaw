@@ -81,14 +81,16 @@ Run from the credential-owning host and the local project directory that owns
 the lease. Prepare source and dependencies first: the command skips sync and
 hydration, and its bridge permits only the model host. A lease ID does not
 override Crabbox's repository claim. Require no active egress session and a
-Crabbox binary supporting `egress run --upstream-proxy-env`. Crabbox owns the
-foreground bridge, remote command, and session cleanup.
+Crabbox binary and matching runtime pack supporting `egress run --claim-env`
+and `--upstream-proxy-env`. Crabbox owns the foreground bridge, remote command,
+and session cleanup.
 
 The provider must have a configured API-key SecretRef and an OpenAI-compatible
 HTTPS endpoint on port 443. Auth-profile/OAuth credentials, custom headers, and
-request transport overrides are unsupported. The CLI injects a sentinel as
-`OPENAI_API_KEY`, plus `OPENAI_BASE_URL`, `OPENAI_MODEL`, proxy settings, and
-public CA trust. The actual key and upstream proxy credentials stay on the host.
+request transport overrides are unsupported. The bundled helper claims a job-scoped
+bearer through the bridge and sets `OPENAI_API_KEY` for the application. The CLI
+supplies `OPENAI_BASE_URL`, `OPENAI_MODEL`, proxy settings, and public CA trust.
+The provider key and upstream proxy credentials stay on the host.
 Use a client that honors the proxy and CA environment; Node.js needs
 `NODE_USE_ENV_PROXY` support, while Python's default `urllib.request` opener
 honors the environment. Custom SDK clients may need explicit proxy/trust setup.

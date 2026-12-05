@@ -203,6 +203,66 @@ describe("secret egress proxy", () => {
     ).status;
   }
 
+  it("exchanges a one-shot private job claim for an independent, origin- and header-bound bearer", async () => {
+    const origin = `https://localhost:${originPort}`;
+    const claimUrl = origin + "/.well-known/openclaw-model-job/run";
+    const key = "synthetic-host-only-key";
+    const upstreamSentinel = mintSecretSentinel(key, { label: "synthetic-model-job" });
+    const job = {
+      origin,
+      claimUrl,
+      upstreamSentinel,
+      bearer: "synthetic-one-job-token",
+      expiresAt: Date.now() + 60_000,
+    };
+    const grant = proxy.registerProcess([], undefined, job);
+    const request = (options: Parameters<typeof requestThroughProxy>[0]) =>
+      requestThroughProxy({ proxyEnv: grant.env, ...options });
+    const claimPath = new URL(claimUrl).pathname;
+    const authorization = `Bearer ${job.bearer}`;
+    expect((await request({ path: "/before-claim", headers: { authorization } })).status).toBe(403);
+    expect((await request({ path: claimPath + "-wrong" })).status).toBe(403);
+    expect((await request({ path: claimPath })).body).toBe(job.bearer);
+    expect((await request({ path: claimPath })).status).toBe(403);
+    expect((await request({ headers: { "X-Api-Key": job.bearer } })).status).toBe(403);
+    expect((await request({ headers: { authorization: "Bearer synthetic-unknown" } })).status).toBe(
+      403,
+    );
+    expect(
+      (await request({ headers: { authorization: `Bearer ${upstreamSentinel}` } })).status,
+    ).toBe(403);
+    expect(
+      (await request({ headers: { authorization, "X-Other": upstreamSentinel } })).status,
+    ).toBe(502);
+    for (const target of [`wrong.example:${originPort}`, "localhost:1"]) {
+      const { response } = await rawConnect({
+        auth: basicProxyAuth(registeredPassword(grant.env)),
+        target,
+      });
+      expect(response).toContain("403 Forbidden");
+    }
+    expect(originRequests).toHaveLength(0);
+    expect((await request({ headers: { authorization } })).status).toBe(200);
+    expect(originRequests[0]?.headers.authorization).toBe(`Bearer ${key}`);
+    const wrong = proxy.registerProcess([], undefined, {
+      ...job,
+      claimUrl: claimUrl + "-other",
+      bearer: "other-synthetic-bearer",
+    });
+    await requestThroughProxy({ proxyEnv: wrong.env, path: claimPath + "-other" });
+    expect(
+      (await requestThroughProxy({ proxyEnv: wrong.env, headers: { authorization } })).status,
+    ).toBe(403);
+    const expired = proxy.registerProcess([], undefined, { ...job, expiresAt: Date.now() - 1 });
+    grant.revoke();
+    for (const owner of [expired, grant]) {
+      expect(
+        (await rawConnect({ auth: basicProxyAuth(registeredPassword(owner.env)) })).response,
+      ).toContain("407 Proxy Authentication Required");
+    }
+    expect(originRequests).toHaveLength(1);
+  });
+
   function tamperSentinel(sentinel: string): string {
     const index = SECRET_SENTINEL_PREFIX.length;
     const replacement = sentinel[index] === "A" ? "B" : "A";

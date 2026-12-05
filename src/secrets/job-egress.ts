@@ -1,7 +1,10 @@
+import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { SecretRef } from "../config/types.secrets.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import type { ModelJobGrant } from "./egress-proxy/proxy-server.js";
 import { startSecretEgressProxyWorker } from "./egress-proxy/proxy-worker.js";
 import { sealSecretSentinel } from "./sentinel.js";
 import { assertSecretStoreValue } from "./store/secret-store-validation.js";
@@ -10,6 +13,8 @@ import { readSelectedSecretStoreEntries } from "./store/secret-store.js";
 export type JobSecretEgress = {
   /** Only opaque sentinels; safe to pass to the remote job. */
   remoteEnv: Readonly<Record<string, string>>;
+  /** One-shot locator, usable only through this job’s authenticated bridge. */
+  claimUrl?: string;
   /** Authenticated upstream proxy environment, for the credential-owning host only. */
   hostEnv: Readonly<Record<string, string>>;
   /** Public trust bundle contents, suitable for a remote CA file. */
@@ -28,15 +33,46 @@ function assertJobEnvName(name: string): void {
 
 /** One owner for standalone jobs' proxy, grants, cancellation, and CA cleanup. */
 export async function withJobSecretEgress<T>(
-  params: { secrets: readonly JobSecret[]; signal?: AbortSignal; allowedHosts?: readonly string[] },
+  params: {
+    secrets: readonly JobSecret[];
+    signal?: AbortSignal;
+    allowedHosts?: readonly string[];
+    modelJob?: { expiresAt: number; origin: string };
+  },
   run: (egress: JobSecretEgress) => Promise<T>,
 ): Promise<T> {
   params.signal?.throwIfAborted();
   const remoteEnv: Record<string, string> = {};
-  const bindings = params.secrets.map((secret) => {
+  let modelJob: ModelJobGrant | undefined;
+  const bindings = params.secrets.flatMap((secret) => {
     assertJobEnvName(secret.envName);
     assertSecretStoreValue(secret.value, "secret", secret.name);
     const sentinel = sealSecretSentinel(secret.value, { label: `job-egress:${secret.name}` });
+    if (params.modelJob) {
+      const { origin, expiresAt } = params.modelJob;
+      if (
+        params.secrets.length !== 1 ||
+        !params.signal ||
+        !Number.isSafeInteger(expiresAt) ||
+        expiresAt <= Date.now() ||
+        expiresAt > Date.now() + 86_400_000 ||
+        secret.allowedHosts.length !== 1 ||
+        origin !== `https://${secret.allowedHosts[0]}`
+      ) {
+        throw new Error("Invalid model job grant scope");
+      }
+      const bearer = "oc-job-" + randomBytes(32).toString("base64url");
+      registerSecretValueForRedaction(bearer);
+      modelJob = {
+        origin,
+        expiresAt,
+        bearer,
+        upstreamSentinel: sentinel,
+        claimUrl: `${origin}/.well-known/openclaw-model-job/${randomUUID()}`,
+      };
+      // No model-job sentinel is registered for generic URL, header or body substitution.
+      return [];
+    }
     remoteEnv[secret.envName] = sentinel;
     return { name: secret.name, sentinel, allowedHosts: secret.allowedHosts };
   });
@@ -51,7 +87,7 @@ export async function withJobSecretEgress<T>(
   });
   resources.defer(() => proxy.stop());
   params.signal?.throwIfAborted();
-  const grant = await proxy.registerProcess(bindings);
+  const grant = await proxy.registerProcess(bindings, modelJob);
   resources.defer(() => {
     grant.revoke();
     params.signal?.removeEventListener("abort", grant.revoke);
@@ -60,7 +96,13 @@ export async function withJobSecretEgress<T>(
   params.signal?.throwIfAborted();
   const caBundle = await fs.readFile(grant.env.NODE_EXTRA_CA_CERTS!, "utf8");
   params.signal?.throwIfAborted();
-  const result = await run({ remoteEnv, hostEnv: grant.env, caBundle, revoke: grant.revoke });
+  const result = await run({
+    remoteEnv,
+    claimUrl: modelJob?.claimUrl,
+    hostEnv: grant.env,
+    caBundle,
+    revoke: grant.revoke,
+  });
   params.signal?.throwIfAborted();
   return result;
 }

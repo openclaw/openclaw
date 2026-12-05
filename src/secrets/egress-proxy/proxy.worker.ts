@@ -28,6 +28,7 @@ try {
           const grant = proxy.registerProcess(
             command.bindings,
             () => Atomics.load(data.authority, 0) === 0 && Atomics.load(command.authority, 0) === 0,
+            command.modelJob,
           );
           grants.set(command.id, grant);
           send({ kind: "registered", id: command.id, env: grant.env });
