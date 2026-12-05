@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { resolveConfigPathCandidate, resolveStateDir } from "../config/paths.js";
 import { readLockPayloadSync, resolveGatewayLockPaths } from "../infra/gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
 import { readGatewayOwnerLeaseFromDatabase } from "../infra/gateway-owner-lease.read.js";
@@ -364,11 +365,31 @@ export async function stopLaunchAgent({
   );
 }
 
+/**
+ * Ancestry alone also matches a separate Gateway started from inside the job's
+ * process tree (an agent exec, a test harness). Park only when the job's own
+ * definition selects the state and config this process refused to open.
+ */
+async function launchAgentDefinitionServesCurrentState(env: GatewayServiceEnv): Promise<boolean> {
+  const command = await readLaunchAgentProgramArguments(env);
+  if (!command) {
+    return false;
+  }
+  const serviceEnv = mergeGatewayServiceEnv(env, command);
+  return (
+    resolveStateDir(serviceEnv) === resolveStateDir(env) &&
+    resolveConfigPathCandidate(serviceEnv) === resolveConfigPathCandidate(env)
+  );
+}
+
 export async function parkCurrentLaunchAgentForMaintenance(): Promise<boolean> {
   const serviceEnv = process.env as GatewayServiceEnv;
   const domain = resolveLaunchAgentGuiDomain();
   const label = resolveLaunchAgentLabel(serviceEnv);
-  if (!(await isCurrentProcessInsideLaunchdService(label))) {
+  if (
+    !(await isCurrentProcessInsideLaunchdService(label)) ||
+    !(await launchAgentDefinitionServesCurrentState(serviceEnv))
+  ) {
     return false;
   }
   const serviceTarget = `${domain}/${label}`;

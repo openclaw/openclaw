@@ -432,18 +432,57 @@ describe("launchd process ancestry guards", () => {
     expectServiceCalls("print");
   });
 
-  it("parks without env markers when the Gateway is an ancestor", async () => {
-    getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+  it.each([
+    ["default state", ENV, undefined],
+    [
+      "plist state selectors",
+      { ...ENV, OPENCLAW_STATE_DIR: "/srv/gw", OPENCLAW_CONFIG_PATH: "/srv/gw/openclaw.json" },
+      { OPENCLAW_STATE_DIR: "/srv/gw", OPENCLAW_CONFIG_PATH: "/srv/gw/openclaw.json" },
+    ],
+  ] as const)(
+    "parks without env markers when the Gateway is an ancestor (%s)",
+    async (_name, env, environment) => {
+      getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+      setGatewayPlist(undefined, environment);
 
-    using _ = vi.spyOn(process, "env", "get").mockReturnValue(ENV);
-    await expect(parkCurrentLaunchAgentForMaintenance()).resolves.toBe(true);
+      using _ = vi.spyOn(process, "env", "get").mockReturnValue(env);
+      await expect(parkCurrentLaunchAgentForMaintenance()).resolves.toBe(true);
 
-    expectServiceCalls("print", "disable");
-    expect(park).toHaveBeenCalledWith({
-      env: ENV,
-      waitForPid: process.pid,
-    });
-  });
+      expectServiceCalls("print", "disable");
+      expect(park).toHaveBeenCalledWith({
+        env,
+        waitForPid: process.pid,
+      });
+    },
+  );
+
+  // #213066: a Gateway started from inside the service's process tree (agent exec,
+  // test harness) with its own state must not park the service it descends from.
+  it.each([
+    ["its own state dir", { ...ENV, OPENCLAW_STATE_DIR: "/tmp/scratch" }],
+    ["its own config path", { ...ENV, OPENCLAW_CONFIG_PATH: "/tmp/scratch/openclaw.json" }],
+    [
+      "its own HOME and state",
+      {
+        ...ENV,
+        HOME: "/tmp/scratch",
+        OPENCLAW_STATE_DIR: "/tmp/scratch",
+        OPENCLAW_CONFIG_PATH: "/tmp/scratch/openclaw.json",
+      },
+    ],
+  ] as const)(
+    "does not park the parent LaunchAgent from a descendant Gateway with %s",
+    async (_name, env) => {
+      getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+      setGatewayPlist();
+
+      using _ = vi.spyOn(process, "env", "get").mockReturnValue(env);
+      await expect(parkCurrentLaunchAgentForMaintenance()).resolves.toBe(false);
+
+      expect(state.launchctlCalls.map(([command]) => command)).not.toContain("disable");
+      expect(park).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["install", "uninstall"] as const)(
     "refuses %s without env markers with a Gateway ancestor",
@@ -519,6 +558,7 @@ describe("LaunchAgent service membership", () => {
 
   it("re-enables the LaunchAgent when the maintenance handoff cannot spawn", async () => {
     getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+    setGatewayPlist();
     state.disableCode = 0;
     park.mockReturnValueOnce({
       ok: true,
