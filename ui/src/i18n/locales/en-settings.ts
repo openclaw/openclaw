@@ -2076,7 +2076,7 @@ const enSettings = {
         removing: "Removing your image…",
         saveFailed: "Couldn’t save your background. Check your connection and try again.",
         unavailable: "Couldn’t load your background image. Choose another image or try again.",
-        invalidFile: "Choose a JPEG, PNG, or WebP image within the upload size limit.",
+        invalidFile: "Choose a nonempty JPEG, PNG, or WebP image up to 8 MiB.",
         conflict: "Your background changed elsewhere. Check the current selection and try again.",
         private: "Only your view · saved to your profile.",
       },

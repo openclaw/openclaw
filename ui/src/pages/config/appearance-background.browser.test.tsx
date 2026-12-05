@@ -504,11 +504,12 @@ it("shows invalid background file feedback and clears it when a valid upload sta
   input.files = transfer.files;
   input.dispatchEvent(new Event("change", { bubbles: true }));
   await waitForSolid(() => {
-    expect(element.querySelector('[role="alert"]')?.textContent).toContain(
-      "Choose a JPEG, PNG, or WebP image within the upload size limit.",
+    expect(element.querySelector('[role="alert"]')?.textContent?.trim()).toBe(
+      "Choose a nonempty JPEG, PNG, or WebP image up to 8 MiB.",
     );
     expect(upload.disabled).toBe(false);
   });
+  expect(request.mock.calls.some(([method]) => method === "users.background.upload")).toBe(false);
   chooseBackgroundFile(input);
   await waitForSolid(() => {
     expect(upload.disabled).toBe(true);
