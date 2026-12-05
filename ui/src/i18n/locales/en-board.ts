@@ -36,7 +36,7 @@ const enBoard = {
       frameAuthorizationFailed:
         "The widget still couldn’t load after OpenClaw tried to renew access.",
       sandboxOriginRequired:
-        "Widget authorization failed after repeated refresh attempts. If the gateway runs behind a reverse proxy or tunnel that does not route the widget sandbox port, set mcp.apps.sandboxOrigin to a dedicated public origin routed to the sandbox listener.",
+        "The widget still couldn’t load after OpenClaw tried to renew access. If a proxy or tunnel doesn’t forward sandbox requests, a Gateway admin can route a separate public address to the sandbox port and set mcp.apps.sandboxOrigin to that address.",
       moreInfo: "More info",
       sandboxUnreachableHint:
         "The widget sandbox didn’t respond. If a proxy or tunnel doesn’t forward sandbox requests, a Gateway admin can route a separate public address to the sandbox port and set mcp.apps.sandboxOrigin to that address.",
