@@ -219,6 +219,7 @@ async function requestThrough(tunnel: Awaited<ReturnType<typeof start>>) {
 unixTest(
   "refreshes a saved server key before dialing and retains rollback evidence across restart",
   async () => {
+    using tmpdir = vi.spyOn(os, "tmpdir").mockReturnValue(tempDirs.make("oc:", "/tmp"));
     const tunnel = await start();
     const rotated = await signStatement(
       "ServerBinding",
@@ -235,9 +236,7 @@ unixTest(
 
     await tunnel.close();
     transports.splice(transports.indexOf(tunnel), 1);
-    const longTmpDir = path.join(stateDir, "é".repeat(48));
-    await fs.mkdir(longTmpDir);
-    using _ = vi.spyOn(os, "tmpdir").mockReturnValue(longTmpDir);
+    tmpdir.mockReturnValue(tempDirs.make("é".repeat(48), stateDir));
     const restarted = await start();
     served = await responseFor();
     expect(await requestThrough(restarted)).toBe(502);
