@@ -3,11 +3,15 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { assertServingUpdate } from "../../../../extensions/qa-lab/update-oracle.ts";
 import {
   readSqliteTranscriptPayload,
   sqliteTranscriptPayloadColumns,
 } from "../../../lib/sqlite-transcript-payload.mjs";
-import { assertCompletedUpdate } from "../../../lib/update-receipt.mjs";
+import {
+  assertCompletedUpdate,
+  assertTerminalUpdateReceipt,
+} from "../../../lib/update-receipt.mjs";
 import {
   UPGRADE_SURVIVOR_ASSERTION_SCENARIOS,
   usesCronOwnerAtBaseline,
@@ -1763,8 +1767,49 @@ function assertOptionalConfiguredPluginIndex(
   }
 }
 
-function assertStatusJson([file]) {
+function assertStatusJson([file, candidate, trialFile, updateFile]) {
   const status = readJson(file);
+  if (candidate) {
+    assertStrict.equal(status.rpc?.ok, true, "Updated Gateway must answer RPC");
+    const build = readJson(candidate);
+    let trial;
+    if (updateFile) {
+      const receipt = readUpdateJson(updateFile);
+      const run = receipt.run ?? receipt;
+      const hasTrial = fs.statSync(trialFile, { throwIfNoEntry: false }) !== undefined;
+      if (run.status === "skipped" && run.reason === "already-current") {
+        assertTerminalUpdateReceipt(run, "skipped");
+        assert(!hasTrial, "Already-current update started a release trial");
+      } else {
+        const prepared = run.phase === "activating" && run.status === "running";
+        if (!prepared) {
+          assertCompletedUpdate(receipt);
+          if (receipt.run && run.phase !== undefined) {
+            assertTerminalUpdateReceipt(run, "succeeded");
+          }
+        }
+        // Published npm drivers can swap the package in place, without a release launcher.
+        const inPlaceSwap =
+          receipt.run &&
+          receipt.mode === "npm" &&
+          receipt.steps?.some((step) => step.name === "global install swap" && step.exitCode === 0);
+        if (hasTrial || prepared || (run.phase !== undefined && !inPlaceSwap)) {
+          assert(hasTrial, "Update reported activation without a launcher trial");
+          trial = readJson(trialFile);
+          assert(trial.runId && trial.runId === run.runId, "Launcher settled a different update");
+        }
+      }
+    } else if (trialFile) {
+      trial = readJson(trialFile);
+    }
+    assertServingUpdate(build.buildId, status.rpc.server?.buildId, trial);
+    assertStrict.equal(
+      status.rpc.server?.version,
+      build.version,
+      "Gateway is not serving the candidate version",
+    );
+    return;
+  }
   assert(status && typeof status === "object", "gateway status JSON was not an object");
   const text = JSON.stringify(status);
   assert(/running|connected|ok|ready/u.test(text), "gateway status did not report a healthy state");

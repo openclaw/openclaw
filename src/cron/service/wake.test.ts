@@ -138,6 +138,31 @@ describe("wake (cron timer)", () => {
     },
   );
 
+  it.each([false, true])(
+    "only promotes an in-window reminder (one-shot waiting: %s)",
+    async (waiting) => {
+      const daily = (expr: string, time: string) =>
+        receiverJob({
+          id: time,
+          schedule: { kind: "cron", expr, tz: "UTC" },
+          activeHours: { ...restrictedHours, timezone: "Asia/Kolkata" },
+          state: { nextRunAtMs: Date.parse(`2026-12-06T${time}:00Z`) },
+        });
+      const early = daily(waiting ? "10 2,4 * * *" : "10 2 * * *", "02:10");
+      const later = daily("0 4 * * *", waiting ? "03:00" : "04:00");
+      if (waiting) {
+        later.schedule = { kind: "at", at: "2026-12-06T03:00:00Z" };
+        later.activeHours = restrictedHours;
+      }
+      const { state, deferSessionEvent } = createState([early, later]);
+      await wake(state, { mode: "next-heartbeat", text: "ping" });
+      const expected = waiting ? early : later;
+      expect(deferSessionEvent.mock.calls.map((call) => [call[1].id, call[4]])).toEqual([
+        [expected.id, expected.state.nextRunAtMs],
+      ]);
+    },
+  );
+
   it("rechecks requester authority after resolving the origin route", async () => {
     const { state, enqueueSessionEvent } = createState();
     const entered = createDeferred();
