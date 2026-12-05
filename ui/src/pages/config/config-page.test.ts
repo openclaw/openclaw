@@ -747,7 +747,7 @@ it.each([
       },
     });
     const { container } = mountConfigPage(context, { pageId });
-    const message = "These settings are managed by Gateway operators.";
+    const message = "OpenClaw can’t show these settings here.";
     if (managed) {
       await waitForSolid(() => expect(container.textContent).toContain(message));
     } else {

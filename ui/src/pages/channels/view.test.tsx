@@ -581,9 +581,9 @@ describe("channel config access", () => {
     const inputs = [...container.querySelectorAll<HTMLInputElement>("input")];
     expect(inputs.length > 1).toBe(canAdmin);
     expect(inputs.every((input) => !input.disabled)).toBe(true);
-    expect(
-      container.textContent?.includes("These settings are managed by Gateway operators."),
-    ).toBe(!canAdmin);
+    expect(container.textContent?.includes("OpenClaw can’t show these settings here.")).toBe(
+      !canAdmin,
+    );
     const save = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     expect(save.disabled).toBe(!canAdmin);
     const discard = [...container.querySelectorAll<HTMLButtonElement>("button")].find(

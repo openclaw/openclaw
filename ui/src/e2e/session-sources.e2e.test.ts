@@ -200,7 +200,7 @@ suite.define(() => {
     await suite.withPage({}, async ({ page }) => {
       // A read-scope config.get carries no plugin config, so source switches would show defaults.
       const { gateway, section } = await openSources(page, { operatorScopes: ["operator.read"] });
-      await expectText(section, "These settings are managed by Gateway operators.");
+      await expectText(section, "OpenClaw can’t show these settings here.");
       await expectCount(section.getByRole("switch"), 0);
       expect(await gateway.getRequests("config.set")).toHaveLength(0);
     });
