@@ -43,7 +43,12 @@ vi.mock("./sessions/session-manager.js", () => ({
 }));
 
 const content = "legacy runtime fact ".repeat(600);
-const target = { sessionId: "legacy-byte-accounting", storePath: "/unused/agent.sqlite" };
+const target = {
+  agentId: "main",
+  sessionId: "legacy-byte-accounting",
+  sessionKey: "agent:main:legacy-byte-accounting",
+  storePath: "/unused/agent.sqlite",
+};
 
 function pressure(selectedAuthMode: string | undefined) {
   return readCompactionTranscriptBytes({
