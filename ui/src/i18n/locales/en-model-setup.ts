@@ -133,7 +133,7 @@ const enModelSetup = {
       prepareStarting: "Starting local model setup…",
       checking: "Checking your model setup…",
       working: "Working…",
-      controlsLoadFailed: "Couldn’t load this step. Reload the page to start over.",
+      controlsLoadFailed: "Couldn’t load this step. Select Reload.",
       continue: "Continue",
       submit: "Submit",
       openSignIn: "Open sign-in",
