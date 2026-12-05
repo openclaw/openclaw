@@ -505,7 +505,7 @@ async function waitForRestartCheckpoint(
           .then((summary) => (summary.hasPendingCodeModeWait ? summary : undefined))
           .catch(() => undefined),
       resolveQaLiveTurnTimeoutMs(env, 180_000),
-      50,
+      env.runtimeId === "codex" ? 1_000 : 50,
     );
   } catch {
     const trace = await readQaSessionTranscriptEvents(env, sessionKey)
