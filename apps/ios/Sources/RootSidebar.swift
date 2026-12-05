@@ -972,7 +972,7 @@ struct RootSidebarMainChatLabel: View {
                 .lineLimit(1)
                 .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
                 .frame(maxWidth: .infinity, alignment: .leading)
-            RootSidebarRowIndicators(mark: mark, needsApproval: needsApproval)
+            RootSidebarRowIndicators(mark: self.mark, needsApproval: self.needsApproval)
         }
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .padding(.horizontal, 10)
