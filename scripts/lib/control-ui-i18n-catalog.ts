@@ -26,6 +26,7 @@ import { registerChatDictationEnglish } from "../../ui/src/i18n/locales/en-chat-
 import { registerChatGoalsOptionalEnglish } from "../../ui/src/i18n/locales/en-chat-goals-optional.ts";
 import { registerChatGoalsEnglish } from "../../ui/src/i18n/locales/en-chat-goals.ts";
 import { registerChatMediaEnglish } from "../../ui/src/i18n/locales/en-chat-media.ts";
+import { registerChatMentionInviteEnglish } from "../../ui/src/i18n/locales/en-chat-mention-invite.ts";
 import { registerChatMessageMetadataEnglish } from "../../ui/src/i18n/locales/en-chat-message-metadata.ts";
 import { registerChatMoveToProjectEnglish } from "../../ui/src/i18n/locales/en-chat-move-to-project.ts";
 import { registerChatOutputsEnglish } from "../../ui/src/i18n/locales/en-chat-outputs.ts";
@@ -171,6 +172,7 @@ const sourceFiles = [
   "en-chat-details.ts",
   "en-chat-goals.ts",
   "en-chat-goals-optional.ts",
+  "en-chat-mention-invite.ts",
   "en-chat-message-metadata.ts",
   "en-chat-move-to-project.ts",
   "en-chat-media.ts",
@@ -395,6 +397,13 @@ export function loadControlUiSourceCatalog(): TranslationMap {
           sessionDetails[inspectorKey] = inspectorCopy[inspectorKey];
         }
       }
+    }
+  }
+  const mentions: TranslationMap = {};
+  for (const [key, value] of Object.entries(registerChatComposerEnglish.catalog.chat.mentions)) {
+    mentions[key] = value;
+    if (key === "inviteNew") {
+      Object.assign(mentions, registerChatMentionInviteEnglish.catalog.chat.mentions);
     }
   }
   // Keep source translation order while the composer notice copy follows its lazy view.
@@ -725,6 +734,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     {
       chat: {
         ...registerChatComposerEnglish.catalog.chat,
+        mentions,
         composer: {
           ...registerChatSessionSharingEnglish.catalog.chat.composer,
           ...registerChatComposerEnglish.catalog.chat.composer,
