@@ -432,7 +432,33 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
           coreUpdateFixtures[1].targetVersion,
           path.join(root, "accepted-terminal.json"),
         );
-        assert.equal(pluginStep.status, "completed", pluginStep.detail);
+        // Boot maintenance cannot inherit permission from a staged update.
+        assert.equal(pluginStep.status, "failed");
+        assert(
+          pluginStep.detail
+            ?.split("\n")
+            .some(
+              (line) => line.includes(pluginId) && line.includes("requires capability consent"),
+            ),
+          pluginStep.detail,
+        );
+        assert.deepEqual(await snapshot("no-boot-permission", 2), repaired);
+        const explicit = await cli("update-accepted-current", [
+          "update",
+          "--tag",
+          acceptedCoreTarball,
+          "--accept-capabilities",
+          "--yes",
+          "--no-restart",
+          "--json",
+        ]);
+        const { pluginStep: explicitStep } = await settlePluginUpdate(
+          entry,
+          JSON.parse(explicit.output),
+          coreUpdateFixtures[1].targetVersion,
+          path.join(root, "accepted-current-terminal.json"),
+        );
+        assert.equal(explicitStep.status, "completed", explicitStep.detail);
       } else {
         assert.equal(acceptedResult.status, "ok", "accepted core update must execute, not skip");
         const installedPackage = JSON.parse(
