@@ -51,8 +51,23 @@ export function applyEmbeddedAttemptToolsAllow<T extends { name: string }>(
   options?: {
     toolMeta?: (tool: T) => { pluginId: string } | undefined;
     toolAliases?: (tool: T) => readonly string[];
+    /** Stable listings may retain a refused definition instead of removing it. */
+    onDenied?: (tool: T) => T | undefined;
   },
 ): T[] {
+  if (toolsAllow && options?.onDenied) {
+    const allowed = new Map(
+      applyEmbeddedToolEntryCap(
+        tools.map((tool) => [tool, tool] as const),
+        toolsAllow,
+        ([, tool]) => tool,
+        ([source], tool) => [source, tool] as const,
+        options,
+      ),
+    );
+    const { onDenied } = options;
+    return tools.flatMap((source) => allowed.get(source) ?? onDenied(source) ?? []);
+  }
   return applyEmbeddedToolEntryCap(
     tools,
     toolsAllow,

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
+import { loadCodexDynamicToolBuildTestFixture } from "../extensions/codex/test-api.js";
 import { createToolResultsFixture } from "../extensions/knowledge/test-api.js";
 import { resolveTurnToolSurface } from "../src/agents/agent-tools.turn-authority.js";
 import { applyEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { gateEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { listSessionForkTools } from "../src/agents/embedded-agent-runner/session-fork-request.js";
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
 import { applyToolPolicyPipeline } from "../src/agents/tool-policy-pipeline.js";
@@ -14,6 +16,7 @@ import {
   registerHeadlessToolSearchCatalog,
   resolveToolSearchConfig,
 } from "../src/agents/tool-search.js";
+import { clearRuntimeConfigSnapshot } from "../src/config/runtime-snapshot.js";
 import { resolveCronRunToolsAllow } from "../src/cron/tools-allow.js";
 
 const register = createToolResultsFixture();
@@ -31,7 +34,7 @@ async function fixture() {
   expect(await f.ui("revision", { sequence })).toMatchObject({
     raw: expect.stringContaining(body),
   });
-  return { tools: f.registeredTools(), id, sequence };
+  return { tools: f.registeredTools(), id, sequence, workspaceDir: f.f.stateRoot };
 }
 
 function savedCap(name: string) {
@@ -57,6 +60,30 @@ it("preserves both directions of a saved job's history/revision cap", async () =
   const inherited: string[] = [];
   replaceWithEffectiveToolAllowlist(inherited, [read!]);
   expect(inherited).toEqual([revision]);
+});
+
+it("can read a revision but not list history through embedded and Codex run grants", async () => {
+  const { tools, id, sequence, workspaceDir } = await fixture();
+  const { buildDynamicToolsForTest, createParams } = await loadCodexDynamicToolBuildTestFixture();
+  const params = createParams(workspaceDir + "/session.jsonl", workspaceDir, {
+    toolsAllow: [revision],
+  });
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    createToolSurfaceAsync: async () => tools,
+  };
+  onTestFinished(clearRuntimeConfigSnapshot);
+  const codex = await buildDynamicToolsForTest(params, workspaceDir);
+  for (const surface of [gateEmbeddedAttemptToolsAllow(tools, [revision]), codex]) {
+    const tool = expectDefined(
+      surface.find((t) => t.name === history),
+      "history",
+    );
+    expect((await tool.execute("snapshot", { sequence })).details).toMatchObject({
+      raw: expect.stringContaining(body),
+    });
+    await expect(tool.execute("list", { id })).rejects.toThrow(/No permitted/);
+  }
 });
 
 it("a later plugin grant cannot restore a denied snapshot through a direct pin or deferred entry", async () => {
