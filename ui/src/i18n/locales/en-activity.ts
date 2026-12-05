@@ -298,7 +298,8 @@ const enActivity = {
     viewingNow: en.activityFeed.viewingNow,
     notViewing: "Not viewing a session right now.",
     notFoundTitle: "Person not found",
-    notFoundDescription: "No online presence or visible session association matches this identity.",
+    notFoundDescription:
+      "This person doesn’t appear in your current Activity results. Choose Everyone to clear the person filter.",
   },
 } satisfies TranslationMap;
 
