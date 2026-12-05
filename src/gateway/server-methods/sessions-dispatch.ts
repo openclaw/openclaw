@@ -28,6 +28,7 @@ import { selectDevicePlacementCandidates } from "../worker-environments/device-p
 import { DEVICE_WORKER_PROVIDER_ID } from "../worker-environments/device-provider-identity.js";
 import { deviceUnavailableText } from "../worker-environments/device-provider.js";
 import { composePlacementAuthorization } from "../worker-environments/placement-authorization.js";
+import { REQUIRED_SANDBOX_DEVICE_ERROR } from "../worker-environments/placement-capabilities.js";
 import {
   resolveProjectProfileDestination,
   resolveWorkerPlacementDestination,
@@ -61,9 +62,6 @@ function respondInvalidWorkerSession(respond: RespondFn, message: string): void 
 }
 
 const MAX_AUTO_DEVICE_PLACEMENT_ATTEMPTS = 3;
-// A paired device runs the session's tools on that machine, outside any sandbox.
-const REQUIRED_SANDBOX_DEVICE_ERROR =
-  "This session requires a sandbox, and a paired device runs its tools outside one. Keep it on the Gateway or choose a cloud worker.";
 
 async function withWorkerSessionTarget(
   method: "dispatch" | "move" | "reclaim",

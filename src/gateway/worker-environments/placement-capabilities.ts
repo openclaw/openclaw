@@ -6,6 +6,10 @@ import type {
   WorkerSessionPlacementRecord,
 } from "./placement-record.js";
 
+/** A paired device runs a placed session's tools on that machine, outside any sandbox. */
+export const REQUIRED_SANDBOX_DEVICE_ERROR =
+  "This session requires a sandbox, and a paired device runs its tools outside one. Keep it on the Gateway or choose a cloud worker.";
+
 export function resolveWorkerPlacementRuntimeChangeError(
   placement: Pick<WorkerSessionPlacementRecord, "executionMode" | "state">,
   executionMode: WorkerPlacementExecutionMode | undefined,
