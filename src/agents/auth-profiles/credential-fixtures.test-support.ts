@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import type { AuthProfileStore, OAuthCredential } from "./types.js";
 
+export const dpopCredential: NonNullable<OAuthCredential["dpop"]> = {
+  jwk: { kty: "EC", crv: "P-256", x: "test-x", y: "test-y", d: "test-private-key" },
+  nonce: "initial-nonce",
+};
+
 export function createApiKeyCredential(provider: string, key: string) {
   return { type: "api_key" as const, provider, key };
 }

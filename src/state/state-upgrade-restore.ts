@@ -3,12 +3,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { readBackupEngine } from "../infra/database-engine/physical-store.js";
+import { readBackupEngineImage } from "../infra/database-engine/physical-store-inspection.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { copySqliteFile } from "../infra/sqlite-file-copy.js";
 import { truncateSqliteWal } from "../infra/sqlite-wal-checkpoint.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { clonePostgresUpgrade, retirePostgresUpgrade } from "../snapshot/database-backup.js";
 import { readTrial, resolvePrefix, type Trial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
@@ -28,6 +29,7 @@ export type StateUpgradeRestore = {
   existing: RestoreManifest | undefined;
 };
 const COMPANIONS = ["-wal", "-shm", "-journal", ".seal"] as const;
+const log = createSubsystemLogger("state/upgrade");
 
 function invalid(file: string, cause?: unknown): Error {
   return new Error(
@@ -86,7 +88,7 @@ function readManifest(file: string): RestoreManifest | undefined {
 export async function beginStateUpgradeRestore(
   env: NodeJS.ProcessEnv,
   knownTrial?: Trial | null,
-): Promise<StateUpgradeRestore | undefined> {
+): Promise<(StateUpgradeRestore & { file: string }) | undefined> {
   const prefix = resolvePrefix(env);
   const trial = knownTrial === undefined ? await readTrial(prefix) : knownTrial;
   if (trial?.phase !== "trial") {
@@ -259,6 +261,7 @@ export async function publishStateUpgradeRestore(
     }
     const preimage = `${live}.pre-${restore.generation}`;
     const temporary = `${preimage}.tmp-${process.pid}`;
+    const startedAt = performance.now();
     if (target.engine === "postgres") {
       // The image anchor selects the preserved namespace. The live anchor and
       // namespace stay where they are and migrate through the existing engine.
@@ -276,7 +279,7 @@ export async function publishStateUpgradeRestore(
       }
       fs.rmSync(temporary, { force: true });
       try {
-        // Reuse #201716's native CoW/byte-copy primitive. A hard link cannot
+        // Reuse the native CoW/byte-copy primitive. A hard link cannot
         // protect an inode that the migration will write in place.
         await copySqliteFile(live, temporary, fs.lstatSync(live, { bigint: true }));
       } catch (error) {
@@ -288,6 +291,10 @@ export async function publishStateUpgradeRestore(
     fs.renameSync(temporary, preimage);
     fsyncPath(path.dirname(preimage), true);
     files.push({ live, preimage });
+    const size = fs.statSync(preimage).size;
+    log.info(
+      `Recovery image copied: ${live}, ${size} bytes, ${(performance.now() - startedAt).toFixed(1)}ms`,
+    );
     if (target.engine !== "file") {
       for (const suffix of COMPANIONS) {
         files.push({ live: `${live}${suffix}`, preimage: null });
@@ -331,9 +338,15 @@ export async function pruneGenerations(
 ): Promise<string[]> {
   const removed: string[] = [];
   const keep = new Set([keepVersion, ...pinnedVersions]);
+  let freedBytes = 0;
   const databases = new Set(postgres.activeAnchors);
+  // Old manifests have no engine. Only known PostgreSQL stores need anchor reads;
+  // untyped images are SQLite files and can be removed without opening them.
   const generations: Array<{ absolute: string; retained: boolean; database: boolean }> = [];
   for (const directory of new Set([...ownedFiles].map((file) => path.dirname(file)))) {
+    if (!fs.existsSync(directory)) {
+      continue;
+    }
     for (const name of fs.readdirSync(directory)) {
       const match = /^(.*)\.pre-([^/]+)$/u.exec(name);
       if (
@@ -349,8 +362,9 @@ export async function pruneGenerations(
       if (ownedFiles.has(path.join(directory, original!)) && fs.lstatSync(absolute).isFile()) {
         generations.push({
           absolute,
-          retained: keep.has(generation!),
-          database: databases.has(path.join(directory, original!)),
+          retained: keep.has(generation!) || keep.has(absolute),
+          database:
+            databases.has(path.join(directory, original!)) && !/\.tmp-\d+$/u.test(generation!),
         });
       }
     }
@@ -363,7 +377,7 @@ export async function pruneGenerations(
   ].filter((file) => fs.existsSync(file));
   const protectedNamespaces = new Set(
     retainedAnchors.flatMap((file) => {
-      const engine = readBackupEngine(file);
+      const engine = readBackupEngineImage(file, file);
       return engine.engine === "postgres" ? [engine.namespace] : [];
     }),
   );
@@ -371,7 +385,7 @@ export async function pruneGenerations(
     if (retained) {
       continue;
     }
-    const engine = database ? readBackupEngine(absolute) : undefined;
+    const engine = database ? readBackupEngineImage(absolute, absolute) : undefined;
     if (engine?.engine === "postgres" && !protectedNamespaces.has(engine.namespace)) {
       try {
         await retirePostgresUpgrade(absolute, postgres.config, retainedAnchors);
@@ -382,8 +396,12 @@ export async function pruneGenerations(
         continue;
       }
     }
+    freedBytes += fs.statSync(absolute).size;
     fs.rmSync(absolute);
     removed.push(path.relative(root, absolute));
+  }
+  if (removed.length > 0) {
+    log.info(`Recovery images removed: ${removed.length} files, ${freedBytes} bytes freed`);
   }
   return removed;
 }

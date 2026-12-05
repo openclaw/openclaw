@@ -196,6 +196,7 @@ function SidebarInboxItem(props: {
   approvalPending: boolean;
   onApprovalDecision: (event: Event, approvalId: string, decision: ExecApprovalDecision) => void;
   dismissMentions: (ids: readonly string[]) => void;
+  dismissOpenedMention: MentionsCapability["dismiss"];
   readContext: () => ApplicationContext;
   isMentionDismissing: (id: string) => boolean;
 }) {
@@ -237,7 +238,13 @@ function SidebarInboxItem(props: {
               get onDismiss() {
                 return props.entry.dismissal ? dismiss : undefined;
               },
-              onNavigate: (route, options) => props.panel.onNavigate(route, options),
+              onNavigate: (route, options) => {
+                const recovery = entry().inlineAction;
+                if (recovery?.routeId === route && recovery.agentId) {
+                  props.readContext().settingsAgentSelection.set(recovery.agentId);
+                }
+                props.panel.onNavigate(route, options);
+              },
               onOpen: (item) => props.panel.onOpen(item),
             }}
           />
@@ -255,7 +262,11 @@ function SidebarInboxItem(props: {
               "operator.read",
             )}
             onDismiss={() => props.dismissMentions([entry().mention.id])}
-            onNavigate={(route, options) => props.panel.onNavigate(route, options)}
+            onNavigate={(route, options) => {
+              // Navigation closes the Inbox, so no row exit animation or focus transfer is needed.
+              void props.dismissOpenedMention([entry().mention.id]);
+              props.panel.onNavigate(route, options);
+            }}
           />
         )}
       </Match>
@@ -643,6 +654,7 @@ export function SidebarAttentionPanel(
                       void decideApproval(event, id, decision)
                     }
                     dismissMentions={dismissMentions}
+                    dismissOpenedMention={mentionSource.dismiss}
                     readContext={readContext}
                     isMentionDismissing={(id) =>
                       exits().has(id) || mentions.read().dismissing.includes(id)

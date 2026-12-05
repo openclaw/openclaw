@@ -20,6 +20,11 @@ import { prepareSqliteScope } from "../../config/sessions/session-accessor.sqlit
 import { readSessionQueuedInputPage } from "../../config/sessions/session-pending-input-history.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
+import {
+  GatewayDrainingError,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../../process/gateway-work-admission.js";
 import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import { isSessionRunActiveForKey } from "../../sessions/session-controller.queries.js";
 import {
@@ -94,6 +99,23 @@ async function admitPending(fixture: FollowupFixture) {
 }
 
 describe("ordinary chat input admission", () => {
+  it("keeps an acknowledged input queued when shutdown refuses dispatch before execution", async () => {
+    await using fixture = await createBrowserFollowupFixture();
+    dispatchInboundMessageMock.mockImplementationOnce(async () => {
+      markGatewayRestartDraining();
+      throw new GatewayDrainingError();
+    });
+    try {
+      expectStarted(await fixture.send());
+      await fixture.finishDispatch();
+      expect((await pending(fixture)).items).toMatchObject([
+        { runId: fixture.params.idempotencyKey, state: "queued" },
+      ]);
+    } finally {
+      resetGatewayWorkAdmission();
+    }
+  });
+
   it("retains pending-input custody while retrying a transient post-ACK projection failure", async () => {
     await using fixture = await createBrowserFollowupFixture({ transientProjectionFailures: 1 });
     const ack = await fixture.send();
@@ -577,7 +599,7 @@ describe("ordinary chat input admission", () => {
         expect(isRpcSourceActive(active)).toBe(false);
         expect(isRpcSourceQueued(active)).toBe(true);
         active.adapter.abortStopReason = "rpc";
-        requestRpcSourceCancellation(active);
+        requestRpcSourceCancellation(active, undefined);
       });
       const respond = await fixture.send();
       expect(fixture.beforeApprove).toHaveBeenCalledOnce();

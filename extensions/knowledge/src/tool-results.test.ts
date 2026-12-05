@@ -1,66 +1,218 @@
 import { randomUUID } from "node:crypto";
-import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
+import { writeFileSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
 import { expect, it } from "vitest";
 import { HASH_PREFIX_CHARS, hashMatches } from "./hash-fence.js";
-import plugin from "./index.js";
-import { sessionActions, storeFixture, toolContext, useTestTempDirs } from "./test-support.js";
+import { KnowledgeStorage } from "./storage.js";
+import { accessFor, toolContext } from "./test-support.js";
+import {
+  type ClaimRevision,
+  createToolResultsFixture,
+  fence,
+  prefix,
+  sourcedEvent,
+} from "./tool-results.test-support.js";
 
-const dirs = useTestTempDirs();
+const registered = createToolResultsFixture();
 
-// Drive the registered agent tools and session actions: the real feature entry,
-// its schema validation and the model-visible JSON text.
-async function registered() {
-  const factories = new Map<string, OpenClawPluginToolFactory>();
-  const actions = new Map<string, any>();
-  const f = await storeFixture(dirs.make("knowledge-lean-"), {
-    policy: { writesEnabled: true, operatorRead: true },
-    extra: {
-      ...sessionActions((action: any) => actions.set(action.id, action)),
-      registerTool(factory: OpenClawPluginToolFactory, options: { name: string }) {
-        factories.set(options.name, factory);
-      },
-    },
+it("distinguishes redelivery, receipt replay and a fresh save after withdrawal", async () => {
+  const { call, tool, context } = await registered();
+  const input = {
+    attribution: "Planning",
+    excerpt: "Meet Tuesday.",
+    items: [{ kind: "fact", text: "Meet Tuesday." }],
+  };
+  const save = async (callId: string, extra = {}) =>
+    (await call("knowledge_remember", { ...input, ...extra }, callId)).value;
+  const first = await save("first");
+  const receipt = first.receipt;
+  expect(first.items[0]).toMatchObject({ status: "inserted", id: receipt.id });
+  expect(receipt.requestId).toEqual(expect.any(String));
+  context.toolBindings = { knowledge_remember: () => "first" };
+  expect(await save("redelivered-with-a-new-child-id")).toEqual(first);
+  context.toolBindings = {};
+
+  const message = await save("wrong-vault", { expectedVaultId: randomUUID() }).then(
+    () => "",
+    (reason: unknown) => (reason instanceof Error ? reason.message : ""),
+  );
+  expect(message).toMatch(/check expectedVaultId/i);
+  const rejectedId = /This call used request ID ([a-f0-9-]{36})/.exec(message)?.[1];
+  const inspect = (requestId: string | undefined) =>
+    tool("knowledge_mutation", { requestId, includeFiles: false });
+  expect((await inspect(rejectedId)).receipt).toBeNull();
+
+  const duplicate = await save("duplicate");
+  expect(duplicate).toMatchObject({
+    requestId: expect.any(String),
+    items: [{ status: "duplicate", id: receipt.id }],
+    receipt: null,
   });
-  plugin.register(f.api);
-  const context = toolContext(f.api).tool;
-  const call = async (name: string, input: Record<string, unknown> = {}) => {
-    const tool = factories.get(name)?.(context);
-    if (!tool || Array.isArray(tool)) {
-      throw new Error("Expected registered tool " + name);
-    }
-    const result = await tool.execute(randomUUID(), input);
-    const [content] = result.content as { type: "text"; text: string }[];
-    const value: any = result.details;
-    return { value, chars: content!.text.length };
-  };
-  const tool = async (name: string, input: Record<string, unknown> = {}) =>
-    (await call(name, input)).value;
-  const ui = async (operation: string, payload: Record<string, unknown>) => {
-    const response = await actions
-      .get(operation)
-      .handler({ payload, client: { connId: "lean", scopes: ["operator.write"] } });
-    expect(response.ok, response.error).toBe(true);
-    return response.result;
-  };
-  return { f, call, tool, ui };
-}
+  await tool("knowledge_withdraw", {
+    requestId: randomUUID(),
+    id: receipt.id,
+    expectedRevision: receipt.revision,
+    expectedHash: receipt.hash,
+    reason: "No longer current.",
+  });
+  expect(await save("first")).toEqual(first);
+  expect(await save("retry", { requestId: receipt.requestId })).toEqual(first);
+  expect(await save("retry-duplicate", { requestId: duplicate.requestId })).toEqual(duplicate);
+  expect(await inspect(duplicate.requestId)).toMatchObject({
+    receipt: { state: "published", items: [] },
+    totalFiles: 0,
+    files: [],
+  });
+  const resumed = await tool("knowledge_resume", { requestId: duplicate.requestId });
+  expect(resumed.state).toBe("published");
+  await expect(save("duplicate", { attribution: "Changed" })).rejects.toThrow(/different payload/);
+  const fresh = await save("deliberate-new-save");
+  expect(fresh.items[0].status).toBe("inserted");
+  expect(fresh.items[0].id).not.toBe(receipt.id);
+});
 
-async function seeded() {
+it("recovers a hold retirement submitted with the lift's already-published request ID", async () => {
+  const { tool, write } = await registered();
+  const page = await write("knowledge_save_page", {
+    title: "Orchid",
+    type: "project",
+    body: "Packing.",
+  });
+  const save = async (text: string) =>
+    (
+      await tool("knowledge_remember", {
+        attribution: "Packing coordinator",
+        excerpt: text,
+        items: [{ kind: "decision", text, subject: page.id }],
+      })
+    ).receipt;
+  const hold = await save("Pause packing."),
+    lift = await save("Packing can proceed.");
+  const retire = (requestId: string) =>
+    tool("knowledge_supersede", {
+      requestId,
+      by: fence(lift),
+      superseded: [fence(hold)],
+      reason: "The coordinator lifted the packing hold.",
+    });
+  const collision = await retire(lift.requestId).then(
+    () => "",
+    (error: unknown) => (error instanceof Error ? error.message : ""),
+  );
+  const fresh = /new requestId: ([a-f0-9-]{36})/.exec(collision)?.[1];
+  expect(fresh).toBeDefined();
+  const receipt = await retire(fresh!);
+  expect(await retire(fresh!)).toEqual(receipt);
+  expect((await tool("knowledge_record", { id: hold.id })).record.supersededBy).toBe(lift.id);
+});
+
+it.each(["flush replay", "interrupted date save", "first date save"] as const)(
+  "returns the conflict receipt without per-item decisions for %s",
+  async (scenario) => {
+    const flush = scenario === "flush replay";
+    const interrupted = scenario !== "first date save";
+    const { f, tool } = await registered(flush ? { flushId: "interrupted-save" } : undefined);
+    const requestId = randomUUID();
+    const text = "The workshop opened.";
+    const input = {
+      requestId,
+      attribution: "Minutes",
+      excerpt: text,
+      items: [
+        flush
+          ? { kind: "fact" as const, text }
+          : { kind: "event" as const, text, occurred_at: "2025-01" },
+      ],
+    };
+    const access = accessFor(toolContext(f.api), true);
+    const accepted = () => storage.mutation(access, requestId, { includeFiles: false }).receipt!;
+    const displace = () =>
+      writeFileSync(path.join(f.root, "private", accepted().path), "An external edit.", {
+        flag: "wx",
+      });
+    const storage = new KnowledgeStorage(f.config, undefined, (stage) => {
+      if (stage === "after-accept") {
+        if (interrupted) {
+          throw new Error("interrupted");
+        }
+        displace();
+      }
+    });
+    await mkdir(path.join(f.root, "private", "claims"), { recursive: true });
+    const save = storage.remember(input, access, "agent");
+    if (interrupted) {
+      await expect(save).rejects.toThrow("interrupted");
+      displace();
+    } else {
+      expect(await save).toMatchObject({ items: [], receipt: { state: "conflict" } });
+    }
+    const replay = await tool("knowledge_remember", input);
+    expect(replay).toMatchObject({
+      items: [],
+      receipt: { id: accepted().id, requestId, state: "conflict" },
+    });
+    if (flush) {
+      expect(replay.error).toEqual(expect.stringContaining(requestId));
+    }
+    expect(
+      (await tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
+    ).toBe("conflict");
+  },
+);
+
+it.each(["page", "dated claim", "excerpt", "attribution"] as const)(
+  "a duplicate-only flush remember leaves a distinct %s writable and replayable",
+  async (next) => {
+    const { tool } = await registered({ flushId: "compaction-1" });
+    const text = "Meet Tuesday.";
+    const original = {
+      attribution: "Meeting notes",
+      excerpt: text,
+      items: [{ text, kind: "event", occurred_at: "2026-11-03" }],
+    };
+    const first = await tool("knowledge_remember", { ...original, requestId: randomUUID() });
+    const duplicate = await tool("knowledge_remember", original);
+    expect(duplicate).toMatchObject({
+      receipt: null,
+      items: [{ status: "duplicate", id: first.receipt.id }],
+    });
+    if (next === "page") {
+      const page = { title: text, type: "note", body: "A separate meeting note." };
+      const saved = await tool("knowledge_save_page", page);
+      expect(saved.id).not.toBe(first.receipt.id);
+      expect((await tool("knowledge_record", { id: saved.id })).record.body).toContain(page.body);
+      expect(await tool("knowledge_save_page", page)).toEqual(saved);
+    } else if (next === "dated claim") {
+      const later = { ...original, items: [{ ...original.items[0]!, occurred_at: "2026-11-10" }] };
+      const saved = await tool("knowledge_remember", later);
+      expect(saved.items[0]).toMatchObject({ status: "inserted", id: saved.receipt.id });
+      expect(saved.receipt.id).not.toBe(first.receipt.id);
+      expect(await tool("knowledge_remember", later)).toEqual(saved);
+    } else {
+      const changed = {
+        ...original,
+        [next]: next === "excerpt" ? "We agreed: Meet Tuesday." : "Approved minutes",
+      };
+      const revised = await tool("knowledge_remember", changed);
+      expect(revised.items).toEqual(duplicate.items);
+      expect(revised.receipt).toBeNull();
+      expect(await tool("knowledge_remember", changed)).toEqual(revised);
+    }
+  },
+);
+
+async function seeded(claimFields: Record<string, unknown> = {}) {
   const t = await registered();
   const status = await t.tool("knowledge_status");
-  const upload = await t.tool("knowledge_attach", {
-    requestId: randomUUID(),
-    filename: "meeting.txt",
-    mediaType: "text/plain",
-    attribution: "Meeting transcript",
-    offset: 0,
-    data: Buffer.from("Alex: We chose option B.\n").toString("base64"),
-    final: true,
-  });
-  const evidence = { ...upload.evidence, start_line: 1, end_line: 1, quote: "We chose option B." };
+  const retained = await t.attach(
+    "Alex: We chose option B.\n",
+    "Meeting transcript",
+    "meeting.txt",
+  );
+  const evidence = { ...retained, start_line: 1, end_line: 1, quote: "We chose option B." };
   const page = (title: string, type: string, extra: Record<string, unknown> = {}) =>
-    t.tool("knowledge_save_page", {
-      requestId: randomUUID(),
+    t.write("knowledge_save_page", {
       title,
       type,
       body: "# " + title + "\n\nAuthored text about option B.\n",
@@ -69,21 +221,24 @@ async function seeded() {
   const person = await page("Alex Rivera", "person", { aliases: ["Alex"] });
   const project = await page("Garden Pilot", "project");
   const meeting = await page("Planning sync", "meeting");
-  const claim = await t.tool("knowledge_create_claim", {
-    requestId: randomUUID(),
-    expectedOntologyFingerprint: meeting.ontologyFingerprint,
+  const saveClaim = (input: Record<string, unknown>) =>
+    t.write("knowledge_create_claim", {
+      expectedOntologyFingerprint: meeting.ontologyFingerprint,
+      claim_kind: "decision",
+      assertion_origin: "source",
+      attribution: "Alex, meeting transcript line 1",
+      evidence: [evidence],
+      ...input,
+    });
+  const claim = await saveClaim({
     title: "Option B decision",
     body: "Alex chose option B. <!-- project: path:/tmp/garden -->",
-    claim_kind: "decision",
-    assertion_origin: "source",
-    attribution: "Alex, meeting transcript line 1",
-    evidence: [evidence],
     entities: [project.id, person.id],
     source_page: meeting.id,
     occurred_at: "2026-09-23",
+    ...claimFields,
   });
-  const edge = await t.tool("knowledge_create_relationship", {
-    requestId: randomUUID(),
+  const edge = await t.write("knowledge_create_relationship", {
     expectedOntologyFingerprint: meeting.ontologyFingerprint,
     title: "Meeting discusses project",
     body: "Explicit meeting/project connection",
@@ -93,10 +248,8 @@ async function seeded() {
     attribution: "Meeting transcript",
     evidence: [evidence],
   });
-  return { ...t, status, upload, evidence, person, project, meeting, claim, edge };
+  return { ...t, status, page, saveClaim, evidence, person, project, meeting, claim, edge };
 }
-
-const prefix = (hash: string) => hash.slice(0, HASH_PREFIX_CHARS);
 
 it("agent write receipts carry the new revision, full hash and ontology fingerprint only", async () => {
   const s = await seeded();
@@ -238,8 +391,7 @@ it("records return identity, text and full hash; explicit options add what they 
 it("maxChars bounds the whole record response and continues by offset", async () => {
   const s = await seeded();
   const body = Array.from({ length: 400 }, (_, i) => "Line " + i + " of the long page.").join("\n");
-  const saved = await s.tool("knowledge_save_page", {
-    requestId: randomUUID(),
+  const saved = await s.write("knowledge_save_page", {
     title: "Long page",
     type: "project",
     body,
@@ -362,8 +514,7 @@ it("search, lookup, timeline, records, ontology, verify and passages default to 
 it("write fences accept a 16+ character hash prefix and reject short, wrong or stale fences", async () => {
   const s = await seeded();
   const edit = (expectedHash: string, expectedRevision = 1) =>
-    s.tool("knowledge_save_page", {
-      requestId: randomUUID(),
+    s.write("knowledge_save_page", {
       id: s.person.id,
       expectedRevision,
       expectedHash,
@@ -381,33 +532,59 @@ it("write fences accept a 16+ character hash prefix and reject short, wrong or s
   // A list row's hash fences annotate and withdraw directly.
   const row = (await s.tool("knowledge_connections", { id: s.project.id, direction: "claims" }))
     .connections[0];
-  const annotated = await s.tool("knowledge_annotate", {
-    requestId: randomUUID(),
-    id: row.id,
-    expectedRevision: row.revision,
-    expectedHash: row.hash,
+  const annotated = await s.write("knowledge_annotate", {
+    ...fence(row),
     reason: "Link the meeting attendee",
     annotations: {},
     entities: [s.project.id],
   });
   expect(annotated).toMatchObject({ id: row.id, revision: 2 });
   await expect(
-    s.tool("knowledge_withdraw", {
-      requestId: randomUUID(),
+    s.write("knowledge_withdraw", {
       id: row.id,
       expectedRevision: 2,
       expectedHash: row.hash,
       reason: "Stale fence",
     }),
   ).rejects.toThrow(/Lifecycle conflict/);
-  const withdrawn = await s.tool("knowledge_withdraw", {
-    requestId: randomUUID(),
+  const withdrawn = await s.write("knowledge_withdraw", {
     id: row.id,
     expectedRevision: 2,
     expectedHash: prefix(annotated.hash),
     reason: "Duplicate of a later decision",
   });
   expect(withdrawn.id).toBeDefined();
+});
+
+it("batch items and correction replacements still reject invalid nested fields by path", async () => {
+  const s = await seeded();
+  const item = {
+    key: "decision",
+    kind: "claim",
+    input: {
+      title: "Option C decision",
+      body: "Alex chose option C.",
+      claim_kind: "decision",
+      assertion_origin: "source",
+      attribution: "Meeting transcript",
+      evidence: [],
+    },
+  };
+  await expect(
+    s.write("knowledge_publish_batch", {
+      expectedVaultId: s.status.vault,
+      expectedOntologyFingerprint: s.status.ontologyFingerprint,
+      items: [item],
+    }),
+  ).rejects.toThrow("Invalid batch input: /items/0/input/evidence");
+  await expect(
+    s.write("knowledge_correct", {
+      ...fence(s.claim),
+      expectedOntologyFingerprint: s.status.ontologyFingerprint,
+      reason: "User corrected the decision",
+      replacement: { kind: "claim", ...item.input },
+    }),
+  ).rejects.toThrow("Invalid correction input: /replacement/evidence");
 });
 
 it("hashMatches accepts the full hash or a 16+ character lowercase prefix", () => {
@@ -446,17 +623,7 @@ it("lean agent responses are a fraction of the complete ones", async () => {
 it("maxChars bounds claim text too, continuing over the stored text", async () => {
   const s = await seeded();
   const body = Array.from({ length: 60 }, (_, i) => "Clause " + i + " of the decision.").join(" ");
-  const claim = await s.tool("knowledge_create_claim", {
-    requestId: randomUUID(),
-    expectedOntologyFingerprint: s.meeting.ontologyFingerprint,
-    title: "Long decision",
-    body,
-    claim_kind: "decision",
-    assertion_origin: "source",
-    attribution: "Alex, meeting transcript line 1",
-    evidence: [s.evidence],
-    entities: [s.project.id],
-  });
+  const claim = await s.saveClaim({ title: "Long decision", body, entities: [s.project.id] });
   let offset: number | undefined = 0,
     read = "";
   while (offset !== undefined) {
@@ -469,40 +636,52 @@ it("maxChars bounds claim text too, continuing over the stored text", async () =
 });
 
 it("authored IDs of merged pages count once, as the page they resolve to", async () => {
-  const s = await seeded();
-  const absorbed = await s.tool("knowledge_save_page", {
-    requestId: randomUUID(),
-    title: "Alex from the meeting",
-    type: "person",
-    body: "Alex's notes.",
-  });
-  await s.tool("knowledge_annotate", {
-    requestId: randomUUID(),
-    id: s.claim.id,
-    expectedRevision: 1,
-    expectedHash: s.claim.hash,
+  const s = await seeded({ ...sourcedEvent, occurred_at: "2026-09" });
+  const absorbed = await s.page("Alex from the meeting", "person");
+  await s.write("knowledge_annotate", {
+    ...fence(s.claim),
     reason: "Link both authored identities",
-    annotations: {},
+    annotations: { source_page: absorbed.id, source_event: true },
     entities: [absorbed.id, s.person.id],
   });
-  await s.tool("knowledge_merge", {
-    requestId: randomUUID(),
+  await s.write("knowledge_merge", {
     reason: "Both pages describe Alex",
-    survivor: { id: s.person.id, expectedRevision: 1, expectedHash: s.person.hash },
-    absorbed: { id: absorbed.id, expectedRevision: 1, expectedHash: absorbed.hash },
+    survivor: fence(s.person),
+    absorbed: fence(absorbed),
   });
-  const lean = await s.tool("knowledge_record", { id: s.claim.id });
-  expect(lean.record.about).toStrictEqual([{ id: s.person.id, title: "Alex Rivera" }]);
+  const { record } = await s.tool("knowledge_record", { id: s.claim.id, offset: 0 });
+  expect(record.about).toStrictEqual([{ id: s.person.id, title: "Alex Rivera" }]);
+  expect(record.source.id).toBe(s.person.id);
+  const correct = (
+    r: ClaimRevision,
+    occurred_at: string,
+    source_page: string,
+    source_event = true,
+  ) =>
+    s.correctEvent(r, s.status.ontologyFingerprint, {
+      claim_kind: record.claimKind,
+      title: "Workshop opening",
+      body: record.text,
+      attribution: record.attribution,
+      entities: record.about.map((page: { id: string }) => page.id),
+      evidence: [s.evidence],
+      occurred_at,
+      source_page,
+      source_event,
+    });
+  const corrected = await correct(record, "2026-09-23", record.source.id);
+  expect((await s.detail(corrected.id)).metadata.claim_occurrence?.originalPeriod).toBe("2026-09");
+  const moved = await correct(corrected, "2026-10", s.meeting.id);
+  expect.soft((await s.detail(moved.id)).metadata.claim_occurrence?.originalPeriod).toBeUndefined();
+  const unmarked = await correct(moved, "2026-10-23", s.meeting.id, false);
+  expect((await s.detail(unmarked.id)).metadata.claim_occurrence?.originalPeriod).toBeUndefined();
 });
 
 it("record reads keep domain fields whole when they fill the response budget", async () => {
   const s = await seeded();
   const role = "r".repeat(16_000);
   const body = "# Sam Field\n\n" + "Background. ".repeat(1_500);
-  const saved = await s.tool("knowledge_save_page", {
-    requestId: randomUUID(),
-    title: "Sam Field",
-    type: "person",
+  const saved = await s.page("Sam Field", "person", {
     body,
     fields: { role },
   });
@@ -513,28 +692,24 @@ it("record reads keep domain fields whole when they fill the response budget", a
 
 it("record reads keep attribution doubt and never date a claim by when it was recorded", async () => {
   const s = await seeded();
-  const claim = await s.tool("knowledge_create_claim", {
-    requestId: randomUUID(),
-    expectedOntologyFingerprint: s.meeting.ontologyFingerprint,
+  const claim = await s.saveClaim({
     title: "A fact",
     body: "A fact.",
     claim_kind: "fact",
-    assertion_origin: "source",
     attribution: "Someone on the call",
-    evidence: [s.evidence],
     attribution_confidence: { level: "low", basis: "Two similar voices", evidence: [s.evidence] },
   });
   const { record } = await s.tool("knowledge_record", { id: claim.id });
   expect(record.attributionConfidence).toStrictEqual({ level: "low", basis: "Two similar voices" });
   expect(record).not.toHaveProperty("date");
+  const list = await s.tool("knowledge_records", { kind: "claim" });
+  const day = (await s.detail(claim.id)).recordedAt.slice(0, 10);
+  expect(list.records).toContainEqual(expect.objectContaining({ id: claim.id, date: day }));
 });
 
 it("fields too large for any body text are omitted, and the read still ends", async () => {
   const s = await seeded();
-  const saved = await s.tool("knowledge_save_page", {
-    requestId: randomUUID(),
-    title: "Wide Field",
-    type: "person",
+  const saved = await s.page("Wide Field", "person", {
     body: "# Wide Field\n\nShort body.\n",
     fields: { role: "r".repeat(25_000) },
   });

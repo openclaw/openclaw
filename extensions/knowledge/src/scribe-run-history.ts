@@ -58,6 +58,21 @@ export function runsSummary(runs: ScribeRun[]) {
     : plural("knowledge.scribes.runs.succeeded", runs.length);
 }
 
+export function resultSummary(snapshot: ScribeSnapshot) {
+  const { result, savedRecords } = snapshot;
+  if (result?.state !== "done" && result?.state !== "on") {
+    return result?.summary ?? "";
+  }
+  if (!savedRecords) {
+    return t("knowledge.scribes.savesUnknown");
+  }
+  if (!savedRecords.count) {
+    return t("knowledge.scribes.noSaves");
+  }
+  const key = savedRecords.morePossible ? "atLeastSaved" : "saved";
+  return plural(`knowledge.scribes.${key}.${savedRecords.kind}`, savedRecords.count);
+}
+
 // Keep diagnostic failure details in the run’s own view.
 function runText(run: ScribeRun) {
   if (run.status === "skipped") {
@@ -65,7 +80,9 @@ function runText(run: ScribeRun) {
   }
   // A scribe run's summary is its final reply; its status line holds the one-sentence summary.
   return run.summary
-    ? statusFromText(run.summary)?.summary || run.summary
+    ? t("knowledge.scribes.reported", {
+        summary: statusFromText(run.summary)?.summary || run.summary,
+      })
     : t("knowledge.scribes.runs.finished");
 }
 
@@ -140,11 +157,20 @@ export function renderScribeRunHistory(
     rows.append(failure);
   } else if (!runs.length && snapshot.result) {
     const line = el("div", undefined, "scribe-run");
-    line.append(
-      el("time", t("knowledge.scribes.latest")),
-      el("span", snapshot.result.summary),
-      el("span"),
-    );
+    const summary = el("div", resultSummary(snapshot));
+    if (
+      (snapshot.result.state === "done" || snapshot.result.state === "on") &&
+      snapshot.result.summary
+    ) {
+      summary.append(
+        el(
+          "div",
+          t("knowledge.scribes.reported", { summary: snapshot.result.summary }),
+          "knowledge-muted",
+        ),
+      );
+    }
+    line.append(el("time", t("knowledge.scribes.latest")), summary, el("span"));
     rows.append(line);
   }
   if (!rows.children.length) {

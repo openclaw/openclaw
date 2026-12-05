@@ -19,6 +19,7 @@ import { normalizeSecretInputString, resolveSecretInputRef } from "../config/typ
 import { materializeGatewayAuthSecretRefs } from "../gateway/auth-config-utils.js";
 import { assertExplicitGatewayAuthModeWhenBothConfigured } from "../gateway/auth-mode-policy.js";
 import { normalizeControlUiBasePath } from "../gateway/control-ui-shared.js";
+import { isNamedOperatorRoleEnforcementEnabled } from "../gateway/operator-role-enforcement.js";
 import { normalizeWebSocketProtocol } from "../gateway/websocket-protocol.js";
 import { resolveAdvertisedLanHostCore } from "../infra/advertised-lan-host.js";
 import { issueDevicePairSetupBootstrapToken } from "../infra/device-bootstrap.js";
@@ -29,6 +30,7 @@ import {
 import {
   deviceBootstrapProfilesEqual,
   FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE,
+  isMobilePairingSetupBootstrapProfile,
   PAIRING_SETUP_BOOTSTRAP_PROFILE,
   resolvePairingSetupAccess,
   type DeviceBootstrapProfileInput,
@@ -62,7 +64,7 @@ type PairingSetupCommandRunner = (
   stderr?: string;
 }>;
 
-type PairingPublicOriginPreference = "fallback" | "prefer";
+type PairingPublicOriginPreference = "fallback" | "prefer" | "mobile";
 type PairingUrlPathMode = "preserve" | "origin-only";
 
 export function resolveConfiguredPairingPublicUrl(config: OpenClawConfig): string | undefined {
@@ -110,6 +112,11 @@ function normalizeMobilePairingHost(host: string): string {
     normalized = normalized.slice(0, zoneIndex);
   }
   return normalized;
+}
+
+function isLoopbackPairingOrigin(url: string): boolean {
+  const host = normalizeMobilePairingHost(new URL(url).hostname);
+  return host === "localhost" || host.endsWith(".localhost") || isLoopbackIpAddress(host);
 }
 
 function isPrivateLanHost(host: string): boolean {
@@ -304,14 +311,6 @@ export async function resolvePairingGatewayUrl(
   const scheme = opts.forceSecure || cfg.gateway?.tls?.enabled === true ? "wss" : "ws";
   const port = resolveGatewayPort(cfg, opts.env);
 
-  if (typeof opts.publicUrl === "string" && opts.publicUrl.trim()) {
-    const url = normalizeUrl(opts.publicUrl, scheme, opts.urlPathMode);
-    if (url) {
-      return { url, source: "plugins.entries.device-pair.config.publicUrl" };
-    }
-    return { error: "Configured publicUrl is invalid." };
-  }
-
   const publicOrigin = cfg.gateway?.publicOrigin?.trim();
   const publicOriginUrl = publicOrigin
     ? normalizeUrl(publicOrigin, scheme, opts.urlPathMode)
@@ -321,6 +320,22 @@ export async function resolvePairingGatewayUrl(
       ? { url: publicOriginUrl, source: "gateway.publicOrigin" }
       : { error: "Configured gateway.publicOrigin is invalid." }
     : undefined;
+  // A phone needs the sign-in route, but a loopback origin points back at the phone itself.
+  if (
+    publicOriginResult &&
+    opts.publicOriginPreference === "mobile" &&
+    isNamedOperatorRoleEnforcementEnabled(cfg) &&
+    (!publicOriginUrl || !isLoopbackPairingOrigin(publicOriginUrl))
+  ) {
+    return publicOriginResult;
+  }
+  if (typeof opts.publicUrl === "string" && opts.publicUrl.trim()) {
+    const url = normalizeUrl(opts.publicUrl, scheme, opts.urlPathMode);
+    if (url) {
+      return { url, source: "plugins.entries.device-pair.config.publicUrl" };
+    }
+    return { error: "Configured publicUrl is invalid." };
+  }
   if (opts.publicOriginPreference === "prefer" && publicOriginResult) {
     return publicOriginResult;
   }
@@ -371,11 +386,12 @@ export async function resolvePairingGatewayUrl(
       }) ?? null,
     pickLanHost: () => advertisedLanHost,
   });
-  if (bindResult) {
-    return bindResult;
+  if (bindResult && "url" in bindResult) {
+    const url = normalizeUrl(bindResult.url, scheme, opts.urlPathMode);
+    return url ? { ...bindResult, url } : { error: "Resolved pairing URL is invalid." };
   }
 
-  return publicOriginResult ?? { error: PAIRING_GATEWAY_LOOPBACK_ERROR };
+  return bindResult ?? publicOriginResult ?? { error: PAIRING_GATEWAY_LOOPBACK_ERROR };
 }
 
 export function encodePairingSetupCode(payload: PairingSetupPayload): string {
@@ -491,12 +507,19 @@ export async function resolvePairingSetupFromConfig(
     return { ok: false, error: authLabel.error };
   }
   const explicitPublicUrl = normalizeOptionalString(options.publicUrl);
+  const requestedBootstrapProfile =
+    options.bootstrapProfile ?? FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE;
+  const automaticMobileSetup =
+    !explicitPublicUrl &&
+    !options.preferRemoteUrl &&
+    isMobilePairingSetupBootstrapProfile(requestedBootstrapProfile);
   const urlResult = await resolvePairingGatewayUrl(cfgForAuth, {
     env,
     publicUrl:
       explicitPublicUrl ??
       (options.preferRemoteUrl ? undefined : resolveConfiguredPairingPublicUrl(cfgForAuth)),
-    publicOriginPreference: options.publicOriginPreference,
+    publicOriginPreference:
+      options.publicOriginPreference ?? (automaticMobileSetup ? "mobile" : "fallback"),
     preferRemoteUrl: options.preferRemoteUrl,
     useLocalGateway: options.useLocalGateway,
     forceSecure: options.forceSecure,
@@ -522,8 +545,6 @@ export async function resolvePairingSetupFromConfig(
     return { ok: false, error: mobilePairingUrlError };
   }
 
-  const requestedBootstrapProfile =
-    options.bootstrapProfile ?? FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE;
   const accessDowngraded =
     deviceBootstrapProfilesEqual(
       requestedBootstrapProfile,

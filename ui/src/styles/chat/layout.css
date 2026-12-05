@@ -87,8 +87,92 @@ openclaw-pending-session-create {
   }
 }
 
+/* The composer frame must win even when the generic toast sheet loads later. */
+.chat-composer-neighbor-card,
+.chat-error.app-toast.chat-composer-neighbor-card {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  background: var(--chat-composer-surface, var(--popover));
+  color: var(--text);
+  box-shadow: none;
+}
+
+.chat-error.app-toast.chat-composer-neighbor-card {
+  --app-toast-row: 20px;
+  /* The dismiss is optional: it takes an implicit track, so the copy keeps
+     the full width when there is none. */
+  grid-template-columns: 18px minmax(0, 1fr);
+  grid-auto-columns: auto;
+  grid-auto-flow: column;
+  min-width: 0;
+  padding: 10px 10px 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 16%, transparent);
+
+  > .app-toast__icon {
+    width: 18px;
+    color: color-mix(in srgb, var(--danger) 80%, var(--text));
+  }
+
+  > .app-toast__icon svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .app-toast__content {
+    align-items: center;
+    column-gap: 16px;
+  }
+
+  .chat-error__actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0;
+  }
+
+  /* Reporting stays a quiet secondary link beside the recovery action. */
+  .report-issue-link {
+    color: var(--muted);
+  }
+
+  .report-issue-link:hover {
+    color: var(--text);
+  }
+}
+
+/* Recovery is a wash on the card surface in both error cards, never a darker
+   well or muted label that reads as disabled. */
+.chat-composer-neighbor-card .chat-error__refresh {
+  --btn-bg: var(--surface-hover);
+  color: var(--text);
+}
+
+/* A narrow composer puts the actions under the copy; the icon and dismiss
+   stay on the title line instead of centering on the taller card. */
+@container chat-composer (max-width: 480px) {
+  .chat-error.app-toast.chat-composer-neighbor-card {
+    align-items: start;
+
+    .app-toast__content {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .chat-error__actions {
+      grid-area: auto / 1;
+      flex-wrap: wrap;
+      justify-self: start;
+      margin-block-start: 8px;
+    }
+  }
+}
+
 /* Keep long discard labels below the message on phones. */
 @media (max-width: 560px) {
+  .chat-error .app-toast__content:has(> .chat-error__actions > .chat-error__discard) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .chat-error__actions:has(> .chat-error__discard) {
     grid-template-rows: none;
     grid-area: auto / 1 / auto / -1;
@@ -122,7 +206,8 @@ openclaw-pending-session-create {
 
 /* Preserve the received diagnostic as text beyond the bounded summary. */
 
-.chat-error__dismiss {
+.chat-error__dismiss,
+.chat-error.app-toast.chat-composer-neighbor-card > .app-toast__dismiss {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -139,7 +224,8 @@ openclaw-pending-session-create {
   transition: background var(--duration-fast) var(--ease-out);
 }
 
-.chat-error__dismiss:hover {
+.chat-error__dismiss:hover,
+.chat-error.app-toast.chat-composer-neighbor-card > .app-toast__dismiss:hover {
   background: color-mix(in srgb, currentColor 12%, transparent);
   color: var(--text-strong);
 }
@@ -149,7 +235,8 @@ openclaw-pending-session-create {
   box-shadow: var(--focus-ring);
 }
 
-.chat-error__dismiss svg {
+.chat-error__dismiss svg,
+.chat-error.app-toast.chat-composer-neighbor-card > .app-toast__dismiss svg {
   display: block;
   width: 15px;
   height: 15px;
@@ -232,19 +319,6 @@ openclaw-pending-session-create {
   color: MarkText;
 }
 
-.chat-workspace-conflict-notice,
-.chat-cloud-disk-space-notice {
-  flex: 0 0 auto;
-  margin: 12px 16px 0;
-  color: var(--text);
-}
-
-.chat-cloud-disk-space-notice {
-  display: grid;
-  gap: 8px;
-}
-
-.chat-cloud-disk-space-notice p,
 .chat-workspace-conflict-notice__content p,
 .chat-workspace-conflict-event p {
   margin: 0;
@@ -314,19 +388,13 @@ openclaw-pending-session-create {
 }
 
 .chat-composer-neighbor-card {
-  display: grid;
-  align-items: center;
-  gap: 10px;
   padding: 10px 12px;
-  background: var(--chat-composer-surface, var(--popover));
-  color: var(--text);
   grid-template-columns: 18px minmax(0, 1fr) auto;
   width: calc(100% - 36px);
   max-width: var(--chat-thread-max-width, 48rem);
   min-height: 52px;
   margin: 8px auto 0;
   border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-  box-shadow: none;
 }
 
 .chat-composer-neighbor-card__icon {
@@ -391,13 +459,9 @@ openclaw-pending-session-create {
   color: color-mix(in srgb, var(--danger) 80%, var(--text));
 }
 
-.chat-composer-neighbor-card.chat-cloud-disk-space-notice,
-.chat-composer-neighbor-card.chat-workspace-conflict-notice {
-  width: calc(100% - 36px);
-  max-width: var(--chat-thread-max-width, 48rem);
-  margin: 8px auto 0;
-  background: var(--chat-composer-surface, var(--popover));
-  box-shadow: none;
+.chat-cloud-disk-space-notice,
+.chat-workspace-conflict-notice {
+  flex: 0 0 auto;
   animation: none;
 }
 
@@ -652,6 +716,26 @@ openclaw-pending-session-create {
     /* Footer controls use a -4px block margin. Paint containment must clear
        that overhang plus the 2px focus outline and its 3px offset. */
     overflow-clip-margin: 10px;
+  }
+}
+
+/* A collapsed work summary keeps the normal message gap when the reply lives
+   in another virtual row. Keep its gutter avatar above the following row. */
+.chat-virtual-row:has(
+  > .chat-group--frame-fragment > .chat-group-messages > .chat-work-group:only-child:not(.is-open)
+) {
+  contain: layout style;
+  z-index: 1;
+
+  > .chat-group--frame-fragment {
+    position: relative;
+    margin-block-end: 2px;
+
+    > .chat-avatar,
+    > .chat-avatar-slot {
+      position: absolute;
+      align-self: start;
+    }
   }
 }
 
@@ -2712,35 +2796,17 @@ openclaw-chat-ci-details {
   }
 }
 @media (max-width: 560px) {
+  .agent-chat__input--chat.agent-chat__input--mobile-toolbar {
+    --chat-composer-primary-icon-size: var(--chat-mobile-row-icon-size);
+  }
+
   .agent-chat__input--chat .chat-mobile-primary-action {
-    margin-inline-start: var(--chat-mobile-row-action-gap);
-  }
-
-  .agent-chat__input--chat
-    .agent-chat__composer-actions
-    > .chat-talk-control:not(.chat-talk-control--active) {
-    display: none;
-  }
-
-  .agent-chat__input--chat :is(.chat-mobile-dictation-action, .chat-mobile-primary-action),
-  .agent-chat__input--chat .chat-mobile-primary-action > .chat-mobile-talk-action {
     display: inline-flex;
+    margin-inline-start: var(--chat-mobile-row-action-gap);
   }
 
   .agent-chat__input--chat .chat-desktop-primary-action:not(.chat-mobile-primary-action) {
     display: none;
-  }
-
-  .agent-chat__input--chat .chat-mobile-dictation-action .chat-talk-control {
-    flex-direction: row;
-  }
-
-  .agent-chat__input--chat .chat-send-btn--talk-mode {
-    width: var(--chat-composer-send-size);
-    min-width: var(--chat-composer-send-size);
-    height: var(--chat-composer-send-size);
-    background: var(--chat-send-bg);
-    color: var(--chat-send-foreground);
   }
 
   .agent-chat__input--chat .chat-mobile-primary-action .chat-send-btn {
@@ -2753,13 +2819,6 @@ openclaw-chat-ci-details {
     .agent-chat__composer-footer
     :is(.chat-controls__permission-icon svg, .chat-controls__permission-lock svg) {
     stroke-width: var(--chat-mobile-row-permission-stroke);
-  }
-
-  .agent-chat__input--chat
-    :is(.chat-send-btn--send, .chat-send-btn--stop, .chat-send-btn--talk-mode)
-    > svg {
-    width: var(--chat-mobile-row-icon-size);
-    height: var(--chat-mobile-row-icon-size);
   }
 
   /* Stop keeps its smaller target regardless of lazy composer stylesheet order. */
@@ -2777,25 +2836,6 @@ openclaw-chat-ci-details {
     color: inherit;
     fill: currentColor;
     stroke: none;
-  }
-
-  .agent-chat__input--chat .chat-mobile-dictation-action .chat-send-btn--voice > svg {
-    width: var(--chat-mobile-row-icon-size);
-    height: var(--chat-mobile-row-icon-size);
-    color: var(--muted);
-    opacity: var(--chat-mobile-row-mic-opacity);
-    stroke-width: var(--chat-mobile-row-mic-stroke);
-  }
-
-  .agent-chat__input--chat
-    .chat-mobile-dictation-action
-    .chat-send-btn--voice:not(:disabled, [aria-disabled="true"])
-    > svg {
-    color: inherit;
-  }
-
-  .agent-chat__input--chat .chat-mobile-dictation-action .chat-send-btn--voice {
-    padding: var(--chat-mobile-row-icon-padding);
   }
 }
 
@@ -3018,4 +3058,27 @@ openclaw-chat-ci-details {
 .chat-pane__chat-toggle[aria-pressed="true"] {
   color: var(--text);
   background: var(--bg-hover);
+}
+
+.chat-mobile-people__list,
+.chat-outputs__group,
+.chat-pr-mobile__group,
+.chat-sharing-options,
+.chat-sharing-mobile__group,
+:where(.session-automation-mobile__group) {
+  border-radius: var(--radius-lg);
+  background: var(--mobile-list-surface, color-mix(in srgb, var(--popover) 95%, var(--text) 5%));
+}
+
+/* These collections clip rows at the group corners instead of rounding each row. */
+.chat-outputs__group,
+.chat-pr-mobile__group,
+.chat-sharing-mobile__group,
+.session-automation-mobile__group {
+  overflow: hidden;
+}
+
+.chat-pr-mobile__group,
+.session-automation-mobile__group {
+  min-width: 0;
 }

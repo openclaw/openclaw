@@ -40,6 +40,7 @@ export type CodexAppServerThreadLifecycleBinding = CodexAppServerThreadBinding &
   preparedOpenClawBaseInstructions?: string;
   /** This attempt's preflight config/read snapshot; never persisted in the binding. */
   preparedEffectiveConfig?: CodexConfigReadResponse;
+  preparedToolResultMaxBytes?: number;
 };
 
 export type CodexThreadFinalConfigPatchDecision = (

@@ -84,6 +84,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 DELETE FROM cached_session_rosters;
                 DELETE FROM cached_transcripts;
                 DELETE FROM cached_agent_identities;
+                DELETE FROM cached_settings_accounts;
                 """)
                 return .commit
             }
@@ -103,6 +104,8 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         let hasSessionList = try Bool.fetchOne(db, sql: """
         SELECT EXISTS (SELECT 1 FROM cached_sessions)
             OR EXISTS (SELECT 1 FROM cached_agent_sessions)
+            OR EXISTS (SELECT 1 FROM cached_session_rosters WHERE sidebar_json IS NOT NULL)
+            OR EXISTS (SELECT 1 FROM cached_settings_accounts)
         """) ?? false
         let filename = Self.gatewayCacheFilename
         let bytes = try [filename, filename + "-wal", filename + "-shm"].reduce(into: Int64(0)) { total, name in
@@ -257,6 +260,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             try db.execute(
                 sql: "DELETE FROM cached_agent_identities WHERE gateway_id = ?",
                 arguments: [gatewayID])
+            try db.execute(sql: "DELETE FROM cached_settings_accounts WHERE gateway_id = ?", arguments: [gatewayID])
         }
         try self.removeLegacyGatewayDatabaseFiles(gatewayID: gatewayID)
         // secure_delete scrubs deleted cells; truncating both WALs removes
@@ -501,6 +505,7 @@ extension OpenClawClientDatabases {
         self.registerWatchMessageJournalMigration(&migrator)
         self.registerOutboxQueueModeMigration(&migrator)
         self.registerComposerDraftsMigration(&migrator)
+        self.registerOutboxReplyMigration(&migrator)
         try migrator.migrate(queue)
         return queue
     }
@@ -545,6 +550,15 @@ extension OpenClawClientDatabases {
                 id INTEGER NOT NULL PRIMARY KEY CHECK(id = 1),
                 format_version INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS cached_settings_accounts(
+                gateway_id TEXT PRIMARY KEY NOT NULL,
+                credential_binding TEXT NOT NULL,
+                profile_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                detail TEXT,
+                avatar_revision INTEGER,
+                avatar BLOB
+            );
             CREATE TABLE IF NOT EXISTS cached_sessions(
                 gateway_id TEXT NOT NULL,
                 session_key TEXT NOT NULL,
@@ -581,6 +595,20 @@ extension OpenClawClientDatabases {
                 VALUES (1, \(self.gatewayCacheFormatVersion));
             """)
             try self.ensureAgentSessionCacheSchema(db)
+            if try !db.columns(in: "cached_session_rosters").contains(where: { $0.name == "sidebar_json" }) {
+                try db.execute(sql: "ALTER TABLE cached_session_rosters ADD COLUMN sidebar_json TEXT")
+            }
+            // Older clients update last_used_at before replacing the rows. Invalidate their confirmation
+            // in the same transaction, including when they replace the roster with an empty list.
+            try db.execute(sql: """
+            CREATE TRIGGER IF NOT EXISTS invalidate_sidebar_roster_on_replace
+            AFTER UPDATE OF last_used_at ON cached_session_rosters
+            WHEN OLD.sidebar_json IS NOT NULL
+            BEGIN
+                UPDATE cached_session_rosters SET sidebar_json = NULL
+                WHERE gateway_id = NEW.gateway_id AND agent_id = NEW.agent_id;
+            END;
+            """)
         }
     }
 

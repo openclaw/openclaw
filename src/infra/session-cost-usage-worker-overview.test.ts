@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
 import {
@@ -190,5 +191,104 @@ it("folds committed quarter rows per report calendar without reading transcripts
       ).toMatchObject({ summaries: [{ totalTokens: 8 }] });
       expect((await probe.read()).some(({ kind }) => kind === "transcript")).toBe(true);
     });
+  });
+});
+
+it("sums usage.cost from report rows exactly like the stored quarter rows", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "usage-cost-rows";
+    const sessionsDir = state.sessionsDir(agentId);
+    await fs.mkdir(sessionsDir, { recursive: true });
+    const entry = (timestamp: string, tokens: number, model: string, cost?: number) =>
+      JSON.stringify(createUsageTranscriptEntry(tokens, { timestamp, cost, provider: "p", model }));
+    const files = {
+      // Crosses IST midnight (18:30Z) and carries usage without a known price.
+      night: [
+        entry("2026-09-18T18:14:00Z", 2, "a", 0.02),
+        entry("2026-09-18T18:40:00Z", 5, "b"),
+        entry("2026-09-19T01:00:00Z", 7, "b"),
+        // Without provider and model the entry has no model row.
+        JSON.stringify(createUsageTranscriptEntry(3, { timestamp: "2026-09-19T02:00:00Z" })),
+      ],
+      // Active inside the quarter the sub-quarter range edge splits.
+      edge: [
+        entry("2026-09-18T18:16:00Z", 11, "a", 0.11),
+        entry("2026-09-19T03:00:00Z", 13, "a", 0.13),
+      ],
+      // New York leaves DST at 06:00Z on 2026-11-01.
+      dst: [
+        entry("2026-11-01T05:50:00Z", 17, "a", 0.17),
+        entry("2026-11-01T06:05:00Z", 19, "a", 0.19),
+      ],
+    };
+    const sessionFiles = await Promise.all(
+      Object.entries(files).map(async ([name, lines]) => {
+        const file = path.join(sessionsDir, `${name}.jsonl`);
+        await fs.writeFile(file, lines.join("\n") + "\n");
+        return file;
+      }),
+    );
+    await refreshCostUsageCacheForAgent({ config: {}, agentId, sessionFiles });
+    const ranges = [
+      {
+        startMs: Date.parse("2026-09-18T00:00:00+05:30"),
+        endMs: Date.parse("2026-09-20T00:00:00+05:30") - 1,
+        dayBucket: { mode: "time-zone" as const, timeZone: "Asia/Kolkata" },
+      },
+      {
+        startMs: Date.parse("2026-09-18T18:17:00Z"),
+        endMs: Date.parse("2026-09-20T00:00:00Z") - 1,
+        dayBucket: { mode: "utc-offset" as const, utcOffsetMinutes: 0 },
+      },
+      {
+        startMs: Date.parse("2026-10-31T00:00:00-04:00"),
+        endMs: Date.parse("2026-11-03T00:00:00-05:00") - 1,
+        dayBucket: { mode: "time-zone" as const, timeZone: "America/New_York" },
+      },
+    ];
+    const summaries = () =>
+      Promise.all(
+        ranges.map(async (range) => {
+          const { updatedAt: _updatedAt, ...summary } = await loadCostUsageSummaryFromCache({
+            config: {},
+            agentId,
+            requestRefresh: false,
+            ...range,
+          });
+          return summary;
+        }),
+      );
+    const probe = await observeUsageWorkerReads(state.stateDir, sessionFiles);
+    let fromRows: Awaited<ReturnType<typeof summaries>> = [];
+    await probe.run(async () => {
+      fromRows = await summaries();
+    });
+    expect(fromRows.map((summary) => summary.totals.totalTokens)).toEqual([41, 28, 36]);
+    expect(fromRows[0]?.totals.missingCostByModel).toEqual({ "p/b": 2, "unknown/unknown": 1 });
+    // Report rows answer without stored quarter rows or rollup envelopes; only the source in
+    // the split edge quarter reads its rollup for the transcript replay.
+    const reads = await probe.read();
+    expect(reads.filter(({ kind }) => kind === "partitions")).toEqual([]);
+    const envelopeKeys = new Set(
+      reads.flatMap((read) => (read.kind === "cache-row" && read.valueBytes > 0 ? [read.key] : [])),
+    );
+    expect([...envelopeKeys]).toEqual([expect.stringMatching(/edge\.jsonl$/)]);
+    // Rows written by a build without stored facts fall back to the rollup envelope.
+    openOpenClawAgentDatabase({ agentId }).db.exec(
+      "UPDATE session_usage_sources SET rollup_facts = NULL",
+    );
+    await probe.clear();
+    await probe.run(async () => {
+      expect(await summaries()).toEqual(fromRows);
+    });
+    expect(
+      (await probe.read()).filter((read) => read.kind === "cache-row" && read.valueBytes > 0)
+        .length,
+    ).toBeGreaterThanOrEqual(9);
+    // The same store without report rows reads the stored quarter rows.
+    openOpenClawAgentDatabase({ agentId }).db.exec(`DROP TABLE session_usage_tools;
+      DROP TABLE session_usage_models; DROP TABLE session_usage_quarters;
+      DROP TABLE session_usage_sources;`);
+    expect(await summaries()).toEqual(fromRows);
   });
 });

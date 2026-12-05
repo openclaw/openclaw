@@ -33,7 +33,7 @@ beforeEach(() => {
 const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
 
 type KeyOptions = Partial<Parameters<typeof resolveNonInteractiveApiKey>[0]>;
-function resolveKey(options: KeyOptions = {}) {
+function resolveKey(options: KeyOptions) {
   return resolveNonInteractiveApiKey({
     provider: "custom-models-custom-local",
     cfg: {},

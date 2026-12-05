@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
+import { loadSessionEntryReadOnly } from "../../../../src/config/sessions/session-accessor.js";
 import { createTrackedProvider } from "../../../../src/gateway/test-helpers.tracked-provider.js";
 import { respondJson } from "../../../helpers/gateway-integration-fixtures.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
@@ -224,14 +225,30 @@ it(
           "the model routed project work into Home's own checkout",
         ).not.toBe(home);
         expect(action).toBe("sessions_spawn");
-        expect.assert(childTree.ownerId);
-        expect(await row(childTree.ownerId)).toMatchObject({
+        const childKey = childTree.ownerId;
+        expect.assert(childKey);
+        // Prompt preparation publishes the checkout ID before the final binding clears its intent.
+        await expect
+          .poll(
+            () => {
+              const child = loadSessionEntryReadOnly({
+                agentId: "qa",
+                sessionKey: childKey,
+                env: gateway.runtimeEnv,
+                projection: "list",
+              });
+              return child?.pendingWorktree ? undefined : child?.worktree?.id;
+            },
+            { timeout: 30_000 },
+          )
+          .toBe(childTree.id);
+        expect(await row(childKey)).toMatchObject({
           projectId,
           worktree: { id: childTree.id },
         });
         await expect(
           gateway.call("sessions.files.get", {
-            sessionKey: childTree.ownerId,
+            sessionKey: childKey,
             path: "project-marker.txt",
           }),
         ).resolves.toMatchObject({ root: childTree.path, file: { content: "Juniper checkout" } });

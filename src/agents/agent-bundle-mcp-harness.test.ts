@@ -165,12 +165,12 @@ it("projects shared owner sign-in through the CLI harness with the same direct-c
   const options = {
     cfg,
     policyContext: { senderIsOwner: true, chatType: "direct" },
-    isTurnTainted: () => false,
   };
   const owner = await staticTools(sessionId, options);
   expect(toolNames(owner.tools)).toEqual(["linear__connect"]);
   expect(await owner.tools[0]!.execute("connect", {})).toMatchObject({
-    content: [{ type: "text", text: expect.stringContaining("https://linear.example/authorize") }],
+    content: [{ type: "text", text: expect.stringContaining("sign-in button for linear") }],
+    details: { mcpConnect: { authorizationUrl: "https://linear.example/authorize" } },
   });
   await owner.dispose();
   const group = await staticTools(sessionId, {

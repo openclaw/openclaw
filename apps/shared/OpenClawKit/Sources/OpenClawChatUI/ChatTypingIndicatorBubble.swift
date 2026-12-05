@@ -3,7 +3,7 @@ import SwiftUI
 @MainActor
 struct ChatTypingIndicatorBubble: View {
     @Environment(\.openClawAssistantRunContent) private var isRunContent
-    private var column = ChatTranscriptIconColumn()
+    private(set) var column = ChatTranscriptIconColumn()
     let showsAssistantAvatar: Bool
     #if os(iOS)
     /// The run's phase, or “Thinking” after output that is not answer text; nil shows the claw alone.

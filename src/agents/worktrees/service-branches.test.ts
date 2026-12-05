@@ -22,7 +22,7 @@ import {
   createWorktreeCapacityStatfs,
   useInProcessWorktreeCapacityTransport,
 } from "./capacity.test-support.js";
-import { git } from "./git-fixture.test-support.js";
+import { createWorktreeBranchGitFixture, git } from "./git-fixture.test-support.js";
 import { ManagedWorktreeService } from "./service.js";
 
 const execFileAsync = promisify(execFile);
@@ -31,21 +31,9 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 describe("ManagedWorktreeService branch discovery", () => {
   let root: string;
   let repo: string;
+  let createRemote: (mainCommit?: string) => Promise<string>;
+  let createChildCommit: (tree?: string, message?: string) => Promise<string>;
   let service: ManagedWorktreeService;
-
-  async function createRemote(mainCommit?: string) {
-    const remote = path.join(root, "remote.git");
-    await git(root, "clone", "--bare", repo, remote);
-    if (mainCommit) {
-      await git(remote, "update-ref", "refs/heads/main", mainCommit);
-    }
-    await git(repo, "remote", "add", "origin", remote);
-    return remote;
-  }
-
-  async function createChildCommit(tree = "HEAD^{tree}", message = "remote update") {
-    return await git(repo, "commit-tree", tree, "-p", "HEAD", "-m", message);
-  }
 
   beforeEach(async () => {
     root = tempDirs.make("openclaw-worktree-branches-", await fs.realpath(os.tmpdir()));
@@ -53,16 +41,7 @@ describe("ManagedWorktreeService branch discovery", () => {
     vi.stubEnv("GIT_CONFIG_PARAMETERS", undefined);
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(root, "global.gitconfig"));
-    const template = path.join(root, "git-template");
-    repo = path.join(root, "repo");
-    await fs.mkdir(path.join(template, "hooks"), { recursive: true });
-    await fs.mkdir(repo);
-    await git(repo, "init", "-b", "main", `--template=${template}`);
-    await git(repo, "config", "user.name", "OpenClaw Test");
-    await git(repo, "config", "user.email", "openclaw-test@example.invalid");
-    await fs.writeFile(path.join(repo, "README.md"), "base\n");
-    await git(repo, "add", "README.md");
-    await git(repo, "commit", "-m", "initial");
+    ({ repo, createRemote, createChildCommit } = await createWorktreeBranchGitFixture(root));
     setRuntimeConfigSnapshot({});
     service = new ManagedWorktreeService({
       env: { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") },

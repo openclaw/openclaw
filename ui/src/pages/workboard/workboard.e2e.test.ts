@@ -121,6 +121,64 @@ async function clickCardAction(cardLocator: Locator, name: string) {
 }
 
 suite.define(() => {
+  it.each(["success", "failure"] as const)(
+    "keeps a new card draft through dispatch %s",
+    async (outcome) => {
+      const dispatch = "workboard.cards.dispatch";
+      const create = "workboard.cards.create";
+      const title = "Write the rollout checklist";
+      const status = outcome === "success" ? "todo" : "backlog";
+      const boards = [makeBoard("release", { name: "Release planning", total: 1, active: 1 })];
+      const metadata = { automation: { boardId: "release" } };
+      const cards = [card({ id: "copy", title: "Review release notes", metadata })];
+      await withPage(async (page) => {
+        const gateway = await installWorkboard(page, cards, {
+          methodResponses: {
+            "workboard.boards.list": { boards },
+            "workboard.cards.list": cardsListResponse(cards, boards),
+            [create]: { card: card({ id: "checklist", title, metadata, status }) },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "workboard/release");
+        await cardInColumn(page, "Todo", "Review release notes").waitFor();
+        await gateway.deferNext(dispatch);
+        const start = button(page, "Start agents");
+        await start.click();
+        await gateway.waitForRequest(dispatch);
+        expect(await start.isDisabled()).toBe(true);
+        await start.click({ force: true });
+        const header = button(page, "New card");
+        const column = page
+          .getByRole("button", { name: "New card in Backlog", exact: true })
+          .first();
+        expect(await header.isEnabled()).toBe(true);
+        expect(await column.isEnabled()).toBe(true);
+        await (outcome === "success" ? header : column).click();
+        const form = page.locator(".workboard-draft");
+        const input = form.getByRole("textbox", { name: "Title" });
+        const save = button(form, "Create");
+        await input.fill(title);
+        await input.press("Enter");
+        expect(await save.isDisabled()).toBe(true);
+        expect(await gateway.getRequests(create)).toHaveLength(0);
+        expect(await gateway.getRequests(dispatch)).toHaveLength(1);
+        if (outcome === "success") {
+          await gateway.resolveDeferred(dispatch, { started: [] });
+        } else {
+          await gateway.rejectDeferred(dispatch, { message: "Dispatch unavailable" });
+        }
+        await expect.poll(() => save.isEnabled()).toBe(true);
+        expect(await input.inputValue()).toBe(title);
+        expect(await gateway.getRequests(create)).toHaveLength(0);
+        await save.click();
+        await cardInColumn(page, status, title).waitFor();
+        expect(await gateway.getRequests(create)).toMatchObject([
+          { params: { boardId: "release", title, status } },
+        ]);
+      });
+    },
+  );
+
   it("defers card refresh during edits while keeping catalog metadata live", async () => {
     const runningCard = card({
       id: "card-1",

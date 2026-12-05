@@ -1050,9 +1050,15 @@ it("serves configured avatar metadata without waiting for workspace identity", a
   }
 });
 
+const SANDBOX_CSP =
+  "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; sandbox";
+
 it("preserves authenticated avatar HEAD metadata under a base path", async () => {
   const tmp = testTempDirs.make("openclaw-avatar-head-");
-  const body = Buffer.from("avatar 東京 avatar.svg\n", "utf8");
+  const body = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="3"/></svg>',
+    "utf8",
+  );
   await fs.writeFile(path.join(tmp, "avatar.svg"), body);
   const params = {
     url: "/openclaw/avatar/main",
@@ -1062,14 +1068,94 @@ it("preserves authenticated avatar HEAD metadata under a base path", async () =>
   };
   const head = await runAvatarRequest({ ...params, method: "HEAD" });
   expectStatus(head);
-  const headers = { "Content-Type": "image/svg+xml", "Cache-Control": "no-cache" };
-  expect(head.headers).toMatchObject({ ...headers, "Content-Length": String(body.byteLength) });
+  expect(head.headers).toMatchObject({
+    "content-type": "image/svg+xml",
+    "cache-control": "no-cache",
+    "content-security-policy": SANDBOX_CSP,
+    "x-content-type-options": "nosniff",
+    "content-length": String(body.byteLength),
+  });
   expect(head.end).toHaveBeenCalledWith();
   const get = await runAvatarRequest(params);
   expect(get.res.statusCode).toBe(200);
   expect(get.end).toHaveBeenCalledWith(body);
-  expect(get.headers).toMatchObject(headers);
-  expect(get.setHeader).not.toHaveBeenCalledWith("Content-Length", expect.anything());
+  expect(get.headers).toMatchObject({
+    "content-type": "image/svg+xml",
+    "cache-control": "no-cache",
+    "content-security-policy": SANDBOX_CSP,
+    "x-content-type-options": "nosniff",
+    "content-disposition": 'attachment; filename="avatar"',
+  });
+});
+
+it.each([
+  ["script element", '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'],
+  [
+    "external script href",
+    '<svg xmlns="http://www.w3.org/2000/svg"><script href="/__openclaw__/assistant-media?source=/w/p.js"/></svg>',
+  ],
+  ["foreignObject", '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject/></svg>'],
+  ["non-SVG bytes", "<html><script>alert(1)</script></html>"],
+])(
+  "does not serve an agent-written avatar SVG with %s as an active document",
+  async (_name, svg) => {
+    const tmp = testTempDirs.make("openclaw-avatar-active-svg-");
+    await fs.writeFile(path.join(tmp, "x.svg"), svg);
+    await fs.writeFile(path.join(tmp, "IDENTITY.md"), "- Avatar: x.svg\n");
+    const response = await runAvatarRequest({
+      url: "/avatar/main",
+      config: { agents: { entries: { main: { workspace: tmp } } } },
+      ...authenticated,
+    });
+    expectNotFoundResponse(response);
+    expect(response.end).not.toHaveBeenCalledWith(Buffer.from(svg));
+  },
+);
+
+it("keeps the trusted-proxy avatar navigation from loading an agent-written SVG as a document", async () => {
+  const tmp = testTempDirs.make("openclaw-avatar-trusted-proxy-");
+  const active =
+    '<svg xmlns="http://www.w3.org/2000/svg"><script href="/__openclaw__/assistant-media?source=p.js"/></svg>';
+  const passive = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>';
+  await fs.writeFile(path.join(tmp, "x.svg"), active);
+  await fs.writeFile(path.join(tmp, "ok.svg"), passive);
+  const ambient = trustedProxyRequest({ "x-openclaw-scopes": "operator.sessions.write" });
+  const config = (avatar: string) => createAvatarConfig(tmp, avatar);
+
+  expectNotFoundResponse(
+    await runAvatarRequest({ url: "/avatar/main", ...ambient, config: config("x.svg") }),
+  );
+
+  const accepted = await runAvatarRequest({
+    url: "/avatar/main",
+    ...ambient,
+    config: config("ok.svg"),
+  });
+  expectStatus(accepted);
+  expect(accepted.headers).toMatchObject({
+    "content-type": "image/svg+xml",
+    "content-security-policy": SANDBOX_CSP,
+    "content-disposition": 'attachment; filename="avatar"',
+  });
+  expect(accepted.end).toHaveBeenCalledWith(Buffer.from(passive));
+});
+
+it("serves raster workspace avatars as sandboxed attachments", async () => {
+  const tmp = testTempDirs.make("openclaw-avatar-raster-");
+  await fs.writeFile(path.join(tmp, "avatar.png"), REAL_PNG);
+  const response = await runAvatarRequest({
+    url: "/avatar/main",
+    config: createAvatarConfig(tmp, "avatar.png"),
+    ...authenticated,
+  });
+  expectStatus(response);
+  expect(response.headers).toMatchObject({
+    "content-type": "image/png",
+    "content-security-policy": SANDBOX_CSP,
+    "x-content-type-options": "nosniff",
+    "cross-origin-resource-policy": "same-origin",
+  });
+  expect(response.end).toHaveBeenCalledWith(REAL_PNG);
 });
 
 it("does not expose avatar HEAD representation length before authentication", async () => {
@@ -1256,4 +1342,3 @@ it.each(["absolute", "symlink"])("rejects %s escapes under basePath routes", asy
   }
   expectNotFoundResponse(await runControlUiRequest(root, route, { basePath: "/openclaw" }));
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -23,13 +23,18 @@ import {
   resolveRunModelFallbacksOverride,
   resolveSessionAgentIds,
 } from "../agent-scope.js";
+import { CLI_AUTH_EPOCH_VERSION, resolveCliAuthEpoch } from "../cli-auth-epoch.js";
 import { resolveCliBackendConfig } from "../cli-backends.js";
 import {
   CliExecutionAuthProfileError,
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
 } from "../cli-execution-auth.js";
-import { buildCliSessionForkRunParams } from "../cli-session-store.js";
+import {
+  buildCliSessionForkRunParams,
+  persistCliCompactionCheckpoint,
+} from "../cli-session-store.js";
+import { resolveCliSessionAuthMismatch } from "../cli-session.js";
 import type { CompactionSummaryRefusalMode } from "../compaction-summary-refusal.js";
 import { DEFAULT_PROVIDER } from "../defaults.js";
 import { coerceToFailoverError, hasModelFallbackStop } from "../failover-error.js";
@@ -109,9 +114,15 @@ export async function compactNativeCliSession(params: {
   // The session pin names the model provider's credential (for example the auto-selected
   // "anthropic:default" API key). Reply turns convert it for the CLI child; compaction must too,
   // or the native session is compacted on the metered key instead of the backend's own login.
+  const config = params.compactParams.config ?? {};
+  const agentDir = params.compactParams.agentDir ?? resolveAgentDir(config, sessionAgentId);
+  const claudeBinding = backend.id === "claude-cli" ? cliSessionBinding : undefined;
+  const explicitClaudePin =
+    claudeBinding && params.compactParams.authProfileIdSource !== "auto"
+      ? params.compactParams.authProfileId
+      : undefined;
   let forwardedAuthProfileId = cliSessionBinding?.authProfileId;
-  if (!forwardedAuthProfileId && params.compactParams.authProfileId) {
-    const config = params.compactParams.config ?? {};
+  if ((!forwardedAuthProfileId || explicitClaudePin) && params.compactParams.authProfileId) {
     if (
       cliBackendAcceptsAuthProfileForwarding({
         provider: runtime,
@@ -124,7 +135,7 @@ export async function compactNativeCliSession(params: {
           cliExecutionProvider: runtime,
           authProfileProvider: params.compactParams.provider ?? DEFAULT_PROVIDER,
           config,
-          agentDir: params.compactParams.agentDir ?? resolveAgentDir(config, sessionAgentId),
+          agentDir,
           selected: {
             authProfileId: params.compactParams.authProfileId,
             authProfileIdSource: params.compactParams.authProfileIdSource,
@@ -147,6 +158,28 @@ export async function compactNativeCliSession(params: {
       }
     } else {
       forwardedAuthProfileId = params.compactParams.authProfileId;
+    }
+  }
+  // The successor ID can be durable before settlement replaces the parent's account.
+  if (claudeBinding && (claudeBinding.forkNextResume || explicitClaudePin)) {
+    const authEpoch = await resolveCliAuthEpoch({
+      provider: runtime,
+      agentDir,
+      authProfileId: forwardedAuthProfileId,
+    });
+    if (
+      resolveCliSessionAuthMismatch({
+        binding: claudeBinding,
+        authProfileId: forwardedAuthProfileId,
+        authEpoch,
+        authEpochVersion: CLI_AUTH_EPOCH_VERSION,
+      })
+    ) {
+      return buildCompactionFailureResult(
+        claudeBinding.forkNextResume
+          ? "This fork uses a different Claude account from its parent. Send a message in this fork first, then run /compact again."
+          : "This Claude session belongs to a different account. Send a message with the selected account first, then run /compact again.",
+      );
     }
   }
   // Native compaction is session maintenance: any member who may send can trigger it, and the
@@ -228,6 +261,20 @@ export async function compactNativeCliSession(params: {
         abortSignal: params.compactParams.abortSignal,
       });
       compactedMeta = result.meta.agentMeta;
+      if (compactedMeta?.compactionCount === 0) {
+        return; // The transcript was not rewritten; its checkpoint is still current.
+      }
+      if (entry && target?.storePath && target.sessionKey && compactedMeta?.cliSessionBinding) {
+        await persistCliCompactionCheckpoint({
+          agentId: sessionAgentId,
+          provider: runtime,
+          storePath: target.storePath,
+          sessionKey: target.sessionKey,
+          expectedSession: entry,
+          binding: compactedMeta.cliSessionBinding,
+          assertCommitAllowed: () => params.compactParams.abortSignal?.throwIfAborted(),
+        });
+      }
     };
     await (params.runControlOperation
       ? params.runControlOperation(runControlOperation)
@@ -242,6 +289,9 @@ export async function compactNativeCliSession(params: {
     );
   } finally {
     preparedRunAdmission.close();
+  }
+  if (compactedMeta?.compactionCount === 0) {
+    return { ok: true, compacted: false, reason: compactedMeta.compactionSkipReason };
   }
   // Sizes come from the backend's own compaction record, when it reports one.
   const tokensBefore = compactedMeta?.compactionTokensBefore;

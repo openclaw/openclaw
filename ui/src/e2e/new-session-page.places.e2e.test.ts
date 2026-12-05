@@ -84,9 +84,17 @@ suite.define(() => {
               }),
             ),
           ).toBe(true);
-          const title = (await identity.first().boundingBox())!;
-          const hint = (await identity.last().boundingBox())!;
-          const icon = (await row.locator(".session-menu__icon").boundingBox())!;
+          const { title, hint, icon } = await row.evaluate((element) => {
+            const box = (selector: string) => {
+              const { x, y, height } = element.querySelector(selector)!.getClientRects()[0]!;
+              return { x, y, height };
+            };
+            return {
+              title: box(".session-menu__text"),
+              hint: box(".session-menu__sub"),
+              icon: box(".session-menu__icon"),
+            };
+          });
           expect(Math.abs(icon.y + icon.height / 2 - title.y - title.height / 2)).toBeLessThan(1);
           expect(hint.x).toBeCloseTo(title.x, 0);
           expect(hint.y).toBeGreaterThanOrEqual(title.y + title.height - 1);

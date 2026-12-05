@@ -36,6 +36,7 @@ type EnglishCatalog = TranslationMap & {
   mcpApp: TranslationMap;
   linkReader: TranslationMap;
   openclawId: TranslationMap;
+  accessPage: TranslationMap;
   agentTools: TranslationMap;
   githubPublication: TranslationMap & Record<"newAction" | "capacity", string>;
   githubConnections: TranslationMap & Record<"title" | "mine" | "system", string>;
@@ -92,11 +93,7 @@ type EnglishCatalog = TranslationMap & {
       toolCards: TranslationMap & Record<"activity" | "review" | "verbs", TranslationMap>;
       systemNotice: TranslationMap &
         Record<
-          | "guardian"
-          | "automationRecovery"
-          | "gatewayRestarted"
-          | "cliHarnessContext"
-          | "claudeCliTaskNotification",
+          "guardian" | "automationRecovery" | "gatewayRestarted" | "claudeCliTaskNotification",
           TranslationMap
         >;
       mermaid: TranslationMap;
@@ -456,7 +453,6 @@ const startupEnglish = {
     authAge: "Auth age",
     credential: "Credential",
     audience: "Audience",
-    publicKey: "Public Key",
     probeOk: "Connection check passed",
     probeFailed: "Connection check failed",
     multiSelect: {
@@ -476,11 +472,7 @@ const startupEnglish = {
     pickerNoMatches: "No matches",
     save: "Save",
     saving: "Saving…",
-    saveAndPublish: "Save & Publish",
     importing: "Importing…",
-    importFromRelays: "Import from Relays",
-    showAdvanced: "Show Advanced",
-    hideAdvanced: "Hide Advanced",
     unsavedChanges: "You have unsaved changes",
     working: "Working",
     showQr: "Show QR",
@@ -505,7 +497,6 @@ const startupEnglish = {
     openInControlUi: "Open links in the built-in browser",
   },
   filePreview: {
-    bundle: {},
     label: "Support files",
   },
   mcpApp: {},
@@ -813,6 +804,8 @@ const startupEnglish = {
     default: "Default",
     setDefault: {},
     ...agentEn.pinning,
+    unavailableTarget: {},
+    openSettings: {},
     selectTitle: {},
     selectSubtitle: {},
     tabs: {},
@@ -822,13 +815,9 @@ const startupEnglish = {
       selectedSkills: "{count} selected",
       allSkills: "All skills",
       modelSelection: {},
-      primaryModel: {},
-      primaryModelDefault: {},
       notSet: {},
       inheritDefault: {},
       inheritDefaultModel: {},
-      inheritDefaultThinking: {},
-      fallbacks: {},
       addFallback: {},
     },
     toolCatalog: {},
@@ -1027,6 +1016,7 @@ const startupEnglish = {
     portals: "Portals",
     approvals: "Approvals",
     roles: "Roles",
+    access: "Remote access",
     workboard: "Workboard",
     worktrees: "Worktrees",
     projects: "Projects",
@@ -1038,7 +1028,7 @@ const startupEnglish = {
     cron: "Automations",
     skills: "Skills",
     plugins: "Plugins",
-    customize: "Customize",
+    clawhub: "ClawHub",
     skillWorkshop: "Skill workshop",
     devices: "Devices",
     templates: "Templates",
@@ -1081,7 +1071,6 @@ const startupEnglish = {
     missingAuth: "No account is available for this model. Add one in Models.",
     commandHint: "Try /models or /help.",
     heading: {},
-    intro: {},
     required: {
       title: "No model set up",
       body: "Choose an account or set up a local model to send messages.",
@@ -1104,7 +1093,6 @@ const startupEnglish = {
       retry: {},
       testingButton: {},
     },
-    nativeDiscovery: {},
     nativeModels: {},
     empty: {},
     signIn: {},
@@ -1230,6 +1218,7 @@ const startupEnglish = {
       loadFailed: "Could not open details. Try again, or open this person’s Activity page.",
       ariaLabel: "Activity for {name}",
       person: "Person",
+      guest: "Guest",
       idleFor: "Idle for",
       localTime: "{time} local time",
       viewingNow: "Viewing now",
@@ -1399,9 +1388,9 @@ const startupEnglish = {
       copyCommandAria: "Copy command: {command}",
     },
   },
-  // The Inbox loader renders before its diagnostics catalog loads.
+  // The Notifications loader renders before its diagnostics catalog loads.
   attention: {
-    issues: "Inbox",
+    issues: "Notifications",
   },
   standingGrants: {},
   approvalHistory: {},
@@ -1440,7 +1429,6 @@ const startupEnglish = {
     cacheStatus: {},
     empty: {},
     daily: {},
-    costWindows: {},
     breakdown: {
       output: "Output",
       input: "Input",
@@ -1713,7 +1701,6 @@ const startupEnglish = {
       guardian: {},
       automationRecovery: {},
       gatewayRestarted: {},
-      cliHarnessContext: {},
       claudeCliTaskNotification: {},
     },
     skillLearned: {},
@@ -1738,6 +1725,7 @@ const startupEnglish = {
       panePosition: "Column {column}, row {row} ({pane})",
       dropSplit: "Split",
       dropOpenHere: "Open here",
+      dropReference: "Add to message",
     },
     sidebar: {
       mySessions: "My sessions",
@@ -1961,6 +1949,8 @@ const startupEnglish = {
   },
 
   openclawId: {},
+
+  accessPage: {},
 } satisfies TranslationMap;
 
 export const en: typeof startupEnglish & EnglishCatalog = startupEnglish;

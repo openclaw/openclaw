@@ -134,7 +134,46 @@ it("preserves recovery for absent repositories and resumes cleanup when they ret
   expect(getRegistryWorktree(env, record!.id)).toEqual(retained);
 });
 
+it("defers idle checkouts until their repository returns", async () => {
+  const { fingerprint } = await resolveRepository(repo);
+  const records = await fixtures(["offline-one", "offline-two"], {
+    ownerKind: "session",
+    repoFingerprint: fingerprint,
+  });
+  const retained = records.map((record) => getRegistryWorktree(env, record.id));
+  const readCheckoutFiles = () =>
+    Promise.all(records.map((record) => fs.readFile(path.join(record.path, "README.md"))));
+  const originalFiles = await readCheckoutFiles();
+  const { output, run } = cli();
+  const unavailable = `${repo}-unavailable`;
+  await fs.rename(repo, unavailable);
+  try {
+    const code = await run();
+    const result = output.mock.lastCall?.[0];
+    expect(result, JSON.stringify(result)).toMatchObject({
+      outcome: "deferred",
+      failedCount: 0,
+      orphansRetired: 0,
+      protectedCount: records.length,
+      removed: [],
+      protectionReasons: { "repository root is missing": records.length },
+    });
+    expect(code).toBe(0);
+    expect(records.map((record) => getRegistryWorktree(env, record.id))).toEqual(retained);
+    expect(await readCheckoutFiles()).toEqual(originalFiles);
+  } finally {
+    await fs.rename(unavailable, repo);
+  }
+  expect(await run()).toBe(0);
+  expect(output.mock.lastCall?.[0]).toMatchObject({
+    outcome: "completed",
+    failedCount: 0,
+    removed: expect.arrayContaining(records.map((record) => record.id)),
+  });
+});
+
 it("reports Git errors when the recorded repository directory still exists", async () => {
+  const [idle] = await fixtures(["invalid-idle-repository"], { ownerKind: "session" });
   const [record] = await fixtures(["invalid-repository"], { now, ownerKind: "manual" });
   await new ManagedWorktreeService({ env }).remove({ id: record!.id, reason: "archive" });
   const retained = getRegistryWorktree(env, record!.id)!;
@@ -148,6 +187,7 @@ it("reports Git errors when the recorded repository directory still exists", asy
     expect(output.mock.lastCall?.[0]).toMatchObject({
       outcome: "partial",
       issues: expect.arrayContaining([
+        expect.objectContaining({ id: idle!.id, stage: "idle", outcome: "failed" }),
         expect.objectContaining({ stage: "orphans", outcome: "failed" }),
         expect.objectContaining({ stage: "git-maintenance", outcome: "failed" }),
       ]),

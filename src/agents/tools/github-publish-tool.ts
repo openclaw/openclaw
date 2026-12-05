@@ -44,6 +44,7 @@ import {
 import {
   describeGitHubPublishTool,
   githubActionGuidance,
+  guidedPrReadResult,
   guidedResult,
 } from "./github-publish-guidance.js";
 import { callAgentToolGatewayRequest, callInProcessGatewayTool } from "./in-process-gateway.js";
@@ -221,10 +222,6 @@ export function createGitHubPublishTool(
   const tool: AnyAgentTool = {
     label: options.observationOnly ? "GitHub Publication Readiness" : "GitHub Publish",
     name: githubPublishToolDefinition.name,
-    getExecutionTimeoutMs: (args) =>
-      isRecord(args) && args.action === "create_comment"
-        ? GITHUB_PUBLISH_TOOL_TIMEOUT_MS
-        : undefined,
     // An unbound sandboxed preparation yields this turn. Like sessions_yield, it runs only as a
     // direct call: a Code Mode exec cannot carry a turn handoff. On-demand keeps every call
     // direct without sending this definition before the session first uses it.
@@ -608,24 +605,22 @@ export function createGitHubPublishTool(
             "edit accepts the current session PR or a verified PR URL, with metadata fields only.",
           );
         }
-        return guidedResult(
-          input.title === undefined && input.body === undefined
-            ? githubActionGuidance.editRead
-            : githubActionGuidance.edit,
-          await callGateway<SessionGitHubActionResult>("sessions.github.action", {
-            sessionKey: caller.sessionKey,
-            action: "edit",
-            ...(input.pullRequestUrl !== undefined ? { pullRequestUrl: input.pullRequestUrl } : {}),
-            ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
-            ...(input.expectedHeadCommit !== undefined
-              ? { expectedHeadCommit: input.expectedHeadCommit }
-              : {}),
-            ...(input.title !== undefined ? { title: input.title } : {}),
-            ...(input.body !== undefined ? { body: input.body } : {}),
-            ...(input.expectedTitle !== undefined ? { expectedTitle: input.expectedTitle } : {}),
-            ...(input.expectedBody !== undefined ? { expectedBody: input.expectedBody } : {}),
-          }),
-        );
+        const result = await callGateway<SessionGitHubActionResult>("sessions.github.action", {
+          sessionKey: caller.sessionKey,
+          action: "edit",
+          ...(input.pullRequestUrl !== undefined ? { pullRequestUrl: input.pullRequestUrl } : {}),
+          ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
+          ...(input.expectedHeadCommit !== undefined
+            ? { expectedHeadCommit: input.expectedHeadCommit }
+            : {}),
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.body !== undefined ? { body: input.body } : {}),
+          ...(input.expectedTitle !== undefined ? { expectedTitle: input.expectedTitle } : {}),
+          ...(input.expectedBody !== undefined ? { expectedBody: input.expectedBody } : {}),
+        });
+        return input.title === undefined && input.body === undefined
+          ? guidedPrReadResult("editRead", input, result)
+          : guidedResult(githubActionGuidance.edit, result);
       }
       if (input.expectedTitle !== undefined || input.expectedBody !== undefined) {
         throw new Error("Use action edit for PR metadata preconditions; publish changes source.");
@@ -660,22 +655,26 @@ export function createGitHubPublishTool(
         );
       }
       if (action !== "publish") {
+        const result = await callGateway<SessionGitHubActionResult>("sessions.github.action", {
+          sessionKey: caller.sessionKey,
+          action,
+          ...(input.pullRequestUrl !== undefined ? { pullRequestUrl: input.pullRequestUrl } : {}),
+          ...(input.publishingSessionKey
+            ? { publishingSessionKey: input.publishingSessionKey }
+            : {}),
+          ...(input.requestId ? { requestId: input.requestId } : {}),
+          ...(input.expectedHeadCommit ? { expectedHeadCommit: input.expectedHeadCommit } : {}),
+          ...(input.mergeMethod ? { mergeMethod: input.mergeMethod } : {}),
+          ...(input.assignee !== undefined ? { assignee: input.assignee } : {}),
+        });
+        if (action === "inspect") {
+          return guidedPrReadResult("inspect", input, result);
+        }
         return guidedResult(
-          action === "ready" || action === "inspect" || action === "merge" || action === "close"
+          action === "ready" || action === "merge" || action === "close"
             ? githubActionGuidance[action]
             : undefined,
-          await callGateway<SessionGitHubActionResult>("sessions.github.action", {
-            sessionKey: caller.sessionKey,
-            action,
-            ...(input.pullRequestUrl !== undefined ? { pullRequestUrl: input.pullRequestUrl } : {}),
-            ...(input.publishingSessionKey
-              ? { publishingSessionKey: input.publishingSessionKey }
-              : {}),
-            ...(input.requestId ? { requestId: input.requestId } : {}),
-            ...(input.expectedHeadCommit ? { expectedHeadCommit: input.expectedHeadCommit } : {}),
-            ...(input.mergeMethod ? { mergeMethod: input.mergeMethod } : {}),
-            ...(input.assignee !== undefined ? { assignee: input.assignee } : {}),
-          }),
+          result,
         );
       }
       if (!publicationAvailable) {

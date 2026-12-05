@@ -43,7 +43,7 @@ export function registerAlreadyCurrentUpdateTests() {
       {
         name: "a timestamp-only rewrite without requesting a restart",
         result: pluginResult({
-          changed: true,
+          changed: false,
           reloadTargets: collectPluginReloadTargets(
             { example: { source: "git", gitCommit: "a", resolvedAt: "2026-11-28" } },
             { example: { source: "git", gitCommit: "a", resolvedAt: "2026-11-29" } },
@@ -73,6 +73,13 @@ export function registerAlreadyCurrentUpdateTests() {
         detail: undefined,
         exitCode: 0,
       },
+      ...["an OpenClaw peer-link repair", "a stale npm-over-bundled removal"].map((name) => ({
+        name,
+        result: pluginResult({ changed: true, reloadTargets: [] }),
+        changed: true,
+        detail: undefined,
+        exitCode: 0,
+      })),
       {
         // The existing updater's warning result is a note, not a failed step.
         name: "a warning note",
@@ -94,7 +101,7 @@ export function registerAlreadyCurrentUpdateTests() {
         name: "a required plugin failure without replacing the current core",
         result: pluginResult({ status: "error", reason: "fixture plugin update failed" }),
         changed: false,
-        detail: "fixture plugin update failed\nRun `openclaw plugins update --all` to retry.",
+        detail: "fixture plugin update failed",
         exitCode: 0,
       },
       {
@@ -102,7 +109,7 @@ export function registerAlreadyCurrentUpdateTests() {
         result: pluginResult({ status: "error" }),
         changed: false,
         detail:
-          "OpenClaw refused shared state schema mutation because another Gateway owns that state directory.\nRun `openclaw plugins update --all` to retry.",
+          "OpenClaw refused shared state schema mutation because another Gateway owns that state directory.",
         exitCode: 1,
       },
     ])("still maintains plugins with the serving code and records $name", async (expected) => {
@@ -156,6 +163,12 @@ export function registerAlreadyCurrentUpdateTests() {
         const plugins = record?.steps.find(({ step }) => step === "plugins");
         expect(plugins?.status).toBe(expected.result.status === "error" ? "failed" : "completed");
         expect(plugins?.detail).toBe(expected.detail);
+        if (expected.result.status === "error") {
+          expect(record?.origin.nextAction).toBe("openclaw plugins update --all");
+          expect(plugins?.failureFacts).toContainEqual(
+            expect.objectContaining({ message: "Run `openclaw plugins update --all` to retry." }),
+          );
+        }
       } finally {
         await closeOpenClawStateDatabaseAsync();
         closeOpenClawStateDatabaseForTest();

@@ -49,10 +49,12 @@ describe("Cloud environments", () => {
     async (mode) => {
       const pending = createDeferred<unknown>();
       let hold = true;
-      const { page, request, harness, client } = mountTestPage(methods, {
+      const { page, request, harness, client, runtimeConfig } = mountTestPage(methods, {
         response: (method) => (method === "config.patch" && hold ? pending.promise : undefined),
       });
-      await waitForSolid(() => expect(input(page, "Pool limit").disabled).toBe(false));
+      await runtimeConfig.ensureLoaded();
+      flush();
+      expect(input(page, "Pool limit").disabled).toBe(false);
       change(input(page, "Pool limit"), "6");
       click(page, "Save pool");
       await configPatch(request);

@@ -423,6 +423,7 @@ export async function prepareAgentCommandExecution(
       sessionKey && sessionEntryRaw?.worktree
         ? await resolveSessionWorktree({
             binding: sessionEntryRaw.worktree,
+            label: sessionEntryRaw.label ?? sessionEntryRaw.displayName,
             sessionKey,
             assertCurrent: assertPreparationCurrent,
             turn: true,

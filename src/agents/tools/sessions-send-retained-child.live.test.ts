@@ -19,7 +19,6 @@ import {
   gateTask,
   history,
   runWithLiveSubagentGateway,
-  until,
 } from "../subagents/announce/subagent-challenges.live.test-support.js";
 import {
   isTerminalExecutorOutcome,
@@ -36,10 +35,11 @@ const describeLive = enabled ? describe : describe.skip;
 describeLive("retained native child continuation", () => {
   it(
     "continues the same child through sessions_send after display retention expires",
-    async () => {
+    async (context) => {
       await runWithLiveSubagentGateway(
+        context,
         { additionalTools: ["sessions_send"], sessionVisibility: "tree" },
-        async ({ gateway, gates, start, record, waitForDescendantSettlement }) => {
+        async ({ until, gateway, gates, start, record, waitForDescendantSettlement }) => {
           const id = randomUUID().replaceAll("-", "");
           const parent = "agent:main:dashboard:retained-parent-" + id;
           const first = "INITIAL_" + id;
@@ -275,9 +275,18 @@ describeLive("retained native child continuation", () => {
                   { agentId: "main", sessionKey: foreign },
                   { sessionId: randomUUID(), updatedAt: Date.now() },
                 );
-                // The real model execution supplies liveness; its existing registry owner records control.
                 const running = await start(child, gateTask(held.url));
                 foreignRunId = running.runId;
+                await until("foreign child executor is actually live", () =>
+                  observeHeldExecutor({
+                    isHeldAndLive: () =>
+                      isSubagentRunLive(subagentRuns.get(running.runId)) &&
+                      held.snapshot().waiting > 0,
+                    waitForRun: () =>
+                      gateway.request("agent.wait", { runId: running.runId, timeoutMs: 100 }),
+                  }),
+                );
+                // Acceptance precedes reactivation. The held exec proves its owner writes have settled.
                 await registerSubagentRun({
                   runId: running.runId,
                   childSessionKey: child,
@@ -291,15 +300,6 @@ describeLive("retained native child continuation", () => {
                   cleanup: "keep",
                   expectsCompletionMessage: false,
                 });
-                await until("foreign child executor is actually live", () =>
-                  observeHeldExecutor({
-                    isHeldAndLive: () =>
-                      isSubagentRunLive(subagentRuns.get(running.runId)) &&
-                      held.snapshot().waiting > 0,
-                    waitForRun: () =>
-                      gateway.request("agent.wait", { runId: running.runId, timeoutMs: 100 }),
-                  }),
-                );
                 const current = await gateway.request<{
                   session: { controlOwnerSessionKey?: string };
                 }>("sessions.describe", { key: child });

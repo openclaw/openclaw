@@ -71,6 +71,7 @@ export function preparedModelCatalogAuthIdentity(
           refresh: _refresh,
           expires: _expires,
           idToken: _idToken,
+          dpop: _dpop,
           copyToAgents: _copyToAgents,
           ...account
         } = profile;
@@ -151,7 +152,7 @@ export type PreparedAccountCatalogAccess = {
     credential: AuthProfileCredential;
     allowDiscovery: boolean;
     refresh?: boolean;
-    load: () => Promise<readonly ProviderCatalogOutcome[]>;
+    load: (assertCurrent: () => void) => Promise<readonly ProviderCatalogOutcome[]>;
   }) => Promise<{
     outcomes: readonly ProviderCatalogOutcome[];
     /** Distinguishes an authoritative empty publication from a cold private catalog. */
