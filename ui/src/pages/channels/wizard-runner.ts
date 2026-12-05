@@ -1,3 +1,5 @@
+import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { raceWithTimeout } from "@openclaw/retry";
 import type { WizardStartResult } from "../../../../packages/gateway-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -212,6 +214,19 @@ export function createChannelWizard(
       } catch (err) {
         if (currentGeneration !== generation) {
           return;
+        }
+        if (
+          isGatewayProtocolResponseError(err) &&
+          err.gatewayCode === ErrorCodes.UNAVAILABLE &&
+          err.retryable &&
+          asNullableRecord(err.details)?.reason === "request-start-timeout"
+        ) {
+          // The handler never ran, so there is no session to recover. Let the
+          // Channels action present the refusal through its shared error toast.
+          currentChannel = null;
+          abortController = null;
+          setState({ phase: "idle" });
+          throw err;
         }
         setState({ phase: "error", channel, message: formatUiError(err) });
       }
