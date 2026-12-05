@@ -1,5 +1,8 @@
 import type { ApiClientOptions } from "grammy";
 import { captureEffectAuthority, responseWithRelease } from "openclaw/plugin-sdk/fetch-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
+import { errors } from "undici/index.js";
 import { extractTelegramApiMethod } from "./api-root.js";
 import type { TelegramTransport } from "./fetch.js";
 import {
@@ -143,6 +146,21 @@ export function createTelegramClientFetch(params: {
             return runFetch();
           }
           throw new TelegramRequestNotStartedError();
+        }
+        if (response.status === 502 && (method === "sendmessage" || method === "sendrichmessage")) {
+          // grammY only reads the JSON envelope. Preserve genuine Bot API results and
+          // rejections; a gateway reply without either leaves this send ambiguous.
+          const text = await response.text();
+          const envelope: unknown = safeParseJson(text);
+          if (
+            isRecord(envelope) &&
+            ((envelope.ok === true && "result" in envelope) ||
+              (envelope.ok === false && typeof envelope.error_code === "number"))
+          ) {
+            await releaseRequest();
+            return new Response(text, { status: response.status, headers: response.headers });
+          }
+          throw new errors.ResponseError("Bad Gateway", response.status, {});
         }
         // grammY consumes JSON after fetch resolves; keep its deadline and
         // cancellation linked until the response body settles.

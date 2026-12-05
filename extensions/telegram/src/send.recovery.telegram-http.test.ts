@@ -29,6 +29,35 @@ describe("Telegram send recovery conformance over HTTP", () => {
   const effectId = "5104841245755180586";
   const fixture = useTelegramHttpFixture();
   const { cfg, requests, rejections, runtime, buttons } = fixture;
+  it.each([
+    {
+      status: 502,
+      body: { ok: false, description: "Bad gateway" },
+      expected: { error: { code: "UND_ERR_RESPONSE", statusCode: 502 } },
+    },
+    {
+      status: 502,
+      body: { ok: false, error_code: 403, description: "Forbidden" },
+      expected: { error_code: 403 },
+    },
+    {
+      status: 400,
+      body: { ok: false, description: "Unrecognized application error" },
+      expected: { name: "GrammyError" },
+    },
+  ])(
+    "keeps the physical send error without resending ($status, $body.description)",
+    async ({ status, body, expected }) => {
+      fixture.handleRequest = (_method, _fields, response) => {
+        response.statusCode = status;
+        response.end(JSON.stringify(body));
+        return true;
+      };
+      await expect(sendMessageTelegram("123", "text", { cfg })).rejects.toMatchObject(expected);
+      expect(requests.map((request) => request.method)).toEqual(["sendMessage"]);
+    },
+  );
+
   const sendThrough = (
     entry: Parameters<typeof fixture.sendThrough>[0],
     text: string,
