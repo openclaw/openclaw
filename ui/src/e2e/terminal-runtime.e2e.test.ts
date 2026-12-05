@@ -265,6 +265,126 @@ suite.define(() => {
       },
     );
   });
+  it("opens links that continue past the row edge in full", async () => {
+    await suite.withPage(
+      { serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        await observeTerminalControllers(page);
+        // A TUI sign-in link (Claude Code prints these): one OSC 8 link, the visible URL hard-broken
+        // into rows, every row carrying the full target.
+        const signIn = `https://login.example.com/oauth/authorize?code=true&client_id=${"c".repeat(48)}&state=${"s".repeat(40)}`;
+        const segment = 40;
+        const signInRows = Math.ceil(signIn.length / segment);
+        const osc8 = (target: string, text: string) =>
+          `\u001b]8;id=1;${target}\u0007${text}\u001b]8;;\u0007`;
+        const signInText = Array.from({ length: signInRows }, (_, row) =>
+          osc8(signIn, signIn.slice(row * segment, (row + 1) * segment)),
+        ).join("\r\n");
+        // A plain URL wider than any terminal width here: the terminal soft-wraps it.
+        const wide = `https://example.com/${"p".repeat(380)}?end=1`;
+        const first = "https://first.example/one";
+        const second = "https://second.example/two";
+        const nextLine = "https://next.example/line";
+        const output = [
+          "$ sign-in",
+          signInText,
+          wide,
+          `${osc8(first, first)} ${osc8(second, second)}`,
+          first,
+          nextLine,
+          "$ ",
+        ].join("\r\n");
+        const gateway = await installMockGateway(page, {
+          terminalEnabled: true,
+          featureMethods: [...defaultControlUiFeatureMethods, "terminal.open"],
+          methodResponses: {
+            "terminal.list": {
+              sessions: [{ ...terminalSession("wrap-terminal"), attached: true, createdAtMs: 1 }],
+            },
+            "terminal.input": { ok: true },
+            "terminal.resize": { ok: true },
+            "terminal.attach": {
+              agentId: "main",
+              confined: false,
+              cwd: "/workspace",
+              sessionId: "wrap-terminal",
+              shell: "/bin/bash",
+              buffer: output,
+              seq: output.length,
+            },
+            "terminal.open": terminalSession("wrap-terminal"),
+          },
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        await waitForControlUiGatewayReady(page);
+        await page.locator(".agent-chat__composer-combobox textarea").waitFor();
+        await page.keyboard.press("Control+Backquote");
+        const panel = page
+          .locator("openclaw-terminal-panel")
+          .filter({ has: page.locator(".tp-host") });
+        const canvas = panel.locator("canvas");
+        await canvas.waitFor();
+        await gateway.waitForRequest("terminal.open");
+        await gateway.emitGatewayEvent("terminal.data", {
+          sessionId: "wrap-terminal",
+          seq: output.length,
+          data: output,
+        });
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const bounds = await canvas.boundingBox();
+        if (!bounds) {
+          throw new Error("Terminal canvas is not visible");
+        }
+        const metrics = await readTerminalCanvasState(canvas);
+        const cols = await canvas.evaluate(
+          (element) =>
+            window.terminalControllersForTest.get(element.closest(".tp-host") as HTMLElement)!
+              .terminal.cols,
+        );
+        expect(cols).toBeGreaterThan(segment);
+        expect(cols).toBeLessThan(wide.length);
+        await page.evaluate(() => {
+          const opened: string[] = [];
+          Object.assign(window, { openedLinks: opened });
+          window.open = (target?: string | URL) => {
+            opened.push(String(target));
+            return null;
+          };
+        });
+        const ctrlClick = async (col: number, row: number) => {
+          await page.mouse.move(
+            bounds.x + metrics.cellWidth * (col + 0.5),
+            bounds.y + metrics.cellHeight * (row + 0.5),
+          );
+          await page.keyboard.down("Control");
+          await page.mouse.down();
+          await page.mouse.up();
+          await page.keyboard.up("Control");
+          return page.evaluate(() =>
+            (window as typeof window & { openedLinks: string[] }).openedLinks.splice(0),
+          );
+        };
+        const signInTop = 1;
+        const wideTop = signInTop + signInRows;
+        const wideRows = Math.ceil(wide.length / cols);
+        const pairRow = wideTop + wideRows;
+
+        // Any row of the hard-broken sign-in link opens all of it.
+        expect(await ctrlClick(5, signInTop)).toEqual([signIn]);
+        expect(await ctrlClick(5, signInTop + signInRows - 1)).toEqual([signIn]);
+        // So does the first and the last row of the soft-wrapped URL.
+        expect(await ctrlClick(3, wideTop)).toEqual([wide]);
+        expect(await ctrlClick(2, wideTop + wideRows - 1)).toEqual([wide]);
+        // Two links on one row each open their own target.
+        expect(await ctrlClick(3, pairRow)).toEqual([first]);
+        expect(await ctrlClick(first.length + 4, pairRow)).toEqual([second]);
+        // A plain URL followed by another line is not joined to it.
+        expect(await ctrlClick(3, pairRow + 1)).toEqual([first]);
+        expect(await ctrlClick(3, pairRow + 2)).toEqual([nextLine]);
+      },
+    );
+  });
+
   it("keeps app-handled keys out of terminal input without suppressing terminal controls", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       await loadRuntime(page);
