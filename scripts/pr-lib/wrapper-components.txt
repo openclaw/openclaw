@@ -2564,6 +2564,7 @@ src/config/sessions/session-cold-storage-read.ts
 src/config/sessions/session-entry-read-errors.ts
 src/config/sessions/session-transcript-append-postimage.ts
 src/config/sessions/session-transcript-active-facts.ts
+src/config/sessions/session-transcript-cjk-index.ts
 src/config/sessions/session-transcript-fts.ts
 src/config/sessions/session-transcript-index-postgres.ts
 src/config/sessions/session-transcript-index.ts
