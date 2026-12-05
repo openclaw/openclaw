@@ -683,6 +683,8 @@ export function createMarkdownParser(): MarkdownItParser {
     if (state.env.mode !== "message") {
       return;
     }
+    let hasPalette = false;
+    let colors: Set<string> | undefined;
     for (const children of markdownInlineChildren(state.tokens)) {
       let linkDepth = 0;
       for (let index = 0; index < children.length; index += 1) {
@@ -708,18 +710,30 @@ export function createMarkdownParser(): MarkdownItParser {
           }
           const color = new state.Token("hex_color", "", 0);
           color.content = match[0];
+          if (state.env.hexPalette === undefined) {
+            (colors ??= new Set()).add(color.content);
+          }
+          if (/[a-f]/i.test(color.content)) {
+            hasPalette = true;
+            color.markup = "hex-palette";
+          }
           return [color];
         });
       }
     }
+    state.env.hexPalette ??= hasPalette && colors;
   });
-  markdownParser.renderer.rules.hex_color = (tokens, index) => {
-    const color = tokens[index]!.content;
+  markdownParser.renderer.rules.hex_color = (tokens, index, _options, env) => {
+    const token = tokens[index]!;
+    const color = token.content;
+    if (!env?.hexPalette || (env.hexPalette instanceof Set && !env.hexPalette.has(color))) {
+      return color;
+    }
     // Only the validated hex token enters this image; no style or HTML allowlist expansion.
     const image = encodeURIComponent(
       `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><path fill="${color}" d="M0 0h16v16H0z"/></svg>`,
     );
-    const palette = /[a-f]/i.test(color) ? " hex-palette" : "";
+    const palette = env.hexPalette === "stream" ? ` ${token.markup || "hex-pending"}` : "";
     return `<span class="markdown-hex-color${palette}"><img class="markdown-hex-color__swatch" src="data:image/svg+xml,${image}" alt="" aria-hidden="true">${color}</span>`;
   };
   return markdownParser;

@@ -1,3 +1,4 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text/citation-control-markers.js";
 import { ensureCustomElementDefined } from "../app/lazy-custom-element.ts";
@@ -238,6 +239,33 @@ export function toSanitizedMarkdownHtml(
   options: MarkdownRenderOptions = {},
 ): string {
   return markdownContentHtml(prepareSanitizedMarkdown(markdownLocal, options, false));
+}
+
+/** Keep the source cap, but don't let the excerpt decide whether this message has a palette. */
+export function toSanitizedMarkdownPreview(markdown: string, limit: number): string {
+  const prefix = truncateUtf16Safe(markdown.trim(), limit);
+  const options = { codeBlockChrome: "none" } as const;
+  if (prefix === markdown || (!prefix.includes("#") && !prefix.includes("&"))) {
+    return toSanitizedMarkdownHtml(prefix, options);
+  }
+  const normalize = (text: string) =>
+    normalizeMarkdownLineBreaks(stripUnsupportedCitationControlMarkers(text));
+  const source = normalize(markdown);
+  const env = normalizeMarkdownRenderOptions(options);
+  if (source.length <= MARKDOWN_PARSE_LIMIT) {
+    try {
+      markdownParser.parse(source, env);
+    } catch {
+      // The full message falls back to literal text if parsing fails.
+      env.hexPalette = false;
+    }
+  }
+  return markdownContentHtml(
+    renderSanitizedMarkdown(normalize(prefix), {
+      ...normalizeMarkdownRenderOptions(options),
+      hexPalette: env.hexPalette ?? false,
+    }),
+  );
 }
 
 /** Chat can mount a fresh fragment or consume one prepared during idle time. */

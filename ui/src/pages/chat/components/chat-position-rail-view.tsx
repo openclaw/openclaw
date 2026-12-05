@@ -1,6 +1,5 @@
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { For, Show, createMemo, onSettled } from "solid-js";
-import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
+import { toSanitizedMarkdownPreview } from "../../../components/markdown.ts";
 import { AgentIdentityAvatar } from "../../../components/solid/identity-avatar.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
@@ -170,14 +169,12 @@ export function ChatPositionRailView(props: PositionRailViewParams) {
   const previewHtml = createMemo(() => {
     const marker = previewMarker();
     const message = previewMessage();
-    const text =
-      marker && message
-        ? truncateUtf16Safe(
-            resolveMessageDisplayMarkdown(marker.message, message).trim(),
-            PREVIEW_LENGTH,
-          )
-        : "";
-    return text ? toSanitizedMarkdownHtml(text, { codeBlockChrome: "none" }) : "";
+    return marker && message
+      ? toSanitizedMarkdownPreview(
+          resolveMessageDisplayMarkdown(marker.message, message),
+          PREVIEW_LENGTH,
+        )
+      : "";
   });
   const Preview = () => {
     let label: HTMLElement | undefined;

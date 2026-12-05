@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished } from "vitest";
+import { handleMarkdownTableInteraction, releaseMarkdownTables } from "./markdown-tables.ts";
 import { htmlFragment, toStreamingMarkdownParts } from "./markdown.test-support.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
 import "../styles/chat/text.css";
@@ -74,6 +75,26 @@ describe("Markdown hex colors", () => {
         source.replaceAll("**", "").replace("\n\n", "\n").trim(),
       );
     }
+  });
+
+  it("keeps a live table's swatches when expanded without the rest of the palette", async () => {
+    const source = "Accent #aabbcc.\n\n| Shade |\n| --- |\n| #178969 |\n\n";
+    const html = toStreamingMarkdownParts(source, { tableInteractions: "enabled" }).join("");
+    const owner = htmlFragment('<div class="chat-text">' + html + "</div>");
+    document.body.append(owner);
+    onTestFinished(() => {
+      releaseMarkdownTables(owner);
+      owner.remove();
+    });
+    owner.addEventListener("click", handleMarkdownTableInteraction);
+    owner.querySelector<HTMLButtonElement>(".markdown-table__expand")!.click();
+    await expect
+      .poll(() =>
+        owner
+          .querySelector(".markdown-table-dialog .markdown-hex-color__swatch")
+          ?.checkVisibility(),
+      )
+      .toBe(true);
   });
 
   it("replaces partial streaming colors without retaining invalid prefixes", () => {

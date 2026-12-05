@@ -47,7 +47,14 @@ export function mountExpandedMarkdownTable(
   dialog.initialFocus = () => dismiss;
   stopListeners.push(listen(dismiss, "click", close));
   dismiss.append(createIconElement("x", document));
-  content.append(dismiss, table.cloneNode(true));
+  const clone = document.importNode(table, true);
+  // Settled swatches are self-contained. Freeze a live table's current message palette, too.
+  if (table.closest(".chat-text, .chat-thinking")?.querySelector(".hex-palette")) {
+    for (const swatch of clone.querySelectorAll(".hex-pending, .hex-palette")) {
+      swatch.classList.remove("hex-pending", "hex-palette");
+    }
+  }
+  content.append(dismiss, clone);
   dialog.append(content);
   // Keep delegated file/session actions and modal teardown with their transcript.
   owner.append(dialog);

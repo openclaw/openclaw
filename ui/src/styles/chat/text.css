@@ -178,7 +178,7 @@
   }
 }
 
-:is(.chat-text, .chat-thinking):not(:has(.hex-palette)) .markdown-hex-color {
+:is(.chat-text, .chat-thinking):not(:has(.hex-palette)) .hex-pending {
   all: unset;
 
   > img {

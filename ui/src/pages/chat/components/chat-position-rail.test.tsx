@@ -625,7 +625,13 @@ describe("conversation position rail", () => {
     "renders safe Markdown and attribution in $role previews ($label)",
     ({ role, senderName, label }) => {
       const messages = [
-        message("formatted", role, "**Important**\n<script>alert(1)</script>", 1),
+        message(
+          "formatted",
+          role,
+          "**Important** #178969\n<script>alert(1)</script>".padEnd(140) +
+            (role === "user" ? "\n\n#aabbcc" : "\n\n`#aabbcc`"),
+          1,
+        ),
         message("next", role === "user" ? "assistant" : "user", "Next turn", 2),
       ];
       Object.assign(messages[0]!["__openclaw"], { senderName });
@@ -656,6 +662,10 @@ describe("conversation position rail", () => {
         expect(avatar()?.getAttribute("aria-label")).toBe("Roboclaw");
       }
       expect(preview.querySelector("strong")?.textContent).toBe("Important");
+      expect(preview.querySelector(".markdown-hex-color")?.textContent).toBe(
+        role === "user" ? "#178969" : undefined,
+      );
+      expect(preview.textContent).not.toContain("#aabbcc");
       expect(preview.querySelector("script")).toBeNull();
       expect(preview.closest("[inert]")).not.toBeNull();
     },
