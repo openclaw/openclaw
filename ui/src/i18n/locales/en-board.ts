@@ -26,7 +26,7 @@ const enBoard = {
       appStaleDetail: "Select Retry to check if the app is available.",
       retry: "Retry",
       frameResolverMissing: "Widget content is unavailable.",
-      sandboxUnavailable: "The widget sandbox is unavailable.",
+      sandboxUnavailable: "Couldn’t open the sandbox to display this content.",
       accessDenied: "You don’t have access to this widget in this session.",
       waitingForResult: "Waiting for the widget result…",
       runtimeError: "Widget script error: {message}",

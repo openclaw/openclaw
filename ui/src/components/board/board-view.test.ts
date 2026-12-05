@@ -684,7 +684,10 @@ describe("openclaw-board-view", () => {
     });
 
     expect(view.querySelector("iframe")).toBeNull();
-    expectText(testId(view, "board-widget-error"), "The widget sandbox is unavailable.");
+    expectText(
+      testId(view, "board-widget-error"),
+      "Couldn’t open the sandbox to display this content.",
+    );
   });
 
   it("keeps cell focus order stable and exposes menu labels", async () => {
