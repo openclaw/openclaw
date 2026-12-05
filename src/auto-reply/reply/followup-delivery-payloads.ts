@@ -11,6 +11,7 @@ import {
   resolveFollowupSourceMessageId,
 } from "./queue/delivery-context.js";
 import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
+import { normalizeSentMediaUrlsForDedupe } from "./reply-media-dedupe.js";
 import { applyReplyTagsToPayload } from "./reply-payloads-base.js";
 import { filterMessagingToolReplyPayload } from "./reply-payloads-dedupe.js";
 import {
@@ -21,6 +22,7 @@ import {
 
 type FollowupDeliveryRoute = {
   cfg: OpenClawConfig;
+  normalizePayload?: (payload: ReplyPayload) => Promise<ReplyPayload>;
   currentMessageId?: string;
   implicitReplyToId?: string;
   messageProvider?: string;
@@ -101,7 +103,10 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
       }
     : undefined;
   const applyReplyToMode = createReplyToModeFilterForChannel(replyToMode, replyToChannel);
-  return (payloads: ReplyPayload[], options: FollowupDeliveryOptions = {}): ReplyPayload[] => {
+  return async (
+    payloads: ReplyPayload[],
+    options: FollowupDeliveryOptions = {},
+  ): Promise<ReplyPayload[]> => {
     const sanitizedPayloads = payloads.flatMap((payload) =>
       (payload.isReasoning === true && options.reasoningPayloadsEnabled !== true) ||
       (payload.isCommentary === true && options.commentaryPayloadsEnabled !== true)
@@ -111,8 +116,9 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
             providerNotice: { cfg: params.cfg },
           }) ?? []),
     );
-    return sanitizedPayloads.flatMap((payload) =>
-      filterMessagingToolReplyPayload({
+    const resolved: ReplyPayload[] = [];
+    for (const payload of sanitizedPayloads) {
+      const deduped = await filterMessagingToolReplyPayload({
         payload: applyReplyToMode.preview(
           setReplyPayloadMetadata(
             applyReplyTagsToPayload({
@@ -144,15 +150,21 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
         sentMediaUrls: options.sentMediaUrls,
         sentTexts: options.sentTexts,
         onDeliveredTerminalDuplicate: options.onDeliveredTerminalDuplicate,
-      })
-        .filter(isRenderablePayload)
-        .map(applyReplyToMode),
-    );
+        preparePayload: params.normalizePayload,
+        normalizeSentMediaUrls: (sentMediaUrls) =>
+          normalizeSentMediaUrlsForDedupe({
+            sentMediaUrls,
+            normalizeMediaPaths: params.normalizePayload,
+          }),
+      });
+      resolved.push(...deduped.filter(isRenderablePayload).map(applyReplyToMode));
+    }
+    return resolved;
   };
 }
 
 export function resolveFollowupDeliveryPayloads(
   params: FollowupDeliveryRoute & FollowupDeliveryOptions & { payloads: ReplyPayload[] },
-): ReplyPayload[] {
+): Promise<ReplyPayload[]> {
   return createFollowupPayloadPreparer(params)(params.payloads, params);
 }
