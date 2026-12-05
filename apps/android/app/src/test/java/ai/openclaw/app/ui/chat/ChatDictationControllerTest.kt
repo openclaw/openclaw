@@ -50,6 +50,24 @@ class ChatDictationControllerTest {
     }
   }
 
+  private class FakeTimeouts {
+    val pending = mutableListOf<Pair<Long, () -> Unit>>()
+    var cancelled = 0
+
+    val scheduler: ChatDictationTimeoutScheduler = { delayMillis, action ->
+      val entry = delayMillis to action
+      pending += entry
+      val cancel: () -> Unit = { if (pending.remove(entry)) cancelled += 1 }
+      cancel
+    }
+
+    fun fireAll() {
+      val due = pending.toList()
+      pending.clear()
+      due.forEach { (_, action) -> action() }
+    }
+  }
+
   @Test
   fun finalTranscriptCompletesAndReleasesTheMicrophone() =
     runTest {
@@ -205,6 +223,7 @@ class ChatDictationControllerTest {
           requestPermission = { permission.await() },
           acquireMic = { true },
           releaseMic = {},
+          scheduleTimeout = FakeTimeouts().scheduler,
         )
       val result = async { controller.start() }
       runCurrent()
@@ -234,6 +253,7 @@ class ChatDictationControllerTest {
           },
           acquireMic = { true },
           releaseMic = {},
+          scheduleTimeout = FakeTimeouts().scheduler,
         )
 
       val cancelledAttempt = async { controller.start() }
@@ -380,16 +400,167 @@ class ChatDictationControllerTest {
       assertEquals(1, recognizer.destroyCount)
     }
 
+  @Test
+  fun stoppedDictationWithoutAFinalResultKeepsWhatWasHeard() =
+    runTest {
+      val recognizer = FakeRecognizer()
+      val timeouts = FakeTimeouts()
+      var released = 0
+      val controller = controller(recognizer, releaseMic = { released += 1 }, timeouts = timeouts)
+      val result = async { controller.start() }
+      runCurrent()
+
+      recognizer.emit(ChatDictationRecognitionEvent.Ready)
+      recognizer.emit(ChatDictationRecognitionEvent.PartialTranscript("remind me tomorrow"))
+      controller.finish()
+      assertEquals(ChatDictationState.Transcribing, controller.state.value)
+      assertEquals(listOf(CHAT_DICTATION_FINAL_RESULT_TIMEOUT_MS), timeouts.pending.map { it.first })
+
+      timeouts.fireAll()
+
+      assertEquals("remind me tomorrow", result.await())
+      assertEquals(ChatDictationState.Idle, controller.state.value)
+      assertEquals(1, released)
+    }
+
+  @Test
+  fun stoppedDictationWithNothingHeardFailsVisiblyAfterTheTimeout() =
+    runTest {
+      val recognizer = FakeRecognizer()
+      val timeouts = FakeTimeouts()
+      val controller = controller(recognizer, timeouts = timeouts)
+      val result = async { controller.start() }
+      runCurrent()
+
+      recognizer.emit(ChatDictationRecognitionEvent.Ready)
+      recognizer.emit(ChatDictationRecognitionEvent.EndOfSpeech)
+      assertEquals(1, timeouts.pending.size)
+
+      timeouts.fireAll()
+
+      assertNull(result.await())
+      assertEquals(ChatDictationState.Failure(ChatDictationFailure.TimedOut), controller.state.value)
+      assertTrue(recognizer.cancelCount > 0)
+    }
+
+  @Test
+  fun aFinalResultCancelsTheTimeoutAndALateTimeoutIsIgnored() =
+    runTest {
+      val recognizer = FakeRecognizer()
+      val timeouts = FakeTimeouts()
+      val controller = controller(recognizer, timeouts = timeouts)
+      val result = async { controller.start() }
+      runCurrent()
+
+      recognizer.emit(ChatDictationRecognitionEvent.Ready)
+      recognizer.emit(ChatDictationRecognitionEvent.EndOfSpeech)
+      val armed = timeouts.pending.single().second
+      recognizer.emit(ChatDictationRecognitionEvent.Transcript("done"))
+
+      assertEquals("done", result.await())
+      assertEquals(0, timeouts.pending.size)
+      assertEquals(1, timeouts.cancelled)
+
+      armed()
+      assertEquals(ChatDictationState.Idle, controller.state.value)
+    }
+
+  @Test
+  fun languageErrorsAreReportedSeparatelyFromAMissingRecognizer() {
+    assertEquals(ChatDictationFailure.LanguageNotInstalled, dictationFailureForError(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE))
+    assertEquals(ChatDictationFailure.LanguageUnsupported, dictationFailureForError(SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED))
+    assertEquals(ChatDictationFailure.Generic, dictationFailureForError(SpeechRecognizer.ERROR_SERVER_DISCONNECTED))
+  }
+
+  @Test
+  fun missingLanguageReportsDownloadingOnlyWhenThePlatformSaysSo() =
+    runTest {
+      val expected =
+        mapOf(
+          ChatDictationLanguageDownload.Pending to ChatDictationFailure.LanguageDownloading,
+          ChatDictationLanguageDownload.Requested to ChatDictationFailure.LanguageDownloadRequested,
+          ChatDictationLanguageDownload.NotRequested to ChatDictationFailure.LanguageNotInstalled,
+        )
+      for ((download, failure) in expected) {
+        val recognizer = FakeRecognizer()
+        var released = 0
+        val controller = controller(recognizer, releaseMic = { released += 1 })
+        val result = async { controller.start() }
+        runCurrent()
+
+        recognizer.emit(ChatDictationRecognitionEvent.LanguageNotInstalled(download))
+
+        assertNull(result.await())
+        assertEquals(ChatDictationState.Failure(failure), controller.state.value)
+        assertTrue(failure in VOICE_NOTE_FALLBACK_FAILURES)
+        assertEquals(1, released)
+      }
+    }
+
+  @Test
+  fun installedRequestedLanguageIsUsedAsIs() {
+    assertEquals(
+      OnDeviceDictationLanguage.Listen("en-GB"),
+      chooseOnDeviceDictationLanguage("en-GB", installed = listOf("en-US", "en-GB"), pending = emptyList(), supported = listOf("en-GB")),
+    )
+  }
+
+  @Test
+  fun missingRegionalVariantFallsBackToAnInstalledVariantAndRequestsTheDownload() {
+    assertEquals(
+      OnDeviceDictationLanguage.Listen("en-US", downloadRequestedTag = "en-GB"),
+      chooseOnDeviceDictationLanguage("en-GB", installed = listOf("en-US"), pending = emptyList(), supported = listOf("en-US", "en-GB", "de-DE")),
+    )
+    assertEquals(
+      OnDeviceDictationLanguage.Listen("en-US"),
+      chooseOnDeviceDictationLanguage("en-GB", installed = listOf("en-US"), pending = listOf("en-GB"), supported = listOf("en-GB")),
+    )
+  }
+
+  @Test
+  fun languageWithoutAnInstalledVariantReportsTheDownload() {
+    assertEquals(
+      OnDeviceDictationLanguage.Downloading("de-DE", requestDownload = true),
+      chooseOnDeviceDictationLanguage("de-DE", installed = listOf("en-US"), pending = emptyList(), supported = listOf("en-US", "de-DE")),
+    )
+    assertEquals(
+      OnDeviceDictationLanguage.Downloading("de-DE", requestDownload = false),
+      chooseOnDeviceDictationLanguage("de-AT", installed = listOf("en-US"), pending = listOf("de-DE"), supported = listOf("de-DE")),
+    )
+  }
+
+  @Test
+  fun unsupportedLanguageAndEmptySupportListsAreDistinguished() {
+    assertEquals(
+      OnDeviceDictationLanguage.Unsupported,
+      chooseOnDeviceDictationLanguage("ga-IE", installed = listOf("en-US"), pending = emptyList(), supported = listOf("en-US", "de-DE")),
+    )
+    assertEquals(
+      OnDeviceDictationLanguage.Listen("en-GB"),
+      chooseOnDeviceDictationLanguage("en-GB", installed = emptyList(), pending = emptyList(), supported = emptyList()),
+    )
+  }
+
+  @Test
+  fun platformTagsWithUnderscoresMatch() {
+    assertEquals(
+      OnDeviceDictationLanguage.Listen("en_GB"),
+      chooseOnDeviceDictationLanguage("en-GB", installed = listOf("en_GB"), pending = emptyList(), supported = emptyList()),
+    )
+  }
+
   private fun controller(
     recognizer: FakeRecognizer,
     requestPermission: suspend () -> Boolean = { true },
     acquireMic: () -> Boolean = { true },
     releaseMic: () -> Unit = {},
+    timeouts: FakeTimeouts = FakeTimeouts(),
   ): ChatDictationController =
     ChatDictationController(
       recognizer = recognizer,
       requestPermission = requestPermission,
       acquireMic = acquireMic,
       releaseMic = releaseMic,
+      scheduleTimeout = timeouts.scheduler,
     )
 }
