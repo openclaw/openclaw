@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyAgentTool } from "../agents/tools/common.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
@@ -12,6 +13,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "./methods/core-method-policy.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-principal.js";
 import {
   createDispatchTestHarness,
@@ -100,6 +102,60 @@ it("refuses tool execution when its memory session closes during the before-tool
     });
     expect(runtime.beforeHook).toHaveBeenCalledOnce();
     expect(runtime.execute).not.toHaveBeenCalled();
+  });
+});
+
+describe("WebSocket tools.invoke waits for Gateway startup", () => {
+  // Plugins register before_tool_call policies during startup; a tool must not run before then.
+  it.each([
+    { caller: "operator socket", admittedRun: false },
+    { caller: "tool inside an admitted run", admittedRun: true },
+  ])("WebSocket startup refusal for $caller", async ({ admittedRun }) => {
+    await withToolsInvokeTestState({ label: "startup-tool-ws" }, async () => {
+      const { dispatcher, awaitResponseFrame } = createDispatchTestHarness({
+        buildRequestContext: () => ({
+          getRuntimeConfig: () => runtime.cfg,
+          unavailableGatewayMethods: new Set(STARTUP_UNAVAILABLE_GATEWAY_METHODS),
+        }),
+      });
+      const dispatch = () =>
+        dispatcher.dispatch(
+          {
+            type: "req",
+            id: "startup-tool",
+            method: "tools.invoke",
+            params: { name: "session_status" },
+          },
+          createOperatorWsClient({ scopes: ["operator.write"] }),
+        );
+      await (admittedRun
+        ? withGatewayToolCallerIdentity(
+            {
+              agentId: "main",
+              sessionKey: "agent:main:main",
+              operationalRunInstance: { instanceId: "startup-run-instance", runId: "startup-run" },
+            },
+            dispatch,
+          )
+        : dispatch());
+      const response = await awaitResponseFrame("startup-tool");
+      if (admittedRun) {
+        // Work admitted before startup finished keeps using its tools.
+        expect(response).toMatchObject({ ok: true, payload: { ok: true } });
+        expect(runtime.execute).toHaveBeenCalledOnce();
+      } else {
+        expect(response).toMatchObject({
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message: "tools.invoke unavailable during gateway startup",
+            retryable: true,
+          },
+        });
+        expect(runtime.beforeHook).not.toHaveBeenCalled();
+        expect(runtime.execute).not.toHaveBeenCalled();
+      }
+    });
   });
 });
 
