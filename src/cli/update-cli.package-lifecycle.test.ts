@@ -79,9 +79,9 @@ describe("update-cli", () => {
   );
 
   it.each([true, false])(
-    "keeps %s explicit dev selection at the existing Git conversion owner",
+    "routes the first dev switch to the resident updater (explicit channel: %s)",
     async (explicit) => {
-      await mockPackageInstallAtCaseDir();
+      const root = await mockPackageInstallAtCaseDir();
       const config = await channelConfig.readUpdateChannelConfig(false);
       vi.spyOn(channelConfig, "readUpdateChannelConfig").mockResolvedValue({
         ...config,
@@ -94,8 +94,16 @@ describe("update-cli", () => {
 
       await updateCommand({ yes: true, channel: explicit ? "dev" : undefined });
 
-      expect(resolveLegacyTarget).toHaveBeenCalledOnce();
-      expect(runRelease).not.toHaveBeenCalled();
+      expect(runRelease).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          runningRoot: root,
+          channel: explicit ? "dev" : undefined,
+          storedChannel: explicit ? undefined : "dev",
+          firstDevSwitch: expect.objectContaining({ devTarget: undefined }),
+        }),
+      );
+      expectNoSideEffects(resolveLegacyTarget, updateGitRelease);
+      expect(packageInstallCommandCall()).toBeUndefined();
     },
   );
 
