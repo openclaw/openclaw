@@ -103,3 +103,76 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
     return { usage, diagnosticUsage };
   };
 }
+
+/** Associate native child records with Agent tasks started in this turn. */
+export function createClaudeChildCallObserver() {
+  type Task = {
+    sessionId: string;
+    taskId: string;
+    messageIds: Set<string>;
+    startId?: string;
+    endTime?: number;
+  };
+  const tasks = new Map<string, Task>();
+  const latestByTaskId = new Map<string, Task>();
+  return {
+    observe(record: Record<string, unknown>) {
+      if (record.isReplay === true || typeof record.session_id !== "string") {
+        return;
+      }
+      if (record.type === "system" && typeof record.task_id === "string") {
+        if (
+          record.subtype === "task_started" &&
+          record.task_type === "local_agent" &&
+          typeof record.tool_use_id === "string" &&
+          !tasks.has(record.tool_use_id)
+        ) {
+          const task: Task = {
+            sessionId: record.session_id,
+            taskId: record.task_id,
+            messageIds: new Set(),
+          };
+          tasks.set(record.tool_use_id, task);
+          latestByTaskId.set(record.task_id, task);
+        } else if (record.subtype === "task_updated" && isRecord(record.patch)) {
+          const task = latestByTaskId.get(record.task_id);
+          const endTime = record.patch.end_time;
+          if (task?.sessionId === record.session_id && typeof endTime === "number") {
+            task.endTime = endTime;
+          }
+        }
+        return;
+      }
+      if (typeof record.parent_tool_use_id !== "string" || !isRecord(record.message)) {
+        return;
+      }
+      const task = tasks.get(record.parent_tool_use_id);
+      if (!task || task.sessionId !== record.session_id) {
+        return;
+      }
+      if (
+        record.type === "assistant" &&
+        typeof record.message.id === "string" &&
+        record.message.model !== "<synthetic>"
+      ) {
+        task.messageIds.add(record.message.id);
+      } else if (
+        record.type === "user" &&
+        record.agent_id === task.taskId &&
+        typeof record.uuid === "string" &&
+        Array.isArray(record.message.content) &&
+        record.message.content.some((block) => isRecord(block) && block.type === "text")
+      ) {
+        // The foreground Agent's input receipt also exists in its native transcript.
+        task.startId ??= record.uuid;
+      }
+    },
+    forSession(sessionId: string) {
+      return [...tasks.values()].filter(
+        (task) =>
+          task.sessionId === sessionId &&
+          (task.messageIds.size > 0 || (task.startId && task.endTime !== undefined)),
+      );
+    },
+  };
+}
