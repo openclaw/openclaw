@@ -233,7 +233,7 @@ const enActivity = {
         },
         disconnected: {
           title: "Disconnected",
-          description: "Reconnect to check the Gateway’s retained identity evidence for this run.",
+          description: "Reconnect to the Gateway to check for identity evidence for this run.",
         },
         unauthorized: {
           title: "Read access required",

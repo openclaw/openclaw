@@ -90,8 +90,14 @@ it("labels a generic receipt's selected authority without claiming human intent 
   expect(text).not.toContain("Verified producer");
 });
 
-it("renders the disconnected panel without retained evidence", () => {
-  expect(renderState({ status: "disconnected" }).textContent).toContain("Disconnected");
+it("offers a check for evidence without promising a result or showing a reconnect button", () => {
+  const container = renderState({ status: "disconnected" });
+  const panel = container.querySelector('.run-inspector__panel[role="status"]');
+  expect(panel?.querySelector("h3")?.textContent).toBe("Disconnected");
+  expect(panel?.querySelector("p")?.textContent).toBe(
+    "Reconnect to the Gateway to check for identity evidence for this run.",
+  );
+  expect(panel?.querySelector("button")).toBeNull();
 });
 
 it("names the retry control when more matching executions fail to load", () => {
