@@ -327,9 +327,9 @@ inter-session user turns that only have provenance metadata.
 - Native ChatGPT Codex Responses follows Codex wire parity by replaying
   prior Responses reasoning/message/function payloads without prior item
   IDs while preserving session `prompt_cache_key`.
-- OpenAI Responses-family replay preserves valid `call_*|fc_*`
-  tool-call pairs, but uses fixed rules to normalize malformed or
-  overlong `call_id`/function-call item ids before pi-ai payload conversion.
+- OpenAI Responses-family replay preserves a valid `call_*` ID on both the tool
+  call and its result, even when its function-call item ID needs normalization.
+  Malformed call IDs are derived from the full pair to keep repeated calls distinct.
   When an assistant turn lacks preceding reasoning with an `rs_*` ID, the transport
   omits its `fc_*` item IDs from the outbound payload without changing the
   transcript's tool-call or tool-result IDs.
