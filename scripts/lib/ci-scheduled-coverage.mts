@@ -6,6 +6,7 @@ import { coreChannelTestInclude } from "../../test/vitest/vitest.channel-paths.m
 import { cliProcessTestFiles } from "../../test/vitest/vitest.cli-process-paths.mjs";
 import { commandsLightTestFiles } from "../../test/vitest/vitest.commands-light-paths.mjs";
 import { databaseWorkerCoreTestFiles } from "../../test/vitest/vitest.database-worker-core-paths.mjs";
+import { filterFilesByPatterns } from "../../test/vitest/vitest.include-patterns.ts";
 import {
   isSharedVitestExcludedPath,
   sharedVitestExcludePatterns,
@@ -108,31 +109,32 @@ const SCHEDULED_COVERAGE_CONFIG_OWNERS = new Map<
   [
     "test/vitest/vitest.ui-e2e.config.ts",
     () =>
-      scheduledTrackedTestFiles().filter(
-        (file) =>
-          [...controlUiE2eTestGlobs, ...uiE2eRealGatewayTestFiles].some((pattern) =>
-            matchesGlob(file, pattern),
-          ) && !scheduledE2eExcludes().some((pattern) => matchesGlob(file, pattern)),
+      filterFilesByPatterns(
+        scheduledTrackedTestFiles(),
+        [...controlUiE2eTestGlobs, ...uiE2eRealGatewayTestFiles],
+        scheduledE2eExcludes(),
+        matchesGlob,
       ),
   ],
   [
     "test/vitest/vitest.e2e.config.ts",
     () =>
-      scheduledTrackedTestFiles().filter(
-        (file) =>
-          [
-            "test/**/*.e2e.test.ts",
-            "src/**/*.e2e.test.ts",
-            "packages/**/*.e2e.test.ts",
-            "src/gateway/gateway.test.ts",
-            BUNDLED_PLUGIN_E2E_TEST_GLOB,
-          ].some((pattern) => matchesGlob(file, pattern)) &&
-          ![
-            ...scheduledE2eExcludes(),
-            ...tuiPtyTestFiles,
-            ...controlUiE2eTestGlobs,
-            ...uiE2eRealGatewayTestFiles,
-          ].some((pattern) => matchesGlob(file, pattern)),
+      filterFilesByPatterns(
+        scheduledTrackedTestFiles(),
+        [
+          "test/**/*.e2e.test.ts",
+          "src/**/*.e2e.test.ts",
+          "packages/**/*.e2e.test.ts",
+          "src/gateway/gateway.test.ts",
+          BUNDLED_PLUGIN_E2E_TEST_GLOB,
+        ],
+        [
+          ...scheduledE2eExcludes(),
+          ...tuiPtyTestFiles,
+          ...controlUiE2eTestGlobs,
+          ...uiE2eRealGatewayTestFiles,
+        ],
+        matchesGlob,
       ),
   ],
 ]);
