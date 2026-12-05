@@ -40,6 +40,15 @@ export type CliNativeReply = {
   timestamp: number;
 };
 
+/** Native Claude child calls observed on this turn, grouped by child transcript. */
+export type ClaudeChildCallRef = {
+  taskId: string;
+  messageIds: ReadonlySet<string>;
+  /** Native input anchor and finish time for calls not forwarded in stream-json. */
+  startId?: string;
+  endTime?: number;
+};
+
 /** Normalized result from a CLI-backed model provider turn. */
 export type CliOutput = {
   text: string;
@@ -63,6 +72,7 @@ export type CliOutput = {
    * live reply and context accounting keep using `usage`.
    */
   diagnosticUsage?: CliUsage;
+  claudeChildCallRefs?: readonly ClaudeChildCallRef[];
   toolSummary?: ToolSummaryTrace;
   /** Completed native compactions this run observed, with the latest one's sizes. */
   nativeCompaction?: {

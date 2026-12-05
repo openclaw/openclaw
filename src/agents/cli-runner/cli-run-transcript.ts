@@ -53,7 +53,9 @@ import type { AgentMessage } from "../runtime/index.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
+import { USAGE_COST_COMPONENTS } from "../usage.js";
 import { cliAssistantItemId, cliInterimAssistantItemId } from "./assistant-identity.js";
+import type { ClaudeChildUsage } from "./claude-child-usage.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
@@ -160,6 +162,7 @@ export async function buildCliAssistantTranscriptUsage(params: {
   usage?: CliUsage;
   /** Terminal whole-turn usage, when the backend reports it separately from the latest call. */
   turnUsage?: CliUsage;
+  childUsage?: readonly ClaudeChildUsage[];
 }): Promise<{ usage: Usage; costUsd?: number }> {
   const counters = buildCliTranscriptCounters(params.usage, params.turnUsage);
   // Text-output backends report no counters; their zero placeholders measure nothing.
@@ -179,7 +182,48 @@ export async function buildCliAssistantTranscriptUsage(params: {
     agentDir: params.agentDir,
   });
   const cost = rates ? estimateTranscriptUsageCost(counters, rates) : undefined;
-  return cost ? { usage: { ...counters, cost }, costUsd: cost.total } : { usage: counters };
+  if (!cost) {
+    return { usage: counters };
+  }
+  if (!params.childUsage?.length) {
+    return { usage: { ...counters, cost }, costUsd: cost.total };
+  }
+
+  // Price each child call before combining counters: models and request tiers can differ.
+  const combined = buildCliTranscriptCounters(params.usage, reported);
+  const combinedCost = { ...cost };
+  const ratesByModel = new Map([[params.modelId, rates]]);
+  for (const child of params.childUsage) {
+    if (!ratesByModel.has(child.model)) {
+      ratesByModel.set(
+        child.model,
+        await resolveModelCostConfig({
+          provider: params.runParams.provider,
+          model: child.model,
+          config: params.runParams.config,
+          agentDir: params.agentDir,
+        }),
+      );
+    }
+    const childRates = ratesByModel.get(child.model);
+    const childCost = childRates && estimateTranscriptUsageCost(child.usage, childRates);
+    if (!childCost) {
+      // Preserve the existing parent estimate when the complete child estimate is unavailable.
+      return { usage: { ...counters, cost }, costUsd: cost.total };
+    }
+    for (const key of USAGE_COST_COMPONENTS) {
+      combined[key] += child.usage[key] ?? 0;
+      combinedCost[key] += childCost[key];
+    }
+    combined.totalTokens +=
+      child.usage.total ??
+      USAGE_COST_COMPONENTS.reduce((tokens, key) => tokens + (child.usage[key] ?? 0), 0);
+    combinedCost.total += childCost.total;
+    if (child.usage.cacheWrite1h) {
+      combined.cacheWrite1h = (combined.cacheWrite1h ?? 0) + child.usage.cacheWrite1h;
+    }
+  }
+  return { usage: { ...combined, cost: combinedCost }, costUsd: combinedCost.total };
 }
 
 function buildCliTranscriptCounters(

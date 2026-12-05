@@ -47,7 +47,7 @@ import {
   streamJsonOutputLimitErrorText,
 } from "./cli-output-stream-limits.js";
 import { resolveCliStreamOutput } from "./cli-output-stream-output.js";
-import { createCliUsageObserver } from "./cli-output-usage.js";
+import { createClaudeChildCallObserver, createCliUsageObserver } from "./cli-output-usage.js";
 export { CLI_STREAM_JSON_MISSING_RESULT_ERROR } from "./cli-output-stream-output.js";
 const CLAUDE_SYNTHETIC_NO_RESPONSE_ERROR = "Claude CLI returned a synthetic no-response result.";
 
@@ -81,6 +81,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let usage: CliUsage | undefined;
   let diagnosticUsage: CliUsage | undefined;
   const observeUsage = createCliUsageObserver(params);
+  const childCalls = createClaudeChildCallObserver();
   let output: CliOutput | null = null;
   let parseErrorText = "";
   let rawChars = 0;
@@ -372,6 +373,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
     observeSessionId(parsed);
     ({ usage, diagnosticUsage } = observeUsage(parsed, usage));
+    if (claudeStreamJson) {
+      childCalls.observe(parsed);
+    }
     if (
       parsed.type === "assistant" &&
       isRecord(parsed.message) &&
@@ -748,8 +752,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     hasTerminalResult() {
       return sawTerminalResult;
     },
-    getOutput: () =>
-      resolveCliStreamOutput({
+    getOutput: () => {
+      const result = resolveCliStreamOutput({
         params,
         output,
         parseErrorText,
@@ -766,6 +770,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         sawGeminiStructuredOutput,
         claudeStreamJson,
         finalStreamedMessageText,
-      }),
+      });
+      const refs = result?.sessionId ? childCalls.forSession(result.sessionId) : undefined;
+      return result && refs?.length ? { ...result, claudeChildCallRefs: refs } : result;
+    },
   };
 }

@@ -19,6 +19,7 @@ import { bindOperatorModelExecution, readRunOperatorAuthority } from "./admitted
 import type { CliOutput } from "./cli-output-contracts.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-identity.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
+import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
 import { acceptsCliLiveSession } from "./cli-runner/cli-live-session-registry.js";
 import {
   resolveCliSessionId,
@@ -599,6 +600,7 @@ async function runPreparedCliAgentOwned(
           agentDir: context.agentDir,
           usage: output.usage,
           turnUsage: output.diagnosticUsage,
+          childUsage: await readClaudeChildUsage(context, output),
         });
         const assistantTranscript = await persistCliAssistantTranscript({
           runParams: params,
