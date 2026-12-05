@@ -42,12 +42,13 @@ it.each([
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it.each([
-  ["X-Goog-Api-Key", "synthetic-destination-key"],
-  ["aUtHoRiZaTiOn", "Bearer synthetic-destination-token"],
+it.each<[string, string, string | undefined]>([
+  ["X-Goog-Api-Key", "synthetic-destination-key", undefined],
+  ["aUtHoRiZaTiOn", "Bearer synthetic-destination-token", undefined],
+  ["aUtHoRiZaTiOn", "Bearer synthetic-proxy-token", "synthetic-upstream-key"],
 ])(
   "pins destination %s for retries and batches without consulting Google accounts",
-  async (name, value) => {
+  async (name, value, apiKey) => {
     const account = vi
       .spyOn(providerAuth, "resolveApiKeyForProvider")
       .mockRejectedValue(new Error("unrelated account"));
@@ -98,7 +99,7 @@ it.each([
           provider: "gemini",
           model: "gemini-embedding-001",
           fallback: "none",
-          remote: { headers: { [name]: value, "x-goog-user-project": "" } },
+          remote: { apiKey, headers: { [name]: value, "x-goog-user-project": "" } },
         });
         await expect(provider.embed("synthetic query", { inputType: "query" })).resolves.toEqual([
           1, 0,
@@ -122,7 +123,7 @@ it.each([
           expect(headers[name.toLowerCase()]).toBe(value);
           expect(
             headers[name.toLowerCase() === "authorization" ? "x-goog-api-key" : "authorization"],
-          ).toBeUndefined();
+          ).toBe(apiKey);
           expect(headers["x-goog-user-project"]).toBe("");
         }
       },

@@ -44,8 +44,8 @@ import { resolveGoogleApiClientHeaders } from "./google-api-client-header.js";
 export type GeminiEmbeddingClient = Omit<RemoteEmbeddingClient, "fetchImpl"> & {
   modelPath: string;
   apiKeys: string[];
-  /** For explicit auth, send the single selected credential verbatim in this header. */
-  credentialHeader?: string;
+  /** Header-only clients already carry their destination credentials in headers. */
+  headerAuthOnly?: boolean;
   outputDimensionality?: number;
 };
 
@@ -93,10 +93,15 @@ function extractGoogleRetryInfoDelayMs(errorBody: unknown): number | undefined {
 }
 
 export function buildGeminiEmbeddingHeaders(client: GeminiEmbeddingClient, credential: string) {
-  const authHeaders = client.credentialHeader
-    ? { [client.credentialHeader]: credential, "Content-Type": "application/json" }
-    : parseGeminiAuth(credential).headers;
-  return { ...authHeaders, ...client.headers };
+  const headers = new Headers(
+    client.headerAuthOnly
+      ? { "Content-Type": "application/json" }
+      : parseGeminiAuth(credential).headers,
+  );
+  for (const [name, value] of Object.entries(client.headers)) {
+    headers.set(name, value);
+  }
+  return Object.fromEntries(headers);
 }
 
 async function fetchGeminiEmbeddingPayload(params: {
@@ -304,7 +309,7 @@ async function resolveGeminiEmbeddingClient(
     baseUrl,
     allowPrivateNetwork: providerConfig?.request?.allowPrivateNetwork,
   });
-  const headerInputs = new Map<string, { name: string; path: string; value: unknown }>();
+  const headerInputs = new Map<string, { path: string; value: unknown }>();
   for (const [path, source] of [
     [
       "models.providers.google.headers",
@@ -313,19 +318,14 @@ async function resolveGeminiEmbeddingClient(
     ["memory.search.remote.headers", remote?.headers],
   ] as const) {
     for (const [name, value] of Object.entries(source ?? {})) {
-      headerInputs.set(name.toLowerCase(), { name, path: `${path}.${name}`, value: value ?? null });
+      headerInputs.set(name.toLowerCase(), { path: `${path}.${name}`, value: value ?? null });
     }
   }
   const headerOverrides: Record<string, string> = {};
-  let headerCredential: { name: string; value: string } | undefined;
   for (const [lower, input] of headerInputs) {
-    const value = resolveMemorySecretInputString(input) ?? "";
-    if (!headerCredential && value && (lower === "authorization" || lower === "x-goog-api-key")) {
-      headerCredential = { name: input.name, value };
-    } else {
-      headerOverrides[input.name] = value;
-    }
+    headerOverrides[lower] = resolveMemorySecretInputString(input) ?? "";
   }
+  const headerCredential = headerOverrides.authorization || headerOverrides["x-goog-api-key"];
   const headers: Record<string, string> = {
     ...headerOverrides,
     ...resolveGoogleApiClientHeaders({
@@ -335,12 +335,11 @@ async function resolveGeminiEmbeddingClient(
       transport: "http",
     }),
   };
-  const pinnedCredential =
-    headerCredential?.value ??
-    resolveMemorySecretInputString({
-      value: remote?.apiKey,
-      path: "memory.search.remote.apiKey",
-    });
+  const remoteApiKey = resolveMemorySecretInputString({
+    value: remote?.apiKey,
+    path: "memory.search.remote.apiKey",
+  });
+  const pinnedCredential = remoteApiKey || headerCredential;
   let apiKeys: string[];
   if (pinnedCredential) {
     apiKeys = [pinnedCredential];
@@ -378,7 +377,7 @@ async function resolveGeminiEmbeddingClient(
     model,
     modelPath,
     apiKeys,
-    credentialHeader: headerCredential?.name,
+    headerAuthOnly: !remoteApiKey && Boolean(headerCredential),
     outputDimensionality,
   };
 }
