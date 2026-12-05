@@ -168,11 +168,11 @@ describe("release preparation", () => {
     it.each(["plain", "detached", "tracked"] as const)(
       "selects the compatible parent only for plain dev (%s)",
       async (mode) => {
-        const { source, sha, git, remote } = await repository();
+        const { source, sha, git, remote } = await repository(false, ">=24.0.0");
         const manifest = path.join(source, "package.json");
         writeJsonFile(manifest, {
           ...JSON.parse(await fs.readFile(manifest, "utf8")),
-          engines: { node: ">=999" },
+          engines: { node: ">=999.0.0" },
         });
         await git("commit", "-am", "require newer Node");
         await git("push", remote, "HEAD:main");
