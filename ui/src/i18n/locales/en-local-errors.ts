@@ -31,7 +31,7 @@ const enLocalErrors = {
       "Push notifications aren’t available in this browser. Try opening the Control UI in a browser that supports them.",
     enableFirst: "Enable notifications before changing notification preferences.",
     vapidMismatch:
-      "This browser push subscription belongs to another Gateway. Open OpenClaw on this Gateway’s own address, or configure every mutually trusted Gateway behind this PWA with the same VAPID keypair.",
+      "This browser’s notification subscription doesn’t match this Gateway. Use this Gateway’s own Control UI address, or ask whoever runs the mutually trusted Gateways to use matching notification keys.",
     permission: "Notification permission {permission}",
     permissionDenied:
       "Notifications are blocked. Allow notifications in this site’s browser permissions.",
