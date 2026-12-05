@@ -19,6 +19,7 @@ import {
 import { readConnectPairingRequiredMessage } from "../../packages/gateway-protocol/src/connect-error-details.js";
 import type { LogsTailResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { clearActiveProgressLine } from "../../packages/terminal-core/src/progress-line.js";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { createSafeStreamWriter } from "../../packages/terminal-core/src/stream-writer.js";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { readGatewayDispatchConfig } from "../config/gateway-dispatch-config.js";
@@ -381,12 +382,14 @@ export function registerLogsCli(program: Command) {
     }
     const localTime = !opts.utc;
     const formatLogLine = (raw: string): string => {
+      // Log text comes from the Gateway (or its logs) and can carry peer-controlled bytes. Render
+      // controls inertly before the CLI adds its own styling.
       const parsed = parseLogLine(raw);
       if (!parsed) {
-        return raw;
+        return sanitizeTerminalText(raw);
       }
-      const label = parsed.subsystem ?? parsed.module ?? parsed.plugin ?? "";
-      let time = parsed.time ?? "";
+      const label = sanitizeTerminalText(parsed.subsystem ?? parsed.module ?? parsed.plugin ?? "");
+      let time = sanitizeTerminalText(parsed.time ?? "");
       if (time) {
         const date = new Date(time);
         if (!Number.isNaN(date.getTime())) {
@@ -397,7 +400,7 @@ export function registerLogsCli(program: Command) {
               : date.toISOString();
         }
       }
-      const level = parsed.level ?? "";
+      const level = sanitizeTerminalText(parsed.level ?? "");
       let message = parsed.message;
       if (message === "") {
         // When every positional log argument is empty (for example a blank console line), show an empty
@@ -410,6 +413,8 @@ export function registerLogsCli(program: Command) {
           positional.length > 0 && positional.every(([, value]) => value === "" || value === null);
         message = blank ? "" : raw;
       }
+      // Decide the raw fallback on the original text, then render the selected text inertly.
+      message = sanitizeTerminalText(message);
       if (!pretty) {
         return [time, level, label, message].filter(Boolean).join(" ").trim();
       }
@@ -673,21 +678,24 @@ export function registerLogsCli(program: Command) {
           if (shouldEmitSourceMetadata) {
             if (payload.sourceKind === "journal" && payload.source) {
               const prefix = pretty ? colorize(rich, theme.muted, "Log source:") : "Log source:";
-              if (!logLine(`${prefix} ${payload.source}`)) {
+              if (!logLine(`${prefix} ${sanitizeTerminalText(payload.source)}`)) {
                 return;
               }
               if (
                 payload.service?.pid !== undefined &&
-                !logLine(`Service PID: ${payload.service.pid}`)
+                !logLine(`Service PID: ${sanitizeTerminalText(String(payload.service.pid))}`)
               ) {
                 return;
               }
-              if (payload.service?.unit && !logLine(`Service Unit: ${payload.service.unit}`)) {
+              if (
+                payload.service?.unit &&
+                !logLine(`Service Unit: ${sanitizeTerminalText(payload.service.unit)}`)
+              ) {
                 return;
               }
             } else if (payload.file) {
               const prefix = pretty ? colorize(rich, theme.muted, "Log file:") : "Log file:";
-              if (!logLine(`${prefix} ${payload.file}`)) {
+              if (!logLine(`${prefix} ${sanitizeTerminalText(payload.file)}`)) {
                 return;
               }
             }
