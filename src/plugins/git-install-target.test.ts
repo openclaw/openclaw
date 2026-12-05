@@ -135,6 +135,54 @@ describe("git install target ownership", () => {
     expect(await head(installed.targetDir)).toBe(commit);
   });
 
+  async function commitDependencyPlugin(lockfileLink: boolean) {
+    writeArtifacts(sourceDir, {
+      "package.json": {
+        name: "git-fixture",
+        version: "1.0.0",
+        openclaw: { extensions: ["index.js"] },
+        dependencies: { helper: "file:./helper" },
+      },
+      "helper/package.json": { name: "helper", version: "1.0.0" },
+    });
+    if (lockfileLink) {
+      // The stage is <gitDir>/git-<hash>/<stage>, so this resolves to the test state root.
+      await fs.symlink("../../../outside.txt", path.join(sourceDir, "yarn.lock"));
+    }
+    await git(sourceDir, "add", ".");
+    await git(sourceDir, "-c", "commit.gpgsign=false", "commit", "-m", "dependency");
+  }
+
+  it("leaves files outside the stage untouched when the operator declines the plugin", async () => {
+    await commitDependencyPlugin(true);
+    const outsidePath = state.path("outside.txt");
+    await fs.writeFile(outsidePath, operatorNote);
+    const declined = new Error("plugin capabilities declined");
+
+    await expect(
+      installPluginFromGitSpec({
+        spec,
+        gitDir: state.path("git"),
+        onBeforePluginArtifactCommit: async () => {
+          throw declined;
+        },
+      }),
+    ).rejects.toBe(declined);
+    await expect(fs.readFile(outsidePath, "utf8")).resolves.toBe(operatorNote);
+  });
+
+  it("installs dependencies once the operator accepts the plugin", async () => {
+    await commitDependencyPlugin(false);
+    const installed = await install({
+      gitDir: state.path("git"),
+      onBeforePluginArtifactCommit: async () => {},
+    });
+
+    await expect(
+      read(installed.targetDir, path.join("node_modules", "helper", "package.json")),
+    ).resolves.toContain('"name":"helper"');
+  });
+
   it("restores the prior checkout when a deferred Git update is rolled back", async () => {
     const installed = await install();
     await fs.writeFile(path.join(installed.targetDir, "operator-note.txt"), operatorNote);

@@ -13,7 +13,7 @@ afterEach(() => {
   tempDirs.cleanup();
 });
 
-it("installs runnable native archive dependencies with a companion bundle", async () => {
+async function nativeArchiveFixture() {
   const rootDir = tempDirs.make("openclaw-archive-dependencies-");
   const packageDir = path.join(rootDir, "package");
   const stateDir = path.join(rootDir, "state");
@@ -60,6 +60,7 @@ it("installs runnable native archive dependencies with a companion bundle", asyn
     path.join(packageDir, "dist/index.cjs"),
     'module.exports = { id: "native-archive", register() {}, value: require("archive-dependency") };\n',
   );
+  await fs.writeFile(path.join(packageDir, ".npmrc"), "cache=./archive-npm-cache\n");
   await fs.mkdir(path.join(packageDir, ".claude-plugin"));
   await fs.writeFile(
     path.join(packageDir, ".claude-plugin/plugin.json"),
@@ -70,10 +71,36 @@ it("installs runnable native archive dependencies with a companion bundle", asyn
     outDir: rootDir,
     outName: "native-archive.tgz",
   });
+  return { rootDir, archivePath, extensionsDir: path.join(stateDir, "extensions") };
+}
+
+it("prepares no archive dependencies when the operator declines the plugin", async () => {
+  const { archivePath, extensionsDir } = await nativeArchiveFixture();
+  const info: string[] = [];
+  const declined = new Error("plugin capabilities declined");
+
+  await expect(
+    withPluginCache(createPluginCache(), () =>
+      installPluginFromPath({
+        path: archivePath,
+        extensionsDir,
+        config: {},
+        logger: { info: (message) => info.push(message) },
+        onBeforePluginArtifactCommit: async () => {
+          throw declined;
+        },
+      }),
+    ),
+  ).rejects.toBe(declined);
+  expect(info.filter((message) => message.includes("Installing plugin dependencies"))).toEqual([]);
+});
+
+it("installs runnable native archive dependencies with a companion bundle", async () => {
+  const { rootDir, archivePath, extensionsDir } = await nativeArchiveFixture();
   const result = await withPluginCache(createPluginCache(), () =>
     installPluginFromPath({
       path: archivePath,
-      extensionsDir: path.join(stateDir, "extensions"),
+      extensionsDir,
       config: {},
     }),
   );

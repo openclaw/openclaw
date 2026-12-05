@@ -56,9 +56,6 @@ vi.resetModules();
 const { installPluginFromGitSpec } = await import("./git-install.js");
 const { formatLocalGitSpecForDisplay, parseGitPluginSpec } = await import("./git-source-spec.js");
 const { onInternalDiagnosticEvent } = await import("../infra/diagnostic-events.js");
-const actualInstalledPackage = await vi.importActual<
-  typeof import("./install-installed-package.js")
->("./install-installed-package.js");
 const install = (options: Partial<Parameters<typeof installPluginFromGitSpec>[0]> = {}) =>
   installPluginFromGitSpec({ spec: demoSpec, ...options });
 const read = (dir: string, name: string) => fs.readFile(path.join(dir, name), "utf8");
@@ -515,50 +512,6 @@ describe("installPluginFromGitSpec", () => {
       ),
     ).rejects.toBe(consentRejection);
     await expect(fs.access(expectedGitRepoDir(gitDir, normalizedDemoSpec))).rejects.toThrow();
-  });
-
-  it.each([
-    {
-      name: "the operator declines the plugin",
-      packageJson: { name: "demo", version: "1.0.0", openclaw: { extensions: ["./index.js"] } },
-      declined: true,
-    },
-    {
-      name: "package validation fails",
-      packageJson: { name: "demo", version: "1.0.0" },
-      declined: false,
-    },
-  ])("runs no npm in the clone when $name", async ({ packageJson, declined }) => {
-    const gitDir = trackedTempDirs.make("openclaw-git-npm-after-acceptance-");
-    runCommandWithTimeoutMock.mockImplementationOnce(async (argv: string[]) => {
-      const cloneDir = expectDefined(argv.at(-1), "clone destination");
-      await fs.mkdir(cloneDir, { recursive: true });
-      await fs.writeFile(path.join(cloneDir, "package.json"), JSON.stringify(packageJson));
-      await fs.writeFile(
-        path.join(cloneDir, "openclaw.plugin.json"),
-        JSON.stringify({ id: "demo", configSchema: { type: "object" } }),
-      );
-      await fs.writeFile(path.join(cloneDir, "index.js"), "export default {};\n");
-      return { code: 0, stdout: "", stderr: "" };
-    });
-    mockGitCommands("abc123\n", "");
-    validatePackagePluginInstallSourceMock.mockImplementation(
-      actualInstalledPackage.validatePackagePluginInstallSource,
-    );
-    const rejection = new Error("plugin capabilities declined");
-    const onBeforePluginArtifactCommit = vi.fn(async () => {
-      throw rejection;
-    });
-
-    const outcome = install({ gitDir, onBeforePluginArtifactCommit });
-
-    if (declined) {
-      await expect(outcome).rejects.toBe(rejection);
-    } else {
-      expect((await outcome).ok).toBe(false);
-      expect(onBeforePluginArtifactCommit).not.toHaveBeenCalled();
-    }
-    expect(npmCommandCount()).toBe(0);
   });
 
   it("keeps dry-run clone staging out of managed state", async () => {
