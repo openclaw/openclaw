@@ -177,8 +177,9 @@ A schema-valid but unset authorable path explains that the runtime default appli
 `meta.migrations.skillWorkshopPlugin`, and `meta.migrations.skillLibraryToolSplit`, the message
 instead explains that OpenClaw manages the values on config writes. Reading their unset parent
 paths (`meta` or `meta.migrations`) gives the same explanation, not a refused set command.
-An unknown path suggests `openclaw config schema`. With `--json`, unset and unknown paths use
-the standard [CLI JSON failure envelope](/cli#json-failures) on stdout and exit with status 1.
+An unknown path suggests `openclaw config schema`. An out-of-range index in an existing array
+reports the valid index range or says the array is empty. With `--json`, these errors use the
+standard [CLI JSON failure envelope](/cli#json-failures) on stdout and exit with status 1.
 Without `--json`, diagnostics remain on stderr.
 
 Nested paths inside open-ended parameter bags, such as `agents.defaults.params.custom.nested`,

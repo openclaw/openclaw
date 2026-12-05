@@ -12,6 +12,43 @@ import {
 } from "./cli-json-stdout-contract.test-support.js";
 import { runBuiltCli } from "./cli-json-stdout.test-support.js";
 
+it.each([false, true])("reports an out-of-range config array index (json=%s)", async (json) => {
+  await withCliHome(async (tempHome) => {
+    const configPath = path.join(tempHome, "openclaw.json");
+    await writeJson(configPath, { browser: { enabled: false, extraArgs: ["--lang=en-US"] } });
+    const run = (selector: string) =>
+      runBuiltCli(
+        tempHome,
+        ["config", "get", selector, ...(json ? ["--json"] : [])],
+        {
+          OPENCLAW_CONFIG_PATH: configPath,
+          OPENCLAW_STATE_DIR: path.join(tempHome, "state"),
+          TMPDIR: tempHome,
+          TMP: tempHome,
+          TEMP: tempHome,
+        },
+        { inheritEnvironment: false },
+      );
+
+    const result = run("browser.extraArgs[5]");
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(1);
+    const message = "Index 5 is out of range for config array browser.extraArgs. Use index 0.";
+    if (json) {
+      expectCliError(result.stdout, message);
+      expect(result.stderr).toBe("");
+    } else {
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe(`${message}\n`);
+    }
+
+    const retry = run("browser.extraArgs[0]");
+    expect(retry.status, retry.stderr).toBe(0);
+    expect(retry.stderr).toBe("");
+    expect(retry.stdout).toBe(json ? '"--lang=en-US"\n' : "--lang=en-US\n");
+  });
+});
+
 it.each([
   { name: "routed agents list", overrides: {} },
   { name: "Commander agents list", overrides: { OPENCLAW_DISABLE_ROUTE_FIRST: "1" } },
