@@ -402,8 +402,11 @@ export function createGatewayChatMetadataRuntime(params: {
     }
     const readProjection = await project(generation).catch((error: unknown) => {
       // Only owner retirement can move this read to a published replacement, never access loss.
-      if (error instanceof ChatMetadataOwnerRetiredError && current && current !== generation) {
-        return project(current);
+      if (error instanceof ChatMetadataOwnerRetiredError && current) {
+        const id = normalizeAgentId(agentId);
+        if (current.facts.agents.find((agent) => agent.agentId === id)?.owner.isCurrent()) {
+          return project(current);
+        }
       }
       throw error;
     });

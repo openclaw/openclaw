@@ -680,7 +680,7 @@ describe("gateway chat metadata lifecycle composition", () => {
     const lifecycle = await attachLifecycle(createCatalogContext(() => currentConfig));
     const result = await lifecycle.readMain({
       includeModels: false,
-      withCurrent: async (consume) => {
+      withCurrent: async <T>(consume: () => T): Promise<Awaited<T>> => {
         if (currentConfig === config) {
           currentConfig = { ...config, tools: { swarm: false } };
           await publishOwner(currentConfig);
