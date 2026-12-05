@@ -284,6 +284,20 @@ it("names the cron runs and session turns that keep the gateway busy", async () 
   } finally {
     clearCronJobActive("nightly", marker);
   }
+  // A timed-out run keeps only its core while another job finishing keeps only its marker:
+  // the refusal must name both, not just the longer list.
+  const finishing = markCronJobActive("hourly", { agentId: "main" });
+  try {
+    expect(createGatewayActiveWorkSnapshot(inspectors).blockers).toContainEqual({
+      kind: "cron-run",
+      count: 1,
+      message: expect.stringMatching(
+        /: job=hourly age=\d+s, task job=nightly agent=main age=\d+s$/,
+      ),
+    });
+  } finally {
+    clearCronJobActive("hourly", finishing);
+  }
   // The turn's mailbox claim releases a few microtasks after the turn returns; then the
   // unsettled core alone still blocks, by name, until it settles.
   await vi.waitFor(() =>

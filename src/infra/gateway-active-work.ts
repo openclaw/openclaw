@@ -7,10 +7,10 @@ import { getActiveAcpTurnCount } from "../acp/control-plane/active-turns.js";
 import { getActiveBackgroundExecSessionCount } from "../agents/bash-process-registry.js";
 import { getActiveMediaGenerationRunCount } from "../agents/media-generation-activity.js";
 import { getTotalPendingReplies } from "../auto-reply/reply/dispatcher-registry.js";
-import { getActiveCronJobCount, listActiveCronJobHolders } from "../cron/active-jobs.js";
+import { getActiveCronJobCount } from "../cron/active-jobs.js";
 import {
   getSuspensionVisibleCronTaskRunCount,
-  listSuspensionVisibleCronTaskRunHolders,
+  listCronRunHolders,
 } from "../cron/service/active-run-cancellation.js";
 import { getTotalQueueSize, listCommandLaneTotals } from "../process/command-queue.js";
 import {
@@ -46,12 +46,7 @@ const defaultInspectors = {
   getEmbeddedRuns: getActiveSessionRunCount,
   getBackgroundExecSessions: getActiveBackgroundExecSessionCount,
   getCronRuns: () => Math.max(getActiveCronJobCount(), getSuspensionVisibleCronTaskRunCount()),
-  // Same max() as the count: a run has both a marker and a task core, so name one side.
-  getCronRunHolders: () => {
-    const jobs = listActiveCronJobHolders();
-    const tasks = listSuspensionVisibleCronTaskRunHolders();
-    return jobs.length >= tasks.length ? jobs : tasks;
-  },
+  getCronRunHolders: () => listCronRunHolders(),
   getAgentRuns: getActiveAgentRunContextCount,
   getAcpRuns: getActiveAcpTurnCount,
   getMediaRuns: getActiveMediaGenerationRunCount,

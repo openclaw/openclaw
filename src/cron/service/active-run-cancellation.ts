@@ -1,7 +1,11 @@
 // Process-local cancellation handles for live cron task runs.
 
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
-import type { CronActiveJobMarker } from "../active-jobs.js";
+import {
+  isCronJobActive,
+  listActiveCronJobHolders,
+  type CronActiveJobMarker,
+} from "../active-jobs.js";
 
 const activeCronTaskRunsByRunId = new Map<
   string,
@@ -142,12 +146,21 @@ export function getSuspensionVisibleCronTaskRunCount(scope?: { agentId: string }
   return count;
 }
 
-/** Names unsettled cron task cores for suspension diagnostics. */
-export function listSuspensionVisibleCronTaskRunHolders(nowMs = Date.now()): string[] {
-  return [...suspensionVisibleCronTaskRuns.values()].map(
-    ({ jobId, agentId, startedAtMs }) =>
-      `task job=${jobId ?? "?"} agent=${agentId ?? "?"} age=${Math.round((nowMs - startedAtMs) / 1000)}s`,
+/**
+ * Names the cron runs behind a suspension blocker. A run usually has both a marker and an
+ * unsettled core; a core is named only once its job's marker is gone.
+ */
+export function listCronRunHolders(nowMs = Date.now()): string[] {
+  const unmarkedCores = [...suspensionVisibleCronTaskRuns.values()].filter(
+    ({ jobId }) => !jobId || !isCronJobActive(jobId),
   );
+  return [
+    ...listActiveCronJobHolders(nowMs),
+    ...unmarkedCores.map(
+      ({ jobId, agentId, startedAtMs }) =>
+        `task job=${jobId ?? "?"} agent=${agentId ?? "?"} age=${Math.round((nowMs - startedAtMs) / 1000)}s`,
+    ),
+  ];
 }
 
 /** Retires restart-drain bookkeeping without hiding still-running cores from suspension. */

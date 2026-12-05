@@ -9,12 +9,11 @@ import { claimRpcSourceForTest, createRpcSourceForTest } from "./test-helpers.rp
 
 vi.mock("../cron/active-jobs.js", () => ({
   getActiveCronJobCount: vi.fn(() => 2),
-  listActiveCronJobHolders: vi.fn(() => ["job=a", "job=b"]),
 }));
 
 vi.mock("../cron/service/active-run-cancellation.js", () => ({
   getSuspensionVisibleCronTaskRunCount: vi.fn(() => 4),
-  listSuspensionVisibleCronTaskRunHolders: vi.fn(() => ["task job=a"]),
+  listCronRunHolders: vi.fn(() => ["job=a", "job=b"]),
 }));
 
 afterEach(() => {
