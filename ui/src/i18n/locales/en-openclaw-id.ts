@@ -25,7 +25,7 @@ const enOpenClawId = {
     errorNotLinked: "OpenClaw couldn’t find a remote-access link for this Claw.",
     errorIssuerUnavailable: "Could not reach OpenClaw ID. Try again shortly.",
     errorIssuerInvalid:
-      "Sign-in stopped because OpenClaw ID could not be verified. Ask the person who manages this claw to check its setup.",
+      "OpenClaw couldn’t verify the sign-in information from OpenClaw ID. Ask the person who manages this Claw to check its setup.",
     errorAccountInvalid: "OpenClaw couldn’t verify your OpenClaw ID account. Start sign-in again.",
     errorSignInExpired: "This sign-in expired or was already used. Start sign-in again.",
     errorSignedOut:
