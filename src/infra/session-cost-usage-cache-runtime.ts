@@ -457,6 +457,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
   endMs: number;
   includeUntimestamped?: boolean;
   dayBucket?: UsageDailyBucket;
+  grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
 }): Promise<Extract<UsageCostWorkerResult, { kind: "overview-sql" }>> {
   const prepared = prepareUsageCostWorker(params);
@@ -473,6 +474,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
     endMs: params.endMs,
     includeUntimestamped: params.includeUntimestamped,
     dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
+    grouping: params.grouping,
     page: params.page,
   });
   if (result.kind !== "overview-sql") {

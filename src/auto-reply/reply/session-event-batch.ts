@@ -154,6 +154,7 @@ function sameBatch(first: HeldOccurrence, member: HeldOccurrence): boolean {
   // The shared turn names one launch run, so it carries only that run's commands.
   return (
     first.options.sourceRunId === member.options.sourceRunId &&
+    first.options.execResultStored === member.options.execResultStored &&
     owners.size === new Set(memberOwners).size &&
     memberOwners.every((owner) => owners.has(owner)) &&
     channelRouteDedupeKey(first.options.deliveryContext) ===
@@ -187,9 +188,9 @@ function flush(key: string, held: HeldOccurrence[]) {
   held.splice(0, group.length);
   const occurrences = group.map((member) => member.occurrence);
   const text = occurrences.map((event) => event.text).join("\n");
-  // Each exec result is an owed row keyed by its turn id; the shared turn answers all of them.
+  // Fold only persisted results; the live occurrences own anything the store could not accept.
   const owed = group.flatMap(({ options }): Owed[] =>
-    options.source === "exec" && options.sourceTurnId && options.expectedTarget.storePath
+    options.execResultStored && options.sourceTurnId && options.expectedTarget.storePath
       ? [
           {
             id: options.sourceTurnId,

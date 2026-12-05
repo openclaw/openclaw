@@ -486,7 +486,9 @@ list is empty. With neither field set, the defaults are:
 `sessions_yield`, `session_project`, `github_publish`, `skills_search`, `skills_read`, `web_search`,
 `web_fetch`, `tool_search`, `tool_describe`, `dispatch_action`, `view_image`, and
 `progress_card`. A participant who already has automation access can also find and
-edit their own automations. This does not give them the inviter’s automations.
+edit their own automations. Explicitly allowing `automations` also lets them create
+jobs within the invitation’s permissions. Sharing a conversation does not grant access
+to another participant’s automations.
 `invitedTools: []` permits no tools; `invitedAlsoAllow: []` keeps the defaults.
 
 For example, replace a role's participant tools with file reads and discovery:
@@ -977,6 +979,11 @@ The Gateway records the authenticated creator and their sandbox requirement
 together before a new session first runs, including chat, the OpenAI-compatible
 HTTP endpoints, Talk, recovery, forks, checkpoint branches, cron, outbound
 messages, and spawned children.
+Voice Call keeps the requirement of whoever placed a call (the `voicecall.initiate`
+or `voicecall.start` caller, or the session that used the `voice_call` tool) on
+the call and its callbacks. A required call's turns run in a session created with
+that requirement; a call routed to an existing session without it, or to a
+non-agent key such as `global`, does not start a turn.
 Delegated child work inherits a required parent's original creator and sandbox
 policy, even after role changes. Recovery and branching requested by another
 person use that person's own role rather than the source session's policy.

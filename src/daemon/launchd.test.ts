@@ -38,7 +38,7 @@ import {
   defaultProgramArguments,
 } from "./launchd-install.test-support.js";
 import { isLaunchAgentOperatorDisabled } from "./launchd-operator-disable.js";
-import { LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
+import { decodeLaunchdPlistMetadata, LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
 import * as launchdRuntime from "./launchd-runtime.js";
 import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
 import { launchdTestState as state } from "./launchd-state.test-support.js";
@@ -178,6 +178,24 @@ describe("launchd bootstrap repair", () => {
     expect(state.files.get(PLIST)).not.toContain(secret);
     expect(state.fileModes.get(PLIST)).toBe(0o644);
     expect(state.files.get(ENV_FILE)).toContain(secret);
+  });
+
+  it("starts an unloaded demand-only job without opting it into login startup or respawn", async () => {
+    setLegacyGatewayLaunchAgentPlist(PLIST, [
+      "<key>RunAtLoad</key><false/>",
+      "<key>KeepAlive</key><false/>",
+    ]);
+    Object.assign(state, {
+      serviceLoaded: false,
+      serviceRunning: false,
+      bootstrapStartsService: false,
+    });
+    await expect(repairLaunchAgentBootstrap({ env: ENV })).resolves.toMatchObject({ ok: true });
+    expect(state.serviceRunning).toBe(true);
+    await expect(decodeLaunchdPlistMetadata(await fs.readFile(PLIST))).resolves.toMatchObject({
+      RunAtLoad: false,
+      KeepAlive: false,
+    });
   });
 
   const repaired = { ok: true, status: "already-loaded" } as const;

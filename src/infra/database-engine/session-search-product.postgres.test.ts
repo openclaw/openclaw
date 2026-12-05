@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { getEnvironmentData } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -12,6 +12,7 @@ import {
   setRuntimeConfigSnapshot,
   clearRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { deleteSessionEntryLifecycle } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import {
@@ -353,6 +354,38 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     ]);
   });
 
+  it("shows the matching source line when the headline omits a long token", async () => {
+    await append(
+      "metadata",
+      "metadata-hit",
+      `Build metadata ${"a9".repeat(1024)}\nDeployment status degraded`,
+    );
+    const { hits } = await search("degra", {
+      sessionId: "metadata",
+      match: "prefix",
+      includeMatchLines: true,
+    });
+    expect(hits).toMatchObject([
+      { snippet: expect.stringContaining("Deployment status degraded"), matchLines: [1] },
+    ]);
+  });
+
+  it.each([false, true])(
+    "keeps the exact word on its source line (identifier on decoy line: %s)",
+    async (decoyHasId) => {
+      const reportHeader = `${"routine ".repeat(60)}Build metadata `;
+      const id = "a9".repeat(1024);
+      const decoy = `${reportHeader}${decoyHasId ? id : ""} degradedness`;
+      const exact = `${reportHeader}${id} degraded`;
+      await append("exact", "exact-hit", [decoy, "ordinary ".repeat(100), exact].join("\n"));
+      const { hits } = await search("degraded", { sessionId: "exact", includeMatchLines: true });
+      expect(hits).toMatchObject([
+        { snippet: expect.stringMatching(/ degraded$/), matchLines: [2] },
+      ]);
+      expect(exact).toContain(hits[0]!.snippet);
+    },
+  );
+
   it("locates complete native clauses across the source lines of a selected hit", async () => {
     const target = scope("inspection");
     await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
@@ -384,6 +417,30 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
       expect(hits.map((hit) => hit.messageId)).toEqual(["inspection-hit"]);
       expect(hits[0]!.matchLines, query).toEqual(expected);
     }
+  });
+
+  it("retains notes with many distinct identifiers and still finds the following note", async () => {
+    const target = scope("export");
+    const digest = (index: number) => createHash("md5").update(String(index)).digest("hex");
+    const text =
+      Array.from({ length: 30_000 }, (_, index) => digest(index)).join("\n") + "\ndistinctmarker";
+    const control = (digest(0) + "\n").repeat(30_000) + "searchabletail";
+    expect(control.length).toBe(text.length);
+    await append(target.sessionId, "control-id", control);
+    await append(target.sessionId, "export-id", text);
+    await append(target.sessionId, "following-id", "followingmarker");
+    expect(await loadTranscriptEvents(target)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "export-id",
+          message: expect.objectContaining({ content: text }),
+        }),
+      ]),
+    );
+    expect(await hitIds("searchabletail", { sessionId: target.sessionId })).toEqual(["control-id"]);
+    expect(await hitIds("followingmarker", { sessionId: target.sessionId })).toEqual([
+      "following-id",
+    ]);
   });
 
   it("indexes a small replacement before committing the transcript rewrite", async () => {

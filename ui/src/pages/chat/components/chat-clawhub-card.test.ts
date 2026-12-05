@@ -96,6 +96,7 @@ function mount(
           return currentRecommendation();
         },
         agentId,
+        sessionKey: "global",
       }),
     { wrapper: provider.wrapper },
   );
@@ -241,18 +242,22 @@ describe("ClawHub chat recommendations", () => {
   it("installs an official plugin from the card and leaves policy review to the plugin page", async () => {
     let installed = false;
     const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
-    const { card, context, request } = mount(async (method) => {
-      if (method === "plugins.install") {
-        installed = true;
-        return {
-          ok: true,
-          plugin: { id: "whatsapp" },
-          restartRequired: false,
-          warnings: ["Link a phone to finish setup."],
-        };
-      }
-      return detail(installed, { author: "@openclaw" });
-    });
+    const { card, context, request } = mount(
+      async (method) => {
+        if (method === "plugins.install") {
+          installed = true;
+          return {
+            ok: true,
+            plugin: { id: "whatsapp" },
+            restartRequired: false,
+            warnings: ["Link a phone to finish setup."],
+          };
+        }
+        return detail(installed, { author: "@openclaw" });
+      },
+      recommendation,
+      "research",
+    );
     await vi.waitFor(() => expect(part(card, "install")?.textContent?.trim()).toBe("Install"));
     expectPublisher(card, recommendation.name);
     await vi.waitFor(() => expect(part(card, "icon svg")).not.toBeNull());
@@ -273,7 +278,12 @@ describe("ClawHub chat recommendations", () => {
     expect(request.mock.calls.filter(([method]) => method === "plugins.install")).toEqual([
       [
         "plugins.install",
-        { source: "clawhub", packageName: "@openclaw/whatsapp" },
+        {
+          source: "clawhub",
+          packageName: "@openclaw/whatsapp",
+          sessionKey: "global",
+          agentId: "research",
+        },
         expect.anything(),
       ],
     ]);
@@ -317,13 +327,23 @@ describe("ClawHub chat recommendations", () => {
   it.each(["requires-authorization", "pending-authorization", "unauthenticated"] as const)(
     "offers sign-in for an installed plugin until its account is connected (%s)",
     async (unauthorized) => {
-      let state: typeof unauthorized | "authorized" = unauthorized;
-      const { card, context, request, harness, client } = mount(async (method) =>
-        method === "plugins.inspect"
-          ? createInspectResult({ mcpAuth: [{ serverName: "whatsapp", state }] })
-          : method === "mcp.authLogin"
-            ? { done: true, status: "done" }
-            : detail(true, {}, { pluginId: "whatsapp" }),
+      const refreshed = deferred<ReturnType<typeof createInspectResult>>();
+      let completed = false;
+      const { card, context, request, harness, client } = mount(
+        async (method) => {
+          if (method === "plugins.inspect") {
+            return completed
+              ? refreshed.promise
+              : createInspectResult({ mcpAuth: [{ serverName: "whatsapp", state: unauthorized }] });
+          }
+          if (method === "mcp.authLogin") {
+            completed = true;
+            return { done: true, status: "done" };
+          }
+          return detail(true, {}, { pluginId: "whatsapp" });
+        },
+        recommendation,
+        "research",
       );
       // Without the sign-in method there is nowhere to send the operator.
       await vi.waitFor(() => expect(part(card, "installed")?.textContent).toContain("Installed"));
@@ -345,18 +365,36 @@ describe("ClawHub chat recommendations", () => {
       await waitForSolid(() =>
         expect(request).toHaveBeenCalledWith(
           "mcp.authLogin",
-          expect.objectContaining({ serverName: "whatsapp", sessionId: expect.any(String) }),
+          {
+            serverName: "whatsapp",
+            sessionId: expect.any(String),
+            sessionKey: "global",
+            agentId: "research",
+          },
           expect.anything(),
         ),
       );
       expect(context.navigate).not.toHaveBeenCalled();
 
-      state = "authorized";
-      harness.emit(client, false);
-      harness.emit(client, true, { hello });
-      await vi.waitFor(() => expect(part(card, "installed")?.textContent).toContain("Connected"));
+      await waitForSolid(() =>
+        expect(request.mock.calls.filter(([method]) => method === "plugins.inspect")).toHaveLength(
+          2,
+        ),
+      );
+      expect(part(card, "status")?.textContent).not.toContain("Signed in");
+      refreshed.resolve(
+        createInspectResult({ mcpAuth: [{ serverName: "whatsapp", state: "authorized" }] }),
+      );
+      await waitForSolid(() => expect(part(card, "installed")?.textContent).toBe("Signed in"));
       expect(part(card, "installed svg")).not.toBeNull();
       expect(part(card, "sign-in")).toBeNull();
+      const settings = card.querySelector<HTMLButtonElement>("button.primary")!;
+      expect(settings.textContent).toBe("Settings");
+      settings.click();
+      expect(context.navigate).toHaveBeenLastCalledWith("plugin-settings", {
+        pathname: "/settings/plugins/whatsapp",
+        search: "?view=settings",
+      });
     },
   );
 
@@ -426,6 +464,14 @@ describe("ClawHub chat recommendations", () => {
       part(card, "install")!.click();
       if (recovery === "install") {
         await waitForSolid(() => expect(part(card, "retry")?.textContent).toBe("Retry"));
+        // Another chat or the Plugins page may consume this shared retry receipt.
+        const retry = pluginInstallOperations(context.gateway).progress.get(
+          "install:" + recommendation.id,
+        )?.retry;
+        expect(retry).toEqual({
+          kind: "install",
+          request: { source: "clawhub", packageName: "@openclaw/whatsapp" },
+        });
         part(card, "retry")!.click();
         await waitForSolid(() => expect(installs()).toHaveLength(2));
         expect(context.navigate).not.toHaveBeenCalled();

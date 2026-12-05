@@ -136,16 +136,21 @@ export function buildToolSchemaDirectoryPrompt(
 /**
  * A run-granted core tool is callable only on turns whose requester granted it; a session
  * lists it on every turn and refuses the call elsewhere. The cached directory omits these
- * rows; a turn that can call one lists it beside its own input instead.
+ * rows; the turn's runtime context lists the callable ones instead, sent only when the
+ * list differs from the copy the conversation already carries.
  */
 function isRunGrantedDirectoryEntry(entry: ToolSearchCatalogEntry): boolean {
   return entry.source === "openclaw" && isRunGrantedCoreToolId(entry.name);
 }
 
-/** Deferred run-granted tools for this turn's runtime context, or undefined when none. */
-export function buildRunGrantedToolDirectory(
-  catalogRef: ToolSearchCatalogRef | undefined,
-): string | undefined {
+/** First line of the run-granted listing; the runtime-context diff keys on it. */
+export const RUN_GRANTED_TOOLS_HEADING =
+  "Granted deferred tools, current until a later list replaces this one (use them like the deferred tools in the system prompt):";
+/** The listing for a turn without grants; sent only to end an earlier grant. */
+export const NO_RUN_GRANTED_TOOLS = `${RUN_GRANTED_TOOLS_HEADING}\nnone (earlier grants have ended; other deferred tools are unaffected)`;
+
+/** Deferred run-granted tools for this turn's runtime context; `none` when the turn holds no grant. */
+export function buildRunGrantedToolDirectory(catalogRef: ToolSearchCatalogRef | undefined): string {
   const entries = catalogRef?.current?.entries ?? [];
   const nameCounts = new Map<string, number>();
   for (const entry of entries) {
@@ -174,12 +179,11 @@ export function buildRunGrantedToolDirectory(
     .filter((row): row is NativeToolDirectoryRow => row !== undefined)
     .toSorted((left, right) => (left.label < right.label ? -1 : 1));
   if (rows.length === 0) {
-    return undefined;
+    return NO_RUN_GRANTED_TOOLS;
   }
-  return [
-    "Deferred tools granted for this turn (use them like the deferred tools in the system prompt):",
-    ...rows.map((row) => formatToolDirectoryRow(row, 180)),
-  ].join("\n");
+  return [RUN_GRANTED_TOOLS_HEADING, ...rows.map((row) => formatToolDirectoryRow(row, 180))].join(
+    "\n",
+  );
 }
 
 export function resolveToolSearchCatalogTool(
