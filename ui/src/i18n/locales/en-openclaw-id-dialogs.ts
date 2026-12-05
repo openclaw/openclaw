@@ -95,7 +95,8 @@ const enOpenClawIdDialogs = {
     kitOtherPasswordManagers: "Other ways to save your kit are below.",
     kitOnePasswordNotes:
       "Claw address: {url}\nRecovery kit ID: {id}\nTo restore access, choose Set up this browser on the Claws site, then use your recovery kit. Paste the saved password as the recovery code.",
-    kitActionUnavailable: "Your browser didn't open that. Use another option or copy the kit.",
+    kitActionUnavailable:
+      "Couldn’t save the recovery kit that way. Choose another option, such as Download as text file.",
     kitSaved: "I've saved my recovery kit somewhere safe",
     thisBrowser: "This browser",
     linkingTitle: "Turning on remote access for {name}",

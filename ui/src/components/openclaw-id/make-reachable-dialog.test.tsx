@@ -461,6 +461,48 @@ describe("Make reachable preparation", () => {
     window.dispatchEvent(new StorageEvent("storage", { key: "openclaw.openclawId.account" }));
   });
 
+  it.each([
+    {
+      failure: "blocked",
+      expected:
+        "Couldn’t save the recovery kit that way. Choose another option, such as Download as text file.",
+    },
+    {
+      failure: "thrown",
+      expected:
+        "OpenClaw couldn’t save the recovery kit this way. Choose one of the other options.",
+    },
+  ])("keeps the recovery kit unsaved when printing is $failure", async ({ failure, expected }) => {
+    vi.spyOn(window, "open").mockImplementation(() => {
+      if (failure === "thrown") {
+        throw new Error("Synthetic browser failure");
+      }
+      return null;
+    });
+    const request = vi.fn(async (_method: string, params: { action: string }) => {
+      if (params.action === "account_link_code") {
+        return { code: "synthetic-code" };
+      }
+      return { available: true, hostname: "fixture.claws.test" };
+    });
+    signIn();
+    void showMakeReachableDialog({
+      client: { request } as unknown as GatewayBrowserClient,
+      loaderDomain: "claws.test",
+      signedIn,
+    });
+
+    await click("Continue");
+    await click("Print or save as PDF");
+
+    const kit = document.querySelector("#openclaw-recovery-kit")!;
+    expect(kit.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false);
+    expect(kit.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+    await vi.waitFor(() => {
+      expect(kit.querySelector('[role="status"]')?.firstElementChild?.textContent).toBe(expected);
+    });
+  });
+
   it.each([false, true])(
     "prepares once after account-code loading (manual fallback: %s)",
     async (manualCode) => {
