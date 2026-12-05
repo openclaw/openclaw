@@ -175,7 +175,7 @@ const enChatSession = {
       retry: "Retry answer",
       draftStorageFailed:
         "This answer is not saved on this device. Keep this page open or copy your answer.",
-      draftConflict: "This question was edited in another tab. Copy your answer before reloading.",
+      draftConflict: "The saved draft changed. Your latest changes weren’t saved.",
     },
     youtube: {
       video: "YouTube video",
