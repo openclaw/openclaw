@@ -450,7 +450,9 @@ keep these invariants. Implementation details and rationale are
   and check it at its serving path with its own loader; candidate checks must
   not write live state the running build still reads.
   Do no update work in the stopped-Gateway window: work needing the new build
-  runs in that release. Owners: `src/update/run.ts`,
+  runs in that release. If an older updater replaced bundled files during staging,
+  the new release restores them from its own package without fetching that
+  release from a registry again. Owners: `src/update/run.ts`,
   `src/update/check-release.ts`, `src/update/check-release.test.ts`.
 - **Keep service ownership.** Revalidate the selected installation and native
   service before activation, keep a resident-launcher-owned service on that
