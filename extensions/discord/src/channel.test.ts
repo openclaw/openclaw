@@ -292,6 +292,13 @@ it.each([
 });
 
 describe("discordPlugin outbound", () => {
+  it("resolves the conversation selected by an attached thread", () => {
+    const resolve = discordPlugin.threading?.resolveCurrentChannelId;
+    assert(resolve);
+    expect(resolve({ to: "channel:123", threadId: "456" })).toBe("channel:456");
+    expect(resolve({ to: "channel:123" })).toBe("channel:123");
+  });
+
   it.each([
     ["1234567890123456789", "1234567890123456789"],
     ["855a9b56-ced7-4627-b9ca-454c30a91f9d", undefined],
