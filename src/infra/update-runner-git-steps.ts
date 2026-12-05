@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { ignoreMissingPath } from "./errno.js";
-import { gitCommandArgv, normalizeGitPathForFilesystem } from "./git-exec.js";
+import { normalizeGitPathForFilesystem } from "./git-exec.js";
 import { isFailedUpdateStep } from "./update-run-step.js";
 import { reportUpdateStepCompletion, runStep } from "./update-runner-command.js";
 import {
@@ -11,27 +11,8 @@ import {
   resolveTagFetchRef,
   type StepFactory,
 } from "./update-runner-git-commands.js";
-import type { CommandRunner, RunStepOptions } from "./update-runner-types.js";
+import type { RunStepOptions } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
-
-export function createGitCandidateReader(
-  checkout: string,
-  runCommand: CommandRunner,
-  timeoutMs: number,
-) {
-  return async (args: string[], allowMissing = false) => {
-    const result = await runCommand(gitCommandArgv(checkout, args), { timeoutMs });
-    if (result.termination === "exit" && !result.killed && !result.signal) {
-      if (result.code === 0) {
-        return result.stdout.trim();
-      }
-      if (allowMissing && result.code === 1) {
-        return "";
-      }
-    }
-    throw new Error(`git ${args[0]} failed: ${result.stderr.slice(-8192)}`);
-  };
-}
 
 export function isInterruptedGitStep(step: UpdateStepResult): boolean {
   return (
@@ -132,9 +113,7 @@ export async function resolveExplicitGitPreflightTarget(params: {
         continue;
       }
     }
-    const shaStep = await runStep(
-      step("git-resolve-target", "rev-parse", "--verify", `${candidate}^{commit}`),
-    );
+    const shaStep = await runStep(step("git-resolve-target", "rev-parse", candidate));
     const sha = shaStep.stdoutTail?.trim();
     if (!isFailedUpdateStep(shaStep) && sha) {
       return sha;

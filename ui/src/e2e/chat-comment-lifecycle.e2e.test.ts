@@ -147,14 +147,21 @@ suite.define(() => {
         },
       ];
       await openChat(page, passage, history);
-      const inline = page.locator(".chat-sent-comments-inline");
+      const inlineSelector = ".chat-sent-comments-inline";
+      const inline = page.locator(inlineSelector);
+      // The virtualizer can replace the row between resolving a handle and measuring it.
+      const bubbleHeight = () =>
+        page.evaluate(
+          (selector) => document.querySelector(selector)?.getBoundingClientRect().height ?? 0,
+          inlineSelector,
+        );
       const quote = inline.getByRole("button", { name: passage, exact: true });
       await quote.waitFor();
       await waitForChatScrollIdle(page);
       expect(await inline.textContent()).toContain(comment);
       const readsBeforeRemount = initialReads.length;
-      const before = await inline.boundingBox();
-      expect(before).not.toBeNull();
+      const beforeHeight = await bubbleHeight();
+      expect(beforeHeight).toBeGreaterThan(0);
       const thread = page.locator(".chat-thread");
       const observation = await page.evaluateHandle(() => {
         let loading = false;
@@ -182,7 +189,7 @@ suite.define(() => {
           });
           await quote.waitFor();
           expect(await inline.textContent()).toContain(comment);
-          expect((await inline.boundingBox())?.height).toBe(before!.height);
+          expect(await bubbleHeight()).toBe(beforeHeight);
           expect(await observation.evaluate((state) => state.sawLoading())).toBe(false);
           if (!renewed) {
             expect(initialReads).toHaveLength(readsBeforeRemount);

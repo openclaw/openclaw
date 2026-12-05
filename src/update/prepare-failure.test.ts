@@ -80,7 +80,6 @@ it("removes a published package when staging its service fails", async () => {
   const runningRoot = path.join(root, "global-package");
   await fs.mkdir(runningRoot);
   await fs.writeFile(path.join(runningRoot, "package.json"), '{"version":"2026.11.20"}');
-  await fs.writeFile(path.join(source, ".npmignore"), "");
   await fs.mkdir(path.join(source, "dist"));
   for (const name of ["check-release", "gateway-trial"]) {
     await fs.writeFile(path.join(source, "dist", `${name}-fixture.mjs`), "");

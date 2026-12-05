@@ -12,7 +12,6 @@ import { hasPackageScript, readPackageVersion } from "../infra/package-json.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
 import {
-  gitCandidateWorktreeArgv,
   prepareCandidateCommandEnv,
   shouldInstallWithoutScriptsOnWindows,
 } from "../infra/update-runner-git-commands.js";
@@ -20,6 +19,7 @@ import { fetchGitUpdateTarget } from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { addGitCandidateWorktree } from "./target.js";
 
 export type PrepareResult =
   | { ok: true; releaseRoot: string; buildId?: string; version: string }
@@ -83,7 +83,6 @@ export async function prepareGit(params: {
   sha: string;
   staging: string;
   replayedRoot?: string;
-  builtEnv?: NodeJS.ProcessEnv;
   node: string;
   timeoutMs: number;
   onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
@@ -138,20 +137,6 @@ export async function prepareGit(params: {
     },
   });
   try {
-    const run = async (
-      name: string,
-      argv: string[],
-      cwd: string,
-      commandEnv: NodeJS.ProcessEnv = env,
-    ) => {
-      reason = `${name}-failed`;
-      await params.onStep?.(name, "in_progress");
-      const result = await runCommand(argv, { cwd, env: commandEnv, timeoutMs: remaining() });
-      if (result.code !== 0 || result.killed || result.signal) {
-        throw new Error(result.stderr || result.stdout || `${name} exited ${result.code}`);
-      }
-      await params.onStep?.(name, "completed");
-    };
     if (!params.replayedRoot) {
       await fs.mkdir(params.staging, { recursive: true });
       const fetched = await fetchGitUpdateTarget({
@@ -166,44 +151,55 @@ export async function prepareGit(params: {
       if (!fetched.ok) {
         throw new Error(steps.at(-1)?.stderrTail || "Could not fetch the selected Git revision.");
       }
-      const argv = gitCandidateWorktreeArgv(params.checkout, releaseRoot, params.sha);
-      await run("worktree", argv, params.checkout);
+      reason = "worktree-failed";
+      await addGitCandidateWorktree(params.checkout, releaseRoot, params.sha, step);
     }
-    let pnpmEnv = params.builtEnv;
-    if (!pnpmEnv) {
-      // The target's packageManager pin selects pnpm; installers leave no global pnpm on PATH.
-      reason = "package-manager-unavailable";
-      const manager = await resolveUpdateBuildManager(runCommand, releaseRoot, remaining(), env, {
-        timeoutMs: remaining(),
-      });
-      if (manager.kind !== "resolved" || manager.manager !== "pnpm") {
-        throw new Error(
-          `Could not provide the target's pnpm (${manager.kind === "resolved" ? manager.manager : manager.reason}). Install pnpm or enable Corepack, then retry the update.`,
-        );
+    const run = async (
+      name: string,
+      argv: string[],
+      cwd: string,
+      commandEnv: NodeJS.ProcessEnv = env,
+    ) => {
+      reason = `${name}-failed`;
+      await params.onStep?.(name, "in_progress");
+      const result = await runCommand(argv, { cwd, env: commandEnv, timeoutMs: remaining() });
+      if (result.code !== 0 || result.killed || result.signal) {
+        throw new Error(result.stderr || result.stdout || `${name} exited ${result.code}`);
       }
-      cleanupManager = manager.cleanup;
-      const candidate = await prepareCandidateCommandEnv(
-        "pnpm",
-        manager.env ?? env,
-        releaseRoot,
-        runCommand,
-        remaining(),
+      await params.onStep?.(name, "completed");
+    };
+    // The target's packageManager pin selects pnpm; installers leave no global pnpm on PATH.
+    reason = "package-manager-unavailable";
+    const manager = await resolveUpdateBuildManager(runCommand, releaseRoot, remaining(), env, {
+      timeoutMs: remaining(),
+    });
+    if (manager.kind !== "resolved" || manager.manager !== "pnpm") {
+      throw new Error(
+        `Could not provide the target's pnpm (${manager.kind === "resolved" ? manager.manager : manager.reason}). Install pnpm or enable Corepack, then retry the update.`,
       );
-      restoreWorkspace = candidate.restoreWorkspace;
-      pnpmEnv = candidate.env;
-      await run(
-        "install",
-        [
-          "pnpm",
-          "install",
-          "--frozen-lockfile",
-          ...(shouldInstallWithoutScriptsOnWindows("pnpm") ? ["--ignore-scripts"] : []),
-        ],
-        releaseRoot,
-        pnpmEnv,
-      );
-      await run("build", ["pnpm", "build"], releaseRoot, pnpmEnv);
     }
+    cleanupManager = manager.cleanup;
+    const candidate = await prepareCandidateCommandEnv(
+      "pnpm",
+      manager.env ?? env,
+      releaseRoot,
+      runCommand,
+      remaining(),
+    );
+    restoreWorkspace = candidate.restoreWorkspace;
+    const pnpmEnv = candidate.env;
+    await run(
+      "install",
+      [
+        "pnpm",
+        "install",
+        "--frozen-lockfile",
+        ...(shouldInstallWithoutScriptsOnWindows("pnpm") ? ["--ignore-scripts"] : []),
+      ],
+      releaseRoot,
+      pnpmEnv,
+    );
+    await run("build", ["pnpm", "build"], releaseRoot, pnpmEnv);
     reason = IROH_BUILD_STEP + "-failed";
     const binary = irohNativeBinaryName();
     const iroh = await selectIrohArtifact(

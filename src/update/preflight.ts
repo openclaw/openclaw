@@ -21,6 +21,10 @@ import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { shellEscape } from "../shared/shell-quote.js";
+import {
+  parsePackageOpenClawSchemaVersions,
+  type OpenClawSchemaVersions,
+} from "../state/openclaw-schema-versions.js";
 import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
@@ -64,7 +68,8 @@ export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutM
 export async function preflight(params: {
   target: UpdateTarget;
   runningRoot: string;
-  gitWorktree?: string;
+  /** On the first package-to-Git switch, local edits belong to the source checkout. */
+  checkoutToCheck?: string;
   prefix: string;
   node?: string;
   env?: NodeJS.ProcessEnv;
@@ -130,8 +135,8 @@ export async function preflight(params: {
     if (params.target.kind === "git") {
       // The release builds from the commit; local edits would silently stop running.
       reason = "dirty";
-      const worktree = params.gitWorktree ?? params.runningRoot;
-      const status = await runCommandWithTimeout(gitCleanCheckArgs(worktree), {
+      const checkout = params.checkoutToCheck ?? params.runningRoot;
+      const status = await runCommandWithTimeout(gitCleanCheckArgs(checkout), {
         env,
         timeoutMs: 30_000,
         killProcessTree: true,
@@ -139,7 +144,7 @@ export async function preflight(params: {
       let changes = status.stdout.trim().split("\n").filter(Boolean);
       if (changes.includes("?? .openclaw-launcher")) {
         const marker = await fs
-          .readFile(path.join(worktree, ".openclaw-launcher"), "utf8")
+          .readFile(path.join(checkout, ".openclaw-launcher"), "utf8")
           .catch(ignoreMissingPath);
         // A rolled-back linked source keeps the forwarding marker written by this owner.
         // Never exempt a tracked edit or a marker naming another installation.
@@ -154,12 +159,17 @@ export async function preflight(params: {
         );
       }
     }
-    const { schemaVersions } = params.target;
-    let engine = params.target.engines?.node;
-    if (params.target.kind === "package" && !params.target.engines) {
+    let engine: string | undefined;
+    let schemaVersions: OpenClawSchemaVersions | undefined =
+      params.target.kind === "package" ? params.target.schemaVersions : undefined;
+    if (params.target.kind === "package" && params.target.engines) {
+      engine = params.target.engines.node;
+    } else {
       reason = "target-metadata-unavailable";
       const metadata = await runCommandWithTimeout(
-        resolveNpmCommand(["view", params.target.spec, "engines", "--json"]),
+        params.target.kind === "git"
+          ? ["git", "-C", params.target.checkout, "show", `${params.target.sha}:package.json`]
+          : resolveNpmCommand(["view", params.target.spec, "engines", "--json"]),
         { env, timeoutMs: 30_000, killProcessTree: true },
       );
       if (metadata.code !== 0) {
@@ -168,8 +178,13 @@ export async function preflight(params: {
           metadata.stderr.slice(-8192) || "Could not read the target's Node requirements.",
         );
       }
-      const parsed: { node?: string } = JSON.parse(metadata.stdout || "{}");
-      engine = parsed.node;
+      const parsed: { engines?: { node?: string }; node?: string } = JSON.parse(
+        metadata.stdout || "{}",
+      );
+      engine = params.target.kind === "git" ? parsed.engines?.node : parsed.node;
+      if (params.target.kind === "git") {
+        schemaVersions = parsePackageOpenClawSchemaVersions(parsed);
+      }
     }
     if (bun) {
       reason = "bun-runtime-unsupported";

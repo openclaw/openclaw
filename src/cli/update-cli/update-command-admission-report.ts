@@ -6,11 +6,7 @@ import {
   resolveManagedServiceUpdateFailureExitCode,
   UPDATE_RUN_ID_ENV,
 } from "../../infra/update-control-plane-sentinel.js";
-import {
-  isFullGitObjectId,
-  readDevUpdateTarget,
-  resolveDevUpdateTargetRevision,
-} from "../../infra/update-dev-target.js";
+import { readDevUpdateTarget } from "../../infra/update-dev-target.js";
 import {
   isMainPackageTarget,
   resolveGlobalInstallSpec,
@@ -90,6 +86,19 @@ async function assertReleaseUpdateAdmission(
   }
 }
 
+function assertReleaseOptions(opts: UpdateCommandOptions) {
+  if (opts.reapplyLocalOverrides) {
+    throw new Error(
+      "--reapply-local-overrides is not supported by prepared-release updates. Save your local dist edits, update without this flag, then reapply the overrides by hand. See https://docs.openclaw.ai/install/updating#local-packaged-code-overrides",
+    );
+  }
+  if (opts.fullIntegrityCheck) {
+    throw new Error(
+      "--full-integrity-check is not supported by prepared-release updates. Run openclaw doctor --fix --full-integrity-check separately for full checks during migrations, then update without this flag. Doctor does not scan an already-current database as a separate verification job.",
+    );
+  }
+}
+
 /** Keep installer selection ahead of the retained in-place executor. */
 export async function tryRunReleaseUpdateCommand(
   opts: UpdateCommandOptions,
@@ -108,11 +117,11 @@ export async function tryRunReleaseUpdateCommand(
     const switching =
       prepared.installKind === "package" &&
       (prepared.requestedChannel ?? (tagOverride ? null : channelConfig.storedChannel)) === "dev";
-    const owned = await hasReleaseUpdateOwner(env);
+    const staysGit = prepared.requestedChannel === null || prepared.requestedChannel === "dev";
     const releaseRoute =
-      prepared.installKind === "git"
-        ? prepared.requestedChannel === null || prepared.requestedChannel === "dev"
-        : prepared.installKind === "package" && (switching || !isMainPackageTarget(tagOverride));
+      (prepared.installKind === "package" && (switching || !isMainPackageTarget(tagOverride))) ||
+      (prepared.installKind === "git" && staysGit);
+    const owned = await hasReleaseUpdateOwner(env);
     const legacyRoute = (resident: boolean) => {
       if (resident) {
         const channel = switching ? "dev" : opts.channel;
@@ -126,15 +135,35 @@ export async function tryRunReleaseUpdateCommand(
     if (!releaseRoute) {
       return legacyRoute(owned);
     }
-    const devTarget = switching ? (prepared.devTarget ?? readDevUpdateTarget()) : undefined;
-    const capturedWalk = devTarget?.mode === "detached" && devTarget.walk;
+    const resume = prepared.controlPlaneUpdateSentinelMeta?.historicalDev;
     if (
+      !resume &&
       prepared.installKind === "package" &&
       !owned &&
-      !capturedWalk &&
       (await isNodeOnlyUpdateInstallation(env))
     ) {
       return false;
+    }
+    const helper =
+      switching &&
+      (await isCurrentManagedServiceUpdateHandoffProcess({
+        root: prepared.discoveredRoot,
+        runId: opts.run?.runId ?? env[UPDATE_RUN_ID_ENV],
+        env,
+      }));
+    if (resume) {
+      const pin = prepared.devTarget ?? readDevUpdateTarget();
+      if (!helper || pin?.mode !== "detached" || pin.ref !== resume.sha) {
+        throw new UpdatePreMutationError(
+          "invalid-dev-target",
+          "The native helper does not own this historical Git selection. Retry the original update.",
+        );
+      }
+      prepared.devTarget = { ...pin, cursor: resume.cursor };
+    }
+    if (helper) {
+      // This executor already owns the native run and its parked service.
+      return legacyRoute(owned);
     }
     await assertReleaseUpdateAdmission({
       root: prepared.discoveredRoot,
@@ -144,50 +173,26 @@ export async function tryRunReleaseUpdateCommand(
       opts,
       controlPlaneUpdateSentinelMeta: prepared.controlPlaneUpdateSentinelMeta,
     });
+    if (!switching) {
+      assertReleaseOptions(opts);
+    }
     await assertUpdateRecoveryAdmission();
-    // The in-place executor already holds this installation's slot. Another release
-    // selection would refuse its own live lease before it could build the admitted target.
-    if (
-      devTarget &&
-      isFullGitObjectId(resolveDevUpdateTargetRevision(devTarget)) &&
-      (await isCurrentManagedServiceUpdateHandoffProcess({
-        root: prepared.discoveredRoot,
-        runId: opts.run?.runId ?? env[UPDATE_RUN_ID_ENV],
-        env,
-      }))
-    ) {
-      prepared.devTarget = devTarget;
-      return legacyRoute(owned);
-    }
-    if (capturedWalk) {
-      throw new UpdatePreMutationError(
-        "invalid-dev-target",
-        "The managed update helper no longer owns this selection. Run the update again.",
-      );
-    }
-    const refusal = opts.reapplyLocalOverrides
-      ? "--reapply-local-overrides is not supported by prepared-release updates. Save your local dist edits, update without this flag, then reapply the overrides by hand. See https://docs.openclaw.ai/install/updating#local-packaged-code-overrides"
-      : opts.fullIntegrityCheck
-        ? "--full-integrity-check is not supported by prepared-release updates. Run openclaw doctor --fix --full-integrity-check separately for full checks during migrations, then update without this flag. Doctor does not scan an already-current database as a separate verification job."
-        : undefined;
-    if (refusal && !switching) {
-      throw new Error(refusal);
-    }
+    const devTarget = switching ? (prepared.devTarget ?? readDevUpdateTarget()) : undefined;
     const { runReleaseUpdateCli } = await import("../../update/cli.js");
     let tag: string | undefined;
     if (prepared.installKind === "package" && !switching) {
-      tag = tagOverride ?? undefined;
-      const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: tag ?? "" });
-      if (spec !== `openclaw@${tag ?? ""}`) {
-        tag = spec;
-      }
+      const requested = tagOverride ?? "";
+      const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
+      tag = spec === `openclaw@${requested}` ? (tagOverride ?? undefined) : spec;
     }
     const legacy = await runReleaseUpdateCli({
       json: Boolean(opts.json),
       restart: prepared.shouldRestart,
       runningRoot: prepared.discoveredRoot,
       operatorEnv,
-      firstDevSwitch: switching ? { devTarget, refusal } : undefined,
+      firstDevSwitch: switching
+        ? { devTarget, assertOptions: () => assertReleaseOptions(opts) }
+        : undefined,
       channel: prepared.requestedChannel ?? undefined,
       storedChannel: channelConfig.storedChannel ?? undefined,
       sha: opts.sha,
@@ -200,7 +205,11 @@ export async function tryRunReleaseUpdateCommand(
       prepared.devTarget =
         devTarget?.mode === "tracked"
           ? { ...devTarget, upstreamSha: legacy.sha }
-          : { mode: "detached", ref: legacy.sha, ...(legacy.walk ? { walk: legacy.walk } : {}) };
+          : {
+              mode: "detached",
+              ref: legacy.sha,
+              ...(legacy.cursor ? { cursor: legacy.cursor } : {}),
+            };
       prepared.timeoutMs = legacy.timeoutMs;
       return legacyRoute(owned || (await hasReleaseUpdateOwner(env)));
     }

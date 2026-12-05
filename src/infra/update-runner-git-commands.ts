@@ -4,7 +4,6 @@ import { parseDocument } from "yaml";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { ignoreMissingPath } from "./errno.js";
 import { resolveExecutablePath } from "./executable-path.js";
-import { gitCommandArgv } from "./git-exec.js";
 import { isFullGitObjectId } from "./update-dev-target.js";
 import { describeUnavailableMacosSystemGit } from "./update-macos-git.js";
 import { resolvePnpmCandidateEnv } from "./update-package-manager.js";
@@ -30,10 +29,6 @@ export type StepFactory = (
   cwd: string,
   env?: NodeJS.ProcessEnv,
 ) => RunStepOptions;
-
-export function gitCandidateWorktreeArgv(root: string, worktree: string, sha: string) {
-  return gitCommandArgv(root, ["worktree", "add", "--detach", worktree, sha]);
-}
 
 export function createGitStepFactory(root: string, step: StepFactory) {
   return (name: string, ...args: string[]) => step(name, ["git", "-C", root, ...args], root);

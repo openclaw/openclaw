@@ -11,7 +11,6 @@ import { restoreInterruptedNpmPackageRootLink } from "../../infra/package-update
 import { hasNodeErrorCode } from "../../infra/path-guards.js";
 import { DEV_BRANCH, type UpdateChannel } from "../../infra/update-channels.js";
 import {
-  devTargetRaisesSchema,
   resolveDevUpdateTargetRevision,
   type DevUpdateTarget,
 } from "../../infra/update-dev-target.js";
@@ -25,7 +24,6 @@ import {
   resolveGlobalInstallTarget,
   type ResolvedGlobalInstallTarget,
 } from "../../infra/update-global.js";
-import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
 import {
   DEFAULT_UPDATE_STEP_TIMEOUT_MS,
   UPDATE_RUNNER_TIMEOUT_MS,
@@ -43,9 +41,18 @@ import type {
 import { createSystemPackageOwnershipInspection } from "../../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
-import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
+import {
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  type OpenClawSchemaVersions,
+} from "../../state/openclaw-schema-versions.js";
 import { splitShellArgs } from "../../utils/shell-argv.js";
-import { ensureGitCheckout, resolveGitInstallDir, resolveGlobalManager } from "./shared.js";
+import {
+  ensureGitCheckout,
+  resolveGitInstallDir,
+  resolveGlobalManager,
+  UpdatePreMutationError,
+} from "./shared.js";
 import { readPackageUpdateIdentity } from "./update-command-package-identity.js";
 import { readOriginalUpdateRecovery } from "./update-command-recovery.js";
 
@@ -482,11 +489,14 @@ export async function updateGitInstall(params: {
       inspectGitTarget: async (target) => {
         if (
           params.devTarget?.mode === "detached" &&
-          devTargetRaisesSchema(target.schemaVersions, params.devTarget.walk?.servingSchemas)
+          params.devTarget.cursor &&
+          target.schemaVersions &&
+          (target.schemaVersions.state > OPENCLAW_STATE_SCHEMA_VERSION ||
+            target.schemaVersions.agent > OPENCLAW_AGENT_SCHEMA_VERSION)
         ) {
           throw new UpdatePreMutationError(
             "requires-release-trial",
-            "This fallback commit raises a database schema. Select it explicitly for a release trial instead of an in-place switch.",
+            "This fallback raises a database schema. Select it directly for a release trial.",
           );
         }
         await params.inspectGitTarget(target, installTarget ?? undefined);

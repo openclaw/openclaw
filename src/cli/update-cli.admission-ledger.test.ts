@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import {
@@ -8,7 +10,6 @@ import {
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
-import * as targets from "../update/target.js";
 import { VERSION } from "../version.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import { withConsoleLogsRoutedToStderrForJson } from "./json-output-mode.js";
@@ -22,7 +23,6 @@ import { createUpdateCliFixture } from "./update-cli-fixture.test-support.js";
 import { createGitUpdateAfterMutationFixture } from "./update-cli-invocation.test-support.js";
 import * as mocks from "./update-cli-mocks.test-support.js";
 import * as update from "./update-cli-modules.test-support.js";
-import { writeOpenClawPackageFixture } from "./update-cli/update-cli-package.test-support.js";
 import * as postUpdateMaintenance from "./update-cli/update-command-post-update-maintenance.js";
 
 await vi.hoisted(() => import("./update-cli-mocks.test-support.js"));
@@ -38,28 +38,17 @@ describe("update-cli", () => {
     );
   }
 
-  it("waits for deferred activation receipts before finalizing an in-place package-to-Git switch", async ({
+  it("waits for deferred activation receipts before finalizing a package-to-Git switch", async ({
     signal,
   }) => {
     const root = await f.mockPackageInstallAtCaseDir();
     f.mockOwnedGitService(root);
-    const checkout = update.updateCliShared.resolveGitInstallDir();
-    const version = "1.0.0";
-    const sha = "a".repeat(40);
-    await writeOpenClawPackageFixture(checkout, version, { git: true });
-    // Git commands are simulated here. Supply their selected old release, not the routing decision.
-    vi.spyOn(targets, "resolveTarget").mockResolvedValueOnce({
-      kind: "git",
-      checkout,
-      version,
-      sha,
-      engines: {},
-      schemaVersions: { state: 1, agent: 1 },
-    });
+    const gitRoot = update.updateCliShared.resolveGitInstallDir();
+    await fs.mkdir(path.join(gitRoot, ".git"), { recursive: true });
+    await fs.writeFile(path.join(gitRoot, "package.json"), '{"name":"openclaw","version":"1.0.0"}');
     const step = "fixture-activation-receipt";
     const fixture = createGitUpdateAfterMutationFixture();
     vi.mocked(update.updateGitRelease).mockImplementationOnce(async (args) => {
-      expect(args.opts.devTarget).toEqual({ mode: "detached", ref: sha });
       const result = await fixture.run(args);
       await args.opts.progress?.onStepComplete?.({
         name: step,

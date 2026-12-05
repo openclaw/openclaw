@@ -28,7 +28,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
-import type { DevUpdateTarget } from "../infra/update-dev-target.js";
+import type { DevUpdateTarget, HistoricalDevTarget } from "../infra/update-dev-target.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
@@ -114,7 +114,8 @@ export type ReleaseUpdateOptions = {
   runningRoot: string;
   /** The invoking operator's environment, before selecting the managed service's state. */
   operatorEnv?: NodeJS.ProcessEnv;
-  firstDevSwitch?: { devTarget?: DevUpdateTarget; refusal?: string };
+  /** Only check prepared-update options when the winner belongs to the resident. */
+  firstDevSwitch?: { devTarget?: DevUpdateTarget; assertOptions?: () => void };
   /** Requested with --channel; persisted before the update. */
   channel?: UpdateChannel;
   /** The saved `update.channel`, used when nothing was requested. */
@@ -296,27 +297,31 @@ export async function tryRunSystemServicePackageUpdate(
   return true;
 }
 
-export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions) {
+export async function runReleaseUpdateCli(
+  opts: ReleaseUpdateOptions,
+): Promise<(HistoricalDevTarget & { timeoutMs?: number }) | void> {
   const startedAt = Date.now();
+  if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
+    return;
+  }
   const deadline: ReleaseUpdateDeadline = {
     at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
     expired: new Error(UPDATE_TIMEOUT_MESSAGE),
   };
-  if (!opts.firstDevSwitch) {
-    if (await delegateInstalledPackageUpdate(opts)) {
-      return undefined;
-    }
-    try {
-      await checkUpdateInstallationSlot(opts.runningRoot);
-    } catch (error) {
-      if (!(error instanceof UnverifiedForegroundUpdateOwnerError) || !opts.restart || opts.tag) {
-        throw error;
-      }
-      // A local update.run can identify its own argv; preparation rechecks under its lock.
-    }
-  }
-  // update.run cannot carry an explicit package target or the CLI's checkout destination.
+  // Neither an explicit package target nor a first switch is representable by update.run.
   const prepareLocally = Boolean(opts.tag || opts.firstDevSwitch);
+  try {
+    await checkUpdateInstallationSlot(opts.runningRoot);
+  } catch (error) {
+    if (
+      !(error instanceof UnverifiedForegroundUpdateOwnerError) ||
+      !opts.restart ||
+      prepareLocally
+    ) {
+      throw error;
+    }
+    // A local update.run can identify its own argv; preparation rechecks under its lock.
+  }
   const { channel } = opts;
   if (!opts.yes && !opts.firstDevSwitch) {
     const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
@@ -331,7 +336,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions) {
         tag: opts.tag,
         timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
       });
-      if (selected.version && (compareSemverStrings(VERSION, selected.version) ?? 0) > 0) {
+      if ((compareSemverStrings(VERSION, selected.version) ?? 0) > 0) {
         const decision = await requestUpdateDowngradeConfirmation({
           json: opts.json,
           currentVersion: VERSION,
@@ -350,7 +355,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions) {
             );
           }
           process.exitCode = decision === "cancelled" ? 0 : 1;
-          return undefined;
+          return;
         }
       }
     }
@@ -369,8 +374,15 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions) {
       ? { kind: "git" as const, upstreamRef, upstreamSha: opts.sha }
       : undefined;
   requireUpdateBudget(deadline);
-  if (channel && !opts.firstDevSwitch) {
-    await writeUpdateChannel(channel);
+  let channelWritten = false;
+  const saveChannel = async () => {
+    if (channel) {
+      await writeUpdateChannel(channel);
+      channelWritten = true;
+    }
+  };
+  if (!opts.firstDevSwitch) {
+    await saveChannel();
   }
   // --no-restart prepares in this process; the release starts at the Gateway's next start.
   let request =
@@ -379,27 +391,36 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions) {
   let followedActivation = request !== null;
   let expiredBeforeRestart = false;
   try {
+    let restartConnection: RestartConnection | null | undefined;
     const result = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
-      : await updateWithoutGateway(opts, deadline);
+      : await updateWithoutGateway(opts, deadline, async () => {
+          if (opts.restart) {
+            // Capture configuration and auth while the original schema is still readable.
+            restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
+          }
+          await saveChannel();
+        });
     if (result?.status === "in-place") {
       return {
         sha: result.sha,
-        walk: result.walk,
+        cursor: result.cursor,
         timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
       };
     }
     record = result;
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
-      const connection = await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
-        // Publication already succeeded; its pending trial remains valid for the
-        // launcher's next start even when this client's restart budget expires.
-        if (error === deadline.expired) {
-          return null;
-        }
-        throw error;
-      });
+      const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
+        (error: unknown) => {
+          // Publication already succeeded; its pending trial remains valid for the
+          // launcher's next start even when this client's restart budget expires.
+          if (error === deadline.expired) {
+            return null;
+          }
+          throw error;
+        },
+      );
       if (connection) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
@@ -411,7 +432,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions) {
       }
     }
     // A later consent failure does not undo a successful core update.
-    if (channel && (record?.status === "failed" || record?.status === "rolled-back")) {
+    if (channelWritten && (record?.status === "failed" || record?.status === "rolled-back")) {
       await writeUpdateChannel(opts.storedChannel);
     }
     if (
@@ -499,7 +520,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions) {
     record?.status === "succeeded" || record?.status === "skipped" || isPendingActivation(record)
       ? 0
       : 1;
-  return undefined;
 }
 
 function writeUpdateChannel(channel: UpdateChannel | undefined) {
@@ -514,9 +534,11 @@ function writeUpdateChannel(channel: UpdateChannel | undefined) {
 
 async function requestLocalGatewayRestart(
   deadline: ReleaseUpdateDeadline,
+  prepared?: RestartConnection | null,
 ): Promise<RestartConnection | null> {
   requireUpdateBudget(deadline);
-  const connection = await prepareLocalGatewayRestartConnection();
+  const connection =
+    prepared === undefined ? await prepareLocalGatewayRestartConnection() : prepared;
   if (!connection) {
     return null;
   }
@@ -675,22 +697,26 @@ async function followRun(
   return record;
 }
 
-async function updateWithoutGateway(opts: ReleaseUpdateOptions, deadline: ReleaseUpdateDeadline) {
-  const { firstDevSwitch } = opts;
-  const runId = randomUUID();
-  const start = async () => {
-    requireUpdateBudget(deadline);
-    if (firstDevSwitch && opts.channel) {
-      await writeUpdateChannel(opts.channel);
-    }
-    await createUpdateRunAsync({ runId, trigger: "cli", before: { version: VERSION } });
+async function updateWithoutGateway(
+  opts: ReleaseUpdateOptions,
+  deadline: ReleaseUpdateDeadline,
+  beforeFirstSwitch: () => Promise<void>,
+) {
+  const start = async (id?: string) => {
+    const run = await createUpdateRunAsync({
+      runId: id,
+      trigger: "cli",
+      before: { version: VERSION },
+    });
     if (!opts.json) {
-      defaultRuntime.log(`Update run: ${runId}`);
+      defaultRuntime.log(`Update run: ${run.runId}`);
     }
+    return run.runId;
   };
-  if (!firstDevSwitch) {
-    await start();
-  }
+  requireUpdateBudget(deadline);
+  // Reserve an ID without a resident ledger: a historical target still needs native admission.
+  const runId = opts.firstDevSwitch ? randomUUID() : await start();
+  // The checkout's tag and branch facts, as the Gateway route passes: a stable tag stays stable.
   const channel =
     opts.channel ??
     opts.storedChannel ??
@@ -701,7 +727,15 @@ async function updateWithoutGateway(opts: ReleaseUpdateOptions, deadline: Releas
   const outcome = await prepareUpdate({
     runId,
     runningRoot: opts.runningRoot,
-    firstDevSwitch: firstDevSwitch && { ...firstDevSwitch, start },
+    firstDevSwitch: opts.firstDevSwitch && {
+      devTarget: opts.firstDevSwitch.devTarget,
+      start: async () => {
+        requireUpdateBudget(deadline);
+        opts.firstDevSwitch?.assertOptions?.();
+        await beforeFirstSwitch();
+        await start(runId);
+      },
+    },
     runningVersion: VERSION,
     channel,
     sha: opts.sha,
@@ -712,7 +746,7 @@ async function updateWithoutGateway(opts: ReleaseUpdateOptions, deadline: Releas
   if (outcome.status === "in-place") {
     return outcome;
   }
-  if (outcome.status === "failed") {
+  if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;
   }
   if (opts.tag && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {

@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -332,7 +331,6 @@ export async function prepareGitMutation(params: {
 export async function selectGitInspectionTarget(
   params: Parameters<typeof runGitCandidatePreflight>[0] & {
     channel: UpdateChannel;
-    beforeCandidate: (revision: string) => Promise<void>;
   },
 ) {
   const tag =
@@ -507,7 +505,10 @@ export async function fetchGitUpdateTarget(params: {
     return result(false);
   }
   const negatives = (exclusions?.stdoutTail ?? "").split("\n").filter((ref) => ref.startsWith("^"));
-  const refresh = async (fetchRemote: string, source?: string) => {
+  for (const fetchRemote of fetchRemotes) {
+    if (fetchRemote === ".") {
+      continue;
+    }
     const options = work(
       authority ? name : `${name}:${fetchRemote}`,
       "fetch",
@@ -516,7 +517,7 @@ export async function fetchGitUpdateTarget(params: {
       "--no-tags",
       "--no-prune-tags",
       // Keep configured refs literal; an option-shaped source could fetch all branches.
-      ...(source ? ["--no-recurse-submodules", "--", source, ...negatives] : []),
+      ...(devSource ? ["--no-recurse-submodules", "--", devSource.mergeRef, ...negatives] : []),
     );
     const fetchOutcome = await runClassifiedGitStep(options, (fetch) => {
       const interrupted =
@@ -537,31 +538,23 @@ export async function fetchGitUpdateTarget(params: {
       }
       return { interrupted, fetchedSuccessfully };
     });
-    return !fetchOutcome.interrupted && (fetchOutcome.fetchedSuccessfully || !authority);
-  };
-  if (devSource && devSource.remote !== ".") {
-    // FETCH_HEAD and the remote-tracking cache can both change on an unrelated fetch.
-    const pin = `refs/openclaw/update/${randomUUID()}`;
-    let removed: UpdateStepResult;
-    try {
-      if (!(await refresh(devSource.remote, `${devSource.mergeRef}:${pin}`))) {
-        return result(false);
-      }
-      const fetched = await runStep(
-        step("git-resolve-target", "rev-parse", "--verify", `${pin}^{commit}`),
-      );
-      devSource.revision = isFailedUpdateStep(fetched) ? undefined : fetched.stdoutTail?.trim();
-    } finally {
-      removed = await runStep(step("git-release-fetch-ref", "update-ref", "-d", pin));
-    }
-    return result(Boolean(devSource.revision) && !isFailedUpdateStep(removed));
-  }
-  for (const fetchRemote of fetchRemotes) {
-    if (fetchRemote !== "." && !(await refresh(fetchRemote))) {
+    if (fetchOutcome.interrupted || (!fetchOutcome.fetchedSuccessfully && authority)) {
       return result(false);
     }
   }
   if (channel === "dev") {
+    // FETCH_HEAD proves freshness; an excluded source can otherwise look current.
+    if (devSource && devSource.remote !== ".") {
+      const fetched = await runStep(
+        step("git-resolve-target", "rev-parse", "--verify", "FETCH_HEAD^{commit}"),
+      );
+      const revision = fetched.stdoutTail?.trim();
+      if (isFailedUpdateStep(fetched) || !revision) {
+        return result(false);
+      }
+      // An explicit source fetch need not have a configured remote-tracking mapping.
+      devSource.revision = revision;
+    }
     return result(true);
   }
   if (!tagRemote) {

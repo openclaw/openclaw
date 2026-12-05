@@ -141,7 +141,7 @@ function createQuickChatHarness(
     deferRegistration?: boolean;
     deferReady?: boolean;
     silentRunId?: string;
-    savedReply?: { runId: string; text: string };
+    savedReply?: { runId: string; text: string | null };
   } = {},
 ): Record<string, any> {
   const browserBindingsEnd = quickchatSource.indexOf("elements.input.addEventListener");
@@ -228,7 +228,9 @@ function createQuickChatHarness(
           if (method === "quickchat_recover_reply") {
             const saved = options.savedReply;
             return saved && saved.runId === args?.runId
-              ? Promise.resolve([{ role: "assistant", content: saved.text }])
+              ? Promise.resolve(
+                  saved.text === null ? [] : [{ role: "assistant", content: saved.text }],
+                )
               : Promise.reject(new Error("No matching completed reply"));
           }
           if (method === "quickchat_refresh_widget_surface") {
@@ -893,24 +895,25 @@ test("a reconnected reply accepts only its own complete final, once", async () =
   });
 });
 
-test.each([false, true])(
-  "saved replies survive a gap (early message-less final: %s)",
-  async (earlyFinal) => {
+test.each(["missed final", "early final", "silent receipt"])(
+  "saved replies survive a gap: %s",
+  async (scenario) => {
+    const text = scenario === "silent receipt" ? null : "The complete answer";
     const harness = readyHarness("First question", {
-      savedReply: { runId: "reply", text: "The complete answer" },
+      savedReply: { runId: "reply", text },
     });
     await acknowledge(harness, "reply");
     harness.event("reply", "delta", { message: { content: "The" } });
     harness.emitGatewayState({ state: "down" });
     await harness.advanceTime(450);
     harness.setMessage("Next question");
-    if (earlyFinal) {
+    if (scenario === "early final") {
       harness.event("reply", "final");
     }
     harness.setGatewayUp();
     await harness.drain();
     expectState(harness, {
-      replyText: "The complete answer",
+      replyText: text ?? "The",
       replyState: "",
       replyError: "",
       draft: "Next question",

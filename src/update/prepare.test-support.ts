@@ -69,7 +69,7 @@ export async function repository(
   releaseAware: boolean | CheckReleaseResult = false,
   schemaVersions?: OpenClawSchemaVersions,
   pluginCommand = "console.log(JSON.stringify({status:'ok',changed:false,warnings:[],sync:{changed:false,switchedToBundled:[],switchedToNpm:[],warnings:[],errors:[]},npm:{outcomes:[]}}));",
-  version: string | null = "2026.11.21",
+  version = "2026.11.21",
 ) {
   const source = path.join(root, "source");
   const bare = path.join(root, "remote.git");
@@ -83,14 +83,12 @@ export async function repository(
     path.join(source, "package.json"),
     JSON.stringify({
       name: "openclaw",
-      version: version ?? undefined,
+      version,
       engines: { node: engine },
-      packageManager: "pnpm@10.0.0",
       scripts: { build: "node build.cjs", "ui:build": "node ui.cjs" },
       ...(schemaVersions ? { openclaw: { schemaVersions } } : {}),
     }),
   );
-  await fs.writeFile(path.join(source, ".gitignore"), "dist/\nsteps.txt\nui-builds.txt\n");
   await fs.writeFile(path.join(source, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
   await fs.writeFile(path.join(source, "pnpm-workspace.yaml"), "packages: [.]\n");
   if (releaseAware) {
@@ -114,7 +112,7 @@ export async function repository(
   );
   await fs.writeFile(
     path.join(source, "ui.cjs"),
-    "const fs=require('node:fs'); fs.appendFileSync('ui-builds.txt', 'ui\\n'); fs.writeFileSync('dist/ui-built', 'ready'); fs.mkdirSync('dist/control-ui/assets',{recursive:true}); fs.writeFileSync('dist/control-ui/assets/ui.js', 'export {};'); fs.writeFileSync('dist/control-ui/index.html', '<script type=module src=\"./assets/ui.js\"></script>');",
+    "const fs=require('node:fs'); fs.appendFileSync('ui-builds.txt', 'ui\\n'); fs.writeFileSync('dist/ui-built', 'ready');",
   );
   await git("add", ".");
   await git("commit", "-m", "fixture");
@@ -132,9 +130,6 @@ if (args[0] === 'config' && args[1] === 'get') { console.log('undefined'); proce
 fs.appendFileSync('steps.txt', args.join(' ') + '\\n');
 if (args[0] === 'install') {
   if (args.join(' ') !== 'install --frozen-lockfile') process.exit(9);
-  if (fs.readFileSync('pnpm-lock.yaml', 'utf8') === 'stale fixture lockfile') {
-    console.error('ERR_PNPM_OUTDATED_LOCKFILE'); process.exit(1);
-  }
   process.exit(0);
 }
 const pkg = JSON.parse(fs.readFileSync('package.json'));
@@ -142,16 +137,7 @@ const result = cp.spawnSync(pkg.scripts[args[0]], {shell:true, stdio:'inherit'})
 process.exit(result.status ?? 1);
 `,
   );
-  return {
-    checkout,
-    runningRoot: checkout,
-    sha,
-    source,
-    git,
-    remote: bare,
-    engines: { node: engine },
-    schemaVersions,
-  };
+  return { checkout, runningRoot: checkout, sha, source };
 }
 
 export function registerGitBuildContextTests() {

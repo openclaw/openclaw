@@ -10,6 +10,7 @@ import {
 import type { CommandRunner } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
+export const DEV_UPDATE_CANDIDATE_LIMIT = 10;
 const LOCAL_REPLAY_TIMEOUT_MS = 10 * 60_000;
 export const LOCAL_REPLAY_CONFLICT_REASON = "preflight-local-replay-conflict";
 // Bounds the object-name arguments of one comparison; larger conflicts are replayed.

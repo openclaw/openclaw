@@ -75,7 +75,7 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       agentDir: "/tmp/agent",
       attempt: {
         admittedRunContext: createTestAdmittedRunContext("run"),
-        config: {},
+        config: { mcp: { servers: { server: { command: "unused" } } } },
         model: {},
         modelId: "model",
         provider: "provider",

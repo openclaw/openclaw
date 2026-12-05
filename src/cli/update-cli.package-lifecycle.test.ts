@@ -33,6 +33,7 @@ import {
 } from "./update-cli-modules.test-support.js";
 import { writeOpenClawPackageFixture } from "./update-cli/update-cli-package.test-support.js";
 import * as channelConfig from "./update-cli/update-command-config.js";
+import * as legacyTarget from "./update-cli/update-command-target.js";
 
 await vi.hoisted(() => import("./update-cli-mocks.test-support.js"));
 
@@ -78,7 +79,7 @@ describe("update-cli", () => {
   );
 
   it.each([true, false])(
-    "routes a first dev switch to the preparation owner (explicit channel: %s)",
+    "keeps %s explicit dev selection at the existing Git conversion owner",
     async (explicit) => {
       await mockPackageInstallAtCaseDir();
       const config = await channelConfig.readUpdateChannelConfig(false);
@@ -86,16 +87,15 @@ describe("update-cli", () => {
         ...config,
         storedChannel: explicit ? null : "dev",
       });
+      const resolveLegacyTarget = vi
+        .spyOn(legacyTarget, "resolveUpdateCommandTarget")
+        .mockResolvedValue(undefined);
       const runRelease = vi.spyOn(release, "runReleaseUpdateCli").mockResolvedValue(undefined);
 
       await updateCommand({ yes: true, channel: explicit ? "dev" : undefined });
 
-      expect(runRelease.mock.calls[0]?.[0]).toMatchObject({
-        firstDevSwitch: expect.anything(),
-        channel: explicit ? "dev" : undefined,
-        storedChannel: explicit ? undefined : "dev",
-      });
-      expect(updateGitRelease).not.toHaveBeenCalled();
+      expect(resolveLegacyTarget).toHaveBeenCalledOnce();
+      expect(runRelease).not.toHaveBeenCalled();
     },
   );
 

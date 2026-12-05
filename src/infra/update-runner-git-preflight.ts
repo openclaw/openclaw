@@ -7,10 +7,9 @@ import { hasErrnoCode } from "./errno.js";
 import { readPackageManagerSpec } from "./package-json.js";
 import { DEV_BRANCH } from "./update-channels.js";
 import {
-  DEV_UPDATE_CANDIDATE_LIMIT,
   resolveDevUpdateTargetRevision,
   type DevUpdateTarget,
-  type DevUpdateWalk,
+  type HistoricalDevCursor,
 } from "./update-dev-target.js";
 import { resolveGitUpdateTrackingRef, type GitFetchTarget } from "./update-git-metadata.js";
 import { warnOnUpdateCleanupFailure } from "./update-maintenance.js";
@@ -22,7 +21,6 @@ import { isFailedUpdateStep } from "./update-run-step.js";
 import { runStep } from "./update-runner-command.js";
 import { cleanupGitPreflight } from "./update-runner-git-cleanup.js";
 import {
-  gitCandidateWorktreeArgv,
   classifyPreflightFailure,
   createGitStepFactory,
   createPreflightRoot,
@@ -38,13 +36,13 @@ import {
 } from "./update-runner-git-commands.js";
 import { prepareGitCandidateNodeRuntime } from "./update-runner-git-node-preflight.js";
 import {
+  DEV_UPDATE_CANDIDATE_LIMIT,
   hasSameReplayConflictObjects,
   LOCAL_REPLAY_CONFLICT_REASON,
   replayLocalCommits,
 } from "./update-runner-git-replay.js";
 import { readGitTargetSchemaVersions } from "./update-runner-git-schema.js";
 import {
-  createGitCandidateReader,
   isInterruptedGitStep,
   resolveExplicitGitPreflightTarget,
   runClassifiedGitStep,
@@ -59,13 +57,11 @@ type GitCandidatePreflightResult =
   | {
       status: "ok";
       candidateSha: string;
-      replayedRoot?: string;
-      walk?: DevUpdateWalk;
     }
   | { status: "error" | "skipped"; reason: NonNullable<UpdateRunResult["reason"]> };
 
 type PreflightCandidateResult =
-  | { status: "ok"; candidateSha: string; inPlace?: true }
+  | { status: "ok"; candidateSha: string }
   | { status: "manager-unavailable"; reason: string }
   | {
       status:
@@ -79,27 +75,16 @@ type PreflightCandidateResult =
     };
 
 async function testPreflightCandidate(
-  params: (GitBuildOptions | GitCandidateSelection) & {
+  params: Parameters<typeof runGitCandidatePreflight>[0] & {
     worktreeDir: string;
     preflightRoot: string;
     sha: string;
     rebaseFrom?: string;
     runLint: boolean;
-    commitConfig: string[];
-    mergeLocalHistory: boolean;
   },
 ): Promise<PreflightCandidateResult> {
-  const handedOffWalk = params.devTarget?.mode === "detached" && params.devTarget.walk;
-  const structuralFailure = (step?: UpdateStepResult): PreflightCandidateResult => ({
-    status:
-      step && classifyPreflightFailure(step) === "insufficient-space"
-        ? "insufficient-space"
-        : "selection" in params || handedOffWalk
-          ? "stopped"
-          : "failed",
-  });
   if (!(await resetPreflightCandidateWorktree(params.worktreeDir, params.workStep))) {
-    return structuralFailure(params.steps.at(-1));
+    return { status: "failed" };
   }
   const runCandidateCheck = async (
     name: string,
@@ -119,15 +104,13 @@ async function testPreflightCandidate(
     params.sha,
   ]);
   if (checkout) {
-    return structuralFailure(checkout);
+    return { status: classifyPreflightFailure(checkout) };
   }
   if (params.rebaseFrom) {
     const rebaseFrom = params.rebaseFrom;
     const replay = await replayLocalCommits({ ...params, rebaseFrom });
     if (replay) {
-      return replay.status === "failed" && !replay.replayConflictPaths?.length
-        ? structuralFailure()
-        : replay;
+      return replay;
     }
   }
   const candidateHead = await params.runCommand(
@@ -138,12 +121,18 @@ async function testPreflightCandidate(
     },
   );
   if (candidateHead.code !== 0 || !candidateHead.stdout.trim()) {
-    return structuralFailure();
+    return { status: "failed" };
   }
   const candidateSha = candidateHead.stdout.trim();
   // A local rebase can change package metadata from the fetched base revision.
-  await params.beforeCandidate?.(candidateSha);
+  await params.beforeCandidate(candidateSha);
   await params.referenceSource?.copyBuildInputs(params.worktreeDir);
+  if (
+    params.frozenLockfile &&
+    !parsePnpmPackageManagerVersion(await readPackageManagerSpec(params.worktreeDir))
+  ) {
+    return { status: "manager-unavailable", reason: "immutable-pnpm-pin-required" };
+  }
   const nodeRuntime = await prepareGitCandidateNodeRuntime(
     params.worktreeDir,
     params.defaultCommandEnv,
@@ -151,19 +140,6 @@ async function testPreflightCandidate(
   if (nodeRuntime.step) {
     params.steps.push(nodeRuntime.step);
     return { status: "node-runtime-incompatible" };
-  }
-  const release = "selection" in params ? params.selection.release : undefined;
-  if ("selection" in params && (!release || !(await release.admit(candidateSha)))) {
-    return { status: "ok", candidateSha, ...(release ? { inPlace: true } : {}) };
-  }
-  if (
-    params.frozenLockfile &&
-    !parsePnpmPackageManagerVersion(await readPackageManagerSpec(params.worktreeDir))
-  ) {
-    return { status: "manager-unavailable", reason: "immutable-pnpm-pin-required" };
-  }
-  if (release) {
-    nodeRuntime.env.GIT_COMMIT = candidateSha;
   }
   if (params.referenceSource) {
     const version = parsePnpmPackageManagerVersion(
@@ -214,7 +190,6 @@ async function testPreflightCandidate(
     });
     return { status: "manager-unavailable", reason: manager.reason };
   }
-  let restoreWorkspace: (() => Promise<void>) | undefined;
   try {
     const preferIgnoreScripts =
       !params.referenceSource && shouldInstallWithoutScriptsOnWindows(manager.manager);
@@ -238,7 +213,8 @@ async function testPreflightCandidate(
       params.runCommand,
       params.timeoutMs,
     );
-    restoreWorkspace = candidateCommand.restoreWorkspace;
+    // This checkout, including any local replay, owns the build identity, not the invoking CLI.
+    candidateCommand.env.GIT_COMMIT = candidateSha;
     const scriptArgs = (script: string) =>
       manager.manager === "pnpm" ? ["pnpm", script] : [manager.manager, "run", script];
     const buildEnv = resolveBuildEnv(
@@ -278,24 +254,19 @@ async function testPreflightCandidate(
     }
     if (failure) {
       if (
-        (release || handedOffWalk) &&
+        params.release &&
         (failure.exitCode === null ||
           isInterruptedGitStep(failure) ||
           failure.killed ||
           failure.outputLimitExceeded ||
           (failure.termination && failure.termination !== "exit"))
       ) {
-        return structuralFailure(failure);
+        return { status: "stopped" };
       }
       return { status: classifyPreflightFailure(failure) };
     }
-    await release?.finish(candidateSha, params.worktreeDir, candidateCommand.env);
-    if (restoreWorkspace) {
-      const restore = restoreWorkspace;
-      restoreWorkspace = undefined;
-      await restore();
-    }
-    params.steps.push(...((await params.validateCandidate?.(params.worktreeDir)) ?? []));
+    await candidateCommand.restoreWorkspace?.();
+    params.steps.push(...((await params.validateCandidate(params.worktreeDir)) ?? []));
     // Verify repairs preserve the selected source before publishing the release.
     const { result: cleanCheck } = await runGitCleanCheckStep(
       params.step(
@@ -307,7 +278,7 @@ async function testPreflightCandidate(
       ),
     );
     if (isFailedUpdateStep(cleanCheck)) {
-      return structuralFailure(cleanCheck);
+      return { status: "failed" };
     }
     const sourceCheck = await runCandidateCheck(
       "update-source-check",
@@ -318,20 +289,16 @@ async function testPreflightCandidate(
     if (sourceCheck) {
       sourceCheck.stderrTail =
         "Update source differs from the selected commit. Repair the source revision before retrying the update.";
-      return structuralFailure(sourceCheck);
+      return { status: "failed" };
     }
     await params.prepareCandidate?.(params.worktreeDir, params.preflightRoot);
     return { status: "ok", candidateSha };
   } finally {
-    try {
-      await restoreWorkspace?.();
-    } finally {
-      await manager.cleanup?.();
-    }
+    await manager.cleanup?.();
   }
 }
 
-type GitBuildOptions = {
+export async function runGitCandidatePreflight(params: {
   gitRoot: string;
   artifactRoot: string;
   devTarget?: DevUpdateTarget;
@@ -360,34 +327,10 @@ type GitBuildOptions = {
   step: StepFactory;
   workStep: StepFactory;
   workTimeoutMs?: number;
-  beforeCandidate: (revision: string) => Promise<void>;
-};
-
-type GitCandidateSelection = Omit<GitBuildOptions, "beforeCandidate" | "validateCandidate"> & {
-  /** Release staging belongs to its publisher, including cleanup on refusal. */
-  selection: {
-    staging?: string;
-    release?: {
-      admit: (sha: string) => Promise<boolean>;
-      finish: (sha: string, root: string, env: NodeJS.ProcessEnv) => Promise<void>;
-    };
-    onReplaySkipped?: (message: string) => Promise<void>;
-  };
-  beforeCandidate?: never;
-  validateCandidate?: never;
-};
-
-export function runGitCandidatePreflight(params: GitBuildOptions) {
-  return selectGitCandidate(params);
-}
-
-export async function selectGitCandidate(
-  params: GitBuildOptions | GitCandidateSelection,
-): Promise<GitCandidatePreflightResult> {
-  const selection = "selection" in params ? params.selection : undefined;
-  const walk = params.devTarget?.mode === "detached" ? params.devTarget.walk : undefined;
-  const git = createGitCandidateReader(params.gitRoot, params.runCommand, params.timeoutMs);
+  beforeCandidate: (revision: string, cursor?: HistoricalDevCursor) => Promise<void>;
+}): Promise<GitCandidatePreflightResult> {
   const step = createGitStepFactory(params.gitRoot, params.step);
+  const workStep = createGitStepFactory(params.gitRoot, params.workStep);
   if (params.referenceSource) {
     if (!params.targetRevision || !params.beforeSha) {
       throw new Error("Reference source preparation requires the original HEAD and pinned target.");
@@ -411,6 +354,17 @@ export async function selectGitCandidate(
     ? normalizeNullableString(resolveDevUpdateTargetRevision(params.devTarget))
     : null;
   let candidates: string[];
+  let implicitTip: string | undefined;
+  const cursor = params.devTarget?.mode === "detached" ? params.devTarget.cursor : undefined;
+  const readWindow = async (tip: string) => {
+    const list = await runStep(
+      step("git-rev-list", "rev-list", "--max-count=" + DEV_UPDATE_CANDIDATE_LIMIT, tip),
+    );
+    return isFailedUpdateStep(list)
+      ? null
+      : normalizeStringEntries((list.stdoutTail ?? "").split("\n"));
+  };
+  let localDevBranchExists: boolean | null = null;
   let localDevBranchSha: string | undefined;
   if (params.targetRevision) {
     const result = await params.runCommand(
@@ -429,7 +383,15 @@ export async function selectGitCandidate(
     if (!targetSha) {
       return { status: "error", reason: "no-target-sha" };
     }
-    candidates = [targetSha, ...(walk?.older ?? [])];
+    candidates = [targetSha];
+    if (cursor) {
+      const window = await readWindow(cursor.tip);
+      const at = window?.indexOf(cursor.at) ?? -1;
+      if (!window || at < 0) {
+        return { status: "error", reason: "invalid-dev-target" };
+      }
+      candidates.push(...window.slice(at + 1));
+    }
     if (params.devTarget?.mode === "tracked") {
       const ancestryStep = await runStep(
         step(
@@ -445,22 +407,15 @@ export async function selectGitCandidate(
       }
     }
   } else {
-    if (selection) {
-      localDevBranchSha =
-        (await git(
-          ["rev-parse", "--verify", "--quiet", `refs/heads/${DEV_BRANCH}^{commit}`],
-          true,
-        )) || undefined;
-    } else if (params.needsCheckoutMain) {
+    if (params.needsCheckoutMain) {
       const localMainStep = await runStep(
         step("git-show-branch", "show-ref", "--verify", `refs/heads/${DEV_BRANCH}`),
       );
       if (isInterruptedGitStep(localMainStep)) {
         return { status: "error", reason: "preflight-no-good-commit" };
       }
-      if (localMainStep.exitCode === 0) {
-        localDevBranchSha = localMainStep.stdoutTail?.trim().split(" ")[0];
-      }
+      localDevBranchExists = localMainStep.exitCode === 0;
+      localDevBranchSha = localMainStep.stdoutTail?.trim().split(" ")[0];
     }
     const readGit = async (...args: string[]) => {
       const result = await runStep(step("upstream-check", ...args));
@@ -470,7 +425,12 @@ export async function selectGitCandidate(
     if (!source || (source.remote !== "." && !params.refreshedRemotes.includes(source.remote))) {
       return { status: "skipped", reason: "no-upstream" };
     }
-    const revision = await resolveGitUpdateTrackingRef(readGit, DEV_BRANCH, source);
+    // Keep the cache ref identity separate from the fetched source revision.
+    const upstreamRef = await resolveGitUpdateTrackingRef(readGit, DEV_BRANCH, {
+      remote: source.remote,
+      mergeRef: source.mergeRef,
+    });
+    const revision = source.revision ?? upstreamRef;
     if (!revision) {
       return { status: "skipped", reason: "no-upstream" };
     }
@@ -478,34 +438,35 @@ export async function selectGitCandidate(
     if (!upstreamSha) {
       return { status: "error", reason: "no-upstream-sha" };
     }
-    const revListStep = await runStep(
-      step("git-rev-list", "rev-list", `--max-count=${DEV_UPDATE_CANDIDATE_LIMIT}`, upstreamSha),
-    );
-    if (isFailedUpdateStep(revListStep)) {
+    implicitTip = upstreamSha;
+    const window = await readWindow(upstreamSha);
+    if (!window) {
       return { status: "error", reason: "preflight-revlist-failed" };
     }
-    candidates = normalizeStringEntries((revListStep.stdoutTail ?? "").split("\n"));
-    if (candidates.length === 0) {
+    if (!window.length) {
       return { status: "error", reason: "preflight-no-candidates" };
     }
+    candidates = window;
   }
 
   // Reference builds must consume operator inputs even when their Git HEAD is current.
   // Source identity alone cannot prove the installed build is complete.
   const canSkipActivation = !params.referenceSource && params.beforeRuntimeVerified;
-  let noLazyFetchArgs: string[] = [];
   let rebaseFrom = params.referenceSource
     ? params.referenceSource.branch === DEV_BRANCH
       ? undefined
       : (params.beforeSha ?? undefined)
-    : !params.targetRevision && !params.devTarget
+    : !params.targetRevision && !params.devTarget && localDevBranchExists !== false
       ? params.needsCheckoutMain
         ? localDevBranchSha
         : (params.beforeSha ?? undefined)
       : undefined;
 
+  if (cursor) {
+    rebaseFrom = cursor.replayFrom;
+  }
   if (rebaseFrom && !params.referenceSource) {
-    noLazyFetchArgs = await resolveGitNoLazyFetchArgs(params.runCommand, {
+    const noLazyFetchArgs = await resolveGitNoLazyFetchArgs(params.runCommand, {
       cwd: params.gitRoot,
       timeoutMs: params.timeoutMs,
     });
@@ -522,22 +483,15 @@ export async function selectGitCandidate(
           rebaseFrom = undefined;
           result.advisory = {
             kind: "recoverable-maintenance",
-            message: selection
-              ? "Local main has no visible shared history with the update target; preparing upstream. Local branches are unchanged."
-              : "Local main has no visible shared history with the update target (shallow or unrelated history); validating upstream without replay. Excluded commits are preserved before main moves.",
+            message:
+              "Local main has no visible shared history with the update target (shallow or unrelated history); validating upstream without replay. Excluded commits are preserved before main moves.",
           };
         }
         return result;
       },
     );
-    if (relation.advisory) {
-      await selection?.onReplaySkipped?.(relation.advisory.message);
-    }
-    if (selection && relation.stdoutTail?.trim() === rebaseFrom) {
-      // Local main is already upstream. Do not replay its incompatible tip onto a fallback.
-      rebaseFrom = undefined;
-    } else if (selection && relation.stdoutTail?.trim() === candidates[0] && rebaseFrom) {
-      candidates = [rebaseFrom]; // The local commit already contains upstream.
+    // A local branch already contained in the fetched tip has no operator change to hand back.
+    if (!cursor && params.release && relation.stdoutTail?.trim() === rebaseFrom) {
       rebaseFrom = undefined;
     }
     if (isFailedUpdateStep(relation)) {
@@ -592,31 +546,17 @@ export async function selectGitCandidate(
     return { status: "skipped", reason: "already-current" };
   }
 
-  const handoff = (candidateSha: string, index: number): GitCandidatePreflightResult => {
-    const older = candidates.slice(index + 1);
-    return {
-      status: "ok",
-      candidateSha,
-      ...(selection?.release && older.length ? { walk: { older, replayFrom: rebaseFrom } } : {}),
-    };
-  };
-  const selectWithoutBuild = async (sha: string) =>
-    selection && !rebaseFrom && !(await selection.release?.admit(sha));
-  if (await selectWithoutBuild(preflightBaseSha)) {
-    return handoff(preflightBaseSha, 0);
-  }
-  if (selection && !selection.staging) {
-    throw new Error("Replaying local main requires a candidate worktree.");
-  }
   // Worktree checkout can execute filters, and subsequent checks run target code.
   // Admit its metadata before either operation, then admit each distinct fallback.
-  await params.beforeCandidate?.(preflightBaseSha);
+  const admit = (revision: string, raw: string) =>
+    params.beforeCandidate(
+      revision,
+      implicitTip ? { tip: implicitTip, at: raw, replayFrom: rebaseFrom } : undefined,
+    );
+  await admit(preflightBaseSha, preflightBaseSha);
   let preflightRoot: string;
   try {
-    preflightRoot =
-      selection?.staging ??
-      params.release?.prefix ??
-      (await createPreflightRoot(params.artifactRoot));
+    preflightRoot = params.release?.prefix ?? (await createPreflightRoot(params.artifactRoot));
   } catch (error) {
     return {
       status: "error",
@@ -626,16 +566,16 @@ export async function selectGitCandidate(
     };
   }
   const worktreeDir =
-    params.release?.worktreeDir ??
-    path.join(preflightRoot, selection ? "openclaw" : PREFLIGHT_WORKTREE_DIRNAME);
+    params.release?.worktreeDir ?? path.join(preflightRoot, PREFLIGHT_WORKTREE_DIRNAME);
   let tested: PreflightCandidateResult | undefined;
-  let replayConflict: { sha: string; paths: string[]; base?: string } | undefined;
+  let replayConflict: { sha: string; paths: string[] } | undefined;
   // Stays true only while every candidate was rejected by a local replay conflict.
   let onlyReplayConflicts = true;
   let cleanupUncertain = false;
   try {
-    const argv = gitCandidateWorktreeArgv(params.gitRoot, worktreeDir, preflightBaseSha);
-    const worktreeStep = await runStep(params.workStep("preflight-worktree", argv, params.gitRoot));
+    const worktreeStep = await runStep(
+      workStep("preflight-worktree", "worktree", "add", "--detach", worktreeDir, preflightBaseSha),
+    );
     if (isFailedUpdateStep(worktreeStep)) {
       return {
         status: "error",
@@ -645,44 +585,13 @@ export async function selectGitCandidate(
             : "preflight-worktree-failed",
       };
     }
-    const commitConfig: string[] = [];
-    if (selection || walk?.replayFrom) {
-      for (const [key, fallback] of Object.entries({
-        "user.name": "OpenClaw",
-        "user.email": "openclaw@localhost",
-      })) {
-        if (!(await git(["-C", worktreeDir, "config", "--get", key], true))) {
-          commitConfig.push(`${key}=${fallback}`);
-        }
-      }
-    }
-    for (const [index, sha] of candidates.entries()) {
-      if (index === 1 && walk?.replayFrom) {
-        rebaseFrom = walk.replayFrom;
-        noLazyFetchArgs = await resolveGitNoLazyFetchArgs(params.runCommand, {
-          cwd: params.gitRoot,
-          timeoutMs: params.timeoutMs,
-        });
-      }
+    for (const sha of candidates) {
       if (canSkipActivation && sha === params.beforeSha) {
         return { status: "skipped", reason: "already-current" };
       }
-      let replayBase: string | undefined;
-      let mergeLocalHistory = false;
-      if ((selection || walk) && rebaseFrom) {
-        replayBase = await git([...noLazyFetchArgs, "merge-base", rebaseFrom, sha], true);
-        if (!replayBase) {
-          continue;
-        }
-        mergeLocalHistory = Boolean(
-          await git(["rev-list", "--merges", "-1", `${sha}..${rebaseFrom}`]),
-        );
-      }
       if (
         rebaseFrom &&
-        !mergeLocalHistory &&
         replayConflict &&
-        replayConflict.base === replayBase &&
         (await hasSameReplayConflictObjects({ ...params, worktreeDir }, replayConflict, sha))
       ) {
         // Replaying here would stop on the same conflict; keep walking back.
@@ -693,48 +602,32 @@ export async function selectGitCandidate(
           onlyReplayConflicts = false;
           continue;
         }
-        if (await selectWithoutBuild(sha)) {
-          return handoff(sha, index);
-        }
-        await params.beforeCandidate?.(sha);
+        await admit(sha, sha);
       }
       const testCandidate = () =>
         testPreflightCandidate({
           ...params,
           worktreeDir,
-          commitConfig,
-          mergeLocalHistory,
           preflightRoot,
           sha,
-          rebaseFrom,
+          // A historical handback can already name the first post-replay commit.
+          rebaseFrom: cursor && sha === devTargetRef && sha !== cursor.at ? undefined : rebaseFrom,
+          beforeCandidate: (revision) => admit(revision, sha),
           runLint: !params.targetRevision && shouldRunDevPreflightLint(),
         });
       let candidate = await testCandidate();
+      if (candidate.status === "stopped") {
+        onlyReplayConflicts = false;
+        tested = { status: "failed" };
+        break;
+      }
       if (candidate.status === "replay-timeout") {
-        await selection?.onReplaySkipped?.(
-          "Local commit replay timed out; preparing upstream. Local branches are unchanged.",
-        );
         // Retry only this candidate clean, then keep the original walk-back order.
         rebaseFrom = undefined;
         candidate = await testCandidate();
       }
-      if (candidate.status === "ok" && candidate.inPlace) {
-        return handoff(candidate.candidateSha, index);
-      }
-      if (
-        candidate.status === "stopped" ||
-        (selection?.release &&
-          candidate.status === "manager-unavailable" &&
-          candidate.reason !== "immutable-pnpm-pin-required")
-      ) {
-        onlyReplayConflicts = false;
-        tested = candidate;
-        break;
-      }
       if (candidate.status === "failed" && candidate.replayConflictPaths) {
-        replayConflict = mergeLocalHistory
-          ? undefined
-          : { sha, paths: candidate.replayConflictPaths, base: replayBase };
+        replayConflict = { sha, paths: candidate.replayConflictPaths };
       } else {
         onlyReplayConflicts = false;
       }
@@ -754,7 +647,7 @@ export async function selectGitCandidate(
     cleanupUncertain = hasCommandProcessCleanupError(error);
     throw error;
   } finally {
-    if (!selection && !cleanupUncertain) {
+    if (!cleanupUncertain) {
       const cleanup = () =>
         cleanupGitPreflight(params, worktreeDir, preflightRoot).catch(async (error: unknown) => {
           await warnOnUpdateCleanupFailure(error, preflightRoot, async (message) => {
@@ -792,6 +685,5 @@ export async function selectGitCandidate(
   return {
     status: "ok",
     candidateSha: tested.candidateSha,
-    ...(selection ? { replayedRoot: worktreeDir } : {}),
   };
 }

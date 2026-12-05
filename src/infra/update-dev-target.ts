@@ -1,32 +1,16 @@
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { safeParseJson, stableStringify } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
-import {
-  parseOpenClawSchemaVersions,
-  type OpenClawSchemaVersions,
-} from "../state/openclaw-schema-versions.js";
-
-/** The first switch hands the in-place installer only the unused part of its fetched window. */
-export type DevUpdateWalk = {
-  older: string[];
-  replayFrom?: string;
-  servingSchemas?: OpenClawSchemaVersions;
-};
-
-export function devTargetRaisesSchema(
-  next?: OpenClawSchemaVersions,
-  before?: OpenClawSchemaVersions,
-) {
-  return Boolean(next && before && (next.state > before.state || next.agent > before.agent));
-}
 
 const UPDATE_DEV_TARGET_REF_ENV = "OPENCLAW_UPDATE_DEV_TARGET_REF";
 const TRACKED_DEV_TARGET_PREFIX = "openclaw-dev-target:v1:";
-const WALK_DEV_TARGET_PREFIX = "openclaw-dev-target:v2:";
-const MAX_TARGET_PAYLOAD_LENGTH = 4096;
-export const DEV_UPDATE_CANDIDATE_LIMIT = 10;
+const MAX_TRACKED_DEV_TARGET_PAYLOAD_LENGTH = 4096;
 
+/** Position in the original implicit window; explicit pins never acquire a cursor. */
+export type HistoricalDevCursor = { tip: string; at: string; replayFrom?: string };
+export type HistoricalDevTarget = { sha: string; cursor?: HistoricalDevCursor };
 export type DevUpdateTarget =
-  | { mode: "detached"; ref: string; walk?: DevUpdateWalk }
+  | { mode: "detached"; ref: string; cursor?: HistoricalDevCursor }
   | { mode: "tracked"; upstreamRef: string; upstreamSha: string };
 
 export type TrackedDevUpdateTarget = Extract<DevUpdateTarget, { mode: "tracked" }>;
@@ -44,48 +28,36 @@ function isValidTargetPart(value: unknown): value is string {
   );
 }
 
-function parseEncodedTarget(value: string, prefix: string): DevUpdateTarget | undefined {
-  const payload = value.slice(prefix.length);
-  if (!payload || payload.length > MAX_TARGET_PAYLOAD_LENGTH || !/^[A-Za-z0-9_-]+$/.test(payload)) {
-    return undefined;
-  }
-  const json = Buffer.from(payload, "base64url").toString("utf8");
-  const decoded =
-    Buffer.from(json, "utf8").toString("base64url") === payload && safeParseJsonRecord(json);
-  if (!decoded) {
-    return undefined;
-  }
-  if (prefix === TRACKED_DEV_TARGET_PREFIX) {
-    const { upstreamRef, upstreamSha } = decoded;
-    return Object.keys(decoded).length === 2 &&
-      isValidTargetPart(upstreamRef) &&
-      isValidTargetPart(upstreamSha)
-      ? { mode: "tracked", upstreamRef, upstreamSha }
-      : undefined;
-  }
-  const { ref, older, replayFrom, servingSchemas } = decoded;
-  const isObjectId = (id: unknown): id is string =>
-    typeof id === "string" &&
-    typeof ref === "string" &&
-    id.length === ref.length &&
-    isFullGitObjectId(id);
-  const schemas = parseOpenClawSchemaVersions(servingSchemas);
+function parseTrackedTarget(payload: string): TrackedDevUpdateTarget | undefined {
   if (
-    !Object.keys(decoded).every((key) =>
-      ["ref", "older", "replayFrom", "servingSchemas"].includes(key),
-    ) ||
-    !isObjectId(ref) ||
-    !Array.isArray(older) ||
-    older.length === 0 ||
-    older.length >= DEV_UPDATE_CANDIDATE_LIMIT ||
-    !older.every(isObjectId) ||
-    new Set([ref, ...older].map((id) => id.toLowerCase())).size !== older.length + 1 ||
-    (replayFrom !== undefined && !isObjectId(replayFrom)) ||
-    !schemas
+    payload.length === 0 ||
+    payload.length > MAX_TRACKED_DEV_TARGET_PAYLOAD_LENGTH ||
+    !/^[A-Za-z0-9_-]+$/.test(payload)
   ) {
     return undefined;
   }
-  return { mode: "detached", ref, walk: { older, replayFrom, servingSchemas: schemas } };
+  try {
+    const json = Buffer.from(payload, "base64url").toString("utf8");
+    if (Buffer.from(json, "utf8").toString("base64url") !== payload) {
+      return undefined;
+    }
+    const decoded = safeParseJson(json);
+    if (
+      !isRecord(decoded) ||
+      Object.keys(decoded).length !== 2 ||
+      !("upstreamRef" in decoded) ||
+      !("upstreamSha" in decoded)
+    ) {
+      return undefined;
+    }
+    const { upstreamRef, upstreamSha } = decoded;
+    if (!isValidTargetPart(upstreamRef) || !isValidTargetPart(upstreamSha)) {
+      return undefined;
+    }
+    return { mode: "tracked", upstreamRef, upstreamSha };
+  } catch {
+    return undefined;
+  }
 }
 
 export function resolveDevUpdateTargetRevision(target: DevUpdateTarget): string {
@@ -102,40 +74,50 @@ export function devUpdateTargetFromGitTarget(
   };
 }
 
-export function readDevUpdateTarget(): DevUpdateTarget | undefined {
-  const value = process.env[UPDATE_DEV_TARGET_REF_ENV]?.trim();
+function parseDevUpdateTargetEnv(
+  env: NodeJS.ProcessEnv,
+): { status: "absent" } | { status: "valid"; target: DevUpdateTarget } | { status: "invalid" } {
+  const value = env[UPDATE_DEV_TARGET_REF_ENV]?.trim();
   if (!value) {
-    return undefined;
+    return { status: "absent" };
   }
-  if (!value.includes(":") && isValidTargetPart(value)) {
-    return { mode: "detached", ref: value };
+  if (value.startsWith(TRACKED_DEV_TARGET_PREFIX)) {
+    const target = parseTrackedTarget(value.slice(TRACKED_DEV_TARGET_PREFIX.length));
+    return target ? { status: "valid", target } : { status: "invalid" };
   }
-  const prefix = [TRACKED_DEV_TARGET_PREFIX, WALK_DEV_TARGET_PREFIX].find((candidate) =>
-    value.startsWith(candidate),
-  );
-  const target = prefix && parseEncodedTarget(value, prefix);
-  if (!target) {
+  if (value.includes(":")) {
+    return { status: "invalid" };
+  }
+  return isValidTargetPart(value)
+    ? { status: "valid", target: { mode: "detached", ref: value } }
+    : { status: "invalid" };
+}
+
+export function readDevUpdateTarget(): DevUpdateTarget | undefined {
+  const parsed = parseDevUpdateTargetEnv(process.env);
+  if (parsed.status === "invalid") {
     throw new Error(
-      `Invalid internal ${UPDATE_DEV_TARGET_REF_ENV} contract; expected a plain Git ref or a supported target encoding.`,
+      `Invalid internal ${UPDATE_DEV_TARGET_REF_ENV} contract; expected a plain Git ref or a supported tracked-target encoding.`,
     );
   }
-  return target;
+  return parsed.status === "valid" ? parsed.target : undefined;
 }
 
 export function applyDevUpdateTargetEnv(
   env: NodeJS.ProcessEnv,
   target: DevUpdateTarget,
 ): NodeJS.ProcessEnv {
-  const encode = (prefix: string, payload: object) =>
-    prefix + Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  // Preserve the one-env handoff and shipped plain-ref contract; the namespaced
+  // tracked encoding cannot be silently reinterpreted as a Git ref.
   const value =
     target.mode === "tracked"
-      ? encode(TRACKED_DEV_TARGET_PREFIX, {
-          upstreamRef: target.upstreamRef,
-          upstreamSha: target.upstreamSha,
-        })
-      : target.walk
-        ? encode(WALK_DEV_TARGET_PREFIX, { ref: target.ref, ...target.walk })
-        : target.ref;
+      ? `${TRACKED_DEV_TARGET_PREFIX}${Buffer.from(
+          stableStringify({
+            upstreamRef: target.upstreamRef,
+            upstreamSha: target.upstreamSha,
+          }),
+          "utf8",
+        ).toString("base64url")}`
+      : target.ref;
   return { ...env, [UPDATE_DEV_TARGET_REF_ENV]: value };
 }
