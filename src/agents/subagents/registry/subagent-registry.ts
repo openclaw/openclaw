@@ -564,8 +564,7 @@ export {
 
 /**
  * Shutdown interrupts execution; the completion owner still owes the requester its outcome.
- * A child whose session holds a restart resume marker for this run stays open: the resumed
- * run takes over its row after the restart.
+ * A child marked for restart resume stays open for its resumed run.
  */
 export async function terminateLiveSubagentsForShutdown(
   resolveGatewayContext: GatewayContextResolver,
@@ -621,6 +620,8 @@ export async function adoptRestartRetainedSubagentRun(params: {
     nextRunId: params.runId,
     expected: retained,
     refreshCompletionAuthority: true,
+    // The resumed run continues the same task; a yielded requester still waits on its result.
+    preserveRequesterSettleWake: true,
     sessionEntry: params.sessionEntry,
     gatewayContextResolver: params.gatewayContextResolver,
     assertCurrent: params.assertCurrent,
@@ -631,7 +632,6 @@ export async function adoptRestartRetainedSubagentRun(params: {
 export async function settleRestartRetainedSubagentRun(childSessionKey: string): Promise<void> {
   const entry = findRestartRetainedSubagentRun(childSessionKey);
   if (entry) {
-    // An in-process restart keeps the process start time; the cleared marker proves the restart.
     await settleRestartInterruptedSubagentRun({
       runId: entry.runId,
       entry,

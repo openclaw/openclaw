@@ -323,10 +323,10 @@ This includes channel threads and non-default agents; replies retain the session
 recorded channel and thread. Marker persistence uses the process shutdown deadline.
 Shutdown and startup log per-agent marked/resumed counts and skip reasons.
 
-A running child resumes on its own after a graceful restart when its requester source
-was saved; its parent is woken once with the resumed run's result. After a crash, or
-without a saved source, the child stops and its parent is woken once with the
-outcome. Cron occurrence sessions and ACP/external-harness sessions
+A running child resumes on its own after a graceful restart; its parent is woken once
+with the resumed run's result. After a crash, or when the resume is refused, the child
+stops and its parent is woken once with an interrupted outcome. Cron occurrence
+sessions and ACP/external-harness sessions
 keep their own lifecycle owners.
 
 The input uses the recorded human owner's current authority, or the human creator

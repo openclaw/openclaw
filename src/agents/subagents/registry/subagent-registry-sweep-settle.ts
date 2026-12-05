@@ -151,11 +151,7 @@ export async function settleUnreachableYieldedSubagentRun(params: {
 const SUBAGENT_RESTART_INTERRUPTED_ERROR =
   "The Gateway restarted without confirming this subagent's result. Remote work may still be running or may have finished. Check the original worker and its saved work before retrying.";
 
-/**
- * A graceful restart keeps a running child's row open while the child session holds a
- * resume marker for this run. Restart resume then owns the row: the resumed run takes it
- * over, or a refused or failed resume settles it after the marker is cleared.
- */
+/** A child marked for restart resume stays open: its resumed run takes over or a refusal settles it. */
 export async function hasRestartResumeCustody(entry: SubagentRunRecord): Promise<boolean> {
   const agentId = resolveSubagentChildAgentId(entry);
   const sessionId = entry.childSessionIdentity?.sessionId;

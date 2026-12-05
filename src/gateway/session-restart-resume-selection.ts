@@ -77,15 +77,11 @@ export async function selectLiveRestartResumeSessions(
         cfg,
       ),
     };
-    // A running child resumes itself only with its saved requester; otherwise its root resumes.
-    const liveChildSource = liveChildren.find(
-      (child) =>
-        child.sessionKey === input.sessionKey &&
-        child.agentId === inputAgentId &&
-        child.operatorSource !== undefined &&
-        child.operatorSource.kind !== "unavailable",
-    )?.operatorSource;
-    const liveChild = liveChildSource !== undefined;
+    // A running child resumes itself; admission refuses it if its requester source was not saved.
+    const liveChildRow = liveChildren.find(
+      (child) => child.sessionKey === input.sessionKey && child.agentId === inputAgentId,
+    );
+    const liveChild = liveChildRow !== undefined;
     const root: Awaited<ReturnType<typeof resolveRootSubagentRequester>> =
       input.parked || input.directChat || liveChild
         ? start
@@ -106,7 +102,7 @@ export async function selectLiveRestartResumeSessions(
     const existing = sessions.get(key);
     const independentSource = root === start && input.interruptedOperation !== undefined;
     const operatorSource =
-      liveChildSource ??
+      liveChildRow?.operatorSource ??
       (root === start
         ? input.interruptedOperation && input.needsResume === false
           ? undefined

@@ -203,8 +203,8 @@ heartbeat observer works independently of the optional V8 flight recorder.
 | Running root session at graceful shutdown                         | Receives one resume input at the next startup                                                          |
 | Root session left unfinished in a pending crash-recovery interval | Receives the same single resume input at the next startup                                              |
 | Accepted user input still queued when the process stops           | Runs after root resume admission, in FIFO order, with its original source limits and current authority |
-| Running sub-agent at graceful shutdown                            | Resumes itself if its requester source was saved; its parent is woken once when the resumed run ends   |
-| Running sub-agent after a crash, or without a saved source        | Stops; its parent is woken once with an interrupted or stopped outcome                                 |
+| Running sub-agent at graceful shutdown                            | Resumes itself; its parent is woken once when the resumed run ends                                     |
+| Running sub-agent after a crash, or whose resume is refused       | Stops; its parent is woken once with an interrupted outcome                                            |
 | Session parked in `sessions_yield` with a surviving wake source   | Keeps its recorded wait, including dashboard roots; no startup model request                           |
 | Yielded requester whose descendants were stopped                  | Receives the root resume input to reconcile their work                                                 |
 | Yielded sub-agent whose external continuation source is gone      | Closes with a recorded, visible failure; its requester receives the child settlement                   |
@@ -217,8 +217,8 @@ heartbeat observer works independently of the optional V8 flight recorder.
 
 A session counts as running when its own agent loop or a descendant sub-agent is
 running. The Gateway reads these facts from their live in-memory owners during
-shutdown. A running child receives its own resume input when its requester source was
-saved; otherwise it ends and its parent is woken once with the outcome.
+shutdown. A running child receives its own resume input; if that resume is refused,
+the child ends and its parent is woken once with an interrupted outcome.
 Idle and finished sessions are not marked. Cron occurrence sessions and
 ACP/external-harness sessions are excluded.
 
@@ -704,13 +704,12 @@ is unchanged; Stop, cancellation, archive, and reset keep their normal meanings.
 
 ### Subagents
 
-Graceful shutdown marks a running child whose requester source was saved, then
-cancels it through the ordinary abort path. Its run record stays open. At startup the
-child resumes under its saved requester's current authority, and the resumed run takes
-over the record, so its parent receives one completion. A refused or failed resume
-settles the record once as interrupted. After a crash (`SIGKILL`) a running child has no
-marker and is not resumed: it settles once as interrupted. A running child without a
-saved source ends with an error outcome, which wakes its parent once after startup.
+Graceful shutdown marks each running child, then cancels it through the ordinary
+abort path. Its run record stays open. At startup the child resumes under its saved
+requester's current authority, and the resumed run takes over the record, so its parent
+receives one completion. A refused resume (for example, no saved requester source) or a
+failed one settles the record once as interrupted. After a crash (`SIGKILL`) a running
+child has no marker and is not resumed: it settles once as interrupted.
 If a graceful restart interrupts a user’s request, the Gateway resumes it automatically.
 
 Collector children retain their captured results. If shutdown recorded a terminal

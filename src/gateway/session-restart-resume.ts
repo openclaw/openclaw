@@ -675,6 +675,9 @@ async function resumeRestartStore(
               log,
             });
           }
+          // Accepted edge: a child's row is adopted only when its resumed run starts. In that gap
+          // the restart sweep can settle the child as interrupted; its parent is woken once with
+          // that outcome and does not get the resumed run's result.
           await acknowledgeRestartResumeMarker(
             { ...target, agentId, sessionKey },
             entry,

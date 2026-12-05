@@ -95,21 +95,20 @@ services and processes its commands left running. A sub-agent waiting in
 service from the parent session, to keep a service after the sub-agent ends.
 Visible spawned sessions keep their processes until reset, delete or archive.
 
-A graceful Gateway shutdown writes a resume marker for each running child whose
-requester source was saved, then cancels it through the ordinary abort path. The
-child's run stays open. At startup the child receives the standard resume input
-under its saved requester's current authority, the resumed run takes over the open
-run record, and its parent is woken once when that run ends. If the resume is
-refused or fails, the run settles once as interrupted and the parent is woken once.
-Background commands follow the usual restart rules: an ordinary background command
-reports that it was lost, and a `durable: true` command can still be polled by id.
+A graceful Gateway shutdown writes a resume marker for each running child, then
+cancels it through the ordinary abort path. The child's run stays open. At startup
+the child receives the standard resume input under its saved requester's current
+authority, the resumed run takes over the open run record, and its parent is woken
+once when that run ends. If the resume is refused (for example, the requester's
+sign-in was not saved) or fails, the run settles once as interrupted and the parent
+is woken once. Background commands follow the usual restart rules: an ordinary
+background command reports that it was lost, and a `durable: true` command can
+still be polled by id.
 
-A running child without a saved requester source is not resumed. Shutdown ends it
-with an error outcome that is delivered after startup, including when its requester
-has already finished its turn. Shutdown alone is not a requester cancellation.
-Shutdown clears a live child's pending Stop and records the child as killed, unless
-its run deadline expired before Stop. In that case it records a timeout. Root
-requesters with interrupted work of their own receive the standard resume input.
+Shutdown alone is not a requester cancellation. Shutdown clears a live child's
+pending Stop and records the child as killed, unless its run deadline expired before
+Stop. In that case it records a timeout. Root requesters with interrupted work of
+their own receive the standard resume input.
 Recorded spawn ancestry includes visible spawned coordinators and workers: their
 running descendants contribute to the original root even after its own turn ends.
 An ordinary conversation contacted through `sessions_send` keeps its own restart
