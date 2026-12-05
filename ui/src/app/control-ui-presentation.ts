@@ -8,6 +8,7 @@ import { resolveThemeColor, resolveThemeColors } from "../lib/theme-color.ts";
 import { controlUiAccentFocus, controlUiAccentStates } from "./accent-contrast.ts";
 import { controlUiDocumentHead } from "./control-ui-document-head.ts";
 import { controlUiPaletteStyle } from "./control-ui-palette-style.ts";
+import { nativeAppearance } from "./native-web-chrome.ts";
 
 const ACCENT_CSS_VARIABLES = [
   "--ring",
@@ -232,8 +233,20 @@ export function syncControlUiSystemChrome(
 }
 
 export function applyControlUiAccent(userAccent?: string): void {
-  userAccentOverride = userAccent;
   const root = document.documentElement;
+  // Native owns the palette, but the web focus outline still needs contrast against it.
+  if (nativeAppearance()) {
+    const computed = getComputedStyle(root);
+    const accent = resolveThemeColor(computed, "--accent");
+    if (/^#[0-9a-f]{6}$/i.test(accent)) {
+      const surfaces = ["--primary", ...LINK_SURFACES]
+        .map((surface) => resolveThemeColor(computed, surface))
+        .filter((color) => /^#[0-9a-f]{6}$/i.test(color));
+      root.style.setProperty("--ring", controlUiAccentFocus(accent, surfaces));
+    }
+    return;
+  }
+  userAccentOverride = userAccent;
   // An explicit theme selection must not expose the lower-precedence seam color.
   const accent =
     userAccentOverride === "theme" ? undefined : (userAccentOverride ?? operatorSeamColor);
