@@ -194,14 +194,14 @@ private struct ChatEndPullPreviewScreen: View {
             self.avatarBadge(size: 22)
                 .padding(.top, 10)
             VStack(alignment: .leading, spacing: 9) {
-                self.lines([118, 96, 70])
+                self.previewSkeletonLines([118, 96, 70])
                 HStack {
                     Spacer()
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(self.userAccent)
                         .frame(width: 78, height: 18)
                 }
-                self.lines([124, 104, 116, 52])
+                self.previewSkeletonLines([124, 104, 116, 52])
             }
             .padding(.horizontal, 14)
             .padding(.top, 14)
@@ -285,14 +285,14 @@ private struct ChatEndPullPreviewScreen: View {
                 VStack(spacing: 0) {
                     self.avatarBadge(size: 22).padding(.top, 10)
                     VStack(alignment: .leading, spacing: 9) {
-                        self.lines([110, 128, 84])
+                        self.previewSkeletonLines([110, 128, 84])
                         HStack {
                             Spacer()
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(self.userAccent)
                                 .frame(width: 64, height: 18)
                         }
-                        self.lines([100, 70])
+                        self.previewSkeletonLines([100, 70])
                     }
                     .padding(.horizontal, 14)
                     .padding(.top, 14)
@@ -359,7 +359,7 @@ private struct ChatEndPullPreviewScreen: View {
             .padding(.bottom, 6)
     }
 
-    private func lines(_ widths: [CGFloat]) -> some View {
+    private func previewSkeletonLines(_ widths: [CGFloat]) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             ForEach(Array(widths.enumerated()), id: \.offset) { _, width in
                 self.bar(width: width)
