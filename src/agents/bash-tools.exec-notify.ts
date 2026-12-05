@@ -577,9 +577,11 @@ async function notifyOnExit(
               return;
             }
           }
-          // Admission resolves the chat by key: a deleted chat refuses the wake. The captured
-          // target and request owners carry the requester's authority into the one retry too.
-          // The admission is held until the last attempt settles, so the retry keeps it too.
+          // A live process releases its execution hold at finalization. Keep its requester
+          // across the gap between a failed receipt and the retry from the stored row.
+          const release =
+            admitted?.release ??
+            (stored ? readSessionEventTargetOperatorAuthority(target)?.retain?.() : undefined);
           void wakeOwedExec(
             owed,
             {
@@ -589,7 +591,7 @@ async function notifyOnExit(
             },
             (cancel) => recordNotifyOnExitRemoval(session, cancel),
             stored ? 1 : undefined,
-          ).finally(() => admitted?.release());
+          ).finally(() => release?.());
         }),
       );
     } catch (error) {
