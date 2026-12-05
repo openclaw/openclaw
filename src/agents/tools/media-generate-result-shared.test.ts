@@ -44,6 +44,13 @@ const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO2f7z8AAAAASUVORK5CYII=",
   "base64",
 );
+// Staging copies opaque bytes; the audio and video cases exercise that same boundary.
+const mediaFixtures = {
+  image: { type: "image", filename: "image.png", bytes: png },
+  music: { type: "audio", filename: "track.wav", bytes: Buffer.from("test audio") },
+  video: { type: "video", filename: "clip.mp4", bytes: Buffer.from("test video") },
+} as const;
+
 type Result = Awaited<ReturnType<typeof buildMediaGenerateToolExecutionResult>>;
 type ContextOptions = Parameters<typeof resolveMediaGenerateToolContext>[1];
 type BuildOptions = Parameters<typeof buildMediaGenerateToolExecutionResult>[0];
@@ -58,12 +65,12 @@ function projection(
   });
 }
 
-async function expectStaged(result: Result, workspace: string) {
+async function expectStaged(result: Result, workspace: string, expectedBytes = png) {
   const [relativePath] = result.details.sandboxPaths as string[];
   if (!relativePath) {
-    throw new Error("Expected a sandbox path for the generated image");
+    throw new Error("Expected a sandbox path for the generated media");
   }
-  await expect(fs.readFile(path.join(workspace, relativePath))).resolves.toEqual(png);
+  await expect(fs.readFile(path.join(workspace, relativePath))).resolves.toEqual(expectedBytes);
   return relativePath;
 }
 
@@ -72,18 +79,19 @@ function expectUnavailable(result: Result, reason = "Sandbox copy unavailable") 
   expect(result.wakeResult).toContain(reason);
 }
 
-async function fixture() {
+async function fixture(kind: BuildOptions["kind"] = "image") {
   const root = tempDirs.make("generated-media-result-");
   const workspace = path.join(root, "workspace");
   await fs.mkdir(workspace);
-  const mediaPath = path.join(root, "image.png");
-  await fs.writeFile(mediaPath, png);
+  const { type, filename, bytes } = mediaFixtures[kind];
+  const mediaPath = path.join(root, filename);
+  await fs.writeFile(mediaPath, bytes);
   const sandbox = { root: workspace, bridge: createHostSandboxFsBridge(workspace) };
   const acquireSandbox = async () => ({ ...sandbox, [Symbol.dispose]() {} });
   const params = {
-    kind: "image" as const,
+    kind,
     result: { provider: "test", model: "test", attempts: [] },
-    attachments: [{ type: "image" as const, path: mediaPath }],
+    attachments: [{ type, path: mediaPath }],
     mediaUrls: [mediaPath],
     maxBytes: 1024,
     details: {},
@@ -93,7 +101,7 @@ async function fixture() {
   const context = (options: ContextOptions) => {
     setRuntimeConfigSnapshot(options?.config ?? {});
     const resolved = resolveMediaGenerateToolContext(
-      "imageGenerationProviders",
+      `${kind}GenerationProviders`,
       { sandbox, ...options },
       { warn: vi.fn(), error: vi.fn() },
       true,
@@ -174,11 +182,18 @@ it.each(["size limit", "read-only workspace"])(
   },
 );
 
-it.each([".", "chapters/one"])(
-  "reacquires the canonical rw worktree cwd %s after detached image generation",
-  async (subdir) => {
-    await withOpenClawTestState({ label: "detached-image-worktree" }, async (state) => {
-      const { build, context, expectDelivery } = await fixture();
+it.each([
+  ["image", "."],
+  ["image", "chapters/one"],
+  ["music", "."],
+  ["music", "chapters/one"],
+  ["video", "."],
+  ["video", "chapters/one"],
+] as const)(
+  "stages detached %s output after closing the managed rw worktree at %s",
+  async (kind, subdir) => {
+    await withOpenClawTestState({ label: "detached-media-worktree" }, async (state) => {
+      const { build, context, expectDelivery } = await fixture(kind);
       const agentId = "main";
       const sessionKey = `agent:main:subagent:${randomUUID()}`;
       const config: OpenClawConfig = {
@@ -283,7 +298,8 @@ it.each([".", "chapters/one"])(
         expect.objectContaining({ agentId, sessionKey, workspaceDir: canonicalCwd }),
       );
       expectDelivery(result);
-      await expectStaged(result, projectedRoot);
+      const relativePath = await expectStaged(result, projectedRoot, mediaFixtures[kind].bytes);
+      expect(path.basename(relativePath)).toBe(mediaFixtures[kind].filename);
     });
   },
 );

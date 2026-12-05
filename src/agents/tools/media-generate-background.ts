@@ -104,16 +104,15 @@ export function resolveMediaGenerateToolContext<K extends keyof typeof GENERATIO
   });
   const outputSandbox = options?.sandbox;
   const sandboxSessionKey = options?.sandboxSessionKey ?? options?.agentSessionKey;
-  // Detached image completion must reacquire the workspace using its admitted canonical cwd.
-  const admittedImageWorkspace =
-    providerKey === "imageGenerationProviders" && outputSandbox
-      ? resolveManagedWorkspaceAdmission(
-          outputSandbox.bridge,
-          sandboxSessionKey,
-          outputSandbox.root,
-          options?.workspaceDir,
-        )
-      : undefined;
+  // Detached completion must reacquire the workspace using its admitted canonical cwd.
+  const admittedWorkspaceDir = outputSandbox
+    ? resolveManagedWorkspaceAdmission(
+        outputSandbox.bridge,
+        sandboxSessionKey,
+        outputSandbox.root,
+        options?.workspaceDir,
+      )
+    : undefined;
   const readOutputPolicy = (config: OpenClawConfig) => ({
     sandbox: resolveSandboxConfigForAgent(config, options?.sandboxAgentId),
     workspaces: [options?.sandboxAgentId, options?.requesterAgentId].map((agentId) =>
@@ -141,7 +140,7 @@ export function resolveMediaGenerateToolContext<K extends keyof typeof GENERATIO
           config: getRuntimeConfig(),
           sessionKey: sandboxSessionKey,
           agentId: options?.sandboxAgentId,
-          workspaceDir: options?.spawnWorkspaceDir ?? admittedImageWorkspace ?? options?.workspaceDir,
+          workspaceDir: options?.spawnWorkspaceDir ?? admittedWorkspaceDir ?? options?.workspaceDir,
           skillsSnapshot: options?.skillsSnapshot,
           execOverrides: options?.execOverrides,
           assertCurrent: assertSandboxCurrent,
