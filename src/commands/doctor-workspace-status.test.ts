@@ -20,7 +20,8 @@ vi.mock("../agents/agent-scope.js", async (importOriginal) => ({
   resolveAgentWorkspaceDir: (...args: unknown[]) => mocks.resolveAgentWorkspaceDir(...args),
 }));
 
-vi.mock("../plugins/status.js", () => ({
+vi.mock("../plugins/status.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/status.js")>()),
   buildPluginRegistrySnapshotReport: (...args: unknown[]) =>
     mocks.buildPluginRegistrySnapshotReport(...args),
   buildPluginCompatibilityNotices: (...args: unknown[]) =>
