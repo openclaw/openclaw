@@ -221,6 +221,7 @@ export async function prepareNextDeliveryGroup(
       const personalTargets = profile ? resolveReplyPersonalToolTargets(item, profile) : undefined;
       const key = JSON.stringify([
         storageKey,
+        statuses[index]?.deliveryPolicyOwners,
         personalTargets ? stableStringify(personalTargets.screenTarget ?? null) : "null",
         personalTargets?.themeProfileId ?? "",
       ]);

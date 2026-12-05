@@ -375,7 +375,10 @@ export function readSandboxRuntimeStatusesForDelivery(
       { assertCurrent, authorize() {} },
     );
     if (memory) {
-      return () => readCapturedSessionActorEntry(memory, sessionKey);
+      return () => ({
+        entry: readCapturedSessionActorEntry(memory, sessionKey),
+        owner: ["memory", memory.path, agentId, sessionKey],
+      });
     }
     let index = inputs.findIndex(
       (input) => input.agentId === agentId && input.storePath === storePath,
@@ -395,12 +398,22 @@ export function readSandboxRuntimeStatusesForDelivery(
       normalizeStoreSessionKey(sessionKey),
       ...collectSessionEntryLookupKeys(sessionKey),
     );
-    return (reads: readonly PreparedSessionEntryWorkerRead[]) =>
-      resolveSessionEntryCandidates({
-        entries: reads[index]!.result.entries,
-        sessionKey,
-        canonicalKeys: true,
-      }).existing?.entry;
+    return (reads: readonly PreparedSessionEntryWorkerRead[]) => {
+      const read = reads[index]!;
+      return {
+        entry: resolveSessionEntryCandidates({
+          entries: read.result.entries,
+          sessionKey,
+          canonicalKeys: true,
+        }).existing?.entry,
+        owner: [
+          "durable",
+          read.result.source?.databaseIdentity ?? read.database.path,
+          agentId,
+          sessionKey,
+        ],
+      };
+    };
   };
   const project = requests.map((params) => {
     const classification = resolveSandboxClassification(params);
@@ -410,17 +423,23 @@ export function readSandboxRuntimeStatusesForDelivery(
         ? selectRow(resolveSandboxClassification({ cfg, agentId, sessionKey }))
         : undefined;
     const policy = classificationSessionKey ? selectRow(classification) : undefined;
-    return (reads: readonly PreparedSessionEntryWorkerRead[]) =>
-      resolveSandboxRuntimeStatusForClassification(
-        {
-          ...params,
-          grant: own
-            ? resolveSessionSandboxGrant({ cfg, agentId, sessionKey, entry: own(reads) })
-            : params.grant,
-          preparedSessionEntry: policy?.(reads) ?? null,
-        },
-        classification,
-      );
+    return (reads: readonly PreparedSessionEntryWorkerRead[]) => {
+      const runRow = own?.(reads);
+      const policyRow = policy?.(reads);
+      return {
+        ...resolveSandboxRuntimeStatusForClassification(
+          {
+            ...params,
+            grant: runRow
+              ? resolveSessionSandboxGrant({ cfg, agentId, sessionKey, entry: runRow.entry })
+              : params.grant,
+            preparedSessionEntry: policyRow?.entry ?? null,
+          },
+          classification,
+        ),
+        deliveryPolicyOwners: [runRow?.owner ?? policyRow?.owner, policyRow?.owner],
+      };
+    };
   });
   const classify = (reads: readonly PreparedSessionEntryWorkerRead[]) => {
     assertCurrent();
