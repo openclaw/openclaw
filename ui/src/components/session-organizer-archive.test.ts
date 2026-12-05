@@ -93,6 +93,44 @@ it("explains how to retry incomplete group enumeration before confirming or arch
 });
 
 describe("session organizer nested archive choice", () => {
+  it.each(["missing parent", "replaced parent", "child without a stable ID"] as const)(
+    "reports that the attempt did not archive anything before confirmation (%s)",
+    async (cause) => {
+      const h = createHarness();
+      const parent = { ...sessionRow(0), hasArchiveDescendants: true };
+      const root = gatewayRow(0);
+      const reads = prepareArchiveTree(h, [
+        root,
+        gatewayRow(1, { parentSessionKey: parent.key, sessionId: "" }),
+      ]);
+      h.scope.sessions.describe = vi.fn(async () => ({
+        session:
+          cause === "missing parent"
+            ? null
+            : cause === "replaced parent"
+              ? { ...root, sessionId: "replacement" }
+              : root,
+      }));
+
+      await archiveSessionWithUndo(h.host, parent, h.scope);
+
+      expect(h.publishSessionMutationError).toHaveBeenCalledExactlyOnceWith(
+        h.scope,
+        expect.objectContaining({
+          message:
+            "OpenClaw couldn’t verify which sessions to archive. This attempt didn’t archive any.",
+        }),
+      );
+      expect(reads.refreshList).toHaveBeenCalledTimes(
+        cause === "child without a stable ID" ? 1 : 0,
+      );
+      expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
+      expect(h.beginArchive).not.toHaveBeenCalled();
+      expect(h.patch).not.toHaveBeenCalled();
+      expect(h.request).not.toHaveBeenCalled();
+    },
+  );
+
   it("confirms only the selected offline parent without discovering or archiving its subtree", async () => {
     const h = createHarness({ phase: "reconnecting" });
     h.scope.allowDeferred = true;

@@ -244,7 +244,7 @@ const enSessionOrganization = {
     archiveRunningSessionConfirm:
       "Active work in this session stops. Other sessions aren’t archived.",
     archiveTreeChanged:
-      "The session tree changed. Nothing was archived. Open the menu and try again.",
+      "OpenClaw couldn’t verify which sessions to archive. This attempt didn’t archive any.",
     sessionMovedToTopLevel: "Session moved to top level",
     moveFrom: "From",
     moveServerCloud: "Server & cloud",
