@@ -235,6 +235,31 @@ it.each(["removed", "malformed", "explicitly denied legacy"])(
   },
 );
 
+it("keeps the grant pool refusal for a retained but unavailable Messages offer", async () => {
+  const body = catalog();
+  body.providers[0].executable = false;
+  Object.assign(body.providers[0].offers[0], {
+    eligible: false,
+    affordability: "exact-blocked",
+    reasonCode: "upstream_grant_pool_unavailable",
+  });
+  await fixture(async ({ prepare, provider, seen }) => {
+    const error = await prepare().then(
+      () => undefined,
+      (err: Error & { code?: string }) => err,
+    );
+    expect(error?.code).toBe("upstream_grant_pool_unavailable");
+    expect(
+      provider.classifyFailoverReason?.({
+        provider: "clawrouter",
+        code: error?.code,
+        errorMessage: error?.message ?? "",
+      }),
+    ).toBe("route_unavailable");
+    expect(seen.map(({ path }) => path)).toEqual(["/v1/catalog"]);
+  }, body);
+});
+
 it.each([false, true])(
   "rejects ambiguous native Messages bindings, reverse=%s",
   async (reverse) => {

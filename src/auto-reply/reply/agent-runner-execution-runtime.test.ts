@@ -34,9 +34,8 @@ it("uses the fallback's discovered thinking effort on its first attempt", async 
   await useProductionEmbeddedRunExecutionParamsForTest();
   const helpers = await import("./agent-runner-utils.js");
   const actual = await vi.importActual<typeof helpers>("./agent-runner-utils.js");
-  using fastMode = vi
-    .spyOn(helpers, "resolveRunFastModeForFallbackCandidate")
-    .mockImplementation(actual.resolveRunFastModeForFallbackCandidate);
+  using fastMode = vi.spyOn(helpers, "resolveRunFastModeForFallbackCandidate");
+  fastMode.mockImplementation(actual.resolveRunFastModeForFallbackCandidate);
   const supportedReasoningEfforts = ["high", "xhigh"];
   loadProviderScopedThinkingCatalog.mockResolvedValue([
     {
