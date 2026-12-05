@@ -44,7 +44,7 @@ export function bindSessionControllerSource(
   }
   input.source = source;
   source.controllerInput = input;
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
 }
 
 export function isSessionControllerSourceQueued(input: SessionControllerInput): boolean {
@@ -104,6 +104,9 @@ export function beginSessionControllerSourceInjection(
   input.injectionAttempted = true;
   input.injection = pending;
   input.phase = "injecting";
+  if (phase === "waiting" && input.custody.rpcAccepted) {
+    notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+  }
   const diagnosticIdentity = {
     sessionKey: input.mailbox.key,
     sourceId: input.protocolRunId ?? input.instance.id,
@@ -135,6 +138,9 @@ export function beginSessionControllerSourceInjection(
     });
     input.injection = undefined;
     input.phase = phase;
+    if (phase === "waiting" && input.custody.rpcAccepted) {
+      notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+    }
     pending.settle(consumed);
     if (
       consumed ||
@@ -223,7 +229,7 @@ export function beginSessionControllerSourceInjection(
 
 export function retireSessionControllerSourceCancellation(input: SessionControllerInput): void {
   input.custody.cancellationRetired = true;
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
 }
 
 /** Resolve inline/reset policy on the original input before publishing runnable work. */
@@ -287,7 +293,12 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
   if (input.phase === "consumed") {
     return;
   }
-  input.retirementRequested = true;
+  if (!input.retirementRequested) {
+    input.retirementRequested = true;
+    if (input.custody.rpcAccepted) {
+      notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+    }
+  }
   input.steerNow = undefined;
   if (
     input.cancelling ||
@@ -342,7 +353,7 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
     const index = input.mailbox.entries.indexOf(input);
     if (index >= 0) {
       input.mailbox.entries.splice(index, 1);
-      notifyGatewayWorkMetricsChanged();
+      notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
     }
     if (error !== undefined) {
       input.custody.failure = error;
@@ -433,7 +444,7 @@ export function abortSessionControllerInput(
   } finally {
     input.cancelling = false;
     if (committed) {
-      notifyGatewayWorkMetricsChanged();
+      notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
       retireSessionControllerInput(input);
     } else {
       input.retirementRequested = wasRetiring;

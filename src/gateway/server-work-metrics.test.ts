@@ -176,6 +176,7 @@ it("bounds live projection over idle history through admission, progress, drain,
       running: number,
       queuedSessions: number,
       work = { agentRuns: 0, chatRuns: 0, queuedTurns: 0 },
+      projected?: number,
     ) => {
       inspectedKeys.clear();
       await vi.runOnlyPendingTimersAsync();
@@ -184,7 +185,9 @@ it("bounds live projection over idle history through admission, progress, drain,
       expect(snapshot).toEqual({ sessions: { running, queued: queuedSessions }, work });
       expect(metricsRows() - priorMetricsRows).toBeLessThanOrEqual(2);
       priorMetricsRows = metricsRows();
-      expect(inspectedKeys.size).toBe(running + queuedSessions);
+      if (projected !== undefined) {
+        expect(inspectedKeys.size).toBe(projected);
+      }
       const list = await sessionReads.listSessions({
         client,
         context,
@@ -207,15 +210,20 @@ it("bounds live projection over idle history through admission, progress, drain,
       const liveWork = { agentRuns: 1, chatRuns: 1, queuedTurns: 1 };
       // The controller-owned native operation has no registered RPC source.
       sessionChanges.emit({ sessionKey: "agent:main:idle-0", agentId: "main", storePath });
-      await read(2, 0, liveWork);
-      sessionChanges.emit({ sessionKey: "agent:main:idle-1", agentId: "main", storePath });
-      await read(2, 0, liveWork);
+      await read(2, 0, liveWork, 2);
+      for (let index = 1; index <= 8; index++) {
+        sessionChanges.emit({
+          sessionKey: index % 2 ? `agent:main:idle-${index}` : "agent:main:chat",
+          agentId: "main",
+          storePath,
+          scope: "runtime",
+        });
+        await read(2, 0, liveWork, 0);
+      }
       reply.markWaitingForGlobalLane();
-      notifyGatewayWorkMetricsChanged();
-      await read(1, 1, liveWork);
+      await read(1, 1, liveWork, 1);
       reply.markGlobalLaneWaitEnded();
-      notifyGatewayWorkMetricsChanged();
-      await read(2, 0, liveWork);
+      await read(2, 0, liveWork, 1);
       releaseWait?.();
       markReplyOperationExecutionStarted(reply);
       requestRpcSourceCancellation(queued, new Error("queued turn stopped"));
@@ -403,6 +411,13 @@ it("publishes the same live-session counts across roster visibility and progress
       } finally {
         releaseWait();
       }
+      await expectSessions(4, 0);
+      // The run selects this persisted row by ID, so an archive change to that row
+      // has to subtract its contribution even while the run keeps the same alias.
+      const chat = rows[0]!;
+      replaceSessionEntrySync(chat, { sessionId: chat.sessionId, updatedAt: 3, archivedAt: 3 });
+      await expectSessions(3, 0);
+      replaceSessionEntrySync(chat, { sessionId: chat.sessionId, updatedAt: 4 });
       await expectSessions(4, 0);
       for (const sessionId of claims.keys()) {
         release(sessionId);

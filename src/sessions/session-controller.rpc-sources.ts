@@ -67,7 +67,7 @@ function removeRpcSource(runId: string, ref: RpcSourceRef): boolean {
   if (sources.size === 0) {
     rpcSourcesByRunId.delete(runId);
   }
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(ref.input.mailbox.owner.aliases);
   const onRemoved = rpcSourceRemovalByRef.get(ref);
   rpcSourceRemovalByRef.delete(ref);
   try {
@@ -208,7 +208,7 @@ export function registerRpcSource(runId: string, ref: RpcSourceRef, onRemoved?: 
   sources.add(ref);
   rpcSourcesByRunId.set(runId, sources);
   ref.input.custody.rpcAccepted = true;
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(ref.input.mailbox.owner.aliases);
   if (onRemoved) {
     rpcSourceRemovalByRef.set(ref, onRemoved);
   }
@@ -354,11 +354,25 @@ export function setRpcSourceProjectSessionActive(
   }
   if (entry.attachment?.operation === operation) {
     entry.attachment.projectSessionActive = active;
-    notifyGatewayWorkMetricsChanged();
-    return;
+  } else {
+    entry.attachment = { operation, projectSessionActive: active };
   }
-  entry.attachment = { operation, projectSessionActive: active };
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(entry.aliases);
+}
+
+export function setRpcSourceTerminalProjection(
+  ref: RpcSourceRef,
+  pending: boolean | undefined,
+  persisted = ref.adapter.projectSessionTerminalPersisted,
+): void {
+  const adapter = ref.adapter;
+  const wasTerminal =
+    adapter.projectSessionTerminalPending || adapter.projectSessionTerminalPersisted;
+  adapter.projectSessionTerminalPending = pending;
+  adapter.projectSessionTerminalPersisted = persisted;
+  if (Boolean(wasTerminal) !== Boolean(pending || persisted)) {
+    notifyGatewayWorkMetricsChanged(ref.input.mailbox.owner.aliases);
+  }
 }
 
 export function getRpcSourceStartedAt(ref: RpcSourceRef): number | undefined {
@@ -489,7 +503,7 @@ export function markRpcSourceExecutionStarted(ref: RpcSourceRef): boolean {
   if (ref.adapter.kind === "agent" && isFutureDateTimestampMs(timing.expiresAtMs, { nowMs: now })) {
     timing.expiresAtMs = resolveAgentRunExpiresAtMs({ now, timeoutMs: timing.timeoutMs });
   }
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(ref.input.mailbox.owner.aliases);
   return true;
 }
 
