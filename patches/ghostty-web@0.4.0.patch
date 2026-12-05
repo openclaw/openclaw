@@ -1,5 +1,5 @@
 diff --git a/dist/ghostty-web.js b/dist/ghostty-web.js
-index a4ca427b95288e70c782ce303013cd644893dcec..b92117bb878ba7f42b75f12d5126880518482ee5 100644
+index a4ca427b95288e70c782ce303013cd644893dcec..11c85817cab0c9da32cc44eb7ce937156e6c8cc6 100644
 --- a/dist/ghostty-web.js
 +++ b/dist/ghostty-web.js
 @@ -1900,6 +1900,9 @@ const L = class Y {
@@ -12,7 +12,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..b92117bb878ba7f42b75f12d51268805
      this.selectionChangedEmitter.dispose(), this.stopAutoScroll(), this.boundMouseUpHandler && (document.removeEventListener("mouseup", this.boundMouseUpHandler), this.boundMouseUpHandler = null), this.boundDocumentMouseMoveHandler && (document.removeEventListener("mousemove", this.boundDocumentMouseMoveHandler), this.boundDocumentMouseMoveHandler = null), this.boundContextMenuHandler && (this.renderer.getCanvas().removeEventListener("contextmenu", this.boundContextMenuHandler), this.boundContextMenuHandler = null), this.boundClickHandler && (document.removeEventListener("click", this.boundClickHandler), this.boundClickHandler = null);
    }
    // ==========================================================================
-@@ -1940,9 +1943,9 @@ const L = class Y {
+@@ -1940,12 +1943,13 @@ const L = class Y {
            this.selectionEnd = { col: i.col, absoluteRow: w }, this.requestRender();
          }
        }
@@ -23,8 +23,13 @@ index a4ca427b95288e70c782ce303013cd644893dcec..b92117bb878ba7f42b75f12d51268805
 +    }, document.addEventListener("mousedown", this.boundDocumentMouseDownHandler), this.boundMouseUpHandler = (B) => {
        if (this.isSelecting) {
          this.isSelecting = !1, this.stopAutoScroll();
-         const g = this.getSelection();
-@@ -2070,21 +2073,25 @@ const L = class Y {
+-        const g = this.getSelection();
++        // A stationary click leaves equal endpoints, which hasSelection() treats as no selection.
++        const g = this.hasSelection() ? this.getSelection() : "";
+         g && (this.copyToClipboard(g), this.selectionChangedEmitter.fire());
+       }
+     }, document.addEventListener("mouseup", this.boundMouseUpHandler), A.addEventListener("dblclick", (B) => {
+@@ -2070,21 +2074,25 @@ const L = class Y {
     * Copy text to clipboard
     */
    async copyToClipboard(A) {
@@ -59,7 +64,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..b92117bb878ba7f42b75f12d51268805
    }
    /**
     * Request a render update (triggers selection overlay redraw)
-@@ -2206,6 +2213,7 @@ class IA {
+@@ -2206,6 +2214,7 @@ class IA {
        allowTransparency: A.allowTransparency ?? !1,
        convertEol: A.convertEol ?? !1,
        disableStdin: A.disableStdin ?? !1,
