@@ -816,41 +816,140 @@ describe("RealtimeCallHandler path routing", () => {
     },
   );
 
-  it.each([true, false])(
-    "settles closure-bound end-call success=%s without another provider response",
-    async (success) => {
-      const closeBridge = vi.fn();
-      const submitToolResult = vi.fn();
-      const endCall = vi.fn(async () =>
-        success ? { success: true } : { success: false, error: "carrier rejected hangup" },
+  async function startEndCallHarness(
+    id: string,
+    endCallResult: { success: boolean; error?: string } = { success: true },
+  ) {
+    const closeBridge = vi.fn();
+    const submitToolResult = vi.fn();
+    const endCall = vi.fn(async () => endCallResult);
+    const { call, start } = makeCallHarness(
+      { close: closeBridge, submitToolResult },
+      { call: makeCallRecord(`CA-${id}`), deps: { manager: { endCall } } },
+    );
+    const { ws, callbacks } = await start();
+    const outboundMessages: Array<Record<string, unknown>> = [];
+    ws.on("message", (data) => outboundMessages.push(parseWebSocketMessage(data)));
+    const terminalMarkName = async (): Promise<string> => {
+      await expectFrame(outboundMessages, "mark");
+      const mark = outboundMessages.find((message) => message.event === "mark")?.mark as
+        | { name?: unknown }
+        | undefined;
+      expect(mark?.name).toEqual(expect.any(String));
+      return String(mark?.name);
+    };
+    const acknowledgeMark = (name: string) =>
+      ws.send(JSON.stringify({ event: "mark", mark: { name } }));
+    return {
+      acknowledgeMark,
+      call,
+      callbacks,
+      closeBridge,
+      endCall,
+      outboundMessages,
+      submitToolResult,
+      terminalMarkName,
+      ws,
+    };
+  }
+
+  it("waits for the farewell to finish playing before ending the call", async () => {
+    const h = await startEndCallHarness("end-current");
+    h.callbacks.onAudio(Buffer.alloc(160, 0x7f));
+    const closed = waitForClose(h.ws);
+    callTool(h.callbacks, "provider-end-current", "openclaw_end_call");
+    const markName = await h.terminalMarkName();
+    expect(h.endCall).not.toHaveBeenCalled();
+
+    // Audio generated after the end-call request is fenced, and unrelated
+    // carrier marks do not release the hangup.
+    const mediaBeforeFence = h.outboundMessages.filter((m) => m.event === "media").length;
+    h.callbacks.onAudio(Buffer.alloc(160, 0x55));
+    h.acknowledgeMark("unrelated-mark");
+    await delay(20);
+    expect(h.outboundMessages.filter((m) => m.event === "media")).toHaveLength(mediaBeforeFence);
+    expect(h.endCall).not.toHaveBeenCalled();
+
+    h.acknowledgeMark(markName);
+    await waitFor(() => {
+      expect(h.endCall).toHaveBeenCalledExactlyOnceWith("call-1");
+      expect(h.closeBridge).toHaveBeenCalledOnce();
+    });
+    expect(await closed).toEqual({ code: 1000, reason: "Call ended" });
+    expect(h.submitToolResult).not.toHaveBeenCalled();
+    expect(talkEvents(h.call, "tool.result").length).toBeGreaterThan(0);
+  });
+
+  it("reports an actionable end-call failure while leaving the current call connected", async () => {
+    const h = await startEndCallHarness("end-failed", {
+      success: false,
+      error: "carrier rejected hangup",
+    });
+    callTool(h.callbacks, "provider-end-failed", "openclaw_end_call");
+    h.acknowledgeMark(await h.terminalMarkName());
+    await expectToolResult(h.submitToolResult, "provider-end-failed", {
+      error:
+        "Could not end the current phone call: carrier rejected hangup. Tell the caller the call could not be ended and they can hang up or ask you to try again.",
+    });
+    expect(h.endCall).toHaveBeenCalledExactlyOnceWith("call-1");
+    expect(h.closeBridge).not.toHaveBeenCalled();
+    expect(h.ws.readyState).toBe(WebSocket.OPEN);
+    expect(talkEvents(h.call, "tool.error").length).toBeGreaterThan(0);
+  });
+
+  it("keeps the current call connected when barge-in interrupts the playback drain", async () => {
+    const h = await startEndCallHarness("end-interrupted");
+    h.callbacks.onAudio(Buffer.alloc(160, 0x7f));
+    callTool(h.callbacks, "provider-end-interrupted", "openclaw_end_call");
+    await h.terminalMarkName();
+
+    // "Wait, one more thing": the caller talks over the goodbye.
+    h.callbacks.onClearAudio("barge-in");
+
+    await waitFor(() => {
+      expect(h.submitToolResult).toHaveBeenCalledWith(
+        "provider-end-interrupted",
+        {
+          message:
+            "The farewell was interrupted before playback completed. Keep the phone call connected and continue with the caller's latest request.",
+          status: "cancelled",
+        },
+        { suppressResponse: true },
       );
-      const id = success ? "end-current" : "end-failed";
-      const { call, start } = makeCallHarness(
-        { close: closeBridge, submitToolResult },
-        { call: makeCallRecord(`CA-${id}`), deps: { manager: { endCall } } },
-      );
-      const { ws, callbacks } = await start();
-      const closed = success ? waitForClose(ws) : undefined;
-      callTool(callbacks, `provider-${id}`, "openclaw_end_call");
-      if (success) {
-        await waitFor(() => {
-          expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1");
-          expect(closeBridge).toHaveBeenCalledOnce();
-        });
-        expect(await closed).toEqual({ code: 1000, reason: "Call ended" });
-        expect(submitToolResult).not.toHaveBeenCalled();
-      } else {
-        await expectToolResult(submitToolResult, `provider-${id}`, {
-          error:
-            "Could not end the current phone call: carrier rejected hangup. Tell the caller the call could not be ended and they can hang up or ask you to try again.",
-        });
-        expect(closeBridge).not.toHaveBeenCalled();
-        expect(ws.readyState).toBe(WebSocket.OPEN);
-      }
-      expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1");
-      expect(talkEvents(call, success ? "tool.result" : "tool.error").length).toBeGreaterThan(0);
-    },
-  );
+    });
+    expect(h.endCall).not.toHaveBeenCalled();
+    expect(h.closeBridge).not.toHaveBeenCalled();
+    expect(h.ws.readyState).toBe(WebSocket.OPEN);
+
+    const clearIndex = h.outboundMessages.findIndex((message) => message.event === "clear");
+    expect(clearIndex).toBeGreaterThanOrEqual(0);
+    h.callbacks.onAudio(Buffer.alloc(160, 0x44));
+    await waitFor(() => {
+      expect(h.outboundMessages.slice(clearIndex + 1).some((m) => m.event === "media")).toBe(true);
+    });
+  });
+
+  it("keeps the current call connected when playback acknowledgement times out", async () => {
+    const h = await startEndCallHarness("end-timeout");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      callTool(h.callbacks, "provider-end-timeout", "openclaw_end_call");
+      await vi.advanceTimersByTimeAsync(2_100);
+    } finally {
+      vi.useRealTimers();
+    }
+    await expectToolResult(h.submitToolResult, "provider-end-timeout", {
+      message:
+        "Farewell playback could not be confirmed before the timeout. Keep the phone call connected and continue with the caller.",
+      status: "cancelled",
+    });
+    expect(h.endCall).not.toHaveBeenCalled();
+    expect(h.closeBridge).not.toHaveBeenCalled();
+    expect(h.ws.readyState).toBe(WebSocket.OPEN);
+
+    h.callbacks.onAudio(Buffer.alloc(160, 0x44));
+    await expectFrame(h.outboundMessages, "media");
+  });
 
   it("submits continuing responses only for realtime agent consult calls", async () => {
     const consultResult = createDeferred<unknown>();
