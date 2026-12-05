@@ -1002,8 +1002,8 @@ file tools, an unavailable sandbox backend or failed provisioning is an error,
 not a fallback to the Gateway or a node. `/elevated`, `exec` host overrides, and
 configured host targets do not bypass that exec-tool policy. Direct messages and
 side questions keep the session's requirement when their sandbox mode is
-classified under a per-sender key, the chat bash command (`!`, `/bash`) is
-refused, and automation scripts of a child of a required session do not run.
+classified under a per-sender key, the chat bash command (`!`, `/bash`) runs in
+the session's sandbox, and automation scripts of a child of a required session do not run.
 This is not a restriction on every execution path available to the role.
 
 By default, the agent's managed GitHub identity is not injected into sandboxed
