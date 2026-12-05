@@ -52,9 +52,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -195,12 +198,13 @@ private data class ChatMetadataScope(
     }
 }
 
-private enum class ChatMetadataRefreshReason { Invalidation, Health, Status }
+private enum class ChatMetadataRefreshReason { Invalidation, Retry, Health, Status }
 
 private class ChatMetadataRefresh(
   val sequence: Long,
   val cacheScope: ChatCacheScope?,
   val metadataScope: ChatMetadataScope,
+  val forceCatalogRefresh: Boolean,
 ) {
   var job: Job? = null
   var statusRequested = false
@@ -560,6 +564,8 @@ class ChatController internal constructor(
 
   private val _errorText = MutableStateFlow<NativeText?>(null)
   val errorText: StateFlow<String?> = _errorText.resolveOptionalNativeText()
+  val canRetryMetadata: Flow<Boolean> =
+    _errorText.map { isChatMetadataNotice(it) }.distinctUntilChanged()
 
   private val _healthOk = MutableStateFlow(false)
   val healthOk: StateFlow<Boolean> = _healthOk.asStateFlow()
@@ -2552,6 +2558,11 @@ class ChatController internal constructor(
     refreshChatMetadata(ChatMetadataRefreshReason.Invalidation)
   }
 
+  /** Retries model discovery after a catalog warning was shown to the user. */
+  internal fun retryChatMetadata() {
+    refreshChatMetadata(ChatMetadataRefreshReason.Retry)
+  }
+
   internal fun refreshCommandsFromLegacyHint(): Boolean =
     synchronized(gatewayScopeApplyLock) {
       val active = chatMetadataRefresh
@@ -2574,16 +2585,22 @@ class ChatController internal constructor(
         val active = chatMetadataRefresh
         if (
           reason != ChatMetadataRefreshReason.Invalidation &&
-          active?.sequence == chatMetadataRequestSequence.get() &&
-          active.cacheScope == cacheScope && active.metadataScope == metadataScope
+            reason != ChatMetadataRefreshReason.Retry &&
+            active?.sequence == chatMetadataRequestSequence.get() &&
+            active.cacheScope == cacheScope && active.metadataScope == metadataScope
         ) {
           if (reason == ChatMetadataRefreshReason.Status) active.statusRequested = true
           return active.job
         }
         if (reason == ChatMetadataRefreshReason.Health && hasCurrentChatMetadata()) return null
         if (reason == ChatMetadataRefreshReason.Status && hasCurrentChatMetadata() && !chatMetadataNeedsStatusRefresh) return null
-        // Genuine invalidations fence queued old results immediately; observations join them.
-        ChatMetadataRefresh(chatMetadataRequestSequence.incrementAndGet(), cacheScope, metadataScope).also { next ->
+        // Explicit retries and genuine invalidations fence queued old results immediately.
+        ChatMetadataRefresh(
+          chatMetadataRequestSequence.incrementAndGet(),
+          cacheScope,
+          metadataScope,
+          forceCatalogRefresh = reason == ChatMetadataRefreshReason.Retry,
+        ).also { next ->
           next.job = scope.launch(start = CoroutineStart.LAZY) { fetchChatMetadata(next) }
           chatMetadataRefresh = next
         }
@@ -5441,6 +5458,7 @@ class ChatController internal constructor(
             put("sessionKey", JsonPrimitive(metadataScope.sessionKey))
             put("view", JsonPrimitive("configured"))
             put("includeDetails", JsonPrimitive(true))
+            if (refresh.forceCatalogRefresh) put("refresh", JsonPrimitive(true))
           }
         val catalogSupported = gatewayAdvertisesCapability(SESSION_SCOPED_MODEL_CATALOG_CAPABILITY) == true
         val catalogResult =
