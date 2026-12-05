@@ -153,20 +153,8 @@ export type RunEmbeddedAgentParams = Pick<
   agentHarnessRuntimeOverride?: string;
   /** Verified setup continuation: pin both the harness and its local implementation. */
   expectedAgentHarnessRuntimeArtifact?: ExpectedAgentHarnessRuntimeArtifact;
-  /** Caller-owned credential lifetime; independent of interactive pin provenance. */
-  authProfileBinding?: {
-    profileId: string;
-    authRequirement: import("../../../plugin-sdk/provider-model-types.js").ProviderModelRouteAuthRequirement;
-    assertCurrent(): void;
-    revalidate(): Promise<void>;
-  };
   /** Disable fallback from the user-selected auth profile for a verification run. */
   allowAuthProfileFallback?: boolean;
-  /**
-   * A session-owned system event or a fallback outside the job’s recorded provider:
-   * it selects credentials live, like an interactive run, instead of being refused as unrecorded.
-   */
-  scheduledLiveProviderAuth?: boolean;
   toolResultFormat?: ToolResultFormat;
   toolProgressDetail?: ToolProgressDetailMode;
   /** Bootstrap context mode for workspace file injection. */

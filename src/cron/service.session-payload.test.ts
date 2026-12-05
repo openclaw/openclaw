@@ -6,6 +6,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createTestCronOperatorSource } from "./execution-context.test-support.js";
 import {
   readCronRunRecordsForTests,
   readCronRunHistoryPageForTests,
@@ -113,22 +114,26 @@ describe("ordinary session agent turns", () => {
           enabled: false,
         });
       }
+      // An ordinary edit carries no operator source and keeps the hold.
       await cron.update(job.id, { name: "Still awaiting reauthorization" });
       await cron.run(job.id, "force");
       expect(run).not.toHaveBeenCalled();
+      expect(
+        (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
+      ).toMatchObject({ ownerTransferPending: true });
+      // A kept or retained source (a timing edit that is not a fresh capture) keeps the hold.
+      const { source } = createTestCronOperatorSource("agent:main:main");
+      await cron.update(job.id, { description: "Timing-only edit" }, { operatorSource: source });
+      await cron.run(job.id, "force");
+      expect(run).not.toHaveBeenCalled();
+      expect(
+        (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
+      ).toMatchObject({ ownerTransferPending: true });
+      // The reauthorizing enable captures a fresh operator source and releases the job.
       await cron.update(
         job.id,
-        {},
-        {
-          inferenceBinding: {
-            version: 1,
-            provider: "openai",
-            profileId: "synthetic-owner-account",
-            authorizationId: "a".repeat(64),
-            authRequirement: "api-key",
-            source: "user",
-          },
-        },
+        { enabled: true },
+        { operatorSource: source, operatorSourceCaptured: true },
       );
       await cron.run(job.id, "force");
       expect(run).toHaveBeenCalledOnce();

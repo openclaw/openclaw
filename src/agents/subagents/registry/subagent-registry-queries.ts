@@ -453,7 +453,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
     clock = Date.now(),
   ): SubagentRunReadIndex<T> {
     const { affected, membershipChanged } = topology.patch(changes, inMemoryChanges);
-    active.patch(affected, membershipChanged, clock);
+    active.patch(affected, membershipChanged);
     return atTime(clock);
   }
   // Capture display classification; descendant queries inspect live owners at use time.
