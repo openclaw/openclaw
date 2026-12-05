@@ -55,9 +55,9 @@ vLLM serves open-source (and some custom) models through an **OpenAI-compatible*
     ```
 
   </Step>
-  <Step title="Verify the model is available">
+  <Step title="Check available models">
     ```bash
-    openclaw models list --provider vllm
+    openclaw models list --refresh --provider vllm
     ```
   </Step>
 </Steps>
