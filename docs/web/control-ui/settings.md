@@ -382,7 +382,8 @@ find other installed plugins through search. Computer use groups interactive
 desktop and browser control. Other and uncategorized plugins remain available
 through search and installed-plugin management instead of homepage sections.
 Search queries
-[ClawHub](https://clawhub.ai/plugins) without leaving the page. Catalog detail
+[ClawHub](https://clawhub.ai/plugins) without leaving the page. In search results,
+**Needs setup** means the plugin is installed but needs configuration before you can enable it. Catalog detail
 links use `/plugins/<catalog-id>`; installed-only links use
 `/settings/plugins/<plugin-id>`. Both show the same overview and actions.
 When you open an entry from browse or search, the overview shows the artwork,
@@ -554,7 +555,8 @@ currently resolve to it. Opening a role shows what it allows in the person's own
 sessions and in sessions they're invited to, then its settings: other people's
 sessions, sandboxing, agents, invited access, the agent's permission and tools
 on invited turns, and Gateway permissions. Role edits save only when you select
-**Save**; if someone else changed the role after you started editing, Save
+**Save**. Returning to the list keeps the draft and marks the role **Unsaved changes**.
+Reopen it to continue editing, save, or discard the changes. If someone else changed the role after you started editing, Save
 writes nothing and **Reload** shows their version. **New role** starts from a
 preset, **Duplicate** copies a role (optionally moving some of its people to the
 copy), **Assign people** changes each chosen person's role, and **Delete** first

@@ -14,9 +14,11 @@ import type { SubsystemLogger } from "../logging/subsystem.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createGatewayServerActiveWorkInspectors } from "./server-active-work.js";
+import { createVisibleActiveSessionRunProjector } from "./server-methods/session-active-runs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import { tryResolveSessionCompatibilityOwnerAgentId } from "./session-request-agent.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
-import { prepareProjectedSessionList, selectSessionEntries } from "./session-utils-list.js";
+import { createSessionRowSelection } from "./session-row-selection.js";
 
 /** Share the server's activity view with maintenance and the lifetime-owned exporter source. */
 export function startGatewayActiveWork(
@@ -34,7 +36,7 @@ export function startGatewayActiveWork(
 
 /** Projects existing owner facts after changes; scraping never acquires session rows. */
 export function startGatewayWorkMetrics(params: {
-  context: GatewayRequestContext;
+  context: Pick<GatewayRequestContext, "sessionRowProjectionOwner" | "resolveGatewayContext">;
   inspectors: Partial<GatewayActiveWorkInspectors>;
   log: SubsystemLogger;
 }) {
@@ -61,19 +63,40 @@ export function startGatewayWorkMetrics(params: {
           return;
         }
       } while (projection.needsSelectionPreparation());
-      const { prepared, presentation, filters } = prepareProjectedSessionList({
-        projection,
-        context: params.context,
-        opts: { activeOnly: true, includeGlobal: true, includeUnknown: true },
-        now: Date.now(),
-        metadataPrepared: true,
-      });
-      const selection = selectSessionEntries(filters);
+      const { cfg, scope, rowContext } = projection.state;
+      const projectRun = createVisibleActiveSessionRunProjector(
+        rowContext.projectedAgentRuns,
+        undefined,
+        params.context.resolveGatewayContext,
+        projection.physicalPaths,
+      );
+      const candidates = projection.selectEntries(
+        { candidateSessionIdsOrKeys: projectRun.candidateSessionIdsOrKeys(), sortBy: null },
+        true,
+      );
+      // Federation must pick the physical owner before archive and activity filtering.
+      const selection = createSessionRowSelection(cfg, scope({}), true, () => rowContext);
+      for (const row of candidates) {
+        selection.add(row);
+      }
+      const selected = selection.read(undefined, candidates);
       const sessions = { running: 0, queued: 0 };
-      for (const [key] of selection.entries) {
-        const target = prepared.getTarget(key)!;
-        const active = presentation.active(target)!;
-        sessions[active.status === "queued" ? "queued" : "running"]++;
+      for (const [key] of selected.entries(false)) {
+        const row = selected.get(key)!;
+        if (row.selection.isCronRun || row.selection.isPhantom) {
+          continue;
+        }
+        const active = projectRun({
+          storePath: row.storeTarget.storePath,
+          requestedKey: row.key,
+          canonicalKey: row.key,
+          sessionId: row.entry.sessionId,
+          agentId: row.agentId,
+          defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, row.key),
+        });
+        if (active.active) {
+          sessions[active.status === "queued" ? "queued" : "running"]++;
+        }
       }
       const { agentRuns, chatRuns, queuedTurns } = createGatewayActiveWorkSnapshot(
         params.inspectors,

@@ -125,6 +125,7 @@ export async function captureSessionEventTargetForHost(
     assertCurrent?: () => void;
     /** Submitting invocation authority ends after capture/acceptance, not event settlement. */
     assertCaptureCurrent?: () => void;
+    requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
     /** Prepared host policy survives adapters that translate or clear the original tool cap. */
     producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
     /** Original host-issued source; the producer owns its lifetime until enqueue. */
@@ -276,6 +277,7 @@ export async function captureSessionEventTargetForHost(
       toolsAllow,
       deliver: hiddenSubagent ? false : deliver,
       assertCurrent: options.assertCurrent,
+      requiredQueuedStartScope: options.requiredQueuedStartScope,
       // Empty identity pins absence until normal admission creates the first session.
       sessionId: entry?.sessionId ?? "",
       lifecycleRevision: entry?.lifecycleRevision,

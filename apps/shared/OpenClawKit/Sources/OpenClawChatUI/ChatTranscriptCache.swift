@@ -241,10 +241,10 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
                         in: db,
                         arguments: [gatewayID, normalizedAgentID],
                         credentialBinding: sidebar.credentialBinding,
-                        profileID: sidebar.profileID),
-                        cached.roster.pinKeys != sidebar.pinKeys else { return }
+                        profileID: sidebar.profileID) else { return }
                     let existingKeys = Set(cached.rows.map(\.key))
                     let added = sessions.filter { !existingKeys.contains($0.key) }
+                    guard cached.roster.pinKeys != sidebar.pinKeys || !added.isEmpty else { return }
                     rows = try Self.encodedSessionRows(
                         cached.rows + added,
                         agentID: normalizedAgentID,

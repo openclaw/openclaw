@@ -64,6 +64,7 @@ const enUpdateHistory = {
           "Retry the update. If it fails again, copy the debug report and attach it to a bug report.",
         rollback: "Gateway is running {version} again.",
         rollbackPast: "This update rolled back to {version}.",
+        rollbackServing: "This update rolled back to {version}. Gateway is now running {serving}.",
         stderr: "Error output",
         retry: "Retry update",
       },

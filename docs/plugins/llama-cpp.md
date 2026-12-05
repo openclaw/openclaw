@@ -729,8 +729,8 @@ an ONNX model download.
   when a custom server omits `--metrics`; this does not make the runtime failed.
 - Existing server: inspect `/health`, `/models`, and `/props`. HTTP 503 means
   the model is still loading.
-- Missing tools: verify both tool capability flags in `/props` and use a
-  tool-capable Jinja chat template.
+- No tools: use a tool-capable Jinja template (`/props`:
+  `chat_template_caps.supports_tool_calls: true`).
 - Managed Linux builds require glibc 2.34 on x64 or 2.38 on arm64. Windows
   builds require the Microsoft Visual C++ 2015-2022 Redistributable.
 - If a Linux upgrade removes a shared library, setup and embedding diagnostics

@@ -80,7 +80,6 @@ import { assertReplyPreprocessingActive } from "./reply-preprocessing-abort.js";
 import { prepareReplySourceInput, retireUnadoptedReplySource } from "./reply-source-binding.js";
 import { createReplyTimingTracker, isReplyProfilerEnabled } from "./reply-timing-tracker.js";
 import { prepareReplyWorkspace, replyForUnavailableWorkspace } from "./reply-workspace.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import { withReplySessionDiffBaseline, type ReplyDiffBaseline } from "./session-diff-baseline.js";
 import { resolveScheduledSessionModelSelection } from "./session-event-model-selection.js";
 import { resolveReplySessionInitializationOptions } from "./session-initialization-admission.js";
@@ -493,6 +492,7 @@ async function resolveReplyFromConfig(
       previousSessionResetMessages,
       sessionStore,
       sessionKey,
+      runtimePolicySessionKey,
       sessionId,
       isNewSession,
       resetTriggered,
@@ -695,6 +695,7 @@ async function resolveReplyFromConfig(
         ...replyContext,
         agentCfg,
         sessionCtx,
+        runtimePolicySessionKey,
         sessionScope,
         conversation,
         isGroup,
@@ -782,6 +783,7 @@ async function resolveReplyFromConfig(
         ...directiveResult.result,
         ctx,
         sessionCtx,
+        runtimePolicySessionKey,
         ...replyContext,
         ...(initialSessionEntry ? { initialSessionEntry } : {}),
         allowCreateSessionEntry: useFastTestBootstrap && initialSessionEntry === undefined,
@@ -872,7 +874,7 @@ async function resolveReplyFromConfig(
       provider: runProvider,
       modelId: runModel,
       agentId,
-      sessionKey: resolveRuntimePolicySessionKey({ agentId, cfg, ctx: finalized, sessionKey }),
+      sessionKey: runtimePolicySessionKey,
       sessionEntry,
     });
     const thinkingModel = findModelInCatalog(
@@ -945,6 +947,7 @@ async function resolveReplyFromConfig(
         cfg,
         agentId,
         sessionKey,
+        runtimePolicySessionKey,
         sessionCtx,
         workspaceDir,
         stagedAttachmentCount: stagedAttachmentPaths.size,
@@ -969,6 +972,7 @@ async function resolveReplyFromConfig(
         ...directiveResult.result,
         ctx,
         sessionCtx,
+        runtimePolicySessionKey,
         conversation,
         ...replyContext,
         agentCfg,

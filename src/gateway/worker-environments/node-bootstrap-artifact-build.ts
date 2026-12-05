@@ -720,6 +720,8 @@ export async function prepareNodeBootstrapArtifact(
     openclawVersion: packageJson.version,
     buildId,
     install,
+    platforms:
+      install === "bundle" ? targets.map(({ platform, arch }) => ({ platform, arch })) : undefined,
     manifestSha256: manifest.find((entry) => entry.path === "package/node-runtime.manifest.json")!
       .sha256,
     enabledPluginIds: plugins.map(({ id }) => id).toSorted(),
