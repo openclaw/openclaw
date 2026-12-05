@@ -156,6 +156,7 @@ export async function tryRunReleaseUpdateCommand(
       yes: Boolean(opts.yes),
       timeoutMs: prepared.timeoutMs,
       acceptCapabilities: Boolean(opts.acceptCapabilities),
+      onResult: opts.onResult,
     });
     return true;
   });
