@@ -245,7 +245,7 @@ model descriptor.
 - `optional`: marks the tool as non-required for plugin activation.
 - `replaySafe`: marks tool execution as safe to repeat during live model retry or overflow handling in the same process. It does not enable execution replay after a Gateway restart.
 - `sideEffecting`: marks execution as potentially changing durable or external state.
-- `loading`: `"always"` keeps the tool's schema loaded when [Tool Search](/tools/tool-search#plugin-tools-that-stay-loaded) or Code Mode defers the rest, so the model can call it without searching first. Omit it, or use `"deferred"`, for the default. Mark only the few tools the model uses most; all plugins share one size budget, and a plugin's marked tools take it in their `contracts.tools` order. `openclaw plugins build` keeps that order.
+- `loading`: `"always"` keeps the tool's schema loaded when [Tool Search](/tools/tool-search#plugin-tools-that-stay-loaded) or Code Mode defers the rest, so the model can call it without searching first. Omit it, or use `"deferred"`, for the default. Mark only the few tools the model uses most; each plugin that marks tools gets an equal share of one size budget, and its marked tools take that share in their `contracts.tools` order. `openclaw plugins build` keeps that order.
 
 These fields supplement the shared `configSignals` and `authSignals` fields above.
 

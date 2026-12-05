@@ -179,35 +179,51 @@ const log = createSubsystemLogger("agents/tool-surface");
 let lastOverBudgetWarning: string | undefined;
 
 /**
- * Plugins take turns in plugin-id order, each offering its next requested tool in the order its
- * manifest lists them in `contracts.tools`, so one plugin cannot use the whole budget. A tool that
- * does not fit stays deferred.
+ * Each plugin gets an equal share of the budget. Plugins asking for less go first, so the share they
+ * leave unused goes to the others. Inside a plugin, tools are offered in the order its manifest lists
+ * them in `contracts.tools`. A tool that does not fit what is left of its plugin's share loads only if
+ * bytes are still free after every plugin had its turn; otherwise it stays deferred.
  */
 function selectAlwaysLoadedPluginToolNames(tools: readonly AnyAgentTool[]): string[] {
-  const requests = new Map<string, { tool: AnyAgentTool; rank: number }[]>();
+  const requests = new Map<string, { name: string; bytes: number; rank: number }[]>();
   for (const tool of tools) {
     const meta = getPluginToolMeta(tool);
     if (meta?.alwaysLoadedRank !== undefined) {
-      const request = { tool, rank: meta.alwaysLoadedRank };
+      const { name, description, parameters } = tool;
+      const bytes = Buffer.byteLength(JSON.stringify({ name, description, parameters }));
+      const request = { name, bytes, rank: meta.alwaysLoadedRank };
       requests.set(meta.pluginId, [...(requests.get(meta.pluginId) ?? []), request]);
     }
   }
   const queues = [...requests]
-    .toSorted(([a], [b]) => (a < b ? -1 : 1))
-    .map(([, queue]) => queue.toSorted((a, b) => a.rank - b.rank).map(({ tool }) => tool));
+    .map(([pluginId, queue]) => ({
+      pluginId,
+      queue: queue.toSorted((a, b) => a.rank - b.rank),
+      bytes: queue.reduce((sum, request) => sum + request.bytes, 0),
+    }))
+    .toSorted((a, b) => a.bytes - b.bytes || (a.pluginId < b.pluginId ? -1 : 1));
   const loaded: string[] = [];
-  const deferred: string[] = [];
+  const skipped: { name: string; bytes: number }[] = [];
   let remaining = PLUGIN_ALWAYS_LOADED_TOOL_BYTES;
-  for (let round = 0; queues.some((queue) => round < queue.length); round++) {
-    for (const tool of queues.flatMap((queue) => queue[round] ?? [])) {
-      const { name, description, parameters } = tool;
-      const bytes = Buffer.byteLength(JSON.stringify({ name, description, parameters }));
-      if (bytes <= remaining) {
-        remaining -= bytes;
-        loaded.push(tool.name);
+  for (const [index, { queue }] of queues.entries()) {
+    let share = remaining / (queues.length - index);
+    for (const request of queue) {
+      if (request.bytes <= share) {
+        share -= request.bytes;
+        remaining -= request.bytes;
+        loaded.push(request.name);
       } else {
-        deferred.push(tool.name);
+        skipped.push(request);
       }
+    }
+  }
+  const deferred: string[] = [];
+  for (const request of skipped) {
+    if (request.bytes <= remaining) {
+      remaining -= request.bytes;
+      loaded.push(request.name);
+    } else {
+      deferred.push(request.name);
     }
   }
   const warning = deferred.join(", ");
