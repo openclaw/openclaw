@@ -500,6 +500,7 @@ export async function executePreparedReplyRun(
     originatingChannel: replyRoute.channel,
     originatingTo: replyRoute.to,
     originatingDeliveryTo: ctx.ReplyDeliveryTo,
+    originatingNativeChannelId: normalizeOptionalString(sessionCtx.NativeChannelId),
     originatingAccountId: replyRoute.accountId,
     originatingThreadId: replyRoute.threadId ?? originatingThreadId,
     originatingReplyToId: promptSessionCtx.ReplyToId,

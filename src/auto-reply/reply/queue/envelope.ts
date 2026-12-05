@@ -19,6 +19,7 @@ type OriginRoutingMetadata = Pick<
   | "originatingChannel"
   | "originatingTo"
   | "originatingDeliveryTo"
+  | "originatingNativeChannelId"
   | "originatingAccountId"
   | "originatingThreadId"
   | "originatingChatId"
@@ -28,13 +29,17 @@ type OriginRoutingMetadata = Pick<
   | "originatingChatType"
 >;
 
-export function resolveOriginRoutingMetadata(items: FollowupRun[]): OriginRoutingMetadata {
+export function resolveOriginRoutingMetadata(
+  items: readonly InternalFollowupRun[],
+): OriginRoutingMetadata {
   const source =
     items.find((item) => item.originatingChannel && item.originatingTo) ??
     items.find(
       (item) =>
         item.originatingChannel ||
         item.originatingTo ||
+        item.originatingDeliveryTo ||
+        item.originatingNativeChannelId ||
         item.originatingAccountId ||
         item.originatingThreadId != null ||
         item.originatingChatId ||

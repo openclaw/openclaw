@@ -51,14 +51,17 @@ import {
   updateFollowupRetryHeartbeats,
 } from "./lifecycle.js";
 import { followupQueueSources, followupSourceRunners } from "./state.js";
-import { isFollowupRunAborted, type FollowupRun } from "./types.js";
+import { isFollowupRunAborted, type FollowupRun, type InternalFollowupRun } from "./types.js";
 
 type AdmissionSessionRebind = { from: string; to: string };
 
 /** The queued input owns this fact through preparation retries and consumes it with its turn. */
-export function handoffCompletedSourceReply(operation: ReplyOperation, source: FollowupRun): void {
+export function handoffCompletedSourceReply(
+  operation: ReplyOperation,
+  source: InternalFollowupRun,
+): void {
   const mailbox = getSessionControllerEntryForOperation(operation).mailbox;
-  const next = mailbox?.entries.find(
+  const next: InternalFollowupRun | undefined = mailbox?.entries.find(
     (input) =>
       !input.claim &&
       isSessionControllerSourceQueued(input) &&
@@ -73,6 +76,7 @@ export function handoffCompletedSourceReply(operation: ReplyOperation, source: F
     next.currentInboundEventKind === "room_event" ||
     next.run.sourceReplyDeliveryMode !== "message_tool_only" ||
     next.originatingChatId !== source.originatingChatId ||
+    next.originatingNativeChannelId !== source.originatingNativeChannelId ||
     resolveFollowupReplyDeliveryKey(next) !== resolveFollowupReplyDeliveryKey(source)
   ) {
     return;

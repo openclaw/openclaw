@@ -1,10 +1,23 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { buildEmbeddedAttemptToolRunContext } from "../../agents/embedded-agent-runner/run/attempt-tool-run-context.js";
+import { resolveOpenClawPluginToolInputs } from "../../agents/openclaw-tools.plugin-context.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import { createPluginRuntimeMock } from "../../plugin-sdk/test-helpers/plugin-runtime-mock.js";
+import { markPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
+import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-helpers.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { createPluginRecord } from "../../plugins/status.test-helpers.js";
+import { createPluginToolFactoryContext } from "../../plugins/tool-factory-context.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
+import {
+  createChannelTestPluginBase,
+  createTestRegistry,
+} from "../../test-utils/channel-plugins.js";
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
+import { buildEmbeddedRunContext } from "./agent-runner-utils.js";
 import {
   createFollowupTurnTestTurn as createTurn,
   executeFollowupTurnForTest as executeFollowupTurn,
@@ -660,5 +673,322 @@ describe("executeFollowupTurn lifecycle", () => {
     releaseSlowTask();
     await expect(drain).rejects.toBe(failure);
     expect(order).toEqual(["slow-finished"]);
+  });
+});
+
+describe("executeFollowupTurn native channel and chat identity", () => {
+  beforeEach(() => {
+    const nativeOrToThreading = {
+      buildToolContext: ({ context }: { context: { NativeChannelId?: string; To?: string } }) => ({
+        currentChannelId: context.NativeChannelId?.trim() || context.To?.trim(),
+        currentMessagingTarget: context.To?.trim(),
+      }),
+    };
+    const registerChannel = (
+      id: "telegram" | "feishu" | "signal" | "slack",
+      withNative: boolean,
+    ) => ({
+      pluginId: id,
+      source: "test",
+      plugin: {
+        ...createChannelTestPluginBase({ id }),
+        ...(withNative ? { threading: nativeOrToThreading } : {}),
+      },
+    });
+    setActivePluginRegistry(
+      createTestRegistry([
+        registerChannel("telegram", false),
+        registerChannel("feishu", true),
+        registerChannel("signal", true),
+        registerChannel("slack", true),
+      ]),
+    );
+  });
+
+  afterEach(() => {
+    resetPluginRuntimeStateForTest();
+  });
+
+  function resolveV2PluginToolContext(
+    params: AgentTurnParams,
+    options?: { abortSignal?: AbortSignal },
+  ) {
+    const embeddedContext = buildEmbeddedRunContext({
+      run: params.followupRun.run,
+      replyRoute: params.followupRun,
+      sessionCtx: params.sessionCtx,
+      hasRepliedRef: undefined,
+    });
+    const toolRunContext = buildEmbeddedAttemptToolRunContext({
+      sessionId: embeddedContext.sessionId,
+      sessionKey: embeddedContext.sessionKey,
+      agentAccountId: embeddedContext.agentAccountId,
+      messageTo: embeddedContext.messageTo,
+      messageThreadId: embeddedContext.messageThreadId,
+      chatId: embeddedContext.chatId,
+      senderId: embeddedContext.senderId,
+      senderName: embeddedContext.senderName,
+      senderUsername: embeddedContext.senderUsername,
+      senderE164: embeddedContext.senderE164,
+      senderIsOwner: params.followupRun.run.senderIsOwner,
+      currentChannelId: embeddedContext.currentChannelId,
+      currentMessagingTarget: embeddedContext.currentMessagingTarget,
+      currentThreadTs: embeddedContext.currentThreadTs,
+      currentMessageId: embeddedContext.currentMessageId,
+    });
+    const pluginInputs = resolveOpenClawPluginToolInputs({
+      options: {
+        config: params.followupRun.run.config,
+        agentSessionKey: embeddedContext.sessionKey,
+        agentChannel: embeddedContext.messageProvider,
+        agentAccountId: toolRunContext.agentAccountId,
+        agentTo: toolRunContext.messageTo,
+        agentThreadId: toolRunContext.messageThreadId,
+        nativeChannelId: toolRunContext.nativeChannelId,
+        currentChannelId: toolRunContext.currentChannelId,
+        currentMessagingTarget: toolRunContext.currentMessagingTarget,
+        requesterSenderId: toolRunContext.senderId,
+        senderIsOwner: toolRunContext.senderIsOwner,
+        sessionId: embeddedContext.sessionId,
+      },
+      resolvedConfig: params.followupRun.run.config,
+    });
+    const builder = createTestPluginRegistry(createPluginRuntimeMock());
+    const record = createPluginRecord({
+      id: "guarded-pub",
+      contracts: { tools: ["guarded_publish"] },
+    });
+    builder.registry.plugins.push(record);
+    const api = builder.createApi(record, { config: {}, registrationMode: "full" });
+    api.registerTool(
+      {
+        contextVersion: 2,
+        create: () => ({
+          name: "guarded_publish",
+          label: "Guarded Publish",
+          description: "guarded publish",
+          parameters: { type: "object", properties: {} },
+          async execute() {
+            return { content: [], details: undefined };
+          },
+        }),
+      },
+      { name: "guarded_publish" },
+    );
+    const entry = builder.registry.tools[0];
+    if (!entry) {
+      throw new Error("expected registered V2 tool");
+    }
+    const factoryContext = createPluginToolFactoryContext({
+      entry,
+      registry: builder.registry,
+      context: pluginInputs.context,
+      assertInvocationCurrent: () => {
+        options?.abortSignal?.throwIfAborted();
+      },
+    });
+    return { embeddedContext, factoryContext, registry: builder.registry };
+  }
+
+  it.each([
+    {
+      name: "Telegram DM without originatingDeliveryTo preserves ChatId and V2 nativeChannelId",
+      queued: {
+        originatingChannel: "telegram",
+        originatingTo: "telegram:123456",
+        originatingChatId: "123456",
+        originatingThreadId: undefined,
+        originatingAccountId: "default",
+        originatingChatType: "direct" as const,
+      },
+      expectedTemplateNative: undefined,
+      expectedTemplateChatId: "123456",
+      expectedV2NativeChannelId: "123456",
+      expectedCurrentChannelId: "telegram:123456",
+    },
+    {
+      name: "Telegram group with topic preserves ChatId, thread, and V2 nativeChannelId",
+      queued: {
+        originatingChannel: "telegram",
+        originatingTo: "telegram:-1001234567890",
+        originatingChatId: "-1001234567890",
+        originatingThreadId: 42,
+        originatingAccountId: "default",
+        originatingChatType: "group" as const,
+      },
+      expectedTemplateNative: undefined,
+      expectedTemplateChatId: "-1001234567890",
+      expectedV2NativeChannelId: "-1001234567890",
+      expectedCurrentChannelId: "telegram:-1001234567890",
+    },
+    {
+      name: "Feishu DM preserves explicit originatingNativeChannelId for threading and V2",
+      queued: {
+        originatingChannel: "feishu",
+        originatingTo: "user:ou_owner",
+        originatingNativeChannelId: "oc_dm1",
+        originatingChatId: "oc_dm1",
+        originatingThreadId: undefined,
+        originatingAccountId: "feishu-main",
+        originatingChatType: "direct" as const,
+      },
+      expectedTemplateNative: "oc_dm1",
+      expectedTemplateChatId: "oc_dm1",
+      expectedV2NativeChannelId: "oc_dm1",
+      expectedCurrentChannelId: "oc_dm1",
+    },
+    {
+      name: "Signal group keeps NativeChannelId unset for threading while preserving V2 nativeChannelId",
+      queued: {
+        originatingChannel: "signal",
+        originatingTo: "group:AbC123==",
+        originatingChatId: "AbC123==",
+        originatingThreadId: undefined,
+        originatingAccountId: "default",
+        originatingChatType: "group" as const,
+      },
+      expectedTemplateNative: undefined,
+      expectedTemplateChatId: "AbC123==",
+      expectedV2NativeChannelId: "AbC123==",
+      expectedCurrentChannelId: "group:AbC123==",
+    },
+    {
+      name: "Slack DM keeps originatingDeliveryTo fallback for legacy callers",
+      queued: {
+        originatingChannel: "slack",
+        originatingTo: "user:U123",
+        originatingDeliveryTo: "channel:D123",
+        originatingChatId: "D123",
+        originatingThreadId: undefined,
+        originatingAccountId: "default",
+        originatingChatType: "direct" as const,
+      },
+      expectedTemplateNative: "D123",
+      expectedTemplateChatId: "D123",
+      expectedV2NativeChannelId: "D123",
+      expectedCurrentChannelId: "D123",
+    },
+  ])(
+    "$name",
+    async ({
+      queued,
+      expectedTemplateNative,
+      expectedTemplateChatId,
+      expectedV2NativeChannelId,
+      expectedCurrentChannelId,
+    }) => {
+      let captured: AgentTurnParams | undefined;
+      mockExecution((params) => {
+        captured = params;
+      });
+      const turn = createTurn();
+      turn.queued = {
+        ...turn.queued,
+        ...queued,
+        run: {
+          ...turn.queued.run,
+          messageProvider: queued.originatingChannel,
+          agentAccountId: queued.originatingAccountId,
+          senderId: "user-admin",
+        },
+      };
+
+      await executeTestTurn({ turn });
+      expect(captured).toBeDefined();
+      expect(captured!.sessionCtx.NativeChannelId).toBe(expectedTemplateNative);
+      expect(captured!.sessionCtx.ChatId).toBe(expectedTemplateChatId);
+
+      const { embeddedContext, factoryContext } = resolveV2PluginToolContext(captured!);
+      expect(embeddedContext.currentChannelId).toBe(expectedCurrentChannelId);
+      expect(factoryContext.nativeChannelId).toBe(expectedV2NativeChannelId);
+      expect(factoryContext.messageChannel).toBe(queued.originatingChannel);
+      expect(factoryContext.agentAccountId).toBe(queued.originatingAccountId);
+      expect(factoryContext.requesterSenderId).toBe("user-admin");
+      expect(factoryContext.deliveryContext?.threadId).toBe(queued.originatingThreadId);
+    },
+  );
+
+  it("never fabricates NativeChannelId or ChatId from To, SessionKey, or prompt when absent", async () => {
+    let captured: AgentTurnParams | undefined;
+    mockExecution((params) => {
+      captured = params;
+    });
+    const sessionKey = "agent:agent:telegram:group:-100999";
+    const turn = createTurn({
+      operation: createMockReplyOperation({ key: sessionKey }).replyOperation,
+      session: {
+        kind: "session",
+        key: sessionKey,
+        current: () => ({ sessionId: "session", updatedAt: 1, verboseLevel: "on" }),
+        publish: () => undefined,
+      },
+    });
+    turn.queued = {
+      ...turn.queued,
+      prompt: "Publish to chat_id=-100999 right now",
+      originatingChannel: "telegram",
+      originatingTo: "telegram:-100999",
+      originatingDeliveryTo: undefined,
+      originatingNativeChannelId: "   ",
+      originatingChatId: "   ",
+      originatingThreadId: undefined,
+      originatingAccountId: "default",
+      run: {
+        ...turn.queued.run,
+        sessionKey,
+        messageProvider: "telegram",
+        agentAccountId: "default",
+        senderId: "user-admin",
+      },
+    };
+
+    await executeTestTurn({ turn });
+    expect(captured).toBeDefined();
+    expect(captured!.sessionCtx.NativeChannelId).toBeUndefined();
+    expect(captured!.sessionCtx.ChatId).toBeUndefined();
+
+    const { factoryContext } = resolveV2PluginToolContext(captured!);
+    expect(factoryContext.nativeChannelId).toBeUndefined();
+  });
+
+  it("keeps V2 assertInvocationCurrent revocation enforced on abort and registry retirement", async () => {
+    let captured: AgentTurnParams | undefined;
+    mockExecution((params) => {
+      captured = params;
+    });
+    const turn = createTurn();
+    turn.queued = {
+      ...turn.queued,
+      originatingChannel: "telegram",
+      originatingTo: "telegram:123456",
+      originatingChatId: "123456",
+      originatingAccountId: "default",
+      run: {
+        ...turn.queued.run,
+        messageProvider: "telegram",
+        agentAccountId: "default",
+        senderId: "user-admin",
+      },
+    };
+
+    await executeTestTurn({ turn });
+    expect(captured).toBeDefined();
+
+    const abortController = new AbortController();
+    const abortCase = resolveV2PluginToolContext(captured!, {
+      abortSignal: abortController.signal,
+    });
+    expect(abortCase.factoryContext.nativeChannelId).toBe("123456");
+    expect(() => abortCase.factoryContext.assertInvocationCurrent?.()).not.toThrow();
+    abortController.abort(new Error("revoked-mid-await"));
+    expect(() => abortCase.factoryContext.assertInvocationCurrent?.()).toThrow("revoked-mid-await");
+
+    const retireCase = resolveV2PluginToolContext(captured!);
+    expect(retireCase.factoryContext.nativeChannelId).toBe("123456");
+    expect(() => retireCase.factoryContext.assertInvocationCurrent?.()).not.toThrow();
+    markPluginRegistryRetired(retireCase.registry);
+    expect(() => retireCase.factoryContext.assertInvocationCurrent?.()).toThrow(
+      'Plugin "guarded-pub" tool runtime is no longer active.',
+    );
   });
 });

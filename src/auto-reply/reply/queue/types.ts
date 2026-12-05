@@ -47,6 +47,8 @@ export type InternalFollowupRun = FollowupRun & {
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };
   /** Concrete transport destination captured alongside the logical reply target. */
   originatingDeliveryTo?: string;
+  /** Authenticated platform-native channel id when distinct from logical reply target. */
+  originatingNativeChannelId?: string;
   /** Bounded background data expires with this turn; retries attach it only once. */
   ambientOverflowContext?: {
     entries: Array<{ sequence: number; line: string }>;

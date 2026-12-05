@@ -15,6 +15,7 @@ function roomKey(source: InternalFollowupRun): string {
       threadId: source.originatingThreadId,
     }),
     source.originatingChatId ?? "",
+    source.originatingNativeChannelId ?? "",
     source.originatingChatType ?? "",
   ]);
 }

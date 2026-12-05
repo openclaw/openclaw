@@ -1,3 +1,4 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   isFreshChannelCronAuthorityTurn,
   runWithCronCreatorAuthorityCapability,
@@ -56,13 +57,18 @@ function buildFollowupTemplateContext(turn: AdmittedFollowupTurn): TemplateConte
   const surface = queued.originatingChannel ?? run.messageProvider;
   const sessionKey = turn.session.kind === "session" ? turn.session.key : run.sessionKey;
   const currentMessageId = resolveFollowupCurrentMessageId(queued);
+  const originatingChatId = normalizeOptionalString(queued.originatingChatId);
+  const nativeChannelId =
+    normalizeOptionalString(queued.originatingNativeChannelId) ??
+    (normalizeOptionalString(queued.originatingDeliveryTo) ? originatingChatId : undefined);
   return {
     Provider: run.messageProvider,
     Surface: surface,
     OriginatingChannel: queued.originatingChannel,
     OriginatingTo: queued.originatingTo,
     To: queued.originatingTo,
-    ...(queued.originatingDeliveryTo ? { NativeChannelId: queued.originatingChatId } : {}),
+    ...(nativeChannelId ? { NativeChannelId: nativeChannelId } : {}),
+    ...(originatingChatId ? { ChatId: originatingChatId } : {}),
     AccountId: queued.originatingAccountId ?? run.agentAccountId,
     ChatType: queued.originatingChatType ?? run.chatType,
     SessionKey: sessionKey,

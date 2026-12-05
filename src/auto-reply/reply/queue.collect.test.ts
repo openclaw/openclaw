@@ -39,6 +39,7 @@ import {
   installQueueRuntimeErrorSilencer,
 } from "./queue.test-helpers.js";
 import { resolveFollowupDeliveryStorageKey } from "./queue/delivery-context.js";
+import { resolveOriginRoutingMetadata } from "./queue/envelope.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
 import {
   FollowupRunDeferredError,
@@ -2261,5 +2262,73 @@ describe("followup authorization delivery context", () => {
         run: { ...run.run, approvalReviewerDeviceId },
       });
     expect(keyFor("device-a")).not.toBe(keyFor("device-b"));
+  });
+
+  it("splits storage keys and collect batches when originatingNativeChannelId differs", async () => {
+    const makeNativeRun = (
+      prompt: string,
+      originatingNativeChannelId: string,
+    ): InternalFollowupRun => ({
+      ...createRun({
+        prompt,
+        originatingChannel: "feishu",
+        originatingTo: "user:ou_owner",
+        originatingChatId: "oc_dm1",
+      }),
+      originatingNativeChannelId,
+    });
+    expect(resolveFollowupDeliveryStorageKey(makeNativeRun("first", "oc_dm1"))).not.toBe(
+      resolveFollowupDeliveryStorageKey(makeNativeRun("second", "oc_dm2")),
+    );
+
+    const sameRouteKey = `test-collect-native-same-${Date.now()}`;
+    enqueueFollowupRun(sameRouteKey, makeNativeRun("first", "oc_dm1"), {
+      mode: "collect",
+      debounceMs: 0,
+    });
+    enqueueFollowupRun(sameRouteKey, makeNativeRun("second same native", "oc_dm1"), {
+      mode: "collect",
+      debounceMs: 0,
+    });
+    const sameCalls: InternalFollowupRun[] = [];
+    await drainSettledQueue(sameRouteKey, async (run) => {
+      sameCalls.push(run as InternalFollowupRun);
+    });
+    expect(sameCalls).toHaveLength(1);
+    expect(sameCalls[0]?.originatingNativeChannelId).toBe("oc_dm1");
+    expect(sameCalls[0]?.originatingChatId).toBe("oc_dm1");
+
+    const splitRouteKey = `test-collect-native-split-${Date.now()}`;
+    enqueueFollowupRun(splitRouteKey, makeNativeRun("first split", "oc_dm1"), {
+      mode: "collect",
+      debounceMs: 0,
+    });
+    enqueueFollowupRun(splitRouteKey, makeNativeRun("second split", "oc_dm2"), {
+      mode: "collect",
+      debounceMs: 0,
+    });
+    const splitCalls: InternalFollowupRun[] = [];
+    await drainSettledQueue(splitRouteKey, async (run) => {
+      splitCalls.push(run as InternalFollowupRun);
+    });
+    expect(splitCalls).toHaveLength(2);
+    expect(splitCalls.map((item) => item.originatingNativeChannelId)).toEqual(["oc_dm1", "oc_dm2"]);
+  });
+
+  it("resolves originatingNativeChannelId and originatingDeliveryTo in fallback metadata lookup", () => {
+    const withoutChannel: InternalFollowupRun = {
+      ...createRun({ prompt: "fallback" }),
+      originatingChannel: undefined,
+      originatingTo: undefined,
+      originatingAccountId: undefined,
+      originatingThreadId: undefined,
+      originatingChatId: undefined,
+      originatingNativeChannelId: "oc_dm1",
+      originatingDeliveryTo: "channel:D123",
+    };
+    expect(resolveOriginRoutingMetadata([withoutChannel])).toMatchObject({
+      originatingNativeChannelId: "oc_dm1",
+      originatingDeliveryTo: "channel:D123",
+    });
   });
 });

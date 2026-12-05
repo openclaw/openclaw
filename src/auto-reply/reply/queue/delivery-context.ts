@@ -109,7 +109,7 @@ export function resolveFollowupReplyDeliveryKey(run: InternalFollowupRun): strin
 }
 
 /** Storage grouping is policy-independent; drain prepares current screen/theme authority. */
-export function resolveFollowupDeliveryStorageKey(run: FollowupRun): string {
+export function resolveFollowupDeliveryStorageKey(run: InternalFollowupRun): string {
   const execution = run.run;
   const provenance = execution.inputProvenance;
   return JSON.stringify([
@@ -118,6 +118,7 @@ export function resolveFollowupDeliveryStorageKey(run: FollowupRun): string {
     // Approved sources skip the write hook; never carry unstaged input past it.
     Boolean(run.userTurnTranscriptRecorder?.getPendingInputMessage?.()),
     run.originatingChatId ?? "",
+    run.originatingNativeChannelId ?? "",
     resolveFollowupAuthorizationKey(run),
     run.turnAdoptionLifecycle?.ownerKey ?? "",
     normalizeOptionalString(execution.runtimePolicySessionKey ?? execution.sessionKey) ?? "",
@@ -449,6 +450,7 @@ export function getFollowupOriginRouting(source: InternalFollowupRun) {
     originatingChannel: source.originatingChannel,
     originatingTo: source.originatingTo,
     originatingDeliveryTo: source.originatingDeliveryTo,
+    originatingNativeChannelId: source.originatingNativeChannelId,
     originatingAccountId: source.originatingAccountId,
     originatingThreadId: source.originatingThreadId,
     originatingChatId: source.originatingChatId,
