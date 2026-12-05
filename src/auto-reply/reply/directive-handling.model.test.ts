@@ -590,7 +590,7 @@ describe("/model chat UX", () => {
               sessionEntry,
               sessionKey,
               storePath,
-              ctx: { RuntimePolicySessionKey: "agent:main:telegram:default:direct:fixture-user" },
+              runtimePolicySessionKey: "agent:main:telegram:default:direct:fixture-user",
             }),
           );
           expect(reply?.text).toContain("Current: anthropic/claude-opus-4-6");

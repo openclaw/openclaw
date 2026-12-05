@@ -70,6 +70,7 @@ export type RunPreparedReplyParams = {
   sessionEntryHandle?: ReplySessionEntryHandle;
   sessionStore?: Record<string, SessionEntry>;
   sessionKey?: string;
+  runtimePolicySessionKey: string;
   sessionId?: string;
   storePath?: string;
   workspaceDir: string;
