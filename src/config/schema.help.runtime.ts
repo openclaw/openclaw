@@ -319,6 +319,10 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Opt-in CIDR/IP allowlist for auto-approving first-time node-role device pairing with no requested scopes. Disabled when unset. Operator, browser, web app, and any role, scope, metadata, or public-key upgrade pairing still require manual approval.",
   "gateway.nodes.pairing.sshVerify":
     "SSH-verified auto-approval for first-time node-role device pairing (default: enabled). The gateway SSHes back to the pairing host (BatchMode, strict host keys) and approves only when the remote `openclaw node identity` output matches the pending device key. Set false to disable SSH verification (independent of autoApproveCidrs, which stays active); for manual-only pairing also unset autoApproveCidrs. Pass an object to override user/identity/timeoutMs/cidrs.",
+  "gateway.nodes.notifications":
+    "Routing for notifications forwarded by paired devices (`notifications.changed` node events).",
+  "gateway.nodes.notifications.agentId":
+    "Agent whose main session receives forwarded device notifications that carry no session key of their own. Unset, they go to the system agent's main session. A session key sent by the device still wins.",
   ...NODE_CAPABILITY_FIELD_HELP,
   "gateway.nodes.commands.allow":
     "Extra node.invoke commands to allow beyond the gateway defaults (array of command strings). Enabling dangerous commands here is a security-sensitive override and is flagged by `openclaw security audit`.",

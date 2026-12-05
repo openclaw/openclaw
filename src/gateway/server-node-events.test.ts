@@ -592,6 +592,26 @@ describe("notifications changed events", () => {
     );
   });
 
+  it("routes a notification without a session key to the configured notification agent", async () => {
+    const actual = await vi.importActual<typeof import("../config/sessions/main-session.js")>(
+      "../config/sessions/main-session.js",
+    );
+    runtimeMocks.resolveSystemMainSessionTarget.mockImplementationOnce(
+      actual.resolveSystemMainSessionTarget,
+    );
+    runtimeMocks.getRuntimeConfig.mockReturnValueOnce({
+      agents: { ownership: "explicit", defaults: { systemAgent: { agentId: "ops" } } },
+      gateway: { nodes: { notifications: { agentId: "main" } } },
+    } as never);
+
+    await nodeFixture().notify();
+
+    expect(handoff).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ agentId: "main", sessionKey: "agent:main:main" }),
+    );
+  });
+
   it("does not admit another turn when notifications.changed event is deduped", async () => {
     enqueue.mockReturnValueOnce({ id: "notification-event" }).mockReturnValueOnce(undefined);
     const { notify } = nodeFixture();

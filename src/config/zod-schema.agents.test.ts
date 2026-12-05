@@ -157,6 +157,22 @@ describe("explicit ambient agent targets", () => {
     }
   });
 
+  it("rejects an unknown notification agent", () => {
+    const result = OpenClawSchema.safeParse({
+      agents: { entries: { main: {} } },
+      gateway: { nodes: { notifications: { agentId: "missing" } } },
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0]?.path).toEqual([
+        "gateway",
+        "nodes",
+        "notifications",
+        "agentId",
+      ]);
+    }
+  });
+
   it("accepts configured system-agent, compatibility, and Talk targets", () => {
     expect(
       OpenClawSchema.safeParse({

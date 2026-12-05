@@ -277,6 +277,14 @@ export function pruneAgentConfig(
       }
     : undefined;
   const nextTalk = clearOwnerRef(cfg.talk, "talk.agentId");
+  const nextNotifications = clearOwnerRef(
+    cfg.gateway?.nodes?.notifications,
+    "gateway.nodes.notifications.agentId",
+  );
+  const nextGateway =
+    cfg.gateway?.nodes?.notifications && nextNotifications !== cfg.gateway.nodes.notifications
+      ? { ...cfg.gateway, nodes: { ...cfg.gateway.nodes, notifications: nextNotifications } }
+      : cfg.gateway;
   const nextBroadcast = cfg.broadcast
     ? Object.fromEntries(
         Object.entries(cfg.broadcast).map(([peerId, value]) => [
@@ -327,6 +335,7 @@ export function pruneAgentConfig(
     agents: nextAgentsConfig,
     bindings: filteredBindings.length > 0 ? filteredBindings : undefined,
     broadcast: nextBroadcast,
+    ...(nextGateway === cfg.gateway ? {} : { gateway: nextGateway }),
     hooks: nextHooks,
     talk: nextTalk,
     tools: nextTools,

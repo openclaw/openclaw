@@ -68,7 +68,10 @@ const runtimeMocks = vi.hoisted(() => ({
   parseMessageWithAttachments: vi.fn(),
   registerApnsRegistration: vi.fn(),
   updatePairedDevicePresence: vi.fn().mockResolvedValue(true),
-  resolveSystemMainSessionTarget: vi.fn(() => ({ agentId: "ops", sessionKey: "agent:ops:main" })),
+  resolveSystemMainSessionTarget: vi.fn((_cfg: OpenClawConfig, _surfaceAgentId?: string) => ({
+    agentId: "ops",
+    sessionKey: "agent:ops:main",
+  })),
   resolveChatAttachmentMaxBytes: vi.fn(() => 20 * 1024 * 1024),
   resolveGatewayModelSupportsImages: vi.fn(
     async ({ loadGatewayModelCatalog, provider, model }: ImageSupportParams) => {
