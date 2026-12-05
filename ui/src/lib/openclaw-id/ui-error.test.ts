@@ -10,7 +10,6 @@ function refusal(code: string, message = "internal diagnostic") {
 describe("OpenClaw ID display errors", () => {
   it.each([
     ["issuer_invalid", "Sign-in stopped because OpenClaw ID could not be verified"],
-    ["registration_mismatch", "does not match the saved ownership details"],
     ["target_mismatch", "could not be verified"],
     ["invite_not_pending", "no longer waiting for approval"],
     ["expired", "This access approval expired"],
@@ -189,7 +188,9 @@ describe("OpenClaw ID display errors", () => {
         "\n" +
         "x".repeat(3000),
     });
-    expect(result.message).toContain("saved ownership details");
+    expect(result.message).toBe(
+      "OpenClaw couldn’t match this Claw to its registration in OpenClaw ID. Ask the person who manages this Claw to check its setup.",
+    );
     expect(result.detail).not.toMatch(/private-token|private-code|private-fragment|OCK1A/);
     expect(result.detail.length).toBeLessThanOrEqual(2000);
   });

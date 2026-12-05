@@ -36,7 +36,7 @@ const enOpenClawId = {
     errorAddressMismatch:
       "OpenClaw ID returned an address that doesn’t match this Claw’s setup. Ask the person who manages this Claw to check it.",
     errorRegistrationMismatch:
-      "Setup stopped because this claw does not match the saved ownership details. Ask the person who manages it to check its setup.",
+      "OpenClaw couldn’t match this Claw to its registration in OpenClaw ID. Ask the person who manages this Claw to check its setup.",
     errorNotOwner: "Use an approved owner browser to manage access to this claw.",
     errorCapsEscalation:
       "This browser can't give another device more owner permissions than it has. Use your recovery kit to grant them.",

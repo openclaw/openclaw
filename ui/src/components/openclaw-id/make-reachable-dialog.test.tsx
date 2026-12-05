@@ -106,7 +106,8 @@ describe("Make reachable publication outcome", () => {
     {
       code: "registration_mismatch",
       retryable: false,
-      expected: "does not match the saved ownership details",
+      expected:
+        "OpenClaw couldn’t match this Claw to its registration in OpenClaw ID. Ask the person who manages this Claw to check its setup.",
       online: false,
     },
     {
