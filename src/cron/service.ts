@@ -1,5 +1,6 @@
 /** Stateful CronService facade around the locked service operation helpers. */
 import type { CronEventRunOptions } from "./event-source.js";
+import { buildCronScriptSwitchPayload } from "./script-payload.js";
 import type {
   CronServiceContract,
   CronServiceRunOptions,
@@ -216,7 +217,7 @@ export class CronService implements CronServiceContract {
     try {
       applyJobPatch(
         candidate,
-        { payload: { kind: "script", script, toolsAllow: ["exec"] } },
+        { payload: buildCronScriptSwitchPayload(job.payload, script) },
         { cronConfig: this.state.deps.cronConfig, defaultAgentId: this.getDefaultAgentId() },
       );
       assertCronHostExecutionAllowed(this.state, candidate);

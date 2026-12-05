@@ -650,6 +650,21 @@ describe("cron.runs session visibility", () => {
       { scheduled: true, humanOwned: true },
     ));
 
+  it("offers only deadlines that the script can preserve without clamping", () =>
+    withCronHistory(async (fixture) => {
+      const { cron, jobId, query } = fixture;
+      await recordDiskCheckRuns(fixture);
+      for (const timeoutSeconds of [0, 1.5, 901]) {
+        await cron.update(jobId, { payload: { kind: "agentTurn", timeoutSeconds } });
+        await expectNoOffer(query, jobId);
+      }
+      await cron.update(jobId, { payload: { kind: "agentTurn", timeoutSeconds: 900 } });
+      expectReply(
+        await query({ id: jobId }),
+        expect.objectContaining({ scriptOffer: expect.any(Object) }),
+      );
+    }));
+
   it("makes no script offer while the Gateway refuses host execution", () =>
     withCronHistory(
       async (fixture) => {
