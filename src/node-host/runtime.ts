@@ -318,6 +318,7 @@ export async function prepareNodeHostRuntime(params?: {
       let mcpClose: Promise<void> | undefined;
       let initializationRetry: ReturnType<typeof setTimeout> | undefined;
       publishProcessChanges = onProcessesChanged;
+      const workerWorkspace = preparedWorkerWorkspace;
       const workerBundleInstaller = workerRunsEnabled
         ? new NodeWorkerBundleInstaller({ env })
         : undefined;
@@ -335,7 +336,7 @@ export async function prepareNodeHostRuntime(params?: {
               platformTrust,
               onCapacityChanged: onRunnerCapacityChanged,
               onProcessesChanged: publishProcessChanges,
-              workspace: preparedWorkerWorkspace,
+              workspace: workerWorkspace,
             })
           : undefined);
       if (preparedContainerSupervisor) {
@@ -383,14 +384,11 @@ export async function prepareNodeHostRuntime(params?: {
       const pluginCommandContext: OpenClawPluginNodeHostCommandContext = {
         sendNodeEvent: async (event, payload) =>
           await client.request("node.event", buildNodeEventParams(event, payload)),
-        ...(preparedWorkerWorkspace
-          ? {
-              acquireManagedWorkspaceAsync: (request) =>
-                preparedWorkerWorkspace.acquireManagedWorkspaceAsync(request),
-              acquireManagedWorkspace: (request) =>
-                preparedWorkerWorkspace.acquireManagedWorkspace(request),
-            }
-          : {}),
+        ...(workerWorkspace && {
+          acquireManagedWorkspaceAsync: (request) =>
+            workerWorkspace.acquireManagedWorkspaceAsync(request),
+          acquireManagedWorkspace: (request) => workerWorkspace.acquireManagedWorkspace(request),
+        }),
       };
       let currentPluginNodeHost = pluginNodeHost;
       let currentManifest = manifest;
@@ -622,7 +620,7 @@ export async function prepareNodeHostRuntime(params?: {
                   : {}),
                 ...(workerBundleInstaller ? { workerBundleInstaller } : {}),
                 ...(workerSupervisor ? { workerSupervisor } : {}),
-                ...(preparedWorkerWorkspace ? { workerWorkspace: preparedWorkerWorkspace } : {}),
+                ...(workerWorkspace ? { workerWorkspace } : {}),
               });
             } finally {
               framedIo?.close();
