@@ -2,6 +2,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+// Load the Discord action runtime before timing loopback HTTP requests.
+import "../extensions/discord/action-runtime-api.js";
 import { discordPlugin } from "../extensions/discord/api.js";
 import { slackPlugin } from "../extensions/slack/api.js";
 import {
@@ -14,6 +16,7 @@ import { createCliToolTracking } from "../src/agents/cli-runner/execute-tool-tra
 import { buildCliMcpGrantContext } from "../src/agents/cli-runner/mcp-grant-context.js";
 import type { RunCliAgentParams } from "../src/agents/cli-runner/types.js";
 import type { ScheduledToolPolicyContext } from "../src/agents/scheduled-tool-policy.js";
+import "../src/agents/openclaw-tools.js";
 import type { ChannelMessageActionAdapter } from "../src/channels/plugins/types.core.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../src/config/config.js";
 import type { DiscordConfig } from "../src/config/types.discord.js";
