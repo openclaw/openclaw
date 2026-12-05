@@ -5,7 +5,6 @@ import * as personalCatalogReads from "../../agents/auth-profiles/sqlite-read.js
 import { createPreparedAccountCatalogAccess } from "../../agents/prepared-model-runtime.catalog-auth.js";
 import { resolveStatusUtilityModel } from "../../commands/models/list.status-utility.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { loadOpenClawPlugins } from "../../plugins/loader.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
@@ -26,12 +25,15 @@ import {
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { WITHOUT_OPENAI_ENV_AUTH } from "../test-helpers.env.js";
 import {
+  agentConfig,
   catalogEntry,
   createModelsListTestContext,
   listModels,
   modelAuthStore,
   providerCatalogEntry,
   requestModelsList,
+  utilityConfig,
+  utilityRegistry,
   withModelsListState,
 } from "./models-list-result.openai-routes.test-support.js";
 
@@ -49,41 +51,6 @@ const configuredList = (state: OpenClawTestState, params: Parameters<typeof list
     preparedOnly: true,
     ...params,
   });
-function agentConfig(
-  defaults: NonNullable<OpenClawConfig["agents"]>["defaults"],
-  rest: Omit<OpenClawConfig, "agents"> = {},
-  entries?: NonNullable<OpenClawConfig["agents"]>["entries"],
-): OpenClawConfig {
-  return { ...rest, agents: { defaults, ...(entries ? { entries } : {}) } };
-}
-function utilityConfig(
-  provider: string,
-  model: string,
-  runtime: string,
-  primary = model,
-): OpenClawConfig {
-  const ref = `${provider}/${model}`;
-  return agentConfig(
-    {
-      model: `${provider}/${primary}`,
-      utilityModel: ref,
-      models: { [ref]: { agentRuntime: { id: runtime } } },
-    },
-    {
-      models: {
-        providers: {
-          [provider]: {
-            api: provider === "openai" ? "openai-responses" : "openai-completions",
-            baseUrl: `https://${provider === "openai" ? "api.openai.com" : "custom.example"}/v1`,
-            apiKey: "synthetic-key",
-            models: [],
-          },
-        },
-      },
-    },
-  );
-}
-
 afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
@@ -91,22 +58,9 @@ afterEach(() => {
 
 it("keeps the utility runtime on the prepared catalog's plugin generation", async () => {
   await withState(async (state) => {
-    const registries = ["Prepared Runtime", "Ambient Runtime"].map((label) => {
-      const registry = createEmptyPluginRegistry();
-      registry.agentHarnesses.push({
-        pluginId: "utility-runtime",
-        source: "runtime",
-        harness: {
-          id: "utility-runtime",
-          label,
-          supports: () => ({ supported: true }),
-          runAttempt: vi.fn(),
-          runIsolatedCompletionV2: vi.fn(),
-        },
-      });
-      return registry;
-    });
-    const [preparedRegistry, ambientRegistry] = registries;
+    const [preparedRegistry, ambientRegistry] = ["Prepared Runtime", "Ambient Runtime"].map(
+      utilityRegistry,
+    );
     const cfg = utilityConfig("custom", "small", "utility-runtime", "primary");
     const result = await withPluginRuntimeRegistryScope(ambientRegistry, () =>
       configuredList(state, {
