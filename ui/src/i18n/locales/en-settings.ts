@@ -2242,7 +2242,7 @@ const enSettings = {
       modelAuto: "auto ({model})",
       modelConfigured: "configured ({model})",
       modelDisabled: "disabled",
-      modelUnavailable: "Utility model status unavailable",
+      modelUnavailable: "OpenClaw can’t show the default small model for this Gateway.",
       modelNotLoaded: "Utility model status not loaded",
       modelPicker: "Small model",
       modelPickerHint: "Used for observer digests and other short utility tasks.",
