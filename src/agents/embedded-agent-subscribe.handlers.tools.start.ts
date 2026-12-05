@@ -8,6 +8,11 @@ import {
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { isAgentPlanProgressToolName } from "../session-cards/progress-card-input.js";
+import {
+  isAssistantTextContentBlockType,
+  normalizeAssistantPhase,
+  parseAssistantTextSignature,
+} from "../shared/chat-message-content.js";
 import { isDeliverableMessageChannel } from "../utils/message-channel-normalize.js";
 import { sanitizeForConsole } from "./console-sanitize.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
@@ -15,6 +20,7 @@ import type {
   ToolCallSummary,
   ToolHandlerContext,
 } from "./embedded-agent-subscribe.handlers.types.js";
+import { extractAssistantVisibleText } from "./embedded-agent-utils.js";
 import type { AgentEvent } from "./runtime/index.js";
 import { inferToolMetaFromArgsCore, isCommandBearingToolCall } from "./tool-display.js";
 import { buildToolMutationState } from "./tool-mutation.js";
@@ -179,6 +185,44 @@ function extendExecMeta(toolName: string, args: unknown, meta?: string): string 
   }
   const suffix = flags.join(" · ");
   return meta ? `${meta} · ${suffix}` : suffix;
+}
+
+/** Unphased text the issuing message wrote before its first tool call. Phased text has its own lane. */
+function readPreToolCommentary(message: ToolHandlerContext["state"]["lastAssistant"]): string {
+  if (!message || !Array.isArray(message.content) || normalizeAssistantPhase(message.phase)) {
+    return "";
+  }
+  const toolIndex = message.content.findIndex((block) => block?.type === "toolCall");
+  const content = toolIndex < 0 ? message.content : message.content.slice(0, toolIndex);
+  const phased = content.some(
+    (block) =>
+      isAssistantTextContentBlockType(block?.type) && parseAssistantTextSignature(block)?.phase,
+  );
+  return phased ? "" : extractAssistantVisibleText({ ...message, content });
+}
+
+function emitPreToolCommentary(ctx: ToolHandlerContext): void {
+  const onCommentaryText = ctx.params.onCommentaryText;
+  const messageIndex = ctx.state.assistantMessageStartIndex;
+  if (
+    !onCommentaryText ||
+    ctx.params.silentExpected ||
+    ctx.state.commentaryMessageStartIndex === messageIndex
+  ) {
+    return;
+  }
+  // One announcement per message: a batch of calls shares the text that introduced it.
+  ctx.state.commentaryMessageStartIndex = messageIndex;
+  const text = readPreToolCommentary(ctx.state.lastAssistant);
+  if (!text) {
+    return;
+  }
+  runBestEffortCallback({
+    label: "pre-tool commentary",
+    log: ctx.log,
+    callback: () =>
+      onCommentaryText({ itemId: `commentary-${ctx.params.runId}-${messageIndex}`, text }),
+  });
 }
 
 export function handleToolExecutionStart(
@@ -362,6 +406,10 @@ export function handleToolExecutionStart(
       }),
       startedAt,
     };
+    // Commentary precedes the tool line it introduces.
+    if (!hideFromChannelProgress && evt.lifecycleProvenance !== "nested") {
+      emitPreToolCommentary(ctx);
+    }
     emitTrackedItemEvent(ctx, itemData);
     const createStartEvent = () => ({
       stream: "tool" as const,
