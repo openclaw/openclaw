@@ -885,7 +885,7 @@ describe("mcp-app-view localization", () => {
       );
       await expect
         .poll(() => view.querySelector(".error")?.textContent)
-        .toContain("Couldn’t load this app. Check its URL and try again.");
+        .toContain("OpenClaw couldn’t use the address for displaying this app.");
       expect(view.querySelector("iframe")).toBeNull();
     },
   );

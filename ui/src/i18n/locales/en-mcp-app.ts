@@ -49,7 +49,7 @@ const enMcpApp = {
       initializationTimedOut: "This app took too long to load. Try again.",
       requestFailed: "Couldn’t complete this app request. Try again.",
       unsupportedResources: "This app returned a resource list OpenClaw can’t read.",
-      invalidSandboxUrl: "Couldn’t load this app. Check its URL and try again.",
+      invalidSandboxUrl: "OpenClaw couldn’t use the address for displaying this app.",
     },
   },
 } satisfies TranslationMap;
