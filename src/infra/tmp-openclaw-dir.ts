@@ -59,6 +59,16 @@ function loadResolveSecureTempRoot(): ResolveSecureTempRoot {
   return resolveSecureTempRootRuntime;
 }
 
+function isAndroidAppPrivateTempRoot(root: string): boolean {
+  const normalized = path.posix.normalize(root.split(path.sep).join("/"));
+  return (
+    normalized === "/data/user" ||
+    normalized.startsWith("/data/user/") ||
+    normalized === "/data/data" ||
+    normalized.startsWith("/data/data/")
+  );
+}
+
 function assertSafeTempAncestors(
   root: string,
   options: ResolvePreferredOpenClawTmpDirOptions,
@@ -72,8 +82,25 @@ function assertSafeTempAncestors(
   const fs = process.getBuiltinModule("fs");
   const lstat = options.lstatSync ?? fs.lstatSync;
   // Supplied filesystem observations may describe virtual paths rather than host paths.
+  const virtualFs = Boolean(options.lstatSync && options.lstatSync !== fs.lstatSync);
+  // glibc Node on Android reports linux, so the platform skip above does not run.
+  // App-private trees under /data/user and /data/data have system-owned ancestors
+  // that are group-writable and cannot be chmod'd by the app.
+  let observedRoot: string | undefined;
+  if (virtualFs) {
+    observedRoot = path.resolve(root);
+  } else {
+    try {
+      observedRoot = fs.realpathSync.native(root);
+    } catch {
+      // Missing or unreachable roots keep the ancestor walk.
+    }
+  }
+  if (observedRoot !== undefined && isAndroidAppPrivateTempRoot(observedRoot)) {
+    return;
+  }
   let ancestor = path.dirname(path.resolve(root));
-  if (!options.lstatSync || options.lstatSync === fs.lstatSync) {
+  if (!virtualFs) {
     // Missing descendants need no admission, but their existing ancestors do.
     for (;;) {
       try {
