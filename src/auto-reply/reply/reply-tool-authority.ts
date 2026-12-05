@@ -23,7 +23,11 @@ import {
   captureRequesterOrigin,
   resolveRequesterPrincipalKey,
 } from "../../agents/requester-origin.js";
-import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
+import {
+  resolveRunSessionSandboxGrant,
+  resolveSandboxRuntimeStatus,
+  type SandboxExecutionGrant,
+} from "../../agents/sandbox/runtime-status.js";
 import {
   prepareSessionCapabilityRead,
   type SessionCapabilityStore,
@@ -294,6 +298,7 @@ function resolvePreparedReplyToolAuthorityFingerprint(
   entry: SessionEntry | undefined,
   narrow?: ReplyToolAuthorityNarrow,
   preparedSessionCapabilityStore?: SessionCapabilityStore,
+  grant?: SandboxExecutionGrant,
 ) {
   const sandbox = resolveSandboxRuntimeStatus({
     cfg: input.run.config,
@@ -301,6 +306,7 @@ function resolvePreparedReplyToolAuthorityFingerprint(
     sessionKey: input.run.sessionKey,
     classificationSessionKey: input.run.runtimePolicySessionKey ?? input.run.sessionKey,
     preparedSessionEntry: entry ?? null,
+    grant,
   });
   const preparedInput = narrow?.(input, sandbox) ?? input;
   return resolveFollowupRunToolAuthorityFingerprint(
@@ -386,6 +392,7 @@ export function prepareReplyToolAuthority(
   const memoryCapabilities = memory?.capabilities;
   let captured: CapturedReplyToolAuthoritySession | undefined;
   let capturedReadPlan: GatewaySessionEntryReadPlan | undefined;
+  let grantRead: { grant?: SandboxExecutionGrant } | undefined;
   const releases = new Set<() => void>();
   let closed = false;
   const assertOpen = () => {
@@ -441,6 +448,7 @@ export function prepareReplyToolAuthority(
         readMemoryEntry ? readMemoryEntry() : entry,
         narrow,
         memoryCapabilities,
+        grantRead?.grant,
       );
     }).catch((error: unknown) => {
       assertEntry?.release();
@@ -489,8 +497,20 @@ export function prepareReplyToolAuthority(
     }
     return prepareEntry(input, route, entry);
   };
-  const prepare = (input: ReplyToolAuthorityInput, route?: ReplyToolAuthorityRoute) =>
-    memory
+  const prepare = async (input: ReplyToolAuthorityInput, route?: ReplyToolAuthorityRoute) => {
+    // The peer policy key classifies the mode; the run session's own row keeps its required sandbox.
+    grantRead ??= {
+      grant: await resolveRunSessionSandboxGrant(
+        {
+          cfg: snapshot.run.config,
+          agentId: snapshot.run.agentId,
+          sessionKey: snapshot.run.sessionKey,
+          classificationSessionKey: sessionKey,
+        },
+        { env, cwd: process.cwd(), assertCurrent: assertOpen },
+      ),
+    };
+    return memory
       ? prepareFresh(input, route)
       : withReplyToolAuthorityCohort({
           reader: resolveReader?.(),
@@ -501,6 +521,7 @@ export function prepareReplyToolAuthority(
           prepare: () => prepareFresh(input, route),
           consume: (entry) => prepareEntry(input, route, entry),
         });
+  };
   type PreparedFingerprint = Awaited<ReturnType<typeof prepare>>;
   let fingerprintRead: PreparedFingerprint | undefined;
   let projectionRead: PreparedFingerprint | undefined;
