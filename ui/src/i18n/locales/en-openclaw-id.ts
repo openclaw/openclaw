@@ -114,7 +114,8 @@ const enOpenClawId = {
     offline: "Offline",
     copyRemoteLink: "Copy claw link",
     remoteLinkCopied: "Claw link copied",
-    remoteLinkCopyFailed: "Could not copy the claw link. Try again.",
+    remoteLinkCopyFailed:
+      "OpenClaw couldn’t copy the Claw link. Try copying it again from the account menu.",
     yourDevices: "Signed-in devices",
     reachOffer: "Signed in as {account}. Reach this claw from anywhere?",
     makeReachableLocalOnly:
