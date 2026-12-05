@@ -418,9 +418,7 @@ export async function updateGitInstall(params: {
   const updateRoot = params.switchToGit ? resolveGitInstallDir() : params.root;
   const effectiveTimeout = params.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS;
   const pkgOwnership = createSystemPackageOwnershipInspection(effectiveTimeout);
-  if (!params.switchToGit) {
-    await pkgOwnership.assertUnowned(updateRoot);
-  }
+  await pkgOwnership.assertUnowned(updateRoot);
   const installTarget = params.switchToGit
     ? await resolveGlobalInstallTarget({
         manager: await resolveGlobalManager({
