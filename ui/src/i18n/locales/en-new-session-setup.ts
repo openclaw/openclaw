@@ -158,8 +158,7 @@ const enNewSessionSetup = {
       "No native CLI is available. Install it on this computer or connect a device with CLI access, then reconnect to the Gateway.",
     nativeTerminalPrompt: "What should the CLI agent do first? (optional)",
     terminalNodeFolder: "Existing absolute folder on this device",
-    terminalAttachmentsUnsupported:
-      "Remove attachments before starting a native CLI. Add files from the terminal after it opens.",
+    terminalAttachmentsUnsupported: "Remove any attached files to start in terminal.",
     createOutcomeUnknown:
       "The Gateway changed while this session was starting. Check recent sessions before starting this task again.",
     cliAgentsGroup: "CLI agents",
