@@ -12,6 +12,7 @@ import { createFallbackE2eMocks } from "./model-fallback.e2e.test-support.js";
 import { createModelFallbackAttemptMocks } from "./model-fallback.run-embedded.attempts.test-support.js";
 import {
   createEmbeddedFallbackEntryRunner,
+  type EmbeddedAttemptParams,
   withModelFallbackWorkspace,
 } from "./model-fallback.run-embedded.e2e.test-support.js";
 import {
@@ -79,7 +80,7 @@ async function runCommand(
 const PARTIAL_TEXT = "Working on it";
 
 // Visible partial text, then a provider error no failover rule classifies (#212905, #201443).
-function partialThenUnclassifiedError(params: EmbeddedRunAttemptParams) {
+function partialThenUnclassifiedError(params: EmbeddedAttemptParams) {
   return makeEmbeddedRunnerAttempt({
     assistantTexts: [PARTIAL_TEXT],
     lastAssistant: buildEmbeddedRunnerAssistant({
