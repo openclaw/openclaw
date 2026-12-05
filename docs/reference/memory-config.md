@@ -635,7 +635,7 @@ auto-injected.
         "../team-docs",
         { path: "/srv/shared-notes", pattern: "runbooks/**/*.md", evergreen: true },
       ],
-      excludePaths: ["memory/dreaming/**"],
+      excludePaths: ["memory/archive/**"],
     },
   },
 }
@@ -664,11 +664,12 @@ every global and per-agent `extraPaths` object. Older strict configuration schem
 unknown property, including `evergreen: false`; removing it restores the older decay policy.
 
 `excludePaths` is opt-in; when omitted, all otherwise eligible files keep their current indexing
-behavior. Patterns use `/` separators and the same glob rules as `extraPaths` patterns on Node
+behavior. Dreaming's generated reports under `memory/dreaming/` are never indexed, with or
+without this setting, including through an overlapping `extraPaths` entry. Patterns use `/` separators and the same glob rules as `extraPaths` patterns on Node
 and Bun, and match paths relative to the workspace, including default memory files and
 overlapping `extraPaths`. Outside-workspace extra roots are unaffected. A leading `./` or `/` is
-ignored, and a trailing `/` covers the whole directory (`memory/dreaming/` equals
-`memory/dreaming/**`). Per-agent `excludePaths` add to the global list.
+ignored, and a trailing `/` covers the whole directory (`memory/archive/` equals
+`memory/archive/**`). Per-agent `excludePaths` add to the global list.
 Changing this list changes the index scope: the next memory search or sync rebuilds the index
 automatically and drops rows for excluded files, which can re-embed content (see the warning under
 [Provider selection](/reference/memory-config#provider-selection)).
