@@ -192,9 +192,15 @@ const DEBUG_REPORT = [
   "- Trigger: campaign",
 ].join("\n");
 
-async function openUpdates(page: Page, runs: UpdateRunRecord[], latest: UpdateRunRecord) {
+async function openUpdates(
+  page: Page,
+  runs: UpdateRunRecord[],
+  latest: UpdateRunRecord,
+  serverVersion?: string,
+) {
   const running = latest.status === "running";
   const gateway = await installMockGateway(page, {
+    serverVersion,
     featureMethods: [
       "config.get",
       "update.status",
@@ -296,6 +302,82 @@ suite.define(() => {
       );
     },
   );
+
+  it("offers plugin advice for a plugin failure and names the live version after a rollback", async () => {
+    const options = {
+      colorScheme: "dark" as const,
+      ...createControlUiE2eContextOptions(),
+      viewport: { width: 1280, height: 1000 },
+    };
+    const now = Date.now();
+    const pluginRun = createUpdateRunRecordFixture("6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e06", {
+      trigger: "control-ui",
+      status: "succeeded",
+      createdAtMs: now - 200 * S,
+      updatedAtMs: now - 60 * S,
+      finishedAtMs: now - 70 * S,
+      target: { channel: "stable", kind: "package", version: "2026.12.2" },
+      before: { version: "2026.12.1" },
+      after: { version: "2026.12.2" },
+      steps: [
+        ...phases(now - 200 * S, [
+          ["requested", S],
+          ["staging", 90 * S],
+          ["activating", S],
+          ["restarting", 30 * S],
+        ]),
+        {
+          step: "plugins",
+          status: "failed",
+          startedAtMs: now - 70 * S,
+          endedAtMs: now - 60 * S,
+          failureFacts: [
+            {
+              check: "plugins",
+              code: "plugin-maintenance-retry",
+              message: "Run `openclaw plugins update acme-widgets` to retry.",
+            },
+          ],
+        },
+      ],
+    });
+    await suite.withPage(options, async ({ page }) => {
+      await openUpdates(page, [pluginRun], pluginRun);
+      const failure = page.locator(".updates-history .updates-history__failure");
+      await expect
+        .poll(() => failure.textContent())
+        .toContain("Next: Run `openclaw plugins update acme-widgets` to retry.");
+      expect(await failure.textContent()).toContain("Failed at plugins.");
+      expect(await failure.textContent()).not.toContain("Retry the update.");
+      // The core update finished; a core retry would not repair the plugin.
+      expect(await failure.getByRole("button", { name: "Retry update", exact: true }).count()).toBe(
+        0,
+      );
+      await page.locator(".updates-history").screenshot({
+        path: path.join(suite.artifactDir, "updates-history-plugin-failure-1280.png"),
+      });
+    });
+
+    const rollbackRun = seededRuns(now)[2]!;
+    await suite.withPage(options, async ({ page }) => {
+      // The latest run rolled back to 2026.11.3, but the live Gateway now runs another version.
+      await openUpdates(page, [rollbackRun], rollbackRun, "2026.11.5");
+      const failure = page.locator(".updates-history .updates-history__failure");
+      await expect
+        .poll(() => failure.textContent())
+        .toContain("This update rolled back to 2026.11.3. Gateway is now running 2026.11.5.");
+      expect(await failure.textContent()).not.toContain("Gateway is running 2026.11.3 again.");
+      await page.locator(".updates-history").screenshot({
+        path: path.join(suite.artifactDir, "updates-history-rollback-serving-1280.png"),
+      });
+    });
+    await suite.withPage(options, async ({ page }) => {
+      await openUpdates(page, [rollbackRun], rollbackRun, "2026.11.3");
+      await expect
+        .poll(() => page.locator(".updates-history .updates-history__failure").textContent())
+        .toContain("Gateway is running 2026.11.3 again.");
+    });
+  });
 
   it("shows live elapsed time for the running update and hides the strip with one run", async () => {
     await suite.withPage(
