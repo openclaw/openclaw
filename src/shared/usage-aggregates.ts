@@ -212,24 +212,19 @@ export function createUsageAggregateAccumulator() {
     return selected;
   }
 
-  function add({
-    usage,
-    agentId,
-    channel,
-    createdActor,
-    creatorKey = UNKNOWN_USAGE_CREATOR_KEY,
-  }: Pick<SessionUsageEntry, "usage" | "agentId" | "channel" | "createdActor" | "creatorKey">) {
-    if (!usage) {
+  function add(
+    row: Pick<SessionUsageEntry, "usage" | "agentId" | "channel" | "createdActor" | "creatorKey">,
+  ) {
+    if (!row.usage) {
       return;
     }
+    addUsage(row.usage);
+    addAttribution(row);
+  }
+
+  /** Usage sums only: totals, messages, tools, models, days, and latency. */
+  function addUsage(usage: NonNullable<SessionUsageEntry["usage"]>) {
     addCostUsageTotals(totals, usage);
-    longestSessionDurationMs = Math.max(longestSessionDurationMs, usage.durationMs ?? 0);
-    // Discovery can include recently modified transcripts with no activity in the requested range.
-    const countedSession =
-      usage.firstActivity !== undefined || (usage.messageCounts?.total ?? 0) > 0;
-    if (countedSession) {
-      sessionCount += 1;
-    }
     if (usage.messageCounts) {
       messages.total += usage.messageCounts.total;
       messages.user += usage.messageCounts.user;
@@ -244,6 +239,47 @@ export function createUsageAggregateAccumulator() {
     for (const entry of usage.modelUsage ?? []) {
       mergeModelUsage(models, usageModelIdentity(entry.provider, entry.model), entry, entry.model);
       mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);
+    }
+    if (usage.latency && usage.latency.count > 0) {
+      mergeLatency(latency, usage.latency);
+    }
+    for (const day of usage.dailyLatency ?? []) {
+      const existing = dailyLatency.get(day.date) ?? createLatencyAccumulator();
+      mergeLatency(existing, day);
+      dailyLatency.set(day.date, existing);
+    }
+    for (const day of usage.dailyBreakdown ?? []) {
+      const existing = getDay(day.date);
+      existing.tokens += day.tokens;
+      existing.cost += day.cost;
+      mergeGroupedTotals(costDays, day.date, day);
+    }
+    for (const day of usage.dailyMessageCounts ?? []) {
+      const existing = getDay(day.date);
+      existing.messages += day.total;
+      existing.toolCalls += day.toolCalls;
+      existing.errors += day.errors;
+    }
+    addModelDays(usage);
+  }
+
+  /** One session's count, duration, and agent, channel, and creator attribution. */
+  function addAttribution({
+    usage,
+    agentId,
+    channel,
+    createdActor,
+    creatorKey = UNKNOWN_USAGE_CREATOR_KEY,
+  }: Pick<SessionUsageEntry, "usage" | "agentId" | "channel" | "createdActor" | "creatorKey">) {
+    if (!usage) {
+      return;
+    }
+    longestSessionDurationMs = Math.max(longestSessionDurationMs, usage.durationMs ?? 0);
+    // Discovery can include recently modified transcripts with no activity in the requested range.
+    const countedSession =
+      usage.firstActivity !== undefined || (usage.messageCounts?.total ?? 0) > 0;
+    if (countedSession) {
+      sessionCount += 1;
     }
     mergeGroupedTotals(agents, agentId, usage);
     mergeGroupedTotals(channels, channel, usage);
@@ -265,28 +301,9 @@ export function createUsageAggregateAccumulator() {
       creator.sessionActivity.set(key, activity);
     }
     creators.set(creatorKey, creator);
-    if (usage.latency && usage.latency.count > 0) {
-      mergeLatency(latency, usage.latency);
-    }
-    for (const day of usage.dailyLatency ?? []) {
-      const existing = dailyLatency.get(day.date) ?? createLatencyAccumulator();
-      mergeLatency(existing, day);
-      dailyLatency.set(day.date, existing);
-    }
     for (const day of usage.dailyBreakdown ?? []) {
-      const existing = getDay(day.date);
-      existing.tokens += day.tokens;
-      existing.cost += day.cost;
-      mergeGroupedTotals(costDays, day.date, day);
       mergeGroupedTotals(creator.daily, day.date, day);
     }
-    for (const day of usage.dailyMessageCounts ?? []) {
-      const existing = getDay(day.date);
-      existing.messages += day.total;
-      existing.toolCalls += day.toolCalls;
-      existing.errors += day.errors;
-    }
-    addModelDays(usage);
   }
 
   /** Merge disjoint populations without revisiting their session rows. */
@@ -425,5 +442,5 @@ export function createUsageAggregateAccumulator() {
   }
   /* oxlint-enable unicorn/no-array-sort */
 
-  return { totals, totalsForDays, add, addCalendar, merge, finish };
+  return { totals, totalsForDays, add, addUsage, addCalendar, merge, finish };
 }
