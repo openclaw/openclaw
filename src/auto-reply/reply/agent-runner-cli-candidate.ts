@@ -288,7 +288,6 @@ export async function runCliFallbackCandidate(
           turn.followupRun.run.agentId,
         );
         let droppedCliSessionReplacement = false;
-        const scheduledJob = turn.followupRun.run.scheduledAutomation?.job;
         await params.prepareAgentRunStart();
         assertSettlementCurrent();
         const candidateResult = await runCliAgentWithLifecycle({
@@ -432,14 +431,6 @@ export async function runCliFallbackCandidate(
               turn.followupRun.run.runtimePolicySessionKey ?? turn.runtimePolicySessionKey,
             agentId: turn.followupRun.run.agentId,
             jobId: turn.followupRun.run.scheduledAutomation?.job.id,
-            // As in v2026.12.2: a main-session reminder runs on that session's own account.
-            followsSessionAccount:
-              scheduledJob?.systemEventAccount === "session" &&
-              scheduledJob.payload.kind === "systemEvent" &&
-              scheduledJob.sessionTarget === "main" &&
-              !scheduledJob.inferenceBinding &&
-              !scheduledJob.runtimeAuthority &&
-              !scheduledJob.runtimeAuthorityRecoveryRequired,
             onExecutionStarted: turn.followupRun.run.scheduledAutomation
               ? () => params.notifyScheduledExecutionStarted(lifecycleBackstop, () => sessionKey)
               : undefined,
