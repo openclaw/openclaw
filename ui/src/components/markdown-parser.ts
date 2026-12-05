@@ -29,6 +29,7 @@ import { installMarkdownTables } from "./markdown-tables.ts";
 import {
   markdownInlineChildren,
   replaceMarkdownTextMatches,
+  visitMarkdownProse,
 } from "./markdown-text-replacements.ts";
 import { installMarkdownWindowsPaths } from "./markdown-windows-paths.ts";
 
@@ -636,41 +637,28 @@ export function createMarkdownParser(): MarkdownItParser {
       return;
     }
     const labels = new Map(references);
-    for (const children of markdownInlineChildren(state.tokens)) {
-      let linkDepth = 0;
-      for (let index = 0; index < children.length; index++) {
-        const token = children[index]!;
-        if (token.type === "link_open" || token.type === "link_close") {
-          linkDepth += token.nesting;
-        }
-        if (token.type !== "text" || linkDepth || !token.content.includes("$")) {
-          continue;
-        }
-        index = replaceMarkdownTextMatches(
-          state,
-          children,
-          index,
-          SKILL_REFERENCE_TOKEN,
-          (match) => {
-            const literal = match[0].replace(/:+$/u, "");
-            const label = labels.get(literal);
-            if (!label) {
-              return null;
-            }
-            const chip = new state.Token("skill_reference", "", 0);
-            chip.content = label;
-            chip.markup = literal;
-            const punctuation = match[0].slice(literal.length);
-            if (!punctuation) {
-              return [chip];
-            }
-            const suffix = new state.Token("text", "", 0);
-            suffix.content = punctuation;
-            return [chip, suffix];
-          },
-        );
+    visitMarkdownProse(state.tokens, (token, children, index) => {
+      if (!token.content.includes("$")) {
+        return index;
       }
-    }
+      return replaceMarkdownTextMatches(state, children, index, SKILL_REFERENCE_TOKEN, (match) => {
+        const literal = match[0].replace(/:+$/u, "");
+        const label = labels.get(literal);
+        if (!label) {
+          return null;
+        }
+        const chip = new state.Token("skill_reference", "", 0);
+        chip.content = label;
+        chip.markup = literal;
+        const punctuation = match[0].slice(literal.length);
+        if (!punctuation) {
+          return [chip];
+        }
+        const suffix = new state.Token("text", "", 0);
+        suffix.content = punctuation;
+        return [chip, suffix];
+      });
+    });
   });
   markdownParser.renderer.rules.skill_reference = (tokens, index) => {
     const token = tokens[index]!;

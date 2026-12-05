@@ -194,10 +194,11 @@ function makeSdkTool(name: string): SdkTool {
 function createStubToolBridge(
   sdkTools: SdkTool[] = [],
   sourceTools: AnyAgentTool[] = [],
-  extras: { cleanup?: () => void; codeModeEngaged?: boolean } = {},
+  extras: { cleanup?: () => void; codeModeEngaged?: boolean; refused?: readonly string[] } = {},
 ) {
+  const { refused = [], ...bridgeExtras } = extras;
   return {
-    ...extras,
+    ...bridgeExtras,
     promptToolPolicy: {
       apply: (params: { toolsAllow?: string[]; forceToolNames?: readonly string[] } = {}) => {
         const allowed = applyEmbeddedAttemptToolsAllow(sdkTools, params.toolsAllow);
@@ -206,7 +207,12 @@ function createStubToolBridge(
           ...(params.forceToolNames ?? []),
         ]);
         const tools = sdkTools.filter((tool) => names.has(tool.name));
-        return { tools, callableToolNames: tools.map((tool) => tool.name) };
+        return {
+          tools,
+          callableToolNames: tools
+            .map((tool) => tool.name)
+            .filter((name) => !refused.includes(name)),
+        };
       },
     },
     sourceTools,
@@ -2276,10 +2282,15 @@ describe("runCopilotAttempt", () => {
       false,
       ["read", "ask_user", "builtin:ask_user"],
     ],
+    ["restricted with a refused ask_user", ["read", "ask_user"], true, false, ["read", "ask_user"]],
     ["host-scoped", ["openclaw"], false, true, ["openclaw"]],
-  ] as const)("restricts the SDK catalog: %s", async (_name, tools, restricted, host, expected) => {
+  ] as const)("restricts the SDK catalog: %s", async (name, tools, restricted, host, expected) => {
     const { sdk, run } = makeAttempt();
-    stubToolBridge(() => createStubToolBridge(tools.map(makeSdkTool)));
+    stubToolBridge(() =>
+      createStubToolBridge(tools.map(makeSdkTool), [], {
+        refused: name.includes("refused") ? ["ask_user"] : [],
+      }),
+    );
     if (host) {
       copilotAttemptOverrides.isHostScopedAgentToolActive = (toolName: string) =>
         toolName === "openclaw";
@@ -2290,4 +2301,29 @@ describe("runCopilotAttempt", () => {
     });
     expect(requireCreateSessionConfig(sdk).availableTools).toEqual(expected);
   });
+
+  it.each([false, true])(
+    "runs after_tool_call only for a call the turn did not refuse (refused=%s)",
+    async (refused) => {
+      const afterToolCall = vi.fn();
+      installHooks({ after_tool_call: afterToolCall });
+      const { run } = makeAttempt();
+      stubToolBridge(async (input) => {
+        await input.onToolCompleted?.({
+          args: {},
+          isError: false,
+          result: { content: [{ type: "text", text: "ok" }], details: {} },
+          startedAt: Date.now(),
+          toolCallId: "call-1",
+          toolName: "read",
+          ...(refused ? { pureGate: true as const } : {}),
+        });
+        return createStubToolBridge();
+      });
+
+      await run();
+
+      expect(afterToolCall).toHaveBeenCalledTimes(refused ? 0 : 1);
+    },
+  );
 });

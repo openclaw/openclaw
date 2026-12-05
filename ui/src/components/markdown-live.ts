@@ -75,75 +75,66 @@ export function toStreamingMarkdownDomParts(
   );
   const state = streamingMarkdownState(streamKey);
   const previous = state?.rendered;
-  const renderKey = markdownRenderKey(renderOptions);
+  const optionsKey = markdownRenderKey(renderOptions);
   const candidate = input.slice(0, candidateBoundary);
-  const held = previous?.options === renderKey && previous.pendingColor === candidate;
-  let boundary = held ? previous.markdown.length : candidateBoundary;
-  const stableMarkdown = input.slice(0, boundary);
-  let streamingTail = input.slice(boundary);
-  const append = previous && stableMarkdown.startsWith(previous.markdown);
-  // Literal code cannot acquire HTML ownership after its block is complete.
-  let hasHtml = append
-    ? previous.hasHtml || hasStreamingMarkdownHtml(stableMarkdown.slice(previous.markdown.length))
-    : hasStreamingMarkdownHtml(stableMarkdown);
-  // Containers and block-art classification can outlive a completed boundary.
-  // The message parse guard also keeps applying to the complete prefix.
-  const incremental =
-    previous?.options === renderKey &&
-    append &&
-    (previous.markdown === stableMarkdown ||
-      (previous.markdown.endsWith("\n") &&
-        !/^(?: {4}| {0,3}[\t>])/mu.test(stableMarkdown) &&
-        !/^ {0,3}(?:[-+*]|\d{1,9}[.)])$/mu.test(stableMarkdown) &&
-        !hasHtml &&
-        !isMarkdownBlockArtText(stableMarkdown) &&
-        !previous.html.includes('class="markdown-block-art"') &&
-        (renderOptions.mode === "document" || boundary <= MARKDOWN_PARSE_LIMIT)));
-  let stableHtml = incremental ? previous.html : "";
-  const stableAppend = stableMarkdown.slice(incremental ? previous.markdown.length : 0);
-  let prefix: MarkdownRenderEnv = {
-    ...renderOptions,
-    streamingPrefix: true,
-    colorContext: incremental ? previous.colorContext : undefined,
-  };
-  if (stableAppend) {
-    const appendedHtml = markdownContentHtml(renderSanitizedMarkdown(stableAppend, prefix));
-    // File-label collisions and standalone block art depend on the whole prefix.
-    if (
-      (stableHtml.length > 0 && isMarkdownBlockArtText(stableAppend)) ||
-      (renderOptions.fileLinks &&
-        stableHtml.includes('class="markdown-file-link"') &&
-        appendedHtml.includes('class="markdown-file-link"'))
-    ) {
-      prefix = { ...renderOptions, streamingPrefix: true };
-      stableHtml = markdownContentHtml(renderSanitizedMarkdown(stableMarkdown, prefix));
-    } else {
-      stableHtml += appendedHtml;
+  let stable: NonNullable<typeof previous> =
+    previous?.options === optionsKey && candidate.startsWith(previous.markdown)
+      ? previous
+      : { options: optionsKey, markdown: "", html: "", hasHtml: false };
+  if (candidate !== stable.markdown && candidate !== stable.pendingColor) {
+    const appended = candidate.slice(stable.markdown.length);
+    const hasHtml = stable.hasHtml || hasStreamingMarkdownHtml(appended);
+    // Containers, block art, and the message parse guard depend on the complete prefix.
+    const incremental =
+      stable.markdown.endsWith("\n") &&
+      !/^(?: {4}| {0,3}[\t>])/mu.test(candidate) &&
+      !/^ {0,3}(?:[-+*]|\d{1,9}[.)])$/mu.test(candidate) &&
+      !hasHtml &&
+      !isMarkdownBlockArtText(candidate) &&
+      !stable.html.includes('class="markdown-block-art"') &&
+      (renderOptions.mode === "document" || candidateBoundary <= MARKDOWN_PARSE_LIMIT);
+    let prefix: MarkdownRenderEnv = {
+      ...renderOptions,
+      streamingPrefix: true,
+      colorContext: incremental ? stable.colorContext : undefined,
+    };
+    let html = markdownContentHtml(
+      renderSanitizedMarkdown(incremental ? appended : candidate, prefix),
+    );
+    if (incremental) {
+      // File-label collisions and standalone block art require a full render.
+      if (
+        (stable.html && isMarkdownBlockArtText(appended)) ||
+        (renderOptions.fileLinks &&
+          stable.html.includes('class="markdown-file-link"') &&
+          html.includes('class="markdown-file-link"'))
+      ) {
+        prefix = { ...renderOptions, streamingPrefix: true };
+        html = markdownContentHtml(renderSanitizedMarkdown(candidate, prefix));
+      } else {
+        html = stable.html + html;
+      }
+    }
+    // Keep provisional content in the mutable tail rather than promoting its DOM.
+    if (prefix.unresolvedColor) {
+      stable.pendingColor = candidate;
+    } else if (!(HIGHLIGHTABLE_CODE_RE.test(html) && markdownHighlightingPending())) {
+      stable = {
+        options: optionsKey,
+        markdown: candidate,
+        html,
+        hasHtml,
+        colorContext: prefix.colorContext,
+      };
     }
   }
-  renderOptions.colorContext = prefix.colorContext;
-  if (
-    prefix.unresolvedColor ||
-    (HIGHLIGHTABLE_CODE_RE.test(stableHtml) && markdownHighlightingPending())
-  ) {
-    // Use the existing mutable tail until the palette or code highlighting settles.
-    const retained = previous?.options === renderKey && append ? previous : undefined;
-    boundary = retained?.markdown.length ?? 0;
-    stableHtml = retained?.html ?? "";
-    streamingTail = input.slice(boundary);
-    hasHtml = retained?.hasHtml ?? false;
-    renderOptions.colorContext = retained?.colorContext;
-  }
   if (state) {
-    state.rendered = {
-      options: renderKey,
-      markdown: input.slice(0, boundary),
-      html: stableHtml,
-      hasHtml,
-      colorContext: renderOptions.colorContext,
-      pendingColor: held || prefix.unresolvedColor ? candidate : undefined,
-    };
+    state.rendered = stable;
   }
+  renderOptions.colorContext = stable.colorContext;
+  const stableHtml = stable.html;
+  const boundary = stable.markdown.length;
+  const streamingTail = input.slice(boundary);
   if (!streamingTail.trim()) {
     return [stableHtml, ""];
   }

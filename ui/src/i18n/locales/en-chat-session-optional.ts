@@ -212,7 +212,8 @@ const catalog = {
       askBusy: "Side chat is already answering a question.",
       askHistoryUnavailable: "Couldn’t load this session’s history. Try again.",
       askMissing: "This session is no longer available.",
-      askModelUnavailable: "No utility model is configured for this session.",
+      askModelUnavailable:
+        "No model is available for Side chat. Set agents.defaults.utilityModel or choose a model in the Side chat model picker.",
       askImageUnsupported:
         "This side chat model can’t read images. Choose a model that supports images, then try again.",
       askRateLimited: "Side chat reached its question limit. Try again shortly.",

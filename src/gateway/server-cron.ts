@@ -240,7 +240,7 @@ export function buildGatewayCronService(params: {
       if (streamWatchersStopped || revision !== streamWatcherMutationRevision) {
         return;
       }
-      await watchers.reconcile(jobs, cronEnabled && cronTriggersEnabled, cronTriggersEnabled);
+      await watchers.reconcile(jobs, cronEnabled, cronTriggersEnabled);
     } catch (err) {
       cronLogger.warn({ err: String(err) }, "cron-stream: reconcile failed");
     } finally {
@@ -265,23 +265,12 @@ export function buildGatewayCronService(params: {
         await watchers.stop(jobId, "removed");
         return;
       }
-      if (
-        job.schedule.kind === "stream" &&
-        job.enabled &&
-        !job.state.streamRestartExhausted &&
-        cronEnabled &&
-        cronTriggersEnabled
-      ) {
+      const reason = resolveStreamStopReason(job, cronEnabled, cronTriggersEnabled);
+      if (reason) {
+        await watchers.stop(jobId, reason, job);
+      } else {
         await watchers.start(job);
-        return;
       }
-      const reason = resolveStreamStopReason({
-        triggersEnabled: cronTriggersEnabled,
-        cronEnabled,
-        restartExhausted: job.state.streamRestartExhausted === true,
-        isStream: job.schedule.kind === "stream",
-      });
-      await watchers.stop(jobId, reason, job);
     } finally {
       streamWatcherReconciliations -= 1;
     }

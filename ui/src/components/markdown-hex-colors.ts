@@ -1,13 +1,10 @@
 import type { MarkdownIt, Token } from "markdown-it";
 import { hasMarkdownLinkBoundaries } from "./markdown-link-boundary.ts";
 import type { MarkdownRenderEnv } from "./markdown-render-options.ts";
-import {
-  markdownInlineChildren,
-  replaceMarkdownTextMatches,
-} from "./markdown-text-replacements.ts";
+import { replaceMarkdownTextMatches, visitMarkdownProse } from "./markdown-text-replacements.ts";
 
 // Shorter hex forms collide with ordinary issue numbers.
-const HEX_COLOR_RE = /#[\da-f]{6}(?![\da-f])/gi;
+const HEX_COLOR_RE = /#[\da-f]{6}(?![.-]\w)/gi;
 const COLOR_WORD_RADIUS = 80;
 const COLOR_WORD_RE = /\b(?:colou?rs?|palettes?|hex(?:adecimal)?)\b/i;
 const COLOR_FUNCTION_RE = /\b(?:rgba?|hsla?)\([^()\n]*\)/i;
@@ -17,71 +14,60 @@ export function installMarkdownHexColors(markdownParser: MarkdownIt): void {
   markdownParser.core.ruler.before("text_join", "hex-colors", (state) => {
     // SAFETY: Chat supplies normalized render options; token-only callers pass an empty object.
     const env = state.env as Partial<MarkdownRenderEnv>;
+    let context = env.colorContext ?? "";
     if (
       env.mode !== "message" ||
-      ((!env.streamingPrefix || env.colorContext?.hasColor) && !state.src.includes("#"))
+      ((!env.streamingPrefix || context === true) && !state.src.includes("#"))
     ) {
       return;
     }
     const numeric: { token: Token; offset: number }[] = [];
-    let prose = env.colorContext?.proseTail ?? "";
-    let hasColor = env.colorContext?.hasColor ?? false;
-    for (const children of markdownInlineChildren(state.tokens)) {
-      let linkDepth = 0;
-      for (let index = 0; index < children.length; index += 1) {
-        const token = children[index]!;
-        if (token.type === "link_open" || token.type === "link_close") {
-          linkDepth += token.nesting;
-        }
-        if (token.type !== "text" || token.meta?.githubItemReference || linkDepth !== 0) {
-          continue;
-        }
-        const offset = prose.length;
-        if (!hasColor) {
-          prose += token.content + " ";
-        }
-        hasColor ||= COLOR_FUNCTION_RE.test(token.content);
-        if (!token.content.includes("#")) {
-          continue;
-        }
-        index = replaceMarkdownTextMatches(state, children, index, HEX_COLOR_RE, (match) => {
-          const end = match.index + match[0].length;
-          if (
-            !hasMarkdownLinkBoundaries(token.content, match.index, end) ||
-            /^[.-]\w/u.test(token.content.slice(end))
-          ) {
-            return null;
-          }
-          const color = new state.Token("hex_color", "", 0);
-          color.content = match[0];
-          if (/[a-f]/i.test(color.content)) {
-            hasColor = true;
-          } else if (!hasColor) {
-            numeric.push({ token: color, offset: offset + match.index });
-          }
-          return [color];
-        });
+    visitMarkdownProse(state.tokens, (token, children, index) => {
+      if (token.meta?.githubItemReference) {
+        return index;
       }
-    }
-    // A palette may confirm an earlier number. A word alone only describes nearby prose.
-    for (const { token, offset } of numeric) {
-      if (
-        !hasColor &&
-        !COLOR_WORD_RE.test(
-          prose.slice(
-            Math.max(0, offset - COLOR_WORD_RADIUS),
-            offset + token.content.length + COLOR_WORD_RADIUS,
-          ),
-        )
-      ) {
-        token.type = "text";
-        if (env.streamingPrefix) {
+      const text = token.content;
+      const offset = context === true ? 0 : context.length;
+      if (context !== true) {
+        context = COLOR_FUNCTION_RE.test(text) || context + text + " ";
+      }
+      if (!text.includes("#")) {
+        return index;
+      }
+      return replaceMarkdownTextMatches(state, children, index, HEX_COLOR_RE, (match) => {
+        const value = match[0];
+        if (!hasMarkdownLinkBoundaries(text, match.index, match.index + value.length)) {
+          return null;
+        }
+        const color = new state.Token("hex_color", "", 0);
+        color.content = value;
+        if (/[a-f]/i.test(value)) {
+          context = true;
+        } else if (context !== true) {
+          numeric.push({ token: color, offset: offset + match.index });
+        }
+        return [color];
+      });
+    });
+    // A palette confirms every number; a word alone only describes nearby prose.
+    if (context !== true) {
+      for (const { token, offset } of numeric) {
+        if (
+          !COLOR_WORD_RE.test(
+            context.slice(
+              Math.max(0, offset - COLOR_WORD_RADIUS),
+              offset + token.content.length + COLOR_WORD_RADIUS,
+            ),
+          )
+        ) {
+          token.type = "text";
           env.unresolvedColor = true;
         }
       }
+      context = context.slice(-COLOR_WORD_RADIUS);
     }
     if (env.streamingPrefix) {
-      env.colorContext = { hasColor, proseTail: hasColor ? "" : prose.slice(-COLOR_WORD_RADIUS) };
+      env.colorContext = context;
     }
   });
   markdownParser.renderer.rules.hex_color = (tokens, index) => {

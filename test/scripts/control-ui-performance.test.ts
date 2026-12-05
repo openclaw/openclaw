@@ -1282,7 +1282,7 @@ syncNativeBuiltins();`,
   }
 
   test(
-    "refuses failed historical native preparation without an absolute fallback",
+    "enforces candidate absolute budgets after failed historical native preparation",
     {},
     async (repo) => {
       const preparation = fs.readFileSync(repo.at("scripts/build-all.mts"), "utf8");
@@ -1290,12 +1290,17 @@ syncNativeBuiltins();`,
       const failedBase = await repo.commit("failed native base");
       repo.write("scripts/build-all.mts", preparation);
       await repo.commit("working native candidate");
-      const { output } = await repo.runComparison(failedBase, 1);
-      expect(output).not.toContain("absolute budgets without a differential comparison");
-      expect(repo.readIdentities()).toEqual([]);
+      const { output } = await repo.runComparison(failedBase, 0);
+      expect(output).toContain("absolute budgets without a differential comparison");
+      expect(output).not.toContain("startup CSS gzip vs base:");
       expect(repo.readIdentityEvents()).toMatchObject([
         { phase: "prepare", packageVersion: "1.0.1" },
+        { phase: "vite", packageVersion: "1.0.1" },
       ]);
+      repo.write("ui/style.css", css(6_000));
+      const { output: oversized } = await repo.runComparison(failedBase, 1);
+      expect(oversized).toContain("absolute budgets without a differential comparison");
+      expect(oversized).toContain("startup CSS gzip:");
     },
   );
 

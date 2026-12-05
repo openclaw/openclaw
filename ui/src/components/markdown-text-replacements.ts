@@ -9,6 +9,24 @@ export function* markdownInlineChildren(tokens: readonly Token[]): Generator<Tok
   }
 }
 
+/** Decorate prose after link classification, skipping the tokens a decoration inserts. */
+export function visitMarkdownProse(
+  tokens: readonly Token[],
+  visit: (token: Token, children: Token[], index: number) => number,
+): void {
+  for (const children of markdownInlineChildren(tokens)) {
+    let linkDepth = 0;
+    for (let index = 0; index < children.length; index++) {
+      const token = children[index]!;
+      if (token.type === "link_open" || token.type === "link_close") {
+        linkDepth += token.nesting;
+      } else if (!linkDepth && token.type === "text") {
+        index = visit(token, children, index);
+      }
+    }
+  }
+}
+
 /** Replace accepted prose matches once; generated tokens are not scanned again. */
 export function replaceMarkdownTextMatches(
   state: Pick<StateCore, "Token">,
