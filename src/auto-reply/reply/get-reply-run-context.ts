@@ -51,6 +51,7 @@ import {
 } from "./get-reply-run-helpers.js";
 import type { RunPreparedReplyParams } from "./get-reply-run.types.js";
 import { buildGroupIntro, buildSourceConversationContext } from "./groups.js";
+import { isHiddenSubagentTurn } from "./hidden-subagent-turn.js";
 import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import { markInboundContextLabel } from "./inbound-context-marker.js";
 import { hasInboundMedia } from "./inbound-media.js";
@@ -186,6 +187,11 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   const isFirstTurnInSession = isNewSession || !systemSent;
   const isGroupChat =
     promptSessionCtx.ChatType === "group" || promptSessionCtx.ChatType === "channel";
+  // A hidden subagent is in no conversation: its replies go to its requester. Its event turns
+  // (an exec wake) describe no chat, like its spawn and inter-session turns, so a Claude CLI
+  // child keeps one system prompt across turns.
+  const hiddenSubagent = await isHiddenSubagentTurn(isInternalEvent, sessionKey, cfg, sessionEntry);
+  const inGroupChat = isGroupChat && !hiddenSubagent;
   const { typingPolicy, suppressTyping } = resolveRunTypingPolicy({
     requestedPolicy: opts?.typingPolicy,
     suppressTyping: opts?.suppressTyping === true,
@@ -200,13 +206,15 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     sourceReplyDeliveryMode,
   });
   const shouldInjectGroupIntro = Boolean(
-    isGroupChat && (isFirstTurnInSession || sessionEntry?.groupActivationNeedsSystemIntro),
+    inGroupChat && (isFirstTurnInSession || sessionEntry?.groupActivationNeedsSystemIntro),
   );
   const sourceConversationContext = (mode: typeof sourceReplyDeliveryMode) =>
-    buildSourceConversationContext({
-      sourceReplyDeliveryMode: mode,
-      sessionCtx: promptSessionCtx,
-    });
+    hiddenSubagent
+      ? ""
+      : buildSourceConversationContext({
+          sourceReplyDeliveryMode: mode,
+          sessionCtx: promptSessionCtx,
+        });
   const sourceConversationContextByMode = {
     automatic: sourceConversationContext("automatic"),
     message_tool_only: sourceConversationContext("message_tool_only"),
@@ -216,7 +224,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   const sessionStableConversationContext =
     sourceConversationContextByMode[sessionPromptSourceReplyDeliveryMode ?? "automatic"];
   // Claude CLI fixes the system prompt at session creation; group intro must stay session-stable.
-  const groupIntro = isGroupChat
+  const groupIntro = inGroupChat
     ? buildGroupIntro({ activation: conversation.activation, defaultActivation })
     : "";
   const terminalReplyExpectation =
@@ -236,12 +244,16 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     }
   };
   setReplyCompletion("empty");
-  const groupSystemPrompt = normalizeOptionalString(promptSessionCtx.GroupSystemPrompt) ?? "";
-  const inboundMetaPrompt = buildInboundMetaSystemPrompt(
-    isNewSession ? promptSessionCtx : { ...promptSessionCtx, ThreadStarterBody: undefined },
-    cfg,
-    { includeFormattingHints: !useFastReplyRuntime },
-  );
+  const groupSystemPrompt = hiddenSubagent
+    ? ""
+    : (normalizeOptionalString(promptSessionCtx.GroupSystemPrompt) ?? "");
+  const inboundMetaPrompt = hiddenSubagent
+    ? ""
+    : buildInboundMetaSystemPrompt(
+        isNewSession ? promptSessionCtx : { ...promptSessionCtx, ThreadStarterBody: undefined },
+        cfg,
+        { includeFormattingHints: !useFastReplyRuntime },
+      );
   const execOverridePromptHint = buildExecOverridePromptHint({
     execOverrides,
     elevatedLevel: resolvedElevatedLevel,
@@ -283,6 +295,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   const silentReplyPromptMode: SilentReplyPromptMode =
     isInternalPromptChannel ||
     terminalReplyExpectation === "result-required" ||
+    hiddenSubagent ||
     sessionStableConversationContext ||
     sourceReplyDeliveryMode === "message_tool_only"
       ? "none"
