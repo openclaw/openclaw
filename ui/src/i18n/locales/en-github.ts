@@ -97,7 +97,7 @@ const enGitHub = {
       retry: "Retry",
       empty: "No pull requests yet.",
       rateLimited:
-        "GitHub API rate limit reached. Pull request status may be out of date until the limit resets.",
+        "GitHub is limiting requests. Pull request status may be out of date until the limit resets.",
       unavailable:
         "Couldn’t refresh GitHub status. Check GitHub for the latest; this is the last known status.",
     },
