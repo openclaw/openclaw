@@ -24,7 +24,7 @@ type NavigationPresentation = readonly [icon: IconName, titleKey: string, subtit
 // Pages derives its built-in catalog from these destinations. Personal rail
 // pins reference the catalog without changing its availability. Chat has the
 // Sessions view; Settings/Docs remain in the profile menu.
-// Skills, Skill Workshop and Templates are reached from the Customize sidebar, not sidebar items.
+// Skills, Skill Workshop and Templates are reached from the ClawHub sidebar, not sidebar items.
 // Apps is reached from the profile menu and the command palette; Activity is the
 // rail's People section.
 // Worktrees is a tab of the Sessions hub, so it is not listed either.
@@ -40,8 +40,8 @@ export const SIDEBAR_NAV_ROUTES = [
   "portals",
 ] as const satisfies readonly NavigationRouteId[];
 
-// Pages of the Customize section, listed in its sidebar. The rail highlights the
-// Customize entry for all of them, mirroring how config covers settings routes.
+// Pages of the ClawHub section, listed in its sidebar. The rail highlights the
+// ClawHub entry for all of them, mirroring how config covers settings routes.
 export function isPluginsHubRoute(routeId: NavigationRouteId): boolean {
   return (
     routeId === "plugins" ||
@@ -50,14 +50,6 @@ export function isPluginsHubRoute(routeId: NavigationRouteId): boolean {
     routeId === "templates"
   );
 }
-
-/**
- * Plugin pages the Users section lists under Activity instead of the "more" menu: OpenClaw
- * ID remote access manages who can reach this claw.
- */
-export const USERS_SECTION_PLUGIN_PAGES: ReadonlySet<string> = new Set([
-  "openclaw-id-access/access",
-]);
 
 /** Every view the sidebar beside the rail can show; its boot snapshot saves each of them. */
 export const SIDEBAR_NAVIGATION_VIEWS = [
@@ -78,27 +70,21 @@ export function sidebarSectionForRoute(
     ? "automations"
     : isPluginsHubRoute(route)
       ? "customize"
-      : route === "activity"
+      : route === "activity" || route === "access"
         ? "online"
         : undefined;
 }
 
 /**
  * The sidebar a page shows, decided by the page alone: its section's list, the Sessions list
- * beside conversations, or none, leaving only the rail. The open plugin page's key places
- * plugin pages that belong to a section; a plugin page whose navigation item has children
- * (Workboard and its boards) lists them in a plugin sidebar.
+ * beside conversations, or none, leaving only the rail. A plugin page whose navigation item
+ * has children (Workboard and its boards) lists them in a plugin sidebar.
  */
 export function sidebarViewForPage(
   route: NavigationRouteId,
-  pluginKey?: string,
   pluginSection = false,
 ): ReturnType<typeof sidebarSectionForRoute> | "sessions" | "plugin" {
-  const section =
-    sidebarSectionForRoute(route) ??
-    (route === "plugin" && pluginKey && USERS_SECTION_PLUGIN_PAGES.has(pluginKey)
-      ? "online"
-      : undefined);
+  const section = sidebarSectionForRoute(route);
   if (section) {
     return section;
   }
@@ -134,7 +120,7 @@ export type SidebarZoneEntry =
   | { type: "session"; key: string; rail?: true }
   | { type: "person"; profileId: string };
 
-// Below the fixed Users item, the rail starts with Automations, Customize and
+// Below the fixed Users item, the rail starts with Automations, ClawHub and
 // Usage; every other page waits in the "more" menu until it is pinned.
 export const DEFAULT_SIDEBAR_ENTRIES = DEFAULT_RAIL_SHORTCUTS;
 
@@ -384,6 +370,7 @@ const NAVIGATION_PRESENTATION: Record<NavigationRouteId, NavigationPresentation>
   templates: navigationPresentation("blobster", "templates"),
   agents: navigationPresentation("bot", "agents"),
   activity: navigationPresentation("activity", "activity"),
+  access: navigationPresentation("access", "access"),
   meetings: navigationPresentation("meetings", "meetings"),
   apps: navigationPresentation("layoutGrid", "apps"),
   portals: navigationPresentation("portals", "portals"),
@@ -400,8 +387,8 @@ const NAVIGATION_PRESENTATION: Record<NavigationRouteId, NavigationPresentation>
   cron: navigationPresentation("automations", "cron"),
   skills: navigationPresentation("bookOpenText", "skills"),
   "skill-settings": navigationPresentation("bookOpenText", "skills"),
-  // The Plugins hub is the Customize section; its first tab keeps the Plugins name.
-  plugins: ["customize", "tabs.customize", "subtitles.plugins"],
+  // The Plugins hub is the ClawHub section; its first tab keeps the Plugins name.
+  plugins: ["customize", "tabs.clawhub", "subtitles.plugins"],
   "plugin-settings": navigationPresentation("plug", "plugins"),
   "skill-workshop": navigationPresentation("wrench", "skillWorkshop"),
   device: navigationPresentation("monitor", "device"),

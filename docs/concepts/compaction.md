@@ -6,7 +6,7 @@ read_when:
 title: "Compaction"
 ---
 
-Every model has a context window: the maximum number of tokens it can process. When a conversation approaches that limit, OpenClaw **compacts** older messages into a summary so the chat can continue.
+As a conversation nears the model’s token limit (its context window), OpenClaw **compacts** older messages so the chat can continue.
 
 ## How it works
 
@@ -14,9 +14,9 @@ Every model has a context window: the maximum number of tokens it can process. W
 2. The summary is saved in the session transcript.
 3. Recent messages are kept intact.
 
-In the Control UI, compaction appears as ordinary activity: **Compacting** while running and **Compacted context** when complete. It joins nearby tool activity; the collapsed tool summary describes the work without showing operation counts. If the turn has a **Worked** disclosure, expand it to find the compaction rows. Manual compaction while the agent is idle uses the same standalone activity row. Expand a compaction row to see tokens saved and the percentage reduction when both before and after counts are available.
+The Control UI shows **Compacting**, then **Compacted context**, alongside nearby tool activity. Collapsed summaries omit operation counts. Expand **Worked** to find compactions; manual compaction while idle appears on its own. Expand a row for tokens saved and percentage reduction when both counts are available.
 
-OpenClaw keeps assistant tool calls paired with their matching `toolResult` entries when it picks a compaction split point. If the point lands inside a tool block, OpenClaw moves the boundary so the pair stays together and the current unsummarized tail is preserved.
+Compaction moves splits outside tool blocks to keep assistant calls with their matching `toolResult` entries and preserve the recent unsummarized messages.
 
 Compaction and branch summaries omit an edit or write from modified-file metadata when its matching tool result explicitly reports `changed: false`. An earlier change to the same path remains recorded. Missing results and errors without that explicit outcome remain conservative: an error alone does not prove that no file changed.
 
@@ -63,6 +63,10 @@ and exact identifiers. Failed checks get only the configured number of correctiv
 attempts. If those attempts are exhausted, or required facts cannot fit, OpenClaw
 stores the best available generated summary so the session can continue. A failed
 corrective generation can also reuse an earlier summary.
+
+When a checkpoint only needs to copy recent turns, the safeguard skips the model
+call if those turns fit. If the checkpoint budget would cut that copy, it asks
+the model to summarize the source messages instead.
 
 This fallback is deliberately lossy. It keeps generated facts in a structured body
 and tries to retain the latest request context, exact identifiers, split-turn
@@ -247,10 +251,11 @@ schemas, pending input, and output reserve when choosing the retained tail.
 It may retain fewer recent messages so the summary and conversation fit together.
 Choosing a larger summarization model does not increase the foreground model's
 context window. The reserve is a preferred target, not a provider token limit.
-When the fixed prompt or pending input consumes that target, OpenClaw can still reclaim older
-history while preserving the unprocessed request. Such a replacement must
-strictly reduce history; unchanged or larger results are rejected. Otherwise,
-automatic compaction requires the complete replacement to fit the estimated target.
+If the preferred headroom cannot fit a complete recent message or tool exchange
+beside the summary, recovery can spend the output reserve. It must shrink the history and fit the
+summary, retained messages, and pending input beside the fixed prompt in the
+estimated input window. Recovery preserves the pending user message and keeps
+each tool call with its result.
 Early required preflight runs before those request facts are available and still
 uses history-based sizing; it does not guarantee this preferred headroom.
 
@@ -568,6 +573,8 @@ If the provider fails or returns an empty result, OpenClaw falls back through th
 ## Troubleshooting
 
 **Compacting too often?** The model's context window may be small, or tool outputs may be large. Try enabling [session pruning](/concepts/session-pruning).
+
+**Local server reports a smaller context limit?** OpenClaw uses it to compact history or truncate tool results. The same provider, model, API, and endpoint can reuse the limit for five minutes. A newer discovery can replace it sooner. Config stays unchanged. If a request still won’t fit, set `models.providers.<id>.models[].contextWindow` or `contextTokens` to the server’s limit.
 
 **Context feels stale after compaction?** Use `/compact Focus on <topic>` to guide the summary, or enable the [memory flush](/concepts/memory) so notes survive.
 

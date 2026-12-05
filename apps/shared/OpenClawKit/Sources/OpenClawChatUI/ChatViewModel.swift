@@ -67,7 +67,7 @@ public final class OpenClawChatViewModel {
     var modelSelectionPolicy: OpenClawChatModelSelectionPolicy?
     var modelCatalogInvalidated = false
     var hasReceivedModelCatalog = false
-    public internal(set) var modelCatalogMessage: String?
+    var modelCatalogIssue: ChatModelCatalogIssue?
     /// The last effort, speed or model change that could not be saved, for the app's toast.
     public internal(set) var settingsChangeFailure: ChatSettingsChangeFailure?
     var modelCatalogCacheScopeOverride: String?
@@ -149,6 +149,7 @@ public final class OpenClawChatViewModel {
     var sessionPullRequests: (key: String, snapshot: OpenClawSessionPullRequestSnapshot)?
     var activityChildren = ChatActivityChildren()
     var goalActivity = ChatGoalActivity()
+    let sessionPresence = ChatSessionPresence()
     @ObservationIgnored var pullRequestWatch = ChatPullRequestWatch()
     var progressCardStoreAvailable: Bool?
     var progressCardRefreshAvailable = false
@@ -710,12 +711,14 @@ public final class OpenClawChatViewModel {
         self.retireQuestionAuthority()
         self.resetSessionReactions()
         self.isTransportDetached = true
+        self.resetSessionPullRequests()
         self.invalidateProgressCardTarget()
         self.historyRefresh?.task.cancel()
         self.historyRefresh = nil
         self.sidebarData?.invalidate(clear: true)
         let transport = self.transport
         Task { await transport.releaseActiveSessionSubscription() }
+        self.retireSessionPresence()
         self.sourcePreviewState.invalidate()
         self.endPendingToolActivities()
         self.eventTask?.cancel()
@@ -1033,11 +1036,9 @@ extension OpenClawChatViewModel {
         Task { [weak self] in await self?.refreshQuestions() }
         Task { [weak self] in await self?.refreshSwarmCapability(sessionSnapshot: context.session) }
 
-        let history = await self.refreshHistory(
+        let history = await self.refreshHistoryOnOpen(
             request: context.historyRequest,
-            policy: HistoryRefreshPolicy(
-                preservingOptimisticLocalMessages: context.preservingHeldHistory,
-                syncThinkingOptions: true))
+            preservingHeldHistory: context.preservingHeldHistory)
         guard self.isCurrentBootstrap(context) else { return }
         guard history.applied else {
             if let errorDescription = history.errorDescription { self.reportChatLoadFailure(errorDescription) }
@@ -1311,6 +1312,7 @@ extension OpenClawChatViewModel {
 
     /// Clears state owned by the current session/agent before a new identity can consume events.
     func clearSessionOwnedState(preservingTranscriptPresentation: Bool = false) {
+        self.resetSessionPullRequests()
         self.activityChildren = ChatActivityChildren()
         self.goalActivity = ChatGoalActivity()
         let retained = preservingTranscriptPresentation ? self.retainedTranscriptPresentation : []
@@ -1325,7 +1327,7 @@ extension OpenClawChatViewModel {
         self.modelAvailabilityIsSessionScoped = false
         self.invalidateModelChoices()
         self.modelSelectionPolicy = nil
-        self.modelCatalogMessage = nil
+        self.modelCatalogIssue = nil
         self.narration = ChatNarration()
         replaceMessages(retained)
         self.isShowingCachedTranscript = !retained.isEmpty

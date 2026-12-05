@@ -163,6 +163,7 @@ extension SettingsProTab {
     }
 
     func syncSettingsState() {
+        guard self.usesGatewaySettingsState else { return }
         self.refreshGatewayRegistry()
         self.manualGatewayPortText = self.manualGatewayPort > 0 ? String(self.manualGatewayPort) : ""
         let activeManual = self.gatewayRegistry.activeEntry
@@ -558,7 +559,7 @@ extension SettingsProTab {
         // Access belongs to the selected saved profile, not the editable manual
         // credential fields. Resolve its durable grant origin through the ingress owner.
         guard let selected = registry.activeEntry,
-              let origin = ingress.sessionOrigin(stableID: selected.stableID)
+              let origin = ingress.sessionOrigin(stableID: selected.stableID, displayedProfiles: registry.entries)
         else { return nil }
         return (selected.stableID, origin)
     }
@@ -613,6 +614,7 @@ extension SettingsProTab {
         case .permissions: String(localized: "Permissions")
         case .accessories: String(localized: "Accessories")
         case .chatPreferences: String(localized: "Chat")
+        case .coding: String(localized: "Coding")
         case .storage: String(localized: "Storage")
         case .sidebarPages: String(localized: "Pages")
         case .skills: String(localized: "Skills")
@@ -627,6 +629,7 @@ extension SettingsProTab {
             }.map(self.gatewayRegistry.compactName) ?? String(localized: "Connection")
         case .gatewayDetails: String(localized: "Connection details")
         case .appleWatch: String(localized: "Apple Watch")
+        case .liveActivities: String(localized: "Live Activities")
         case .espSetup: String(localized: "ESP device setup")
         case .approvals: String(localized: "Approvals")
         case .diagnostics: String(localized: "Diagnostics")

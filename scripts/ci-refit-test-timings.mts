@@ -7,6 +7,13 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { isRetryableGhJsonErrorMessage } from "./ci-run-timings.mjs";
+import {
+  readTimingCapture,
+  writeTimingCapture,
+  timingRunSchema,
+  type CapturedTimingRun,
+  type TimingSource,
+} from "./lib/ci-test-timings-capture.mts";
 import { refitTestTimings, type CiTimingRun } from "./lib/ci-test-timings-refit.mts";
 import { CI_TIMING_PROFILES, ciTestTimingsSchema } from "./lib/ci-test-timings-schema.mts";
 import { parsePositiveInt } from "./lib/numeric-options.mjs";
@@ -69,6 +76,8 @@ async function main() {
       "tooling-run": { type: "string", multiple: true },
       repo: { type: "string", default: "openclaw/openclaw" },
       "dry-run": { type: "boolean", default: false },
+      capture: { type: "string" },
+      replay: { type: "string" },
       out: {
         type: "string",
         default: fileURLToPath(new URL("../config/ci-test-timings.json", import.meta.url)),
@@ -79,51 +88,60 @@ async function main() {
   const toolingRunIds = [
     ...new Set((values["tooling-run"] ?? []).map((id) => parsePositiveInt(id, "--tooling-run"))),
   ];
-  const seedTooling = toolingRunIds.length > 0;
+  if (
+    (values.capture && (values.replay || values["dry-run"])) ||
+    (values.replay && toolingRunIds.length > 0) ||
+    (values.capture && path.resolve(values.capture) === path.resolve(values.out))
+  ) {
+    throw new Error(
+      "Use --capture or --replay separately; capture must not overwrite --out or use --dry-run.",
+    );
+  }
+  const capture = values.replay ? await readTimingCapture(values.replay) : undefined;
+  const seedTooling = capture?.seedTooling ?? toolingRunIds.length > 0;
   const repo = z
     .string()
     .regex(/^[\w.-]+\/[\w.-]+$/u)
     .parse(values.repo);
+  if (capture && capture.repository !== repo) {
+    throw new Error("Timing capture repository does not match --repo. No timing file written.");
+  }
   // Freeze both bounds once. Pagination and retries must not move the cohort.
-  const upper = new Date().toISOString();
-  const lower = new Date(Date.parse(upper) - 7 * 86_400_000).toISOString();
+  const upper = capture?.upper ?? new Date().toISOString();
+  const lower = capture?.lower ?? new Date(Date.parse(upper) - 7 * 86_400_000).toISOString();
   const inWindow = (timestamp: string) =>
     Date.parse(timestamp) >= Date.parse(lower) && Date.parse(timestamp) <= Date.parse(upper);
-  const runSchema = z.object({
-    id: z.number().int().positive(),
-    run_attempt: z.number().int().positive(),
+  const runSchema = timingRunSchema.extend({
     created_at: z.iso.datetime().refine(inWindow, "created_at is outside the frozen UTC window"),
-    status: z.literal("completed"),
-    conclusion: z.string().nullable(),
-    event: z.string(),
-    head_branch: z.string().min(1),
-    head_sha: z.string().regex(/^[a-f0-9]{40}$/u),
   });
+  const revision =
+    values.capture || values.replay
+      ? execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim()
+      : undefined;
+  if (revision) {
+    console.log(`Collector revision: ${capture?.collectorRevision ?? revision}`);
+    if (capture) {
+      console.log(`Replay revision: ${revision}`);
+    }
+  }
   console.log(`Frozen UTC window: ${lower} through ${upper} (7 days).\n`);
   console.log("Release workflow SHAs identify tooling, not the measured target.\n");
   console.log(
     "PR compact and tooling measurements execute the merge-ref; workflow/job SHAs identify the PR head.\n",
   );
   console.log(
-    "| Source | Run | Attempt | Workflow SHA | Created (UTC) | Workflow result | Parsed profiles | Timing jobs |\n| --- | ---: | ---: | --- | --- | --- | --- | ---: |",
+    "| Source | Run | Attempts | Workflow SHA | Created (UTC) | Workflow result | Run profiles | Timing jobs |\n| --- | ---: | --- | --- | --- | --- | --- | ---: |",
   );
   // New gh versions reject reporter ANSI unless opted in; logs are parsed, never printed.
-  const logFlags = (await readGh(["api", "--help"])).includes("--allow-escape-sequences")
-    ? ["--allow-escape-sequences"]
-    : [];
-  const runs: CiTimingRun[] = [];
-  const packedReleaseRunIds = new Set<number>();
+  const logFlags =
+    !capture && (await readGh(["api", "--help"])).includes("--allow-escape-sequences")
+      ? ["--allow-escape-sequences"]
+      : [];
+  const runs: CapturedTimingRun[] = capture?.runs ?? [];
   const seenRuns = new Map<number, string>();
   const seenJobs = new Map<number, string>();
-  type TimingSource = "main" | "release" | "pull-request" | "tooling" | "packed-release";
   async function readRun(run: z.infer<typeof runSchema>, source: TimingSource) {
     const logs: CiTimingRun["logs"] = [];
-    // Successful PRs can select a strict subset of the suite.
-    const completeInventory =
-      source !== "pull-request" &&
-      source !== "tooling" &&
-      source !== "packed-release" &&
-      run.conclusion === "success";
     const jobsByAttempt: TimingJob[][] = [];
     let afterCutoff = false;
     let pages = 0;
@@ -258,42 +276,80 @@ async function main() {
           return { kind: job.kind, labels: job.labels, text };
         }),
       );
-      const { contributingRunIds } = refitTestTimings([
-        { id: run.id, createdAt: run.created_at, logs: attemptLogs, completeInventory },
-      ]);
-      const profiles = Object.entries(contributingRunIds)
-        .filter(([, ids]) => ids.length > 0)
-        .map(([profile]) => profile);
-      console.log(
-        `| ${source} | ${run.id} | ${attempt} | ${run.head_sha} | ${run.created_at} | ${run.conclusion} | ${profiles.join(", ") || "none"} | ${attemptLogs.length} |`,
-      );
       logs.push(...attemptLogs);
     }
-    // Both rename endpoints changed; similarity detection would fetch historical
-    // blobs from the filtered checkout and omit the old path from exclusion.
-    const changedUiFiles = logs.some((log) => log.kind === "uiE2e")
-      ? execFileSync(
-          "git",
-          ["diff", "--no-renames", "--name-only", "-z", run.head_sha, "--", "ui", "extensions"],
-          {
-            encoding: "utf8",
-            stdio: ["ignore", "pipe", "pipe"],
-          },
-        )
-          .split("\0")
-          .filter((file) => /\.e2e\.test\.[cm]?[jt]sx?$/u.test(file))
-      : [];
+    const { conclusion } = run;
+    if (conclusion !== "success" && conclusion !== "failure") {
+      throw new Error(`Run ${run.id} has no usable conclusion`);
+    }
+    const timingRun: CapturedTimingRun = { ...run, conclusion, source, logs };
+    // Reporting and sampling share the whole-run result, including retry and PR semantics.
+    const { contributingRunIds } = refitTestTimings([forRefit(timingRun)]);
+    const profiles = Object.entries(contributingRunIds)
+      .filter(([, ids]) => ids.length > 0)
+      .map(([profile]) => profile);
+    const attempts = run.run_attempt === 1 ? "1" : `1-${run.run_attempt}`;
+    console.log(
+      `| ${source} | ${run.id} | ${attempts} | ${run.head_sha} | ${run.created_at} | ${run.conclusion} | ${profiles.join(", ") || "none"} | ${logs.length} |`,
+    );
+    return { run: timingRun, contributingRunIds };
+  }
+  function forRefit(run: CapturedTimingRun, excludeChangedUi = false): CiTimingRun {
+    // Recompute against the replay checkout. Captured exclusions would price stale source.
+    const changedUiFiles =
+      excludeChangedUi && run.logs.some((log) => log.kind === "uiE2e")
+        ? execFileSync(
+            "git",
+            ["diff", "--no-renames", "--name-only", "-z", run.head_sha, "--", "ui", "extensions"],
+            { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+          )
+            .split("\0")
+            .filter((file) => /\.e2e\.test\.[cm]?[jt]sx?$/u.test(file))
+        : [];
     if (changedUiFiles.length > 0) {
       console.log(`UI file samples excluded after source changes: ${changedUiFiles.length}`);
     }
     return {
       id: run.id,
       createdAt: run.created_at,
-      logs,
-      completeInventory,
+      logs: run.logs,
+      completeInventory:
+        (run.source === "main" || run.source === "release") && run.conclusion === "success",
       changedUiFiles,
-      ...(source === "pull-request" ? { pullRequestMergeRef: true } : {}),
+      ...(run.source === "pull-request" ? { pullRequestMergeRef: true } : {}),
     };
+  }
+  function validateContributors() {
+    const fresh = refitTestTimings(
+      runs.filter((run) => seedTooling || run.source === "main").map((run) => forRefit(run)),
+      undefined,
+      { seedTooling },
+    );
+    const ids = new Set(CI_TIMING_PROFILES.flatMap((profile) => fresh.contributingRunIds[profile]));
+    if (seedTooling) {
+      if (
+        fresh.contributingRunIds.toolingBlacksmith.length +
+          fresh.contributingRunIds.toolingGithub.length +
+          fresh.contributingRunIds.toolingBoat.length ===
+        0
+      ) {
+        throw new Error(
+          "Explicit PR runs supplied no complete tooling measurements. No timing file written.",
+        );
+      }
+    } else if (
+      ids.size < 2 ||
+      (Object.values(fresh.timings.compactGroupSeconds).every(
+        (profile) => Object.keys(profile).length === 0,
+      ) &&
+        Object.values(fresh.timings.runtimePlacementTimings).every(
+          (profile) => profile.length === 0,
+        ))
+    ) {
+      throw new Error(
+        `Found ${ids.size} independent main compact contributors. Need at least two and a newly eligible compact measurement in the frozen UTC window; retry after main CI has successful timing jobs. No timing file written.`,
+      );
+    }
   }
   async function sampleWorkflow(workflow: string, source: TimingSource) {
     const event =
@@ -304,21 +360,27 @@ async function main() {
           : "workflow_dispatch";
     const completedRuns =
       source === "main" || source === "packed-release" || source === "pull-request";
-    const pageSchema = z.object({
-      total_count: z.number().int().nonnegative(),
-      workflow_runs: z.array(
-        runSchema.extend({
-          conclusion: completedRuns ? z.string().nullable() : z.literal("success"),
-          // PR measurements retain their merge-ref provenance and partial inventory.
-          // Their workflow/job head_sha identifies the PR head, not that merge.
-          // A release dispatch can check out target_ref; scheduled CI binds main.
-          event: z.literal(event),
-          head_branch: source === "main" ? z.literal("main") : z.string().min(1),
-        }),
-      ),
-    });
-    // Cancelled main and PR runs must not exhaust pagination before usable runs.
-    const pageSize = source === "main" || source === "pull-request" ? 100 : Math.min(count, 100);
+    const pageSize = 100;
+    const pageSchema = z
+      .object({
+        total_count: z.number().int().nonnegative(),
+        workflow_runs: z
+          .array(
+            runSchema.extend({
+              conclusion: completedRuns ? z.string().nullable() : z.literal("success"),
+              // PR measurements retain their merge-ref provenance and partial inventory.
+              // Their workflow/job head_sha identifies the PR head, not that merge.
+              // A release dispatch can check out target_ref; scheduled CI binds main.
+              event: z.literal(event),
+              head_branch: source === "main" ? z.literal("main") : z.string().min(1),
+            }),
+          )
+          .max(pageSize, "Run page exceeds requested size"),
+      })
+      .refine(
+        (page) => page.workflow_runs.length <= page.total_count,
+        "Run page exceeds reported total",
+      );
     const query = new URLSearchParams({
       ...(source === "main" ? { branch: "main" } : {}),
       event,
@@ -329,6 +391,7 @@ async function main() {
     const listed = new Set<number>();
     let listedRows = 0;
     let sampled = 0;
+    let expectedTotal: number | undefined;
     // GitHub caps filtered searches at 1,000 results, even when total_count is larger.
     const maxPages = Math.min(25, Math.ceil(1000 / pageSize));
     for (let page = 1; page <= maxPages; page += 1) {
@@ -340,6 +403,8 @@ async function main() {
           ]),
         ),
       );
+      // Conclusions can change while job logs download; later totals must not extend this sample.
+      expectedTotal ??= payload.total_count;
       listedRows += payload.workflow_runs.length;
       if (listedRows > 1000) {
         throw new Error(`Run pagination limit reached for ${workflow}; reduce --runs`);
@@ -376,7 +441,7 @@ async function main() {
           );
           continue;
         }
-        const { contributingRunIds } = refitTestTimings([timingRun]);
+        const { contributingRunIds } = timingRun;
         const compact = CI_TIMING_PROFILES.some(
           (profile) => contributingRunIds[profile].length > 0,
         );
@@ -391,26 +456,25 @@ async function main() {
                   0
               : contributingRunIds.repoE2e.length > 0;
         if (contributes) {
-          runs.push(timingRun);
-          if (source === "packed-release") {
-            packedReleaseRunIds.add(run.id);
-          }
+          runs.push(timingRun.run);
           sampled += 1;
           if (sampled === count) {
             return;
           }
         }
       }
-      if (listed.size === payload.total_count) {
+      if (listed.size >= expectedTotal) {
         return;
       }
-      if (listed.size > payload.total_count || payload.workflow_runs.length === 0) {
+      if (payload.workflow_runs.length === 0) {
         throw new Error(`Run pagination incomplete for ${workflow}`);
       }
     }
     throw new Error(`Run pagination limit reached for ${workflow}; reduce --runs`);
   }
-  if (seedTooling) {
+  if (capture) {
+    validateContributors();
+  } else if (seedTooling) {
     const toolingRunSchema = runSchema.extend({
       conclusion: z.literal("success"),
       path: z.literal(".github/workflows/ci.yml"),
@@ -432,39 +496,13 @@ async function main() {
           `Requested tooling run ${id} has jobs completed after frozen UTC cutoff ${upper}.`,
         );
       }
-      runs.push(timingRun);
+      runs.push(timingRun.run);
     }
-    const { contributingRunIds } = refitTestTimings(runs, undefined, { seedTooling: true });
-    if (
-      contributingRunIds.toolingBlacksmith.length +
-        contributingRunIds.toolingGithub.length +
-        contributingRunIds.toolingBoat.length ===
-      0
-    ) {
-      throw new Error(
-        "Explicit PR runs supplied no complete tooling measurements. No timing file written.",
-      );
-    }
+    validateContributors();
   } else {
     // Scheduled CI owns main validation even when per-push test work is disabled.
     await sampleWorkflow("ci.yml", "main");
-    const fresh = refitTestTimings(runs);
-    const mainContributors = new Set(
-      CI_TIMING_PROFILES.flatMap((profile) => fresh.contributingRunIds[profile]),
-    );
-    if (
-      mainContributors.size < 2 ||
-      (Object.values(fresh.timings.compactGroupSeconds).every(
-        (profile) => Object.keys(profile).length === 0,
-      ) &&
-        Object.values(fresh.timings.runtimePlacementTimings).every(
-          (profile) => profile.length === 0,
-        ))
-    ) {
-      throw new Error(
-        `Found ${mainContributors.size} independent main compact contributors. Need at least two and a newly eligible compact measurement in the frozen UTC window; retry after main CI has successful timing jobs. No timing file written.`,
-      );
-    }
+    validateContributors();
     // Release workflows validate their target before Gateway tests. Their head SHA
     // binds jobs to tooling, never substitutes for the measured source identity.
     for (const workflow of [
@@ -476,6 +514,32 @@ async function main() {
     await sampleWorkflow("ci.yml", "packed-release");
     await sampleWorkflow("ci.yml", "pull-request");
   }
+  if (values.capture) {
+    const logCount = runs.reduce((total, run) => total + run.logs.length, 0);
+    const logCodeUnits = runs.reduce(
+      (total, run) => run.logs.reduce((sum, log) => sum + log.text.length, total),
+      0,
+    );
+    console.error(
+      `[ci-timings] writing capture: ${runs.length} cohorts, ${logCount} logs, ${logCodeUnits} log code units`,
+    );
+    writeTimingCapture(values.capture, {
+      version: 1,
+      complete: true,
+      repository: repo,
+      collectorRevision: revision,
+      lower,
+      upper,
+      seedTooling,
+      runs,
+    });
+    console.log(`Captured ${runs.length} timing cohorts; no timing file written.`);
+    return;
+  }
+  const timingRuns = runs.map((run) => forRefit(run, true));
+  const packedReleaseRunIds = new Set(
+    runs.filter((run) => run.source === "packed-release").map((run) => run.id),
+  );
   let previous;
   try {
     previous = ciTestTimingsSchema.parse(JSON.parse(readFileSync(values.out, "utf8")));
@@ -483,12 +547,14 @@ async function main() {
     // A missing or invalid baseline has no measurements worth preserving.
   }
   const { timings, changes, runIds, contributingRunIds, rejectedWorkerKeys, parentSamples } =
-    refitTestTimings(runs, previous, {
+    refitTestTimings(timingRuns, previous, {
       seedTooling,
     });
   const { blacksmith, github, boat, toolingBlacksmith, toolingGithub, toolingBoat } =
     contributingRunIds;
-  const prRunIds = new Set(runs.filter((run) => run.pullRequestMergeRef).map((run) => run.id));
+  const prRunIds = new Set(
+    runs.filter((run) => run.source === "pull-request").map((run) => run.id),
+  );
   const mainBlacksmith = blacksmith.filter(
     (id) => !prRunIds.has(id) && !packedReleaseRunIds.has(id),
   );

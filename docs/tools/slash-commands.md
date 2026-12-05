@@ -176,7 +176,8 @@ native settings; per-account overrides may differ. Text-only surfaces keep the h
 
 <ParamField path="commands.bash" type="boolean" default="false">
   Enables `! <cmd>` to run host shell commands (`/bash <cmd>` alias). Requires
-  `tools.elevated` allowlists.
+  `tools.elevated` allowlists. Sessions that require a sandbox refuse every bash
+  command, including `!poll` and `!stop`.
 </ParamField>
 
 <ParamField path="commands.bashForegroundMs" type="number" default="2000">
@@ -205,6 +206,15 @@ native settings; per-account overrides may differ. Text-only surfaces keep the h
 </ParamField>
 
 <ParamField path="commands.ownerAllowFrom" type="string[]">
+  Use `account:<channelId>:<accountId>:<senderId>` to grant ownership through one
+  configured channel account, for example
+  `account:nextcloud-talk:personal:users/alice`. Bare sender IDs and existing
+  channel-prefixed entries intentionally apply across accounts. Account IDs use
+  their normalized config keys; the channel still normalizes the sender ID.
+  A matching listed owner keeps owner authority even when linked to a narrower
+  user profile. A sender excluded by the account selector keeps its linked
+  profile's permissions. Doctor warns about global grants on multi-account
+  server-local channels and leaves the choice of account to the operator.
   Explicit owner allowlist for owner-only command surfaces. Separate from
   `commands.allowFrom` and DM pairing access. CLI pairing approval records the
   first owner. Control UI pairing has an explicit owner checkbox. Authorized

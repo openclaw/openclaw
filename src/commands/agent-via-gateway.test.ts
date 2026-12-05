@@ -11,7 +11,11 @@ import {
   hasExecutionIdentityAdmissionSink,
 } from "../audit/execution-identity-admission.js";
 import { recordAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
-import { formatCliFailureLines, formatCliJsonFailure } from "../cli/failure-output.js";
+import {
+  formatCliFailureLines,
+  formatCliJsonFailure,
+  formatCliOperatorError,
+} from "../cli/failure-output.js";
 import type { OpenClawConfig } from "../config/config.js";
 import * as processSignalBridge from "../infra/process-signal-bridge.js";
 import { captureNativeSignalBridge } from "../infra/process-signal-bridge.test-support.js";
@@ -982,6 +986,50 @@ it.each([false, true])(
   },
 );
 
+it("shows the requested model's memory diagnosis in local text and JSON after fallback exhaustion", async () => {
+  const { runWithModelFallback } = await import("../agents/model-fallback-runner.js");
+  const { FailoverError } = await import("../agents/failover/error.js");
+  const { MODEL_MEMORY_FAILURE_NOTICE } =
+    await import("../agents/failover/assistant-request-failure-copy.js");
+  const failure = await runWithModelFallback({
+    cfg: {},
+    provider: "ollama",
+    model: "large",
+    fallbacksOverride: ["ollama/small"],
+    skipAuthProfileRuntime: true,
+    run: async (provider, model) => {
+      if (model === "large") {
+        throw new FailoverError("500 REQUESTED_RAW_CANARY", {
+          provider,
+          model,
+          reason: "route_unavailable",
+          userMessage: MODEL_MEMORY_FAILURE_NOTICE,
+        });
+      }
+      throw new FailoverError("503 FALLBACK_RAW_CANARY", {
+        provider,
+        model,
+        status: 503,
+        reason: "server_error",
+      });
+    },
+  }).catch((err: unknown) => err);
+  expect(failure).toMatchObject({
+    reason: "server_error",
+    requested: { provider: "ollama", model: "large" },
+  });
+  const run = (json = false) => {
+    agentCommand.mockRejectedValueOnce(failure);
+    return runText({ to: "+1555", local: true, json }, json ? jsonRuntime : runtime);
+  };
+  const human = await run().catch((err: unknown) => err);
+  const machine = await run(true).catch((err: unknown) => err);
+  expect.soft(formatCliOperatorError(human)).toBe(MODEL_MEMORY_FAILURE_NOTICE);
+  expect.soft(formatCliJsonFailure(machine).error.message).toBe(MODEL_MEMORY_FAILURE_NOTICE);
+  vi.stubEnv("OPENCLAW_DEBUG", "1");
+  await expect(run()).rejects.toBe(failure);
+});
+
 it.each(["success", "run failure", "exporter failure"])(
   "handles local diagnostics: %s",
   async (outcome) => {
@@ -1161,4 +1209,3 @@ it("stops dispatch and releases signal listeners when the session module fails t
   expectUncalled(callGateway, agentCommand);
   expect(signals.listenerCount("SIGINT") + signals.listenerCount("SIGTERM")).toBe(0);
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

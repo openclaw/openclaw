@@ -81,11 +81,13 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
         runtime.nativeExecutionPolicy.source?.();
       },
       assertCurrentAsync: runtime.nativeExecutionPolicy.assertCurrent,
+      nativeExecutionPolicy: runtime.nativeExecutionPolicy.policy,
       authority: connection.authority,
       attemptClientFactory,
       callerOwnedAttemptClient,
       bindingStore,
       runtime: connection.options.runtime,
+      preparedRuntimePrompt: runtime.preparedRuntimePrompt,
       appServer: pluginAppServer,
       pluginConfig,
       computerUseConfig,

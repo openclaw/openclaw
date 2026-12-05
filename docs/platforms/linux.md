@@ -500,6 +500,10 @@ adds a newline, and `Ctrl+Enter` sends and opens the dashboard. **Open dashboard
 is also available beside the composer controls. Press `Esc` to dismiss the bar
 and its reply.
 
+If the connection drops before Quick Chat confirms your send, it keeps your
+draft. If the queued message was canceled in another window, press Send after
+reconnecting to send it again without editing it. Reconnecting alone does not resend it.
+
 To stop a streaming reply, type `/stop` and press Return. Quick Chat clears the
 composer once the Gateway acknowledges the command, including when there was
 nothing to stop. It does not start a new reply. If the acknowledgment is lost
@@ -510,8 +514,10 @@ If Quick Chat says the conversation changed, open the original conversation in
 OpenClaw to stop its reply.
 
 If the connection drops mid-reply, Quick Chat shows **Interrupted** and keeps the
-partial text. If the same Gateway delivers the complete reply after reconnecting,
-it replaces the partial text without resending your message or changing your next draft.
+partial text. When Quick Chat reconnects to the same Gateway, it checks the saved
+conversation for the complete reply. A saved or newly delivered answer replaces
+the partial text without resending your message or changing your next draft. If
+Quick Chat cannot confirm the complete reply, the interruption notice stays visible.
 If the Gateway confirms that the turn finished silently, Quick Chat clears the
 warning without adding a reply.
 If the Gateway confirms that the reply was stopped, Quick Chat shows **Stopped**
@@ -772,7 +778,10 @@ Enable this policy for an older managed unit with an explicit
 preserve the existing delegation policy, including units without delegation;
 shutdown-policy refreshes do not opt the unit in. For a custom unit,
 add the two directives above and reload/restart it through its service owner.
-Doctor and Gateway status report missing delegation or leaf placement. If
+Doctor and Gateway status name the controllers missing from a running Gateway.
+If the user manager itself lacks a required controller (`cpu`, `io`, or `memory`),
+a Gateway service drop-in cannot supply it. Without isolation, disk-heavy agent
+commands can still compete with the Gateway; shared sampled memory protection remains. If
 systemd is older than 254, cgroup v2 controllers are unavailable, or delegation
 is not writable, the Gateway continues without this isolation and logs the
 reason. Upgrade the host or adjust its delegation policy to enable it.

@@ -16,6 +16,7 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import type { CodexSessionCatalogControl } from "../session-catalog-types.js";
 import { prepareCodexWorkspaceDeveloperInstructions } from "./attempt-workspace-context.js";
 import { resolveOpenClawExecPolicyForCodexAppServer } from "./config-exec-approvals.js";
+import { readCodexEffectiveConfig } from "./config-layer-policy.js";
 import { assertCodexModelBackedReviewerEffectiveConfig } from "./config-reviewer.js";
 import { resolveCodexSupervisionAppServerRuntimeOptions } from "./config.js";
 import { renderCodexThreadPolicy } from "./developer-instruction-sections.js";
@@ -27,6 +28,10 @@ import {
   buildCodexNativeHookRelayId,
   resolveCodexNativeHookRelayEvents,
 } from "./native-hook-relay.js";
+import {
+  buildCodexNativeToolNames,
+  resolveCodexNativeModelInputTools,
+} from "./native-model-input-tools.js";
 import {
   applyCodexNativeSkillIsolation,
   resolveCodexNativeSkillIsolation,
@@ -247,11 +252,13 @@ export async function prepareCanonicalCodexFork(params: {
     await assertCodexNativeHookRelayAllowed(context.client);
     assertCurrent();
   }
-  await assertCodexModelBackedReviewerEffectiveConfig({
-    client: context.client,
-    approvalsReviewer: appServer.approvalsReviewer,
-    cwd,
-  });
+  // The fork's hook matchers follow its configured V2 tool namespace.
+  const effectiveConfig =
+    (await assertCodexModelBackedReviewerEffectiveConfig({
+      client: context.client,
+      approvalsReviewer: appServer.approvalsReviewer,
+      cwd,
+    })) ?? (await readCodexEffectiveConfig(context.client, cwd, {}));
   assertCurrent();
   const workspaceInstructions = await prepareCodexWorkspaceDeveloperInstructions({
     config,
@@ -291,6 +298,9 @@ export async function prepareCanonicalCodexFork(params: {
       appServer.networkProxy?.configPatch,
       buildCodexNativeHookRelayConfig({
         relay,
+        nativeToolNames: buildCodexNativeToolNames(
+          resolveCodexNativeModelInputTools(effectiveConfig.config),
+        ),
         events,
         clearOmittedEvents: true,
         ...(appServer.nativeHookRelay

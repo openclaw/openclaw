@@ -36,7 +36,10 @@ import { clearAgentRunUsage, resetAgentRunUsageForTest } from "./agent-run-usage
 import { isOperatorAuthorityUnavailable } from "./operator-authority-error.js";
 
 export type { AgentRunDelegatedAuthority, ProjectedAgentRunIndex };
-export { listAgentRunsForSession } from "./agent-run-registry-state.js";
+export {
+  getAgentRunApprovalSessionId,
+  listAgentRunsForSession,
+} from "./agent-run-registry-state.js";
 export { getAgentRunContextOwnerStatus, getAgentRunLifecycleGeneration, readAgentRunIndexVersion };
 
 const delegatedAuthorityFailures = new WeakMap<AgentRunDelegatedAuthority, { cause: unknown }>();

@@ -377,6 +377,30 @@
 
       /* control-ui-status-sidebar-styles */
 
+      /* The standalone recovery sidebar keeps its defaults. In the boot shell,
+         use the same palette as the chat, even before the app CSS arrives. */
+      .connect-splash__sidebar {
+        --status-sidebar-canvas: var(--bg-content, var(--boot-content-bg));
+        --status-sidebar-ink: var(--boot-ink);
+        --status-sidebar-muted: var(
+          --muted,
+          color-mix(in srgb, var(--boot-ink) 75%, var(--status-sidebar-canvas))
+        );
+        --status-sidebar-panel: var(
+          --bg,
+          color-mix(in srgb, var(--boot-ink) 2%, var(--status-sidebar-canvas))
+        );
+        --status-sidebar-rail: var(
+          --sidebar-rail-surface,
+          color-mix(in srgb, var(--boot-ink) 4%, var(--status-sidebar-canvas))
+        );
+        --status-sidebar-rail-ink: var(
+          --icon-interactive,
+          color-mix(in srgb, var(--boot-ink) 48.4%, transparent)
+        );
+        --status-sidebar-divider: color-mix(in srgb, var(--boot-ink) 5%, transparent);
+      }
+
       :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route) .skeleton {
         position: relative;
         overflow: hidden;

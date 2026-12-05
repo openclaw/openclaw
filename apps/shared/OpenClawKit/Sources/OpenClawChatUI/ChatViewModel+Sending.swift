@@ -319,11 +319,22 @@ extension OpenClawChatViewModel {
         let optimisticMessageID: UUID?
         /// The composer had a stored draft at the tap; without one its text lives only in memory.
         let isDraftStored: Bool
+        /// People picked in the composer; spans are found in the text that is actually sent.
+        var mentionPicks: [ChatMentionPick] = []
 
-        /// An attachment-only send carries empty text, as the Control UI sends it.
+        var outgoingMentions: [OpenClawChatHumanMention] {
+            ChatMentionPick.mentions(in: self.outgoingMessageText, picks: self.mentionPicks)
+        }
+
+        /// An attachment-only send carries empty text, as the Control UI sends it. A reply to a recorded
+        /// message is sent linked to it, with its own text only (web `chat-send-submit.ts`).
         var outgoingMessageText: String {
-            guard let replyTarget else { return self.trimmed }
+            guard let replyTarget, self.replyToID == nil else { return self.trimmed }
             return ChatReplyQuote.prepend(message: self.trimmed, replyTarget: replyTarget)
+        }
+
+        var replyToID: String? {
+            self.replyTarget?.sourceMessageID
         }
     }
 
@@ -407,17 +418,7 @@ extension OpenClawChatViewModel {
     }
 
     private func optimisticContent(_ draft: SendDraft) -> [OpenClawChatMessageContent] {
-        let encoded = draft.attachments.map { attachment in
-            OpenClawChatAttachmentPayload(
-                type: attachment.type,
-                mimeType: attachment.mimeType,
-                fileName: attachment.fileName,
-                content: attachment.data.base64EncodedString())
-        }
-        return Self.userContent(
-            messageText: draft.outgoingMessageText,
-            attachments: draft.attachments,
-            encodedAttachments: encoded)
+        Self.userContent(messageText: draft.outgoingMessageText, attachments: draft.attachments)
     }
 
     /// Waits for the tiles the send took to be staged, then shows their bytes in the message. A tile that
@@ -517,7 +518,7 @@ extension OpenClawChatViewModel {
         if queueMode != nil {
             guard self.canSendDuringRun, !Self.isSlashCommandDraft(trimmed) else { return nil }
         }
-        return SendDraft(
+        var draft = SendDraft(
             input: input,
             attachments: attachments,
             preparationIDs: preparationIDs,
@@ -531,6 +532,8 @@ extension OpenClawChatViewModel {
             composerRevision: composerRevision(for: sessionKey),
             optimisticMessageID: localSessionCommands.contains(trimmed.lowercased()) ? nil : UUID(),
             isDraftStored: composerDraftKey != nil)
+        draft.mentionPicks = Self.isSlashCommandDraft(trimmed) ? [] : self.composerMentionPicks
+        return draft
     }
 
     private func validateSendDraft(_ draft: SendDraft) async -> Bool {
@@ -620,6 +623,7 @@ extension OpenClawChatViewModel {
             draftComposerKey: draft.composerSessionKey,
             draftAttachments: draft.attachments,
             queueMode: draft.queueMode,
+            replyToId: draft.replyToID,
             session: draft.session)
         if accepted {
             self.settleOptimisticSend(draft)
@@ -730,21 +734,20 @@ extension OpenClawChatViewModel {
     private static func userContent(
         messageText: String,
         attachments: [OpenClawPendingAttachment],
-        encodedAttachments: [OpenClawChatAttachmentPayload]) -> [OpenClawChatMessageContent]
+        encodedAttachments: [OpenClawChatAttachmentPayload]? = nil) -> [OpenClawChatMessageContent]
     {
         var content: [OpenClawChatMessageContent] = [
             OpenClawChatMessageContent(type: "text", text: messageText),
         ]
-        for (attachment, payload) in zip(attachments, encodedAttachments) {
-            content.append(
-                OpenClawChatMessageContent(
-                    type: payload.type,
-                    mimeType: payload.mimeType,
-                    fileName: payload.fileName,
-                    sizeBytes: attachment.data.count,
-                    durationSeconds: attachment.durationSeconds,
-                    content: AnyCodable(payload.content)))
-        }
+        content.append(contentsOf: attachments.enumerated().map { index, attachment in
+            .sentAttachment(
+                type: attachment.type,
+                mimeType: attachment.mimeType,
+                fileName: attachment.fileName,
+                data: attachment.data,
+                durationSeconds: attachment.durationSeconds,
+                encoded: encodedAttachments?[index].content)
+        })
         return content
     }
 
@@ -768,12 +771,15 @@ extension OpenClawChatViewModel {
             let sendSessionSettingsExpectation = self.composerSessionSettingsExpectation()
             let thinkingLevel = effectiveThinkingLevelForSend(attempt.storedThinkingLevel)
             preparedDelivery = (self.durableSessionSettingsExpectation(), thinkingLevel)
+            var target = OpenClawChatSendTarget(
+                agentID: attempt.draft.session.deliveryAgentID,
+                expectedSessionRoutingContract: attempt.draft.session.sessionRoutingContract,
+                expectedSessionSettings: sendSessionSettingsExpectation)
+            target.replyToId = attempt.draft.replyToID
+            target.mentions = attempt.draft.outgoingMentions
             let response = try await transport.sendMessage(
                 sessionKey: sessionKey,
-                target: OpenClawChatSendTarget(
-                    agentID: attempt.draft.session.deliveryAgentID,
-                    expectedSessionRoutingContract: attempt.draft.session.sessionRoutingContract,
-                    expectedSessionSettings: sendSessionSettingsExpectation),
+                target: target,
                 message: attempt.draft.outgoingMessageText,
                 thinking: thinkingLevel,
                 idempotencyKey: attempt.runId,
@@ -877,6 +883,7 @@ extension OpenClawChatViewModel {
             let preserved = await preserveFailedLiveSend(
                 runId: attempt.runId,
                 text: attempt.draft.outgoingMessageText,
+                replyToId: attempt.draft.replyToID,
                 thinking: preparedDelivery.thinking,
                 messageID: attempt.userMessageID,
                 session: attempt.draft.session,

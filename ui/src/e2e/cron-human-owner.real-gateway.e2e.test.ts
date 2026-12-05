@@ -55,6 +55,12 @@ let legacyOperation: "model" | "cap" | "run" | undefined;
 let legacyCalls = 0;
 let legacyWitness = "";
 const legacyModels: unknown[] = [];
+const chatEditJobId = "legacy-chat-edit";
+const chatEditRequest = "Change the morning garden reminder to check the soil first.";
+const chatEditPrompt = "Check the soil before watering.";
+const chatEditOriginalPrompt = "Check the water level in the garden.";
+const chatEditFinished = "Finished checking the garden reminder.";
+let chatEditToolResult: string | undefined;
 const suite = createControlUiE2eSuite({
   name: "Human automation ownership through the real Gateway",
   startServerBeforeBrowser: true,
@@ -69,9 +75,10 @@ const suite = createControlUiE2eSuite({
               response.writeHead(404).end();
               return;
             }
-            const body: { model?: unknown; input?: unknown } = JSON.parse(
-              (await buffer(request)).toString("utf8"),
-            );
+            const body: {
+              model?: unknown;
+              input?: Array<{ type?: string; output?: string }>;
+            } = JSON.parse((await buffer(request)).toString("utf8"));
             if (summarizeMockInferenceRequest(body).purpose === "activity-recap") {
               writeOpenAiResponsesText(response, {
                 text: "Legacy automation execution completed.",
@@ -87,6 +94,24 @@ const suite = createControlUiE2eSuite({
                 messageId: "garden-message",
                 responseId: "garden-response",
               });
+              return;
+            }
+            if (JSON.stringify(body.input)?.includes(chatEditRequest)) {
+              const result = body.input?.findLast((item) => item.type === "function_call_output");
+              if (!result) {
+                writeToolCall(response, "automations", {
+                  action: "update",
+                  jobId: chatEditJobId,
+                  job: { payload: { kind: "agentTurn", message: chatEditPrompt } },
+                });
+              } else {
+                chatEditToolResult = result.output;
+                writeOpenAiResponsesText(response, {
+                  text: chatEditFinished,
+                  messageId: "legacy-chat-edit-message",
+                  responseId: "legacy-chat-edit-response",
+                });
+              }
               return;
             }
             providerAuthorizations.push(request.headers.authorization);
@@ -192,7 +217,7 @@ const suite = createControlUiE2eSuite({
                 member: {
                   scopes: ["operator.read", "operator.write"],
                   agents: "*",
-                  sessions: { others: "view" },
+                  sessions: { others: "view", maxInvitedAccess: "send" },
                 },
                 administrator: {
                   scopes: ["operator.admin"],
@@ -277,6 +302,21 @@ const suite = createControlUiE2eSuite({
           }),
         );
         try {
+          jobs.push({
+            id: chatEditJobId,
+            name: "Morning garden reminder",
+            agentId: "main",
+            ownerProfileId: profiles[0],
+            enabled: false,
+            createdAtMs: 1,
+            updatedAtMs: 1,
+            schedule: { kind: "every", everyMs: 3_600_000 },
+            sessionTarget: "isolated",
+            wakeMode: "now",
+            payload: { kind: "agentTurn", message: chatEditOriginalPrompt },
+            delivery: { mode: "none" },
+            state: {},
+          });
           await saveCronStore(instance.state.statePath("cron", "jobs.json"), { version: 1, jobs });
         } finally {
           closeOpenClawStateDatabaseForTest();
@@ -311,6 +351,67 @@ async function rpc<T>(page: Page, method: string, params: unknown): Promise<T> {
 }
 
 suite.define(() => {
+  it("edits an assigned automation from another person’s chat with a normal send invitation", async () => {
+    const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const admin = await context.newPage();
+    await admin.goto(new URL("automations?job=" + chatEditJobId, urls[0]).toString());
+    await waitForControlUiGatewayReady(admin);
+    await admin.locator('[data-test-id="cron-edit"]').click();
+    await admin.locator('[data-test-id="cron-advanced"]').click();
+    const ownerPicker = admin.locator("openclaw-select-picker:has(#cron-owner-profile-id)");
+    await selectPickerValue(ownerPicker, profiles[1]!);
+    const artifacts =
+      process.env.OPENCLAW_CAPTURE_UI_PROOF === "1"
+        ? createControlUiE2eArtifactDir("automation-chat-owner")
+        : undefined;
+    if (artifacts) {
+      await ownerPicker.scrollIntoViewIfNeeded();
+      await admin.screenshot({
+        path: path.join(artifacts, "owner-editor.png"),
+        animations: "disabled",
+      });
+    }
+    await admin.locator('[data-test-id="cron-submit"]').click();
+    await expect
+      .poll(
+        async () => (await rpc<CronJob>(admin, "cron.get", { id: chatEditJobId })).ownerProfileId,
+      )
+      .toBe(profiles[1]);
+
+    const memberContext = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const member = await memberContext.newPage();
+    const editorKey = "agent:main:member-automation-editor";
+    await member.goto(new URL("automations", urls[1]).toString());
+    await waitForControlUiGatewayReady(member);
+    await rpc(admin, "sessions.create", { key: editorKey, agentId: "main" });
+    await rpc(admin, "session.members.add", {
+      sessionKey: editorKey,
+      identityId: profiles[1],
+      access: "send",
+    });
+    await member.goto(controlUiSessionUrl(urls[1]!, editorKey));
+    await waitForControlUiGatewayReady(member);
+    const pane = member.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
+    await pane.getByRole("textbox", { name: "Chat composer", exact: true }).fill(chatEditRequest);
+    await pane.getByRole("button", { name: "Send message", exact: true }).click();
+    await pane.locator(".chat-bubble").getByText(chatEditFinished).waitFor({ timeout: 30_000 });
+    if (artifacts) {
+      await member.screenshot({
+        path: path.join(artifacts, "chat-edit.png"),
+        animations: "disabled",
+      });
+    }
+    expect(
+      await rpc<CronJob>(admin, "cron.get", { id: chatEditJobId }),
+      chatEditToolResult,
+    ).toMatchObject({
+      id: chatEditJobId,
+      enabled: false,
+      ownerProfileId: profiles[1],
+      payload: { message: chatEditPrompt },
+    });
+  }, 90_000);
+
   it("creates a prompt-only automation with its utility model title", async () => {
     const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
     const page = await context.newPage();

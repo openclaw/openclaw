@@ -28,6 +28,7 @@ import type { GroupToolPolicyConfig } from "../config/types.tools.js";
 import type { CronScheduledToolCallerOrigin } from "../cron/scheduled-tool-policy.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-registry.js";
 import type { ExecMode } from "../infra/exec-approvals.js";
+import { bindExecRequestTurn } from "../infra/exec-request-context.js";
 import type {
   PluginHookChannelContext,
   PluginHookToolRequesterContext,
@@ -187,6 +188,8 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   admittedRunContext?: AdmittedRunContext;
   /** Live reply participants remain host-owned across CLI fallback and HTTP callbacks. */
   personalToolParticipants?: ReplyTurnParticipants;
+  /** Minting request process custody, retained only in the host. */
+  withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
   /** The minting run's Gateway request scope; the process-owned listener has none of its own. */
   requestScope?: PluginRuntimeGatewayRequestScope;
   /** Trusted source-turn authority retained only by the host. */
@@ -316,7 +319,12 @@ function sweepExpiredAttachGrants(nowMs: number = Date.now()): void {
 export function mintMcpLoopbackClientGrant(
   params: Omit<
     StoredMcpLoopbackClientGrant,
-    "token" | "owner" | "activeCaptureKey" | "assertCaptureCurrent" | "toolPolicyConfig"
+    | "token"
+    | "owner"
+    | "activeCaptureKey"
+    | "assertCaptureCurrent"
+    | "toolPolicyConfig"
+    | "withExecRequestTurn"
   > & { toolPolicyConfig?: OpenClawConfig },
 ): McpLoopbackClientGrant {
   const sessionKey = params.context.sessionKey.trim();
@@ -338,6 +346,7 @@ export function mintMcpLoopbackClientGrant(
     admittedRunContext: params.admittedRunContext,
     personalToolParticipants: params.personalToolParticipants,
     requestScope: getPluginRuntimeGatewayRequestScope(),
+    withExecRequestTurn: bindExecRequestTurn(params.context),
     messageActionTurnCapability: params.messageActionTurnCapability || undefined,
     memoryAudience: params.memoryAudience,
     cronRequesterGrantIssuer: params.cronRequesterGrantIssuer,
@@ -544,6 +553,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       admittedRunContext: AdmittedRunContext;
       personalToolParticipants?: ReplyTurnParticipants;
       requestScope?: PluginRuntimeGatewayRequestScope;
+      withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
       messageActionTurnCapability?: string;
       memoryAudience?: MemoryAudience;
       mintCronRequesterGrant?: (signal?: AbortSignal) => CronCreatorAuthorityGrant;
@@ -594,6 +604,14 @@ export function resolveMcpLoopbackClientGrant(params: {
     admittedRunContext,
     personalToolParticipants: grant.personalToolParticipants,
     requestScope: grant.requestScope,
+    withExecRequestTurn: grant.withExecRequestTurn
+      ? <T>(run: () => Promise<T>): Promise<T> => {
+          if (!isCurrent()) {
+            throw new Error("MCP exec request grant ended");
+          }
+          return grant.withExecRequestTurn!(run);
+        }
+      : undefined,
     messageActionTurnCapability: grant.messageActionTurnCapability || undefined,
     memoryAudience: grant.memoryAudience,
     abortSignal: grant.abortSignal,

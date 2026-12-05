@@ -4,6 +4,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { resolveStateDir } from "../config/paths.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
+import { EXEC_CGROUP_CONTROLLERS } from "../process/linux-exec-cgroup-controllers.js";
 import { parseKeyValueOutput } from "./runtime-parse.js";
 import {
   isInstallerServiceDescription,
@@ -47,6 +48,19 @@ export const SYSTEMD_SERVICE_AUDIT_CODES = {
 const SYSTEMD_AUDIT_TIMEOUT_MS = 10_000;
 
 type UnitDirective = { section: string; key: string; value: string };
+
+async function missingExecControllers(
+  group: string,
+  required: readonly string[] = EXEC_CGROUP_CONTROLLERS,
+) {
+  const file = path.join("/sys/fs/cgroup", group, "cgroup.controllers");
+  const contents = await fs.readFile(file, "utf8").catch(() => undefined);
+  if (contents === undefined) {
+    return [];
+  }
+  const available = contents.trim().split(/\s+/u);
+  return required.filter((controller) => !available.includes(controller));
+}
 
 function readUnitDirectives(content: string): UnitDirective[] {
   const directives: UnitDirective[] = [];
@@ -277,7 +291,7 @@ export async function auditSystemdUnit(
         `${resolveSystemdServiceName(env)}.service`,
         "--no-page",
         "--property",
-        "After,Wants,RestartUSec,KillMode,LoadState,TimeoutStopUSec,ControlGroup,Delegate,DelegateSubgroup",
+        "After,Wants,RestartUSec,KillMode,LoadState,ActiveState,TimeoutStopUSec,ControlGroup,Delegate,DelegateSubgroup",
       ],
       timeoutMs && timeoutMs > 0 ? timeoutMs : SYSTEMD_AUDIT_TIMEOUT_MS,
     ),
@@ -304,19 +318,53 @@ export async function auditSystemdUnit(
   };
   const delegated = parsed.delegate?.trim().toLowerCase();
   const hasDelegation = Boolean(delegated && !["no", "false", "off", "0"].includes(delegated));
-  if (!nodeService && (!hasDelegation || parsed.delegateSubgroup !== "gateway")) {
+  const group = entries?.controlgroup;
+  const userManager = group?.match(/^.*\/user@\d+\.service(?=\/|$)/u)?.[0];
+  const managerUnit = userManager && path.posix.basename(userManager);
+  const missing =
+    !nodeService && entries?.activestate === "active" && group
+      ? await missingExecControllers(group)
+      : [];
+  const needsSettings = !hasDelegation || parsed.delegateSubgroup !== "gateway";
+  if (!nodeService && (needsSettings || missing.length)) {
     const hostUpgrade =
       entries &&
       parsed.delegateSubgroup === undefined &&
       parseSystemdUnit(directives).delegateSubgroup === "gateway";
+    // The user manager can enable controllers in its own slices on demand, but
+    // a Gateway drop-in cannot request controllers the manager itself lacks.
+    const upstream =
+      missing.length && userManager ? await missingExecControllers(userManager, missing) : [];
+    const advice = [];
+    if (missing.length) {
+      advice.push(
+        `Agent exec isolation is unavailable (Gateway controllers missing: ${missing.join(", ")}). Disk-heavy commands can compete with the Gateway; shared sampled memory protection remains.`,
+      );
+    }
+    if (upstream.length) {
+      advice.push(
+        `${managerUnit} lacks ${upstream.join(", ")}. A Gateway service drop-in cannot supply them. Check host controller support and delegation to the user manager.`,
+      );
+    } else if (missing.length && !needsSettings) {
+      advice.push(
+        "Inspect controller delegation in the service, its enclosing slices, and the user manager rather than reinstalling the Gateway.",
+      );
+    }
+    if (hostUpgrade) {
+      advice.push(
+        "Agent exec resource isolation needs systemd 254+ with DelegateSubgroup=gateway. Upgrade systemd to enable it; the Gateway continues without cgroup isolation.",
+      );
+    } else if (needsSettings && !upstream.length) {
+      advice.push(
+        "Agent exec resource isolation needs Delegate=yes and DelegateSubgroup=gateway (systemd 254+). Run openclaw doctor --fix for a managed unit, or inspect custom unit and drop-in policy; the Gateway continues without cgroup isolation.",
+      );
+    }
     issues.push({
       code: SYSTEMD_SERVICE_AUDIT_CODES.systemdExecDelegation,
-      message: hostUpgrade
-        ? "Agent exec resource isolation needs systemd 254+ with DelegateSubgroup=gateway. Upgrade systemd to enable it; the Gateway continues without cgroup isolation."
-        : "Agent exec resource isolation needs Delegate=yes and DelegateSubgroup=gateway (systemd 254+). Run openclaw doctor --fix for a managed unit, or inspect custom unit and drop-in policy; the Gateway continues without cgroup isolation.",
+      message: advice.join(" "),
       detail: unitPath,
       level: "recommended",
-      ...(hostUpgrade ? { repair: "host" as const } : {}),
+      ...(hostUpgrade || upstream.length || !needsSettings ? { repair: "host" as const } : {}),
     });
   }
   if (parsed.stopTimeoutMs > 0 && parsed.stopTimeoutMs < GATEWAY_SERVICE_STOP_TIMEOUT_MS) {
@@ -328,7 +376,6 @@ export async function auditSystemdUnit(
   }
   // Host shutdown stops the enclosing user manager under its own timeout.
   // Inspect only the Gateway's actual cgroup; unavailable host state is best effort.
-  const managerUnit = entries?.controlgroup?.match(/\/(user@\d+\.service)(?:\/|$)/u)?.[1];
   if (managerUnit) {
     const host = await withServiceInspectionBudget(() =>
       execSystemctl(

@@ -6660,6 +6660,46 @@ render_github_release_notes() { cp "$2" "$1"; printf '%s\\n' '{"verificationIncl
     expect(events).toContain("verify:workflow=refs/heads/main");
   });
 
+  it("reports ENEEDAUTH-deferred plugins red without gating later release jobs", () => {
+    const publish = workflowJob(RELEASE_PUBLISH_WORKFLOW, "publish");
+    expect(publish.outputs?.auth_deferred_plugins).toBe(
+      "${{ steps.core_start.outputs.auth_deferred_plugins }}",
+    );
+    const report = workflowJob(RELEASE_PUBLISH_WORKFLOW, "report_auth_deferred_plugin_npm");
+    expect(report.needs).toEqual(["publish"]);
+    expect(report.if).toContain("needs.publish.outputs.auth_deferred_plugins != ''");
+    for (const [name, job] of Object.entries(readWorkflow(RELEASE_PUBLISH_WORKFLOW).jobs ?? {})) {
+      expect([job.needs ?? []].flat(), name).not.toContain("report_auth_deferred_plugin_npm");
+    }
+  });
+
+  it("collects ENEEDAUTH deferrals before resuming an already-published core", () => {
+    const fixture = createReleasePublishFixture({
+      CHILD_OPENCLAW_NPM_ALREADY_PUBLISHED: "true",
+      PREPARED_NPM_ARTIFACT: "prepared",
+    });
+    writeFileSync(
+      join(fixture.root, ".release-harness/scripts/plugin-npm-prepared-release.mjs"),
+      [
+        'import { appendFileSync } from "node:fs";',
+        "export async function main(args) {",
+        '  appendFileSync(process.env.PUBLISH_EVENTS, "load:" + args.join(" ") + "\\n");',
+        "  appendFileSync(process.env.GITHUB_OUTPUT, 'auth_deferred_plugins=[\"@openclaw/gbrain\"]\\n');",
+        "}",
+      ].join("\n"),
+    );
+    const job = workflowJob(RELEASE_PUBLISH_WORKFLOW, "publish");
+    const start = fixture.run(workflowStep(job, "Start core npm publication"));
+    expect(start.status, start.stderr).toBe(0);
+    const events = fixture.events();
+    expect(events.some((event) => event.startsWith("load:load "))).toBe(true);
+    expect(events.some((event) => event.startsWith("dispatch:openclaw-npm-release.yml"))).toBe(
+      false,
+    );
+    expect(fixture.outputs().auth_deferred_plugins).toBe('["@openclaw/gbrain"]');
+    expect(fixture.summary()).toContain("already on npm; resuming postpublish stages");
+  });
+
   it("keeps core evidence independent of failed ClawHub authorization and publication", () => {
     const env = {
       CLAWHUB_AUTHORIZATION_OUTCOME: "failure",
@@ -13148,7 +13188,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       ["run_mock_parity", "Upload parity artifacts", "always()"],
       [
         "run_live_runtime_token_efficiency",
-        "Upload live runtime token-efficiency artifacts",
+        "Upload live runtime artifacts",
         "always() && steps.run_lane.outputs.output_dir != ''",
       ],
       ["run_live_matrix", "Upload Matrix QA artifacts", "always()"],
@@ -13170,13 +13210,19 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
   it("preserves the primary runtime token-efficiency failure", () => {
     const job = workflowJob(QA_LIVE_TRANSPORTS_WORKFLOW, "run_live_runtime_token_efficiency");
     const runStep = workflowStep(job, "Run live core runtime-pair lane");
-    const reportStep = workflowStep(job, "Generate live runtime token-efficiency report");
+    const reportStep = workflowStep(job, "Generate live runtime report");
 
     expect(runStep.run).toContain('mkdir -p "${output_dir}"');
-    expect(runStep.run).toContain(
-      "printf 'Runtime token-efficiency lane started.\\n' > \"${output_dir}/runtime-lane-started.txt\"",
+    expect(runStep.run).toContain('> "${output_dir}/runtime-lane-started.txt"');
+    expect(reportStep.if).toContain("steps.run_lane.outcome == 'success'");
+    expect(job.strategy?.matrix).toMatchObject({ lane: ["parity", "token-efficiency"] });
+    expect(job.strategy?.["fail-fast"]).toBe(false);
+    expect(job.env?.TOKEN_EFFICIENCY_ARG).toContain(
+      "matrix.lane == 'token-efficiency' && '--token-efficiency'",
     );
-    expect(reportStep.if).toBe("steps.run_lane.outcome == 'success'");
+    for (const step of [runStep, reportStep]) {
+      expect(step.run).toContain('${TOKEN_EFFICIENCY_ARG:+"${TOKEN_EFFICIENCY_ARG}"}');
+    }
   });
 
   it("overlays only trusted Anthropic mock tooling for frozen-target QA parity", () => {
@@ -13347,7 +13393,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     );
     expect(runStep.run).not.toContain("--allow-failures");
     expect(stepNames.indexOf("Run pinned GPT-5.4 gateway restart runtime pair")).toBeLessThan(
-      stepNames.indexOf("Generate live runtime token-efficiency report"),
+      stepNames.indexOf("Generate live runtime report"),
     );
   });
 

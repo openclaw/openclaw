@@ -465,6 +465,8 @@ function sideRequestResult(method: string) {
       return threadResult("side-thread");
     case "turn/start":
       return turnStartResult("turn-1");
+    case "config/read":
+      return { config: {}, layers: [] };
     case "thread/inject_items":
     case "thread/unsubscribe":
       return {};

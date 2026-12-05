@@ -4,6 +4,7 @@ import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outco
 import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identity-admission.js";
 import type { OutboundReplyFacts } from "../channels/message/types.js";
 import type { AgentPlanStep } from "../channels/streaming.js";
+import type { AgentRunTerminalOutcome as RecordedAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
 import type {
   AsyncSessionSourceCheck,
   SessionSourceCheck,
@@ -216,7 +217,10 @@ export type GetReplyOptions = {
   /** Abort signal for the underlying agent run. */
   abortSignal?: AbortSignal;
   /** Ephemeral channel owner check for a targeted Stop; never serialized as authority. */
-  isCommandTargetCurrent?: SessionSourceCheck | AsyncSessionSourceCheck;
+  isCommandTargetCurrent?: (SessionSourceCheck | AsyncSessionSourceCheck) & {
+    /** This Stop cancelled an active owner of the selected target, not just queued work. */
+    onTargetStopped?: () => void;
+  };
   /** Optional inbound images (used for webchat attachments). */
   images?: ImageContent[];
   /** Original inline/offloaded attachment order for inbound images. */
@@ -238,7 +242,7 @@ export type GetReplyOptions = {
     transcriptStart?: PreparedReplyTranscriptStart | null,
   ) => unknown;
   /** Reports the terminal agent-run classification to the shared dispatch owner. */
-  onAgentRunTerminalOutcome?: (outcome: "completed" | "failed") => void;
+  onAgentRunTerminalOutcome?: (outcome: RecordedAgentRunTerminalOutcome) => void;
   /** Retains source-owned delivery when this turn is queued behind an active run. */
   onQueuedFollowupReplyBatch?: QueuedFollowupReplyDelivery;
   /** Source-owned implicit target for queued answers, never for a host notice. */
@@ -482,7 +486,7 @@ export type GetReplyOptions = {
   /** Called after a queued followup owns the reply lane, before its model run starts. */
   onQueuedFollowupAdmitted?: () => Promise<void> | void;
   /** Called after an admitted queued followup finishes, including failed attempts. */
-  onQueuedFollowupSettled?: () => Promise<void> | void;
+  onQueuedFollowupSettled?: (outcome?: RecordedAgentRunTerminalOutcome) => Promise<void> | void;
   /** Allow channel-owned progress UI while final/source reply delivery remains message-tool-only. */
   allowProgressCallbacksWhenSourceDeliverySuppressed?: boolean;
   /** Called when a suppressed source reply mode observes visible delivery through another path. */

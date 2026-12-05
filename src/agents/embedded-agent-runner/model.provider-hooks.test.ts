@@ -41,6 +41,17 @@ function resolve(
   });
 }
 
+it("marks an explicitly hosted relay on the resolved model", () => {
+  const baseUrl = "http://localhost:8080/v1";
+  const model = resolve(
+    { provider: "llama-cpp", baseUrl },
+    {
+      models: { providers: { "llama-cpp": { baseUrl, remote: true, models: [] } } },
+    },
+  );
+  expect(model.remote).toBe(true);
+});
+
 describe("resolved model Tool Search policy", () => {
   beforeAll(() => {
     vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", path.resolve("extensions"));

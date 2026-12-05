@@ -359,7 +359,7 @@ it.each([
   ],
   ["replacement", undefined],
   ["revocation", undefined],
-] as const)("enforces %s before provider HTTP through the real runner", async (kind, error) => {
+] as const)("handles %s before provider HTTP through the real runner", async (kind, error) => {
   await withAuthState("cron-legacy-account", async (state) => {
     const openaiUrl = "https://api.openai.com/v1";
     const requests: Array<{ url: string; authorization: string | null }> = [];
@@ -416,9 +416,15 @@ it.each([
     expect(reloaded.inferenceBinding).toEqual(job.inferenceBinding);
     try {
       const result = await runStoredTurn(cfg, reloaded);
-      if (kind === "replacement" || kind === "revocation") {
-        // The changed account is never adopted: no openai request is sent with any key.
-        // Only its provider is refused; the configured local fallback still serves the run.
+      if (kind === "replacement") {
+        // Signed in again: the provider selects its account live, as a chat turn does.
+        expect(result.status, result.error).toBe("ok");
+        expect(requests[0]).toEqual({
+          url: `${openaiUrl}/responses`,
+          authorization: "Bearer synthetic-replacement-key",
+        });
+      } else if (kind === "revocation") {
+        // No account left on this provider: the configured local fallback serves the run.
         expect(result.status, result.error).toBe("ok");
         expect(requests.some(({ url }) => url.startsWith(openaiUrl))).toBe(false);
         expect(requests.length).toBeGreaterThan(0);

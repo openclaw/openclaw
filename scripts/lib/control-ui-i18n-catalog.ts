@@ -5,6 +5,7 @@ import { buildBaseHints } from "../../src/config/schema.hints.js";
 import { PUBLIC_SESSION_COPY } from "../../src/shared/public-session-copy.ts";
 import { configHintTranslationKey } from "../../ui/src/i18n/lib/config-hint-translation.ts";
 import { registerAboutEnglish } from "../../ui/src/i18n/locales/en-about.ts";
+import { registerAccessEnglish } from "../../ui/src/i18n/locales/en-access.ts";
 import { registerActivityEnglish } from "../../ui/src/i18n/locales/en-activity.ts";
 import { registerAgentCreationEnglish } from "../../ui/src/i18n/locales/en-agent-creation.ts";
 import { registerAgentsHomeEnglish } from "../../ui/src/i18n/locales/en-agents-home.ts";
@@ -111,6 +112,7 @@ import { registerTerminalEnglish } from "../../ui/src/i18n/locales/en-terminal.t
 import { registerToolDiagnosticsEnglish } from "../../ui/src/i18n/locales/en-tool-diagnostics.ts";
 import { registerTranscriptsEnglish } from "../../ui/src/i18n/locales/en-transcripts.ts";
 import { registerUpdateActionsEnglish } from "../../ui/src/i18n/locales/en-update-actions.ts";
+import { registerUpdateHistoryEnglish } from "../../ui/src/i18n/locales/en-update-history.ts";
 import { registerUsageEnglish } from "../../ui/src/i18n/locales/en-usage.ts";
 import { registerWorkerCapacityEnglish } from "../../ui/src/i18n/locales/en-worker-capacity.ts";
 import { en } from "../../ui/src/i18n/locales/en.ts";
@@ -230,6 +232,7 @@ const sourceFiles = [
   "en-new-session-setup.ts",
   "en-openclaw-id.ts",
   "en-openclaw-id-dialogs.ts",
+  "en-access.ts",
   "en-plugin-consent.ts",
   "en-plugin-management.ts",
   "en-portals.ts",
@@ -244,6 +247,7 @@ const sourceFiles = [
   "en-skills-browser.ts",
   "en-systems.ts",
   "en-update-actions.ts",
+  "en-update-history.ts",
   "en-tool-diagnostics.ts",
   "en-transcripts.ts",
   "en-usage.ts",
@@ -455,6 +459,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
                       "publicConfirmEnable",
                       "publicEnabled",
                       "publicDisabled",
+                      "workStopUnconfirmed",
                     ]
                   : [];
     for (const name of coldKeys) {
@@ -624,7 +629,10 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       quickSettings: registerPreferencesEnglish.catalog.quickSettings,
       activityFeed: registerActivityEnglish.catalog.activityFeed,
       terminal: registerTerminalEnglish.catalog.terminal,
-      updates: registerUpdateActionsEnglish.catalog.updates,
+      updates: {
+        ...registerUpdateActionsEnglish.catalog.updates,
+        ...registerUpdateHistoryEnglish.catalog.updates,
+      },
       agentChip,
       secretsStore: registerSecretsStoreEnglish.catalog.secretsStore,
       custodian: {
@@ -769,6 +777,8 @@ export function loadControlUiSourceCatalog(): TranslationMap {
             registerPermissionPickerEnglish.catalog.chat.permissionControls.requiresAdmin,
           updateFailed: registerModelControlsEnglish.catalog.chat.permissionControls.updateFailed,
           refreshFailed: registerModelControlsEnglish.catalog.chat.permissionControls.refreshFailed,
+          appliesNextTurn:
+            registerModelControlsEnglish.catalog.chat.permissionControls.appliesNextTurn,
           modes: Object.fromEntries(
             (["read-only", "guarded", "workspace", "full"] as const).map((mode) => [
               mode,
@@ -790,6 +800,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerNewSessionSetupEnglish.catalog,
     registerOpenClawIdEnglish.catalog,
     registerOpenClawIdDialogsEnglish.catalog,
+    registerAccessEnglish.catalog,
     registerPluginConsentEnglish.catalog,
     registerPluginManagementEnglish.catalog,
     registerPortalsEnglish.catalog,
@@ -803,6 +814,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerSystemsEnglish.catalog,
     registerTerminalEnglish.catalog,
     registerUpdateActionsEnglish.catalog,
+    registerUpdateHistoryEnglish.catalog,
     registerTranscriptsEnglish.catalog,
     registerProviderUsageEnglish.catalog,
     registerUsageEnglish.catalog,

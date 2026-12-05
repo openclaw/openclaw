@@ -30,6 +30,7 @@ import {
   isCodexAppServerIndeterminateRequestCancellationError,
   type CodexAppServerClient,
 } from "./client.js";
+import { readCodexEffectiveConfig } from "./config-layer-policy.js";
 import {
   canUseCodexModelBackedApprovalsReviewerForModel,
   hasCodexMcpToolApprovalOverrides,
@@ -65,6 +66,10 @@ import { createCodexElicitationResponse } from "./elicitation-response.js";
 import { CodexEphemeralTurn } from "./ephemeral-turn.js";
 import { CodexNativeToolLifecycleProjector } from "./event-projector-native-tool-lifecycle.js";
 import { prepareCodexNativeExecutionPolicyForRun } from "./native-execution-policy.js";
+import {
+  buildCodexNativeToolNames,
+  resolveCodexNativeModelInputTools,
+} from "./native-model-input-tools.js";
 import { createCodexNativePreToolUseFailureBuffer } from "./native-pre-tool-use-failures.js";
 import { refreshCodexPluginAppApprovalPolicy } from "./plugin-thread-config.js";
 import {
@@ -650,6 +655,16 @@ export async function runCodexAppServerSideQuestion(
         options: options.nativeHookRelay,
         assertCurrent,
       });
+      // A tool-enabled fork names spawn under the thread's configured V2 namespace.
+      const nativeToolNames = buildCodexNativeToolNames(
+        !denyToolCalls && options.nativeHookRelay && options.nativeHookRelay.enabled !== false
+          ? resolveCodexNativeModelInputTools(
+              (await readCodexEffectiveConfig(client, cwd, { signal: runAbortController.signal }))
+                .config,
+            )
+          : undefined,
+      );
+      assertCurrent();
       nativeHookRelay = registerCodexSideQuestionRelay(
         {
           denyToolCalls,
@@ -661,6 +676,7 @@ export async function runCodexAppServerSideQuestion(
         },
         {
           autoApproveMcpTools,
+          nativeToolNames,
           projectedMcpServers,
           runId: sideRunParams.runId,
           allowedEvents: nativeHookRelayEvents,
@@ -682,6 +698,7 @@ export async function runCodexAppServerSideQuestion(
       );
       const nativeHookRelayConfig = await prepareCodexSideQuestionRelay({
         relay: nativeHookRelay,
+        nativeToolNames,
         events: nativeHookRelayEvents,
         options: options.nativeHookRelay,
         assertCurrent,
@@ -1045,4 +1062,3 @@ function formatCodexErrorMessage(params: JsonObject, rateLimits: JsonValue | und
     "Codex /btw side thread failed.";
   return new Error(formatErrorMessage(message));
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

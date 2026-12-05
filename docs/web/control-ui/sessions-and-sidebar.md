@@ -27,7 +27,7 @@ interactive content such as a 3D viewer or a code block.
 A deliberate edge swipe opens the full drawer while your finger is still down,
 rather than holding a partly clipped sidebar over the conversation. Short drags
 and vertical scrolling leave navigation closed. In the mobile browser, opening
-**Automations**, **Customize**, **Systems**, or **Workboard** from the rail or
+**Automations**, **ClawHub**, **Systems**, or **Workboard** from the rail or
 **Pages** keeps the drawer open so you can use that section's list. Tap outside
 the drawer to close it and see the page underneath.
 
@@ -64,7 +64,13 @@ beside **Filter & sort**, and opens New session for the selected agent; in team 
 choose an agent from its menu first. Command-palette search sits below the three view buttons.
 Search failures show **Couldn’t search sessions. Try again.**, rather than an empty result.
 Choose a message excerpt in **Search chats** or the command palette to open its original message, even outside the current chat window. If the match is in a hidden progress update, chat temporarily shows that update without changing **Keep commentary**. A match that spans two updates can reveal both. If search can identify only the message, chat shows the whole entry instead of guessing which update matched. Choosing a chat by title still opens its preferred view.
+
+If you cleared the chat after the message was sent, its text opens in the **Review** panel. It is not added back to the conversation.
 If message search is unavailable, the palette still shows matching session titles and details.
+Message matches in the command palette and in **Sessions** show the chat's name
+when available. Without a name, the command palette uses its usual chat label.
+**Sessions** shows the session key when no name is available or when more than
+one matching chat has the same name.
 Middle-click a search result, or use Cmd+click on Mac or Ctrl+click on Windows and Linux, to open its destination in a new browser tab without closing the palette.
 Use the list's collapse button to hide it, or press ⌘B on
 Mac or Ctrl+B on Windows/Linux. Clicks use the normal sidebar animation; the
@@ -73,7 +79,7 @@ also keep clicks immediate. While the list is hidden, none of the three view
 buttons is selected; click any view to open its list. Selecting a different view
 while the list is open switches directly to that view. Clicking Sessions or Users again
 keeps its list open.
-Home, Inbox, and your account controls stay together at the bottom of the rail.
+Home, Notifications, and your account controls stay together at the bottom of the rail.
 When gateway switching is available, the account menu shows one current-gateway row.
 Open it to switch gateways or open **Gateway settings**; **Set as primary** appears
 when the current gateway supports it. In the Mac app, Command-click or Control-click
@@ -82,7 +88,7 @@ but is omitted in the Mac app.
 Open your account menu and choose **Updates** to go directly to **Settings → Updates**.
 This opens the update settings page without starting an update. For the `stable` and
 `beta` update channels, an **Available** badge appears beside **Updates** when a new
-release is ready. The Inbox also shows an update notice; dismissing it does not hide
+release is ready. **Notifications** also shows an update notice; dismissing it does not hide
 the account-menu badge. The `dev` channel never shows new-update notifications.
 Home toggles the Home panel. The button shows an activity ring while Home or a child session it tracks is running. Otherwise, it shows an unread dot if Home is unread. Queued work, drafts, and unsent-message warnings do not appear on this button.
 Home navigation and agent switching remain available before a Home session has loaded.
@@ -442,6 +448,10 @@ keeping the device list and healthy readings available.
 
 System details use reported facts. A connected device is not necessarily the
 device running a session, and unavailable measurements are not shown as zero.
+**Related sessions** links use the same names as the session list. **Attached
+sessions** shows a name when exactly one current session in the loaded list
+matches the attachment on that worker. Otherwise, it shows the recorded
+session ID.
 The telemetry and backup overview reserves its space while those readings load,
 so the desktop and Backups stay in place. It summarizes the three volumes with
 the highest used percentage and reserves unused rows for devices with fewer
@@ -514,7 +524,7 @@ from Settings leaves menus closed under a stationary pointer.
 
 Drag rail shortcuts, including plugin-provided destinations, to reorder them
 together. The personal order survives reloads. A temporarily unavailable plugin
-keeps its saved position for when it returns. Home, Inbox, and the account controls
+keeps its saved position for when it returns. Home, Notifications, and the account controls
 stay fixed at the bottom; unpinning a destination does not remove it from Pages.
 
 When you reload a conversation, saved pin labels remain visible while the selected
@@ -606,6 +616,7 @@ platform, and connection type: **Web**, **App**, **Terminal** for the TUI, or
 device and platform labels are combined. Architecture labels such as **ARM** appear only
 when explicitly reported; a browser's `MacIntel` value does not identify an Intel
 CPU because Apple silicon Macs and desktop-mode iPads also report it.
+Guests have a **Guest** badge next to their name on this card, but not in the list.
 
 Toggle the sidebar with **⌘B** on Mac or **Ctrl+B** on Windows/Linux. Open the command palette with **⌘K**, **⌘P**, or **⌘Shift+P** on Mac, or **Ctrl+K**, **Ctrl+P**, or **Ctrl+Shift+P** on Windows/Linux. These shortcuts also work while typing and inside embedded widgets; the P shortcuts open the palette instead of browser printing. Mac **Ctrl+B** and **Ctrl+K** remain available for native text editing.
 
@@ -717,6 +728,10 @@ CLI catalog headers keep their workspace/session breadcrumbs.
 An ordinary **New Session** chat starts without a parent. When you explicitly
 create a child session or fork a conversation, the header links to its parent.
 
+On the **Sessions** page, expand a row to open **Session details**. On phones,
+tap a shortened value such as the session key, model, or provider to read it in
+full. With a keyboard, focus the value to reveal the full text.
+
 ### Session menu
 
 Root sessions and ordinary Home-linked dashboard sessions can be pinned. Restore an archived chat before pinning it with the sidebar button, session menu, or a drop into **Pinned**. Spawned and nested-child sessions reject pin requests, including when they appear as top-level threads. Subagent runs also reject pin requests and remain outside sidebar navigation.
@@ -724,7 +739,7 @@ Root sessions and ordinary Home-linked dashboard sessions can be pinned. Restore
 An ordinary conversation's **Actions** menu also offers **Move to group**.
 Existing ordinary chats that still link to Home remain top-level sessions.
 
-Pinning a session in **Pinned** is personal. With **Group by** set to **Custom groups**, drag an uncategorized chat from **Pinned** back onto its **Other** header (or **Groups** for a group chat) to unpin it, even with read-only access. This changes only your pin, not the shared conversation. With **Hide empty groups** set to **Never**, Other appears during the return drag when its last chat is pinned. Groups remains visible when its only group chat is pinned. Home has its own navigation entry, so dropping a personal Home pin onto Other does not unpin it for a read-only viewer. With a writable signed-in profile, the `sessions_list` tool reads that same list in sidebar order, and a `sessions` pin or unpin updates it for the requester only. Read-only tools can still list the requester's saved pins; they do not read a browser's device-local layout. Dragging a session to the rail creates a separate shortcut; removing either does not remove the other. A parent dragged to the rail is a single shortcut. Its indented child tree and expand/collapse controls remain in the Sessions list, subject to the current filters.
+Pinning a session in **Pinned** is personal. With **Group by** set to **Custom groups**, drag an uncategorized chat from **Pinned** back onto its **Other** header (or **Groups** for a group chat) to unpin it, even with read-only access. This changes only your pin, not the shared conversation. When you drag the last ordinary chat out of **Pinned**, **Other** appears as a drop target, even with empty groups hidden. With **Hide empty groups** set to **Never**, **Groups** remains visible when its only group chat is pinned. Home has its own navigation entry, so dropping a personal Home pin onto Other does not unpin it for a read-only viewer. With a writable signed-in profile, the `sessions_list` tool reads that same list in sidebar order, and a `sessions` pin or unpin updates it for the requester only. Read-only tools can still list the requester's saved pins; they do not read a browser's device-local layout. Dragging a session to the rail creates a separate shortcut; removing either does not remove the other. A parent dragged to the rail is a single shortcut. Its indented child tree and expand/collapse controls remain in the Sessions list, subject to the current filters.
 
 The root menu keeps everyday actions together: **Pin/Unpin**, **Rename**, **Mark as unread/read**, **Copy link**, **Open in**, **Assign to…**, **Move to group**, and **Archive/Restore**. Assignment appears only when the eligible directory contains more than one person or agent, including yourself; online presence does not determine eligibility. The sidebar also offers **Snooze/Wake session** beside Archive. A session with children has one **Archive session** submenu with **Session only** and **Archive session and children…**; the latter still confirms the affected conversations.
 
@@ -894,6 +909,8 @@ New session **+** controls are links: click to open the draft in the current bro
 The **+** in the sidebar's **Sessions** toolbar opens a full-page draft at `/new`: nothing is created until you send the first message. Separate destination and project controls choose where the session runs and which project or folder it uses. Connections with `operator.write` can choose **Local** (the Gateway host), **Auto** (least-busy device), or any paired device returned by `environments.list`; administrators additionally see configured cloud profiles and, when no devices are connected, **Connect a device**. A cloud profile is selectable when its advertised execution modes include the selected runtime, so one Crabbox profile row in the **Cloud** section supports both OpenClaw and Codex. For runtimes that consume worker slots, automatic selection first prefers eligible hosts with less admitted work relative to worker capacity, then compares free slots after accounting for pending dispatches, and breaks remaining ties by device ID. Runtimes that do not consume worker slots use device ID order. Device eligibility remains authoritative to the environment catalog and the selected runtime: OpenClaw `worker-turn` requires an available current session host with valid worker capacity and at least one free slot; Codex `remote-exec` requires its currently invocable, explicitly authorized exec-server command and consumes no worker slot. When that command is unavailable, the picker distinguishes a node that did not declare it, a declaration that awaits pairing approval, and a declaration blocked by Gateway command policy. Offline known hosts, connected non-hosts, incompatible or saturated hosts, hosts missing required capabilities, outdated hosts, and unavailable hosts remain visible with a reason and next step.
 
 The destination picker opens with **Search environments** focused. Its compact, single-line results are grouped under **Local**, **Your devices**, and **Cloud**. Only the environment list scrolls. Local uses the Gateway's name when available, with a house icon; it means the Gateway host, not necessarily the computer running your browser. Connected Macs named MacBook, Mac mini, or Mac Studio use the matching hardware outline; unknown devices use a monitor. The macOS app shell supplies native SF Symbols for those three shapes; other clients keep the web outlines. This is a display-name hint, not hardware detection, and never changes placement eligibility. Search matches destination names, types, IDs, and device facts, including capabilities and unavailable reasons. Usable devices appear before unavailable devices. Hover or keyboard focus reveals device details and available capacity; blocked devices explain their reason and next step, while offline devices remain muted without a details card.
+
+Paired devices load independently of cloud options. You can restore, select, and start a ready device while cloud discovery is loading or unavailable. Device selection still checks hosting, permissions, and any session-slot requirements.
 
 **Auto** is the first selectable row under **Your devices**, shown when more than one device is known. Its information icon explains how the device is chosen. Selecting Local, a device, or a cloud profile turns Auto off. When no devices are known, administrators see **Connect a device** in that section instead. Closing and reopening the picker clears its search.
 

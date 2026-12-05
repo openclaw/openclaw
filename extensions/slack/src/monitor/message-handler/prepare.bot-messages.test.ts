@@ -2,6 +2,7 @@ import type { App } from "@slack/bolt";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ResolvedSlackAccount } from "../../accounts.js";
 import type { SlackMessageEvent } from "../../types.js";
+import { slackInboundLog } from "../inbound-log.js";
 import { prepareSlackMessage } from "./prepare.js";
 import {
   createInboundSlackTestContext,
@@ -32,7 +33,7 @@ function fixture(config: ResolvedSlackAccount["config"] = {}, direct = false) {
     ctx.resolveChannelName = async () => ({ name: "synthetic-room", type: "channel" });
   }
   const info = direct
-    ? vi.spyOn(ctx.logger, "info").mockImplementation(() => undefined)
+    ? vi.spyOn(slackInboundLog, "info").mockImplementation(() => undefined)
     : undefined;
   const message: SlackMessageEvent = {
     type: "message",
@@ -113,8 +114,8 @@ it.each(["missing-user", "dm-disabled", "dm-unauthorized", "channel-not-allowed"
     test.ctx.allowFrom = reason === "dm-unauthorized" ? ["U_ALLOWED"] : ["*"];
     expect(await test.prepare()).toBeNull();
     expect(test.info).toHaveBeenCalledExactlyOnceWith(
+      `Slack inbound dropped: reason=${reason} source=message channel=D123 ts=1.000`,
       {
-        provider: "slack",
         accountId: "default",
         teamId: "T1",
         channelId: "D123",
@@ -122,7 +123,6 @@ it.each(["missing-user", "dm-disabled", "dm-unauthorized", "channel-not-allowed"
         source: "message",
         reason,
       },
-      "Slack inbound event rejected during preparation",
     );
   },
 );

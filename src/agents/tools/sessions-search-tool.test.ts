@@ -453,6 +453,15 @@ describe("sessions_search tool", () => {
     expect(JSON.stringify(result.details)).not.toContain("wrong-agent");
   });
 
+  it("keeps a late matching phrase in the bounded tool excerpt", async () => {
+    const snippet = `cafeteria noir; café latte. ${"x".repeat(320)} CAFÉ noir.`;
+    const tool = createTool({ results: [hit({ snippet })] });
+    const { details } = await search(tool, { query: "cafe-noir" });
+    const [result] = (details as { results: { snippet: string }[] }).results;
+    expect(result?.snippet).toContain("CAFÉ noir");
+    expect(result?.snippet.length).toBeLessThanOrEqual(301);
+  });
+
   it("preserves and truncates snippets, limits rows, and caps bytes", async () => {
     const token = ["sk", "or", "v1", "abcdef0123456789"].join("-");
     // Assembled so the pre-review secret scanner never sees a key-shaped literal.

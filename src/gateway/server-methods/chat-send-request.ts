@@ -69,6 +69,19 @@ type ChatSendRequestParams = Omit<
   systemInputProvenance?: InputProvenance;
 };
 
+export function isChatSendTextCommand(
+  request: Pick<
+    NormalizedChatSendRequest,
+    "inboundMessage" | "suppressCommandInterpretation" | "participating"
+  >,
+) {
+  return (
+    !request.suppressCommandInterpretation &&
+    !request.participating &&
+    request.inboundMessage.trim().startsWith("/")
+  );
+}
+
 export type NormalizedChatSendRequest = {
   activeSteer?: { runId: string; profileId: string };
   participating?: true;
@@ -85,6 +98,8 @@ export type NormalizedChatSendRequest = {
   systemInputProvenance?: InputProvenance;
   systemProvenanceReceipt?: string;
   suppressCommandInterpretation: boolean;
+  /** True when p.widgetPrompt claimed agent-authored widget provenance. */
+  widgetPrompt?: true;
   toolBindings?: Readonly<Record<string, unknown>>;
   stopCommand: boolean;
   turnKind: "btw" | "main";
@@ -207,6 +222,12 @@ export function normalizeChatSendRequest(params: {
     return reject("Provider continuation no longer matches the reviewed input.");
   }
   const suppressCommandInterpretation = p.suppressCommandInterpretation === true;
+  // Agent-authored widget prompts are conversational text with the operator's
+  // click as their only human gesture; they can never become commands or
+  // directives, whatever the client-side filter allowed through. The claim is
+  // one-way: it only removes command privilege, so any authenticated client
+  // may set it and no scope gate is needed.
+  const widgetPromptSuppression = p.widgetPrompt === true;
   const explicitOriginResult = normalizeExplicitChatSendOrigin({
     originatingChannel: p.originatingChannel,
     originatingTo: p.originatingTo,
@@ -216,19 +237,26 @@ export function normalizeChatSendRequest(params: {
   if (!explicitOriginResult.ok) {
     return explicitOriginResult;
   }
+  if (p.systemInputProvenance || p.systemProvenanceReceipt || explicitOriginResult.value) {
+    const error = gatewayInputOriginScopeError(
+      params.client,
+      params.trustedSystemInput,
+      p.systemInputProvenance || p.systemProvenanceReceipt
+        ? "system provenance"
+        : "originating route",
+    );
+    if (error) {
+      return reject(error);
+    }
+  }
   if (
-    p.systemInputProvenance ||
-    p.systemProvenanceReceipt ||
-    (suppressCommandInterpretation &&
-      recoveredInput?.target.message["__openclaw"]?.suppressCommandInterpretation !== true) ||
-    explicitOriginResult.value
+    suppressCommandInterpretation &&
+    recoveredInput?.target.message["__openclaw"]?.suppressCommandInterpretation !== true
   ) {
     const error = gatewayInputOriginScopeError(
       params.client,
       params.trustedSystemInput,
-      p.systemInputProvenance || p.systemProvenanceReceipt || suppressCommandInterpretation
-        ? "system provenance"
-        : "originating route",
+      "system provenance",
     );
     if (error) {
       return reject(error);
@@ -248,6 +276,7 @@ export function normalizeChatSendRequest(params: {
       p.systemInputProvenance !== undefined ||
       p.systemProvenanceReceipt !== undefined ||
       p.suppressCommandInterpretation !== undefined ||
+      p.widgetPrompt !== undefined ||
       sanitizedMessageResult.message !== p.message.normalize("NFC"))
   ) {
     return reject(
@@ -278,6 +307,7 @@ export function normalizeChatSendRequest(params: {
   const hasGoalOperation = params.goalResume !== undefined || p.intent !== undefined;
   const commandInterpretationSuppressed =
     suppressCommandInterpretation ||
+    widgetPromptSuppression ||
     hasGoalOperation ||
     providerReview !== undefined ||
     params.activeSteer !== undefined;
@@ -406,6 +436,7 @@ export function normalizeChatSendRequest(params: {
       shouldNormalizeTalkThinking({ p, systemInputProvenance }),
     systemProvenanceReceipt,
     suppressCommandInterpretation: commandInterpretationSuppressed,
+    ...(widgetPromptSuppression ? { widgetPrompt: true } : {}),
     toolBindings: p.toolBindings,
     stopCommand,
     turnKind,

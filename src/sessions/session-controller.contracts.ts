@@ -3,6 +3,7 @@ import type {
   AdmittedRunOperatorAuthority,
   OperationalRunInstanceRef,
 } from "../agents/admitted-run-context.js";
+import type { ProgressPost } from "../agents/embedded-agent-helpers/messaging-dedupe.js";
 import type { MessagingToolSend } from "../agents/embedded-agent-messaging.types.js";
 import type { ReplyCompletion, ReplyExpectation } from "../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
@@ -371,6 +372,14 @@ export type SessionControllerOperation = ReplyOperation & {
   };
 };
 
+export type LiveSessionControllerOperation = SessionControllerOperation & {
+  readonly [sessionControllerOperationState]: { readonly sourceReplyProgress: ProgressPost[] };
+};
+
+export function readSourceReplyProgress(operation?: Partial<LiveSessionControllerOperation>) {
+  return operation?.[sessionControllerOperationState]?.sourceReplyProgress;
+}
+
 export type ReplyRunWaiter = {
   finish: (ended: boolean) => void;
   timer?: NodeJS.Timeout;
@@ -646,6 +655,8 @@ export type SessionControllerMailbox = {
 };
 
 export type SessionControllerSourceAdapter = {
+  /** Exact admitted input source before runtime tool participants are bound. */
+  admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
   /** Original personal ingress, bound at admission; identity evidence, not an execution grant. */
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
   readonly scope?: string;

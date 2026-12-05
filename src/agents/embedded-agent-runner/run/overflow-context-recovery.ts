@@ -3,19 +3,36 @@ import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics"
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import { hasRuntimeContextMarker, type AssistantHistoryMessage } from "../../../llm/types.js";
-import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
-import { MAX_OVERFLOW_COMPACTION_ATTEMPTS } from "../../agent-compaction-constants.js";
+import {
+  hasRuntimeContextMarker,
+  type AssistantHistoryMessage,
+  type Model,
+} from "../../../llm/types.js";
+import { recordLiveServingContextLimit } from "../../../plugins/provider-catalog-expiry.js";
+import {
+  CONTEXT_OVERFLOW_ERROR_MESSAGE,
+  formatContextOverflowLimitGuidance,
+} from "../../../shared/assistant-error-format.js";
+import {
+  MAX_OVERFLOW_COMPACTION_ATTEMPTS,
+  resolveEffectiveCompactionReserveTokens,
+} from "../../agent-compaction-constants.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { declineBoundaryMaintenance } from "../../context-pressure.js";
 import {
   extractObservedOverflowTokenCount,
+  extractObservedOverflowContextWindow,
   isCompactionFailureError,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import { readProviderRequestSizeCeiling } from "../../failover/message-patterns.js";
 import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
 import type { FailoverClassification, FailoverReason } from "../../failover/signal.js";
+import {
+  readModelServingContextWindow,
+  readRecordedModelServingContextLimit,
+} from "../../model-serving-context.js";
+import { compactionEstimateLimit } from "../../sessions/context-token-pressure.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { classifyCompactionReason, isBenignCompactionSkipResult } from "../compact-reasons.js";
@@ -70,6 +87,8 @@ type EmbeddedRunOverflowRecoveryOutcome =
     };
 
 type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
+  /** The rejected request's actual transport route, not a separately selected summarizer. */
+  requestModel?: Pick<Model, "id" | "provider" | "api" | "baseUrl">;
   aborted: boolean;
   signalOwnedInterruption: boolean;
   promptError: unknown;
@@ -101,6 +120,9 @@ function isBoundaryMaintenance(input: EmbeddedRunOverflowRecoveryInput): boolean
 export async function recoverEmbeddedRunOverflow(
   input: EmbeddedRunOverflowRecoveryInput,
 ): Promise<EmbeddedRunOverflowRecoveryOutcome> {
+  if ((await recoverRejectedEarlierHistory(input)).action === "retry") {
+    return { action: "retry" };
+  }
   const maintenance = isBoundaryMaintenance(input);
   const outcome = await recoverContextPressure(input, maintenance);
   if (!maintenance || outcome.action === "retry") {
@@ -120,6 +142,83 @@ export async function recoverEmbeddedRunOverflow(
   ) {
     input.prepareCurrentTranscriptRetry();
   }
+  return { action: "retry" };
+}
+
+const REJECTED_HISTORY_NOTICE =
+  "⚠️ The model provider rejected an earlier message in this conversation, so the whole conversation so far was summarized, including the recent turns, to continue. Resend any details the reply still needs.";
+
+/**
+ * The provider rejected an item carried from earlier history (a transport-owned fact), so
+ * resending the same history fails on every turn. Compact once the way `/compact` does and
+ * retry; a second rejection, or a session `/compact` also cannot shrink, stays terminal.
+ */
+async function recoverRejectedEarlierHistory(
+  input: EmbeddedRunOverflowRecoveryInput,
+): Promise<{ action: "none" } | { action: "retry" }> {
+  const rejection = input.assistantOverflowCandidate?.message;
+  const position = rejection?.stopReason === "error" ? rejection.rejectedEarlierItem : undefined;
+  if (
+    !position ||
+    input.promptError ||
+    input.aborted ||
+    input.signalOwnedInterruption ||
+    !isCurrentAttemptReplaySafe(input.attempt) ||
+    input.state.rejectedHistoryCompactionAttempted ||
+    !input.genericCompactionRecoveryAllowed ||
+    input.contextTokenBudget === undefined
+  ) {
+    return { action: "none" };
+  }
+  input.assertRecoveryActive();
+  input.state.rejectedHistoryCompactionAttempted = true;
+  const { provider, model } = input.modelSelection;
+  log.warn(
+    `[rejected-history-recovery] ${provider}/${model} rejected earlier item ${position}; compacting once and retrying ` +
+      `error=${truncateUtf16Safe(rejection?.errorMessage ?? "", 300)}`,
+  );
+  const compaction = await compactEmbeddedRunForRecovery(input, {
+    tokenBudget: input.contextTokenBudget,
+    trigger: "budget",
+    diagId: createRunRecoveryDiagId(),
+    attempt: 1,
+    maxAttempts: 1,
+    // The rejected row is usually the previous turn, inside the normal kept tail.
+    manualPreparation: true,
+  });
+  const { result, previousSessionId } = compaction;
+  input.assertRecoveryActive();
+  if (result.ok && result.compacted && input.contextEngine.maintain) {
+    const adoptedSession = input.getActiveSession();
+    await runContextEngineMaintenance({
+      ...(await input.prepareRecoverySession()),
+      contextEngine: input.contextEngine,
+      sessionId: adoptedSession.id,
+      sessionKey: input.runParams.sessionKey,
+      sessionTarget: adoptedSession.target,
+      sessionFile: adoptedSession.file,
+      reason: "compaction",
+      runtimeContext: compaction.runtimeContext,
+      runtimeSettings: compaction.runtimeSettings,
+      config: input.runParams.config,
+      agentId: input.sessionAgentId,
+      contextEngineAgentId: input.contextEngineAgentId,
+      abortSignal: input.runParams.abortSignal,
+    });
+    input.assertRecoveryActive();
+  }
+  await input.runOwnsCompactionAfterHook("rejected history recovery", result, previousSessionId);
+  input.assertRecoveryActive();
+  if (!result.ok || !result.compacted) {
+    log.warn(
+      `[rejected-history-recovery] compaction did not run for ${provider}/${model}: ${formatErrorMessage(result.reason ?? "nothing to compact")}`,
+    );
+    return { action: "none" };
+  }
+  input.onCompactionHookMessages({ phase: "after", messages: [REJECTED_HISTORY_NOTICE] });
+  input.markOwnedTranscriptRetry();
+  await input.prepareCompactedTranscriptRetry(input.assertRecoveryActive);
+  input.assertRecoveryActive();
   return { action: "retry" };
 }
 
@@ -178,7 +277,41 @@ async function recoverContextPressure(
   }
 
   input.assertRecoveryActive();
-  const contextTokenBudget = input.contextTokenBudget;
+  const reportedWindow = extractObservedOverflowContextWindow(contextOverflowError.text);
+  const statedContextWindow =
+    reportedWindow ??
+    (input.requestModel && readRecordedModelServingContextLimit(input.requestModel)
+      ? readModelServingContextWindow(input.requestModel)
+      : undefined);
+  const contextTokenBudget = Math.min(input.contextTokenBudget, statedContextWindow ?? Infinity);
+  if (statedContextWindow !== undefined && statedContextWindow < input.contextTokenBudget) {
+    const model = input.requestModel;
+    if (reportedWindow !== undefined && model?.baseUrl) {
+      recordLiveServingContextLimit(
+        { id: model.id, api: model.api, baseUrl: model.baseUrl, tokens: reportedWindow },
+        model.provider,
+      );
+    }
+    // Foreground facts still describe this request, but its old window and reserve do not.
+    const budget = input.state.compactionRequestBudget;
+    if (budget && budget.contextWindow > contextTokenBudget) {
+      input.state.compactionRequestBudget = {
+        ...budget,
+        contextWindow: contextTokenBudget,
+        reserveTokens: resolveEffectiveCompactionReserveTokens({
+          contextTokenBudget,
+          reserveTokens: budget.reserveTokens,
+        }),
+      };
+    }
+  }
+  const limitGuidance =
+    statedContextWindow === undefined
+      ? ""
+      : formatContextOverflowLimitGuidance(
+          input.requestModel?.provider ?? input.modelSelection.provider,
+          statedContextWindow,
+        );
   const terminal = projectAgentRunAttemptTerminal(input.attempt.terminal);
   const isPreflightRecovery = terminal.promptErrorSource === "precheck";
   const compactionTrigger = isPreflightRecovery ? "budget" : "overflow";
@@ -198,7 +331,8 @@ async function recoverContextPressure(
   const preflightRecovery = input.attempt.preflightRecovery;
   const requiresTranscriptContinuation =
     preflightRecovery?.source === "mid-turn" || !isCurrentAttemptReplaySafe(input.attempt);
-  if ((input.state.compactionRequestBudget?.fixedTokens ?? 0) >= contextTokenBudget) {
+  const hardLimit = compactionEstimateLimit(contextTokenBudget);
+  if ((input.state.compactionRequestBudget?.fixedTokens ?? 0) >= hardLimit) {
     return {
       action: "surface",
       kind: "context_overflow",
@@ -206,13 +340,14 @@ async function recoverContextPressure(
       userText:
         "Context overflow: the system prompt, injected context, or tool definitions exceed the model's context window before chat history. " +
         "Reduce plugin-provided system context or other fixed instructions (inspect /context detail), or use a larger-context model. Resetting the session will not shrink this context." +
+        (limitGuidance ? ` ${limitGuidance}` : "") +
         renderRecoverySideEffectCaution(input.attempt),
     };
   }
   // Compaction cannot shrink pending input; rewriting history cannot make this retry fit.
   if (
     !requiresTranscriptContinuation &&
-    (input.state.compactionRequestBudget?.pendingTokens ?? 0) >= contextTokenBudget
+    (input.state.compactionRequestBudget?.pendingTokens ?? 0) >= hardLimit
   ) {
     return {
       action: "surface",
@@ -220,6 +355,7 @@ async function recoverContextPressure(
       errorText,
       userText:
         "This message exceeds the model's context window on its own. Send a smaller message or use a larger-context model." +
+        (limitGuidance ? ` ${limitGuidance}` : "") +
         renderRecoverySideEffectCaution(input.attempt),
     };
   }
@@ -275,7 +411,7 @@ async function recoverContextPressure(
   const overflowTokenCountForCompaction =
     observedOverflowTokens ??
     preflightEstimatedPromptTokens ??
-    (input.contextTokenBudget > 0 ? input.contextTokenBudget + 1 : undefined);
+    (contextTokenBudget > 0 ? contextTokenBudget + 1 : undefined);
   const activeSession = input.getActiveSession();
   log.warn(
     `[context-overflow-diag] sessionKey=${runParams.sessionKey ?? runParams.sessionId} ` +
@@ -284,6 +420,7 @@ async function recoverContextPressure(
       `messages=${input.attempt.messagesSnapshot.length} sessionFile=${activeSession.file} ` +
       `diagId=${overflowDiagId} compactionAttempts=${input.state.overflowCompactionAttempts} ` +
       `observedTokens=${observedOverflowTokens ?? "unknown"} ` +
+      `statedContextWindow=${statedContextWindow ?? "unknown"} ` +
       `preflightEstimatedTokens=${preflightEstimatedPromptTokens ?? "unknown"} ` +
       `compactionTokens=${overflowTokenCountForCompaction ?? "unknown"} ` +
       `providerPayloadBytes=${providerPromptRejection?.byteWeight ?? "unknown"} ` +
@@ -364,7 +501,10 @@ async function recoverContextPressure(
       `${pressureDescription} detected (attempt ${input.state.overflowCompactionAttempts}/${MAX_OVERFLOW_COMPACTION_ATTEMPTS}); attempting auto-compaction for ${input.modelSelection.provider}/${input.modelSelection.model}`,
     );
     const compaction = await compactEmbeddedRunForRecovery(input, {
-      tokenBudget: preflightPromptBudget ?? input.contextTokenBudget,
+      tokenBudget: Math.min(
+        preflightPromptBudget ?? input.contextTokenBudget,
+        statedContextWindow ?? Infinity,
+      ),
       trigger: compactionTrigger,
       diagId: overflowDiagId,
       attempt: input.state.overflowCompactionAttempts,
@@ -507,11 +647,11 @@ async function recoverContextPressure(
 
   if (!parkedWorkBlocksContinuation && !input.state.toolResultTruncationAttempted) {
     const toolResultMaxChars = resolveLiveToolResultMaxChars({
-      contextWindowTokens: input.contextTokenBudget,
+      contextWindowTokens: contextTokenBudget,
     });
     const hasOversized = sessionLikelyHasOversizedToolResults({
       messages: input.attempt.messagesSnapshot,
-      contextWindowTokens: input.contextTokenBudget,
+      contextWindowTokens: contextTokenBudget,
       maxCharsOverride: toolResultMaxChars,
       preserveSentToolResults: isPreflightRecovery,
     });
@@ -519,7 +659,7 @@ async function recoverContextPressure(
       input.state.toolResultTruncationAttempted = true;
       log.warn(
         `[context-overflow-recovery] Attempting tool result truncation for ${input.modelSelection.provider}/${input.modelSelection.model} ` +
-          `(contextWindow=${input.contextTokenBudget} tokens)`,
+          `(contextWindow=${contextTokenBudget} tokens)`,
       );
       const truncResult = await truncateToolResults();
       if (truncResult.truncated) {
@@ -548,12 +688,17 @@ async function recoverContextPressure(
   const failureText = compactionFailed
     ? `Auto-compaction failed ${failurePhase}: ${failedCompactionReason}`
     : errorText;
-  const userText = unshrinkableRequest
-    ? `${failedCompactionReason}` + renderRecoverySideEffectCaution(input.attempt)
+  const recoveryUserText = unshrinkableRequest
+    ? `${failedCompactionReason}`
     : recoveryCompactionFailed
-      ? `${reasonClass === "timeout" ? "Auto-compaction timed out" : providerUnavailable ? "Auto-compaction could not reach the model provider" : "Auto-compaction failed"} ${failurePhase}. Try again or run /compact.` +
-        renderRecoverySideEffectCaution(input.attempt)
-      : CONTEXT_OVERFLOW_ERROR_MESSAGE + renderRecoverySideEffectCaution(input.attempt);
+      ? `${reasonClass === "timeout" ? "Auto-compaction timed out" : providerUnavailable ? "Auto-compaction could not reach the model provider" : "Auto-compaction failed"} ${failurePhase}. Try again or run /compact.`
+      : limitGuidance
+        ? "Context overflow: prompt too large for the model."
+        : CONTEXT_OVERFLOW_ERROR_MESSAGE;
+  const userText =
+    recoveryUserText +
+    (limitGuidance ? ` ${limitGuidance}` : "") +
+    renderRecoverySideEffectCaution(input.attempt);
   // Declined maintenance is reported by its owner; it does not block the run.
   if (!maintenance) {
     log.warn(

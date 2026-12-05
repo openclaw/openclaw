@@ -58,6 +58,9 @@ Reasons to prefer it over a one-off provider wrapper:
     describe
     providers
 
+  music
+    providers
+
   web
     search
     fetch
@@ -167,9 +170,10 @@ Notes:
 - The selected model must support image input; text-only models may reject the request at the provider layer.
 - Use exactly one of `model run --prompt <text>`, `--prompt-file <path>`, or `--prompt-stdin`. The file path must be relative to the current directory and remain inside it; symlinks and hardlinks are rejected. File and stdin input are read at invocation time as UTF-8 with a 1 MiB limit. Malformed UTF-8 files are rejected rather than silently replacing invalid bytes. Stdin is read only with `--prompt-stdin`; invalid UTF-8, read errors, and overflow fail before inference. Empty or whitespace-only prompts are rejected before any provider or Gateway call. File and stdin input keep prompt text out of process arguments and do not add it to command output or a chat transcript; the selected provider still receives the prompt.
 - Local `model run` exits non-zero for empty output or a failed/aborted response, even when partial text was received. These runs do not emit a successful JSON envelope.
-- `model run --gateway` also exits non-zero when the Gateway reports a failed, timed-out, or cancelled run, preserving its error detail instead of wrapping the reply in a successful JSON envelope.
+- When the Gateway runs `model run`, whether selected automatically or with `--gateway`, the CLI allows two minutes for startup. When the Gateway advertises model output progress and accepts the run, the CLI waits up to two minutes for the first output and another two minutes after each subsequent output. Only reported text or thinking output extends the wait, not heartbeats or tool activity. A model that does not stream output must finish within the idle window. Older Gateways keep the original two-minute limit. A CLI timeout does not cancel generation on the Gateway. A failed, timed-out, or cancelled run exits non-zero with the Gateway’s error detail.
 - When a completed response contains only reasoning and no final text, local `model run` reports that it returned reasoning but no text output, and notes when it stopped at the output token limit. Failed or aborted responses keep the generic no-text error with any provider error detail. Reasoning content is not printed as the answer.
 - Use `model run --gateway` to test Gateway routing or agent-runtime setup while keeping the model input raw. Use [`openclaw agent`](/cli/agent) or a chat surface for full agent context, tools, memory, and session transcript.
+- With `model run --gateway --model provider/model@profile`, the profile is a preference: another eligible account can answer if the preferred one fails. For an account health check, compare `requestedAuthProfileIdHash` with `authProfileIdHash` in the JSON receipt. A match confirms the requested account answered. A different hash identifies the backup; an absent answering hash means the account was not confirmed (for example, on an older Gateway). Failed account attempts on the answering model record their profile hash and reason in `attempts`. These hashes match the identifiers in the Gateway failover logs.
 - `--thinking adaptive` maps to the completion-runtime level `medium`; `--thinking max` maps to `max` for OpenAI models that support the native max effort, otherwise `xhigh`.
 - `model auth login`, `model auth logout`, and `model auth status` manage saved provider auth state.
 - An interrupt accepted during generation cancels the in-flight local request or Gateway call and stops waiting for it instead of letting the run finish, and publishes no output for the interrupted run.
@@ -202,7 +206,7 @@ Notes:
 - `image generate` and `image edit` accept positive numeric `W:H` aspect ratios, including `7:5` and `1.5:1`. Malformed values such as `16x9`, `16/9`, or `0:5` fail before a provider request or output file is created.
 - `--output-format png --background transparent` with `--model openai/gpt-image-1.5` gives transparent-background OpenAI PNG output; `--openai-background` is an OpenAI-specific alias for the same hint. Providers that do not declare background support report it as an ignored override (see `ignoredOverrides` in the [JSON envelope](#json-output)).
 - `--quality low|medium|high|auto` works for providers that support image-quality hints, including OpenAI. OpenAI also accepts `--openai-moderation low|auto`.
-- `image providers --json` lists which bundled image providers are discoverable, configured, selected, and which generation/edit capabilities each exposes.
+- `image providers --json` (and `video providers`, `music providers`) lists the providers in the order generation tries them: `selected` is the first one tried, `available` means generation would use it (configured as a media model, or ready with credentials), and each row shows its generation/edit capabilities.
 - `image generate --model <provider/model> --json` is the narrowest live smoke for image-generation changes:
 
   ```bash
@@ -220,6 +224,8 @@ Notes:
 - Use `--timeout-ms` for slow local vision models or cold Ollama starts.
 - For `image describe`, an explicit `--model` (must be an image-capable `<provider/model>`) runs first, then tries configured `agents.defaults.imageModel.fallbacks` if that call fails. Input-preparation errors (missing file, unsupported URL) fail before any fallback attempt, and the model must be image-capable in the model catalog or provider config.
 - For local Ollama vision models, pull the model first and set `OLLAMA_API_KEY` to any placeholder value, for example `ollama-local`. See [Ollama](/providers/ollama#vision-and-image-description).
+- Both `image describe --model` and a text-only agent’s `view_image` use the auth profiles from the entry matching the selected provider and model (`profile` and `preferredProfile`).
+- If you run Ollama vision on a separate server, `image describe --model` uses the matching media model entry’s `baseUrl` or, if unset, `tools.media.image.baseUrl`. If that endpoint differs from the provider’s chat endpoint and requires authentication, configure its own `headers`; OpenClaw does not forward the provider’s key.
 - For llmman vision models such as `llmman/gemma4:e4b`, configure the `llmman` provider with `input: ["text", "image"]` on the model entry and set `LLMMAN_API_KEY` to a placeholder such as `llmman-local`. See [llmman](/providers/llmman#vision-and-image-description).
 
 ## Audio
@@ -330,6 +336,10 @@ openclaw infer embedding providers --agent <id> --json
 `--model` takes `<provider/model>`. When you also pass `--provider`, it must match
 that prefix; model ids that contain a slash keep the provider prefix, for example
 `--model deepinfra/Qwen/Qwen3-Embedding-8B`.
+
+Without either flag, `embedding create` uses the selected agent's memory
+embedding provider and model. If memory search is disabled or keyword-only,
+`embedding create` uses the standalone default provider.
 
 Without `--json`, `embedding create` shows the provider and model, followed by
 each input, its dimension count, and a preview of the first eight vector values.

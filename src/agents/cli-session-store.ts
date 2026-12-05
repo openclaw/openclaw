@@ -12,7 +12,9 @@ import { prepareSessionTranscriptHydration } from "../config/sessions/session-tr
 import { formatErrorMessageForDisplay } from "../infra/error-diagnostics.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { isStoppedPartialMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { appendAgentRunFailure, hasCommittedCliFinalReply } from "./agent-run-result.js";
+import { forgetLiveCliForkRequester } from "./cli-fork-requester.js";
 import {
   applyCliSessionBindingResult,
   assertCliSessionBindingResultCommitAllowed,
@@ -156,15 +158,20 @@ export function buildCliSessionForkRunParams(
   );
   const expected =
     "expectedSession" in params ? params.expectedSession : params.sessionStore[sessionKey];
-  let claimed: SessionEntry | undefined;
+  let claimed: { entry: SessionEntry; storePath: string } | undefined;
   return {
     claimCliSessionFork: async () => {
       if (!expected || !getCliSessionForkSource(expected, params)) {
         return false;
       }
+      let selectedStorePath = storePath;
       const current = await readSessionEntryInWorker(
         { agentId, sessionKey, storePath, readConsistency: "latest" },
         assertCurrent,
+        undefined,
+        (selected) => {
+          selectedStorePath = selected.storePath;
+        },
       );
       if (
         claimed ||
@@ -174,7 +181,7 @@ export function buildCliSessionForkRunParams(
       ) {
         return false;
       }
-      claimed = current;
+      claimed = { entry: current, storePath: selectedStorePath };
       return true;
     },
     persistCliSessionForkSuccessor: async (successorCliSessionId: string) => {
@@ -187,11 +194,20 @@ export function buildCliSessionForkRunParams(
             binding.forkNextResume
               ? { ...binding, sessionId: successorCliSessionId, forkNextResume: undefined }
               : undefined,
-          claimed,
+          claimed.entry,
         ));
-      if (!persisted) {
+      if (!persisted || !claimed) {
         throw new Error("CLI session fork successor could not be persisted");
       }
+      forgetLiveCliForkRequester(
+        {
+          agentId,
+          sessionKey,
+          storePath: claimed.storePath,
+          sessionId: persisted.sessionId,
+        },
+        params.provider,
+      );
       onEntryPatched?.(persisted);
     },
   };
@@ -226,7 +242,13 @@ export async function persistCliCompactionCheckpoint(
         sessionKey: params.sessionKey,
         storePath: params.storePath,
       });
-      const [last] = await reader.readRecentActiveEvents(1);
+      const tail = await reader.readRecentActiveEvents(2);
+      const tip = tail.at(-1);
+      // Stop saves the streamed answer locally. Native compaction can cover its input alone.
+      const last =
+        isIndexedSessionEntry(tip) && tip.type === "message" && isStoppedPartialMessage(tip.message)
+          ? tail.at(-2)
+          : tip;
       if (isIndexedSessionEntry(last)) {
         compactionAnchor = { checkpointId, entryId: last.id };
       }

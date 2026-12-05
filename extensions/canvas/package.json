@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/canvas-plugin",
-  "version": "2026.11.12",
+  "version": "2026.12.2",
   "private": true,
   "description": "OpenClaw Canvas plugin",
   "type": "module",
@@ -8,7 +8,7 @@
     "@openclaw/plugin-sdk": "workspace:*"
   },
   "dependencies": {
-    "typebox": "1.4.3"
+    "typebox": "1.4.5"
   },
   "openclaw": {
     "extensions": [

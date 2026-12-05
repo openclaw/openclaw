@@ -124,6 +124,7 @@ run_missing_load_path_fixture() {
   [ "$1" != post-update ] || printf 'following-phase\\n'
 }
 update_candidate_for_install_mode() {
+  last_update_restart_route=""
   printf 'updater\\n'
   [ "$UNIT_CHANGE" = stale ] || cp -R "$UNIT_ROOT/candidate/package/." "$UNIT_ROOT/installed/"
   case "$UNIT_CHANGE" in

@@ -43,6 +43,7 @@ describe("pw-tools-core", () => {
     await expect(
       mod.clickViaPlaywright({
         cdpUrl: "http://127.0.0.1:18792",
+        cdpPolicy: {},
         targetId: "T1",
         ref: "1",
       }),

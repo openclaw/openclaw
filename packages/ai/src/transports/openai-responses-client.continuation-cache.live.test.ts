@@ -6,30 +6,17 @@ import { cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import { captureOpenAIResponses } from "./openai-responses-live-capture.test-support.js";
 
-// Live coverage for the idle-TTL default bump and the ready-entry
-// count/byte-budget cache (this PR's own changes) against the *real* native
-// api.openai.com endpoint -- the existing continuation unit/mocked tests can
-// only prove this module's own selection and eviction logic; they cannot
-// prove the real API still honors previous_response_id, or that the new
-// capacity/byte-bookkeeping wired around a commit doesn't silently break the
-// wire request, for a genuine native connection with no compat opt-in
-// (ClawSweeper P1 on #134550: "no redacted after-fix real transport trace
-// shows the 90-minute reuse behavior").
-//
+// Unit tests cover cache selection and count/byte eviction. Only the native
+// api.openai.com endpoint can confirm that a cached entry still continues the
+// prior response via previous_response_id, with no compat opt-in.
 const LIVE = process.env.OPENCLAW_LIVE_TEST === "1";
 const OPENAI_KEY = process.env.OPENAI_API_KEY ?? "";
 const describeLive = LIVE && OPENAI_KEY ? describe : describe.skip;
 const LIVE_MODEL_ID = process.env.OPENCLAW_LIVE_RESPONSES_MODEL || "gpt-5.6-luna";
 const LIVE_TIMEOUT_MS = 120_000;
-// Real wall-clock gap the second test waits between turns, comfortably past
-// the *former* 5-minute idle TTL this PR replaces -- a live run that only
-// sends turn 2 immediately (like the first test above) can't tell "the cache
-// survived because the new 90-minute TTL actually matters" apart from "the
-// cache would have survived under the old 5-minute TTL too" (ClawSweeper P2
-// on #134550: "does not show the proposed post-five-minute... improvement").
-// Real setTimeout, not fake timers: this exercises the real in-memory idle
-// eviction timer against real elapsed time, which fake timers can't stand in
-// for over a genuine network round trip.
+// An immediate follow-up would pass under both the former 5-minute TTL and the
+// 90-minute default. Wait long enough between real requests for a five-minute
+// eviction timer to have fired.
 const PAST_FORMER_TTL_DELAY_MS = 6 * 60 * 1000;
 const DELAYED_TIMEOUT_MS = PAST_FORMER_TTL_DELAY_MS + LIVE_TIMEOUT_MS;
 

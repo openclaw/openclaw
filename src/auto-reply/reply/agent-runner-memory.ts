@@ -63,7 +63,7 @@ import { buildRunEntrySelection } from "./agent-runner-run-params.js";
 import {
   buildEmbeddedRunExecutionParams,
   buildModelResolveContext,
-  resolveRunThinkingLevelForFallbackCandidate,
+  resolveRunThinkingForFallbackCandidate,
 } from "./agent-runner-utils.js";
 import {
   resolveCompactionCompletionNotice,
@@ -745,7 +745,8 @@ export async function runMemoryFlushIfNeeded(
       runCandidate: async (provider, model, runOptions) => {
         stallGuard?.setModel(provider, model);
         const sessionRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
-        const candidateThinkLevel = resolveRunThinkingLevelForFallbackCandidate({
+        const candidateThinking = resolveRunThinkingForFallbackCandidate({
+          sessionThinkLevel: entry?.thinkingLevel,
           cfg: params.cfg,
           provider,
           modelId: model,
@@ -759,7 +760,8 @@ export async function runMemoryFlushIfNeeded(
         const runBaseParams = await buildEmbeddedRunExecutionParams({
           run: {
             ...maintenanceRun,
-            thinkLevel: candidateThinkLevel,
+            thinkLevel: candidateThinking.level,
+            thinkingExplicit: candidateThinking.thinkingExplicit,
           },
           sessionCtx: {},
           hasRepliedRef: undefined,
@@ -862,4 +864,3 @@ export async function runMemoryFlushIfNeeded(
     preparedAttempt.release();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

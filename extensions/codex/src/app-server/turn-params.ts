@@ -155,14 +155,6 @@ export async function buildTurnStartParams(
       value: JSON.stringify({ sender: currentSender }),
     };
   }
-  if (params.permissionChange?.notice) {
-    // Application context is a developer message in Codex 0.151.0 and also
-    // reaches native-preserved threads without overriding their turn settings.
-    additionalContext.openclaw_permission_change = {
-      kind: "application",
-      value: params.permissionChange.notice,
-    };
-  }
   const cyberAccessProgram = resolveCodexCyberAccessProgram(params);
   return {
     threadId: options.threadId,

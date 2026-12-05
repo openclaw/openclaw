@@ -492,7 +492,8 @@ suite.define(() => {
       .first()
       .boundingBox();
     expect(titleBox).not.toBeNull();
-    expect(titleBox!.x - (toolbarBox!.x + toolbarBox!.width)).toBeGreaterThanOrEqual(8);
+    // The session title continues the titlebar row instead of floating away from it.
+    expect(titleBox!.x - (toolbarBox!.x + toolbarBox!.width)).toBeCloseTo(8, 0);
     const titlebarControls = toolbar.locator("button:visible");
     const centerlines = await titlebarControls.evaluateAll((buttons) =>
       buttons.map((button) => {
@@ -737,7 +738,7 @@ suite.define(() => {
     await trigger.click();
     const inbox = navigation.locator(".sidebar-issues-button");
     await inbox.click();
-    const attentionDialog = page.getByRole("dialog", { name: "Inbox" });
+    const attentionDialog = page.getByRole("dialog", { name: "Notifications" });
     await attentionDialog.waitFor();
     await attr(attentionDialog, "aria-modal", "true");
     const attentionControls = attentionDialog.locator("button, a[href], summary");

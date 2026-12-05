@@ -349,7 +349,11 @@ describe("chat pane composer controls", () => {
     flush();
 
     const trigger = container.querySelector<HTMLElement>("[data-chat-model-select]");
-    expect(trigger?.textContent).toContain("GPT-5.6 Sol");
+    // Beside the OpenAI mark the visible name drops "GPT"; the accessible name stays full.
+    expect(trigger?.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
+    expect(trigger?.querySelector(".chat-controls__inline-select-label")?.textContent?.trim()).toBe(
+      "5.6 Sol",
+    );
     expect(trigger?.getAttribute("aria-label")).toBe("Chat model: GPT-5.6 Sol");
     expect(trigger?.dataset.chatModelLocked).toBe("true");
     expect(state.request).not.toHaveBeenCalled();
@@ -911,5 +915,33 @@ it.each(["read-only", "guarded", "workspace", "full"] as const)(
       mode: "full",
       participant: false,
     });
+  },
+);
+
+it.each([
+  { runtime: "codex", hasActiveRun: true, appliesNextTurn: true },
+  { runtime: "claude-cli", hasActiveRun: true, appliesNextTurn: true },
+  { runtime: "codex", hasActiveRun: false, appliesNextTurn: false },
+  { runtime: "openclaw", hasActiveRun: true, appliesNextTurn: false },
+])(
+  "notes the next turn only while a $runtime run that keeps its mode is active ($hasActiveRun)",
+  ({ runtime, hasActiveRun, appliesNextTurn }) => {
+    const key = "agent:main:next-turn-permission";
+    const state = makeChatHost({
+      sessionKey: key,
+      chatModelSwitchPromises: {},
+      sessionsResult: {
+        ...createSessionsListResult(),
+        sessions: [
+          {
+            key,
+            kind: "direct",
+            hasActiveRun,
+            agentRuntime: { id: runtime, source: "model" },
+          },
+        ],
+      },
+    }) as unknown as ChatPageHost;
+    expect(renderControls(state).permissionPicker.appliesNextTurn).toBe(appliesNextTurn);
   },
 );

@@ -40,7 +40,7 @@ const enPluginManagement = {
     clawhub: {
       details: "Details",
       manage: "Manage",
-      connect: "Connect",
+      signIn: "Sign in",
       checking: "Checking installation",
       readyToInstall: "Ready to install",
       installing: "Installing",
@@ -50,7 +50,6 @@ const enPluginManagement = {
       connectionFailed: "Connection failed",
       reopenAuthorization: "Reopen authorization",
       statusUnavailable: "Status unavailable",
-      signInNeeded: "Installed · Sign in needed",
       connecting: "Waiting for authorization",
       connected: "Connected",
       disabled: "Disabled",
@@ -160,6 +159,8 @@ const enPluginManagement = {
         "Activating a plugin can start background services, including screen capture or mail watchers, and replace your active memory provider. Review its settings first if needed. The prompt will open as an unsent draft.",
       enableContinue: "Enable and continue",
       installContinue: "Install and continue",
+      lookupFailed:
+        "Couldn’t load the published example. Reopen the example in ClawHub to try again.",
     },
     compatibilityDeprecatedDated:
       "Uses older OpenClaw APIs. Migration date: {date}. Check for a plugin update.",
@@ -271,10 +272,9 @@ const enPluginManagement = {
       unresolved:
         "This reference is currently unresolved. The configured source must provide the secret before the plugin can use it.",
       invalidStored:
-        "This credential has an invalid stored value. Replace it or edit its reference.",
+        "OpenClaw can’t use the saved value. Enter a new value or use a secret reference.",
       stale: "Configuration changed. Reload this reference before editing it.",
-      saveFailed:
-        "The credential could not be saved. Your draft is still available; try saving again.",
+      saveFailed: "OpenClaw couldn’t confirm the save. Your draft is still here.",
     },
     detailCapabilities: "Capabilities",
     detailExtensions: "Extensions",
@@ -385,8 +385,10 @@ const enPluginManagement = {
       requestFailed: "Sign-in did not finish. Try signing in again.",
       sessionExpired: "This sign-in session expired. Try signing in again.",
     },
-    schemaUnavailable: "Plugin settings schema is unavailable.",
-    pluginNotFound: "This installed plugin could not be found.",
+    schemaUnavailable:
+      "OpenClaw can’t show advanced plugin settings because it doesn’t know which fields to display.",
+    pluginNotFound:
+      "OpenClaw couldn’t find this plugin. Check the installed list in Settings → Plugins.",
     promptContextAccess: "Modify prompts",
     promptContextAccessDescription:
       "Allows this plugin to add or change the context and instructions sent to the model, which can influence its responses. Only allow this for plugins you trust.",
@@ -460,7 +462,7 @@ const enPluginManagement = {
     },
     installed: en.pluginsPage.installed,
     pluginSettings: "Plugin settings",
-    setupRequiredNotice: "Additional configuration required before this plugin can be enabled.",
+    setupRequiredNotice: "Fill in the plugin’s required settings before turning it on.",
     viewAllInstalledPlugins: "View all",
     tryAgain: "Try again",
     loading: "Loading plugins…",
@@ -485,6 +487,8 @@ const enPluginManagement = {
     optionalCapability: "Optional OpenClaw capability.",
     enabled: "Enabled",
     disabled: "Disabled",
+    enabling: "Enabling",
+    disabling: "Disabling",
     needsAttention: "Needs attention",
     needsSetup: "Needs setup",
     included: "Included",

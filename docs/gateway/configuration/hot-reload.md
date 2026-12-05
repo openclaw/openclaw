@@ -211,6 +211,11 @@ superseding an earlier publication does not itself require a Gateway restart.
 Auth-profile edits refresh credential facts without replacing unchanged plugin
 instances.
 
+Every hot reload recomputes which plugins the Gateway startup plan loads for the
+new config. When that set changes, for example after selecting a web search
+provider whose plugin was enabled but not loaded, the reload replaces plugins and
+the next agent turn uses the new provider without a restart.
+
 Configuration edits apply to the next turn. A session event that has started
 (a hook, model request, or delivery may have performed work), including a
 subagent turn or a scheduled run, finishes under the configuration it started
@@ -455,6 +460,8 @@ TLS certificate renewal watches the files at the running Gateway's accepted
 certificate, key, and CA paths. Valid replacement material updates existing and
 future HTTPS listeners, discovery, and pairing fingerprints without interrupting
 connections. Incomplete or invalid replacements keep the previous material serving.
+If the replacement server certificate is not valid yet, the Gateway keeps serving
+the current certificate and rechecks the files when the new certificate becomes valid.
 Reload mode `off` pauses renewal; re-enabling checks changes made while paused.
 TLS configuration and path changes still require a Gateway restart. Remote
 certificate pins remain operator-controlled; see [Gateway TLS](/gateway/config-gateway#gateway-tls).

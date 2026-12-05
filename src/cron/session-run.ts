@@ -266,7 +266,7 @@ export async function runCronSessionTurn(
             assertCurrent,
           });
           assertCurrent();
-          const { commandBody } = await buildCronCommandBody({
+          const { commandBody } = buildCronCommandBody({
             job,
             cfg,
             message,
@@ -324,6 +324,7 @@ export async function runCronSessionTurn(
           ? (candidate) =>
               finalizeCronPromptForResolvedTools({
                 ...candidate,
+                execution: "conversation",
                 deliveryRequested: delivery.deliveryRequested,
                 resolvedDelivery: delivery.resolvedDelivery,
                 sourceDelivery: delivery.sourceDelivery,

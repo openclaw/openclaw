@@ -91,6 +91,8 @@ export async function exerciseTuiCommandSurface(
       await waitForRows((rows) => rowsInclude(rows, "PTY_RESPONSE: picker selection proof"));
       return;
     }
+    await fixture.run.write("/btw picker focus proof\r", { delay: false });
+    await waitForRows((rows) => rowsInclude(rows, "PTY_SIDE_OK"));
     const initialHistoryLoads = await countHistoryLoads(fixture.logPath);
     await fixture.run.write("/settings\r", { delay: false });
     await waitForRows(
@@ -108,6 +110,9 @@ export async function exerciseTuiCommandSurface(
       signal,
     );
     expect(await countHistoryLoads(fixture.logPath)).toBe(initialHistoryLoads + 1);
+    await fixture.run.write("\x1b", { delay: false });
+    const chat = await waitForRows((rows) => !rowsInclude(rows, "Show thinking"));
+    expect(chat.join("\n")).toContain("PTY_SIDE_OK");
   } finally {
     await fixture.cleanup();
   }
