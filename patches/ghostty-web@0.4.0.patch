@@ -1,5 +1,5 @@
 diff --git a/dist/ghostty-web.js b/dist/ghostty-web.js
-index a4ca427b95288e70c782ce303013cd644893dcec..6b29e4ecfe2aa3100612df24e53a982d8d24900a 100644
+index a4ca427b95288e70c782ce303013cd644893dcec..a2d1f7da3ffcb4333648f08b00ad8acdad9d65fa 100644
 --- a/dist/ghostty-web.js
 +++ b/dist/ghostty-web.js
 @@ -1036,20 +1036,15 @@ class v {
@@ -56,7 +56,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..6b29e4ecfe2aa3100612df24e53a982d
    }
    /**
     * Check if a position is within a link's range
-@@ -1258,12 +1239,24 @@ const n = class r {
+@@ -1258,12 +1239,30 @@ const n = class r {
     * Provide all regex-detected URLs on the given row
     */
    provideLinks(A, B) {
@@ -74,17 +74,23 @@ index a4ca427b95288e70c782ce303013cd644893dcec..6b29e4ecfe2aa3100612df24e53a982d
 +    let top = A, bottom = A;
 +    for (; top > 0 && A - top < r.MAX_JOINED_ROWS && this.continuesOnNextRow(top - 1); ) top--;
 +    for (; bottom - A < r.MAX_JOINED_ROWS && this.continuesOnNextRow(bottom); ) bottom++;
++    // Build the text cell by cell and map every UTF-16 code unit back to its cell, so a
++    // wide or astral character earlier on a row cannot shift match positions.
 +    let C = "";
 +    const cells = [];
 +    for (let y = top; y <= bottom; y++) {
-+      const row = E.getLine(y), text = this.lineToText(row), end = y < bottom ? this.joinedRowEnd(y) : text.length;
-+      for (let x = 0; x < end; x++)
-+        C += text[x], cells.push({ x, y });
++      const row = E.getLine(y), end = y < bottom ? this.joinedRowEnd(y) : row.length;
++      for (let x = 0; x < end; x++) {
++        const cell = row.getCell(x), cp = cell ? cell.getCodepoint() : 0, ch = cp === 0 || cp < 32 ? " " : String.fromCodePoint(cp);
++        C += ch;
++        for (let u = 0; u < ch.length; u++)
++          cells.push({ x, y });
++      }
 +    }
      r.URL_REGEX.lastIndex = 0;
      let I = r.URL_REGEX.exec(C);
      for (; I !== null; ) {
-@@ -1271,19 +1264,54 @@ const n = class r {
+@@ -1271,19 +1270,54 @@ const n = class r {
        const i = I.index;
        let w = I.index + D.length - 1;
        const s = D.replace(r.TRAILING_PUNCTUATION, "");
@@ -144,7 +150,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..6b29e4ecfe2aa3100612df24e53a982d
    /**
     * Convert a buffer line to plain text string
     */
-@@ -1305,6 +1333,9 @@ const n = class r {
+@@ -1305,6 +1339,9 @@ const n = class r {
  };
  n.URL_REGEX = /(?:https?:\/\/|mailto:|ftp:\/\/|ssh:\/\/|git:\/\/|tel:|magnet:|gemini:\/\/|gopher:\/\/|news:)[\w\-.~:\/?#@!$&*+,;=%]+/gi;
  n.TRAILING_PUNCTUATION = /[.,;!?)\]]+$/;
@@ -154,7 +160,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..6b29e4ecfe2aa3100612df24e53a982d
  let _ = n;
  const f = {
    foreground: "#d4d4d4",
-@@ -1900,6 +1931,9 @@ const L = class Y {
+@@ -1900,6 +1937,9 @@ const L = class Y {
     * Cleanup resources
     */
    dispose() {
@@ -164,7 +170,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..6b29e4ecfe2aa3100612df24e53a982d
      this.selectionChangedEmitter.dispose(), this.stopAutoScroll(), this.boundMouseUpHandler && (document.removeEventListener("mouseup", this.boundMouseUpHandler), this.boundMouseUpHandler = null), this.boundDocumentMouseMoveHandler && (document.removeEventListener("mousemove", this.boundDocumentMouseMoveHandler), this.boundDocumentMouseMoveHandler = null), this.boundContextMenuHandler && (this.renderer.getCanvas().removeEventListener("contextmenu", this.boundContextMenuHandler), this.boundContextMenuHandler = null), this.boundClickHandler && (document.removeEventListener("click", this.boundClickHandler), this.boundClickHandler = null);
    }
    // ==========================================================================
-@@ -1940,9 +1974,9 @@ const L = class Y {
+@@ -1940,9 +1980,9 @@ const L = class Y {
            this.selectionEnd = { col: i.col, absoluteRow: w }, this.requestRender();
          }
        }
@@ -176,7 +182,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..6b29e4ecfe2aa3100612df24e53a982d
        if (this.isSelecting) {
          this.isSelecting = !1, this.stopAutoScroll();
          const g = this.getSelection();
-@@ -2070,21 +2104,25 @@ const L = class Y {
+@@ -2070,21 +2110,25 @@ const L = class Y {
     * Copy text to clipboard
     */
    async copyToClipboard(A) {
@@ -211,7 +217,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..6b29e4ecfe2aa3100612df24e53a982d
    }
    /**
     * Request a render update (triggers selection overlay redraw)
-@@ -2206,6 +2244,7 @@ class IA {
+@@ -2206,6 +2250,7 @@ class IA {
        allowTransparency: A.allowTransparency ?? !1,
        convertEol: A.convertEol ?? !1,
        disableStdin: A.disableStdin ?? !1,

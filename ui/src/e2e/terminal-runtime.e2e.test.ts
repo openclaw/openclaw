@@ -326,6 +326,11 @@ suite.define(() => {
         const nextLine = "https://next.example/line";
         // Separate OSC 8 links on adjacent rows, short ones and one that fills its row exactly.
         const fullRow = `https://full.example/${"f".repeat(cols - 21)}`;
+        // A wide emoji (one UTF-16 surrogate pair, two cells) before URLs: one ending exactly at
+        // the row edge with the next word soft-wrapped, and one that soft-wraps itself.
+        const edgeUrl = `https://edge.example/${"e".repeat(cols - 3 - 21)}`;
+        const emojiWide = `https://emoji.example/${"w".repeat(cols * 2)}`;
+        const emojiWideRows = Math.ceil((3 + emojiWide.length) / cols);
         const output = [
           "$ sign-in",
           signInText,
@@ -337,9 +342,12 @@ suite.define(() => {
           osc8(second, second),
           osc8(fullRow, fullRow),
           osc8(nextLine, nextLine),
+          `\u{1F600} ${edgeUrl} more`,
+          `\u{1F600} ${emojiWide}`,
           "$ ",
         ].join("\r\n");
         expect(fullRow).toHaveLength(cols);
+        expect(3 + edgeUrl.length).toBe(cols);
         await gateway.emitGatewayEvent("terminal.data", {
           sessionId: "wrap-terminal",
           seq: output.length,
@@ -393,6 +401,12 @@ suite.define(() => {
         expect(await ctrlClick(3, linkedRows + 1)).toEqual([second]);
         expect(await ctrlClick(3, linkedRows + 2)).toEqual([fullRow]);
         expect(await ctrlClick(3, linkedRows + 3)).toEqual([nextLine]);
+        // After a wide emoji, links keep their cell boundaries across the soft wrap.
+        const emojiRow = linkedRows + 4;
+        expect(await ctrlClick(cols - 2, emojiRow)).toEqual([edgeUrl]);
+        expect(await ctrlClick(6, emojiRow)).toEqual([edgeUrl]);
+        expect(await ctrlClick(6, emojiRow + 2)).toEqual([emojiWide]);
+        expect(await ctrlClick(3, emojiRow + 2 + emojiWideRows - 1)).toEqual([emojiWide]);
       },
     );
   });
