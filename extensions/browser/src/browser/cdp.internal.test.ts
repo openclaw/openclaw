@@ -69,7 +69,7 @@ it("rejects a capture with no image data", async () => {
 it("rejects a target creation reply without an id", async () => {
   const server = await startMockWsServer({ "Target.createTarget": cdpResult() });
   await expect(
-    createTargetViaCdp({ cdpUrl: server.wsUrl, url: "https://example.com" }),
+    createTargetViaCdp({ cdpUrl: server.wsUrl, url: "https://example.com", cdpPolicy: {} }),
   ).rejects.toThrow("Target.createTarget returned no targetId");
 });
 

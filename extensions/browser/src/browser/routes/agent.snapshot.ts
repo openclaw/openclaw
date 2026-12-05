@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/media-runtime";
 import { resolveBrowserNavigationTimeoutMs } from "../act-policy.js";
 import type { CdpDocumentIdentities } from "../cdp-page-session.js";
+import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
 import {
   captureScreenshot,
   getDocumentIdentitiesViaCdp,
@@ -133,7 +134,7 @@ export function registerBrowserAgentSnapshotRoutes(
       res,
       ctx,
       targetId,
-      run: async ({ profileCtx, tab, cdpUrl, signal, assertCurrent }) => {
+      run: async ({ profileCtx, tab, cdpUrl, cdpPolicy, signal, assertCurrent }) => {
         await snapshotTarget.assertTabNotCrashed(ctx, profileCtx.profile.name, tab, signal);
         if (getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
           const ssrfPolicyOpts = browserNavigationPolicyForProfile(ctx, profileCtx);
@@ -161,6 +162,7 @@ export function registerBrowserAgentSnapshotRoutes(
         try {
           const result = await pw.navigateViaPlaywright({
             cdpUrl,
+            cdpPolicy,
             targetId: tab.targetId,
             url,
             timeoutMs,
@@ -205,9 +207,10 @@ export function registerBrowserAgentSnapshotRoutes(
       targetId,
       feature: "pdf",
       enforceCurrentUrlAllowed: true,
-      run: async ({ cdpUrl, tab, pw }) => {
+      run: async ({ cdpUrl, cdpPolicy, tab, pw }) => {
         const pdf = await pw.pdfViaPlaywright({
           cdpUrl,
+          cdpPolicy,
           targetId: tab.targetId,
         });
         const pdfPath = await saveBrowserMedia(
@@ -254,7 +257,7 @@ export function registerBrowserAgentSnapshotRoutes(
       targetId,
       preserveWarmup: toBoolean(req.query.operatorInput) === false,
       enforceCurrentUrlAllowed: true,
-      run: async ({ profileCtx, tab, cdpUrl, signal }) => {
+      run: async ({ profileCtx, tab, cdpUrl, cdpPolicy, signal }) => {
         await snapshotTarget.assertTabNotCrashed(ctx, profileCtx.profile.name, tab, signal);
         const jsonScreenshot = (image: Awaited<ReturnType<typeof saveBrowserScreenshot>>) => {
           const { imagePath, imageType: _imageType, ...details } = image;
@@ -324,6 +327,7 @@ export function registerBrowserAgentSnapshotRoutes(
             labels && !ref
               ? await pw.snapshotRoleViaPlaywright({
                   cdpUrl,
+                  cdpPolicy,
                   targetId: tab.targetId,
                   ...browserNavigationPolicyForProfile(ctx, profileCtx),
                   timeoutMs,
@@ -333,6 +337,7 @@ export function registerBrowserAgentSnapshotRoutes(
           const screenshotOptions: Parameters<typeof pw.takeScreenshotViaPlaywright>[0] = {
             ...(typeof body.selectMenuId === "string" && { selectMenuId: body.selectMenuId }),
             cdpUrl,
+            cdpPolicy,
             targetId: tab.targetId,
             ref,
             element,
@@ -486,6 +491,7 @@ export function registerBrowserAgentSnapshotRoutes(
           }
           const playwrightTarget = {
             cdpUrl: profileCtx.profile.cdpUrl,
+            cdpPolicy: resolveCdpControlPolicy(profileCtx.profile, ctx.state().resolved.ssrfPolicy),
             targetId: tab.targetId,
           };
           const readPlaywrightDocumentIdentities = pwModule?.getDocumentIdentitiesViaPlaywright;
