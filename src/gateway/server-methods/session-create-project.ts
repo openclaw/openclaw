@@ -7,6 +7,7 @@ import {
   type ErrorShape,
   type SessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { namesRemoteDefaultBranch } from "../../agents/worktrees/base-ref.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -445,10 +446,21 @@ export async function prepareSessionWorkspaceForRun(params: {
       // saved before project sessions stopped binding directly to the shared clone.
       pending ??= { titleSource: "" };
       let acceptedBase: { baseRef?: string; baseCommit: string } | undefined;
-      if (!pending.baseCommit && !pending.baseRef && project?.source === "cloned") {
+      // A base naming origin's default branch takes the same credentialed refresh as no base.
+      if (
+        !pending.baseCommit &&
+        project?.source === "cloned" &&
+        (!pending.baseRef ||
+          (await namesRemoteDefaultBranch(
+            directory,
+            pending.baseRef,
+            signal,
+            assertProjectCurrent,
+          )))
+      ) {
         acceptedBase = await prepareProjectCloneDefaultBase(project, cloneOptions);
       }
-      if (pending.baseRef && !pending.baseCommit) {
+      if (pending.baseRef && !pending.baseCommit && !acceptedBase) {
         let resolved = await resolveSessionWorktreeBase(directory, pending.baseRef, signal);
         if (
           !resolved.ok &&

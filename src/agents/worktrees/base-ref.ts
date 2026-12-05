@@ -92,11 +92,17 @@ export async function resolveWorktreeCreationBase(
       warning: undefined,
     };
   }
-  if (!params.baseRef) {
-    // Only the default-branch base fetches; pinned commits and explicit refs resolve locally.
+  // An explicit ref naming origin's default branch takes the default path, which fetches
+  // its current tip; other explicit refs and pinned commits resolve locally.
+  const baseRef =
+    params.baseRef &&
+    !(await namesRemoteDefaultBranch(repoRoot, params.baseRef, params.signal, params.commitGuard))
+      ? params.baseRef
+      : undefined;
+  if (!baseRef) {
     params.onProgress?.("base");
   }
-  return params.prepareBase && !params.baseRef
+  return params.prepareBase && !baseRef
     ? await params.prepareBase({
         signal: params.signal,
         assertCurrent: params.commitGuard,
@@ -105,11 +111,38 @@ export async function resolveWorktreeCreationBase(
       })
     : await resolveWorktreeBase(
         repoRoot,
-        params.baseRef,
+        baseRef,
         params.signal,
         params.commitGuard,
         "fast-forward",
       );
+}
+
+/** Whether a ref spells origin's default branch, as recorded by `refs/remotes/origin/HEAD`. */
+export async function namesRemoteDefaultBranch(
+  repoRoot: string,
+  baseRef: string,
+  signal?: AbortSignal,
+  assertCurrent?: () => void,
+): Promise<boolean> {
+  const head = await runGit(repoRoot, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], {
+    signal,
+    beforeRun: assertCurrent,
+  });
+  signal?.throwIfAborted();
+  // No `origin/HEAD` means no known default; an interrupted lookup still fails.
+  const branch =
+    head.termination === "exit" && head.code !== 0
+      ? undefined
+      : requireGitCommandOutput("git symbolic-ref", head)
+          .trim()
+          .replace(/^refs\/remotes\/origin\//u, "");
+  return Boolean(
+    branch &&
+    [branch, `origin/${branch}`, `refs/heads/${branch}`, `refs/remotes/origin/${branch}`].includes(
+      baseRef,
+    ),
+  );
 }
 
 export async function resolveWorktreeBase(
@@ -120,7 +153,7 @@ export async function resolveWorktreeBase(
   localDefault: "preserve" | "fast-forward" = "preserve",
   idleIoPriority?: boolean,
 ): Promise<ResolvedWorktreeBase> {
-  if (baseRef) {
+  if (baseRef && !(await namesRemoteDefaultBranch(repoRoot, baseRef, signal, assertCurrent))) {
     const verified = await runGit(
       repoRoot,
       [
