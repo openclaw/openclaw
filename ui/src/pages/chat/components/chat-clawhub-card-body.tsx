@@ -379,7 +379,21 @@ export function ChatClawHubCardBody(
   };
   const interactiveAuth = () => {
     const current = authState();
-    return current.phase === "step" && !(current.step.type === "note" && current.step.externalUrl);
+    if (current.phase !== "step") {
+      return false;
+    }
+    const { step } = current;
+    if (step.type === "note") {
+      return !step.externalUrl;
+    }
+    // A callback-only handoff needs no dialog over the card's link. Keep codes and refusals visible.
+    return !(
+      step.type === "progress" &&
+      step.executor === "gateway" &&
+      !step.deviceCode &&
+      !step.reason &&
+      authorizationUrl()
+    );
   };
   const connect = () => {
     const server = card()?.inspection?.mcpAuth?.find((entry) => entry.state !== "authorized");
@@ -671,29 +685,15 @@ export function ChatClawHubCardBody(
                   <span>{t("chat.clawhub.details")}</span>
                 </button>
               </Show>
-              <Show when={authorizing() && authorizationUrl()}>
-                {(url) => (
-                  <a
-                    class="btn chat-clawhub-card__reopen chat-clawhub-card__secondary"
-                    title={t("chat.clawhub.reopenAuthorization")}
-                    aria-label={t("chat.clawhub.reopenAuthorization")}
-                    href={url()}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <Icon name="externalLink" />
-                    <span>{t("chat.clawhub.reopenAuthorization")}</span>
-                  </a>
-                )}
-              </Show>
               <Loading>
                 <Show when={primaryLabel()}>
                   {(label) => (
                     <button
                       type="button"
                       class={[
-                        "btn primary",
+                        "btn",
                         {
+                          primary: !authorizationUrl(),
                           "chat-clawhub-card__install":
                             !installing() &&
                             !installProgress()?.failure &&
@@ -718,6 +718,19 @@ export function ChatClawHubCardBody(
                   )}
                 </Show>
               </Loading>
+              <Show when={authorizationUrl()}>
+                {(url) => (
+                  <a
+                    class="btn primary chat-clawhub-card__reopen"
+                    data-link-reader-external
+                    href={url()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {t("chat.clawhub.reopenAuthorization")}
+                  </a>
+                )}
+              </Show>
             </div>
           </ChatClawHubCardRow>
         )}
