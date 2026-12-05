@@ -167,7 +167,7 @@ const enNewSessionSetup = {
       "This session’s device setup was interrupted. Check recent sessions before starting this task again.",
     catalogUnavailable: "Couldn’t use this device or workspace. Refresh and try again.",
     placementNotReady: "The selected runner isn't ready yet. Try again in a moment.",
-    nodeUnavailable: "The selected device is unavailable. Pick another place.",
+    nodeUnavailable: "Device unavailable. Choose where to start.",
     terminalCapabilityOverridesUnsupported:
       "You can’t start in a terminal with custom tool settings. Select Reset to clear them.",
     checkout: "Checkout",
