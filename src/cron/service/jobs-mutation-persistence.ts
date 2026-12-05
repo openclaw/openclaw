@@ -99,6 +99,8 @@ export async function persistUpdatedJob(params: {
       }
       if (scheduleChanged) {
         const patch = params.jobMutation.kind === "update" ? params.jobMutation.patch : undefined;
+        const oldSource = previousJob.operatorSource?.source;
+        const newSource = nextJob.operatorSource?.source;
         const intervalOnly =
           previousJob.trigger?.once &&
           previousJob.schedule.kind === "every" &&
@@ -107,9 +109,20 @@ export async function persistUpdatedJob(params: {
           patch.schedule.anchorMs === undefined &&
           patch.state === undefined &&
           previousJob.state.runningScheduleChangeId === undefined &&
-          // Editors resend unchanged fields. Compare stored definitions with the interval edit removed.
-          resolveCronJobConfigRevision({ ...nextJob, schedule: previousJob.schedule }) ===
-            previousRevision;
+          // A browser save can attach the first source or reseal the same device for the new schedule.
+          // A replacement or removed source still belongs to the newer edit.
+          (!oldSource ||
+            isDeepStrictEqual(
+              oldSource,
+              newSource?.kind === "gateway"
+                ? { ...newSource, sourceRunId: oldSource.sourceRunId }
+                : newSource,
+            )) &&
+          resolveCronJobConfigRevision({
+            ...nextJob,
+            schedule: previousJob.schedule,
+            operatorSource: previousJob.operatorSource,
+          }) === previousRevision;
         noteActiveCronJobScheduleMutation(
           nextJob.id,
           intervalOnly
