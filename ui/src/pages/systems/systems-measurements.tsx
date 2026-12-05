@@ -55,7 +55,7 @@ const byteValue = (value: number | undefined) => (value === undefined ? "—" : 
 function VolumeSummary(props: { disks: readonly Volume[] }) {
   return (
     <div class="systems-volume-summary">
-      <span>{t("systems.disk")}</span>
+      <span class="sparkline-tile__label">{t("systems.disk")}</span>
       <ul>
         <Repeat count={3}>
           {(index) => (
@@ -63,7 +63,9 @@ function VolumeSummary(props: { disks: readonly Volume[] }) {
               <Show when={props.disks[index]}>
                 {(disk) => (
                   <>
-                    <span title={disk().path}>{disk().path}</span>
+                    <span class="text-ellipsis" title={disk().path}>
+                      {disk().path}
+                    </span>
                     <span>
                       {byteValue(disk().availableBytes)} / {byteValue(disk().totalBytes)}
                     </span>
@@ -123,7 +125,7 @@ export function SystemMeasurements(props: {
       <button
         ref={setStripButton}
         type="button"
-        class="systems-strip__toggle"
+        class="systems-strip__toggle systems-small-icon systems-focus"
         aria-expanded="true"
         aria-label={t("systems.collapseStats")}
         title={t("systems.collapseStats")}
@@ -136,7 +138,7 @@ export function SystemMeasurements(props: {
     <button
       ref={setStripButton}
       type="button"
-      class="systems-strip-line"
+      class="systems-strip-line systems-focus"
       aria-expanded="false"
       title={t("systems.expandStats")}
       onClick={(event) => setCollapsed(false, event)}
@@ -146,10 +148,6 @@ export function SystemMeasurements(props: {
       <Icon name="chevronDown" />
     </button>
   );
-  const hasMultipleDisks = () => {
-    const disks = stats()?.disks;
-    return disks !== undefined && disks.length !== 1;
-  };
   const noTelemetry = () =>
     (gatewayHost()
       ? controller().state.inventory?.errors.systemInfo
@@ -159,7 +157,7 @@ export function SystemMeasurements(props: {
     (controller().telemetryLoading(row()) ? t("common.loading") : t("systems.noTelemetry"));
   const Disk = (diskProps: { path?: string; totalBytes?: number }) => (
     <openclaw-sparkline
-      class="gateway-vital systems-vital systems-vital--disk"
+      class="gateway-vital gateway-vital--disk systems-vital systems-vital--disk"
       title={diskProps.path}
       prop:label={diskProps.path ? `${t("systems.disk")} ${diskProps.path}` : t("systems.disk")}
       prop:sub={diskProps.totalBytes === undefined ? "" : `/ ${bytes(diskProps.totalBytes!)}`}
@@ -224,12 +222,7 @@ export function SystemMeasurements(props: {
               </div>
             ) : (
               <div class="systems-metrics" data-stale={String(lastKnown())}>
-                <div
-                  class={[
-                    "systems-vitals",
-                    { "systems-vitals--volumes": !props.summary && hasMultipleDisks() },
-                  ]}
-                >
+                <div class="systems-vitals">
                   <openclaw-sparkline
                     class="gateway-vital systems-vital systems-vital--load"
                     prop:label={t("systems.load")}
@@ -265,7 +258,7 @@ export function SystemMeasurements(props: {
                 <div class="systems-metrics-caption">
                   {props.summary ? (
                     <button
-                      class="systems-summary-link systems-volumes-link"
+                      class="systems-summary-link systems-volumes-link systems-focus"
                       onClick={() => props.onDetails?.()}
                     >
                       {volumes().length > 3

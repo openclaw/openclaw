@@ -180,7 +180,7 @@ function SystemsDetails(props: { controller: Systems; row?: SystemsInventoryRow 
       <header>
         <h2>{t("systems.details")}</h2>
         <button
-          class="systems-icon-button"
+          class="systems-icon-button systems-focus"
           aria-label={t("systems.closeDetails")}
           onClick={() =>
             controller().updatePresentation({ showDetails: !controller().state.showDetails })
@@ -235,7 +235,7 @@ function SystemsDetails(props: { controller: Systems; row?: SystemsInventoryRow 
                         <strong class="systems-session-link__title">
                           {resolveSessionDisplayName(session.key, session)}
                         </strong>
-                        <span>{t("systems.relations." + relation.kind)}</span>
+                        <span class="muted">{t("systems.relations." + relation.kind)}</span>
                       </a>
                     );
                   }}
@@ -321,7 +321,7 @@ function HostDesktopSetup(props: {
       {!enabled() && ready() ? (
         <>
           <button
-            class="btn primary systems-text-button"
+            class="btn primary systems-text-button systems-focus"
             disabled={
               enabling() || controller().desktopSetupBusy() || !controller().canEnableHostDesktop()
             }
@@ -340,7 +340,7 @@ function HostDesktopSetup(props: {
       ) : null}
       {!enabled() && !ready() ? (
         <button
-          class="systems-text-button"
+          class="systems-text-button systems-focus"
           disabled={props.loading || !controller().connected()}
           onClick={() => void controller().refresh("manual")}
         >
@@ -473,7 +473,7 @@ function SystemsWorkspace(props: {
           </For>
         </select>
         <button
-          class="systems-icon-button"
+          class="systems-icon-button systems-focus"
           title={t(controller().statsVisible() ? "systems.hideStats" : "systems.stats")}
           aria-label={t(controller().statsVisible() ? "systems.hideStats" : "systems.stats")}
           aria-pressed={controller().statsVisible() ? "true" : "false"}
@@ -489,7 +489,7 @@ function SystemsWorkspace(props: {
           <Icon name="activity" />
         </button>
         <button
-          class="systems-icon-button"
+          class="systems-icon-button systems-focus"
           title={t("systems.details")}
           aria-label={t("systems.details")}
           aria-pressed={controller().state.showDetails ? "true" : "false"}
@@ -602,7 +602,7 @@ function SystemsWorkspace(props: {
               {controller().connected() ? <p>{emptyHint()}</p> : null}
               {row() ? (
                 <button
-                  class="systems-text-button"
+                  class="systems-text-button systems-focus"
                   onClick={() =>
                     controller().updatePresentation({
                       showDetails: !controller().state.showDetails,
