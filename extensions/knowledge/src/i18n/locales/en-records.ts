@@ -89,7 +89,7 @@ export default {
     premiseExcerpt: "Premise · excerpt",
     excerpt: "Excerpt",
     truncated: "Truncated",
-    unverified: "The retained file or cited location couldn’t be verified.",
+    unverified: "OpenClaw couldn’t verify the saved file or the cited passage.",
     showFull: "Show full excerpt",
     noPreview: "No text preview available. Open the original file to inspect this source.",
     retainedInFull: "Excerpt · Original retained in full.",

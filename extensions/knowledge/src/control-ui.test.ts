@@ -370,6 +370,63 @@ it("names the current-store action when a link names a different store", async (
   );
 });
 
+it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (kind) => {
+  const evidence = {
+    path: "artifacts/notes.txt",
+    sha256: "a".repeat(64),
+    start_line: 40,
+    end_line: 40,
+    verified: false,
+    excerpt: "",
+    excerptTruncated: false,
+  };
+  mount(
+    [],
+    [],
+    { record: "synthetic_citation" },
+    {
+      actions: {
+        record_detail: {
+          view: "content",
+          record: {
+            id: "synthetic_citation",
+            kind,
+            type: kind === "page" ? "meeting" : "decision",
+            title: "Fictional garden notes",
+            path: "fictional-garden.md",
+            hash: "b".repeat(64),
+            revision: 1,
+            lifecycle: "active",
+            valid: false,
+            body: "The garden team will start with one seed tray.",
+          },
+          content: { offset: 0, totalChars: 45, nextOffset: null },
+          evidence: [evidence],
+          evidenceTotal: 1,
+          evidenceSourceTotal: 1,
+          sourceFiles: kind === "page" ? [{ evidence, citations: 0 }] : [],
+        },
+      },
+      page: { sessions: [], hasMore: false },
+      roster: [],
+    },
+  );
+  await shows("Fictional garden notes");
+  const badge = kind === "claim" ? ".knowledge-claim-meta" : ".knowledge-source-file";
+  const citation = $(".knowledge-evidence .knowledge-source-reference")?.closest("figure");
+  expect([
+    $(badge + " .knowledge-unverified")?.textContent?.trim(),
+    citation?.querySelector(":scope > strong")?.textContent,
+    citation?.querySelector(".knowledge-unverified")?.textContent,
+    citation?.querySelector(":scope > p")?.textContent,
+  ]).toEqual([
+    "Source not verified",
+    "Source not verified",
+    "Source not verified",
+    "OpenClaw couldn’t verify the saved file or the cited passage.",
+  ]);
+});
+
 it("points to Recent or Browse when the selected record is unavailable", async () => {
   mount(
     [],

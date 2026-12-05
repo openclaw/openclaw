@@ -23,7 +23,7 @@ export default {
       filesCount: "{count} files",
       citationCount: "{count} citation",
       citationsCount: "{count} citations",
-      sourceFileUnavailable: "Source file unavailable",
+      sourceFileUnavailable: "Source not verified",
       line: "line {line}",
       lines: "lines {from}–{to}",
       showLess: "Show less",
