@@ -198,6 +198,19 @@ export const SessionGitHubBaseRefreshResultSchema = closedObject({
   conflictPaths: Type.Array(Type.String()),
   review: Type.Optional(closedObject({ mode: Type.Literal("local"), base: NonEmptyString })),
 });
+const SessionGitHubBaseRefreshObservationSchema = Type.Union([
+  closedObject({
+    status: stringLiteralUnion(["running", "interrupted"]),
+    baseCommit: Type.Optional(NonEmptyString),
+  }),
+  closedObject(
+    Type.Pick(SessionGitHubBaseRefreshResultSchema, ["status", "baseCommit", "conflictPaths"])
+      .properties,
+  ),
+]);
+export type SessionGitHubBaseRefreshObservation = Static<
+  typeof SessionGitHubBaseRefreshObservationSchema
+>;
 export const SessionGitHubPullRequestPrepareResultSchema = closedObject({
   status: stringLiteralUnion(["prepared", "conflicts"]),
   url: NonEmptyString,
@@ -361,6 +374,7 @@ const SharedPublicationObservationSchema = Type.Union([
 ]);
 export const SessionGitHubReadinessResultSchema = closedObject({
   policy: closedObject({ read: Type.Literal("admitted"), write: Type.Literal("unknown") }),
+  baseRefresh: Type.Optional(SessionGitHubBaseRefreshObservationSchema),
   custody: Type.Union([
     closedObject({
       kind: Type.Literal("qualified"),

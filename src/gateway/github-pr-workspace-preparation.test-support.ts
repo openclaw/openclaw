@@ -370,6 +370,7 @@ export async function fixture(
       requester?: "guest" | "maintainer";
       caller?: "guest" | "maintainer" | null;
       client?: GatewayRequestOptions["client"];
+      beforeResponse?: (result: unknown) => Promise<void>;
     } = {},
   ) => {
     const principal = invocation.requester === "maintainer" ? f.maintainerSource : f.guestSource;
@@ -404,6 +405,7 @@ export async function fixture(
       if (!ok) {
         throw new Error(error.message);
       }
+      await invocation.beforeResponse?.(result);
       return result as T;
     };
     const toolArgs = { action: "prepare_pr", pullRequestUrl: pr.html_url, ...args };

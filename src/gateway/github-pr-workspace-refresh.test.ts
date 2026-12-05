@@ -6,6 +6,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as gitCommands from "../infra/git-exec.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { linkCanonicalUserProfileEmail } from "../state/user-profile-writes.js";
 import {
@@ -502,6 +503,7 @@ describe("imported PR source refresh", () => {
       await upstreamGit("branch", f.pr.base.ref, baseCommit);
       const refresh = (args: Record<string, unknown> = {}) =>
         f.invoke({ action: "refresh_base", pullRequestUrl: undefined, ...args });
+      const readiness = () => f.invoke({ action: "readiness", pullRequestUrl: undefined });
       await expect(refresh()).rejects.toThrow("Commit the staged changes");
       expect(await f.guestGit("show", ":saved.txt")).toBe("saved guest work");
       await f.guestGit("commit", "-m", "Preserve the staged guest version");
@@ -515,11 +517,47 @@ describe("imported PR source refresh", () => {
         interruption.mockRestore();
       }
       expect(wasInterrupted()).toBe(true);
-      expect(await refresh()).toMatchObject({
+      expect(await readiness()).toMatchObject({
+        baseRefresh: { status: "interrupted", baseCommit },
+      });
+      const conflicts = {
         status: "conflicts",
         baseCommit,
         conflictPaths: ["artifact.txt"],
-      });
+      };
+      const response = createDeferredCore<unknown>();
+      const releaseResponse = createDeferredCore();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const outcome = f
+        .invoke({ action: "refresh_base", pullRequestUrl: undefined }, f.sandbox, undefined, {
+          beforeResponse: async (result) => {
+            response.resolve(result);
+            await releaseResponse.promise;
+          },
+        })
+        .catch((error: unknown) => error);
+      try {
+        // Hold delivery after the Gateway has recorded the result, then expire the real tool wait.
+        expect(await Promise.race([response.promise, outcome])).toMatchObject(conflicts);
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(await outcome).toMatchObject({
+          name: "GatewayProtocolRequestTimeoutError",
+          method: "sessions.github.action",
+          timeoutMs: 600_000,
+          requestSent: true,
+        });
+      } finally {
+        releaseResponse.resolve();
+        vi.useRealTimers();
+        await outcome;
+      }
+      const conflictedFile = path.join(f.projection, "artifact.txt");
+      const conflictedContents = await fs.readFile(conflictedFile, "utf8");
+      expect(conflictedContents).toContain("<<<<<<<");
+      const commandsBeforeReadiness = mocks.runCommand.mock.calls.length;
+      expect(await readiness()).toMatchObject({ baseRefresh: conflicts });
+      expect(mocks.runCommand.mock.calls).toHaveLength(commandsBeforeReadiness);
+      expect(await fs.readFile(conflictedFile, "utf8")).toBe(conflictedContents);
       await upstreamGit("checkout", f.pr.base.ref);
       await fs.writeFile(path.join(f.upstream, "later-target.txt"), "advanced during conflict\n");
       await upstreamGit("add", "later-target.txt");
@@ -541,6 +579,30 @@ describe("imported PR source refresh", () => {
         status: "refreshed",
         review: { mode: "local", base: baseCommit },
       });
+      expect(await readiness()).toMatchObject({
+        baseRefresh: { status: "refreshed", baseCommit, conflictPaths: [] },
+      });
+      const timeout = new AbortController();
+      const transport = mocks.runCommand.getMockImplementation()!;
+      mocks.runCommand.mockImplementation(async (argv, options) => {
+        if (argv[0] === "gh" && argv.some((arg) => arg.endsWith(`/pulls/${f.pr.number}`))) {
+          timeout.abort(new Error("refresh tool response timed out during PR verification"));
+        }
+        return await transport(argv, options);
+      });
+      try {
+        await expect(
+          f.invoke(
+            { action: "refresh_base", pullRequestUrl: undefined },
+            f.sandbox,
+            timeout.signal,
+          ),
+        ).rejects.toThrow();
+        expect(timeout.signal.aborted).toBe(true);
+      } finally {
+        mocks.runCommand.mockImplementation(transport);
+      }
+      expect(await readiness()).toMatchObject({ baseRefresh: { status: "interrupted" } });
       expect(await f.guestGit("rev-parse", "HEAD")).toBe(guestHead);
       expect(await f.guestGit("rev-parse", "refs/openclaw/review-base")).toBe(baseCommit);
       expect(await f.guestGit("diff", "--cached", "--name-only", baseCommit)).not.toContain(

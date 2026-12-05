@@ -295,6 +295,14 @@ For prepared PRs, commit distinct staged changes before refreshing a file that
 also has unstaged edits. The action preserves both versions and refuses until
 that staged work is saved. Finish any pending `prepare_pr` operation first.
 
+If the refresh response times out, call `github_publish` with
+`action: "readiness"` in the same session. Its optional `baseRefresh` field reports
+the latest admitted refresh from this workspace on the current Gateway process.
+`running` means the call is still in flight. `interrupted` may include the selected
+base even when the integration did not finish, so check the workspace before
+continuing. A `conflicts` result includes the exact base and paths to resolve.
+If the field is absent, the Gateway has no retained result to show.
+
 Resolve any reported conflicts in the same workspace, then repeat `refresh_base`
 with `conflictsResolved: true` and the returned `baseCommit`. This acknowledges
 that exact pending integration, including a deliberate choice to keep an unchanged
