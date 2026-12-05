@@ -442,7 +442,7 @@ export function appendChatMessageToCache(
   cache: ChatMessageCache,
   host: ChatMessageCacheHost,
   target: ChatMessageCacheTarget,
-  message: unknown,
+  incomingMessage: unknown,
   eventClaim?: object,
 ): void {
   const cacheKey = resolveChatSnapshotKey(host, target);
@@ -461,7 +461,7 @@ export function appendChatMessageToCache(
     }
     claims.add(eventClaim);
   }
-  message = removePrivateCommandDisplay(message);
+  const message = removePrivateCommandDisplay(incomingMessage);
   const messageWeight = serializedArrayItemWeight(message);
   if (messageWeight === null) {
     deleteChatSnapshot(cache, cacheKey, "cache-eviction");
@@ -515,12 +515,12 @@ export function cacheChatSessionSnapshot(
   cache: ChatMessageCache,
   host: ChatMessageCacheHost,
   target: ChatMessageCacheTarget,
-  incoming: ChatSessionSnapshot,
+  incomingSnapshot: ChatSessionSnapshot,
 ): void {
-  const sanitized = incoming.messages.map(removePrivateCommandDisplay);
-  if (sanitized.some((message, index) => message !== incoming.messages[index])) {
-    incoming = { ...incoming, messages: sanitized };
-  }
+  const sanitized = incomingSnapshot.messages.map(removePrivateCommandDisplay);
+  const incoming = sanitized.some((message, index) => message !== incomingSnapshot.messages[index])
+    ? { ...incomingSnapshot, messages: sanitized }
+    : incomingSnapshot;
   const cacheKey = resolveChatSnapshotKey(host, target);
   const existing = getSessionCacheValue(cache, cacheKey);
   const retained =

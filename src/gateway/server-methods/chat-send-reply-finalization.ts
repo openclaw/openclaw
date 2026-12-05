@@ -354,7 +354,7 @@ export async function finalizeChatSendDispatchedReplies(
           message = {
             ...message,
             __openclaw: {
-              ...asOptionalRecord(message.__openclaw),
+              ...asOptionalRecord(message["__openclaw"]),
               id: appended.messageId,
             },
           };

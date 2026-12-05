@@ -3613,7 +3613,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       (entry) => asOptionalRecord(entry.message)?.role === "assistant",
     );
     expect(
-      asOptionalRecord(getMessage(asOptionalRecord(privateChat.at(-1)?.[1]))?.__openclaw)?.id,
+      asOptionalRecord(getMessage(asOptionalRecord(privateChat.at(-1)?.[1]))?.["__openclaw"])?.id,
     ).toBe(persisted?.id);
     expect(persisted?.id).toEqual(expect.any(String));
   });
