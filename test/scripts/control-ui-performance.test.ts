@@ -1305,13 +1305,25 @@ if (JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version
     {},
     async (repo) => {
       const manifest = JSON.parse(fs.readFileSync(repo.at("package.json"), "utf8"));
+      const nativeDependency = manifest.dependencies["@openclaw/fs-safe"];
       delete manifest.dependencies["@openclaw/fs-safe"];
       repo.write("package.json", JSON.stringify(manifest));
       await repo.install();
+      const preparation = fs.readFileSync(repo.at("scripts/build-all.mts"), "utf8");
+      repo.write(
+        "scripts/build-all.mts",
+        preparation.replace(
+          'const root = path.resolve(import.meta.dirname, "..");',
+          `const root = path.resolve(import.meta.dirname, "..");
+if (JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version === "1.0.1" && fs.existsSync(path.join(root, "node_modules/@openclaw/fs-safe/package.json"))) throw new Error("historical native package unexpectedly installed");`,
+        ),
+      );
       const base = await repo.commit("historical source without native package");
+      manifest.dependencies["@openclaw/fs-safe"] = nativeDependency;
       repo.write("package.json", JSON.stringify({ ...manifest, version: "1.0.2" }));
-      await repo.commit("candidate without native package");
-      expect(fs.existsSync(repo.at("node_modules/@openclaw/fs-safe"))).toBe(false);
+      await repo.install();
+      await repo.commit("candidate retains its required native package");
+      expect(fs.existsSync(repo.at("node_modules/@openclaw/fs-safe/package.json"))).toBe(true);
       const { output } = await repo.runComparison(base, 0);
       expect(output).not.toContain("absolute budgets without a differential comparison");
       expect(repo.readIdentityEvents()).toMatchObject([
