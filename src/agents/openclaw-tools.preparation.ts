@@ -52,8 +52,9 @@ export async function prepareOpenClawTools(
   const constructionCap = rawConstructionCap?.isNarrowing ? rawConstructionCap : undefined;
   const needsCoreTool = (toolName: string) =>
     !constructionCap ||
-    constructionCap.allowsCoreTool(toolName) ||
-    constructionCap.isCoreCompanionTool(toolName) ||
+    (!captured.disableCoreTools &&
+      (constructionCap.allowsCoreTool(toolName) ||
+        constructionCap.isCoreCompanionTool(toolName))) ||
     plan?.witnessCoreToolNames?.has(normalizeToolPolicyName(toolName)) === true;
   const delegated =
     isEmbeddedMode() || !needsCoreTool("openclaw")

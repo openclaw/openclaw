@@ -71,6 +71,7 @@ import {
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { createAgentsListTool } from "./tools/agents-list-tool.js";
 import { createAskUserTool } from "./tools/ask-user-tool.js";
+import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 import { createChannelQuestionPromptDelivery } from "./tools/channel-question-prompt-delivery.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { createComputerTool } from "./tools/computer-tool.js";
@@ -331,7 +332,9 @@ export function createOpenClawTools(...[options = {}, source]: LegacyToolArgs): 
   );
   const needsPersonalInstructions =
     !collisionPlan.constructionCap ||
-    collisionPlan.constructionCap.allowsCoreTool("personal_instructions") ||
+    (!captured.disableCoreTools &&
+      (collisionPlan.constructionCap.allowsCoreTool("personal_instructions") ||
+        collisionPlan.constructionCap.isCoreCompanionTool("personal_instructions"))) ||
     collisionPlan.witnessCoreToolNames.has("personal_instructions");
   const steps = createOpenClawToolsSteps({
     captured,
@@ -374,8 +377,9 @@ function* createOpenClawToolsSteps(
   const constructionCap = rawConstructionCap?.isNarrowing ? rawConstructionCap : undefined;
   const needsCoreTool = (toolName: string) =>
     !constructionCap ||
-    constructionCap.allowsCoreTool(toolName) ||
-    constructionCap.isCoreCompanionTool(toolName) ||
+    (!options?.disableCoreTools &&
+      (constructionCap.allowsCoreTool(toolName) ||
+        constructionCap.isCoreCompanionTool(toolName))) ||
     prepared.witnessCoreToolNames?.has(normalizeToolPolicyName(toolName)) === true;
   const resolvedConfig = options.config;
   const sessionConfig = options?.sessionConfigSource === "runtime" ? undefined : resolvedConfig;
@@ -391,11 +395,18 @@ function* createOpenClawToolsSteps(
     config: resolvedConfig,
     agentId: options?.requesterAgentIdOverride,
   });
-  const swarmToolGroups = createOpenClawSwarmToolGroups({
-    ...options,
-    config: sessionConfig ?? getRuntimeConfig(),
-    effectiveRequesterAgentId: sessionAgentId,
-  });
+  const needsStructuredOutput = needsCoreTool("structured_output");
+  const needsAgentsWait = needsCoreTool("agents_wait");
+  const swarmToolGroups =
+    needsStructuredOutput || needsAgentsWait
+      ? createOpenClawSwarmToolGroups({
+          ...options,
+          config: sessionConfig ?? getRuntimeConfig(),
+          effectiveRequesterAgentId: sessionAgentId,
+          includeStructuredOutput: needsStructuredOutput,
+          includeAgentsWait: needsAgentsWait,
+        })
+      : { structuredOutput: [], agentsWait: [] };
   const inferredWorkspaceDir =
     options?.workspaceDir || !resolvedConfig
       ? undefined
@@ -652,13 +663,19 @@ function* createOpenClawToolsSteps(
     scheduledTargets?.sessionReadAgentOnly === true,
   );
   const historyAfter = options?.toolBindings?.knowledge_conversation_history_after;
-  const sessionLookupToolOptions = {
-    agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-    sandboxed: options?.sandboxed,
-    config: sessionConfig,
-    callGateway: embedded ? createEmbeddedCallGateway() : callAgentToolGatewayRequest,
-    sessionLinkBase: resolveControlUiSessionLinkBase(resolvedConfig),
-  };
+  const needsSessionsList = needsCoreTool("sessions_list");
+  const needsSessionsHistory = needsCoreTool("sessions_history");
+  const needsSessionsSearch = needsCoreTool("sessions_search");
+  const sessionLookupToolOptions =
+    needsSessionsList || needsSessionsHistory || needsSessionsSearch
+      ? {
+          agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
+          sandboxed: options?.sandboxed,
+          config: sessionConfig,
+          callGateway: embedded ? createEmbeddedCallGateway() : callAgentToolGatewayRequest,
+          sessionLinkBase: resolveControlUiSessionLinkBase(resolvedConfig),
+        }
+      : undefined;
   const progressCardAvailable = needsCoreTool("progress_card")
     ? (prepared.progressCardAvailable ??
       shouldIncludeProgressCardToolForOpenClawTools({
@@ -699,21 +716,29 @@ function* createOpenClawToolsSteps(
     workspaceDir: spawnWorkspaceDir,
   };
   const coreTools: AnyAgentTool[] = [
-    ...createInstalledSkillTools(options?.installedSkills ?? [], {
-      modelContextWindowTokens: options?.modelContextWindowTokens,
-    }),
-    createDashboardTool({
-      agentSessionKey:
-        scheduledTargets?.boardSessionKey ?? options?.runSessionKey ?? options?.agentSessionKey,
-      assertTargetCurrent: scheduledTargets?.assertCurrent,
-      agentId: sessionAgentId,
-    }),
+    ...(needsCoreTool("skills_search") || needsCoreTool("skills_read")
+      ? createInstalledSkillTools(options?.installedSkills ?? [], {
+          modelContextWindowTokens: options?.modelContextWindowTokens,
+        })
+      : []),
+    needsCoreTool("dashboard")
+      ? createDashboardTool({
+          agentSessionKey:
+            scheduledTargets?.boardSessionKey ?? options?.runSessionKey ?? options?.agentSessionKey,
+          assertTargetCurrent: scheduledTargets?.assertCurrent,
+          agentId: sessionAgentId,
+        })
+      : null,
     ...(embedded
       ? []
       : [
           nodesTool,
-          createMobileUiTool({ idempotencyScope: options?.runId }),
-          options?.modelHasVision === false || options?.computerTransport === null
+          needsCoreTool("mobile_ui")
+            ? createMobileUiTool({ idempotencyScope: options?.runId })
+            : null,
+          !needsCoreTool("computer") ||
+          options?.modelHasVision === false ||
+          options?.computerTransport === null
             ? null
             : createComputerTool({
                 ...options,
@@ -722,50 +747,63 @@ function* createOpenClawToolsSteps(
                 idempotencyScope: options?.runId,
                 contextEpoch: options?.computerContextEpoch,
               }),
-          createCronTool({
-            ...options,
-            requireCreationPlan: options?.requireCronCreationPlan,
-            // Use the durable runSessionKey; cleanup-retired policy keys leave cron jobs dangling.
-            agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-            agentId: sessionAgentId,
-            agentAccountId: gatewayCallerAccountId,
-            currentDeliveryContext: deliveryContext,
-            sandboxContext: options?.cronSandboxContext,
-            creatorToolAllowlist: options?.cronCreatorToolAllowlist,
-            creatorToolAllowlistCaptureRef: options?.cronCreatorToolAllowlistCaptureRef,
-            resolveCreatorToolAuthority: options?.resolveCronCreatorToolAuthority,
-            creatorAuthorityUnavailableReason: options?.cronCreatorAuthorityUnavailableReason,
-            selfRemoveOnlyJobId: options?.cronSelfRemoveOnlyJobId,
-          }),
-          createSessionsCreateTool(sessionsSpawnToolOptions),
-          createSessionsTool({
-            ...options,
-            stopAllowed: options?.swarmCollector !== true,
-            agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-            agentSessionId: options?.sessionId,
-            requesterAgentIdOverride: sessionAgentId,
-            config: sessionConfig,
-          }),
-          createScreenTool({
-            agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-            agentId: sessionAgentId,
-            githubIdentitySettingsAvailable: githubSettingsOffered,
-          }),
-          resolvedConfig?.gateway?.controlUi?.enabled === false ? null : createThemeTool(),
+          needsCoreTool(AUTOMATIONS_TOOL_NAME)
+            ? createCronTool({
+                ...options,
+                requireCreationPlan: options?.requireCronCreationPlan,
+                // Use the durable runSessionKey; cleanup-retired policy keys leave cron jobs dangling.
+                agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
+                agentId: sessionAgentId,
+                agentAccountId: gatewayCallerAccountId,
+                currentDeliveryContext: deliveryContext,
+                sandboxContext: options?.cronSandboxContext,
+                creatorToolAllowlist: options?.cronCreatorToolAllowlist,
+                creatorToolAllowlistCaptureRef: options?.cronCreatorToolAllowlistCaptureRef,
+                resolveCreatorToolAuthority: options?.resolveCronCreatorToolAuthority,
+                creatorAuthorityUnavailableReason: options?.cronCreatorAuthorityUnavailableReason,
+                selfRemoveOnlyJobId: options?.cronSelfRemoveOnlyJobId,
+              })
+            : null,
+          needsCoreTool("sessions_create")
+            ? createSessionsCreateTool(sessionsSpawnToolOptions)
+            : null,
+          needsCoreTool("sessions")
+            ? createSessionsTool({
+                ...options,
+                stopAllowed: options?.swarmCollector !== true,
+                agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
+                agentSessionId: options?.sessionId,
+                requesterAgentIdOverride: sessionAgentId,
+                config: sessionConfig,
+              })
+            : null,
+          needsCoreTool("screen")
+            ? createScreenTool({
+                agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
+                agentId: sessionAgentId,
+                githubIdentitySettingsAvailable: githubSettingsOffered,
+              })
+            : null,
+          !needsCoreTool("theme") || resolvedConfig?.gateway?.controlUi?.enabled === false
+            ? null
+            : createThemeTool(),
           ...(options?.sandboxed
             ? []
             : [
-                isTerminalConfigEnabled(resolvedConfig)
+                needsCoreTool("terminal") && isTerminalConfigEnabled(resolvedConfig)
                   ? createTerminalTool({
                       ...options,
                       agentId: sessionAgentId,
                       agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
                     })
                   : null,
-                ...createAvailablePortalTools(options),
+                ...(needsCoreTool("portal") ? createAvailablePortalTools(options) : []),
               ]),
         ]),
-    ...(!embedded && sessionKey && options?.taskSuggestionDeliveryMode === "gateway"
+    ...(!embedded &&
+    sessionKey &&
+    options?.taskSuggestionDeliveryMode === "gateway" &&
+    (needsCoreTool("suggest_task") || needsCoreTool("dismiss_task"))
       ? createTaskSuggestionTools({
           sessionKey,
           agentId: sessionAgentId,
@@ -789,12 +827,12 @@ function* createOpenClawToolsSteps(
           presenters: widgetPresenters,
           presenterContext: widgetPresenterContext,
         }),
-    createDecisionTool(sessionAgentId, options),
-    createTtsTool({ ...options, agentId: sessionAgentId }),
-    options?.githubPublicationAvailable !== undefined
+    needsCoreTool("decision_evaluate") ? createDecisionTool(sessionAgentId, options) : null,
+    needsCoreTool("tts") ? createTtsTool({ ...options, agentId: sessionAgentId }) : null,
+    options?.githubPublicationAvailable !== undefined && needsCoreTool("github_identity_status")
       ? createGitHubIdentityStatusTool(options)
       : null,
-    options?.githubPublicationAvailable !== undefined
+    options?.githubPublicationAvailable !== undefined && needsCoreTool("github_publish")
       ? createGitHubPublishTool({
           ...options,
           publicationAvailable: options.githubPublicationAvailable,
@@ -807,7 +845,10 @@ function* createOpenClawToolsSteps(
           preview: options.githubPublicationPreview,
         })
       : null,
-    !embedded && sessionKey && options?.sessionProjectMoveEligible
+    !embedded &&
+    sessionKey &&
+    options?.sessionProjectMoveEligible &&
+    needsCoreTool("session_project")
       ? createSessionProjectTool(options, { ...projectRouting, sessionKey })
       : null,
     transcriptsTool,
@@ -820,15 +861,26 @@ function* createOpenClawToolsSteps(
       options,
       prepared.delegated ?? (needsCoreTool("openclaw") ? undefined : []),
       personalInstructionsEnabled && needsCoreTool("personal_instructions"),
+      needsCoreTool,
     ),
-    createAgentsListTool({
-      agentSessionKey: options?.agentSessionKey,
-      requesterAgentIdOverride: sessionAgentId,
-    }),
-    ...[createGetGoalTool, createCreateGoalTool, createUpdateGoalTool].map((createTool) =>
-      createTool({ ...options, sessionAgentId }),
+    needsCoreTool("agents_list")
+      ? createAgentsListTool({
+          agentSessionKey: options?.agentSessionKey,
+          requesterAgentIdOverride: sessionAgentId,
+        })
+      : null,
+    ...(
+      [
+        ["get_goal", createGetGoalTool],
+        ["create_goal", createCreateGoalTool],
+        ["update_goal", createUpdateGoalTool],
+      ] as const
+    ).map(([name, createTool]) =>
+      needsCoreTool(name) ? createTool({ ...options, sessionAgentId }) : null,
     ),
-    options?.skillLibraryAuthoring ? createSkillLibraryTool(options.skillLibraryAuthoring) : null,
+    options?.skillLibraryAuthoring && needsCoreTool("skill_library")
+      ? createSkillLibraryTool(options.skillLibraryAuthoring)
+      : null,
     progressCardTool,
     ...swarmToolGroups.structuredOutput,
     ...(
@@ -837,6 +889,7 @@ function* createOpenClawToolsSteps(
         ["secrets", createSecretsTool],
       ] as const
     ).map(([name, createTool]) =>
+      needsCoreTool(name) &&
       shouldIncludePrimarySessionToolForOpenClawTools(name, {
         ...options,
         agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
@@ -854,66 +907,86 @@ function* createOpenClawToolsSteps(
           })
         : null,
     ),
-    createSessionsListTool({
-      ...sessionLookupToolOptions,
-      requesterAgentIdOverride: sessionAgentId,
-      requesterProfileId: options?.gatewayUiCommandTarget?.profileId,
-      sessionReadAgentOnly,
-      excludeSessionKey: sessionReadAgentOnly ? requesterSessionKey : undefined,
-      gatewayBacked: !embedded,
-      requireSessionReadOwner: embedded,
-    }),
-    createSessionsHistoryTool({
-      ...sessionLookupToolOptions,
-      ...(sessionReadAgentOnly && typeof historyAfter === "function"
-        ? {
-            historyAfter: (key: string) => {
-              const stamp: unknown = historyAfter(key);
-              return typeof stamp === "number" ? stamp : undefined;
-            },
-          }
-        : {}),
-      requesterAgentIdOverride: sessionAgentId,
-      sessionReadScopeKey: options?.sessionReadScopeKey,
-      sessionReadAgentOnly,
-    }),
-    createSessionsSearchTool({
-      ...sessionLookupToolOptions,
-      agentId: sessionAgentId,
-      sessionReadScopeKey: options?.sessionReadScopeKey,
-      sessionReadAgentOnly,
-    }),
-    ...(embedded ? [] : createHostedConversationTools(options, sessionAgentId, sessionConfig)),
-    !embedded || options?.allowGatewaySubagentBinding === true
+    needsSessionsList && sessionLookupToolOptions
+      ? createSessionsListTool({
+          ...sessionLookupToolOptions,
+          requesterAgentIdOverride: sessionAgentId,
+          requesterProfileId: options?.gatewayUiCommandTarget?.profileId,
+          sessionReadAgentOnly,
+          excludeSessionKey: sessionReadAgentOnly ? requesterSessionKey : undefined,
+          gatewayBacked: !embedded,
+          requireSessionReadOwner: embedded,
+        })
+      : null,
+    needsSessionsHistory && sessionLookupToolOptions
+      ? createSessionsHistoryTool({
+          ...sessionLookupToolOptions,
+          ...(sessionReadAgentOnly && typeof historyAfter === "function"
+            ? {
+                historyAfter: (key: string) => {
+                  const stamp: unknown = historyAfter(key);
+                  return typeof stamp === "number" ? stamp : undefined;
+                },
+              }
+            : {}),
+          requesterAgentIdOverride: sessionAgentId,
+          sessionReadScopeKey: options?.sessionReadScopeKey,
+          sessionReadAgentOnly,
+        })
+      : null,
+    needsSessionsSearch && sessionLookupToolOptions
+      ? createSessionsSearchTool({
+          ...sessionLookupToolOptions,
+          agentId: sessionAgentId,
+          sessionReadScopeKey: options?.sessionReadScopeKey,
+          sessionReadAgentOnly,
+        })
+      : null,
+    ...(embedded ||
+    !(
+      needsCoreTool("conversations_list") ||
+      needsCoreTool("conversations_send") ||
+      needsCoreTool("conversations_turn") ||
+      needsCoreTool("sessions_send")
+    )
+      ? []
+      : createHostedConversationTools(options, sessionAgentId, sessionConfig, needsCoreTool)),
+    needsCoreTool("sessions_spawn") && (!embedded || options?.allowGatewaySubagentBinding === true)
       ? createSessionsSpawnTool(sessionsSpawnToolOptions)
       : null,
     ...swarmToolGroups.agentsWait,
-    createSessionsYieldTool({
-      ...options,
-      claimYield: createRequesterYieldCallback({
-        ...options,
-        requesterSessionKey,
-        requesterAgentId: sessionAgentId,
-        requesterTurnRunId: options?.runId,
-      }),
-    }),
-    createSubagentsTool({
-      // Match the durable controller key the spawn tool registers runs under, so split-key
-      // callers (e.g. Telegram DM with a policy key distinct from the durable run key) still
-      // see their spawned runs in the active/recent list. Mirrors createSessionsSpawnTool above.
-      agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-      agentId: sessionAgentId,
-      config: sessionConfig,
-    }),
-    createSessionStatusTool({
-      ...options,
-      requesterAgentIdOverride: sessionAgentId,
-      config: sessionConfig,
-      activeModelProvider: options?.modelProvider,
-      activeModelId: options?.modelId,
-      metadataSnapshot: options?.preparedModelRuntime?.metadataSnapshot,
-      activeDeliveryContext: deliveryContext,
-    }),
+    needsCoreTool("sessions_yield")
+      ? createSessionsYieldTool({
+          ...options,
+          claimYield: createRequesterYieldCallback({
+            ...options,
+            requesterSessionKey,
+            requesterAgentId: sessionAgentId,
+            requesterTurnRunId: options?.runId,
+          }),
+        })
+      : null,
+    needsCoreTool("subagents")
+      ? createSubagentsTool({
+          // Match the durable controller key the spawn tool registers runs under, so split-key
+          // callers (e.g. Telegram DM with a policy key distinct from the durable run key) still
+          // see their spawned runs in the active/recent list. Mirrors createSessionsSpawnTool above.
+          agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
+          agentId: sessionAgentId,
+          config: sessionConfig,
+        })
+      : null,
+    needsCoreTool("session_status")
+      ? createSessionStatusTool({
+          ...options,
+          requesterAgentIdOverride: sessionAgentId,
+          config: sessionConfig,
+          activeModelProvider: options?.modelProvider,
+          activeModelId: options?.modelId,
+          metadataSnapshot: options?.preparedModelRuntime?.metadataSnapshot,
+          activeDeliveryContext: deliveryContext,
+        })
+      : null,
     webSearchTool,
     webFetchTool,
     imageTool,

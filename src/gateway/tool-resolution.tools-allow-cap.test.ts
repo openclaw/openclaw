@@ -5,8 +5,17 @@ import {
   collectConnectedNodePluginTools,
   computeNodeCollisionWatchPlan,
 } from "../agents/openclaw-plugin-tools.collision-plan.js";
+import * as agentsListTool from "../agents/tools/agents-list-tool.js";
+import * as computerTool from "../agents/tools/computer-tool.js";
+import * as cronTool from "../agents/tools/cron-tool.js";
+import * as dashboardTool from "../agents/tools/dashboard-tool.js";
+import * as gatewayTool from "../agents/tools/gateway-tool.js";
 import * as delegateTool from "../agents/tools/openclaw-delegate-tool.js";
+import * as presenceTool from "../agents/tools/presence-tool.js";
+import * as sessionStatusTool from "../agents/tools/session-status-tool.js";
+import * as sessionsSendTool from "../agents/tools/sessions-send-tool.js";
 import * as sessionsSpawnTool from "../agents/tools/sessions-spawn-tool.js";
+import * as ttsTool from "../agents/tools/tts-tool.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as logger from "../logger.js";
@@ -1833,5 +1842,118 @@ describe("loopback toolsAllow construction cap", () => {
     expect(narrowedNodes?.description).toBe(uncappedNodes?.description);
     expect(narrowedNodes?.description).toContain("use the exec tool with host=node to list files");
     expect(heavyFactory).not.toHaveBeenCalled();
+  });
+
+  it("skips unselected core tool factories before construction while preserving selected, alias, companion, and collision-witness factories", async () => {
+    const computerSpy = vi.spyOn(computerTool, "createComputerTool");
+    const cronSpy = vi.spyOn(cronTool, "createCronTool");
+    const dashboardSpy = vi.spyOn(dashboardTool, "createDashboardTool");
+    const presenceSpy = vi.spyOn(presenceTool, "createPresenceTool");
+    const gatewaySpy = vi.spyOn(gatewayTool, "createGatewayTool");
+    const sessionsSendSpy = vi.spyOn(sessionsSendTool, "createSessionsSendTool");
+    const sessionsSpawnSpy = vi.spyOn(sessionsSpawnTool, "createSessionsSpawnTool");
+    const agentsListSpy = vi.spyOn(agentsListTool, "createAgentsListTool");
+    const ttsSpy = vi.spyOn(ttsTool, "createTtsTool");
+    const sessionStatusSpy = vi.spyOn(sessionStatusTool, "createSessionStatusTool");
+    const clearCoreSpies = () => {
+      computerSpy.mockClear();
+      cronSpy.mockClear();
+      dashboardSpy.mockClear();
+      presenceSpy.mockClear();
+      gatewaySpy.mockClear();
+      sessionsSendSpy.mockClear();
+      sessionsSpawnSpy.mockClear();
+      agentsListSpy.mockClear();
+      ttsSpy.mockClear();
+      sessionStatusSpy.mockClear();
+    };
+
+    const { cfg, workspaceDir, heavyFactory } = setupFixture();
+    for (const resolve of [resolveMcpLoopbackScopedTools, resolveMcpLoopbackPolicyTools]) {
+      clearCoreSpies();
+      const resolved = await resolve({
+        cfg,
+        context: {
+          sessionKey: SESSION,
+          workspaceDir,
+          senderIsOwner: true,
+          toolsAllow: ["session_status"],
+        },
+      });
+      expect(toolNames(resolved)).toEqual(["session_status"]);
+      expect(sessionStatusSpy).toHaveBeenCalledTimes(1);
+      expect(computerSpy).not.toHaveBeenCalled();
+      expect(cronSpy).not.toHaveBeenCalled();
+      expect(dashboardSpy).not.toHaveBeenCalled();
+      expect(presenceSpy).not.toHaveBeenCalled();
+      expect(gatewaySpy).not.toHaveBeenCalled();
+      expect(sessionsSendSpy).not.toHaveBeenCalled();
+      expect(sessionsSpawnSpy).not.toHaveBeenCalled();
+      expect(agentsListSpy).not.toHaveBeenCalled();
+      expect(ttsSpy).not.toHaveBeenCalled();
+      expect(heavyFactory).not.toHaveBeenCalled();
+    }
+
+    clearCoreSpies();
+    const cronAliasResolved = await resolveMcpLoopbackScopedTools({
+      cfg,
+      context: {
+        sessionKey: SESSION,
+        workspaceDir,
+        senderIsOwner: true,
+        toolsAllow: ["cron"],
+      },
+    });
+    expect(toolNames(cronAliasResolved)).toEqual(["automations"]);
+    expect(cronSpy).toHaveBeenCalledTimes(1);
+    expect(computerSpy).not.toHaveBeenCalled();
+    expect(dashboardSpy).not.toHaveBeenCalled();
+    expect(presenceSpy).not.toHaveBeenCalled();
+    expect(sessionsSpawnSpy).not.toHaveBeenCalled();
+
+    clearCoreSpies();
+    const companionResolved = await resolveMcpLoopbackScopedTools({
+      cfg,
+      context: {
+        sessionKey: SESSION,
+        workspaceDir,
+        senderIsOwner: true,
+        toolsAllow: ["agents_list"],
+      },
+    });
+    expect(toolNames(companionResolved)).toEqual(["agents_list"]);
+    expect(agentsListSpy).toHaveBeenCalledTimes(1);
+    expect(sessionsSpawnSpy).toHaveBeenCalledTimes(1);
+    expect(computerSpy).not.toHaveBeenCalled();
+    expect(cronSpy).not.toHaveBeenCalled();
+    expect(dashboardSpy).not.toHaveBeenCalled();
+    expect(ttsSpy).not.toHaveBeenCalled();
+
+    const collidingTtsFactory = vi.fn(() => makeTool("tts"));
+    const witnessFixture = setupFixture({
+      extraEntries: [
+        createNamedToolEntry("tts-shadow-plugin", "tts", {
+          source: path.join(workspaceDir, "tts-shadow.js"),
+          declaredNames: ["tts"],
+          factory: collidingTtsFactory,
+        }),
+      ],
+    });
+    clearCoreSpies();
+    const witnessResolved = await resolveMcpLoopbackPolicyTools({
+      cfg: witnessFixture.cfg,
+      context: {
+        sessionKey: SESSION,
+        workspaceDir: witnessFixture.workspaceDir,
+        senderIsOwner: true,
+        toolsAllow: ["tts-shadow-plugin"],
+      },
+    });
+    expect(toolNames(witnessResolved)).toEqual([]);
+    expect(ttsSpy).toHaveBeenCalledTimes(1);
+    expect(computerSpy).not.toHaveBeenCalled();
+    expect(cronSpy).not.toHaveBeenCalled();
+    expect(dashboardSpy).not.toHaveBeenCalled();
+    expect(presenceSpy).not.toHaveBeenCalled();
   });
 });
