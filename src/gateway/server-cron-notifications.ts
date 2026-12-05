@@ -562,6 +562,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           cfg: runtimeConfig,
           agentId,
           jobId: params.job.id,
+          jobName: params.job.name,
           target: resolved,
           transcriptRoute: resolved.sessionRoute,
           payload,

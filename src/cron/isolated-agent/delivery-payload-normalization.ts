@@ -96,6 +96,39 @@ export function normalizeDirectCronDeliveryPayloads(params: {
 }
 
 /**
+ * Heads the first text payload with the job's name (id when unnamed) so an announced
+ * result says which automation produced it. A payload without text stays unlabeled:
+ * a label alone must never count as the delivered report.
+ */
+export function labelCronDeliveryPayloads(
+  payloads: ReplyPayload[],
+  job: { id: string; name?: string },
+): ReplyPayload[] {
+  const index = payloads.findIndex(
+    (payload) =>
+      Boolean(payload.text?.trim()) && hasReplyPayloadContent(payload, { trimText: true }),
+  );
+  if (index < 0) {
+    return payloads;
+  }
+  const payload = payloads[index]!;
+  const text = `[${normalizeOptionalString(job.name) ?? job.id}]\n${payload.text}`;
+  const labeled = copyReplyPayloadMetadata(payload, { ...payload, text });
+  return payloads.map((entry, at) => {
+    if (at === index) {
+      return labeled;
+    }
+    if (entry.fallbackText?.replacesPayloadIndex !== index) {
+      return entry;
+    }
+    return copyReplyPayloadMetadata(entry, {
+      ...entry,
+      fallbackText: { ...entry.fallbackText, text },
+    });
+  });
+}
+
+/**
  * Appends the Control UI run-inspection link to the last visible payload.
  * Callers invoke this only after silent-reply suppression so a link cannot turn
  * a silent or empty run into a visible announcement; the payload is replaced

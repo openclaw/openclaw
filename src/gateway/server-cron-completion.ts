@@ -11,7 +11,10 @@ import {
   resolveCronDeliveryMode,
 } from "../cron/delivery-defaults.js";
 import { resolveCronDeliveryPlan, sendCronAnnouncePayloadStrict } from "../cron/delivery.js";
-import { normalizeDirectCronDeliveryPayloads } from "../cron/isolated-agent/delivery-payload-normalization.js";
+import {
+  labelCronDeliveryPayloads,
+  normalizeDirectCronDeliveryPayloads,
+} from "../cron/isolated-agent/delivery-payload-normalization.js";
 import {
   resolveDeliveryTarget,
   requiresExternalCronDelivery,
@@ -144,6 +147,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
         cfg,
         agentId,
         jobId: params.job.id,
+        jobName: params.job.name,
         target: { ...resolved, sessionKey: params.runSessionKey },
         transcriptRoute: resolved.sessionRoute,
         onTranscriptDiagnostic: (message) => {
@@ -201,7 +205,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
         jobId: params.job.id,
         runStartedAt: params.runStartedAtMs,
         conversation,
-        payloads: normalized.payload,
+        payloads: labelCronDeliveryPayloads(normalized.payload, params.job),
         signal: abortSignal,
         deliveryAttemptFence: params.deliveryAttemptFence,
       });

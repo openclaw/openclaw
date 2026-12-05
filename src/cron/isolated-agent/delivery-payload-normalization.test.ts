@@ -18,7 +18,10 @@ import {
   transcodeAudioBufferMock,
 } from "../../tts/tts-runtime.test-support.js";
 import { maybeApplyTtsToCronPayloads } from "./delivery-dispatch-policy.js";
-import { normalizeDirectCronDeliveryPayloads } from "./delivery-payload-normalization.js";
+import {
+  labelCronDeliveryPayloads,
+  normalizeDirectCronDeliveryPayloads,
+} from "./delivery-payload-normalization.js";
 import { resolveCronPayloadOutcome } from "./helpers.js";
 
 // Keep the production TTS policy and provider adapter; only audio persistence
@@ -98,3 +101,35 @@ it.each(["whatsapp", "telegram", "slack"] as const)(
     expect(getReplyPayloadMetadata(payloads[0]!)?.tts?.text).toBe(spokenText);
   },
 );
+
+it("heads the first text payload with the job name and keeps its metadata", () => {
+  const metadata = { channelReplyTransformOwner: {} };
+  const source = setReplyPayloadMetadata({ text: "tick" }, metadata);
+  const labeled = labelCronDeliveryPayloads([source, { text: "more" }], {
+    id: "job-1",
+    name: " nightly ",
+  });
+
+  expect(labeled).toEqual([{ text: "[nightly]\ntick" }, { text: "more" }]);
+  expect(getReplyPayloadMetadata(labeled[0]!)).toEqual(metadata);
+  expect(source.text).toBe("tick");
+});
+
+it("labels with the job id when the job has no name", () => {
+  expect(labelCronDeliveryPayloads([{ text: "tick" }], { id: "job-1" })).toEqual([
+    { text: "[job-1]\ntick" },
+  ]);
+});
+
+it("leaves payloads without text unlabeled so a label never stands in for the report", () => {
+  const media = [{ mediaUrl: "https://example.test/report.png" }];
+  expect(labelCronDeliveryPayloads(media, { id: "job-1", name: "nightly" })).toBe(media);
+});
+
+it("keeps a fallback text in step with the labeled payload", () => {
+  const labeled = labelCronDeliveryPayloads(
+    [{ text: "tick" }, { text: "tick", fallbackText: { text: "tick", replacesPayloadIndex: 0 } }],
+    { id: "job-1", name: "nightly" },
+  );
+  expect(labeled[1]?.fallbackText?.text).toBe("[nightly]\ntick");
+});

@@ -183,7 +183,7 @@ async function createCompletionFixture(
       .map(readTranscriptEventMessage)
       .filter((message) => message?.role === "assistant");
   };
-  const inspectText = `${text}\n[Inspect run](https://automation.example.test/automations?job=${kind}-job&run=cron%3A${kind}-job%3A1000)`;
+  const inspectText = `[test]\n${text}\n[Inspect run](https://automation.example.test/automations?job=${kind}-job&run=cron%3A${kind}-job%3A1000)`;
   const assertMessages = async (scope?: typeof source, messageText?: string, metadata = {}) => {
     for (const target of [source, ...otherScopes]) {
       expect(await messages(target)).toEqual(
@@ -200,7 +200,7 @@ async function createCompletionFixture(
   };
   const assertText = (value: string, metadata = {}) => assertMessages(destination, value, metadata);
   const assertResult = (scope = destination) =>
-    assertMessages(scope, scope.sessionKey === source.sessionKey ? text : inspectText, {
+    assertMessages(scope, scope.sessionKey === source.sessionKey ? `[test]\n${text}` : inspectText, {
       model: "automation-result",
       openclawAutomation: { kind: "cron", jobId: job.id, runId: `cron:${job.id}:1000` },
     });
@@ -414,9 +414,9 @@ describe("completion announcement", () => {
           onDeliverySettled,
         });
         expect(fixture.sendText).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ text: "Scheduled command failed." }),
+          expect.objectContaining({ text: `[test]\nScheduled command failed.` }),
         );
-        await fixture.assertText("Scheduled command failed.", {
+        await fixture.assertText(`[test]\nScheduled command failed.`, {
           provider: "openclaw",
           model: "automation-result",
         });
@@ -484,7 +484,7 @@ describe("completion announcement", () => {
         expect(fixture.sendText).toHaveBeenCalledOnce();
         expect(fixture.sendText.mock.calls[0]?.[0]).toMatchObject({
           to: "123",
-          text: `${fixture.text}\n[Inspect run](https://automation.example.test/automations?job=${payloadKind}-job&run=cron%3A${payloadKind}-job%3A1000)`,
+          text: `[test]\n${fixture.text}\n[Inspect run](https://automation.example.test/automations?job=${payloadKind}-job&run=cron%3A${payloadKind}-job%3A1000)`,
         });
         expect(result).toMatchObject({
           deliveryAttempted: true,
@@ -658,7 +658,7 @@ describe("completion announcement", () => {
           deliveryAttempted: true,
           deliveryError: undefined,
         });
-        const deliveredText = `${text}\n[Inspect run](https://automation.example.test/automations?job=script-job&run=cron%3Ascript-job%3A1000)`;
+        const deliveredText = `[test]\n${text}\n[Inspect run](https://automation.example.test/automations?job=script-job&run=cron%3Ascript-job%3A1000)`;
         expect(fixture.sendText).toHaveBeenCalledWith(
           expect.objectContaining({ text: deliveredText }),
         );
