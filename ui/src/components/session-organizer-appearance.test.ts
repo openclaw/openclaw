@@ -37,6 +37,16 @@ it("names the blocked session actions for a read-only connection", () => {
   ]);
 });
 
+it("names the Gateway write requirement for moving one or more sessions to a group", () => {
+  const h = createHarness({ scopes: ["operator.read", "operator.sessions.write"] });
+  const session = sessionRow(1, { category: "Projects" });
+  const snapshot = h.scope.gateway.snapshot;
+  const batchRows = [session, sessionRow(2, { category: "Projects" })];
+  const reason = "You need Gateway write access to move sessions into or out of groups.";
+  expect(sessionMenuReasons({ snapshot, session })["move-to-group"]).toBe(reason);
+  expect(sessionMenuReasons({ snapshot, session, batchRows })["move-to-group"]).toBe(reason);
+});
+
 it("names the blocked paired-device stop action without calling it a cloud device", () => {
   const h = createHarness({ methods: ["sessions.reclaim"], scopes: ["operator.read"] });
   expect(

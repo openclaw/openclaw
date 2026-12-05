@@ -12,7 +12,8 @@ const catalog = {
     readStatusPermissionDenied: "You don’t have permission to change the read status.",
     involvementPermissionDenied:
       "You don’t have permission to change whether this session involves you.",
-    moveGroupPermissionDenied: "You don’t have permission to move sessions to a group.",
+    moveGroupPermissionDenied:
+      "You need Gateway write access to move sessions into or out of groups.",
     createGroupPermissionDenied: "You don’t have permission to create a group.",
     archivePermissionDenied: "You need write access to archive this session.",
     restorePermissionDenied: "You need write access to restore this session.",
