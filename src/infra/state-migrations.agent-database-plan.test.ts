@@ -17,6 +17,7 @@ import {
 } from "../state/openclaw-agent-db.paths.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
+  closeOpenClawStateDatabaseByPathAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
@@ -64,8 +65,8 @@ async function healthyInstall(): Promise<Fixture> {
   const env = { OPENCLAW_STATE_DIR: stateDir };
   const databasePath = createLegacyDatabaseFixture({ env, eventsBySession: { s: [event("e1")] } });
   expect((await migrate({ env })).warnings).toEqual([]);
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
+  await closeOpenClawAgentDatabaseByPathAsync(databasePath);
+  await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
   return { env, stateDir, databasePath };
 }
 
@@ -73,7 +74,6 @@ let migratedAgent: Buffer | undefined;
 async function createGuardFixture(): Promise<Fixture> {
   if (!migratedAgent) {
     const fixture = await healthyInstall();
-    await closeOpenClawAgentDatabaseByPathAsync(fixture.databasePath);
     migratedAgent = fs.readFileSync(fixture.databasePath);
     return fixture;
   }
@@ -122,8 +122,6 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
   const { env, stateDir, databasePath } = await healthyInstall();
   const agentDir = path.join(stateDir, "agents");
   const agentFiles = fileFacts(agentDir, true);
-  // The first read closes and seals the earlier pass's shared state handle.
-  await planAgentDatabaseMigration({ env, configuredAgentDatabaseTargets: [] });
   const before = fileFacts(stateDir);
   const opens = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
   const leases = vi.spyOn(maintenanceLease, "withAgentDatabaseMaintenanceLease");
