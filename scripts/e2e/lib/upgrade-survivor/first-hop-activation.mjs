@@ -104,6 +104,7 @@ export async function waitForUpdateActivation(stateDir, runId) {
         .get(runId),
     );
     if (receipt && receipt.status !== "running") {
+      assertTerminalUpdateReceipt(receipt, "succeeded");
       return;
     }
     await delay(250);

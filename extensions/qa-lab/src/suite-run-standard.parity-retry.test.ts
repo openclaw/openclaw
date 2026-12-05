@@ -238,7 +238,9 @@ describe("QA suite Control UI ownership", () => {
 it("records a rolled-back update as the scenario result before publishing its evidence", async () => {
   const context = makeRetryTestContext();
   const scenario = context.selectedScenarios[0]!;
-  if (scenario.execution.kind !== "flow") throw new Error("expected a flow");
+  if (scenario.execution.kind !== "flow") {
+    throw new Error("expected a flow");
+  }
   scenario.execution.retryCount = 0;
   const result = await runQaFlowSuiteStandard({ lab: makeRetryTestLab() }, context, async (env) => {
     const releases = path.join(env.gateway.runtimeEnv.OPENCLAW_STATE_DIR!, "git-install/releases");
