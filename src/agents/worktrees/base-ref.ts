@@ -2,12 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
-import { ignoreMissingPath } from "../../infra/errno.js";
-import {
-  enqueueGitRefMutation,
-  executeGitCommand,
-  requireGitCommandOutput,
-} from "../../infra/git-exec.js";
+import { requireGitCommandOutput } from "../../infra/git-exec.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { pathEntryExists } from "../../infra/path-existence.js";
 import { redactSensitiveText } from "../../logging/redact.js";
@@ -17,14 +12,13 @@ import {
   readCommandProcessFailure,
 } from "../../process/exec-result.js";
 import { resolveGlobalMap, resolveGlobalSet } from "../../shared/global-singleton.js";
-import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { startWorktreeWait } from "./allocation.js";
 import { fetchRemoteDefault } from "./base-fetch.js";
 import type { ResolvedWorktreeBase } from "./base-ref.types.js";
 import { estimateWorktreeGitBytes } from "./capacity.js";
-import { withWorktreeGitConfig } from "./checkout-git-config.js";
 import { hasWorktreeUnknownOutcome } from "./errors.js";
 import { commandError, listGitWorktrees, requireGit, requireGitPath, runGit } from "./git.js";
+import { fastForwardLocalDefault } from "./local-default.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
 import type { CreateManagedWorktreeParams, WorktreeWaitBudget } from "./types.js";
 
@@ -121,38 +115,7 @@ export async function resolveWorktreeBase(
   idleIoPriority?: boolean,
 ): Promise<ResolvedWorktreeBase> {
   if (baseRef) {
-    const verified = await runGit(
-      repoRoot,
-      [
-        "-c",
-        "core.warnAmbiguousRefs=true",
-        "rev-parse",
-        "--verify",
-        "--end-of-options",
-        `${baseRef === "-" ? "@{-1}" : baseRef}^{commit}`,
-      ],
-      { signal, beforeRun: assertCurrent },
-    );
-    signal?.throwIfAborted();
-    if (
-      verified.termination === "exit" &&
-      typeof verified.code === "number" &&
-      verified.code !== 0
-    ) {
-      throw new InvalidWorktreeBaseRefError({
-        cause: commandError("git rev-parse --verify", verified),
-      });
-    }
-    const commit = requireGitCommandOutput("git rev-parse --verify", verified).trim();
-    if (!commit || commit.includes("\n") || verified.stderr.trim()) {
-      throw new InvalidWorktreeBaseRefError({
-        cause: commandError("git rev-parse --verify", verified),
-      });
-    }
-    // `worktree add -b` forwards its start point to `git branch`, which parses
-    // options again without another `--`; pass the verified commit for dashed refs.
-    const gitOperand = baseRef !== "-" && baseRef.startsWith("-") ? commit : baseRef;
-    return { commit, gitOperand, recordRef: baseRef };
+    return await resolveExplicitWorktreeBase(repoRoot, baseRef, signal, assertCurrent);
   }
   const options = {
     idleIoPriority,
@@ -176,6 +139,90 @@ export async function resolveWorktreeBase(
   return await withWorktreeBasePreparation({ repoRoot: checkout, commonDir }, (resolve) =>
     resolve({ signal, assertCurrent, localDefault, idleIoPriority }),
   );
+}
+
+/** Plugin transports, not the local verifier, hydrate missing plugin checkout refs. */
+export async function resolveExplicitWorktreeBase(
+  repoRoot: string,
+  baseRef: string,
+  signal?: AbortSignal,
+  assertCurrent?: () => void,
+  localOnly = false,
+): Promise<ResolvedWorktreeBase> {
+  const verified = await runGit(
+    repoRoot,
+    [
+      "-c",
+      "core.warnAmbiguousRefs=true",
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      `${baseRef === "-" ? "@{-1}" : baseRef}^{commit}`,
+    ],
+    {
+      signal,
+      beforeRun: assertCurrent,
+      ...(localOnly ? { env: { GIT_NO_LAZY_FETCH: "1" } } : {}),
+    },
+  );
+  signal?.throwIfAborted();
+  if (verified.termination === "exit" && typeof verified.code === "number" && verified.code !== 0) {
+    throw new InvalidWorktreeBaseRefError({
+      cause: commandError("git rev-parse --verify", verified),
+    });
+  }
+  const commit = requireGitCommandOutput("git rev-parse --verify", verified).trim();
+  if (!commit || commit.includes("\n") || verified.stderr.trim()) {
+    throw new InvalidWorktreeBaseRefError({
+      cause: commandError("git rev-parse --verify", verified),
+    });
+  }
+  // `worktree add -b` forwards its start point to `git branch`, which parses
+  // options again without another `--`; pass the verified commit for dashed refs.
+  const gitOperand = baseRef !== "-" && baseRef.startsWith("-") ? commit : baseRef;
+  return { commit, gitOperand, recordRef: baseRef };
+}
+
+/** A source owns remote transport; this owner verifies and advances only local Git state. */
+export async function resolvePreparedWorktreeBase(
+  repoRoot: string,
+  base: { commit: string; ref: string },
+  signal?: AbortSignal,
+  assertCurrent?: () => void,
+) {
+  const verified = await resolveExplicitWorktreeBase(
+    repoRoot,
+    base.commit,
+    signal,
+    assertCurrent,
+    true,
+  );
+  const branch = /^origin\/(.+)$/u.exec(base.ref)?.[1];
+  if (branch) {
+    const options = {
+      signal,
+      beforeRun: assertCurrent,
+      env: { GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
+    };
+    const commonDir = await fs.realpath(
+      path.resolve(
+        repoRoot,
+        await requireGitPath(repoRoot, ["rev-parse", "--git-common-dir"], options),
+      ),
+    );
+    const warning = await fastForwardLocalDefault(
+      { repoRoot, commonDir },
+      branch,
+      verified.commit,
+      options,
+    );
+    if (warning) {
+      log.warn(redactSensitiveText(warning));
+    }
+  }
+  signal?.throwIfAborted();
+  assertCurrent?.();
+  return verified.commit;
 }
 
 /** Capture a creation cohort before capacity waits, without fetching until a source owner consumes it. */
@@ -428,175 +475,6 @@ async function prepareDefaultBase(
   const primary = (await listGitWorktrees(repoRoot, options))[0]?.path ?? repoRoot;
   const commit = await requireGit(primary, ["rev-parse", "--verify", "HEAD^{commit}"], options);
   return { commit, gitOperand: commit, recordRef: "HEAD", noOrigin: true };
-}
-
-class LocalDefaultBusyError extends Error {}
-
-async function assertWorktreeGitOperationsIdle(
-  commonDir: string,
-  localRef: string,
-  options: NonNullable<Parameters<typeof runGit>[2]>,
-): Promise<void> {
-  try {
-    const worktreesDir = path.join(commonDir, "worktrees");
-    const worktrees = await fs
-      .readdir(worktreesDir)
-      .catch((error: unknown) => ignoreMissingPath(error) ?? []);
-    const busy = () =>
-      new LocalDefaultBusyError(
-        "Local default retained: finish or abort the Git rebase, am, or bisect operation reserving it before advancing it.",
-      );
-    const primary = await fs.readdir(commonDir);
-    if (primary.some((name) => ["rebase-merge", "rebase-apply", "BISECT_LOG"].includes(name))) {
-      throw busy();
-    }
-    const read = (directory: string, file: string) =>
-      fs.readFile(path.join(directory, file), "utf8").catch(ignoreMissingPath);
-    const rebaseReservations = [
-      ["rebase-merge", "rebase-merge/head-name"],
-      ["rebase-apply", "rebase-apply/head-name"],
-      ["rebase-merge", "rebase-merge/update-refs"],
-    ] as const;
-    // Git merge does not check linked reservations, even when a rebase reattaches HEAD.
-    const checked = await runTasksWithConcurrency({
-      limit: 16,
-      errorMode: "stop",
-      tasks: worktrees.map((name) => async () => {
-        options.signal?.throwIfAborted();
-        options.beforeRun?.();
-        const directory = path.join(worktreesDir, name);
-        const names = (await fs.readdir(directory).catch(ignoreMissingPath)) ?? [];
-        for (const [state, file] of rebaseReservations) {
-          if (
-            names.includes(state) &&
-            (await read(directory, file))?.trim().split("\n").includes(localRef)
-          ) {
-            throw busy();
-          }
-        }
-        const bisect = names.includes("BISECT_START")
-          ? (await read(directory, "BISECT_START"))?.trim()
-          : undefined;
-        if (
-          (bisect === localRef || bisect === localRef.slice("refs/heads/".length)) &&
-          (await read(directory, "BISECT_LOG")) !== undefined
-        ) {
-          throw busy();
-        }
-      }),
-    });
-    if (checked.hasError) {
-      throw checked.firstError;
-    }
-  } catch (error) {
-    options.signal?.throwIfAborted();
-    options.beforeRun?.();
-    if (error instanceof LocalDefaultBusyError) {
-      throw error;
-    }
-    throw new LocalDefaultBusyError(
-      "Local default retained: Git worktree operation state could not be checked. Inspect Git worktree metadata before retrying.",
-      { cause: error },
-    );
-  }
-}
-
-async function fastForwardLocalDefault(
-  { repoRoot, commonDir }: { repoRoot: string; commonDir: string },
-  branch: string,
-  commit: string,
-  options: NonNullable<Parameters<typeof runGit>[2]>,
-): Promise<string | undefined> {
-  const localRef = `refs/heads/${branch}`;
-  const local = await runGit(repoRoot, ["rev-parse", "--verify", localRef], options);
-  if (local.termination !== "exit" || local.code !== 0 || local.stdout.trim() === commit) {
-    return undefined;
-  }
-  const previous = local.stdout.trim();
-  const ancestor = await runGit(
-    repoRoot,
-    ["merge-base", "--is-ancestor", previous, commit],
-    options,
-  );
-  if (ancestor.termination !== "exit" || ancestor.code !== 0) {
-    return undefined;
-  }
-  const primary = await runGit(repoRoot, ["symbolic-ref", "--quiet", "HEAD"], options);
-  if (primary.termination !== "exit" || primary.code !== 0 || primary.stdout.trim() !== localRef) {
-    return undefined;
-  }
-  const advanced = await enqueueGitRefMutation(
-    repoRoot,
-    commonDir,
-    () =>
-      withWorktreeGitConfig(repoRoot, true, options, async (git) => {
-        try {
-          const checkouts = (await listGitWorktrees(repoRoot, options)).filter(
-            (entry) => entry.branch === localRef,
-          );
-          const checkout = checkouts[0];
-          if (
-            !checkout ||
-            checkouts.length > 1 ||
-            path.resolve(checkout.path) !== path.resolve(repoRoot) ||
-            checkout.lockedReason !== undefined
-          ) {
-            throw new LocalDefaultBusyError();
-          }
-          const sparse = await runGit(
-            repoRoot,
-            ["config", "--bool", "core.sparseCheckout"],
-            options,
-          );
-          if (
-            sparse.termination !== "exit" ||
-            (sparse.code !== 0 && sparse.code !== 1) ||
-            sparse.stdout.trim() === "true"
-          ) {
-            throw new LocalDefaultBusyError();
-          }
-          const dirty = await git.run(
-            repoRoot,
-            ["status", "--porcelain", "--untracked-files=all"],
-            options,
-          );
-          if (dirty.termination !== "exit" || dirty.code !== 0 || dirty.stdout.trim()) {
-            throw new LocalDefaultBusyError();
-          }
-          await assertWorktreeGitOperationsIdle(commonDir, localRef, options);
-          const current = await runGit(repoRoot, ["symbolic-ref", "--quiet", "HEAD"], options);
-          if (
-            current.termination !== "exit" ||
-            current.code !== 0 ||
-            current.stdout.trim() !== localRef
-          ) {
-            throw new LocalDefaultBusyError();
-          }
-          // This callback owns the ref queue already. Keep the trusted content
-          // configuration without admitting a second, nested merge operation.
-          return await git.withContentEnvironment((env) =>
-            executeGitCommand(
-              repoRoot,
-              ["merge", "--ff-only", "--no-edit", "--no-stat", "--no-overwrite-ignore", commit],
-              { ...options, env, killProcessTree: true },
-            ),
-          );
-        } catch (error) {
-          if (error instanceof LocalDefaultBusyError) {
-            return error;
-          }
-          throw error;
-        }
-      }),
-    options.signal,
-  );
-  if (advanced instanceof LocalDefaultBusyError) {
-    return advanced.message || undefined;
-  }
-  if (advanced.termination !== "exit" || advanced.code !== 0) {
-    return commandError("git fast-forward local default", advanced).message;
-  }
-  return undefined;
 }
 
 /** Report the immutable commit captured by checkout registration, not an earlier ref value. */

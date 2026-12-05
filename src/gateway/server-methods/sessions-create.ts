@@ -64,8 +64,9 @@ import {
   isFreshChatSendStarted,
 } from "./session-create-initial-turn.js";
 import {
-  normalizeSessionProjectGitUrl,
+  pendingSessionRepositoryIntent,
   resolveRequestedSessionProject,
+  resolveSessionCreateProjectSelection,
   resolveSessionRepositoryCreation,
   validateSessionProjectPreparation,
   validateSessionWorktreeSelection,
@@ -119,7 +120,15 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return respond(false, undefined, uploadError);
     }
     const p = structuredClone(params);
-    const requiredWorker = prepareRequiredWorkerSessionCreate(p, context.getRuntimeConfig());
+    const config = context.getRuntimeConfig();
+    const repositorySelection = resolveSessionCreateProjectSelection(
+      p,
+      config.cloudWorkers?.requiredProfile,
+    );
+    if (!repositorySelection.ok) {
+      return respond(false, undefined, repositorySelection.error);
+    }
+    const requiredWorker = prepareRequiredWorkerSessionCreate(p, config);
     if (requiredWorker.error) {
       return respond(false, undefined, requiredWorker.error);
     }
@@ -198,6 +207,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     // that committed session under its retained request and session authority.
     const deviceFolderAuthority: { assertCurrent?: () => void } = {};
     const commitGuard = () => {
+      repositorySelection.value?.assertCurrent();
       assertSessionCreateCurrent();
       // Agent-created sessions fence the requesting tool at commit only; once committed,
       // the session owns its opening input and run even if that tool stops.
@@ -311,13 +321,13 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     let requestedCwd = normalizeOptionalString(p.cwd);
     const requestedExecNode = normalizeOptionalString(p.execNode);
     let requestedProjectId = normalizeOptionalString(p.projectId);
-    const requestedProjectGitUrl = p.projectGitUrl;
     const projectPreparationError = validateSessionProjectPreparation({
       cwd: requestedCwd,
       execNode: requestedExecNode,
-      gitUrl: requestedProjectGitUrl,
+      gitUrl: p.projectGitUrl,
       hasInitialTurn,
       projectId: requestedProjectId,
+      repositorySourceId: p.repositorySource,
     });
     if (projectPreparationError) {
       return respond(false, undefined, projectPreparationError);
@@ -360,7 +370,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     }
     requestedProjectId = requestedProject.value.projectId;
     const projectRoot = requestedProject.value.root;
-    if (requestedProject.value.worktree || requestedProjectGitUrl) {
+    if (requestedProject.value.worktree || p.projectGitUrl) {
       p.worktree = true;
     }
     const deferWorktree =
@@ -439,7 +449,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         !emptyWorkspace &&
         !projectRoot &&
         !requestedCwd &&
-        !requestedProjectGitUrl &&
+        !p.projectGitUrl &&
         spawnRequesterSessionKey &&
         spawnRequesterSessionKey === parentSessionKey &&
         sessionCreation.actor?.type === "agent" &&
@@ -452,7 +462,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           inheritParentKey: inheritParentWorktree ? spawnRequesterSessionKey : undefined,
           projectRequester: projectRequesterForClient(client, cfg),
           repositoryMutations: context.workerRepositoryWorkspaceMutationService,
-          projectGitUrl: requestedProjectGitUrl,
+          projectGitUrl: p.projectGitUrl,
           name: normalizeOptionalString(p.worktreeName),
           baseRef: worktreeBaseRef,
           deferWorktree,
@@ -510,7 +520,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       fastMode: p.fastMode,
       projectId: requestedProjectId,
       deviceFolder,
-      pendingProjectGitUrl: normalizeSessionProjectGitUrl(requestedProjectGitUrl),
+      ...pendingSessionRepositoryIntent(p, repositorySelection.value),
       incognito: p.incognito,
       ...(client?.connect ? { requestingOperatorScopes: clientScopes } : {}),
       ...(requestingOperatorProfileId ? { requestingOperatorProfileId } : {}),
@@ -598,7 +608,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         await prepareRequiredWorkerCreatedSession({
           requiredProfile,
           pendingWorktree: Boolean(preparedWorktree?.pendingWorktree),
-          requestedProjectGitUrl,
+          requestedProjectGitUrl: p.projectGitUrl,
           prepare: context.workerPlacementDispatchService?.withRequiredSession,
           session,
           assertCurrent: assertSessionCreateCurrent,

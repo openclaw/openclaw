@@ -325,6 +325,10 @@ export type OpenClawPluginApi = {
   registerReload: (registration: OpenClawPluginReloadRegistration) => void;
   registerNodeHostCommand: (command: OpenClawPluginNodeHostCommand) => void;
   registerNodeInvokePolicy: (policy: OpenClawPluginNodeInvokePolicy) => void;
+  /** Offer remote repositories for Gateway-local session creation. */
+  registerRepositorySource: (
+    source: import("./repository-source-types.js").RepositorySourceV1,
+  ) => void;
   registerSecurityAuditCollector: (collector: OpenClawPluginSecurityAuditCollector) => void;
   registerService: {
     (service: OpenClawPluginService): void;

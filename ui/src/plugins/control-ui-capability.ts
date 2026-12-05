@@ -1,4 +1,7 @@
-import type { PluginControlUiDiagnostic } from "../../../packages/gateway-protocol/src/schema/plugins.js";
+import type {
+  PluginControlUiDiagnostic,
+  PluginsControlUiCatalog,
+} from "../../../packages/gateway-protocol/src/schema/plugins.js";
 import type {
   ControlUiAction,
   ControlUiAccessory,
@@ -66,6 +69,7 @@ export type ControlUiPluginCapability = {
       >
     >;
   };
+  readonly repositorySources: Readonly<NonNullable<PluginsControlUiCatalog["repositorySources"]>>;
   readonly errors: readonly PluginControlUiDiagnostic[];
   readonly hasPlugins: boolean;
   /** Advances before notifications, including plugin-owned presentation mutations. */

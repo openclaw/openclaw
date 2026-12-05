@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import {
   collectNestedErrorCandidates,
@@ -10,13 +11,23 @@ import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { sha256HexPrefixCore } from "../infra/crypto-digest.js";
+import { executeGitCommand, requireGitCommandOutput } from "../infra/git-exec.js";
 import type { GitOperationStarter } from "../infra/git-network-retry.js";
+import type {
+  RepositorySourceGitRunner,
+  RepositorySourceV1,
+} from "../plugins/repository-source-types.js";
+import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import {
   withOpenClawStateLeaseAsync,
   type OpenClawStateAsyncLeaseContext,
 } from "../state/openclaw-state-lease.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import {
+  projectCheckoutGitEnvironment,
+  runProjectGitCommand,
+} from "./project-checkout-maintenance.js";
 import { resolveProjectDirectory, withProjectCheckoutLifecycle } from "./project-checkout.js";
 import { warnIfProjectCloneShallow } from "./project-clone-preparation.runtime.js";
 import {
@@ -68,16 +79,19 @@ async function existingCanonicalProject(
   cfg: OpenClawConfig,
   canonicalUrl: string,
   options: OpenClawStateDatabaseOptions,
+  source?: Pick<RepositorySourceV1, "resolve">,
 ): Promise<ProjectRegistryRecord | undefined> {
   return (await listProjectRegistry(cfg, options)).find((project) => {
     const origin = project.originUrl
-      ? parseProjectGitUrl(project.originUrl, resolveConfiguredGitHubHost(cfg))
+      ? source
+        ? source.resolve(project.originUrl)
+        : parseProjectGitUrl(project.originUrl, resolveConfiguredGitHubHost(cfg))
       : null;
     return origin?.url === canonicalUrl;
   });
 }
 
-/** Materializes and registers a project from an accepted GitHub remote. */
+/** Materializes and registers a project from an admitted remote. */
 export async function materializeProjectClone(
   input: { cfg: OpenClawConfig; gitUrl: string; name?: string; requiredCommit?: string },
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
@@ -87,14 +101,25 @@ export async function materializeProjectClone(
     assertCurrent?: () => void;
     startRun?: GitOperationStarter;
   } = {},
+  source?: Pick<RepositorySourceV1, "resolve" | "clone">,
 ): Promise<ProjectRegistryRecord> {
   const { cfg, gitUrl, name, requiredCommit } = input;
   const { signal, timeoutMs, token, assertCurrent, startRun } = options;
-  const parsed = parseProjectGitUrl(gitUrl, resolveConfiguredGitHubHost(cfg));
+  if (source && requiredCommit) {
+    throw new ProjectCloneError(
+      "clone_failed",
+      "Resolve pinned plugin commits through the repository source.",
+    );
+  }
+  const parsed = source
+    ? source.resolve(gitUrl)
+    : parseProjectGitUrl(gitUrl, resolveConfiguredGitHubHost(cfg));
   if (!parsed) {
     throw new ProjectCloneError(
       "invalid_url",
-      "Use a GitHub HTTPS or git@github.com repository URL. Local paths and file URLs are not accepted.",
+      source
+        ? "The selected repository source does not accept this URL. Reselect the repository and retry."
+        : "Use a GitHub HTTPS or git@github.com repository URL. Local paths and file URLs are not accepted.",
     );
   }
   const env = cloneEnvWithPlatformSemantics(options.env ?? process.env);
@@ -121,7 +146,7 @@ export async function materializeProjectClone(
       // Keep clone as the outer lease and take one candidate checkout lease at a time. A row that
       // moves roots while we wait must be retried under its new root instead of returned stale.
       while (true) {
-        const candidate = await existingCanonicalProject(cfg, parsed.url, databaseOptions);
+        const candidate = await existingCanonicalProject(cfg, parsed.url, databaseOptions, source);
         assertCloneCurrent();
         if (!candidate) {
           break;
@@ -130,7 +155,12 @@ export async function materializeProjectClone(
           candidate.repoRoot,
           { context, signal: lease.signal },
           async (checkoutLease) => {
-            const current = await existingCanonicalProject(cfg, parsed.url, databaseOptions);
+            const current = await existingCanonicalProject(
+              cfg,
+              parsed.url,
+              databaseOptions,
+              source,
+            );
             assertCloneCurrent();
             await checkoutLease.assertOwned();
             if (current?.repoRoot !== candidate.repoRoot) {
@@ -176,17 +206,52 @@ export async function materializeProjectClone(
       const displayName = name?.trim() || parsed.name;
       const directoryName = slugifyWorktreeTitle(displayName) ?? "project";
       const target = path.join(resolveStateDir(env), "projects", fingerprint, directoryName);
-      await cloneProjectCheckout(
-        { url: parsed.url, target, requiredCommit },
-        {
-          env,
-          signal: lease.signal,
-          timeoutMs,
-          token,
-          assertCurrent: assertCloneCurrent,
-          startRun: startCloneRun,
-        },
-      );
+      const cloneInput = { url: parsed.url, target, requiredCommit };
+      const cloneOptions = {
+        env,
+        signal: lease.signal,
+        timeoutMs,
+        token,
+        assertCurrent: assertCloneCurrent,
+        startRun: startCloneRun,
+      };
+      if (!source) {
+        await cloneProjectCheckout(cloneInput, cloneOptions);
+      } else {
+        if (
+          await fs.lstat(target).then(
+            () => true,
+            () => false,
+          )
+        ) {
+          throw new ProjectCloneError(
+            "target_exists",
+            "A managed checkout already exists for this repository. Register or remove it before retrying.",
+          );
+        }
+        // Attempt-private staging can be cleaned after caller cancellation without
+        // deleting a canonical checkout another lease holder might have adopted.
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        const staging = await fs.mkdtemp(path.join(path.dirname(target), ".clone-"));
+        let cleanupUncertain = false;
+        try {
+          const checkout = path.join(staging, "checkout");
+          await withRepositorySourceGit(staging, cloneOptions, (git) =>
+            source.clone({ url: parsed.url, target: checkout }, git),
+          );
+          await configureProjectCheckoutMaintenance(checkout, cloneOptions);
+          await lease.assertOwned();
+          assertCloneCurrent();
+          await fs.rename(checkout, target);
+        } catch (error) {
+          cleanupUncertain = hasCommandProcessCleanupError(error);
+          throw error;
+        } finally {
+          if (!cleanupUncertain) {
+            await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
+          }
+        }
+      }
       await lease.assertOwned();
       const repoRoot = await resolveProjectDirectory(target);
       await lease.assertOwned();
@@ -246,7 +311,10 @@ export async function refreshProjectClone(
   if (project.source !== "cloned") {
     return;
   }
-  await withCurrentProjectClone(project, options, refreshProjectCheckout);
+  const { token } = options;
+  await withCurrentProjectClone(project, options, (input, admitted) =>
+    refreshProjectCheckout(input, { ...admitted, token }),
+  );
 }
 
 /** Pin the current remote default through the same authenticated checkout owner as refresh. */
@@ -254,15 +322,101 @@ export async function prepareProjectCloneDefaultBase(
   project: ProjectRegistryRecord,
   options: ProjectCloneOperationOptions,
 ): Promise<{ baseRef: string; baseCommit: string }> {
-  return await withCurrentProjectClone(project, options, prepareProjectCheckoutDefaultBase);
+  const { token } = options;
+  return await withCurrentProjectClone(project, options, (input, admitted) =>
+    prepareProjectCheckoutDefaultBase(input, { ...admitted, token }),
+  );
+}
+
+/** Source transport resolves facts only while the host owns the exact managed checkout. */
+export async function resolveProjectCloneBase(
+  project: ProjectRegistryRecord,
+  ref: string | undefined,
+  options: ProjectCloneOperationOptions,
+  source: Pick<RepositorySourceV1, "resolve" | "resolveBase">,
+) {
+  return await withCurrentProjectClone(project, options, async (input, admitted) => {
+    if (source.resolve(input.url)?.url !== input.url) {
+      throw new ProjectCloneError(
+        "invalid_url",
+        "This repository source does not manage the saved clone.",
+      );
+    }
+    const base = await withRepositorySourceGit(input.target, admitted, (git) =>
+      source.resolveBase({ url: input.url, ref }, git),
+    );
+    if (
+      typeof base?.commit !== "string" ||
+      !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(base.commit) ||
+      typeof base.ref !== "string" ||
+      !base.ref ||
+      /[\0\r\n]/u.test(base.ref)
+    ) {
+      throw new ProjectCloneError(
+        "clone_failed",
+        "Repository source returned an invalid base; reselect the repository.",
+      );
+    }
+    return base;
+  });
+}
+
+async function withRepositorySourceGit<T>(
+  cwd: string,
+  options: ProjectCloneOperationOptions & { env: NodeJS.ProcessEnv },
+  run: (git: RepositorySourceGitRunner) => Promise<T>,
+): Promise<T> {
+  let active = true;
+  const assertCurrent = () => {
+    if (!active) {
+      throw new Error("Repository source Git operation ended.");
+    }
+    options.signal?.throwIfAborted();
+    options.assertCurrent?.();
+  };
+  const env = { ...projectCheckoutGitEnvironment(options.env), GIT_NO_LAZY_FETCH: "1" };
+  try {
+    return await run(async (args, { errorMessage, input }) => {
+      assertCurrent();
+      const result = await runProjectGitCommand(() =>
+        executeGitCommand(
+          cwd,
+          ["-c", `core.hooksPath=${os.devNull}`, "-c", "core.fsmonitor=false", ...args],
+          {
+            operation: "project.clone",
+            env,
+            input,
+            signal: options.signal,
+            timeoutMs: options.timeoutMs ?? 10 * 60_000,
+            killProcessTree: true,
+            maxOutputBytes: 256 * 1024,
+            beforeRun: assertCurrent,
+            startRun: options.startRun,
+          },
+        ),
+      );
+      assertCurrent();
+      return requireGitCommandOutput(
+        "repository source Git",
+        result,
+        () => new Error(errorMessage),
+      );
+    });
+  } finally {
+    active = false;
+  }
 }
 
 async function withCurrentProjectClone<T>(
   project: ProjectRegistryRecord,
   options: ProjectCloneOperationOptions,
   run: (
-    source: { target: string; url: string },
-    options: ProjectCloneOperationOptions,
+    input: { target: string; url: string },
+    options: Pick<ProjectCloneOperationOptions, "signal" | "timeoutMs"> & {
+      env: NodeJS.ProcessEnv;
+      assertCurrent: () => void;
+      startRun: GitOperationStarter;
+    },
   ) => Promise<T>,
 ): Promise<T> {
   const selectedProject: ProjectRegistryIdentity = {
@@ -271,7 +425,7 @@ async function withCurrentProjectClone<T>(
     source: project.source,
     originUrl: project.originUrl,
   };
-  const { signal, timeoutMs, token, assertCurrent, startRun } = options;
+  const { signal, timeoutMs, assertCurrent, startRun } = options;
   const env = cloneEnvWithPlatformSemantics(options.env ?? process.env);
   const context = captureOpenClawStateWorkerContext({ path: options.path, env });
   return await withProjectCheckoutLifecycle(
@@ -325,7 +479,6 @@ async function withCurrentProjectClone<T>(
           env,
           signal: lease.signal,
           timeoutMs,
-          token,
           assertCurrent: assertCheckoutCurrent,
           startRun: startCheckoutRun,
         },

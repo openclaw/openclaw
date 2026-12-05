@@ -50,6 +50,8 @@ export type PreparedGatewaySessionLifecycle = {
   sessionRoot?: string;
   worktree?: NonNullable<InternalSessionEntry["worktree"]>;
   repositoryWorkspaceId?: string;
+  /** Preserve the selected plugin source when forking a local repository session. */
+  repositorySourceId?: string;
   pendingWorktree?: InternalSessionEntry["pendingWorktree"];
   /** Reacquire source custody only around the final persistence operation. */
   withCommit?: <T>(
@@ -138,6 +140,7 @@ export type CreateGatewaySessionParams = {
   /** Registry identity for a new session or a successfully recovered pending worktree. */
   projectId?: string;
   pendingProjectGitUrl?: string;
+  repositorySourceId?: string;
   pendingWorktree?: InternalSessionEntry["pendingWorktree"];
   incognito?: boolean;
   visibility?: SessionVisibility;

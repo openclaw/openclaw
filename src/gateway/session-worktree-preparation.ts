@@ -18,7 +18,10 @@ import {
   withWorktreeSourceWait,
   WORKTREE_CREATE_LEASE_WAIT_MS,
 } from "../agents/worktrees/allocation.js";
-import { InvalidWorktreeBaseRefError, resolveWorktreeBase } from "../agents/worktrees/base-ref.js";
+import {
+  InvalidWorktreeBaseRefError,
+  resolveExplicitWorktreeBase,
+} from "../agents/worktrees/base-ref.js";
 import { SessionWorktreeSourceChangedError } from "../agents/worktrees/errors.js";
 import { insideGitCheckout } from "../agents/worktrees/git.js";
 import { slugifyWorktreeTitle } from "../agents/worktrees/name.js";
@@ -101,9 +104,13 @@ export async function resolveSessionWorktreeBase(
   baseRef: string,
   signal?: AbortSignal,
   commitGuard?: () => void,
+  localOnly = false,
 ): Promise<Result<string, ErrorShape>> {
   try {
-    return ok((await resolveWorktreeBase(workspace, baseRef, signal, commitGuard)).commit);
+    return ok(
+      (await resolveExplicitWorktreeBase(workspace, baseRef, signal, commitGuard, localOnly))
+        .commit,
+    );
   } catch (error) {
     commitGuard?.();
     return err(
