@@ -111,6 +111,11 @@ structured-media delivery keep their existing rules.
 
 A send to the delivery target does not end the job's turn unless it sets `final: true`, so steps after the send, such as updating a state file, still run.
 
+For an isolated cron run, explicitly including `message` in the run's tool cap
+keeps it available through restrictive tool profiles on the embedded and CLI
+runtimes. Configured denials, the final tool cap, and message invocation
+authorization still apply.
+
 Scheduled `message` actions use the Gateway that owns the live run, including
 its current cancellation and tool-policy withdrawal. Agent tools have no
 per-call Gateway URL or token; a prompt or template that still names

@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   getAdmittedRunDelegatedAuthority,
@@ -371,6 +371,165 @@ it.each([
     expect(toolNames(denied)).toEqual(expected.filter((name) => name !== "ls"));
   },
 );
+
+function installTelegramToolCatalogFixture() {
+  const registry = captureActivePluginRegistrySnapshot();
+  onTestFinished(() => restoreActivePluginRegistrySnapshot(registry));
+  setActivePluginRegistry(
+    createTestRegistry([
+      {
+        pluginId: "telegram",
+        source: "test",
+        plugin: {
+          ...createChannelTestPluginBase({ id: "telegram" }),
+          outbound: createDirectOutboundTestAdapter({ channel: "telegram" }),
+        },
+      },
+    ]),
+  );
+}
+
+it.each([
+  {
+    label: "explicit policy cap",
+    resolve: resolveMcpLoopbackPolicyTools,
+    toolsAllow: ["message", "read"],
+    denyMessage: false,
+    denyGatewayMessage: false,
+    providerCodingProfile: false,
+    expected: ["message", "read"],
+  },
+  {
+    label: "explicit exact cap",
+    resolve: resolveMcpLoopbackScopedTools,
+    toolsAllow: ["message", "read"],
+    denyMessage: false,
+    denyGatewayMessage: false,
+    providerCodingProfile: false,
+    expected: ["message", "read"],
+  },
+  {
+    label: "messaging group policy cap",
+    resolve: resolveMcpLoopbackPolicyTools,
+    toolsAllow: ["group:messaging", "read"],
+    denyMessage: false,
+    denyGatewayMessage: false,
+    providerCodingProfile: false,
+    expected: ["message", "read"],
+  },
+  {
+    label: "explicit message denial",
+    resolve: resolveMcpLoopbackPolicyTools,
+    toolsAllow: ["message", "read"],
+    denyMessage: true,
+    denyGatewayMessage: false,
+    providerCodingProfile: false,
+    expected: ["read"],
+  },
+  {
+    label: "read-only policy cap",
+    resolve: resolveMcpLoopbackPolicyTools,
+    toolsAllow: ["read"],
+    denyMessage: false,
+    denyGatewayMessage: false,
+    providerCodingProfile: false,
+    expected: ["read"],
+  },
+  {
+    label: "Gateway message denial",
+    resolve: resolveMcpLoopbackPolicyTools,
+    toolsAllow: ["message", "read"],
+    denyMessage: false,
+    denyGatewayMessage: true,
+    providerCodingProfile: false,
+    expected: ["read"],
+  },
+  {
+    label: "provider coding profile",
+    resolve: resolveMcpLoopbackPolicyTools,
+    toolsAllow: ["message", "read"],
+    denyMessage: false,
+    denyGatewayMessage: false,
+    providerCodingProfile: true,
+    expected: ["message", "read"],
+  },
+])(
+  "preserves message requests and configured denials through $label",
+  async ({
+    resolve,
+    toolsAllow,
+    denyMessage,
+    denyGatewayMessage,
+    providerCodingProfile,
+    expected,
+  }) => {
+    installTelegramToolCatalogFixture();
+    const result = await resolve({
+      cfg: {
+        plugins: { enabled: false },
+        tools: {
+          profile: providerCodingProfile ? "full" : "coding",
+          ...(providerCodingProfile ? { byProvider: { anthropic: { profile: "coding" } } } : {}),
+          ...(denyMessage ? { deny: ["message"] } : {}),
+        },
+        ...(denyGatewayMessage ? { gateway: { tools: { deny: ["message"] } } } : {}),
+      },
+      context: {
+        sessionKey: "agent:main:cron:explicit-message",
+        workspaceDir: os.tmpdir(),
+        messageProvider: "telegram",
+        modelProvider: "anthropic",
+        senderIsOwner: true,
+        toolsAllow,
+      },
+    });
+    expect(toolNames(result).toSorted()).toEqual(expected);
+  },
+);
+
+it("preserves the admitted session catalog while honoring isolated cron message requests", async () => {
+  installTelegramToolCatalogFixture();
+  const cfg = {
+    plugins: { enabled: false },
+    tools: { profile: "coding" },
+  } satisfies OpenClawConfig;
+  const admission = prepareSystemAgentRunAdmission(cfg, "message-catalog", "main", "test");
+  onTestFinished(() => admission.close());
+  const admittedRunContext = await admission.admit("embedded");
+  const context = {
+    sessionKey: "agent:main:telegram:group:fixture",
+    workspaceDir: os.tmpdir(),
+    messageProvider: "telegram",
+    senderIsOwner: true,
+  };
+  const cache = new McpLoopbackToolCache();
+  const withMessage = { ...context, toolsAllow: ["message", "read"] };
+  const requested = await cache.resolve({
+    cfg,
+    context: withMessage,
+    admittedRunContext,
+  });
+  const readOnly = await cache.resolve({
+    cfg,
+    context: { ...context, toolsAllow: ["read"] },
+    admittedRunContext,
+  });
+  expect(requested.toolSchema).toEqual(readOnly.toolSchema);
+  expect(toolNames(requested)).not.toContain("message");
+
+  const cronContext = { ...withMessage, sessionKey: "agent:main:cron:fixture:run:fixture-run" };
+  const cron = await cache.resolve({ cfg, context: cronContext, admittedRunContext });
+  const message = cron.tools.find((tool) => tool.name === "message");
+  expect(message).toBeDefined();
+  expect(message && isAgentToolExecutionAvailable(message)).toBe(true);
+
+  const denied = await cache.resolve({
+    cfg: { ...cfg, tools: { ...cfg.tools, deny: ["message"] } },
+    context: cronContext,
+    admittedRunContext,
+  });
+  expect(toolNames(denied)).not.toContain("message");
+});
 
 it("keeps managed shell tools subject to explicit denies", async () => {
   const cfg = {
