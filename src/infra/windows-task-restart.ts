@@ -120,10 +120,14 @@ export function relaunchGatewayScheduledTask(env: NodeJS.ProcessEnv = process.en
       }),
     );
     const cmdExePath = getWindowsCmdExePath();
-    const child = spawn(cmdExePath, ["/d", "/s", "/c", quotedScriptPath], {
+    // `/s /c` strips one quote pair from the command, so wrap the already
+    // quoted script path once more. Without it a spaced temp path is split
+    // into a command and arguments and the helper never runs.
+    const child = spawn(cmdExePath, ["/d", "/s", "/c", `"${quotedScriptPath}"`], {
       detached: true,
       stdio: "ignore",
       windowsHide: true,
+      windowsVerbatimArguments: true,
     });
     child.unref();
     return {

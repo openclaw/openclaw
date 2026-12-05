@@ -52,9 +52,10 @@ function executeRestart(command: (line: string) => number, env: NodeJS.ProcessEn
 }
 
 function decodeCmdPathArg(value: string): string {
-  const trimmed = value.trim();
-  const withoutQuotes =
-    trimmed.startsWith('"') && trimmed.endsWith('"') ? trimmed.slice(1, -1) : trimmed;
+  let withoutQuotes = value.trim();
+  while (withoutQuotes.startsWith('"') && withoutQuotes.endsWith('"')) {
+    withoutQuotes = withoutQuotes.slice(1, -1);
+  }
   return withoutQuotes.replace(/\^!/g, "!").replace(/%%/g, "%");
 }
 
@@ -148,14 +149,14 @@ it("writes a detached schtasks relaunch helper", () => {
   const spawnCall = expectDefined(spawnMock.mock.calls[0], "restart helper spawn call");
   const seenCommandArg = expectDefined(spawnCall[1][3], "scheduled-task command argument");
   expect(spawnMock).toHaveBeenCalledOnce();
-  expect(seenCommandArg.startsWith('"')).toBe(true);
-  expect(seenCommandArg.endsWith('"')).toBe(true);
+  expect(seenCommandArg.startsWith('""')).toBe(true);
+  expect(seenCommandArg.endsWith('""')).toBe(true);
   expect(seenCommandArg).toContain("&");
   expect(result).toMatchObject({ ok: true, method: "schtasks" });
   expect(spawnCall).toStrictEqual([
     cmdExePath,
     ["/d", "/s", "/c", seenCommandArg],
-    { detached: true, stdio: "ignore", windowsHide: true },
+    { detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true },
   ]);
   expect(unref).toHaveBeenCalledOnce();
   const script = readScript();
@@ -179,6 +180,30 @@ it("writes a detached schtasks relaunch helper", () => {
   }
   expect(script).not.toContain("Get-ScheduledTask");
 });
+
+it.runIf(process.platform === "win32")(
+  "enters the helper batch file from a spaced temp directory",
+  async () => {
+    const tmpDir = tempDirs.make("openclaw spaced restart-");
+    resolvePreferredOpenClawTmpDirMock.mockReturnValue(tmpDir);
+    expect(relaunchGatewayScheduledTask({ OPENCLAW_PROFILE: "work" }).ok).toBe(true);
+    const helperPath = expectDefined(scriptPath, "helper path");
+    fs.writeFileSync(helperPath, '@echo off\r\necho entered>"%~dp0marker.txt"\r\n');
+    const spawnCall = expectDefined(spawnMock.mock.calls[0], "restart helper spawn call");
+    const { spawn: realSpawn } =
+      await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const child = realSpawn(
+      expectDefined(spawnCall[0], "cmd.exe path"),
+      expectDefined(spawnCall[1], "cmd.exe arguments"),
+      { ...spawnCall[2], detached: false, stdio: "ignore" },
+    );
+    const code = await new Promise<number | null>((resolve) => {
+      child.on("exit", resolve);
+    });
+    expect(code).toBe(0);
+    expect(fs.existsSync(path.join(tmpDir, "marker.txt"))).toBe(true);
+  },
+);
 
 it.each([
   ["WaitForExit", "work", false, false],
