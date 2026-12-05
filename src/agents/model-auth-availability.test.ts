@@ -381,24 +381,6 @@ describe("createModelAuthAvailabilityResolver", () => {
     },
   );
 
-  it("does not grant refresh authority to an unsupported external CLI id", () => {
-    mockRouteResolverFactory(routeResolverFactory(null));
-    const resolver = resolverWith({
-      authStore: profileStore(
-        "acme:cli",
-        openAiOAuthProfile({
-          provider: "acme-cli",
-          access: "expired-access",
-          refresh: "stored-refresh",
-          expires: Date.now() - 60_000,
-        }),
-      ),
-      externalCliProviderIds: ["acme-cli"],
-    });
-
-    expect(resolver.resolveProviderAuthAvailability("acme-cli")).toBeUndefined();
-  });
-
   it.each<[string, AuthProfileCredential, Partial<ReturnType<typeof evaluate>>]>([
     [
       "stops at an unresolved",

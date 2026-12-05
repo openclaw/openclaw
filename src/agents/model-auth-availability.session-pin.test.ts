@@ -110,7 +110,7 @@ describe.each(["acme", "openai"])("%s session account readiness", (provider) => 
     });
     expect(result).toMatchObject({
       availability: true,
-      selectedProfileId: state === "refresh-needed" && provider !== "openai" ? shared : expected[0],
+      selectedProfileId: expected[0],
     });
   });
 

@@ -52,7 +52,11 @@ export function resolveLogicalModelCatalogEntryState(params: {
       ? { kind: "selected", route: selectedRoute }
       : { kind: "unresolved" };
   return {
-    authBacked: params.authBacked ?? params.evaluation.availability === true,
+    authBacked:
+      params.authBacked ??
+      (params.evaluation.availability === true ||
+        (params.evaluation.selectedAuthMode === "oauth" &&
+          params.evaluation.unavailableReason === "auth-failed")),
     compatible: params.evaluation.routeResolution?.kind !== "incompatible",
     routeManaged,
     routeProjection,

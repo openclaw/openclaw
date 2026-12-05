@@ -18,10 +18,7 @@ export function createCatalogPluginAuth({
   workspaceDir: string | undefined;
   metadataSnapshot: PluginMetadataSnapshot;
   pluginRegistry: PluginRegistry | undefined;
-}): Pick<
-  CreateModelAuthAvailabilityResolverParams,
-  "evaluatePluginAuth" | "canRefreshProviderOAuth"
-> {
+}): Pick<CreateModelAuthAvailabilityResolverParams, "evaluatePluginAuth"> {
   return {
     evaluatePluginAuth: (provider, ref) => {
       if (!pluginRegistry) {
@@ -68,25 +65,6 @@ export function createCatalogPluginAuth({
           routeResolution: null,
           availabilityAuthoritative: true,
         };
-      }
-    },
-    // Mirrors the runtime OAuth manager, which refreshes through the loaded provider plugin.
-    canRefreshProviderOAuth: (provider) => {
-      if (!pluginRegistry) {
-        return false;
-      }
-      try {
-        return withPluginRuntimeGenerationScope(
-          { metadataSnapshot, pluginRegistry },
-          () =>
-            typeof resolveLoadedProviderRuntimePlugin({
-              provider,
-              config: cfg,
-              workspaceDir,
-            })?.refreshOAuth === "function",
-        );
-      } catch {
-        return false;
       }
     },
   };

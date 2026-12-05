@@ -29,6 +29,7 @@ describe("resolveAuthStoreReadOnlyValidUntil", () => {
         access: "synthetic-access",
         refresh: "synthetic-refresh",
         expires: 125,
+        refreshExpiresAt: 140,
       },
       undated: { type: "token", provider: "test", token: "synthetic-undated" },
     },
@@ -39,8 +40,8 @@ describe("resolveAuthStoreReadOnlyValidUntil", () => {
     },
   };
 
-  it("selects the next static-token or failure-window expiry", () => {
-    expect(resolveAuthStoreReadOnlyValidUntil(store, 100)).toBe(150);
+  it("selects the next token, OAuth grant, or failure-window expiry", () => {
+    expect(resolveAuthStoreReadOnlyValidUntil(store, 100)).toBe(140);
   });
 
   it("keeps an empty store valid without an expiry", () => {
@@ -135,15 +136,24 @@ describe("resolveStoredCredentialReadOnlyAvailability", () => {
     ).toBe(false);
   });
 
-  it("requires an explicit provider refresh capability for refresh-only OAuth", () => {
-    const credential = {
-      type: "oauth" as const,
-      provider: "test",
-      access: "",
-      refresh: "refresh",
-      expires: 0,
-    };
-    expectAvailability(credential).toBeUndefined();
-    expectAvailability(credential, { canRefreshOAuth: true }).toBe(true);
-  });
+  it.each([
+    [undefined, true],
+    [200, true],
+    [100, false],
+  ] as const)(
+    "classifies refresh-only OAuth by its grant deadline (%s)",
+    (refreshExpiresAt, ready) => {
+      expectAvailability(
+        {
+          type: "oauth",
+          provider: "test",
+          access: "",
+          refresh: "refresh",
+          expires: 0,
+          refreshExpiresAt,
+        },
+        { now: 100 },
+      ).toBe(ready);
+    },
+  );
 });

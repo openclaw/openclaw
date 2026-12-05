@@ -17,7 +17,11 @@ import {
   isNonSecretApiKeyMarker,
   SECRETREF_ENV_HEADER_MARKER_PREFIX,
 } from "../model-auth-markers.js";
-import { hasUsableOAuthCredential, resolveTokenExpiryState } from "./credential-state.js";
+import {
+  hasRefreshableOAuthGrant,
+  hasUsableOAuthCredential,
+  resolveTokenExpiryState,
+} from "./credential-state.js";
 import { isOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
 
@@ -28,7 +32,11 @@ export function resolveAuthStoreReadOnlyValidUntil(store: AuthProfileStore, now:
   return Math.min(
     ...[
       ...Object.values(store.profiles).map((profile) =>
-        profile.type === "token" ? profile.expires : undefined,
+        profile.type === "token"
+          ? profile.expires
+          : profile.type === "oauth"
+            ? profile.refreshExpiresAt
+            : undefined,
       ),
       ...Object.values(store.usageStats ?? {}).flatMap((stats) => [
         stats.blockedUntil,
@@ -111,7 +119,6 @@ export function resolveStoredCredentialReadOnlyAvailability(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   now?: number;
-  canRefreshOAuth?: boolean;
 }): ReadOnlyCredentialAvailability {
   const { credential, cfg, env } = params;
   const now = params.now ?? Date.now();
@@ -131,10 +138,9 @@ export function resolveStoredCredentialReadOnlyAvailability(params: {
   if (isOAuthRefreshFence(credential)) {
     return false;
   }
-  // Refresh material is runnable only when the caller owns a refresh path.
-  // Ref-only OAuth may hydrate from the runtime snapshot, so it stays unknown.
-  if (hasSecret(credential.refresh)) {
-    return params.canRefreshOAuth ? true : undefined;
+  // Listing a saved sign-in does not require loading its request-time refresh owner.
+  if (hasRefreshableOAuthGrant(credential, now)) {
+    return true;
   }
   return credential.oauthRef && !hasSecret(credential.access) ? undefined : false;
 }
