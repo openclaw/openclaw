@@ -855,9 +855,9 @@ const startupEnglish = {
     connection: {},
     fileOpenedOnGateway: "Configuration file opened on Gateway host.",
     recoveryNotRestored:
-      "OpenClaw couldn’t restore the previous settings. Check the Gateway’s config file at {path} before saving again.",
+      "Settings weren’t restored. Any unsaved edits are still here. Ask the person who manages this Gateway to check {path} on the Gateway host.",
     recoveryUnknown:
-      "OpenClaw couldn’t confirm that it restored the previous settings. Check the Gateway’s config file at {path} before saving again.",
+      "OpenClaw can’t confirm whether settings were restored. Any unsaved edits are still here. Ask the person who manages this Gateway to check {path} on the Gateway host.",
     recoveryBackup: "Inspect the recovery backup at {path}.",
     discardUnconfirmed:
       "The last save could not be confirmed. Your draft is kept. Reload configuration before discarding this setting.",
