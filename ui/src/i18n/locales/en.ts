@@ -1497,7 +1497,7 @@ const startupEnglish = {
     errorDetails: "Error details",
     errorSummary: "Couldn’t complete this action. Try again.",
     errorReplyTitle: "Couldn’t finish this reply",
-    historyUnavailableTitle: "Couldn’t load this conversation",
+    historyUnavailableTitle: "Couldn’t load the full chat",
     historyUnavailableBody: "Try again to load its messages.",
     recovery: {
       retrying: "Retrying",
