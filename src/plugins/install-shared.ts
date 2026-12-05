@@ -110,7 +110,7 @@ export function buildDirectoryInstallResult(params: {
   version?: string;
   extensions: string[];
   setup?: import("./manifest.js").PluginManifestSetup;
-}): InstallPluginResult {
+}): Extract<InstallPluginResult, { ok: true }> {
   return {
     ok: true,
     pluginId: params.pluginId,
