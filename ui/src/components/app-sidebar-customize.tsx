@@ -42,7 +42,11 @@ const CUSTOMIZE_PAGES: ReadonlyArray<readonly [NavigationRouteId, IconName, stri
 
 function sidebarPlugins(plugins: readonly PluginCatalogEntry[]): PluginCatalogEntry[] {
   return plugins
-    .filter((plugin) => plugin.installed)
+    .filter(
+      (plugin) =>
+        plugin.installed &&
+        (plugin.origin !== "bundled" || (plugin.enabled && plugin.sidebar === true)),
+    )
     .toSorted(
       (left, right) =>
         Number(left.origin === "bundled") - Number(right.origin === "bundled") ||

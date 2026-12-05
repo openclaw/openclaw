@@ -217,27 +217,23 @@ describeControlUiE2e("Customize sidebar plugins", () => {
   beforeAll(setupPluginsE2e);
   afterAll(teardownPluginsE2e);
 
-  it("lists every installed plugin in order, excludes catalog-only items, and keeps selection across Customize pages", async () => {
+  it("lists installed external plugins and only enabled, opted-in bundles", async () => {
     const { page } = await openShopify();
     const shopify = customize(page).getByRole("link", { name: "Shopify AI Toolkit", exact: true });
     await shopify.waitFor();
     await customize(page).locator(".sidebar-customize__plugin-icon img").nth(2).waitFor();
+    await captureScreenshot(page, "customize-plugin-shortcuts.png", "viewport");
     expect(await pluginRows(page).allTextContents()).toEqual([
       "Shopify AI Toolkit",
       "Linear",
       "Lobster Theme",
       "Zulu",
-      "Anthropic",
-      "ClawRouter",
-      "Diffs",
       "Knowledge",
-      "OpenClaw Memory",
       "Workboard",
     ]);
     expect(await shopify.getAttribute("aria-current")).toBe("page");
     const pluginsPage = customize(page).getByRole("link", { name: "Plugins", exact: true });
     expect(await pluginsPage.getAttribute("aria-current")).toBeNull();
-    await captureScreenshot(page, "after-plugin-detail.png", "viewport");
 
     await customize(page).getByRole("link", { name: "Knowledge", exact: true }).click();
     await page.getByRole("heading", { name: "Knowledge", level: 1 }).waitFor();
@@ -252,7 +248,7 @@ describeControlUiE2e("Customize sidebar plugins", () => {
     await page.waitForURL((url) => url.pathname === "/skills");
     const skills = customize(page).getByRole("link", { name: "Skills", exact: true });
     await expect.poll(() => skills.getAttribute("aria-current")).toBe("page");
-    expect(await pluginRows(page).allTextContents()).toHaveLength(10);
+    expect(await pluginRows(page).allTextContents()).toHaveLength(6);
     expect(await pluginsPage.getAttribute("aria-current")).toBeNull();
     await captureScreenshot(page, "after-skills.png", "viewport");
 
@@ -284,7 +280,7 @@ describeControlUiE2e("Customize sidebar plugins", () => {
 
     await gateway.setMethodDelay("plugins.list", null);
     await last.waitFor();
-    expect(await pluginRows(page).count()).toBe(13);
+    expect(await pluginRows(page).count()).toBe(11);
     expect(await pluginRows(page).nth(8).textContent()).toBe("Lossless Claw");
     expect(await pluginRows(page).last().textContent()).toBe("Workboard");
     expect(await body.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
@@ -321,7 +317,7 @@ describeControlUiE2e("Customize sidebar plugins", () => {
     await ninth.focus();
     await page.keyboard.press("Shift+Tab");
     expect(await link("Lobster Theme").evaluate((el) => el === document.activeElement)).toBe(true);
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 3; i++) {
       await page.keyboard.press("Tab");
     }
     expect(await last.evaluate((el) => el === document.activeElement)).toBe(true);
