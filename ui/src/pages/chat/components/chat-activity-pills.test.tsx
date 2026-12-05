@@ -74,6 +74,7 @@ it("preserves Markdown-only progress refresh outcomes and clears them after reco
       updatedAt: 1,
       markdown: "Release notes preserved",
     },
+    pane: { selectedSession: { key: "agent:main:test", kind: "direct" } },
     hasActiveRun: false,
     onOpen,
   };

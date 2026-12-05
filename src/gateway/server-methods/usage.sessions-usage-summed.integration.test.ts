@@ -6,14 +6,17 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { USAGE_COST_ROLLUP_VERSION } from "../../infra/session-cost-usage-rollup-codec.js";
 import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runtime.js";
 import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createResidentSessionRowReader } from "../session-row-projection.test-support.js";
+import * as usageResultCache from "./usage-result-cache.js";
 import { invokeUsage, usageMessage, usageReply } from "./usage.test-support.js";
 
 let sessionRows: ReturnType<typeof createResidentSessionRowReader>;
@@ -112,6 +115,37 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
               return { message, now: timestamp };
             }),
           });
+          if (index % 7 === 2) {
+            // A Code Mode turn: its control calls are not tools, the inner call counts as itself.
+            await persistSessionTranscriptTurn(scope, {
+              cwd: state.workspaceDir,
+              updateMode: "none",
+              messages: [
+                {
+                  message: {
+                    ...usageMessage(40, base, 0.001, 2),
+                    content: [
+                      { type: "toolCall", id: "c1", name: "exec", arguments: { code: "read()" } },
+                      { type: "toolCall", id: "c2", name: "exec", arguments: { command: "ls" } },
+                      { type: "toolCall", id: "c3", name: "wait", arguments: { runId: "r1" } },
+                    ],
+                  },
+                  now: base,
+                },
+                {
+                  message: {
+                    role: "custom",
+                    customType: "openclaw.nested-tool.v1",
+                    content: "read",
+                    display: true,
+                    details: { toolName: "read", toolCallId: "n1", parentToolCallId: "c1" },
+                    timestamp: base,
+                  },
+                  now: base,
+                },
+              ],
+            });
+          }
         }
       }
       for (const agentId of ["main", "opus"]) {
@@ -161,6 +195,11 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
       expect(settled(summed.creatorOptions)).toEqual(settled(exact.creatorOptions));
       expect(summed.cacheStatus).toMatchObject({ status: "fresh", cachedFiles: 28 });
       expect(summed.partial).toBeUndefined();
+      // Exec without code counts; Code Mode wrappers (exec with code, wait with runId) do not.
+      expect(summed.aggregates.tools.tools).toEqual([
+        { name: "exec", count: 4 },
+        { name: "read", count: 4 },
+      ]);
       // Table order and page boundaries come from the statement; ties break by label after.
       for (const order of [
         { sort: "tokens" },
@@ -197,6 +236,19 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           settled(overview(sortedExact)),
         );
       }
+      // Rows a build with older counting rules wrote: the reader refreshes them, never sums them.
+      for (const agentId of ["main", "opus"]) {
+        openOpenClawAgentDatabase({ agentId }).db.exec(`
+          UPDATE session_usage_sources
+            SET rollup_facts = replace(rollup_facts, '"version":${USAGE_COST_ROLLUP_VERSION},', '"version":13,');
+          INSERT INTO session_usage_tools SELECT source_id, quarter_time, 'wait', calls
+            FROM session_usage_tools WHERE tool = 'read';`);
+      }
+      const uncached = vi
+        .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
+        .mockImplementation((snapshot) => snapshot.load());
+      const older = await readUsage(request).finally(() => uncached.mockRestore());
+      expect(older.aggregates.tools.tools).toEqual(summed.aggregates.tools.tools);
     } finally {
       await sessionRows.dispose();
     }
