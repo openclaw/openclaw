@@ -1766,7 +1766,8 @@ const startupEnglish = {
       catalogDiscoveryHelp:
         "{error}. Configure automatic session discovery in Settings > Appearance > Session sources.",
       catalogPaginationFailed: "Session catalog returned a repeated page cursor",
-      catalogPageMissingHost: "Session catalog page did not include the requested host",
+      catalogPageMissingHost:
+        "Couldn’t load more sessions. The session source didn’t include the requested computer",
     },
     welcome: { suggestions: { whatCanYouDo: "What can you do?" } },
     runControls: {
