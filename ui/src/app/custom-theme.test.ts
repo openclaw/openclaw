@@ -196,6 +196,23 @@ describe("custom theme import helpers", () => {
     expect(response["text"]).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      "a response that is not JSON",
+      "<html>Not a theme</html>",
+      "tweakcn sent a response in a format OpenClaw couldn’t read. Try a different theme.",
+    ],
+    [
+      "JSON without theme settings",
+      '{"name":"Not a usable theme"}',
+      "The theme file doesn’t have the settings OpenClaw expects. Try a different theme.",
+    ],
+  ])("explains a successful download containing %s", async (_description, body, message) => {
+    vi.mocked(fetch).mockResolvedValue(createResponse(body, { status: 200 }));
+
+    await expect(importCustomThemeFromUrl("test-theme")).rejects.toHaveProperty("message", message);
+  });
+
   it("rejects redirected tweakcn import responses", async () => {
     const response = createResponse(JSON.stringify(createTweakcnPayload()), {
       url: "https://example.com/r/themes/cmlhfpjhw000004l4f4ax3m7z",

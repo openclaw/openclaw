@@ -2136,8 +2136,10 @@ const enSettings = {
         http: "tweakcn returned HTTP {status}.",
         tooLarge: "The theme file is too large.",
         unreadable: "tweakcn returned an unreadable theme file.",
-        invalidJson: "tweakcn returned invalid JSON.",
-        invalidTheme: "tweakcn returned an invalid theme file.",
+        invalidJson:
+          "tweakcn sent a response in a format OpenClaw couldn’t read. Try a different theme.",
+        invalidTheme:
+          "The theme file doesn’t have the settings OpenClaw expects. Try a different theme.",
         timeout: "The request to tweakcn timed out.",
       },
       importedTheme: "Imported theme",
