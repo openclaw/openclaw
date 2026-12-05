@@ -23,8 +23,9 @@ async function readBoth(requests: Request[], env: NodeJS.ProcessEnv, cwd: string
   const single = await Promise.all(
     requests.map((request) => withSandboxRuntimeStatusInWorker(request, source, async (s) => s)),
   );
+  // Only the batch read carries a delivery policy key; toEqual skips undefined fields.
   const batch = (await readSandboxRuntimeStatusesForDelivery(requests, env, () => {})).map(
-    ({ deliveryPolicyKey: _, ...status }) => status,
+    (status) => Object.assign(status, { deliveryPolicyKey: undefined }),
   );
   return { single, batch };
 }
