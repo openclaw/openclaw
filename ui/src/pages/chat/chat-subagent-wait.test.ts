@@ -3,11 +3,11 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
+import { projectProgressCardRuntime } from "./chat-progress-card-runtime.ts";
 import {
   handoffSessionLinks,
   listResumedHandoffSessions,
   listSubagents,
-  projectProgressCardRuntime,
   projectSubagentStatus,
 } from "./chat-subagent-wait.ts";
 import { ChatHandoffResume } from "./components/chat-handoff-sessions.tsx";
