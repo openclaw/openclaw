@@ -3,7 +3,6 @@ import { isDeepStrictEqual } from "node:util";
 import { isCronJobActive } from "../active-jobs.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { reconcileCronSourceIdentity } from "../source-schedule.js";
-import { parseCronScheduledRunId } from "../store/run-request-id.js";
 import {
   parseCronStreamSandboxTarget,
   type CronStreamSandboxTarget,
@@ -54,6 +53,7 @@ export function finalizeUpdatedJob(params: {
   nextJob: CronStoredJob;
   now: number;
   schedulingInputsRequested: boolean;
+  disableRequested?: boolean;
   scheduleChanged: boolean;
   explicitTriggerState?: CronJobPatch["state"];
   streamRestartExhaustedRequested?: boolean;
@@ -131,6 +131,24 @@ export function finalizeUpdatedJob(params: {
   }
 
   nextJob.updatedAtMs = now;
+  const stoppingRun =
+    !isJobEnabled(nextJob) &&
+    (isJobEnabled(job) || params.disableRequested) &&
+    job.state.runningAtMs !== undefined;
+  const enablementOnly =
+    !schedulingInputsChanged ||
+    cronSchedulingInputsEqual({ ...job, enabled: nextJob.enabled }, nextJob);
+  // Disable ends the active occurrence, not a replacement schedule or a slot borrowed by Run now.
+  if (
+    stoppingRun &&
+    enablementOnly &&
+    job.schedule.kind === "at" &&
+    (job.state.runningScheduleChangeId === undefined ||
+      job.state.runningScheduleChangeId === job.state.runningReceiptId) &&
+    job.state.forcePreservedNextRunAtMs === undefined
+  ) {
+    nextJob.state.oneShotEnded = true;
+  }
   if (schedulingInputsChanged) {
     // Anchor restart catch-up to the new inputs. Without this, startup replays a
     // slot the previous schedule never had, because lastRunAtMs still belongs to
@@ -144,7 +162,6 @@ export function finalizeUpdatedJob(params: {
     nextJob.state.pacedNextRunAtMs = undefined;
     // While paused there is no runnable slot. A real schedule edit replaces the
     // retained occurrence; an enablement edit alone cannot consume it.
-    const enablementOnly = cronSchedulingInputsEqual({ ...job, enabled: nextJob.enabled }, nextJob);
     nextJob.state.forcePreservedNextRunAtMs = enablementOnly
       ? resolveForcePreservedOneShotAtMs(job)
       : undefined;
@@ -161,17 +178,6 @@ export function finalizeUpdatedJob(params: {
           job,
           resolveJobLastRunStatus(job),
         );
-      } else if (
-        enablementOnly &&
-        job.schedule.kind === "at" &&
-        job.state.runningScheduleChangeId === undefined &&
-        job.state.runningReceiptId &&
-        job.state.nextRunAtMs !== undefined &&
-        parseCronScheduledRunId(job.state.runningReceiptId)?.scheduledSlotMs ===
-          job.state.nextRunAtMs
-      ) {
-        // Disable cancels this scheduled occurrence. Its stale result cannot retire it later.
-        nextJob.state.oneShotEnded = true;
       }
       nextJob.state.nextRunAtMs = undefined;
       nextJob.state.queuedAtMs = undefined;

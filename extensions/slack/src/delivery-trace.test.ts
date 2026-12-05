@@ -620,10 +620,15 @@ function wirePayloads(events: readonly TraceEvent[], method: string) {
 
 describe("slack delivery trace goldens", () => {
   const store = createSlackSessionStoreFixture("slack-progress-clarification-");
-  const styles = [{ style: "compact" }, { style: "card", toolProgress: true }] as const;
+  const cases = [
+    { channelType: "channel", progress: { style: "compact" } },
+    { channelType: "channel", progress: { style: "card", toolProgress: true } },
+    { channelType: "mpim", progress: { style: "compact" } },
+  ] as const;
 
-  it.each(styles)("routes replies under $style progress to the original task", async (progress) => {
-    const channel = `C${progress.style.toUpperCase()}`;
+  it.each(cases)("keeps replies under $progress.style in $channelType", async (testCase) => {
+    const { channelType, progress } = testCase;
+    const channel = channelType === "mpim" ? "GCOMPACT" : `C${progress.style.toUpperCase()}`;
     const { client, requests } = createSlackHttpRecorder();
     traceState.client = client as unknown as Record<string, unknown>;
     const ingress = createSlackSystemEventTestHarness();
@@ -634,6 +639,7 @@ describe("slack delivery trace goldens", () => {
         messages: { ackReactionScope: "off", inbound: { debounceMs: 0 } },
         channels: {
           slack: {
+            dm: { groupEnabled: true, groupChannels: [channel] },
             replyToMode: "off",
             streaming: { mode: "progress", progress },
           },
@@ -642,7 +648,7 @@ describe("slack delivery trace goldens", () => {
     });
     ctx.readRuntimeContext = async () => ctx;
     ctx.isRuntimePolicyCurrent = () => true;
-    ctx.resolveChannelName = async () => ({ name: "general", type: "channel" });
+    ctx.resolveChannelName = async () => ({ name: "progress-test", type: channelType });
     ctx.resolveUserName = async (id) => ({ name: id });
     ctx.runtime.error = traceRuntimeError.mockClear();
     const handle = createSlackMessageHandler({ ctx });
@@ -656,7 +662,7 @@ describe("slack delivery trace goldens", () => {
         event: {
           type: "message",
           channel,
-          channel_type: "channel",
+          channel_type: channelType,
           user: USER_ID,
           text: `<@B1> ${text}`,
           ts,
@@ -702,7 +708,8 @@ describe("slack delivery trace goldens", () => {
       vi.useRealTimers();
     }
     expect(traceRuntimeError).not.toHaveBeenCalled();
-    const channelSession = `agent:main:slack:channel:${channel.toLowerCase()}`;
+    const peer = channelType === "mpim" ? "group" : "channel";
+    const channelSession = `agent:main:slack:${peer}:${channel.toLowerCase()}`;
     expect.soft(sessions).toEqual([channelSession, channelSession]);
     expect
       .soft(requests.some((r) => r.method === "chat.delete" && r.body.get("ts") === rootTs))
