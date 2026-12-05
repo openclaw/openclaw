@@ -7,6 +7,15 @@ import type { AdmittedRunContext } from "../../agents/admitted-run-context.js";
 import { resolveSettledTurnFinalizationRequest } from "../../agents/embedded-agent-runner/run/incomplete-turn-recovery.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "../../agents/embedded-agent-runner/run/terminal-outcome.js";
 import {
+  createPreparedModelRuntimeSnapshotBorrow,
+  getPreparedModelRuntimePluginGeneration,
+  withPreparedModelRuntimePluginGenerationScope,
+} from "../../agents/prepared-model-runtime-generation-scope.js";
+import type {
+  PreparedModelRuntimePluginGeneration,
+  PreparedModelRuntimeSnapshot,
+} from "../../agents/prepared-model-runtime.types.js";
+import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
 } from "../../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
@@ -253,6 +262,37 @@ describe("plugin embedded-agent runtime admission", () => {
       expect(mocks.close).toHaveBeenCalledOnce();
     },
   );
+
+  it("selects the current generation for plugin work that outlives its turn's lease", async () => {
+    const generation = { remoteCatalog: null } as unknown as PreparedModelRuntimePluginGeneration;
+    const borrow = createPreparedModelRuntimeSnapshotBorrow({} as PreparedModelRuntimeSnapshot);
+    const seen: Array<PreparedModelRuntimePluginGeneration | undefined> = [];
+    mocks.runEmbeddedAgentCore.mockImplementation(async () => {
+      seen.push(getPreparedModelRuntimePluginGeneration());
+      return { payloads: [] };
+    });
+    const later = createDeferred();
+    // A memory plugin schedules extraction from its turn's hook: the timer keeps the turn's frame.
+    const run = withPreparedModelRuntimePluginGenerationScope(
+      generation,
+      () =>
+        withPluginRuntimePluginScope({ pluginId: "memory-plugin" }, async () => {
+          await runPluginEmbeddedAgent(params);
+          await later.promise;
+          await runPluginEmbeddedAgent(params);
+          await runPluginEmbeddedAgent(params);
+        }),
+      borrow.read,
+    );
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    borrow.close();
+    later.resolve();
+    await run;
+
+    // Nested in the live turn: its exact generation. After the lease closed: none, so admission
+    // selects the current one instead of refusing every retry as superseded.
+    expect(seen).toEqual([generation, undefined, undefined]);
+  });
 
   it("closes the prepared admission when core execution throws", async () => {
     mocks.runEmbeddedAgentCore.mockRejectedValueOnce(new Error("core failed"));
