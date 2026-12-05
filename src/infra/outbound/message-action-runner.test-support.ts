@@ -127,6 +127,11 @@ export function createMessageActionContextFixture() {
         withActions(forumTestPlugin, ["topic-create", "topic-edit"], handleForumAction),
         localChatTestPlugin,
         resolvedDmTestPlugin,
+        withActions(
+          threadChannelTestPlugin,
+          ["thread-reply", "thread-create", "edit"],
+          successfulAction,
+        ),
       );
       handleWorkspaceAction.mockClear();
       handleForumAction.mockClear();
@@ -254,6 +259,16 @@ export const directChatTestPlugin = createConfiguredTestPlugin({
     kind: normalized.endsWith("@g.us") ? "group" : "user",
   }),
 });
+
+const threadChannelTestPlugin: ChannelPlugin = {
+  ...createConfiguredTestPlugin({
+    id: "threadchat",
+    isConfigured: (cfg) => Boolean(cfg.channels?.threadchat),
+    resolveTarget: (to) => ({ to, kind: "group" }),
+  }),
+  outbound: { ...directOutbound, sendPoll: async () => ({ messageId: "poll-1" }) },
+  threading: { resolveCurrentChannelId: ({ to, threadId }) => String(threadId ?? to) },
+};
 
 type ChannelActionHandler = NonNullable<NonNullable<ChannelPlugin["actions"]>["handleAction"]>;
 
