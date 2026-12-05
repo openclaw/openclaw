@@ -46,6 +46,9 @@ export type SessionVisibilityDecisionRow = {
   childOwnerSessionKeys?: readonly string[];
   /** Gateway sharing decision that the authenticated requester created this row. */
   requesterCreated?: boolean;
+  /** Audience facts of the row, as read by `isPrivateSessionAudience`. */
+  visibility?: string;
+  chatType?: string;
 };
 /**
  * Sandbox reads of the authenticated requester's own sessions. Set only when the sandbox
@@ -158,7 +161,13 @@ export function createSessionVisibilityDecisionChecker(params: SessionVisibility
   return {
     check: (row) => {
       const decision = checkRow(row);
-      if (decision.allowed || !checkCreated || !row.requesterCreated) {
+      // Creator reads admit only a private session the requester created; others may write to a shared one.
+      if (
+        decision.allowed ||
+        !checkCreated ||
+        !row.requesterCreated ||
+        !isPrivateSessionAudience(row)
+      ) {
         return decision;
       }
       // A creator read copies the session into this transcript; every reader here must be the creator.

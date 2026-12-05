@@ -749,8 +749,9 @@ caller under the default spawned-only session
 tool clamp stays limited to its spawn subtree, with one exception for reads: when
 a signed-in person, other than the Gateway owner or an admin, asks from a Draft
 session, `sessions_list`, `sessions_history`, `sessions_search`, and read-only
-`session_status` also reach sessions that person created, under the configured
-visibility and `tools.agentToAgent` policy. Assigned ownership alone grants
+`session_status` also reach other Draft sessions that person created, outside group
+and channel chats, under the configured visibility and `tools.agentToAgent` policy.
+Shared sessions, including the agent-wide session, stay out. Assigned ownership alone grants
 nothing, and a model change keeps the spawn subtree limit. In a shared, group,
 or channel session the tools do not copy those sessions into the conversation;
 they tell the person to ask again in a Draft session. Incognito sessions remain hidden

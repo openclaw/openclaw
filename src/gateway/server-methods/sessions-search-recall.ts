@@ -160,6 +160,8 @@ export async function searchRecallSessionTranscripts(params: {
         requesterCreated:
           creatorReads !== undefined &&
           sharing?.roleForTarget(toProjectedSessionSharingTarget(row)) === "owner",
+        visibility: row.entry.visibility,
+        chatType: row.entry.chatType,
       };
       // Rows the requester created reach the owner's creator check instead of the spawn-tree filter.
       if (

@@ -73,8 +73,8 @@ test("registered sandbox read tools recall the requesting human's independent se
         {
           sessionId,
           updatedAt: Date.now(),
-          // Draft: only the creator reads the requester's transcript, so creator reads may land there.
-          visibility: key === requester ? "draft" : "shared",
+          // Draft: only the creator reads it. Creator reads admit a Draft source and land only in a Draft transcript.
+          visibility: key === sharedRequester ? "shared" : "draft",
           createdActor: { type: "human", source: "profile", id: creator },
           owner: { actor: { type: "human", id: owner } },
         },
@@ -252,8 +252,10 @@ test("the creator fact follows the run's requester even when the Gateway connect
     const human = ensureProfileForEmail("run-requester@example.test");
     const foreign = ensureProfileForEmail("someone-else@example.test");
     // No named roles: a Gateway client without a sharing identity is owner-equivalent on every row.
+    // session.scope=global: the bare `global` session is agent-wide and every sender writes to it.
     const config: OpenClawConfig = {
       agents: { defaults: { sandbox: { sessionToolsVisibility: "spawned" } } },
+      session: { scope: "global" },
     };
     setRuntimeConfigSnapshot(config);
     const requester = "agent:main:dashboard:draft-requester";
@@ -263,6 +265,7 @@ test("the creator fact follows the run's requester even when the Gateway connect
       [requester, human.id],
       [own, human.id],
       [other, foreign.id],
+      ["global", human.id],
     ] as const) {
       const sessionId = expectDefined(key.split(":").at(-1), "fixture session id");
       replaceSessionEntrySync(
@@ -270,7 +273,8 @@ test("the creator fact follows the run's requester even when the Gateway connect
         {
           sessionId,
           updatedAt: Date.now(),
-          visibility: key === requester ? "draft" : "shared",
+          // The agent-wide `global` session stays shared: every sender writes to it.
+          visibility: key === other || key === "global" ? "shared" : "draft",
           createdActor: { type: "human", source: "profile", id: creator },
         },
       );
@@ -349,6 +353,20 @@ test("the creator fact follows the run's requester even when the Gateway connect
       await expect(invoke("session_status", { sessionKey: other })).rejects.toThrow(
         /restricted|visible/,
       );
+      // Created by the requester but not private to them: no tool admits it as a creator read.
+      for (const [name, args, leak] of [
+        ["sessions_list", {}, /"key":"global"/],
+        ["sessions_history", { sessionKey: "global" }, /quartz global/],
+        ["sessions_search", { query: "quartz" }, /quartz global/],
+        ["sessions_search", { query: "quartz", sessionKey: "global" }, /quartz global/],
+        ["session_status", { sessionKey: "global" }, /"ok":true/],
+      ] as const) {
+        const outcome = await invoke(name, args).then(
+          (result) => JSON.stringify(result.details),
+          (error: unknown) => String(error),
+        );
+        expect.soft(outcome, name).not.toMatch(leak);
+      }
     } finally {
       await disposeSessionReadContexts();
     }
