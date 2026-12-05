@@ -511,10 +511,12 @@ function resolveModelFallbackCandidateAgentRuntime(
 function buildFailedCandidateAttempt(
   candidate: ModelCandidate,
   described: ReturnType<typeof describeFailoverError>,
+  attemptedModel: ModelCandidate = candidate,
 ): FallbackAttempt {
   return {
-    provider: candidate.provider,
-    model: candidate.model,
+    provider: attemptedModel.provider,
+    model: attemptedModel.model,
+    // Attribute the route without broadening raw error disclosure.
     error:
       described.rawError &&
       (!described.provider ||
@@ -535,6 +537,7 @@ function buildFailedCandidateAttempt(
 export function recordFailedCandidateAttempt(params: {
   attempts: FallbackAttempt[];
   candidate: ModelCandidate;
+  attemptedModel?: ModelCandidate;
   error: unknown;
   runId?: string;
   sessionId?: string;
@@ -548,12 +551,13 @@ export function recordFailedCandidateAttempt(params: {
   requestedModelMatched: boolean;
   fallbackConfigured: boolean;
 }): ModelFallbackStepFields | undefined {
-  const { attempts, error, ...observation } = params;
+  const { attempts, attemptedModel, error, ...observation } = params;
   const described = describeFailoverError(error);
-  const attempt = buildFailedCandidateAttempt(params.candidate, described);
+  const attempt = buildFailedCandidateAttempt(params.candidate, described, attemptedModel);
   attempts.push(attempt);
   return logModelFallbackDecision({
     ...observation,
+    candidate: { ...params.candidate, ...attemptedModel },
     decision: "candidate_failed",
     requestedProvider: params.requestedProvider ?? params.candidate.provider,
     requestedModel: params.requestedModel ?? params.candidate.model,
@@ -567,10 +571,13 @@ export function recordFailedCandidateAttempt(params: {
 export function appendFailedCandidateAttempt(params: {
   attempts: FallbackAttempt[];
   candidate: ModelCandidate;
+  attemptedModel?: ModelCandidate;
   error: unknown;
 }): void {
   const described = describeFailoverError(params.error);
-  params.attempts.push(buildFailedCandidateAttempt(params.candidate, described));
+  params.attempts.push(
+    buildFailedCandidateAttempt(params.candidate, described, params.attemptedModel),
+  );
 }
 
 export function resolveLiveSessionModelSwitchRedirectIndex(params: {

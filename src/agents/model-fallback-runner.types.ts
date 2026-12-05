@@ -10,6 +10,7 @@ import type {
 import type {
   ModelFallbackCandidate,
   ModelFallbackRouteResolution,
+  ModelCandidate,
 } from "./model-fallback.types.js";
 import type { ModelManifestNormalizationContext } from "./model-ref-shared.js";
 
@@ -31,6 +32,7 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   run: ModelFallbackRunFn<T>;
   onError?: ModelFallbackErrorHandler;
   onFallbackStep?: ModelFallbackStepHandler;
+  onRoutedModelAttempt?: (model: ModelCandidate) => void | Promise<void>;
   classifyResult?: ModelFallbackResultClassifier<T>;
   /** Return false when a thrown attempt committed work that must not be replayed. */
   canFallbackAfterError?: (
