@@ -97,8 +97,6 @@ export {
   loadSessionEntry,
 } from "./session-accessor.sqlite-entry-admitted-read.js";
 
-export { loadSessionEntryReadOnlyResultInScope } from "./session-accessor.sqlite-exact-read.js";
-
 /** Lists session entries from the additive SQLite session store. */
 export function listSessionEntryRows(scope: SessionEntryListScope = {}): SessionEntrySummary[] {
   const memory = getSessionActorStorageBinding(scope);
