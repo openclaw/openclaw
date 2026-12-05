@@ -1149,7 +1149,9 @@ async function runTuiUnlocked(
   const loadHistory = async (reason?: "reconnect" | "toggle-thinking") => {
     const activeRunAtStart = state.activeChatRunId;
     const reconcileMembership = captureHistoryRunMembership();
-    const result = await loadHistorySnapshot({ preserveBtw: reason === "toggle-thinking" });
+    const result = await loadHistorySnapshot({
+      preserveBtw: reason === "toggle-thinking" || reason === "reconnect",
+    });
     if (result.loaded) {
       reconcileMembership(result.activeRunIds);
       // History can adopt a newer run before returning; terminal outcomes
