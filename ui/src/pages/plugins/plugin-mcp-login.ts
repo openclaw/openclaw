@@ -27,6 +27,8 @@ export function createPluginMcpLogin(
   const [signingOut, setSigningOut] = createSignal(false, { ownedWrite: true });
   const [outcome, setOutcome] = createSignal<"cancelled" | "expired" | "failed">();
   const dialog = createWizardLogin({
+    // The chat card offers the real URL even if the browser blocks a late open.
+    deferBrowserTab: Boolean(options.getChatOrigin),
     getClient: () => gateway.client,
     getAgentId: () => null,
     requestFailedMessage: () => t("pluginsPage.auth.requestFailed"),

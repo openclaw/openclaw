@@ -1,6 +1,6 @@
 import { readSessionMessageSequence } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { removePairingQrContent } from "../../lib/chat/pairing-qr.ts";
+import { removePrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import {
   MAX_CHAT_THUMBNAILS,
   MAX_CHAT_THUMBNAIL_BYTES,
@@ -261,7 +261,7 @@ export async function createSnapshotRecord(
           return display;
         });
       }
-      const sanitized = removePairingQrContent(value);
+      const sanitized = removePrivateChatDisplay(value);
       historyChanged ||= sanitized !== value;
       return sanitized;
     });

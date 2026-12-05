@@ -90,7 +90,6 @@ function acquireStagingToken(
     throw new Error("SQLite snapshot token ownership is unknown");
   }
   if (mode === "create" && !existing) {
-    // Snapshot, plugin capture, and backup owners create before publishing their private directory.
     fs.writeFileSync(location, "", { flag: "wx", mode: 0o644 });
   }
   const tokenExists = existing !== undefined || mode === "create";
@@ -172,9 +171,9 @@ function acquireStagingToken(
     } else {
       db.exec("BEGIN");
     }
-    // A private wx-created empty token has the native DELETE journal and zero marker.
-    // Existing tokens need their marker read under the lock; this also pins read custody.
-    if (mode !== "create" || existing) {
+    // Backup scratch is visible before its creator takes the lock. A reclaimer can
+    // commit retirement even on a token we just created; only unpublished tokens skip the read.
+    if (mode !== "create" || existing || exclusive) {
       const journalMode = read("PRAGMA journal_mode");
       if (!isRecord(journalMode) || journalMode.journal_mode !== "delete") {
         throw new Error("SQLite snapshot token journal mode is unknown");

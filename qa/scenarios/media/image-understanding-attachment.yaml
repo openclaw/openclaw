@@ -12,8 +12,7 @@ scenario:
   objective: Verify an attached image reaches the agent model and the agent can describe what it sees.
   successCriteria:
     - Agent receives at least one image attachment.
-    - Final answer describes the visible image content in one short sentence.
-    - The description mentions the expected red and blue regions.
+    - The delivered reply identifies red on top and blue on the bottom, in that order.
   docsRefs:
     - docs/help/testing.md
     - docs/tools/index.md
@@ -26,14 +25,14 @@ scenario:
     summary: Verify an attached image reaches the agent model and the agent can describe what it sees.
     channel: qa-channel
     config:
-      prompt: "Image understanding check: describe the top and bottom colors in the attached image in one short sentence."
+      prompt: "Image orientation check: list the two colors in the attached image, top first and bottom second. Reply with just two color names separated by a comma."
       requiredColorGroups:
         - [red, scarlet, crimson]
         - [blue, azure, teal, cyan, aqua]
 
 flow:
   steps:
-    - name: describes an attached image in one short sentence
+    - name: identifies the top and bottom colors of the attachment
       actions:
         - call: reset
         - set: outboundStartIndex
@@ -47,47 +46,39 @@ flow:
                 expr: config.prompt
               attachments:
                 - mimeType: image/png
-                  fileName: red-top-blue-bottom.png
+                  fileName: two-regions.png
                   content:
                     expr: imageUnderstandingValidPngBase64
               timeoutMs:
                 expr: liveTurnTimeoutMs(env, 45000)
+        - call: readSessionTranscriptSummary
+          saveAs: transcript
+          args:
+            - ref: env
+            - agent:qa:image-understanding
         - call: waitForOutboundMessage
           saveAs: outbound
           args:
             - ref: state
             - lambda:
                 params: [candidate]
-                expr: "candidate.conversation.id === 'qa-operator' && config.requiredColorGroups.every((group) => group.some((color) => normalizeLowercaseStringOrEmpty(candidate.text).includes(color)))"
+                expr: "candidate.conversation.id === 'qa-operator' && candidate.text === transcript.finalText"
             - expr: liveTurnTimeoutMs(env, 45000)
             - sinceIndex:
                 ref: outboundStartIndex
-        - set: missingColorGroup
+        - set: colors
           value:
-            expr: "config.requiredColorGroups.find((group) => !group.some((candidate) => normalizeLowercaseStringOrEmpty(outbound.text).includes(candidate)))"
+            expr: "normalizeLowercaseStringOrEmpty(outbound.text).replace(/[.!]$/u, '').split(',').map((color) => color.trim())"
         - assert:
-            expr: "!missingColorGroup"
+            expr: "colors.length === 2 && config.requiredColorGroups.every((group, index) => group.includes(colors[index]))"
             message:
-              expr: "`missing expected colors in image description: ${outbound.text}`"
-        # Image-processing assertion: verify the mock actually received an
-        # image on the scenario-unique prompt. This is as strong as a
-        # tool-call assertion for this scenario — unlike the
-        # `source-docs-discovery-report` / `subagent-handoff` /
-        # `config-restart-capability-flip` scenarios that rely on a real
-        # tool call to satisfy the parity criterion, image understanding
-        # is handled inside the provider's vision capability and does NOT
-        # emit a tool call the mock can record as `plannedToolName`. The
-        # `imageInputCount` field IS the tool-call evidence for vision
-        # scenarios: it proves the attachment reached the provider, which
-        # is the only thing an external harness can verify in mock mode.
-        # Match on the scenario-unique prompt substring so the assertion
-        # can't be accidentally satisfied by some other scenario's image
-        # request that happens to share a debug log with this one.
+              expr: "`expected red on top and blue on the bottom, got: ${outbound.text}`"
+        # A plausible mock reply alone does not prove that the request carried an image.
         - set: imageRequest
           value:
-            expr: "env.mock ? [...(await fetchJson(`${env.mock.baseUrl}/debug/requests`))].find((request) => String(request.prompt ?? '').includes('Image understanding check')) : null"
+            expr: "env.mock ? [...(await fetchJson(`${env.mock.baseUrl}/debug/requests`))].find((request) => String(request.prompt ?? '').includes(config.prompt)) : null"
         - assert:
             expr: "!env.mock || (imageRequest && (imageRequest.imageInputCount ?? 0) >= 1)"
             message:
-              expr: "`expected at least one input image on the Image understanding check request, got imageInputCount=${String(imageRequest?.imageInputCount ?? 0)}`"
+              expr: "`expected at least one input image on the image orientation request, got imageInputCount=${String(imageRequest?.imageInputCount ?? 0)}`"
       detailsExpr: outbound.text

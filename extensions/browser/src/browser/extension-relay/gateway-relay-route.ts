@@ -2,9 +2,9 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
-import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-runtime";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
+import { resolveRequestClientIp } from "openclaw/plugin-sdk/webhook-ingress";
 import {
   rejectWebSocketUpgrade,
   WebSocketServer,
@@ -133,12 +133,9 @@ export async function handleGatewayExtensionUpgrade(
   }
 
   const protocols = requestProtocols(req);
-  // Gateway resolves trusted-proxy attribution before plugin dispatch. The raw
-  // peer is only a fallback for direct harnesses outside that request scope.
-  const source =
-    getPluginRuntimeGatewayRequestScope()?.client?.clientIp ??
-    req.socket?.remoteAddress ??
-    "unknown";
+  // Gateway records trusted-proxy attribution before plugin dispatch; direct harnesses
+  // outside the Gateway fall back to the raw peer.
+  const source = resolveRequestClientIp(req) ?? "unknown";
   const token = readExtensionRelayToken();
   if (!token) {
     invalidateBrowserRelayAuthV2Authority();

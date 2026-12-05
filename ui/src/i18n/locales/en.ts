@@ -903,7 +903,6 @@ const startupEnglish = {
   skillStatus: {},
   nav: {
     automationFailure: "An automation needs attention",
-    unreadAutomations: "{count} unread",
     gateway: {
       sectionLabel: "Gateway",
       primaryTag: "primary",
@@ -1726,6 +1725,7 @@ const startupEnglish = {
       panePosition: "Column {column}, row {row} ({pane})",
       dropSplit: "Split",
       dropOpenHere: "Open here",
+      dropReference: "Add to message",
     },
     sidebar: {
       mySessions: "My sessions",

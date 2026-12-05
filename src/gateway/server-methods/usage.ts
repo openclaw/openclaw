@@ -207,9 +207,11 @@ export const usageHandlers: GatewayRequestHandlers = {
     const groupingMode: UsageGroupingMode =
       p.groupBy === "family" || p.includeHistorical === true ? "family" : "instance";
     // The overview of everything the operator may see sums its population in SQL and reads
-    // rows only for the table page and the selected sessions; filters keep per-session rows.
+    // rows only for the table page and the selected sessions; filters and the whole history
+    // (with its untimestamped usage) keep per-session rows.
     const sqlOverview: UsageOverviewSqlPageOrder | undefined =
       p.projection === "overview" &&
+      !includeUntimestamped &&
       !specificKey &&
       !creatorKey &&
       !visibilityFilter &&
@@ -256,7 +258,6 @@ export const usageHandlers: GatewayRequestHandlers = {
                       agentId: effectiveAgentId,
                       startMs,
                       endMs,
-                      includeUntimestamped,
                       dayBucket,
                       grouping: groupingMode,
                       page: sqlOverview,

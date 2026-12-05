@@ -332,7 +332,7 @@ function withLegacyAgentWriteLayout(schema: string): string {
     );
 }
 
-// The SQLite v45 catalog already had archive undo, but not CJK postings.
+// SQLite schemas 45 and 46 already had archive undo, but not CJK postings.
 const AGENT_SCHEMA_BEFORE_CJK_POSTINGS = OPENCLAW_AGENT_SCHEMA_SQL.replace(
   `\n${extractSqliteTableSchema(OPENCLAW_AGENT_SCHEMA_SQL, TRANSCRIPT_CJK_POSTINGS)}\n`,
   "",

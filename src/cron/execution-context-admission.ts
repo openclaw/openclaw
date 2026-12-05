@@ -62,25 +62,16 @@ function ingressFor(boundary: string | undefined): ScheduledAdmissionFacts["ingr
   return boundary === "gateway.hooks.agent" ? "webhook" : "channel-join";
 }
 
-/**
- * The stored parent key the builder's principal names: an exact link or a key-only one.
- * Shared with the development replay.
- */
-export function scheduledParentKeyOf(job: CronStoredJob): string | undefined {
-  // The parent's key does not depend on the agent the run resolves to.
-  const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId: "" });
-  if ("error" in principal) {
-    return undefined;
-  }
-  if (principal.kind === "parent") {
-    return principal.parent.sessionKey;
-  }
-  return principal.kind === "unbound-parent" ? principal.parentSessionKey : undefined;
+/** The same parent address occurrence admission uses, for Doctor and the development replay. */
+export function scheduledParentOf(job: CronStoredJob, agentId: string) {
+  const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId });
+  return "parent" in principal ? principal.parent : undefined;
 }
 
-async function readParent(parentSessionKey: string, storePath: string) {
+async function readParent(cfg: OpenClawConfig, parent: { agentId: string; sessionKey: string }) {
+  const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId: parent.agentId });
   const entry = await readSessionEntryInWorker({
-    sessionKey: parentSessionKey,
+    sessionKey: parent.sessionKey,
     storePath,
     readConsistency: "latest",
     projection: "list",
@@ -92,7 +83,11 @@ async function readParent(parentSessionKey: string, storePath: string) {
         () => false,
       )
     : false;
-  return { entry, row: parentRowFactsFromEntry(entry, worktreeExists) };
+  return {
+    entry,
+    ref: chatRef({ ...parent, storePath }),
+    row: parentRowFactsFromEntry(entry, worktreeExists),
+  };
 }
 
 type ParentEntry = Pick<
@@ -208,13 +203,10 @@ export async function admitScheduledOccurrence(
     // Child and detached runs; `main` and `session:<key>` run inside their session.
     const ownRunSession =
       job.sessionTarget !== "main" && !resolveCronSessionTargetSessionKey(job.sessionTarget);
-    const storePath = resolveSessionStorePathCore(params.cfg.session?.store, {
-      agentId: params.agentId,
-    });
     if (!("error" in principal) && principal.kind === "unbound-parent" && ownRunSession) {
       // A key-only link reads its conversation's current row for memory only. A failed
       // read keeps the run's own memory and never fails or pauses the occurrence.
-      parentRow = await readParent(principal.parentSessionKey, storePath).then(
+      parentRow = await readParent(params.cfg, principal.parent).then(
         (parent) => parent.row,
         () => undefined,
       );
@@ -223,7 +215,7 @@ export async function admitScheduledOccurrence(
       }
     }
     if (!("error" in principal) && principal.kind === "parent") {
-      const parent = await readParent(principal.parent.sessionKey, storePath);
+      const parent = await readParent(params.cfg, principal.parent);
       parentRow = parent.row;
       requester ??= principal.requester;
       const live = classifyScheduledParent(parentRow);
@@ -255,7 +247,7 @@ export async function admitScheduledOccurrence(
       if (typeof live !== "string") {
         // The link is key-only; this occurrence holds the incarnation it was admitted in.
         generation = await acquireTranscriptLease(
-          chatRef({ agentId: params.agentId, storePath, sessionKey: parentSessionKey }),
+          parent.ref,
           { sessionId: live.sessionId, lifecycleRevision: live.lifecycleRevision },
           { exact: "lifecycle" },
         );

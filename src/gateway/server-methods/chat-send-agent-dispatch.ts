@@ -46,6 +46,7 @@ import { formatForLog } from "../ws-log.js";
 import { buildAbortedChatSendPayload } from "./chat-abort-authorization.js";
 import { armAbortedPartialFallback } from "./chat-aborted-partial.js";
 import { broadcastChatDelta } from "./chat-broadcast.js";
+import { projectChatCommandDisplay } from "./chat-command-display.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
 import { scheduleChatDashboardSessionTitle } from "./chat-send-background.js";
 import { readChatSendReplyPayload } from "./chat-send-command-replies.js";
@@ -143,15 +144,24 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     isRunCurrent,
     abortSignal: activeRunAbort.controller.signal,
     commandTurn: isInternalTextSlashCommandTurn,
-    onCommandBlock: (text) =>
+    onCommandBlock: (text) => {
+      const projection = projectChatCommandDisplay(
+        { role: "assistant", content: [{ type: "text", text }], text },
+        isInternalTextSlashCommandTurn ? p.message : undefined,
+        client?.connId,
+      );
       broadcastChatDelta({
         context,
         runId: clientRunId,
         sessionKey,
         agentId,
-        text,
+        text: typeof projection.message?.text === "string" ? projection.message.text : text,
+        ...(projection.privateDisplay
+          ? { privateDisplay: { ...projection.privateDisplay, deltaText: text } }
+          : {}),
         isCurrent: isRunCurrent,
-      }),
+      });
+    },
     getReplyDispatchRun: () => replyDispatchRun,
     logGateway: context.logGateway,
     session,
@@ -651,6 +661,8 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           ) {
             await finalizeChatSendDispatchedReplies({
               ...replyFinalization,
+              commandText: isInternalTextSlashCommandTurn ? p.message : undefined,
+              requesterConnId: client?.connId,
               foldCommandBlocks: isInternalTextSlashCommandTurn || replyDispatchRun !== undefined,
               persistUserTurnTranscript: persistGatewayUserTurnTranscriptBestEffort,
               suppressReplies: !replyDispatchRun && replyDispatch.hasAppendedWebchatAgentMedia(),

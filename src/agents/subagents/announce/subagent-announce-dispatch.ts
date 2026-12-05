@@ -13,6 +13,7 @@ type SubagentAnnounceDeliveryFailureReason =
   | "completion_handoff_pending"
   | "completion_handoff_unavailable"
   | "delivery_suppressed"
+  | "gateway_restarting"
   | "requester_abandoned"
   | "requester_turn_pending"
   | "source_owner_changed";

@@ -1,3 +1,4 @@
+import { execFileSync as runCommand } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -19,12 +20,15 @@ function createPackage() {
 const unavailableGit = () => {
   throw new Error("git unavailable");
 };
-const resolve = (env: NodeJS.ProcessEnv, execFileSync: () => string = unavailableGit) =>
+const resolve = (
+  env: NodeJS.ProcessEnv,
+  execFileSync: (command: string, args: string[]) => string = unavailableGit,
+) =>
   resolveBuildInfo({ rootDir: createPackage(), env, execFileSync, now: () => new Date(timestamp) });
 
 it.each([false, true])("writes normalized provenance (release=%s)", (release) => {
   const rootDir = createPackage();
-  const execFileSync = vi.fn(unavailableGit);
+  const execFileSync = vi.fn((_command: string, _args: string[]): string => unavailableGit());
   const output = writeBuildInfo({
     rootDir,
     execFileSync,
@@ -34,12 +38,14 @@ it.each([false, true])("writes normalized provenance (release=%s)", (release) =>
       ...(release ? { OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1" } : {}),
     },
   });
-  expect(execFileSync).not.toHaveBeenCalled();
+  // An explicit commit skips `git rev-parse`; without Git the catalog stamp is the build time.
+  expect(execFileSync.mock.calls.map((call) => call[1][0])).not.toContain("rev-parse");
   expect(path.relative(rootDir, output)).toBe("dist/build-info.json");
   expect(JSON.parse(fs.readFileSync(output, "utf8"))).toEqual({
     version: "2026.7.10",
     commit: sha,
     builtAt: timestamp,
+    modelCatalogUpdatedAt: timestamp,
     buildId: `2026.7.10-${release ? "release-" : ""}aaaaaaaaaaaa-2026-07-10T12-34-56.000Z`,
   });
 });
@@ -53,9 +59,9 @@ it.each([
 });
 
 it("prefers the checked-out commit to workflow context", () => {
-  const execFileSync = vi.fn(() => "b".repeat(40));
+  const execFileSync = vi.fn((_command: string, _args: string[]) => "b".repeat(40));
   expect(resolve({ GITHUB_SHA: sha }, execFileSync).commit).toBe("b".repeat(40));
-  expect(execFileSync).toHaveBeenCalledOnce();
+  expect(execFileSync.mock.calls.filter((call) => call[1][0] === "rev-parse")).toHaveLength(1);
 });
 
 it.each([
@@ -75,4 +81,30 @@ it.each([
 });
 it("normalizes fractional UTC timestamps", () => {
   expect(normalizeBuildTimestamp("2026-07-10T12:34:56.7Z")).toBe("2026-07-10T12:34:56.700Z");
+});
+
+function commitAt(rootDir: string, file: string, date: string) {
+  fs.mkdirSync(path.dirname(path.join(rootDir, file)), { recursive: true });
+  fs.writeFileSync(path.join(rootDir, file), `${date}\n`);
+  const git = (...args: string[]) =>
+    runCommand("git", ["-c", "commit.gpgsign=false", ...args], {
+      cwd: rootDir,
+      env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+      stdio: "ignore",
+    });
+  git("add", file);
+  git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", file);
+}
+
+it("stamps the model catalog with its last manifest change, not the build time", () => {
+  const rootDir = createPackage();
+  runCommand("git", ["init", "-q"], { cwd: rootDir });
+  commitAt(rootDir, "extensions/anthropic/openclaw.plugin.json", "2026-07-08T00:00:00Z");
+  commitAt(rootDir, "src/index.ts", "2026-07-09T00:00:00Z");
+  const build = () => resolveBuildInfo({ rootDir, env: {}, now: () => new Date(timestamp) });
+  expect(build().modelCatalogUpdatedAt).toBe("2026-07-08T00:00:00.000Z");
+
+  // Uncommitted manifest edits are as new as the build.
+  fs.writeFileSync(path.join(rootDir, "extensions/anthropic/openclaw.plugin.json"), "{}\n");
+  expect(build().modelCatalogUpdatedAt).toBe(timestamp);
 });

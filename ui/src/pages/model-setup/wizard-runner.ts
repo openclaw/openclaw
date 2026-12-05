@@ -44,16 +44,17 @@ type WizardTerminalObserver = (result: ModelSetupWizardResult) => (() => boolean
 
 type SignInHandoff = { kind: "native"; window?: never } | { kind: "tab"; window: WindowProxy };
 
-function reserveSignInHandoff(): SignInHandoff | undefined {
+function reserveSignInHandoff(deferBrowserTab = false): SignInHandoff | undefined {
   if (hasNativeExternalLink()) {
     // WKWebView cannot reserve a blank tab. Keep this click's one handoff on the live wizard.
     return navigator.userActivation?.isActive ? { kind: "native" } : undefined;
   }
-  const tab = reserveExternalWindowForDeferredNavigation();
+  const tab = deferBrowserTab ? null : reserveExternalWindowForDeferredNavigation();
   return tab ? { kind: "tab", window: tab } : undefined;
 }
 
 export type WizardRunnerOptions = {
+  deferBrowserTab?: boolean;
   getClient: () => GatewayBrowserClient | null;
   getAgentId: () => string | null;
   onChange: (state: ModelSetupWizardState) => void;
@@ -118,7 +119,7 @@ export class ModelSetupWizardRunner {
     const browser = kind === "oauth" || kind === "device-code";
     this.pendingSignIn = {
       kind: browser ? kind : "secret",
-      handoff: browser ? reserveSignInHandoff() : undefined,
+      handoff: browser ? reserveSignInHandoff(this.options.deferBrowserTab) : undefined,
     };
   }
 
