@@ -303,8 +303,7 @@ export function resolveSpawnAdmission(params: SpawnAdmissionParams): SpawnAdmiss
       cfg: params.cfg,
       agentId: params.requesterAgentId,
     });
-  const maxSpawnDepth =
-    params.cfg.agents?.defaults?.subagents?.maxSpawnDepth ?? DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH;
+  const maxSpawnDepth = resolveMaxSpawnDepth(params.cfg);
   const childAdmission = resolveSpawnCapacity(params, callerDepth, maxSpawnDepth);
   if (!childAdmission.ok) {
     return childAdmission;
@@ -313,18 +312,30 @@ export function resolveSpawnAdmission(params: SpawnAdmissionParams): SpawnAdmiss
   if (!targetPolicy.ok) {
     return targetPolicy;
   }
-  const capabilities = resolveSubagentCapabilities({
-    depth: callerDepth + 1,
-    maxSpawnDepth,
-  });
   return {
     ok: true,
     maxSpawnDepth,
-    childSessionPatch: {
-      spawnDepth: capabilities.depth,
-      subagentRole: capabilities.role === "main" ? null : capabilities.role,
-      subagentControlScope: capabilities.controlScope,
-    },
+    childSessionPatch: resolveChildSessionPatch(params.cfg, callerDepth),
+  };
+}
+
+function resolveMaxSpawnDepth(cfg: OpenClawConfig): number {
+  return cfg.agents?.defaults?.subagents?.maxSpawnDepth ?? DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH;
+}
+
+/** Depth, role and control scope recorded on a child spawned by a caller at `callerDepth`. */
+export function resolveChildSessionPatch(
+  cfg: OpenClawConfig,
+  callerDepth: number,
+): NonNullable<Extract<SpawnAdmissionResult, { ok: true }>["childSessionPatch"]> {
+  const capabilities = resolveSubagentCapabilities({
+    depth: callerDepth + 1,
+    maxSpawnDepth: resolveMaxSpawnDepth(cfg),
+  });
+  return {
+    spawnDepth: capabilities.depth,
+    subagentRole: capabilities.role === "main" ? null : capabilities.role,
+    subagentControlScope: capabilities.controlScope,
   };
 }
 

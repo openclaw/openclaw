@@ -549,6 +549,26 @@ describe("resolveRequesterToolPolicies", () => {
     expectCurrentSource(controllerResult);
   });
 
+  it.each([
+    [true, { spawnDepth: 1, subagentRole: "leaf", subagentControlScope: "none" }],
+    [false, { spawnDepth: undefined, subagentRole: undefined, subagentControlScope: undefined }],
+  ] as const)(
+    "verifies an ACP helper's completion: %s when its spawn depth is recorded",
+    async (verified, patch) => {
+      const childSessionKey = "agent:codex:acp:child";
+      await writeChild(childSessionKey, { ...patch, inheritedToolAllow: ["read"] });
+      const result = await resolvePolicy({
+        sessionKey: requester,
+        ...completionHandoffFacts(childSessionKey, requester),
+      });
+      if (verified) {
+        expectInherited(result, "completion-handoff", { allow: ["read"] });
+      } else {
+        expectCurrentSource(result);
+      }
+    },
+  );
+
   it("does not treat an ordinary dashboard key as a completion authority", async () => {
     const childSessionKey = "agent:main:dashboard:operator-thread";
     await writeSession(childSessionKey, { spawnDepth: 0 });
