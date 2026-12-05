@@ -49,7 +49,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       expect(probes(ws)).toHaveLength(1);
       const probe = probes(ws)[0];
       assert(probe);
-      expect(probe.params).toEqual({ probe: false });
+      expect(probe.params).toEqual({ probe: false, livenessOnly: true });
       ws.emitMessage({ type: "res", id: probe.id, ok, payload: {} });
       await vi.advanceTimersByTimeAsync(59_999);
       expect(ws.lastClose).toBeNull();

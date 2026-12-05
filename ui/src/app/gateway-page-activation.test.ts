@@ -218,7 +218,7 @@ it.each(["visibility", "focus"])(
     await vi.advanceTimersByTimeAsync(0);
     const probes = healthProbes(socket);
     expect(probes).toHaveLength(1);
-    expect(probes[0].params).toEqual({ probe: false });
+    expect(probes[0].params).toEqual({ probe: false, livenessOnly: true });
     await vi.advanceTimersByTimeAsync(5_000);
     // Switching back again keeps the running probe and its deadline.
     window.dispatchEvent(new FocusEvent("focus"));

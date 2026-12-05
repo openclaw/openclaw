@@ -609,7 +609,7 @@ export class GatewayBrowserClient {
     void this.client
       .request(
         "health",
-        { probe: false },
+        { probe: false, livenessOnly: true },
         { timeoutMs: INBOUND_SILENCE_PROBE_TIMEOUT_MS, signal: abort.signal },
       )
       // The timeout is the probe deadline; the once-a-second check would add up to a second.
@@ -738,11 +738,21 @@ export class GatewayBrowserClient {
     this.client.closeSocket(CONNECT_FAILED_CLOSE_CODE, `pairing ${decision}`);
   }
 
+  private readonly talkReads = new Map<string, Promise<unknown>>();
+
   request<T = unknown>(
     method: string,
     params?: unknown,
     options?: GatewayProtocolRequestOptions,
   ): Promise<T> {
+    const key =
+      !options && (method === "talk.catalog" || method === "talk.config")
+        ? JSON.stringify([this.connectionGeneration, method, params ?? {}])
+        : undefined;
+    const pending = key === undefined ? undefined : this.talkReads.get(key);
+    if (pending) {
+      return pending as Promise<T>;
+    }
     const requestOptions: GatewayProtocolRequestOptions = {
       ...options,
       onSent: (requestId) => {
@@ -758,6 +768,11 @@ export class GatewayBrowserClient {
             requestOptions,
           )
         : this.chatEvents.request<T>(this.client, method, params, requestOptions);
+    if (key !== undefined) {
+      const tracked = trackForegroundActivity(request).finally(() => this.talkReads.delete(key));
+      this.talkReads.set(key, tracked);
+      return tracked;
+    }
     return trackForegroundActivity(request);
   }
 

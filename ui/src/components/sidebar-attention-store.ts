@@ -19,7 +19,7 @@ import {
 import { readCompactCronInventory } from "../lib/cron/inventory.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
-import { loadModelAuthStatus, nextModelAuthStatusRefreshAt } from "../lib/model-auth.ts";
+import { loadModelAuthStatus } from "../lib/model-auth.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import {
   automationResultSignature,
@@ -118,7 +118,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly #cronDeliveries = new Map<string, CronDelivery>();
   #modelAuthStatus: ModelAuthStatusResult | null = null;
   #modelAuthAgentId: string | null = null;
-  #modelAuthRefreshAt?: number;
   #healthRefreshTimer?: ReturnType<typeof globalThis.setTimeout>;
   #loadedOwner: SidebarAttentionOwner | null = null;
   private loadedClient = this.sources.gateway.snapshot.client;
@@ -260,7 +259,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.#cronRetryAt = undefined;
     this.#modelAuthStatus = null;
     this.#modelAuthAgentId = null;
-    this.#modelAuthRefreshAt = undefined;
     this.#scheduleHealthRefresh();
   }
 
@@ -276,14 +274,12 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       return;
     }
     const now = Date.now();
-    const refreshAuth = this.#modelAuthRefreshAt !== undefined && this.#modelAuthRefreshAt <= now;
     const retryCron = this.#cronRetryAt !== undefined && this.#cronRetryAt <= now;
-    if (refreshAuth || retryCron) {
-      this.#load(refreshAuth, retryCron);
+    if (retryCron) {
+      this.#load(false, true);
       return;
     }
     const refreshAt = Math.min(
-      this.#modelAuthRefreshAt ?? Infinity,
       this.#cronRetryAt ?? Infinity,
       this.#healthAttention?.nextChangeAt(now) ?? Infinity,
     );
@@ -518,7 +514,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       (refreshModelAuth || agentScope.selectedId !== this.#modelAuthAgentId) &&
       agentScope.selectedId
     ) {
-      this.#modelAuthRefreshAt = undefined;
       if (
         this.#modelAuthRefresh?.generation === generation &&
         this.#modelAuthRefresh.agentId === agentScope.selectedId
@@ -543,7 +538,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
               if (currentAuth() && status && !status.unavailable) {
                 this.#modelAuthStatus = status;
                 this.#modelAuthAgentId = agentId;
-                this.#modelAuthRefreshAt = nextModelAuthStatusRefreshAt(status);
                 this.#reconcileDismissals(agentId);
                 this.#scheduleHealthRefresh();
                 this.onChange();
@@ -746,7 +740,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.onChange();
     }
     this.#loadGeneration += 1;
-    this.#modelAuthRefreshAt = undefined;
     this.#cronRetryAt = undefined;
     this.#scheduleHealthRefresh();
     this.#load();
@@ -807,7 +800,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   dispose(): void {
     this.#disposed = true;
     this.#loadGeneration += 1;
-    this.#modelAuthRefreshAt = undefined;
     this.#scheduleHealthRefresh();
     for (const stop of this.#stopSubscriptions) {
       stop();
