@@ -587,9 +587,11 @@ export async function upgradeStateDirectory(params: {
               await closeOpenClawStateDatabaseAsync();
             }
             completeRestore?.();
+            // A trial can restore config or another store without restoring this record.
             if (
               convergenceNeeded &&
               convergenceClean &&
+              !restore &&
               buildId &&
               inventory.targets.some((target) => target.kind === "state" && target.version > 0)
             ) {

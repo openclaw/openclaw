@@ -64,7 +64,7 @@ afterEach(async () => {
   }
 });
 
-it("preserves the implicit OpenAI primary in valid older config at first start", async () => {
+it("retries config repair after trial rollback and records convergence after commit", async () => {
   await withOpenClawTestState(
     { label: "boot-implicit-primary", env: { OPENAI_API_KEY: "synthetic-openai-key" } },
     async (state) => {
@@ -118,7 +118,6 @@ it("preserves the implicit OpenAI primary in valid older config at first start",
       const readsAfterMigration = readSnapshot.mock.calls.length;
       await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
       expect(readSnapshot).toHaveBeenCalledTimes(readsAfterMigration + 1);
-      expect(planning).toHaveBeenCalledOnce();
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(migrated);
       expect(fs.readFileSync(`${state.configPath}.bak`, "utf8")).toBe(authored);
       const manifest = JSON.parse(
@@ -137,7 +136,37 @@ it("preserves the implicit OpenAI primary in valid older config at first start",
         { fs, path, stateDir: state.stateDir, generation, suffix: `.pre-${generation}` },
       );
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+      await writeTrial({ ...pending, phase: "rolled-back" }, prefix);
+      const retryTarget = path.join(prefix, "releases", "candidate-retry", "openclaw");
+      fs.mkdirSync(retryTarget, { recursive: true });
+      const retry = await createTrialPending(
+        {
+          runId: "config-convergence-retry",
+          target: retryTarget,
+          previous: state.stateDir,
+          version: "synthetic",
+        },
+        prefix,
+      );
+      await writeTrial({ ...retry, phase: "trial" }, prefix);
+      const retried = await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
+      expect(planning).toHaveBeenCalledTimes(3);
+      expect(retried.snapshot.config).toHaveProperty(
+        "agents.defaults.model.primary",
+        "openai/gpt-6-astra",
+      );
+      expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeUndefined();
+
+      await writeTrial({ ...retry, phase: "committed" }, prefix);
+      const started = performance.now();
+      await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
+      console.info(
+        `First ordinary start after committed trial: ${(performance.now() - started).toFixed(1)}ms`,
+      );
+      expect(planning).toHaveBeenCalledTimes(4);
       expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeDefined();
+      await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
+      expect(planning).toHaveBeenCalledTimes(4);
     },
   );
 });
