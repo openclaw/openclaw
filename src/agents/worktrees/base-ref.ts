@@ -123,7 +123,7 @@ export async function resolveWorktreeBase(
         ? await fetchRemoteBranch(repoRoot, options, branch)
         : undefined;
     if (remote) {
-      return { ...remote, gitOperand: remote.commit, recordRef: baseRef };
+      return { ...remote, recordRef: baseRef };
     }
     const verified = await runGit(
       repoRoot,
