@@ -47,7 +47,6 @@ function formatHeadlineCost(totals: UsageTotals): string {
     const cost = formatNumber(totals.totalCost, {
       style: "currency",
       currency: "USD",
-      maximumFractionDigits: 6,
       roundingMode: "floor",
     });
     return t("usage.overview.atLeastCost", { cost });
