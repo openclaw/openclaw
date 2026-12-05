@@ -38,6 +38,16 @@ describe("browser action input file/download commands", () => {
     getBrowserCliRuntime().exit.mockImplementation(() => {});
   });
 
+  it("shows the local staging directory in upload help", () => {
+    vi.spyOn(browserPathsModule, "DEFAULT_UPLOAD_DIR", "get").mockReturnValueOnce(
+      "/custom/uploads",
+    );
+    const { browser, parentOpts } = createBrowserProgram();
+    registerBrowserActionInputCommands(browser, parentOpts);
+    const upload = browser.commands.find((cmd) => cmd.name() === "upload");
+    expect(upload?.helpInformation()).toContain("/custom/uploads");
+  });
+
   it("arms uploads with normalized paths and element targeting options", async () => {
     await run(
       "upload",
