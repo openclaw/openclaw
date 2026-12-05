@@ -25,6 +25,7 @@ it("reconnects the display snapshot only after exact server confirmation in the 
       protocol: 4,
       server: { bootId },
       snapshot: { appliedConfigHash },
+      features: { capabilities: ["conditional-gateway-read"] },
       auth: { role: "operator", scopes: ["operator.read"], recoveryScope },
     };
   }

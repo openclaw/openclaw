@@ -136,6 +136,7 @@ describe("chat tool icon ownership", () => {
     const hello: GatewayHelloOk = {
       ...original,
       server: { bootId: "same-boot" },
+      features: { ...original.features, capabilities: ["conditional-gateway-read"] },
       auth: { ...original.auth!, recoveryScope: "same-owner" },
     };
     const { icon, context, update, request, fetch } = setup("ws://gateway.test", hello);

@@ -66,3 +66,5 @@ export const GATEWAY_SERVER_CAPS = {
   TALK_SESSION_CLOSE_DISPOSITION: "talk-session-close-disposition",
   UPDATE_RUN_CONSENT_IDENTITY: "update-run-consent-identity-v1",
 } as const;
+
+export const CONDITIONAL_GATEWAY_READ_CAPABILITY = "conditional-gateway-read";

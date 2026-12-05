@@ -1,4 +1,5 @@
 import type { ConditionalGatewayResponse } from "../../../packages/gateway-protocol/src/schema/conditional-response.js";
+import { CONDITIONAL_GATEWAY_READ_CAPABILITY } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { GatewayBrowserClient, GatewayHelloOk } from "../api/gateway.ts";
 
 export function reconnectReadScope(
@@ -7,7 +8,12 @@ export function reconnectReadScope(
 ): string | undefined {
   const bootId = hello?.server?.bootId;
   const auth = hello?.auth;
-  if (!bootId || !auth?.recoveryScope || !client.gatewayUrl) {
+  if (
+    !bootId ||
+    !auth?.recoveryScope ||
+    !client.gatewayUrl ||
+    !hello.features?.capabilities?.includes(CONDITIONAL_GATEWAY_READ_CAPABILITY)
+  ) {
     return undefined;
   }
   return JSON.stringify([
