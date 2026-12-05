@@ -21,7 +21,7 @@ type AgentArcControls = {
   nameElement: () => HTMLElement | undefined;
 };
 
-export type AgentArcProps = AgentArcControls & {
+type AgentArcProps = AgentArcControls & {
   /** Agents in the Agents menu's order. */
   agents: readonly GatewayAgentRow[];
   agentId: string;
@@ -35,7 +35,7 @@ export type AgentArcProps = AgentArcControls & {
  * pointer, the nearest neighbours always beside it on touch. Choosing goes through the same
  * selection as the Agents menu.
  */
-export function AgentArc(props: AgentArcProps) {
+function AgentArc(props: AgentArcProps) {
   let root: HTMLDivElement | undefined;
   let tip: HTMLSpanElement | undefined;
   const faces = new Map<string, HTMLButtonElement>();

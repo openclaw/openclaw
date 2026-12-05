@@ -507,7 +507,6 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
 }
 
 .agent-arc[data-touch] .agent-arc__face:is([data-off="0"], [data-off="1"], [data-off="-1"]) {
-  cursor: pointer;
   pointer-events: auto;
   touch-action: manipulation;
 }

@@ -114,7 +114,7 @@ export function createAgentArcMotion(options: AgentArcMotionOptions): AgentArcMo
         o: 0,
       };
     }
-    const [x, y, s, o] = SEATS[ab as 1 | 2];
+    const [x, y, s, o] = SEATS[ab === 1 ? 1 : 2];
     return { x: sg * x * unit, y: y * unit, s, o };
   };
   const trigger = () => options.picker()?.trigger;
