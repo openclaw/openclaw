@@ -50,7 +50,6 @@ const processToken = "stable-loopback-token";
 const loopbackRuntime = () => ({
   port: 31783,
   ownerToken: runtimeOwnerToken,
-  nonOwnerToken: "loopback-non-owner-token",
 });
 
 export function createCliMcpTool(name: string, label: string, description: string) {
@@ -208,7 +207,6 @@ export function registerCliMcpPreparationTests({
       getActiveMcpLoopbackRuntime: () => ({
         port: 31783,
         ownerToken: turnOwnerToken,
-        nonOwnerToken: "fixture-reader",
       }),
       ensureMcpLoopbackServer: createTestMcpLoopbackServer,
       createMcpLoopbackServerConfig: createTestMcpLoopbackServerConfig,
@@ -368,10 +366,12 @@ export function registerCliMcpPreparationTests({
       sessionKey: "agent:main:main",
       provider: "google-gemini-cli",
       model: "gemini-2.5-pro",
-      nativeAuthOnly: true,
+      // A scheduled run on the CLI's own login strips host credentials, not runtime settings.
+      trigger: "cron",
       config: {},
     });
     try {
+      expect(context.params.nativeAuthOnly).toBe(true);
       const { env } = resolveCliChildEnv(context.preparedBackend, context.params);
       expect(env.GEMINI_CLI_HOME).toBe(home);
       const settingsPath = expectDefined(

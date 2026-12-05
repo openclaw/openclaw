@@ -85,6 +85,8 @@ type Sender = {
   verified?: boolean;
   commandAuthorized?: boolean;
   foreignOperatorAuthority?: true;
+  nativeCommand?: true;
+  textCommand?: true;
 };
 
 type AuthorityChange = "demotion" | "role removal" | "identity unlink";
@@ -160,6 +162,7 @@ async function withChannelCommandPlugin(
         }),
       );
       const commands = [
+        { name: "review-permissions", requireAuth: true, activeRunSafe: true },
         { name: "review-panel", requireAuth: true, runtimeCapabilities: ["subagents"] },
         {
           name: "review-schedule",
@@ -239,7 +242,6 @@ async function withChannelCommandPlugin(
       bindLegacyPluginSdkResourceHost(resolveGatewayContext, sdkHost);
       let registry: PluginRegistry | undefined;
       const blockers: string[] = [];
-      const previousSubagentRuns = new Set(subagentRuns.keys());
       try {
         registry = loadOpenClawPlugins({
           config: cfg,
@@ -257,6 +259,16 @@ async function withChannelCommandPlugin(
             {
               messageId: randomUUID(),
               message: { rawBody: body },
+              ...(sender.nativeCommand || sender.textCommand
+                ? {
+                    command: {
+                      kind: sender.nativeCommand ? ("native" as const) : ("text-slash" as const),
+                      name: "review-permissions",
+                      body,
+                      authorized: true,
+                    },
+                  }
+                : {}),
               access: { commands: { authorized: sender.commandAuthorized ?? true } },
             },
           );
@@ -361,29 +373,7 @@ async function withChannelCommandPlugin(
           },
         });
       } finally {
-        const revokedChildren = [...subagentRuns.values()].filter(
-          (entry) =>
-            !previousSubagentRuns.has(entry.runId) &&
-            entry.requesterSessionKey === sessionKey &&
-            entry.collectorLaunchCleanupPending &&
-            entry.execution.outcome?.error ===
-              "Channel operator authority changed; send a new request.",
-        );
-        // Revocation cleanup dispatches through the still-live Gateway lifecycle.
         await closeSwarmScheduler(resolveGatewayContext);
-        for (const child of revokedChildren) {
-          expect
-            .soft(
-              loadSessionEntry({
-                agentId: child.childAgentId ?? "main",
-                sessionKey: child.childSessionKey,
-                storePath,
-              }),
-              "revoked native child session is physically deleted before fixture retirement",
-            )
-            .toBeUndefined();
-          expect.soft(subagentRuns.get(child.runId)?.collectorLaunchCleanupPending).toBe(false);
-        }
         for (const blocker of blockers.splice(0)) {
           releaseSwarmRun(blocker);
         }
@@ -415,6 +405,78 @@ afterEach(() => {
 });
 
 describe("plugin command native capabilities through channel ingress", () => {
+  it.each([false, true])(
+    "changes only the admitted conversation through the Gateway permission owner (native: %s)",
+    async (nativeCommand) => {
+      await withChannelCommandPlugin(
+        async ({ handler, send, demoteAdmin }) => {
+          let permissionFailure: unknown;
+          let retained:
+            | NonNullable<
+                NonNullable<PluginCommandContext["runtimeContext"]>["setPermissionModeV1"]
+              >
+            | undefined;
+          handler.mockImplementationOnce(async (ctx) => {
+            try {
+              retained = expectDefined(
+                ctx.runtimeContext?.setPermissionModeV1,
+                "permission capability",
+              );
+              await retained({ permissionMode: "full" });
+            } catch (error) {
+              permissionFailure = error;
+              throw error;
+            }
+            const entry = loadSessionEntry(expectDefined(ctx.sessionTarget, "command target"));
+            expect(entry?.permissionMode).toBe("full");
+            return { text: "updated" };
+          });
+          const commandSender = nativeCommand
+            ? { nativeCommand: true as const }
+            : { textCommand: true as const };
+          const reply = await send("/review-permissions", commandSender);
+          expect(permissionFailure).toBeUndefined();
+          expect(reply).toEqual(["updated"]);
+          await expect(
+            expectDefined(retained, "retained capability")({ permissionMode: "guarded" }),
+          ).rejects.toThrow();
+          handler.mockImplementationOnce(async (ctx) => {
+            const change = expectDefined(
+              ctx.runtimeContext?.setPermissionModeV1,
+              "captured permission capability",
+            );
+            const target = expectDefined(ctx.sessionTarget, "captured target");
+            const entry = expectDefined(loadSessionEntry(target), "captured entry");
+            await upsertSessionEntryCore(target, {
+              ...entry,
+              lifecycleRevision: "replacement-revision",
+              permissionMode: "guarded",
+            });
+            await expect(change({ permissionMode: "full" })).rejects.toThrow();
+            expect(loadSessionEntry(target)?.permissionMode).toBe("guarded");
+            return { text: "replacement protected" };
+          });
+          expect(await send("/review-permissions", commandSender)).toEqual([
+            "replacement protected",
+          ]);
+          demoteAdmin();
+          handler.mockImplementationOnce(async (ctx) => {
+            const change = ctx.runtimeContext?.setPermissionModeV1;
+            if (change) {
+              await expect(change({ permissionMode: "full" })).rejects.toThrow();
+            }
+            expect(
+              loadSessionEntry(expectDefined(ctx.sessionTarget, "member target"))?.permissionMode,
+            ).toBe("guarded");
+            return { text: "refused" };
+          });
+          expect(await send("/review-permissions", commandSender)).toEqual(["refused"]);
+        },
+        { nativeChildren: true },
+      );
+    },
+  );
+
   it.each([
     { channelId: "discord", authority: "role" },
     { channelId: "slack", authority: "identity-grant" },

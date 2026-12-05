@@ -46,6 +46,7 @@ import { listPersistedBundledPluginLocationBridges } from "../../plugins/locatio
 import { isTrustedOfficialPluginInstallRecord } from "../../plugins/official-external-install-records.js";
 import { VERSION_BOUND_RUNTIME_PLUGIN_IDS } from "../../plugins/official-runtime-plugins.js";
 import type { MissingPluginInstallPayload } from "../../plugins/payload-verification.js";
+import { pluginIndexWriteLeaseOptions } from "../../plugins/plugin-lifecycle-lease-identity.js";
 import {
   withPluginLifecycleLease,
   type PluginLifecycleLeaseContext,
@@ -64,6 +65,7 @@ import { resolvePluginCapabilityConsentCliOptions } from "../plugin-capability-c
 import { readPackageVersion } from "./shared.js";
 import { withUpdateConfigWriteAuthority } from "./update-command-config.js";
 import {
+  collectPluginReloadTargets,
   createPluginRecordPublicationHooks,
   publishPluginRecordsWithoutConfigWrite,
 } from "./update-command-plugin-records.js";
@@ -72,6 +74,7 @@ import {
   createOwedPluginStepWarning,
   createPostCorePluginUpdateResult,
   createPluginUpdateWarning,
+  formatMissingPluginPayloadReason,
   pluginConvergenceFailureBlocksUpdate,
   type PluginUpdateWarning,
   type PostCorePluginUpdateResult,
@@ -85,14 +88,6 @@ class PluginFinalizationConfigConflictError extends ConfigMutationConflictError 
       retryable: false,
     });
   }
-}
-
-function formatMissingPluginPayloadReason(entry: MissingPluginInstallPayload): string {
-  return entry.reason === "missing-install-path"
-    ? "installPath is missing"
-    : entry.reason === "missing-package-json"
-      ? `package.json is missing under ${entry.installPath}`
-      : `package directory is missing: ${entry.installPath}`;
 }
 
 export async function updatePluginsAfterCoreUpdate(params: {
@@ -128,7 +123,8 @@ export async function updatePluginsAfterCoreUpdate(params: {
   }
   // Same-run migration receipts are facts from this lease. Keep their owner
   // continuously held from cohort planning through final index/config publication.
-  return await withPluginLifecycleLease({ assertCurrent: params.assertCurrent }, async (lease) => {
+  const leaseOptions = { ...pluginIndexWriteLeaseOptions, assertCurrent: params.assertCurrent };
+  return await withPluginLifecycleLease(leaseOptions, async (lease) => {
     const assertCurrent = () => {
       params.assertCurrent?.();
       lease.assertOwned();
@@ -690,6 +686,9 @@ async function updatePluginsAfterCoreUpdateWithLease(
       outcomes: pluginUpdateOutcomes,
     },
     integrityDrifts,
+    reloadTargets: pluginsChanged
+      ? collectPluginReloadTargets(pluginInstallRecords, pluginConfig.plugins?.installs ?? {})
+      : undefined,
   };
 
   if (params.json) {

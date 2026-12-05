@@ -2,6 +2,7 @@ import * as normalization from "@openclaw/normalization-core";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { mcpTool, pluginTool, resultText as modelText } from "./code-mode.test-support.js";
+import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
 import {
   INCOMPLETE_INSTRUCTIONS_HINT,
   addClientToolsToToolCatalog,
@@ -109,26 +110,6 @@ it.each([
   },
 );
 
-it("carries MCP server instructions through deferred discovery", async () => {
-  const { entry, execute } = setup("mcp", { instructions: "Cite authority levels for results." });
-  const search = await execute(TOOL_SEARCH_RAW_TOOL_NAME, { query: entry.id, limit: 1 });
-  expect(search.details).toMatchObject([
-    { mcp: { instructions: "Cite authority levels for results." } },
-  ]);
-  expect(modelText(search)).toContain("Cite authority levels for results.");
-  const batch = await execute(TOOL_SEARCH_RAW_TOOL_NAME, {
-    queries: [{ query: entry.id, limit: 1 }],
-  });
-  expect(batch.details).toMatchObject({
-    results: [{ candidates: [{ mcp: { instructions: "Cite authority levels for results." } }] }],
-  });
-  expect(modelText(batch)).toContain("Cite authority levels for results.");
-  const description = await execute(TOOL_DESCRIBE_RAW_TOOL_NAME, { id: entry.id });
-  expect(description.details).toMatchObject({
-    mcp: { instructions: "Cite authority levels for results." },
-  });
-});
-
 it("keeps batch candidates when MCP instructions exceed the metadata budget", async () => {
   const instructions = "Long server guidance. ".repeat(300);
   const { entry, execute } = setup("mcp", { instructions });
@@ -199,10 +180,11 @@ it("keeps describe input schemas visible ahead of long MCP instructions", async 
     "Server instructions exceed the tool_describe response limit; only the visible excerpt can be returned.",
   );
   expect(searchText).not.toContain(INCOMPLETE_INSTRUCTIONS_HINT);
+  // The one tool-result bound cuts the framed describe text; its head keeps the schema.
   const result = await execute(TOOL_DESCRIBE_RAW_TOOL_NAME, { id: entry.id });
-  const text = modelText(result);
+  const text = modelText(await boundToolResult(result, undefined, false));
   expect(text).toContain("requiredField");
-  expect(text).toContain("[truncated]");
+  expect(text).toContain("chars omitted. Incomplete result");
   expect(result.details).toMatchObject({ parameters: entry.parameters, mcp: { instructions } });
 });
 

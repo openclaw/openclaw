@@ -6,6 +6,7 @@ import {
 } from "../../config/sessions/session-entry-provenance.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
+import { cronDeclarationOwnedBy } from "../declaration-owner.js";
 import { retireTransferredCronAuthority } from "../human-owner.js";
 import {
   decodePluginCommandSchedule,
@@ -102,24 +103,47 @@ export function planCronJobMutation(
           ? undefined
           : decodePluginCommandSchedule(options.pluginCommand);
       const key = normalizeOptionalString(mutation.input.declarationKey);
+      if (mutation.input.activationPending && key) {
+        throw new TypeError("A script copy cannot replace an existing declaration.");
+      }
       const matches = key
-        ? previous.jobs.filter(
-            (job) =>
-              job.declarationKey === key &&
-              (!mutation.matchingJobIds || mutation.matchingJobIds.includes(job.id)),
-          )
+        ? previous.jobs.filter((job) => {
+            if (
+              job.declarationKey !== key ||
+              (options.keepDeclarationFor &&
+                !cronDeclarationOwnedBy(job, options.keepDeclarationFor))
+            ) {
+              return false;
+            }
+            const visible = !mutation.matchingJobIds || mutation.matchingJobIds.includes(job.id);
+            if (options.keepDeclarationFor && !visible) {
+              // Includes a concurrent creation after admission. Never expose it or create a duplicate.
+              throw new Error("cron declarationKey is unavailable in the current scope; retry");
+            }
+            return visible;
+          })
         : [];
       if (matches.length > 1) {
         throw new Error(`cron declarationKey is ambiguous within caller scope: ${key}`);
       }
       previousJob = matches[0];
+      if (previousJob && options.keepDeclarationFor) {
+        plan.job = previousJob;
+        plan.created = false;
+        plan.updated = false;
+        return plan;
+      }
       if (previousJob && (previousJob.pluginCommand !== undefined || pluginCommand !== undefined)) {
         const existingCommandJob = previousJob;
         // A declaration retry is never fresh authority or a fresh run budget.
         const candidate = createJob(
           { deps: { nowMs: () => existingCommandJob.createdAtMs, defaultAgentId, cronConfig } },
           mutation.input,
-          { ...validation, scheduledToolPolicy: options.scheduledToolPolicy ?? undefined },
+          {
+            ...validation,
+            createdActor: previousJob.createdActor ?? options.createdActor,
+            scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
+          },
         );
         applyCronStreamSandboxTarget(candidate, options.streamSandbox);
         if (
@@ -193,6 +217,7 @@ export function planCronJobMutation(
           {
             ...validation,
             createdAtMs: mutation.createdAtMs,
+            createdActor: options.createdActor,
             scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
           },
         );
@@ -249,6 +274,9 @@ export function planCronJobMutation(
         throw new Error("plugin command jobs can only be disabled or removed, not edited");
       }
       nextJob = cloneCronJobForMutation(previousJob);
+      if (options.adoptPersonalOwner) {
+        nextJob.owner = options.adoptPersonalOwner;
+      }
       applyJobPatch(nextJob, mutation.patch, { ...validation, scheduleValidationNowMs: now });
       if (options.bindSourceConversation) {
         assertCronBindApplies(previousJob, options.bindSourceConversation);
@@ -277,10 +305,14 @@ export function planCronJobMutation(
           "trigger" in mutation.patch ||
           "pacing" in mutation.patch,
         scheduleChanged: mutation.patch.schedule !== undefined,
+        disableRequested: mutation.patch.enabled === false,
         explicitTriggerState: mutation.patch.state,
         streamRestartExhaustedRequested: mutation.patch.state?.streamRestartExhausted === true,
         isJobActive: () => previousJob?.state.runningAtMs !== undefined,
       });
+      if (options.watchedCommandExited) {
+        nextJob.state.oneShotEnded = true;
+      }
     }
     if (previousJob?.pluginCommand !== undefined) {
       // Disable preserves the original envelope, requester authority, and attempt count.
@@ -290,10 +322,13 @@ export function planCronJobMutation(
       next.jobs = next.jobs.map((job) => (job.id === nextJob.id ? nextJob : job));
       return plan;
     }
-    // Declarative re-registration is not a fresh authorization of an existing account.
-    if (options.inferenceBinding && (!previousJob || mutation.kind === "update")) {
-      nextJob.inferenceBinding = options.inferenceBinding;
-    } else if (mutation.kind === "update" && options.inferenceBinding === null) {
+    // An explicit model or agent choice, or a cleared reminder account, replaces an older pin.
+    if (
+      mutation.kind === "update" &&
+      (options.inferenceBinding === null ||
+        Object.hasOwn(mutation.patch, "agentId") ||
+        (mutation.patch.payload && Object.hasOwn(mutation.patch.payload, "model")))
+    ) {
       delete nextJob.inferenceBinding;
     }
     const explicitlyMutatesToolsAllow =
@@ -307,17 +342,25 @@ export function planCronJobMutation(
       runtimeAuthority: options.runtimeAuthority,
       explicitlyMutatesToolsAllow,
     });
-    // Neither an ordinary edit nor an app-only recovery flag proves fresh inference consent.
-    // Capture is admitted and rechecked by the caller's existing mutation commit guard.
+    // A transferred job stays held until this request captures a fresh operator source (an
+    // owner or admin reauthorization) or native runtime authority. An ordinary edit, or one
+    // that keeps or retains the job's stored source, does not clear it.
     if (
       mutation.kind === "update" &&
-      (options.runtimeAuthority || options.inferenceBinding !== undefined)
+      (options.runtimeAuthority || (options.operatorSource && options.operatorSourceCaptured))
     ) {
       delete nextJob.ownerTransferPending;
     }
     if (nextJob.runtimeAuthority) {
       // Native inference authority replaces, rather than supplements, host credentials.
       delete nextJob.inferenceBinding;
+    }
+    if (
+      nextJob.payload.kind !== "systemEvent" ||
+      nextJob.runtimeAuthority ||
+      nextJob.runtimeAuthorityRecoveryRequired
+    ) {
+      delete nextJob.systemEventAccount;
     }
     reconcileCronChannelRequesterAuthority({
       job: nextJob,
@@ -332,18 +375,23 @@ export function planCronJobMutation(
       reauthorizeCallerOrigin: mutation.kind === "update" && explicitlyMutatesToolsAllow,
     });
     resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
-    reconcileCronOperatorSource({
-      job: nextJob,
-      previousJob,
-      captured: options.operatorSource,
-      requestedExecutionRevision,
-      capturedExecutionRevision:
-        mutation.kind === "add"
-          ? resolveCronOperatorExecutionRevision(nextJob)
-          : options.operatorSourceExecutionRevision,
-      defaultAgentId,
-    });
-    if (previousJob && nextJob.ownerProfileId !== previousJob.ownerProfileId) {
+    if (!options.requireOwnerReauthorization) {
+      reconcileCronOperatorSource({
+        job: nextJob,
+        previousJob,
+        captured: options.operatorSource,
+        requestedExecutionRevision,
+        capturedExecutionRevision:
+          mutation.kind === "add"
+            ? resolveCronOperatorExecutionRevision(nextJob)
+            : options.operatorSourceExecutionRevision,
+        defaultAgentId,
+      });
+    }
+    if (
+      options.requireOwnerReauthorization ||
+      (previousJob && nextJob.ownerProfileId !== previousJob.ownerProfileId)
+    ) {
       retireTransferredCronAuthority(nextJob);
     }
     // An incomplete old OCID row must not lose its last source marker through a payload edit.

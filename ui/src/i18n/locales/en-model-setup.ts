@@ -9,13 +9,9 @@ const enModelSetup = {
         "Find saved accounts or set up a local model for {agent}. This changes only this agent’s model, not the defaults for other agents.",
       useForAgent: "Test & use for this agent",
       connectForAgent: "Add account for this agent",
-      connectProvider: "Add account",
       returnToModels: "Back to Models",
-      otherSoftware: "Other detected software",
     },
     heading: "Set up a model",
-    intro:
-      "OpenClaw finds saved accounts and local models on the computer running OpenClaw. Choose one to begin; nothing is selected, tested, installed, or saved automatically.",
     loading: "Loading models…",
     testing: "Asking the selected model for a quick reply…",
     retry: "Retry",
@@ -27,14 +23,9 @@ const enModelSetup = {
       useCurrent: "Verify & use selected model",
     },
     verify: {
-      title: "Selected model",
       button: "Check model",
       retry: "Try again",
-      checkAgain: "Check again",
       checkingButton: "Checking…",
-      checking: "Asking {modelRef} for a quick reply…",
-      ready: "Ready",
-      readyIn: "Ready · {latencyMs} ms",
       providerUnavailable: "{provider} isn’t responding.",
     },
     access: {
@@ -50,23 +41,8 @@ const enModelSetup = {
       retry: "Retry test",
       testingButton: "Testing…",
     },
-    nativeDiscovery: {
-      title: "Find existing sessions",
-      body: "Show sessions from installed agents on the computer running OpenClaw in OpenClaw. This doesn’t import or copy them.",
-      enable: "Show existing sessions",
-      decline:
-        "Leave unchecked to keep these sessions hidden when you add an account. Existing installations aren’t changed.",
-    },
     nativeModels: {
-      title: "Use an installed agent",
-      body: "Choose a model from an installed agent. It keeps its own sign-in and tools. Use saves your choice without running the setup test.",
       choose: "Choose a model",
-      use: "Use",
-      saving: "Saving…",
-      loading: "Loading installed agents…",
-      empty:
-        "No models from installed agents yet. Check the installed app, then open the picker again.",
-      unconfirmed: "Availability not confirmed",
     },
     empty: {
       title: "Recommended installs",
@@ -86,10 +62,6 @@ const enModelSetup = {
       intro:
         "Use a local model service or set up a private GGUF model on the computer running OpenClaw.",
       ollamaButton: "Check & set up",
-      ollamaLabel: "Ollama",
-      ollamaHint:
-        "Use Ollama on the computer running OpenClaw to set up a model that supports tools",
-      llamaCppLabel: "llama.cpp",
       providerNotReady:
         "Couldn’t find a usable local model from {provider}. Review the setup result, then try again.",
     },
@@ -161,6 +133,7 @@ const enModelSetup = {
       prepareStarting: "Starting local model setup…",
       checking: "Checking your model setup…",
       working: "Working…",
+      controlsLoadFailed: "Couldn’t load this step. Reload the page to start over.",
       continue: "Continue",
       submit: "Submit",
       openSignIn: "Open sign-in",
@@ -168,7 +141,7 @@ const enModelSetup = {
       copyCode: "Copy code",
       copyLink: "Copy link",
       pasteDescription:
-        "Approve access in your browser. It then opens a page that may not load: copy that page’s address and paste it here.",
+        "Approve access in your browser. It then opens a page that may not load. That is expected: copy that page’s address and paste it here.",
       openSignInPage: "Open sign-in page",
       pasteLabel: "Address of the page your browser opened",
       finishSignIn: "Finish sign-in",
@@ -213,7 +186,7 @@ const enModelSetup = {
       gatewayReconnecting: "Disconnected. Waiting to reconnect…",
       notComplete: "You’re signed in, but model setup isn’t complete yet.",
     },
-    providerConnected: "{provider} is ready",
+    providerConnected: "{provider} connected",
   },
 } satisfies TranslationMap;
 

@@ -75,7 +75,7 @@ describe("qwen provider plugin", () => {
       provider: "qwen",
       providerConfig: {
         baseUrl: QWEN_BASE_URL,
-        models: ["qwen3.5-plus", "qwen3.8-max"].map((id) => ({ id })),
+        models: ["qwen3.5-plus", "qwen3.8-max", "qwen3.8-flash"].map((id) => ({ id })),
       },
     } as never);
 
@@ -143,6 +143,10 @@ describe("qwen provider plugin", () => {
     const profile = (modelId: string, ownerId = TOKEN_PLAN) =>
       getProvider(ownerId).resolveThinkingProfile?.({ modelId } as never);
     for (const ownerId of ["qwen", TOKEN_PLAN]) {
+      expect(profile("qwen4-max", ownerId)).toEqual({
+        levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"].map((id) => ({ id })),
+        defaultLevel: "high",
+      });
       expect(profile("qwen3.8-max", ownerId)).toEqual({
         levels: ["off", "low", "medium", "xhigh"].map((id) => ({ id })),
         defaultLevel: "xhigh",
@@ -162,6 +166,22 @@ describe("qwen provider plugin", () => {
     const noMax = { levels: levels.map((id) => ({ id })), defaultLevel: "high" };
     const actual = ["deepseek-v4-pro", "glm-5.2", "glm-5.1", "glm-5"].map((id) => profile(id));
     expect(actual).toEqual([full, full, noMax, noMax]);
+  });
+
+  it.each([
+    { owner: "qwen", modelId: "qwen3.8-flash", level: "xhigh", requested: "xhigh" },
+    { owner: "qwen", modelId: " QWEN3.8-FLASH ", level: "low", requested: "low" },
+    { owner: "qwen", modelId: "qwen3.8-flash", level: undefined, requested: undefined },
+    { owner: "qwen", modelId: "qwen3.8-max", level: "low", requested: undefined },
+    { owner: TOKEN_PLAN, modelId: "qwen3.8-flash", level: "low", requested: undefined },
+  ] as const)("keeps $owner/$modelId default ownership", ({ owner, modelId, level, requested }) => {
+    const resolve = getProvider(owner).resolveThinkingProfile;
+    assert(resolve, "Missing Qwen thinking policy");
+    expect(resolve({ provider: owner, modelId, modelProfileDefaultThinkingLevel: level })).toEqual({
+      levels: ["off", "low", "medium", "xhigh"].map((id) => ({ id })),
+      defaultLevel: "xhigh",
+      ...(requested === undefined ? {} : { requestedDefaultLevel: requested }),
+    });
   });
 
   it("switches Token Plan regions without replacing custom catalog rows", async () => {

@@ -4,6 +4,10 @@ import {
   createApiKeyCredential,
   createOAuthRefreshCredential,
 } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
+import {
+  createFailedOAuthRefreshFence,
+  createOAuthRefreshFence,
+} from "../../agents/auth-profiles/oauth-refresh-marker.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { model as createModel, row } from "../../agents/model-catalog-fixtures.test-support.js";
 import * as openAIModelRoutes from "../../agents/openai-model-routes.js";
@@ -53,7 +57,7 @@ const mocks = vi.hoisted(() => {
     }),
     listProviderEnvAuthLookupKeys: vi.fn(() => ["anthropic", "google", "openai", "openai"]),
     listKnownProviderEnvApiKeyNames: vi.fn(() => Object.values(envCandidateMap).flat().toSorted()),
-    getShellEnvAppliedKeys: vi.fn().mockReturnValue(["OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"]),
+    getShellEnvAppliedKeys: vi.fn(() => ["OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"]),
     shouldEnableShellEnvFallback: vi.fn().mockReturnValue(true),
     createConfigIO: vi.fn(() => ({ configPath: "/tmp/openclaw-dev/openclaw.json" })),
     loadConfig: vi.fn(),
@@ -128,8 +132,10 @@ vi.mock("../../agents/provider-auth-aliases.js", () => ({
 vi.mock("../../agents/model-selection-cli.js", () => ({
   isCliProvider: vi.fn((provider: string) => provider === "claude-cli"),
 }));
-vi.mock("../../infra/shell-env.js", () => ({
+vi.mock("../../infra/shell-env.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/shell-env.js")>()),
   getShellEnvAppliedKeys: mocks.getShellEnvAppliedKeys,
+  isShellEnvAppliedKey: (key: string) => mocks.getShellEnvAppliedKeys().includes(key),
   shouldEnableShellEnvFallback: mocks.shouldEnableShellEnvFallback,
 }));
 vi.mock("../../config/config.js", async (importOriginal) => ({
@@ -606,6 +612,41 @@ describe("modelsStatusCommand auth overview", () => {
         message: "No usable api-key authentication is available for openai/gpt-5.6.",
       },
     ]);
+  });
+
+  it("distinguishes access-token expiry from losing a refreshable sign-in", async () => {
+    configureStatus({
+      primary: "xai/grok-4",
+      profiles: {
+        "xai:work": createOAuthRefreshCredential({
+          provider: "xai",
+          expires: Date.now() + 3_600_000,
+        }),
+      },
+    });
+    expect((await textStatus()).text).toContain(
+      "xai:work Access token expires in 1h (auto-refresh configured).",
+    );
+  });
+
+  it("explains a failed OAuth refresh and prints a shared model warning once", async () => {
+    const primary = "openai/gpt-6.2-astra";
+    const profileId = "openai:work";
+    configureStatus({
+      primary,
+      utilityModel: primary,
+      profiles: {
+        [profileId]: createFailedOAuthRefreshFence(
+          createOAuthRefreshFence({ profileId, credential: createOAuthRefreshCredential() }),
+        ),
+      },
+    });
+    mocks.resolveRuntimeSyntheticAuthProviderRefs.mockReturnValue(["codex"]);
+
+    const { text } = await textStatus();
+    expect.soft(text).toContain("openai:work OAuth refresh failed. Sign in again.");
+    const warning = `- ${primary} [indeterminate] Auth readiness could not be confirmed for ${primary}.`;
+    expect(text.split("\n").filter((line) => line === warning)).toHaveLength(1);
   });
 
   it("reports incompatible model routes separately in JSON and text", async () => {

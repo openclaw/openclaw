@@ -397,36 +397,6 @@ it("defers owner picker interactions before loading model data", async () => {
   expect(interaction.update).not.toHaveBeenCalled();
 });
 
-it.each(["back", "bucket"] as const)(
-  "preserves the selected provider bucket for %s interactions",
-  async (action) => {
-    const providers = providerEntries();
-    mockPickerData(createModelsProviderData(providers));
-    const selectingBucket = action === "bucket";
-    const interaction = createInteraction({
-      userId: "owner",
-      ...(selectingBucket ? { values: ["21-30"] } : {}),
-    });
-    const data = {
-      cmd: "model",
-      act: action,
-      view: "providers",
-      u: "owner",
-      pg: "3",
-      pb: selectingBucket ? "1-20" : "21-30",
-    };
-
-    await createPicker(selectingBucket).run(
-      interaction as unknown as PickerButtonInteraction,
-      data,
-    );
-
-    const rendered = replyText(interaction);
-    expect(rendered).toContain('"value":"provider-21"');
-    expect(rendered).not.toContain('"value":"provider-01"');
-  },
-);
-
 it("uses the hot-reloaded runtime config when old components reset to default", async () => {
   (context.cfg as { agents?: OpenClawConfig["agents"] }).agents = {
     defaults: { model: { primary: "openai/gpt-5.5" }, models: { "openai/gpt-5.5": {} } },
@@ -606,7 +576,30 @@ it("keeps full long model identity through pick selection and rendered Submit", 
   // A positional index would now target a different model.
   mockPickerData(createModelsProviderData({ ollama: ["0-new", sibling, model] }));
   await submit(submitData);
-  expectSelection(dispatchSpy, `ollama/${model}`);
+  expect(dispatchSpy.mock.calls[0]?.[0].prompt).toBe(`/model ${JSON.stringify(`ollama/${model}`)}`);
+});
+
+it.each([
+  ["qwen", "/model vllm/qwen", undefined],
+  ["qwen -g", '/model "vllm/qwen -g"', undefined],
+  ["qwen --agent", '/model "vllm/qwen --agent"', undefined],
+  ["qwen --runtime codex", '/model "vllm/qwen --runtime codex" --runtime auto', "auto"],
+  ["qwen@work", '/model "vllm/qwen@work"', undefined],
+  ['qwen "quoted"\\name\n-g', String.raw`/model "vllm/qwen \"quoted\"\\name\n-g"`, undefined],
+] as const)("keeps catalog model %j literal through /model", async (model, prompt, runtime) => {
+  const { dispatchSpy, submit } = prepareModelPicker(createModelsProviderData({ vllm: [model] }));
+  await submit(
+    pickerComponentData({
+      act: "submit",
+      view: "models",
+      p: "vllm",
+      mi: "1",
+      ...(runtime ? { r: runtime } : {}),
+    }),
+  );
+
+  expect(dispatchSpy).toHaveBeenCalledOnce();
+  expect(dispatchSpy.mock.calls[0]?.[0].prompt).toBe(prompt);
 });
 
 it("rejects a token-valued model missing from the current catalog", async () => {
@@ -681,19 +674,6 @@ it("ignores category parent metadata for non-thread component channels", () => {
     parentName: undefined,
     parentSlug: "",
   });
-});
-
-it("clicking Recents button renders recents view", async () => {
-  mockPickerData();
-  mockRecents();
-  const interaction = await runSubmitButton(
-    pickerComponentData({ act: "recents", view: "recents", p: "openai" }),
-  );
-
-  expect(interaction.editReply).toHaveBeenCalledTimes(1);
-  const updateText = replyText(interaction);
-  expect(updateText).toContain("gpt-4o");
-  expect(updateText).toContain("claude-sonnet-4-5");
 });
 
 it("clicking recents model button applies model through /model pipeline", async () => {

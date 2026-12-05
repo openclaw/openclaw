@@ -18,6 +18,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.js";
 import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
@@ -27,6 +28,8 @@ import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { createPluginRuntimeCapabilityLease } from "../../plugins/capability-lease.js";
+import { createPluginServiceCronGetter } from "../../plugins/service-cron.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -101,18 +104,14 @@ afterEach(() => {
 });
 
 async function withModelTurn(
-  source: "control-ui-admin" | "channel-owner",
+  source: "operator" | "channel-owner",
   run: (identity: AgentRuntimeIdentity) => Promise<void>,
 ) {
   const runId = "automation-policy-model";
   const { operationalRunInstance } = createTestAdmittedRunContext(runId);
   const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
   const capability = expectDefined(
-    createCronCreatorAuthorityCapability(
-      runId,
-      { kind: "local" },
-      source === "channel-owner" ? { source, isCurrent: () => true } : { source },
-    ),
+    createCronCreatorAuthorityCapability(runId, { kind: "local" }, { source }),
     "model authority",
   );
   const identity: AgentRuntimeIdentity = {
@@ -222,7 +221,7 @@ async function withCron(run: (fixture: ReturnType<typeof createPolicyFixture>) =
 }
 
 describe("Gateway automation policy", () => {
-  it.each(["control-ui-admin", "channel-owner"] as const)(
+  it.each(["operator", "channel-owner"] as const)(
     "keeps %s model calls scoped and preserves ordinary updates",
     async (source) => {
       await withCron(async ({ cron, tool, invoke, readJobs }) => {
@@ -266,6 +265,92 @@ describe("Gateway automation policy", () => {
       });
     },
   );
+
+  it("never stores an authored inference binding from any entry point", async () => {
+    // Only stored rows from older releases may carry a binding; new input never can.
+    const authored = {
+      version: 1,
+      provider: "openai",
+      profileId: "openai:existing",
+      authorizationId: "a".repeat(64),
+      authRequirement: "api-key",
+      source: "user",
+    };
+    await withCron(async ({ cron, tool, invoke, readJobs }) => {
+      // cron.add over RPC: the closed protocol schema refuses the field.
+      expect(
+        (await invoke("cron.add", { ...jobInput, name: "rpc add", inferenceBinding: authored }))[0],
+      ).toBe(false);
+      // Plugin and declarative registration: the plugin service cron normalizes its input.
+      const pluginCron = expectDefined(
+        createPluginServiceCronGetter({
+          getCron: () => cron,
+          lease: createPluginRuntimeCapabilityLease("fixture plugin"),
+          isStopping: () => false,
+          pluginId: "fixture-plugin",
+        })(),
+        "plugin service cron",
+      );
+      // The plugin contract requires a description and a cron expression schedule.
+      const pluginInput = {
+        ...jobInput,
+        name: "plugin add",
+        description: "plugin add",
+        schedule: { kind: "cron", expr: "0 * * * *" },
+        inferenceBinding: authored,
+      };
+      await pluginCron.add(pluginInput);
+      // The plugin contract returns `unknown`; read the stored row instead.
+      const plugin = expectDefined(
+        (await readJobs()).jobs.find((job) => job.name === "plugin add"),
+        "plugin job",
+      );
+      const ids = [plugin.id];
+      // cron.update over RPC, and a released client's reminder account edit.
+      const reminder = await cron.add({
+        ...jobInput,
+        name: "reminder",
+        sessionTarget: "main",
+        payload: { kind: "systemEvent", text: "Remember" },
+      });
+      ids.push(reminder.id);
+      for (const [id, patch] of [
+        [plugin.id, { description: "rpc edit" }],
+        [reminder.id, { payload: { kind: "agentTurn", model: "openai/gpt-4.1" } }],
+      ] as const) {
+        expect(
+          (await invoke("cron.update", { id, patch: { ...patch, inferenceBinding: authored } }))[0],
+        ).toBe(false);
+      }
+      const pluginPatch = { description: "plugin edit", inferenceBinding: authored };
+      await pluginCron.update(plugin.id, pluginPatch);
+      // The model-facing automations tool.
+      setRuntimeConfigSnapshot(managed);
+      await withModelTurn("operator", async (identity) => {
+        const automation = tool(identity);
+        await expect(
+          automation.execute("tool-add", {
+            action: "add",
+            job: { ...jobInput, name: "tool add", inferenceBinding: authored },
+          }),
+        ).rejects.toThrow();
+        await expect(
+          automation.execute("tool-update", {
+            action: "update",
+            jobId: plugin.id,
+            job: { description: "tool edit", inferenceBinding: authored },
+          }),
+        ).rejects.toThrow();
+      });
+      const { jobs } = await readJobs();
+      expect(jobs.map((job) => job.id)).toEqual(expect.arrayContaining(ids));
+      for (const job of jobs) {
+        expect(job, job.name).not.toHaveProperty("inferenceBinding");
+        // No pin: the run selects its account like a chat turn.
+        expect(resolveCronLegacyPinnedProfileId(job, "openai")).toBeUndefined();
+      }
+    });
+  });
 
   it.each(["operator.cron", "operator.write"])(
     "allows %s to manage only the current conversation's jobs without a management policy",
@@ -352,7 +437,7 @@ describe("Gateway automation policy", () => {
         const before = await readJobs();
         // Keep admin grants to prove command policy independently of caller-scope filtering.
         setRuntimeConfigSnapshot(commandRestricted);
-        await withModelTurn("control-ui-admin", async (identity) => {
+        await withModelTurn("operator", async (identity) => {
           const grant = expectDefined(
             bindCronManagementGrant(identity.operationalRunInstance.runId),
             "management grant",
@@ -374,7 +459,7 @@ describe("Gateway automation policy", () => {
       const job = await cron.add(commandJob);
       const before = await readJobs();
       setRuntimeConfigSnapshot(commandRestricted);
-      await withModelTurn("control-ui-admin", async (identity) => {
+      await withModelTurn("operator", async (identity) => {
         // The tool resolves the stored kind before sending a typed RPC payload.
         await expect(
           tool(identity).execute("kindless", {
@@ -392,7 +477,7 @@ describe("Gateway automation policy", () => {
     await withCron(async ({ cron, tool, invoke, readJobs, commandRunner }) => {
       const job = await cron.add(commandJob);
       setRuntimeConfigSnapshot(commandRestricted);
-      await withModelTurn("control-ui-admin", async (identity) => {
+      await withModelTurn("operator", async (identity) => {
         const create = await invoke("cron.add", commandJob, identity, ["operator.admin"]);
         expectDenied(create, "command automations");
         await expect(
@@ -424,7 +509,7 @@ describe("Gateway automation policy", () => {
     "constructs tools using the %s",
     async (_name, config, startup, commandAllowed, managementAllowed) => {
       setRuntimeConfigSnapshot(startup);
-      await withModelTurn("control-ui-admin", async (identity) => {
+      await withModelTurn("operator", async (identity) => {
         const automation = createCronTool({ config, runId: identity.operationalRunInstance.runId });
         expect(
           Value.Check(automation.parameters, {
@@ -484,10 +569,16 @@ it("allows only the current human owner or admin to edit and transfer an automat
           ownerProfileId: bobId,
           enabled: false,
           runtimeAuthorityRecoveryRequired: true,
+          ownerTransferPending: true,
           createdActor: { id: aliceId },
         });
+        // The former owner is now a non-owner, non-admin client: refused, and the hold stays.
         expectDenied(await update(alice, { description: "former owner" }), "Automation not found");
+        // The new owner's ordinary edit carries no operator source, so it does not clear the hold.
         expect((await update(bob, { description: "new owner" }))[0]).toBe(true);
+        expect(
+          (await fixture.readJobs()).jobs.find((stored) => stored.id === job.id),
+        ).toMatchObject({ ownerTransferPending: true });
         expectDenied(
           await invoke("cron.remove", { id: job.id }, undefined, undefined, alice),
           "Automation not found",

@@ -390,14 +390,17 @@
   padding-block: 1px;
 }
 
+/* The saved summary wraps its text, not its clock or Edit action. */
+.cron-page[data-view="detail"] .cron-prompt__controls {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
 .cron-prompt__facts {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
+  padding-block: calc((30px - 1lh) / 2);
   color: var(--muted-strong);
   font-size: 12.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .cron-prompt__run-controls {
@@ -1152,6 +1155,10 @@
   background: color-mix(in srgb, var(--text) 7%, var(--bg-content, var(--bg)));
 }
 
+.cron-run-entry--running {
+  cursor: default;
+}
+
 .cron-run-entry--highlighted {
   box-shadow: inset 3px 0 0 color-mix(in srgb, var(--accent) 75%, transparent);
 }
@@ -1281,10 +1288,6 @@
   }
 }
 
-.cron-run-entry__summary--empty {
-  color: var(--muted);
-}
-
 .cron-run-entry__error {
   color: var(--muted-strong);
 }
@@ -1296,6 +1299,11 @@
   padding-top: var(--space-2);
   color: var(--muted);
   font-size: 12.5px;
+}
+
+/* Delivery failures can name an unbroken destination ID. Keep the full note in its run. */
+.cron-run-entry__delivery-error {
+  overflow-wrap: anywhere;
 }
 
 .cron-run-entry__details:empty,
@@ -1356,6 +1364,11 @@
 @media (max-width: 560px) {
   .cron-admin-note {
     align-self: flex-start;
+  }
+
+  /* The query shares a line with filters on wider screens. On phones, keep its hint readable. */
+  .cron-run-filter-search {
+    flex-basis: 100%;
   }
 
   .cron-run-filter-search input:placeholder-shown {
@@ -1704,9 +1717,18 @@
     width: auto;
   }
 
+  .cron-editor-placement .settings-row:has(.settings-input, .settings-row__desc) {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .cron-editor-placement
+    .settings-row:has(.settings-input, .settings-row__desc)
+    .settings-row__control,
+  .cron-editor-placement .settings-row:has(.settings-input, .settings-row__desc) .cron-control,
   .cron-editor-placement .settings-input {
-    width: 12ch;
-    text-align: end;
+    width: 100%;
+    max-width: none;
   }
 
   .cron-editor-placement .picker-select__trigger,
@@ -1734,7 +1756,7 @@
   }
 
   .cron-page[data-view="edit"] .cron-advanced__summary,
-  .cron-page[data-view="edit"] openclaw-cron-scratch-editor summary {
+  .cron-page[data-view="edit"] openclaw-cron-scratch-editor .settings-section__heading {
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -1749,7 +1771,9 @@
     list-style: none;
   }
 
-  .cron-page[data-view="edit"] openclaw-cron-scratch-editor summary::-webkit-details-marker {
+  .cron-page[data-view="edit"]
+    openclaw-cron-scratch-editor
+    .settings-section__heading::-webkit-details-marker {
     display: none;
   }
 

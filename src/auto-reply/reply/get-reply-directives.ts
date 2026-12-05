@@ -7,7 +7,6 @@ import { resolveModelContextTokenProjection } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
-import { listModelAliasCandidates } from "../../agents/model-selection-shared.js";
 import type { ModelAliasIndex } from "../../agents/model-selection.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
@@ -52,6 +51,7 @@ import {
 } from "./get-reply-directives-utils.js";
 import { resolveReplyExecOverrides } from "./get-reply-exec-overrides.js";
 import { shouldUseReplyFastTestRuntime } from "./get-reply-fast-path.js";
+import { listCommandModelAliases } from "./get-reply-model-aliases.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { defaultGroupActivation, resolveGroupRequireMention } from "./groups.js";
 import { HISTORY_CONTEXT_MARKER, RECENT_HISTORY_CONTEXT_MARKER } from "./history.js";
@@ -66,7 +66,6 @@ import {
   recordReplyPreRunRejection,
   resolveReplyOperationRunState,
 } from "./reply-operation-run-state.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import type { TypingController } from "./typing.js";
 
 type AgentDefaults = NonNullable<OpenClawConfig["agents"]>["defaults"];
@@ -89,6 +88,7 @@ export async function resolveReplyDirectives(params: {
   sessionEntry: SessionEntry;
   sessionStore: Record<string, SessionEntry>;
   sessionKey: string;
+  runtimePolicySessionKey: string;
   storePath?: string;
   sessionScope: Parameters<typeof applyInlineDirectiveOverrides>[0]["sessionScope"];
   conversation: PreparedReplyConversation;
@@ -121,6 +121,7 @@ export async function resolveReplyDirectives(params: {
     sessionEntry,
     sessionStore,
     sessionKey,
+    runtimePolicySessionKey,
     storePath,
     conversation,
     isGroup,
@@ -171,12 +172,7 @@ export async function resolveReplyDirectives(params: {
     command.isAuthorizedSender &&
     ctx.CommandInterpretationSuppressed !== true &&
     matchSlashCommandToken(command.commandBodyNormalized, "/followup") === null;
-  const commandTextHasSlash = commandText.includes("/");
-  const configuredModelAliases = commandTextHasSlash
-    ? listModelAliasCandidates(cfg, agentId)
-        .map((candidate) => candidate.alias)
-        .filter(Boolean)
-    : [];
+  const configuredModelAliases = listCommandModelAliases(cfg, agentId, commandText);
   const hasConfiguredModelAliases = configuredModelAliases.length > 0;
   const hasSkillReferences =
     canInterpretTextDirectives && hasSkillReferenceCandidate(command.commandBodyNormalized);
@@ -479,14 +475,15 @@ export async function resolveReplyDirectives(params: {
   if (directives.hasElevatedDirective && (!elevatedEnabled || !elevatedAllowed)) {
     typing.cleanup();
     recordReplyPreRunRejection(resolveReplyOperationRunState(opts), "session-directive-rejected");
-    const policySessionKey = resolveRuntimePolicySessionKey({ agentId, cfg, ctx, sessionKey });
     const runtimeSandboxed = (
       await resolveSandboxRuntimeStatusAsync({
         cfg,
         agentId,
         sessionKey,
-        classificationSessionKey: policySessionKey,
-        ...(policySessionKey === sessionKey ? { preparedSessionEntry: targetSessionEntry } : {}),
+        classificationSessionKey: runtimePolicySessionKey,
+        ...(runtimePolicySessionKey === sessionKey
+          ? { preparedSessionEntry: targetSessionEntry }
+          : {}),
       })
     ).sandboxed;
     return {
@@ -644,7 +641,7 @@ export async function resolveReplyDirectives(params: {
         provider,
         modelId: model,
         agentId,
-        sessionKey: resolveRuntimePolicySessionKey({ agentId, cfg, ctx, sessionKey }),
+        sessionKey: runtimePolicySessionKey,
         sessionEntry: targetSessionEntry,
       })
     : undefined;

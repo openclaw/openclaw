@@ -218,10 +218,9 @@ Flow shape (PKCE):
 3. try to capture the callback on `http://localhost:1455/auth/callback` (the
    callback host defaults to `localhost` and only accepts loopback hosts;
    override with `OPENCLAW_OAUTH_CALLBACK_HOST`)
-4. if you can paste a code before the callback lands (or you are
-   remote/headless and the callback can't bind), paste the redirect URL/code
-   instead - manual paste races the browser callback and whichever completes
-   first wins
+4. at the same time, ask for the redirect URL/code: a browser on another
+   computer (or a callback that can't bind) finishes by pasting it. The paste
+   races the browser callback and whichever completes first wins
 5. exchange the code at `https://auth.openai.com/oauth/token`
 6. extract `accountId` from the access token and store `{ access, refresh, expires, accountId }`
 

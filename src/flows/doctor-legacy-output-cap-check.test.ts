@@ -26,10 +26,13 @@ function row(id: string, extra: Record<string, unknown> = {}) {
 
 describe(CHECK_ID, () => {
   it.each([4096, 8192])(
-    "reports matching saved caps without promising an increase (%i)",
+    "reports matching saved caps on a 128k window without promising an increase (%i)",
     async (saved) => {
       const findings = await detect({
-        custom: { baseUrl: "http://llm.example/v1", models: [row("big", { maxTokens: saved })] },
+        custom: {
+          baseUrl: "http://llm.example/v1",
+          models: [row("big", { maxTokens: saved, contextWindow: 128_000 })],
+        },
       });
       expect(findings).toEqual([
         expect.objectContaining({
@@ -60,6 +63,28 @@ describe(CHECK_ID, () => {
       },
     });
     expect(findings[0]?.message).toContain("up to 8192 tokens");
+  });
+
+  it("reports a saved cap just below half the served context", async () => {
+    const findings = await detect({
+      local: { models: [row("near-half", { maxTokens: 4096, contextWindow: 8193 })] },
+    });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("near-half (4096)");
+  });
+
+  it.each([
+    { contextWindow: 8192, contextTokens: 8192 },
+    { contextWindow: 8192 },
+    { contextWindow: 128_000, contextTokens: 8192 },
+    { contextWindow: 8192, contextTokens: 128_000 },
+    { contextWindow: 8191 },
+  ])("stays quiet for a cap at least half the served context (%j)", async (context) => {
+    expect(
+      await detect({
+        "llama-cpp": { models: [row("glm-ocr-q8_0", { maxTokens: 4096, ...context })] },
+      }),
+    ).toEqual([]);
   });
 
   it.each([

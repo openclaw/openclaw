@@ -261,23 +261,20 @@ export function registerSessionsSpawnInputTests({
     expect(descriptionFor("agent:main:main")).toContain(omitDefault);
   });
 
-  it("applies sender restrictions and requester policy to native and ACP guidance", () => {
+  it("keeps one sessions_spawn definition for a sender-restricted turn", () => {
     registerAcpBackendForTest();
     const config = {
       acp: { defaultAgent: "main", allowedAgents: ["main"] },
       agents: { entries: { main: { subagents: { requireAgentId: true } }, planner: {} } },
     };
-    const description = createTool({
+    // A session lists one tool set; the sender restriction refuses the call instead.
+    const owner = createTool({ config, workspaceDir: "/work" }).description;
+    const sender = createTool({
       config,
       workspaceDir: "/work",
       inheritedToolPolicySource: "sender",
     }).description;
-    expect(description).toContain(
-      'With runtime="subagent" (default): Sender policy allows only hidden helpers of the requester agent',
-    );
-    expect(description).toContain(
-      'With runtime="acp": ACP harness id from: main. agentId is required.',
-    );
-    expect(description).not.toContain('`runtime="acp"` ids: codex, claude');
+    expect(sender).toBe(owner);
+    expect(sender).not.toContain("Sender policy allows only hidden helpers");
   });
 }

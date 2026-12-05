@@ -68,7 +68,9 @@ async function expectSearch(
   match: Record<string, unknown>,
   after?: number,
 ) {
-  expect((await gateway.waitForRequest("skills.search", { match, after })).params).toEqual(match);
+  expect(
+    (await gateway.waitForRequest("skills.search", { match, after, exactParams: true })).params,
+  ).toEqual(match);
 }
 const row = (page: Page, name: string) => page.getByRole("heading", { name, exact: true });
 
@@ -87,6 +89,117 @@ const shelf = (page: Page, title: string) =>
   page.locator("[data-catalog-section]").filter({ has: row(page, title) });
 
 suite.define(() => {
+  it("updates retained category strip edges after taxonomy retry without a resize", () =>
+    suite.withPage({ viewport: { width: 390, height: 844 }, locale: "en-US" }, async ({ page }) => {
+      const gateway = await openCatalog(page);
+      await page.goto(suite.server.baseUrl + "plugins");
+      await gateway.deferNext("skills.categories");
+      await button(page, "Expand sidebar").click();
+      await page.getByRole("link", { name: "Skills", exact: true }).click();
+      await gateway.waitForRequest("skills.categories");
+      await expectSearch(gateway, { limit: 20 });
+      const failure = { code: "UNAVAILABLE", message: "Synthetic taxonomy unavailable" };
+      await gateway.rejectDeferred("skills.categories", failure);
+      const error = page.getByRole("alert").filter({ hasText: failure.message });
+      await error.waitFor();
+      await row(page, notebook.displayName).waitFor();
+      const filters = page.locator(".plugin-catalog-chips");
+      await filters.getByRole("button", { name: "Installed", exact: true }).waitFor();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await frames(page);
+      const strip = await filters.evaluateHandle((element) => element);
+      try {
+        const state = () =>
+          strip.evaluate((element) => {
+            const rect = element.getBoundingClientRect();
+            return {
+              connected: element.isConnected,
+              same: element === document.querySelector(".plugin-catalog-chips"),
+              geometry: {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+                clientWidth: element.clientWidth,
+                clientHeight: element.clientHeight,
+              },
+              flags: [element.dataset.scrollable, element.dataset.atStart, element.dataset.atEnd],
+              scrollWidth: element.scrollWidth,
+              scrollLeft: element.scrollLeft,
+            };
+          });
+        const initial = await state();
+        expect(initial).toMatchObject({
+          connected: true,
+          same: true,
+          flags: ["false", "true", "true"],
+          scrollLeft: 0,
+        });
+        expect(initial.scrollWidth).toBeLessThanOrEqual(initial.geometry.clientWidth);
+        const searches = (await gateway.getRequests("skills.search")).length;
+        await gateway.deferNext("skills.categories");
+        await error.getByRole("button", { name: "Retry", exact: true }).click();
+        await gateway.waitForRequest("skills.categories", { after: 1 });
+        expect(await state()).toEqual(initial);
+        await gateway.resolveDeferred("skills.categories");
+        await button(page, "Research").waitFor();
+        await expect.poll(async () => (await state()).flags).toEqual(["true", "true", "false"]);
+        const updated = await state();
+        expect(updated).toMatchObject({
+          connected: true,
+          same: true,
+          geometry: initial.geometry,
+          scrollLeft: 0,
+        });
+        expect(updated.scrollWidth).toBeGreaterThan(initial.scrollWidth);
+        expect(updated.scrollWidth).toBeGreaterThan(updated.geometry.clientWidth);
+        expect(await gateway.getRequests("skills.categories")).toHaveLength(2);
+        expect(await gateway.getRequests("skills.search")).toHaveLength(searches);
+      } finally {
+        await strip.dispose();
+      }
+    }));
+
+  it.each([
+    [390, 844],
+    [820, 1180],
+    [1180, 820],
+    [1440, 900],
+  ])(
+    "keeps the registry identity inspectable beside the import action at %i × %i",
+    async (width, height) => {
+      await suite.withPage({ viewport: { width, height } }, async ({ page }) => {
+        const gateway = await openCatalog(page);
+        const name = "regional-accessibility-and-interpretation-service-field-notebook";
+        const owner = {
+          displayName: "International Research Operations and Regulatory Reporting",
+          handle: "international-research-operations-team",
+        };
+        await page.goto(suite.server.baseUrl + "skills");
+        await gateway.waitForRequest("skills.status");
+        await gateway.setMethodResponse("skills.detail", {
+          skill: { ...notebook, displayName: name, createdAt: 1, updatedAt: 2 },
+          owner,
+        });
+        await page.getByRole("link", { name: "Open Field Notebook details", exact: true }).click();
+        const hero = page.locator(".skill-page .plugin-catalog-detail__hero"),
+          title = hero.locator("h1");
+        await title.waitFor();
+        expect(await title.textContent()).toBe(name);
+        await page.evaluate(() => document.fonts.ready);
+        expect(await title.evaluate((el) => el.getBoundingClientRect().height)).toBeLessThan(40);
+        const publisher = hero.locator(".skill-page__publisher");
+        await publisher.locator("summary").press("Enter");
+        // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- innerText proves the rendered visible text.
+        expect(await publisher.innerText()).toContain(name);
+        // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- innerText proves the rendered visible text.
+        expect(await publisher.innerText()).toContain(owner.displayName);
+        await publisher.locator("summary").press("Enter");
+        expect(await gateway.getRequests("skills.install")).toHaveLength(0);
+      });
+    },
+  );
+
   for (const [size, dimensions] of [
     ["desktop", viewport],
     ["narrow", { width: 390, height: 844 }],
@@ -103,7 +216,8 @@ suite.define(() => {
         }
         await page.getByRole("link", { name: "Skills", exact: true }).click();
         await expectSearch(gateway, { limit: 20 });
-        await page.locator(".skill-installed-shelf").waitFor();
+        const filters = page.locator(".plugin-catalog-chips");
+        await filters.getByRole("button", { name: "Installed", exact: true }).waitFor();
         await page.getByRole("status", { name: "Searching…" }).waitFor();
         expect(await row(page, notebook.displayName).isVisible()).toBe(false);
         const shifts = await observeLayoutShifts(page);
@@ -116,6 +230,15 @@ suite.define(() => {
         const research = button(page, "Research");
         await research.waitFor();
         expect(await research.evaluate((chip) => chip.scrollWidth <= chip.clientWidth)).toBe(true);
+        await page.locator(".skill-installed-shelf").waitFor();
+        const layout = await filters.evaluate((strip) => ({
+          wraps:
+            new Set(Array.from(strip.children, (chip) => chip.getBoundingClientRect().top)).size >
+            1,
+          overflows: strip.scrollWidth > strip.clientWidth,
+        }));
+        const wide = dimensions.width > 640;
+        expect(layout).toEqual({ wraps: wide, overflows: !wide });
         await capture(page, `overview-${size}`, notebook.displayName);
 
         for (const [section, skill] of [
@@ -151,6 +274,8 @@ suite.define(() => {
         results: [atlas],
         nextCursor: "research:page-2",
       });
+      const next = { category: "research", limit: 20, cursor: "research:page-2" };
+      await gateway.deferNext("skills.search", next);
       await shelf(page, "Research").getByRole("button", { name: "View all", exact: true }).click();
       const category = { category: "research", limit: 20 };
       await expectSearch(gateway, category);
@@ -159,9 +284,7 @@ suite.define(() => {
       await capture(page, "research-skills", atlas.displayName);
 
       const more = button(page, "Load more");
-      const next = { ...category, cursor: "research:page-2" };
-      await gateway.deferNext("skills.search", next);
-      await more.click();
+      expect(await more.count()).toBe(0);
       await expectSearch(gateway, next);
       const failure = { code: "UNAVAILABLE", message: "Next page unavailable" };
       await gateway.rejectDeferred("skills.search", failure, { match: next });
@@ -174,7 +297,8 @@ suite.define(() => {
       await row(page, ledger.displayName).waitFor();
       expect(await row(page, atlas.displayName).isVisible()).toBe(true);
       expect(await more.count()).toBe(0);
-      await button(page, "Open Source Ledger details").click();
+      await capture(page, "research-skills-filled", ledger.displayName);
+      await page.getByRole("link", { name: "Open Source Ledger details", exact: true }).click();
       const detail = await gateway.waitForRequest("skills.detail");
       expect(detail.params).toEqual({ slug: ledger.installRef });
       await row(page, ledger.displayName).waitFor();
@@ -215,7 +339,7 @@ suite.define(() => {
       const retired = { results: [ledger], nextCursor: "retired" };
       await gateway.resolveDeferred("skills.search", retired, { match: scoped });
       await button(page, "Installed").click();
-      await button(page, "Open Daily Brief details").waitFor();
+      await page.getByRole("link", { name: "Open Daily Brief details", exact: true }).waitFor();
       expect(await row(page, index.displayName).count()).toBe(0);
       await button(page, "All").click();
       await shelf(page, "Development").getByRole("heading", { name: index.displayName }).waitFor();

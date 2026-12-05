@@ -3,10 +3,14 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseGenerationModelRef } from "../../../packages/media-generation-core/src/model-ref.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { resolveCapabilityModelCandidatesAsync } from "../../media-generation/runtime-shared.js";
 import { assertLocalMediaAllowed } from "../../media/local-media-access.js";
 import { getMediaDir } from "../../media/store.js";
+import * as capabilityProviderRuntime from "../../plugins/capability-provider-runtime.js";
+import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { createSandboxFsBridge } from "../sandbox/fs-bridge.js";
 import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
@@ -229,6 +233,34 @@ it("orders async provider defaults by canonical aliases without synchronous cred
   });
 });
 
+it("gives the tool preflight and the generation runtime the same first provider", async () => {
+  // The chat model is a configured alias, so its provider is only known after alias resolution.
+  const cfg: OpenClawConfig = {
+    agents: {
+      defaults: {
+        model: { primary: "fast" },
+        models: { "fal/fal-chat": { alias: "fast" } },
+      },
+    },
+  };
+  const providers = [
+    asyncProvider("fal", "fal-ai/flux/dev"),
+    asyncProvider("openai", "gpt-image-2"),
+  ];
+  const tool = await resolveCapabilityModelConfigForTool({ cfg, providers });
+  const runtime = await resolveCapabilityModelCandidatesAsync({
+    cfg,
+    modelConfig: undefined,
+    parseModelRef: parseGenerationModelRef,
+    listProviders: () => providers,
+  });
+  expect(tool?.primary).toBe("fal/fal-ai/flux/dev");
+  expect(runtime.map((ref) => `${ref.provider}/${ref.model}`)).toEqual([
+    tool?.primary,
+    ...(tool?.fallbacks ?? []),
+  ]);
+});
+
 describe("hasGenerationToolAvailability", () => {
   const configuredCredentials: OpenClawConfig = {
     models: {
@@ -291,4 +323,67 @@ it("awaits provider readiness and reports an unavailable async provider accurate
   ]);
   expect(result.content[0]?.text).toContain("configured: no");
   expect(isConfigured).not.toHaveBeenCalled();
+});
+
+describe("action=list with a provider live catalog", () => {
+  const liveCatalog = vi.fn();
+  const registry = {
+    modelCatalogProviders: [
+      { provider: { provider: "openrouter", kinds: ["image_generation"], liveCatalog } },
+    ],
+  } as unknown as PluginRegistry; // Only the catalog hooks are read.
+  const list = () =>
+    createMediaGenerateProviderListActionResult({
+      kind: "image_generation",
+      emptyText: "none",
+      cfg: {
+        models: {
+          providers: {
+            openrouter: { baseUrl: "https://example.test", apiKey: "sk-or-test", models: [] },
+          },
+        },
+      }, // pragma: allowlist secret
+      providers: [
+        {
+          id: "openrouter",
+          defaultModel: "example/image",
+          models: ["example/image"],
+          capabilities: {},
+        },
+      ],
+      listModes: () => ["generate"],
+      summarizeCapabilities: () => "",
+    });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("shows the live ids as the full list, and examples when the live list fails", async () => {
+    vi.spyOn(capabilityProviderRuntime, "resolvePluginCapabilityProviders").mockImplementation(
+      (_params, onSelectedRegistry) => {
+        onSelectedRegistry?.(registry);
+        return [];
+      },
+    );
+    liveCatalog.mockImplementation(async (ctx) =>
+      ctx.resolveProviderApiKey("openrouter").discoveryApiKey === "sk-or-test"
+        ? [
+            { kind: "image_generation", provider: "openrouter", model: "live/a", source: "live" },
+            { kind: "image_generation", provider: "openrouter", model: "live/b", source: "live" },
+          ]
+        : null,
+    );
+    const live = await list();
+    expect(live.content[0]?.text).toContain("  models: live/a, live/b");
+    expect(live.content[0]?.text).not.toContain("not a full list");
+    expect(live.details.providers).toEqual([
+      expect.objectContaining({ models: ["live/a", "live/b"], complete: true }),
+    ]);
+
+    liveCatalog.mockRejectedValue(new Error("HTTP 503"));
+    const fallback = await list();
+    expect(fallback.content[0]?.text).toContain("  examples: example/image");
+    expect(fallback.content[0]?.text).toContain("not a full list");
+    expect(fallback.details.providers).toEqual([
+      expect.objectContaining({ models: ["example/image"], complete: false }),
+    ]);
+  });
 });

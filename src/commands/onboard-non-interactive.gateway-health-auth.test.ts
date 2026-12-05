@@ -55,7 +55,7 @@ describe("onboard (non-interactive): gateway health auth", () => {
   async function runHealthSetup(
     stateDir: string,
     config: OpenClawConfig,
-    reachable = true,
+    reachable: boolean,
     port = SETUP_GATEWAY_PORT,
   ): Promise<unknown> {
     testConfigStore.set(resolveTestConfigPath(), config);

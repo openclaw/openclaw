@@ -7,13 +7,21 @@ import {
   CatalogDiscoverySection,
   CatalogDiscoverySearch,
 } from "../../components/solid/catalog-discovery.tsx";
+import { CatalogPageSentinel } from "../../components/solid/catalog-page-sentinel.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { registryCategoryIcon } from "../../components/solid/registry-category-icon.tsx";
-import { SettingsEmpty, SettingsGroup } from "../../components/solid/settings-ui.tsx";
+import {
+  SettingsEmpty,
+  SettingsGroup,
+  SettingsStatus,
+} from "../../components/solid/settings-ui.tsx";
 import { registerSkillsBrowserEnglish } from "../../i18n/locales/en-skills-browser.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { formatNumber } from "../../lib/format.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { isSkillAvailable } from "../../lib/skills-shared.ts";
 import type { ClawHubSearchResult } from "../../lib/skills/clawhub-search.ts";
 import { PluginCatalogGrid } from "../plugins/catalog-grid.tsx";
 import { renderCatalogGridSkeleton } from "../plugins/catalog-skeleton.tsx";
@@ -94,22 +102,34 @@ function DiscoveryRow(props: {
   };
   return (
     <article class="plugin-catalog-card plugin-catalog-row" data-skill-id={props.entry.id}>
-      {(installed() || !props.entry.remote?.installOnly) && (
+      {props.entry.library ? (
         <button
           type="button"
           class="plugin-catalog-card__primary-link skill-discovery-card__open"
           aria-label={t("skillsPage.openDetails", { name: props.entry.name })}
-          onClick={() => {
-            const entry = props.entry;
-            if (entry.library) {
-              props.skills.onLibraryOpen?.(entry.library.skillId);
-            } else if (entry.skill) {
-              props.skills.onDetailOpen(entry.skill.skillKey);
-            } else {
-              props.skills.onClawHubDetailOpen(reference());
-            }
-          }}
+          onClick={() => props.skills.onLibraryOpen?.(props.entry.library!.skillId)}
         />
+      ) : (
+        (props.entry.skill || !props.entry.remote?.installOnly) && (
+          <a
+            class="plugin-catalog-card__primary-link skill-discovery-card__open"
+            aria-label={t("skillsPage.openDetails", { name: props.entry.name })}
+            href={
+              props.entry.skill
+                ? props.skills.installedHref(props.entry.skill.skillKey)
+                : props.skills.clawHubHref(reference())
+            }
+            onClick={(event) =>
+              handleNavigationClick(event, () => {
+                if (props.entry.skill) {
+                  props.skills.onDetailOpen(props.entry.skill.skillKey);
+                } else {
+                  props.skills.onClawHubDetailOpen(reference());
+                }
+              })
+            }
+          />
+        )
       )}
       <div class="plugin-catalog-card__content" ref={(element) => props.contentRef?.(element)}>
         <div class="plugin-catalog-row__main">
@@ -176,8 +196,25 @@ function InstalledShelf(props: { entries: SkillDiscoveryEntry[]; onOpen: () => v
         </For>
       </span>
       <span class="skill-installed-shelf__text">
-        <strong>{t("skillGroups.installed")}</strong>
-        <span class="skill-installed-shelf__names">
+        <strong>
+          {t("skillGroups.installed")} (
+          <data value={props.entries.length}>{formatNumber(props.entries.length)}</data>)
+        </strong>
+        <Show
+          when={
+            props.entries.filter(
+              ({ skill }) => skill?.missingFiles && !skill.disabled && isSkillAvailable(skill),
+            ).length
+          }
+        >
+          {(count) => (
+            <SettingsStatus
+              kind="warn"
+              label={t("skillsPage.missingFilesCount", { count: String(count()) })}
+            />
+          )}
+        </Show>
+        <span class="skill-installed-shelf__names" aria-hidden="true">
           {props.entries
             .slice(0, 12)
             .map((entry) => entry.name)
@@ -198,10 +235,11 @@ export function SkillDiscovery(props: SkillsProps) {
   const pending = createMemo(() => isPending(props.readClawHubSearch), { loadingValue: true });
   const [scope, setScope] = createSignal<"all" | "installed">("all");
   const category = createMemo(() => props.state.clawhubCategory);
+  // The retained list does not change when a detail read publishes to the page snapshot.
+  const results = createMemo(() => props.state.clawhubSearchResults);
   const catalog = createMemo(() => {
     const skills = props.mutationSkills;
     const libraries = props.libraryEntries ?? [];
-    const results = props.state.clawhubSearchResults ?? [];
     const items: SkillDiscoveryEntry[] = libraries
       .filter((entry) => !entry.removed)
       .map((library) => ({
@@ -232,7 +270,7 @@ export function SkillDiscovery(props: SkillsProps) {
     }
     const remoteRows: SkillDiscoveryEntry[] = [];
     const remoteIds = new Set<string>();
-    for (const remote of results) {
+    for (const remote of results() ?? []) {
       const reference = remote.installRef;
       const identity = `${remote.registry}\n${reference}`;
       if (remoteIds.has(identity)) {
@@ -277,6 +315,11 @@ export function SkillDiscovery(props: SkillsProps) {
     );
   });
   const hasInstalled = createMemo(() => catalog().installed.length > 0);
+  // Retried taxonomy can change overflow without resizing the retained strip.
+  const chipsRevision = createMemo(() => ({
+    categories: props.readCategories()?.categories,
+    installed: hasInstalled(),
+  }));
   // During a search, installed matches that ClawHub also returned stay in the registry's ranking.
   const installedRows = createMemo(() =>
     scope() === "installed" ? installed() : installed().filter((entry) => !entry.remote),
@@ -304,6 +347,17 @@ export function SkillDiscovery(props: SkillsProps) {
     return directory && groupOverview(remoteRows(), directory.categories);
   });
   const remoteTitle = () => category()?.label ?? t("skillsPage.clawHub");
+  const groupingPending = () =>
+    props.state.connected &&
+    scope() === "all" &&
+    !category() &&
+    !query().trim() &&
+    !props.readCategories();
+  const loadingResults = () => (
+    <CatalogDiscoverySection id="clawhub" title={remoteTitle()}>
+      {renderCatalogGridSkeleton({ label: t("skillsPage.searching"), cards: 6 })}
+    </CatalogDiscoverySection>
+  );
   const inventoryReady = () =>
     props.libraryEntries !== undefined &&
     !props.loading &&
@@ -345,7 +399,7 @@ export function SkillDiscovery(props: SkillsProps) {
                   type="button"
                   class="btn btn--sm"
                   onClick={() => {
-                    if (props.hasNextPage) {
+                    if (props.nextPage) {
                       props.onLoadMore();
                     } else {
                       props.onClawHubQueryChange(query());
@@ -371,10 +425,8 @@ export function SkillDiscovery(props: SkillsProps) {
           {props.state.clawhubInstallMessage!.text}
         </InlineAlert>
       )}
-      {/* The registry sets the number of chips; one row keeps installed skills in place. */}
-      <CatalogDiscoveryChips label={t("skillsPage.categories")} singleRow>
+      <CatalogDiscoveryChips label={t("skillsPage.categories")} revision={chipsRevision()}>
         <CatalogDiscoveryChip
-          fixed
           icon={<Icon name="layoutGrid" />}
           active={scope() === "all" && !category()}
           onClick={() => selectBuiltin("all")}
@@ -383,7 +435,6 @@ export function SkillDiscovery(props: SkillsProps) {
         </CatalogDiscoveryChip>
         <Show when={hasInstalled()}>
           <CatalogDiscoveryChip
-            fixed
             icon={<Icon name="bookOpenText" />}
             active={scope() === "installed"}
             onClick={() => selectBuiltin("installed")}
@@ -391,31 +442,14 @@ export function SkillDiscovery(props: SkillsProps) {
             {t("skillsPage.installed")}
           </CatalogDiscoveryChip>
         </Show>
-        <Show when={props.readCategories()?.error}>
-          {(message) => (
-            <InlineAlert tone="warning" role="alert">
-              {message()}{" "}
-              <button type="button" class="btn btn--sm" onClick={() => props.onRetryCategories()}>
-                {t("common.retry")}
-              </button>
-            </InlineAlert>
-          )}
-        </Show>
         <Show
           when={props.readCategories()}
-          fallback={
-            <span
-              class="skeleton plugin-catalog-chip--skeleton"
-              style={{ height: "auto" }}
-              aria-hidden="true"
-            />
-          }
+          fallback={<span class="skeleton plugin-catalog-chip--skeleton" aria-hidden="true" />}
         >
           {(directory) => (
             <For each={directory().categories} keyed={(item) => item.slug}>
               {(item) => (
                 <CatalogDiscoveryChip
-                  fixed
                   ref={(button) => categoryChips.set(item().slug, button)}
                   icon={registryCategoryIcon(item().icon)}
                   active={category()?.slug === item().slug}
@@ -428,90 +462,111 @@ export function SkillDiscovery(props: SkillsProps) {
           )}
         </Show>
       </CatalogDiscoveryChips>
-      <div class="plugin-catalog-results__body">
-        <Show when={shelf()}>
-          <InstalledShelf entries={installed()} onOpen={() => setScope("installed")} />
-        </Show>
-        <Show when={installedSection().length > 0}>
-          <CatalogDiscoverySection id="installed" title={t("skillGroups.installed")}>
-            <PluginCatalogGrid items={installedSection()} results busy={props.loading}>
-              {(entry, contentRef) => (
-                <DiscoveryRow entry={entry()} skills={props} contentRef={contentRef} />
-              )}
-            </PluginCatalogGrid>
-          </CatalogDiscoverySection>
-        </Show>
-        <Show
-          when={remoteRows().length > 0 && sections()}
-          fallback={
-            <Show
-              when={
-                scope() === "all" &&
-                (pending() || (remoteRows().length > 0 && !sections())) &&
-                props.state.connected
-              }
-            >
-              <CatalogDiscoverySection id="clawhub" title={remoteTitle()}>
-                {renderCatalogGridSkeleton({ label: t("skillsPage.searching"), cards: 6 })}
-              </CatalogDiscoverySection>
-            </Show>
-          }
-        >
-          <For each={sections()?.shelves} keyed={(section) => section.category.slug}>
-            {(section) => (
-              <CatalogDiscoverySection
-                id={"category-" + section().category.slug}
-                title={section().category.label}
-                viewAllLabel={t("skillsPage.viewAll")}
-                // Previews have at most four rows; the next section must not paint below a provisional shelf.
-                eager
-                onViewAll={() => {
-                  // The shelf button leaves the DOM; keep keyboard navigation on its matching chip.
-                  const next = section().category;
-                  categoryChips.get(next.slug)?.focus();
-                  selectCategory(next);
-                }}
-              >
-                <div class="plugin-catalog-grid">
-                  <For each={section().rows} keyed={(entry) => entry.id}>
-                    {(entry) => <DiscoveryRow entry={entry()} skills={props} />}
-                  </For>
-                </div>
-              </CatalogDiscoverySection>
-            )}
-          </For>
-          <Show when={sections()?.ungrouped.length}>
-            <CatalogDiscoverySection id="clawhub" title={remoteTitle()}>
-              <PluginCatalogGrid
-                items={sections()?.ungrouped ?? []}
-                results
-                busy={props.loading || pending()}
-              >
+      <Show when={props.readCategories()?.error}>
+        {(message) => (
+          <InlineAlert tone="warning" role="alert">
+            {message()}{" "}
+            <button type="button" class="btn btn--sm" onClick={() => props.onRetryCategories()}>
+              {t("common.retry")}
+            </button>
+          </InlineAlert>
+        )}
+      </Show>
+      {/* Place the grouped overview after the wrapping strip settles. Installed and search stay independent. */}
+      <Show
+        when={!groupingPending()}
+        fallback={
+          props.state.connected &&
+          (shelf() || pending() || remoteRows().length > 0) &&
+          loadingResults()
+        }
+      >
+        <div class="plugin-catalog-results__body">
+          <Show when={shelf()}>
+            <InstalledShelf entries={installed()} onOpen={() => setScope("installed")} />
+          </Show>
+          <Show when={installedSection().length > 0}>
+            <CatalogDiscoverySection id="installed" title={t("skillGroups.installed")}>
+              <PluginCatalogGrid items={installedSection()} results busy={props.loading}>
                 {(entry, contentRef) => (
                   <DiscoveryRow entry={entry()} skills={props} contentRef={contentRef} />
                 )}
               </PluginCatalogGrid>
             </CatalogDiscoverySection>
           </Show>
-        </Show>
-        <Show when={scope() === "all" && props.hasNextPage && sections()}>
-          <div class="plugin-catalog-load-more">
-            <button
-              type="button"
-              class="btn btn--sm oc-action oc-action-secondary"
-              disabled={pending()}
-              onClick={() => props.onLoadMore()}
-            >
-              {t(pending() ? "skillsPage.loadingMore" : "skillsPage.loadMore")}
-            </button>
-          </div>
-        </Show>
-      </div>
+          <Show
+            when={remoteRows().length > 0 && sections()}
+            fallback={
+              <Show when={scope() === "all" && pending() && props.state.connected}>
+                {loadingResults()}
+              </Show>
+            }
+          >
+            <For each={sections()?.shelves} keyed={(section) => section.category.slug}>
+              {(section) => (
+                <CatalogDiscoverySection
+                  id={"category-" + section().category.slug}
+                  title={section().category.label}
+                  viewAllLabel={t("skillsPage.viewAll")}
+                  // Previews have at most four rows; the next section must not paint below a provisional shelf.
+                  eager
+                  onViewAll={() => {
+                    // The shelf button leaves the DOM; keep keyboard navigation on its matching chip.
+                    const next = section().category;
+                    categoryChips.get(next.slug)?.focus();
+                    selectCategory(next);
+                  }}
+                >
+                  <div class="plugin-catalog-grid">
+                    <For each={section().rows} keyed={(entry) => entry.id}>
+                      {(entry) => <DiscoveryRow entry={entry()} skills={props} />}
+                    </For>
+                  </div>
+                </CatalogDiscoverySection>
+              )}
+            </For>
+            <Show when={sections()?.ungrouped.length}>
+              <CatalogDiscoverySection id="clawhub" title={remoteTitle()}>
+                <PluginCatalogGrid
+                  items={sections()?.ungrouped ?? []}
+                  results
+                  busy={props.loading || pending()}
+                >
+                  {(entry, contentRef) => (
+                    <DiscoveryRow entry={entry()} skills={props} contentRef={contentRef} />
+                  )}
+                </PluginCatalogGrid>
+              </CatalogDiscoverySection>
+            </Show>
+          </Show>
+          <Errored fallback={() => null}>
+            <Loading on={props.nextPage} fallback={null}>
+              <Show
+                when={
+                  connected() &&
+                  scope() === "all" &&
+                  sections() &&
+                  props.readClawHubSearch() &&
+                  props.nextPage
+                }
+                keyed
+              >
+                {(page) => (
+                  <CatalogPageSentinel
+                    initialCount={page.initial ? sections()?.ungrouped.length : undefined}
+                    onLoadMore={() => props.onLoadMore()}
+                  />
+                )}
+              </Show>
+            </Loading>
+          </Errored>
+        </div>
+      </Show>
       <Errored fallback={() => null}>
         <Loading on={[query(), category(), connected(), epoch()]} fallback={null}>
           {props.readClawHubSearch() &&
             (category() || inventoryReady()) &&
-            !props.hasNextPage &&
+            !props.nextPage &&
             installedSection().length + remoteRows().length === 0 &&
             !shelf() &&
             props.state.connected && (

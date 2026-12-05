@@ -12,6 +12,7 @@ import type {
   MessagingToolSourceReplyPayload,
 } from "./embedded-agent-messaging.types.js";
 import type { ToolSummaryTrace } from "./embedded-agent-runner/types.js";
+import type { McpConnectAction } from "./mcp-connect-action.js";
 
 export type CliUsage = CliBackendJsonlUsage;
 
@@ -30,13 +31,22 @@ export type CliTerminalInterruption = {
   reason: "aborted" | "timeout";
 };
 
+/** A completed visible Claude text record; canonical history mirrors it by native identity. */
+export type CliNativeReply = {
+  text: string;
+  cliSessionId: string;
+  externalId: string;
+  /** When Claude recorded it, so the canonical copy keeps its native position. */
+  timestamp: number;
+};
+
 /** Normalized result from a CLI-backed model provider turn. */
 export type CliOutput = {
   text: string;
   /** Completed result boundaries, retained for independent delivery and retry. */
   textParts?: string[];
-  /** Completed held answers, excluding narration, mirrored by native identity in canonical history. */
-  interimNativeReplies?: Array<{ text: string; cliSessionId: string; externalId: string }>;
+  /** Visible Claude text streamed after its last completed native text record; no native row holds it. */
+  pendingNativeText?: string;
   rawText?: string;
   /**
    * Raw text of the model's final message when it differs from the cumulative
@@ -45,8 +55,8 @@ export type CliOutput = {
    */
   rawFinalText?: string;
   sessionId?: string;
-  /** Backend-owned assistant boundary that can safely anchor a later resumed fork. */
-  resumeCheckpointId?: string;
+  /** Safe native fork checkpoint. A control operation can explicitly invalidate it with null. */
+  resumeCheckpointId?: string | null;
   usage?: CliUsage;
   /**
    * Terminal cumulative turn usage for persisted transcript accounting and turn diagnostics;
@@ -57,6 +67,7 @@ export type CliOutput = {
   /** Completed native compactions this run observed, with the latest one's sizes. */
   nativeCompaction?: {
     compactionCount: number;
+    compactionSkipReason?: string;
     compactionTokensBefore?: number;
     compactionTokensAfter?: number;
   };
@@ -84,6 +95,8 @@ export type CliOutput = {
   sourceReplyDelivered?: true;
   /** A completed source reply was the last tool action; later model text is redundant. */
   terminalSourceReplyDelivered?: true;
+  /** Candidate native receipt, publishable once the delivered local row has been correlated. */
+  sourceReplyCheckpoint?: { mirrorKey: string; resultId: string };
   messagingToolSentTexts?: string[];
   messagingToolSentMediaUrls?: string[];
   messagingToolSentTargets?: MessagingToolSend[];
@@ -94,12 +107,15 @@ export type CliOutput = {
   toolTrustedLocalMedia?: boolean;
   /** Child sessions accepted by the turn-scoped loopback tool capture. */
   acceptedSessionSpawns?: AcceptedSessionSpawn[];
+  /** The latest sign-in button a tool asked the reply to show. */
+  latestMcpConnectAction?: McpConnectAction;
   yielded?: true;
   yieldAcknowledgment?: string;
 };
 
 export type CliStreamingDelta = Pick<CliOutput, "text" | "sessionId" | "usage"> & {
   delta: string;
+  replace?: true;
 };
 
 /** Incremental thinking text emitted while parsing a streaming CLI response. */
@@ -123,6 +139,8 @@ export type CliCompactionDelta =
 export type CliToolUseStartDelta = {
   toolCallId: string;
   name: string;
+  /** The native call follows completed text in the cumulative assistant lane. */
+  followsAssistantText?: true;
   // Preserve the producer kind: a server-native start without its result is not a failed local call.
   kind: "tool_use" | "server_tool_use" | "mcp_tool_use";
   args: Record<string, unknown>;
@@ -133,15 +151,23 @@ export type CliToolInputDelta = LiveEditDiffProgress;
 
 /** Tool-call result event reconstructed from CLI stream output. */
 export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name"> & {
+  /** Native result carrier and the assistant record that requested the tool. */
+  nativeCheckpoint?: { resultId: string; assistantId?: string };
   isError: boolean;
   result?: unknown;
 };
 
-export type CliJsonlStreamingParserOptions = {
+export type CliNativeReplyCallbacks = {
+  onNativeReply?: (reply: CliNativeReply) => void;
+  onNativeReplyRejected?: (externalId: string) => void;
+};
+
+export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   backend: CliBackendConfig;
   providerId: string;
   parseJsonlEvent?: CliBackendParseJsonlEvent;
   parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
+  onJsonlLine?: (line: string) => void;
   onAssistantDelta: (delta: CliStreamingDelta) => void;
   onCompletedReply?: (text: string, assistantMessageIndex: number) => void;
   onThinkingDelta?: (delta: CliThinkingDelta) => void;
@@ -158,6 +184,7 @@ export type CliJsonlStreamingParserOptions = {
   onNativeTools?: (tools: unknown) => void;
   onAssistantMessage?: (message: unknown) => void;
   onUsage?: (usage: CliUsage, terminal: boolean) => void;
+  onContextTokens?: (tokens: number) => void;
   /** Semantic subagent work for an active parent Agent call. Not a parent-lane event. */
   onAttributedSubagentProgress?: (parentToolUseId: string) => void;
 };

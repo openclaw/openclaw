@@ -1,17 +1,18 @@
 import type { ModelCatalogEntry } from "../../../api/types.ts";
 import type { ProviderPresentation } from "../../../components/provider-icon-data.ts";
-import {
-  formatRawProviderLabel,
-  providerDisplayLabel,
-} from "../../../components/provider-icon-data.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import { formatContextTokenCapacity } from "../../../lib/format.ts";
+import { compactModelName } from "../../../lib/model-compact-name.ts";
 import type { ChatContextWindowControlParams } from "./chat-context-window-control.tsx";
 
 registerModelControlsEnglish();
 
 export type ChatModelPickerOption = {
+  /** Admitted from the scoped catalog, not synthesized to show or clear a saved model. */
+  catalogBacked?: true;
+  /** Unabridged name for exact search, regardless of the display label. */
+  catalogName?: string;
   /** Configured provider branding from the admitted catalog row. */
   presentation?: ProviderPresentation;
   agentRuntimeId?: string;
@@ -89,29 +90,29 @@ export type ChatModelPickerTargetGroup = {
   completion: { promise: Promise<ChatModelPickerTargetGroup["options"]> };
 };
 
-export function formatModelLabel(
-  option: Pick<ChatModelPickerOption, "label" | "provider" | "presentation">,
-): string {
-  const prefixes = [
-    formatRawProviderLabel(option.provider),
-    providerDisplayLabel(option.provider, option.presentation),
-  ].toSorted((left, right) => right.length - left.length);
-  for (const prefix of prefixes) {
-    if (option.label.toLowerCase().startsWith(`${prefix.toLowerCase()} `)) {
-      return option.label.slice(prefix.length + 1);
-    }
-    // Grouped rows already carry the provider as the section heading, so a
-    // catalog name that repeats it as a trailing "(Provider)" reads twice.
-    const suffix = ` (${prefix.toLowerCase()})`;
-    if (option.label.toLowerCase().endsWith(suffix)) {
-      return option.label.slice(0, option.label.length - suffix.length);
-    }
+/**
+ * A row drops the provider name only when its group heading already shows that exact
+ * name; otherwise the model keeps its full display name. The "· provider" detail that tells
+ * the same model from two providers apart is dropped too, since the heading names it.
+ */
+export function formatModelLabel(label: string, groupLabel: string | undefined): string {
+  if (!groupLabel) {
+    return label;
   }
-  return option.label;
+  const lowerLabel = label.toLowerCase();
+  const heading = groupLabel.toLowerCase();
+  if (lowerLabel.startsWith(`${heading} `)) {
+    return label.slice(heading.length + 1);
+  }
+  // A catalog name that repeats the heading as a trailing "(Provider)" or "· provider" reads twice.
+  const suffix = [` (${heading})`, ` · ${heading}`].find((ending) => lowerLabel.endsWith(ending));
+  return suffix ? label.slice(0, label.length - suffix.length) : label;
 }
 
 export type ChatModelPickerOptionProps = {
   rowKey?: string;
+  /** Heading of the provider group that shows this row; Favorites shows none. */
+  groupLabel?: string;
   favorite?: { selected: boolean; disabled: boolean; onToggle: (event: MouseEvent) => void };
   reorder?: {
     disabled: boolean;
@@ -147,6 +148,14 @@ export type ChatModelPickerTargetOptionProps = {
 
 export const modelProviderId = (option: ChatModelPickerOption) =>
   option.provider === "claude-cli" ? "anthropic" : option.provider;
+
+/** The trigger draws the provider's own mark; a configured icon may stand for anyone. */
+const modelMaker = (option: ChatModelPickerOption) =>
+  option.presentation?.providerIcon ? undefined : modelProviderId(option);
+
+export function compactModelOptionName(option: ChatModelPickerOption, label: string) {
+  return compactModelName(label, option.value, modelMaker(option));
+}
 
 export function prepareChatModelPickerPanel(
   params: {

@@ -177,6 +177,15 @@ suite.define(() => {
         await notice.filter({ hasText: "Batch completed. 12 chats archived." }).waitFor();
         await page.clock.resume();
         await page.setViewportSize({ width: 390, height: 844 });
+        const archiveValue = await row(page, "Archive files")
+          .locator(".settings-row__value")
+          .boundingBox();
+        const databaseValue = await row(page, "Databases")
+          .locator(".settings-row__value")
+          .boundingBox();
+        expect(archiveValue).not.toBeNull();
+        expect(databaseValue).not.toBeNull();
+        expect(Math.abs(archiveValue!.x - databaseValue!.x)).toBeLessThanOrEqual(1);
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
         ).toBe(true);
@@ -213,14 +222,15 @@ suite.define(() => {
     });
   });
 
-  it("keeps storage inspection and configuration disabled for a read-only operator", async () => {
+  it("shows storage settings as Gateway-managed for a read-only operator", async () => {
     await suite.withPage({}, async ({ page }) => {
       const gateway = await openStorage(page, {
         operatorScopes: ["operator.read"],
       });
-      await page.getByText("You need admin access to inspect session storage.").waitFor();
-      expect(await ageInput(page).isDisabled()).toBe(true);
-      expect(await archiveSwitch(page).isDisabled()).toBe(true);
+      // A read-scope config.get carries no session maintenance config: no form of defaults.
+      await page.getByText("These settings are managed by Gateway operators.").first().waitFor();
+      expect(await ageInput(page).count()).toBe(0);
+      expect(await archiveSwitch(page).count()).toBe(0);
       for (const method of ["sessions.storage.status", "config.set"]) {
         expect(await gateway.getRequests(method)).toHaveLength(0);
       }

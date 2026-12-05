@@ -121,6 +121,11 @@
   align-content: start;
 }
 
+/* Connection errors and suggested fixes can contain unbroken account or destination IDs. */
+.channels-detail__body > .callout {
+  overflow-wrap: anywhere;
+}
+
 .channels-detail__issue + .channels-detail__issue {
   margin-block-start: var(--space-2);
 }
@@ -280,6 +285,12 @@
 
 .channels-pairing-dialog__option input {
   margin-top: 3px;
+}
+
+.channels-pairing-dialog__link label {
+  display: grid;
+  gap: var(--space-1);
+  color: var(--text);
 }
 
 @media (max-width: 640px) {

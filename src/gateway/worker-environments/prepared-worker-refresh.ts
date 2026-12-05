@@ -6,6 +6,7 @@ import type { WorkerProviderLifecycleInputOptions } from "./provider-lifecycle.t
 import { prepareWorkerProviderProject } from "./provider-project-preparation.js";
 import { prepareRepositoryWorkerProjectSource } from "./repository-project-admission.js";
 import { requireWorkerProfile } from "./service-validation.js";
+import type { WorkerEnvironmentRecord } from "./store.js";
 
 export function createPreparedWorkerRefresh(
   options: Pick<
@@ -13,6 +14,7 @@ export function createPreparedWorkerRefresh(
     "store" | "getConfig" | "projectNamespace" | "resolveProvider" | "registerPreparedWorkspace"
   > & {
     signal: AbortSignal;
+    confirmLease: (record: WorkerEnvironmentRecord, signal: AbortSignal) => Promise<void>;
     withLock: <T>(id: string, run: () => Promise<T>) => Promise<T>;
   },
 ) {
@@ -53,6 +55,9 @@ export function createPreparedWorkerRefresh(
         return current;
       };
       const record = assertCurrent();
+      // A restored reserve may never have been observed by this provider instance.
+      // Take custody even for an exact match that needs no workspace refresh.
+      await options.confirmLease(record, signal);
       const project = request.intent.profileSnapshot.project;
       const previous = readWorkerProjectSnapshot(record.profileSnapshot.project);
       const preparation = project?.preparation;

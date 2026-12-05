@@ -3,6 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { SQLITE_READONLY_SESSION_READY_ARG } from "./sqlite-readonly-worker-protocol.js";
 import {
   runSqliteReadOnlyWorker,
   runSqliteReadOnlyWorkerSync,
@@ -54,6 +55,9 @@ if (process.argv[3] === "session") {
     if (message === "close") process.disconnect();
     else process.send({ id: message.id, result: result(message.args[0]) });
   });
+  if (process.argv[4] === ${JSON.stringify(SQLITE_READONLY_SESSION_READY_ARG)}) {
+    process.send("ready");
+  }
 } else process.stdout.write(JSON.stringify(result(process.argv[3])));
 `;
   for (const name of ["sqlite-readonly-location.worker", "sqlite-source-revision.worker"]) {

@@ -292,9 +292,10 @@ describe("parseCliJsonl", () => {
       "claude-cli",
     );
 
+    // The parent message_delta refines the earlier 5-token assistant snapshot.
     expect(output.usage).toEqual({
       input: 4418,
-      output: 5,
+      output: 534,
       cacheRead: undefined,
       cacheWrite: 36955,
       cacheWrite1h: 36955,
@@ -340,6 +341,16 @@ describe("parseCliJsonl", () => {
     expect(thinking.join("")).not.toContain("The Glob tool returned no files found");
     expect(thinking.join("")).toContain("The agent has completed");
     expect(assistantMessages).toHaveLength(6);
+    expect(parser.getOutput()).toMatchObject({
+      usage: { input: 10, output: 66, cacheRead: 29_095, cacheWrite1h: 650 },
+      diagnosticUsage: {
+        input: 30,
+        output: 399,
+        cacheRead: 76_886,
+        cacheWrite: 10_457,
+        cacheWrite1h: 10_457,
+      },
+    });
     expect(text).toBe(
       "Agent is running. I'll let you know the count when it finishes.\n\nThere are **7 .d.ts files** in the ./package directory.",
     );

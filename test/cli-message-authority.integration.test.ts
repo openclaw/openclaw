@@ -861,11 +861,11 @@ describe("CLI message authority integration", () => {
         release();
         expectDenied(
           await pending,
-          retire === "source"
-            ? /message turn has ended/i
+          retire === "registration"
+            ? /was reloaded during/i
             : retire === "abort"
-              ? /abort|cancel|no longer active/i
-              : /no longer active|permission revoked/i,
+              ? /message turn has ended|operation was aborted/i
+              : /message turn has ended/i,
         );
         expect(acceptedChannelEdits).toBe(0);
         expect(requests.every((entry) => entry.method === "GET")).toBe(true);

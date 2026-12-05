@@ -3,6 +3,8 @@ import { readExecRequestOwners } from "../../infra/exec-request-context.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { consumeSelectedSystemEventEntries } from "../../infra/system-events.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
+import { chatRef } from "../../sessions/chat-ref.js";
+import { fold, type Owed } from "../../sessions/owed.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import {
@@ -152,6 +154,7 @@ function sameBatch(first: HeldOccurrence, member: HeldOccurrence): boolean {
   // The shared turn names one launch run, so it carries only that run's commands.
   return (
     first.options.sourceRunId === member.options.sourceRunId &&
+    first.options.execResultStored === member.options.execResultStored &&
     owners.size === new Set(memberOwners).size &&
     memberOwners.every((owner) => owners.has(owner)) &&
     channelRouteDedupeKey(first.options.deliveryContext) ===
@@ -184,32 +187,83 @@ function flush(key: string, held: HeldOccurrence[]) {
   }
   held.splice(0, group.length);
   const occurrences = group.map((member) => member.occurrence);
+  const text = occurrences.map((event) => event.text).join("\n");
+  // Fold only persisted results; the live occurrences own anything the store could not accept.
+  const owed = group.flatMap(({ options }): Owed[] =>
+    options.execResultStored && options.sourceTurnId && options.expectedTarget.storePath
+      ? [
+          {
+            id: options.sourceTurnId,
+            to: chatRef({ ...options, storePath: options.expectedTarget.storePath }),
+            kind: "exec",
+            text,
+          },
+        ]
+      : [],
+  );
+  const [head, ...others] = owed;
+  if (head && others.length > 0) {
+    // The fold makes the first row carry every result in one write. If it fails, no member is
+    // double-carried: the shared turn is refused and each member retries its own stored row.
+    void fold(head, others).then(
+      () => startSharedTurn(key, held, group, target, occurrences, text),
+      (error: unknown) => {
+        for (const member of group) {
+          member.ownership.release();
+        }
+        refuseSharedTurn(key, held, group, occurrences, error);
+      },
+    );
+    return;
+  }
+  startSharedTurn(key, held, group, target, occurrences, text);
+}
+
+function refuseSharedTurn(
+  key: string,
+  held: HeldOccurrence[],
+  group: HeldOccurrence[],
+  occurrences: HeldOccurrence["occurrence"][],
+  error: unknown,
+) {
+  // A rejected occurrence carries no producer contract; consume it.
+  consumeSelectedSystemEventEntries(group[0]!.queueKey, occurrences);
+  for (const member of group) {
+    member.retired = true;
+    member.releaseAuthority?.();
+    member.accepted.resolve({ ok: false, error: String(error) });
+    member.settled.resolve({
+      status: "failed",
+      executionStarted: false,
+      delivered: false,
+      error: String(error),
+    });
+  }
+  flush(key, held);
+}
+
+function startSharedTurn(
+  key: string,
+  held: HeldOccurrence[],
+  group: HeldOccurrence[],
+  target: HeldOccurrence["options"]["expectedTarget"],
+  occurrences: HeldOccurrence["occurrence"][],
+  text: string,
+) {
+  const first = group[0]!;
   for (const member of group) {
     // Return custody to the queue so the shared turn claims the exact occurrences.
     member.ownership.release();
   }
   let receipt: SessionEventReceipt;
   try {
-    receipt = enqueueSessionEventForHost(occurrences.map((event) => event.text).join("\n"), {
+    receipt = enqueueSessionEventForHost(text, {
       ...first.options,
       expectedTarget: target,
       occurrences,
     });
   } catch (error) {
-    // A rejected occurrence carries no producer contract; consume it.
-    consumeSelectedSystemEventEntries(first.queueKey, occurrences);
-    for (const member of group) {
-      member.retired = true;
-      member.releaseAuthority?.();
-      member.accepted.resolve({ ok: false, error: String(error) });
-      member.settled.resolve({
-        status: "failed",
-        executionStarted: false,
-        delivered: false,
-        error: String(error),
-      });
-    }
-    flush(key, held);
+    refuseSharedTurn(key, held, group, occurrences, error);
     return;
   }
   const batch = { receipt, size: group.length, cancelled: new Set<HeldOccurrence>() };

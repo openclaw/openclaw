@@ -9,6 +9,7 @@ import {
   isFailoverError,
   resolveFailoverStatus,
 } from "../failover-error.js";
+import type { PreparedCliRunContext } from "./types.js";
 
 type CliResumeAttempt = {
   // Option name the backend was invoked with, e.g. --resume-session-at.
@@ -38,6 +39,17 @@ export function createCliFailoverError(
     status: resolveFailoverStatus(reason),
     ...options,
   });
+}
+
+export function resolveCliRunError(error: unknown, context: PreparedCliRunContext): unknown {
+  const { params } = context;
+  const failover = coerceToFailoverError(error, {
+    provider: params.provider,
+    model: context.modelId,
+    sessionId: params.sessionId,
+    lane: params.lane,
+  });
+  return failover ?? error;
 }
 
 // A refused stream may already have started a native session; the runner decides whether to keep it.

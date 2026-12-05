@@ -1,5 +1,6 @@
 import path from "node:path";
 import { resolveStateDir } from "../config/state-dir.js";
+import { getNodeTrustedWritableAncestors } from "./node-filesystem-policy.js";
 import { getSealedRuntimeSecureTempRoot } from "./sealed-runtime-registry.js";
 
 /** Preferred shared OpenClaw temp root on POSIX systems when ownership and permissions are safe. */
@@ -23,8 +24,8 @@ export type ResolvePreferredOpenClawTmpDirOptions = {
   preferredDir?: string;
   /** Captured state fallback for filesystem work dispatched to another isolate. */
   stateDir?: string;
-  /** Coordination addresses must stay shared across profiles and updater versions. */
-  purpose?: "workspace" | "coordination";
+  /** Coordination roots stay shared. Worker scratch must pass the child process's strict admission. */
+  purpose?: "workspace" | "coordination" | "worker";
   tmpdir?: () => string;
   warn?: (message: string) => void;
 };
@@ -71,6 +72,7 @@ function isAndroidAppPrivateTempRoot(root: string): boolean {
 function assertSafeTempAncestors(
   root: string,
   options: ResolvePreferredOpenClawTmpDirOptions,
+  trustedWritableAncestors: readonly string[] | undefined,
 ): void {
   const platform = options.platform ?? process.platform;
   // fs-safe owns Windows ACL admission and Android's trusted system/app-group policy.
@@ -80,22 +82,56 @@ function assertSafeTempAncestors(
   const fs = process.getBuiltinModule("fs");
   const lstat = options.lstatSync ?? fs.lstatSync;
   // Supplied filesystem observations may describe virtual paths rather than host paths.
-  const canonicalRoot =
-    options.lstatSync && options.lstatSync !== fs.lstatSync
-      ? path.resolve(root)
-      : fs.realpathSync.native(root);
+  const virtualFs = Boolean(options.lstatSync && options.lstatSync !== fs.lstatSync);
   // glibc Node on Android reports linux, so the platform skip above does not run.
   // App-private trees under /data/user and /data/data have system-owned ancestors
   // that are group-writable and cannot be chmod'd by the app.
-  if (isAndroidAppPrivateTempRoot(canonicalRoot)) {
+  let observedRoot: string | undefined;
+  if (virtualFs) {
+    observedRoot = path.resolve(root);
+  } else {
+    try {
+      observedRoot = fs.realpathSync.native(root);
+    } catch {
+      // Missing or unreachable roots keep the ancestor walk.
+    }
+  }
+  if (observedRoot !== undefined && isAndroidAppPrivateTempRoot(observedRoot)) {
     return;
   }
-  for (let directory = path.dirname(canonicalRoot); ; directory = path.dirname(directory)) {
+  let ancestor = path.dirname(path.resolve(root));
+  if (!virtualFs) {
+    // Missing descendants need no admission, but their existing ancestors do.
+    for (;;) {
+      try {
+        ancestor = fs.realpathSync.native(ancestor);
+        break;
+      } catch (error) {
+        if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") {
+          throw error;
+        }
+        ancestor = path.dirname(ancestor);
+      }
+    }
+  }
+  for (let directory = ancestor; ; directory = path.dirname(directory)) {
     const stat = lstat(directory);
-    if (stat.mode !== undefined && (stat.mode & 0o022) !== 0 && (stat.mode & 0o1000) === 0) {
-      const quoted = `'${directory.replaceAll("'", "'\\''")}'`;
+    const trustedAncestor =
+      options.purpose !== "worker" &&
+      trustedWritableAncestors?.includes(directory) &&
+      stat.isDirectory() &&
+      !stat.isSymbolicLink();
+    if (
+      stat.mode !== undefined &&
+      (stat.mode & 0o022) !== 0 &&
+      (stat.mode & 0o1000) === 0 &&
+      !trustedAncestor
+    ) {
+      const home = process.env.HOME;
+      const isHome = home && directory === (home.replace(/\/+$/, "") || "/");
+      const quoted = isHome ? '"$HOME"' : `'${directory.replaceAll("'", "'\\''")}'`;
       throw new Error(
-        `Temp workspace ancestor ${JSON.stringify(directory)} is group/world writable without sticky protection; have its owner run chmod +t ${quoted} for a shared temp directory or chmod go-w ${quoted} for a private ancestor.`,
+        `Directory ${isHome ? "$HOME" : JSON.stringify(directory)} is writable by group or others and has no sticky bit. Have its owner run chmod go-w ${quoted} for a private directory or chmod +t ${quoted} for a shared temp directory.`,
       );
     }
     if (path.dirname(directory) === directory) {
@@ -108,10 +144,19 @@ function assertSafeTempAncestors(
 export function resolvePreferredOpenClawTmpDir(
   options: ResolvePreferredOpenClawTmpDirOptions = {},
 ): string {
+  return resolvePreferredOpenClawTmpDirWithPolicy(options, getNodeTrustedWritableAncestors());
+}
+
+/** Resolve a temp root with the node policy already admitted by the calling isolate. */
+export function resolvePreferredOpenClawTmpDirWithPolicy(
+  options: ResolvePreferredOpenClawTmpDirOptions,
+  trustedWritableAncestors: readonly string[] | undefined,
+): string {
   const resolveRoot = loadResolveSecureTempRoot();
   const rootOptions = {
     ...options,
-    preferredDir: options.preferredDir ?? DEFAULT_POSIX_TMP_ROOT,
+    preferredDir:
+      options.preferredDir ?? process.env.OPENCLAW_INTERNAL_WORKER_TMPDIR ?? DEFAULT_POSIX_TMP_ROOT,
     fallbackPrefix: "openclaw",
     warningPrefix: "[openclaw]",
     unsafeFallbackLabel: "OpenClaw temp dir",
@@ -123,26 +168,34 @@ export function resolvePreferredOpenClawTmpDir(
   }
   let rejected: unknown;
   try {
-    assertSafeTempAncestors(root, options);
+    assertSafeTempAncestors(root, options, trustedWritableAncestors);
     return root;
   } catch (error) {
     rejected = error;
   }
   const stateDir = options.stateDir ?? resolveStateDir();
   try {
+    assertSafeTempAncestors(
+      path.join(stateDir, "tmp", "openclaw"),
+      options,
+      trustedWritableAncestors,
+    );
     const fallbackRoot = resolveRoot({
       ...rootOptions,
       preferredDir: undefined,
       tmpdir: () => path.join(stateDir, "tmp"),
     });
-    assertSafeTempAncestors(fallbackRoot, options);
+    assertSafeTempAncestors(fallbackRoot, options, trustedWritableAncestors);
     (options.warn ?? console.warn)(
       `[openclaw] ${String(rejected)} Using private state temp dir: ${fallbackRoot}`,
     );
     return fallbackRoot;
   } catch (error) {
+    if (error instanceof Error && rejected instanceof Error && error.message === rejected.message) {
+      throw error;
+    }
     throw new Error(
-      `No safe OpenClaw temp root is available. Default root: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${String(error)}`,
+      `No safe directory is available. Preferred directory: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${String(error)}`,
       { cause: error },
     );
   }

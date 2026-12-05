@@ -20,6 +20,15 @@ without attribution, and conflicting account measurements show **Quota account
 unknown** instead of guessing. Model pickers and account summaries likewise do
 not borrow a plan name measured for another account.
 
+In a Claude CLI chat, `/status` follows an explicit account pin. Otherwise,
+it uses the account recorded for the conversation. Before the first turn, it
+uses the same account selection as Claude CLI, without binding the chat or
+sending an inference request. Saving another account
+does not change the quota shown for a chat that keeps using the native Claude
+login. A chat running on a setup token reports quota as unavailable rather
+than borrowing the native login’s quota. Host-wide `openclaw status --usage`
+can still use the native login.
+
 An unknown quota account does not change subscription billing into token-based
 billing. The composer keeps token-cost estimates hidden when the session
 provider has a subscription credential, even with automatic account selection or
@@ -60,8 +69,9 @@ totals.
 The Control UI checks incomplete provider usage again after 5, 10, and 20 seconds.
 Session usage refreshes as its background projection publishes progress. Until a
 cold cache has any usage data, the page shows a loading placeholder instead of
-zero totals. Available partial totals stay visible; if a refresh fails, select
-**Refresh** to try again.
+zero totals. Session rows without a usage summary show **—**, not zero; measured
+zero values remain visible as zero. Available partial totals stay visible; if a
+refresh fails, select **Refresh** to try again.
 
 In a selected session's conversation details, search ignores case and matches
 canonically equivalent composed and decomposed Unicode text. Filtering does not
@@ -89,9 +99,10 @@ lineage includes retained earlier instances of a session; the date range still
 controls which activity appears in the chart. Totals and daily charts come from
 the same session report, including sessions beyond the visible list limit.
 
-A recorded zero-dollar cost is valid cost data. The average-cost hint warns
-about missing prices only when the selected report contains unpriced usage;
-filtering to sessions with known zero cost clears that warning.
+A recorded zero-dollar cost is valid cost data. If the selected usage has no
+known price, the cost total and the cost per minute under **Throughput** show
+**Unpriced** instead of `$0.00`. Token throughput still appears when turn timing
+is available. The **Cost** hint identifies reports that include unpriced usage.
 
 **Started by** groups usage by the recorded session creator. Select an identity
 to filter the full report, including its history and totals. Human profiles,
@@ -452,7 +463,9 @@ provider-neutral for CLI, app, and Control UI consumers.
   `user:profile` scope, falls back to a `claude.ai` web session (`CLAUDE_AI_SESSION_KEY`,
   `CLAUDE_WEB_SESSION_KEY`, or a `sessionKey=` cookie in `CLAUDE_WEB_COOKIE`) when set.
   Stored setup-token profiles never call the OAuth usage endpoint: they use that web
-  session, and Anthropic usage is skipped when none is set. Model-scoped limits and enabled extra-usage monthly spend/budgets are included
+  session, or fall back to a file-backed native Claude CLI login when configured.
+  Native Claude CLI quota is polled only on demand (`/status`, `openclaw status --usage`,
+  Control UI Usage) directly from Anthropic's usage endpoint and stays local. Model-scoped limits and enabled extra-usage monthly spend/budgets are included
   when Anthropic reports them. An explicit Anthropic Admin API key, or an
   auto-detected `sk-ant-admin...` provider profile, instead shows 30-day
   organization cost and Messages API history.

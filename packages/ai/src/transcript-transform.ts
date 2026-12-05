@@ -8,7 +8,7 @@ import {
 import { OPENAI_RESPONSES_APIS } from "./transports/openai-responses-contracts.js";
 import type {
   Api,
-  AssistantMessage,
+  AssistantHistoryMessage,
   ImageContent,
   Message,
   Model,
@@ -45,12 +45,12 @@ function replaceImagesWithPlaceholder(
 }
 
 function transformAssistant<TApi extends Api>(
-  message: AssistantMessage,
+  message: AssistantHistoryMessage,
   model: Model<TApi>,
   toolCallIdMap: Map<string, string>,
   thinkingReplay: ReturnType<typeof prepareModelBoundThinkingReplay>,
-  normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantMessage) => string,
-): AssistantMessage {
+  normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
+): AssistantHistoryMessage {
   const replayMode = thinkingReplay({
     provider: message.provider,
     api: message.api,
@@ -109,16 +109,17 @@ function transformAssistant<TApi extends Api>(
 export function transformMessages<TApi extends Api>(
   messages: Message[],
   model: Model<TApi>,
-  normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantMessage) => string,
+  normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
+  toolResultOrder: "adjacent" | "recorded" = "adjacent",
 ): Message[] {
   const toolCallIdMap = new Map<string, string>();
   const thinkingReplay = prepareModelBoundThinkingReplay(model);
   // Other model contracts require ordinary adjacent call/results. Preserve real
   // delayed outcomes before stripping the source model's async capability.
-  const asyncOwners = new Map<string, AssistantMessage>();
-  const relocated = new Map<AssistantMessage, Message[]>();
+  const asyncOwners = new Map<string, AssistantHistoryMessage>();
+  const relocated = new Map<AssistantHistoryMessage, Message[]>();
   const movedResults = new Set<Message>();
-  for (const message of messages) {
+  for (const message of toolResultOrder === "adjacent" ? messages : []) {
     if (message.role === "assistant") {
       const sameModel =
         message.provider === model.provider &&
@@ -211,7 +212,7 @@ export function transformMessages<TApi extends Api>(
         }
         // Rebuilt replay results retain their owner's time, including delayed async calls.
         const pending = { call: block, timestamp: message.timestamp ?? 0 };
-        if (block.async) {
+        if (block.async || toolResultOrder === "recorded") {
           pendingAsyncCalls.set(block.id, pending);
           return [];
         }

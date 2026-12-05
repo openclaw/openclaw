@@ -52,6 +52,7 @@ import { resolveModelAsync } from "./model.js";
 import type { EmbeddedAgentCompactResult } from "./types.js";
 
 export type PreparedCompactEmbeddedAgentSessionParams = CompactEmbeddedAgentSessionParams & {
+  pluginExecutionAuthority?: import("../admitted-run-context.js").AdmittedRunOperatorAuthority;
   preparedModelRuntime: PreparedModelRuntimeSnapshot;
   requestedRouteResolution?: "resolved";
   seedCompaction?: CompactionAppendPersistenceAsync;
@@ -165,8 +166,8 @@ export async function prepareDirectCompactionAttempt(
     err?: unknown,
     explicitReasonClass?: "compaction_model_unresolved",
   ): EmbeddedAgentCompactResult => {
-    const failureReason = explicitReasonClass ?? classifyCompactionReason(reason);
     const failure = err ? describeCompactionFailure(err) : undefined;
+    const failureReason = explicitReasonClass ?? classifyCompactionReason(reason, failure?.status);
     log.warn(
       `[compaction-diag] end runId=${runId} sessionKey=${params.sessionKey ?? params.sessionId} ` +
         `diagId=${diagId} trigger=${trigger} provider=${provider}/${modelId} ` +

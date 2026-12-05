@@ -12,7 +12,6 @@ import { resolveIsConfigReadOnly } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveClawHubBaseUrl } from "../infra/clawhub-client.js";
 import { fetchClawHubPluginDetail } from "../infra/clawhub-plugin-catalog.js";
-import { idFeatureVisible } from "../shared/openclaw-id-policy.js";
 import { resolvePluginActivationSourceConfig } from "./activation-source-config.js";
 import { resolvePendingPluginCapabilityReview } from "./capability-consent.js";
 import {
@@ -28,7 +27,7 @@ import {
   resolvePluginControlPlaneWorkspace,
 } from "./control-plane-workspace.js";
 import { resolvePluginCredentialDescriptors } from "./credential-descriptors.js";
-import { inspectPluginCredentialValue } from "./credential-inspection.js";
+import { inspectPluginCredentialPresence } from "./credential-inspection.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
 import {
   emptyInstalledPluginComponents,
@@ -90,6 +89,7 @@ import {
   loadPluginMetadataSnapshot,
   type PluginMetadataSnapshot,
 } from "./plugin-metadata-snapshot.js";
+import { hasProviderModelSignIn } from "./provider-login-options.js";
 import { projectPluginInstallHealth } from "./status-snapshot.js";
 
 const CLAWHUB_CATEGORY_BATCH_LIMIT = 200;
@@ -191,8 +191,6 @@ export const listManagedPlugins = withManagedPluginCache(
     metadata?: PluginMetadataSnapshot;
     /** Serve prepared remote presentation facts without waiting for enrichment. */
     cachedCatalogOnly?: boolean;
-    /** Lifecycle confirmations need inventory even when presentation hides a plugin. */
-    view?: "catalog" | "inventory";
   }): Promise<PluginsListResult> => {
     // Manifest schemas describe authored SecretRefs, not resolved runtime strings.
     // Retain the paired source before hosted catalog I/O can publish another generation.
@@ -526,10 +524,7 @@ export const listManagedPlugins = withManagedPluginCache(
       });
     }
     return {
-      plugins: (params.view === "inventory"
-        ? plugins
-        : plugins.filter(idFeatureVisible(params.config))
-      ).toSorted(compareCatalogEntries),
+      plugins: plugins.toSorted(compareCatalogEntries),
       diagnostics,
       mutationAllowed: !resolveIsConfigReadOnly(env),
     };
@@ -579,6 +574,7 @@ export const inspectManagedPlugin = withManagedPluginCache(
         components: projectInstalledPluginComponents({
           manifest,
           declared: pendingReview.declared,
+          config: params.config,
         }),
         grants: pendingReview.grants,
         reviewToken: pendingReview.reviewToken,
@@ -632,6 +628,10 @@ export const inspectManagedPlugin = withManagedPluginCache(
       const mcpAuth = enabled
         ? await readPluginMcpAuthStatus({ config: params.config, pluginId, metadata })
         : undefined;
+      const providerSignIn =
+        enabled &&
+        manifest?.providerAuthChoices?.length &&
+        hasProviderModelSignIn({ ...params, pluginId, env, metadataSnapshot: metadata });
       return {
         ok: true,
         plugin: {
@@ -650,25 +650,15 @@ export const inspectManagedPlugin = withManagedPluginCache(
         ...(source ? { source } : {}),
         ...summary,
         declared,
-        components: projectInstalledPluginComponents({ manifest, declared }),
+        components: projectInstalledPluginComponents({ manifest, declared, config: params.config }),
         overview: readInstalledPluginOverview(manifest),
         credentials: manifest
-          ? resolvePluginCredentialDescriptors(manifest).map((descriptor) => {
-              const credential = inspectPluginCredentialValue(params.config, descriptor, env);
-              // Public inspection carries presence only. Private values and reference
-              // identifiers remain behind the administrator credential editor.
-              const status: NonNullable<PluginsInspectResult["credentials"]>[number]["status"] =
-                credential.kind === "reference"
-                  ? credential.unresolved
-                    ? "unresolved"
-                    : "configured"
-                  : credential.kind === "literal" || credential.kind === "environment"
-                    ? "configured"
-                    : credential.kind;
-              return Object.assign({}, descriptor, { status });
-            })
+          ? resolvePluginCredentialDescriptors(manifest).map((descriptor) =>
+              inspectPluginCredentialPresence(params.config, descriptor, env),
+            )
           : [],
         ...(mcpAuth ? { mcpAuth } : {}),
+        ...(providerSignIn ? { providerSignIn: true } : {}),
         reviewToken: computeDeclaredSurfaceHash(declared),
         ...(trust ? { trust } : {}),
       };

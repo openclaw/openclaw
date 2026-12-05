@@ -4,6 +4,7 @@ import { warnOnMissingCliBackendModelProvider } from "./cli-backend-registration
 import { getCoreEmbeddingProvider } from "./core-embedding-providers.js";
 import type { EmbeddingProviderAdapter } from "./embedding-providers.js";
 import { getPluginInstance, getPluginValueInstance } from "./plugin-instance-scope.js";
+import { bindProviderManifestModelDefaults } from "./provider-manifest-defaults.js";
 import { invalidateProviderRegistryIndex } from "./provider-registry-index.js";
 import { normalizeRegisteredProvider } from "./provider-validation.js";
 import { canClaimReservedCommandOwnership } from "./registry-registrars-operations.js";
@@ -48,7 +49,10 @@ export function createProviderRegistrars(state: PluginRegistryState) {
     }
     registry.providers.push(
       createRegistration(record, {
-        provider: { ...normalizedProvider, pluginRoot: record.rootDir },
+        provider: bindProviderManifestModelDefaults(
+          { ...normalizedProvider, pluginRoot: record.rootDir },
+          record.manifestModelDefaults,
+        ),
       }),
     );
     invalidateProviderRegistryIndex(registry.providers);

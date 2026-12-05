@@ -5,7 +5,11 @@ import { expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { installMockGateway, waitForControlUiRoute } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiBundledSettingsStorageKey,
+  installMockGateway,
+  waitForControlUiRoute,
+} from "../test-helpers/control-ui-e2e.ts";
 import { observeLayoutShifts } from "../test-helpers/control-ui-layout-shift.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -164,53 +168,78 @@ suite.define(() => {
       );
     },
   );
-  it("shows the full Actual desktop size on a phone", async () => {
-    await suite.withPage(
-      { viewport: { width: 390, height: 844 }, hasTouch: true },
-      async ({ page }) => {
-        const gateway = await installSystemsGateway(page, 0, {
-          "environments.list": {
-            environments: [
-              { id: "gateway", type: "local", label: "Gateway machine", status: "available" },
-              {
-                id: "worker-one",
-                type: "worker",
-                label: "Cloud worker",
-                status: "available",
-                desktop: true,
-              },
-            ],
-          },
-          "desktop.observe": observe("sizing"),
-        });
-        await page.goto(new URL("systems", suite.server.baseUrl).href);
-        const picker = page.locator(".systems-mobile-picker");
-        await picker.waitFor();
-        await installScriptedRfbServer(page);
-        await picker.selectOption("worker-one");
-        expect((await gateway.waitForRequest("desktop.observe")).params).toMatchObject({
-          control: false,
-        });
-        await page.getByText("View only", { exact: true }).waitFor();
-        const sizing = page.getByRole("combobox", { name: "Desktop size" });
-        await sizing.selectOption("actual");
-        const remaining = await sizing.evaluate(async (select: HTMLSelectElement) => {
-          await document.fonts.ready;
-          const style = getComputedStyle(select);
-          const context = document.createElement("canvas").getContext("2d")!;
-          context.font = style.font;
-          const label = context.measureText(select.selectedOptions[0]!.label).width;
-          return (
-            select.clientWidth -
-            Number.parseFloat(style.paddingLeft) -
-            Number.parseFloat(style.paddingRight) -
-            label
+  it.each([
+    { width: 390, locale: "en", textScale: 100, actual: "Actual" },
+    { width: 390, locale: "en", textScale: 140, actual: "Actual" },
+    { width: 820, locale: "en", textScale: 100, actual: "Actual" },
+    { width: 390, locale: "de", textScale: 100, actual: "Tatsächliche Größe" },
+  ])(
+    "keeps the complete desktop size label visible at $width px in $locale ($textScale%)",
+    async ({ width, locale, textScale, actual }) => {
+      await suite.withPage(
+        { viewport: { width, height: 844 }, hasTouch: true },
+        async ({ page }) => {
+          const gateway = await installSystemsGateway(page, 0, {
+            "environments.list": {
+              environments: [
+                {
+                  id: "gateway",
+                  type: "local",
+                  label: "Gateway machine",
+                  status: "available",
+                  desktop: true,
+                },
+              ],
+            },
+            "desktop.observe": observe("sizing"),
+          });
+          await page.addInitScript(
+            ({ key, locale: selectedLocale, textScale: selectedScale }) => {
+              localStorage.setItem("openclaw.i18n.locale", selectedLocale);
+              localStorage.setItem(key, JSON.stringify({ textScale: selectedScale }));
+            },
+            { key: controlUiBundledSettingsStorageKey(suite.server.baseUrl), locale, textScale },
           );
-        });
-        expect(remaining, "selected label fits before the chevron").toBeGreaterThanOrEqual(0);
-      },
-    );
-  });
+          await page.goto(suite.server.baseUrl + "new");
+          await installScriptedRfbServer(page);
+          await page.evaluate(() => window.openclawControlUi!.navigate("systems"));
+          expect((await gateway.waitForRequest("desktop.observe")).params).toEqual({
+            source: { kind: "host" },
+            control: false,
+          });
+          const sizing = page.locator(".systems-desktop select.desktop-sizing");
+          await sizing.waitFor();
+          await page.evaluate(() => document.fonts.ready.then(() => {}));
+          const fitWidth = await sizing.evaluate((select) => select.clientWidth);
+          await sizing.selectOption("actual");
+          const measurement = await sizing.evaluate((select: HTMLSelectElement) => {
+            const style = getComputedStyle(select);
+            const context = document.createElement("canvas").getContext("2d")!;
+            context.font = style.font;
+            const label = select.selectedOptions[0]!.label;
+            return {
+              label,
+              width: select.clientWidth,
+              remaining:
+                select.getBoundingClientRect().width -
+                Number.parseFloat(style.borderLeftWidth) -
+                Number.parseFloat(style.borderRightWidth) -
+                Number.parseFloat(style.paddingLeft) -
+                Number.parseFloat(style.paddingRight) -
+                context.measureText(label).width,
+            };
+          });
+          expect(measurement.label).toBe(actual);
+          expect(measurement.remaining, "the label fits before the chevron").toBeGreaterThanOrEqual(
+            0,
+          );
+          expect(measurement.width, "changing size must not move neighboring actions").toBe(
+            fitWidth,
+          );
+        },
+      );
+    },
+  );
 
   it.each([390, 1280])(
     "keeps one useful Systems recovery message while reconnecting at %ipx",
@@ -296,7 +325,7 @@ suite.define(() => {
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 390, height: 844 } },
       async ({ page }) => {
         await installSystemsGateway(page, 0);
-        const header = page.locator(".systems-page-header");
+        const header = page.locator(".systems-toolbar");
         const gutter = () =>
           header.evaluate((element) => {
             const { x, width } = element.getBoundingClientRect();
@@ -403,12 +432,17 @@ suite.define(() => {
           });
           await page.goto(suite.server.baseUrl + "new");
           await waitForControlUiRoute(page, { routeId: "new-session" });
-          const inventoryReads = await gateway.deferNext("environments.list");
+          // New session also lists environments for its place picker; hold only the Systems read.
+          const inventoryRead = { includeDesktopSetup: true };
+          const inventoryReads = await gateway.deferNext("environments.list", inventoryRead);
           const backupReads = await gateway.deferNext("backup.status");
           await page.evaluate(() => {
             window.openclawControlUi!.navigate("systems");
           });
-          await gateway.waitForRequest("environments.list", { after: inventoryReads });
+          await gateway.waitForRequest("environments.list", {
+            match: inventoryRead,
+            after: inventoryReads,
+          });
           await gateway.waitForRequest("backup.status", { after: backupReads });
           await waitForControlUiRoute(page, { routeId: "systems" });
           await page.locator(".systems-body").waitFor();
@@ -474,7 +508,7 @@ suite.define(() => {
           expect(layoutShifts.value, JSON.stringify(layoutShifts, null, 2)).toBe(0);
           await shifts.evaluate((probe) => probe.stop());
           await shifts.dispose();
-          const more = page.locator(".systems-volume-summary button");
+          const more = page.locator(".systems-volumes-link");
           await more.focus();
           await page.keyboard.press("Enter");
           await page.locator(".systems-details").waitFor();
@@ -894,18 +928,18 @@ suite.define(() => {
       const inventory = page.locator(".systems-sidebar");
       await inventory.getByRole("button", { name: /Cloud worker/ }).click();
       await expect
-        .poll(() => page.locator(".systems-heading h2").textContent())
+        .poll(() => page.locator(".systems-heading h1").textContent())
         .toBe("Cloud worker");
 
       expect(await inventory.getByRole("button", { name: /worker history/ }).count()).toBe(0);
-      expect(await inventory.locator(".systems-group__count").allTextContents()).toEqual(["1"]);
+      expect(await inventory.locator(".systems-group .systems-machine").count()).toBe(1);
       // Leave through a page without a sidebar so the Sessions view and its inventory remain.
       await evaluateControlUiContext(page, (app) => app.navigate("usage"));
       await expect.poll(() => page.locator(".systems-sidebar").count()).toBe(0);
       await evaluateControlUiContext(page, (app) => app.navigate("systems"));
       await inventory.waitFor();
       await expect
-        .poll(() => page.locator(".systems-heading h2").textContent())
+        .poll(() => page.locator(".systems-heading h1").textContent())
         .toBe("Cloud worker");
       await page.setViewportSize({ width: 640, height: 900 });
       const picker = page.locator(".systems-mobile-picker");
@@ -930,7 +964,7 @@ suite.define(() => {
       await page.setViewportSize({ width: 1440, height: 900 });
       await inventory.getByRole("button", { name: "Refresh devices" }).click();
       await expect.poll(() => inventory.locator(".systems-machine").count()).toBe(1);
-      expect(await inventory.locator(".systems-group__count").allTextContents()).toEqual([]);
+      expect(await inventory.locator(".systems-group").count()).toBe(0);
       await page.setViewportSize({ width: 640, height: 900 });
       expect(await picker.locator('option[value="worker-one"]').count()).toBe(0);
     } finally {
