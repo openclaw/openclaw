@@ -490,13 +490,28 @@ export function RunsSection(
     </div>
   );
 }
+function requiredDeliveryFailed(entry: CronRunLogEntry): boolean {
+  return (
+    entry.status === "ok" &&
+    entry.completionStatus === "failed" &&
+    entry.deliveryStatus === "not-delivered"
+  );
+}
+function executionLabel(entry: CronRunLogEntry): string {
+  return entry.status === "ok" && entry.result
+    ? t(`cron.result.${entry.result.outcome}`)
+    : t(
+        (entry.status ? RUN_STATUS_LABELS.get(entry.status) : undefined) ??
+          "cron.runs.runStatusUnknown",
+      );
+}
 function runStatusLabel(entry: CronRunLogEntry): string {
+  if (requiredDeliveryFailed(entry)) {
+    return t("cron.runs.deliveryNotDelivered");
+  }
   const value = entry.status;
   const completion = entry.completionStatus;
-  const label =
-    value === "ok" && entry.result
-      ? t(`cron.result.${entry.result.outcome}`)
-      : t((value ? RUN_STATUS_LABELS.get(value) : undefined) ?? "cron.runs.runStatusUnknown");
+  const label = executionLabel(entry);
   if (value === "ok" && (completion === "failed" || completion === "unknown")) {
     const completionLabel = t(
       completion === "failed" ? "cron.runs.runStatusError" : "cron.runs.runStatusUnknown",
@@ -530,7 +545,7 @@ function RunError(props: { error: string }) {
 }
 /** The dot beside a run's status: success, failure, or neither. */
 function runTone(entry: CronRunLogEntry, conditionFailed: boolean): "ok" | "danger" | "muted" {
-  if (conditionFailed || entry.status === "error") {
+  if (conditionFailed || entry.status === "error" || requiredDeliveryFailed(entry)) {
     return "danger";
   }
   if (entry.result && !["progress", "done"].includes(entry.result.outcome)) {
@@ -593,7 +608,7 @@ function Run(props: {
   const facts = createMemo(() =>
     [
       duration(),
-      delivery(),
+      requiredDeliveryFailed(props.entry) ? executionLabel(props.entry) : delivery(),
       suppressionReason()
         ? t("cron.runEntry.deliverySuppression", { reason: suppressionReason() })
         : null,
