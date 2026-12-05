@@ -161,6 +161,42 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
       expect(settled(summed.creatorOptions)).toEqual(settled(exact.creatorOptions));
       expect(summed.cacheStatus).toMatchObject({ status: "fresh", cachedFiles: 28 });
       expect(summed.partial).toBeUndefined();
+      // Table order and page boundaries come from the statement; ties break by label after.
+      for (const order of [
+        { sort: "tokens" },
+        { sort: "cost", sortDirection: "asc", offset: 7 },
+        { sort: "messages", offset: 20 },
+        { sort: "errors", sortDirection: "asc" },
+        { sort: "recent", sortDirection: "asc", offset: 27 },
+        // A selection narrows the sums; a key outside the population leaves usage incomplete.
+        {
+          selectedSessions: [
+            "agent:opus:dashboard:summed-opus-9",
+            "agent:main:dashboard:summed-main-2",
+          ],
+        },
+        {
+          sort: "tokens",
+          offset: 5,
+          selectedSessions: ["agent:main:dashboard:summed-main-13", "agent:main:dashboard:missing"],
+        },
+      ]) {
+        const sorted = await readUsage({ ...request, ...order });
+        const sortedExact = await readUsage({ ...request, ...order, groupBy: "family" });
+        expect(settled(rows(sorted)), JSON.stringify(order)).toEqual(settled(rows(sortedExact)));
+        expect(settled(sorted.totals), JSON.stringify(order)).toEqual(settled(sortedExact.totals));
+        expect(settled(sorted.aggregates), JSON.stringify(order)).toEqual(
+          settled(sortedExact.aggregates),
+        );
+        // Family rows add family fields to the selected rows; compare the instance fields.
+        const overview = (result: SessionsUsageResult) => ({
+          ...result.overview,
+          selectedRows: rows({ ...result, sessions: result.overview?.selectedRows ?? [] }),
+        });
+        expect(settled(overview(sorted)), JSON.stringify(order)).toEqual(
+          settled(overview(sortedExact)),
+        );
+      }
     } finally {
       await sessionRows.dispose();
     }

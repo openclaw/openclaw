@@ -280,6 +280,7 @@ export function buildOpenAICompletionsRequest(
   const convertedMessages = convertMessages(providerModel, context, compat, {
     cacheOptOutIndexes,
     supportsTools,
+    strictMessageKeys: managedCompat?.strictMessageKeys,
     // Deferred tools stay callable without a declaration; only unavailable history becomes text.
     // A request that offers no tools has no catalog to reconcile, so its history stays native.
     declaredToolNames: converted?.projection.inputToolCount

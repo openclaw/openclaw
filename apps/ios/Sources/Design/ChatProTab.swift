@@ -18,6 +18,11 @@ struct ChatProTab: View {
     @AppStorage(ChatPreferences.showsReasoningKey) private var showsReasoning: Bool?
     @AppStorage(ChatPreferences.showsToolCallsKey) private var showsToolCalls: Bool?
     @AppStorage(ChatPreferences.keepsCommentaryKey) private var keepsCommentary = true
+    @AppStorage(ChatEndPullShortcut.storageKey) private var endPullShortcut = ChatEndPullShortcut.sessions.rawValue
+    @AppStorage(ChatEndPullShortcut.enabledKey) private var endPullEnabled = false
+    /// RootTabs provides the Sessions pull; nil in a subagent's chat, which keeps the pull off.
+    @Environment(\.openClawChatEndPull) private var sessionsEndPull
+    @Environment(ChatEndPullHandoff.self) private var endPullHandoff: ChatEndPullHandoff?
     private var chatTraceDisplayOptions: OpenClawChatDisplayOptions {
         ChatPreferences.displayOptions(
             reasoning: self.showsReasoning,
@@ -165,6 +170,8 @@ struct ChatProTab: View {
                 ChatInfoPage(visit: visit, writesDisabled: self.areSessionActionsDisabled)
                     .environment(catalog)
                     .id(catalog.id)
+                    .chatEndPullHandoffLift()
+                    .chatEndPullArrival()
             }
             .task(id: self.viewModel.map(ObjectIdentifier.init)) {
                 // Screenshots start with text in the composer: `--openclaw-composer-text <text>`.
@@ -220,6 +227,68 @@ struct ChatProTab: View {
                     .presentationDragIndicator(.visible)
                 }
             }
+    }
+
+    /// The header opens the info page only for a saved chat that is not mid-handoff.
+    private var canOpenInfo: Bool {
+        self.viewModel != nil && self.childKey == nil && self.viewModel?.isNewChatDraft == false &&
+            !self.isGatewayTransitionPending &&
+            !(self.isAttachmentOwnerPinned && self.appModel.chatPresentation.ownerID != self.appModel
+                .chatViewModelOwnerID)
+    }
+
+    private func openInfo() {
+        guard let viewModel, self.canOpenInfo else { return }
+        // Media and Automations load inside the page; opening never waits on the Gateway.
+        self.infoVisit = ChatInfoVisit(
+            model: viewModel,
+            kind: self.isMainChat ? .mainProfile : .chat,
+            agentName: self.agentDisplayName,
+            badge: self.agentBadge,
+            avatar: self.agentAvatarImage,
+            gatewayID: self.appModel.chatTranscriptCacheGatewayID,
+            agentID: self.currentAgentID,
+            uncommittedChanges: self.checkoutChanges.flatMap { $0.read == self.checkoutRead ? $0.value : nil })
+    }
+
+    /// Pulling up past the end of the chat is off until it is turned on in Settings > Chat; then it goes
+    /// where the setting says. A choice with nothing to open from here falls back to Sessions.
+    private var endPull: OpenClawChatEndPull? {
+        guard self.endPullEnabled, let sessions = self.sessionsEndPull else { return nil }
+        let shortcut = ChatEndPullShortcut.destination(
+            stored: self.endPullShortcut,
+            isMainChat: self.isMainChat,
+            hasInfoPage: self.canOpenInfo,
+            canStartNewChat: self.viewModel?.isNewChatDraft == false && !self.areSessionActionsDisabled)
+        switch shortcut {
+        case .sessions:
+            return sessions
+        case .mainChat:
+            return OpenClawChatEndPull(title: shortcut.title) {
+                self.handOff { self.appModel.openChat(sessionKey: nil) }
+            }
+        case .chatInfo:
+            // The main chat's page is the agent's profile.
+            let title = self.isMainChat ? String(localized: "Agent info") : shortcut.title
+            return OpenClawChatEndPull(title: title) {
+                self.handOff(waitsForArrival: true) { self.openInfo() }
+            }
+        case .newChat:
+            // The same request as New Chat in the chat menu.
+            return OpenClawChatEndPull(title: shortcut.title) {
+                guard !self.areSessionActionsDisabled else { return }
+                self.handOff { self.appModel.requestNewChat() }
+            }
+        }
+    }
+
+    /// Lifts the chat out and brings the destination up, the way RootTabs opens Sessions.
+    private func handOff(waitsForArrival: Bool = false, _ open: @escaping @MainActor () -> Void) {
+        guard let handoff = self.endPullHandoff else {
+            ChatEndPullShortcut.dismissPreview()
+            return open()
+        }
+        handoff.open(reduceMotion: self.reduceMotion, waitsForArrival: waitsForArrival, open)
     }
 
     private var chatHeader: some View {
@@ -356,6 +425,7 @@ struct ChatProTab: View {
                 // stays usable so the person can get to Gateway settings.
                 .environment(\.openClawChatInteractionsDisabled, self.isGatewayTransitionPending)
                 .environment(\.openClawChatWrapCodeLines, self.wrapsCodeLines)
+                .environment(\.openClawChatEndPull, self.endPull)
                 .onChange(of: self.followUpMode, initial: true) { _, mode in
                     viewModel.defaultFollowUpMode = OpenClawChatQueueMode(rawValue: mode)
                 }
@@ -483,17 +553,7 @@ struct ChatProTab: View {
             Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
         } else {
             Button {
-                guard let viewModel, self.childKey == nil else { return }
-                // Media and Automations load inside the page; opening never waits on the Gateway.
-                self.infoVisit = ChatInfoVisit(
-                    model: viewModel,
-                    kind: self.isMainChat ? .mainProfile : .chat,
-                    agentName: self.agentDisplayName,
-                    badge: self.agentBadge,
-                    avatar: self.agentAvatarImage,
-                    gatewayID: self.appModel.chatTranscriptCacheGatewayID,
-                    agentID: self.currentAgentID,
-                    uncommittedChanges: self.checkoutChanges.flatMap { $0.read == self.checkoutRead ? $0.value : nil })
+                self.openInfo()
             } label: {
                 if self.isMainChat, !self.usesSideToolbar {
                     self.mainChatIdentity
