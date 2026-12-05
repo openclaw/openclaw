@@ -711,7 +711,9 @@ describe("dispatchCronDelivery", () => {
     });
     expectDelivered(state);
     expectDeliveryCall(0, {
-      payloads: [{ text: "[Test Job]\nRun-scoped child result, everything finished successfully." }],
+      payloads: [
+        { text: "[Test Job]\nRun-scoped child result, everything finished successfully." },
+      ],
     });
   });
 

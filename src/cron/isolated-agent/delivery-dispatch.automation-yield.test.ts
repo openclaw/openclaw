@@ -90,7 +90,9 @@ it.each(["none", "announce"] as const)(
         expect(result.deliveryState.status).toBe(
           mode === "announce" ? "delivered" : "not-requested",
         );
-        expect(send.mock.calls.map(([, text]) => text)).toEqual(mode === "announce" ? [`[Test Job]\n${reply}`] : []);
+        expect(send.mock.calls.map(([, text]) => text)).toEqual(
+          mode === "announce" ? [`[Test Job]\n${reply}`] : [],
+        );
       },
     );
   },

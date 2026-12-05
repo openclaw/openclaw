@@ -200,10 +200,14 @@ async function createCompletionFixture(
   };
   const assertText = (value: string, metadata = {}) => assertMessages(destination, value, metadata);
   const assertResult = (scope = destination) =>
-    assertMessages(scope, scope.sessionKey === source.sessionKey ? `[test]\n${text}` : inspectText, {
-      model: "automation-result",
-      openclawAutomation: { kind: "cron", jobId: job.id, runId: `cron:${job.id}:1000` },
-    });
+    assertMessages(
+      scope,
+      scope.sessionKey === source.sessionKey ? `[test]\n${text}` : inspectText,
+      {
+        model: "automation-result",
+        openclawAutomation: { kind: "cron", jobId: job.id, runId: `cron:${job.id}:1000` },
+      },
+    );
   const finalize = (
     overrides: Partial<Parameters<typeof finalizeCronCompletionAnnouncement>[0]> = {},
   ) =>

@@ -174,7 +174,9 @@ it.each(["original", "reset"])(
         sessionGeneration,
       });
       await expect(operation).resolves.toMatchObject({ status: "sent" });
-      expect(send.mock.calls.map(([, text]) => text)).toEqual(["[structured-report]\nAdmitted reasoning"]);
+      expect(send.mock.calls.map(([, text]) => text)).toEqual([
+        "[structured-report]\nAdmitted reasoning",
+      ]);
     });
   },
 );
