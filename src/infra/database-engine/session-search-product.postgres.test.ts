@@ -372,10 +372,10 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
   it.each([false, true])(
     "keeps the exact word on its source line (identifier on decoy line: %s)",
     async (decoyHasId) => {
-      const prefix = `${"routine ".repeat(60)}Build metadata `;
+      const reportHeader = `${"routine ".repeat(60)}Build metadata `;
       const id = "a9".repeat(1024);
-      const decoy = `${prefix}${decoyHasId ? id : ""} degradedness`;
-      const exact = `${prefix}${id} degraded`;
+      const decoy = `${reportHeader}${decoyHasId ? id : ""} degradedness`;
+      const exact = `${reportHeader}${id} degraded`;
       await append("exact", "exact-hit", [decoy, "ordinary ".repeat(100), exact].join("\n"));
       const { hits } = await search("degraded", { sessionId: "exact", includeMatchLines: true });
       expect(hits).toMatchObject([
