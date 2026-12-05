@@ -234,12 +234,14 @@ suite.define(() => {
             const viewport = element.getBoundingClientRect();
             return Array.from(CSS.highlights.get("openclaw-chat-search") ?? [], (range) => {
               const rect = (range as Range).getBoundingClientRect();
-              const clip = element.querySelector(".code-block-viewport")!.getBoundingClientRect();
+              const code = element.querySelector(".code-block-viewport")!;
+              const clip = code.getBoundingClientRect();
+              const fade = Number.parseFloat(getComputedStyle(code).scrollPaddingRight);
               return (
                 rect.top >= viewport.top &&
                 rect.bottom <= viewport.bottom &&
                 rect.left >= clip.left &&
-                rect.right <= clip.right
+                rect.right <= clip.right - fade
               );
             });
           }),

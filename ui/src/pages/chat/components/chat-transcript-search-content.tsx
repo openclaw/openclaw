@@ -1,4 +1,5 @@
 import { onSettled } from "solid-js";
+import { revealInlineInScrollRegion } from "../../../components/scroll-state.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -99,8 +100,7 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                       return;
                     }
                     const viewport = element.getBoundingClientRect();
-                    let first: DOMRect | undefined;
-                    let clip: Element | null = null;
+                    let first: { rect: DOMRect; range: Range; clip: Element | null } | undefined;
                     let shown = false;
                     let hidden = false;
                     for (const bubble of transcript.messageElements?.elements.values() ?? []) {
@@ -115,9 +115,8 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                           range.setEnd(entry.node, match.to);
                           const rect = range.getBoundingClientRect();
                           hidden ||= !rect.height;
-                          if (rect.height && (!first || rect.top < first.top)) {
-                            first = rect;
-                            clip = entry.clip;
+                          if (rect.height && (!first || rect.top < first.rect.top)) {
+                            first = { rect, range, clip: entry.clip };
                           }
                         }
                       }
@@ -129,21 +128,18 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                     if (!first) {
                       return;
                     }
+                    const { rect, range, clip } = first;
                     if (clip) {
-                      const bounds = clip.getBoundingClientRect();
-                      if (first.left < bounds.left || first.right > bounds.right) {
-                        clip.scrollLeft +=
-                          first.left - bounds.left - Math.max(0, (bounds.width - first.width) / 2);
-                      }
+                      revealInlineInScrollRegion(clip, range);
                     }
-                    if (first.top < viewport.top || first.bottom > viewport.bottom) {
+                    if (rect.top < viewport.top || rect.bottom > viewport.bottom) {
                       // Measuring a newly mounted row can move its range during this scroll.
                       const height = element.scrollHeight;
                       transcript.scrollToOffset(
                         element.scrollTop +
-                          first.top -
+                          rect.top -
                           viewport.top -
-                          (viewport.height - first.height) / 2,
+                          (viewport.height - rect.height) / 2,
                         () => {
                           if (++frames < 60) {
                             requestAnimationFrame(() => {
