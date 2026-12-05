@@ -5,7 +5,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { shortenHomePath } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { BrowserActRequest } from "../../browser/client-actions.types.js";
-import { resolveExistingUploadPaths } from "../../browser/paths.js";
+import { DEFAULT_UPLOAD_DIR, resolveExistingUploadPaths } from "../../browser/paths.js";
 import { registerBrowserResizeCommand } from "../browser-cli-resize.js";
 import {
   BROWSER_TAB_REFERENCE_HELP,
@@ -294,7 +294,7 @@ export function registerBrowserActionInputCommands(
     .description("Arm file upload for the next file chooser")
     .argument(
       "<paths...>",
-      "File paths to upload from OpenClaw temp uploads or managed inbound media (e.g. /tmp/openclaw/uploads/file.pdf or media://inbound/<id>)",
+      `File paths under ${DEFAULT_UPLOAD_DIR} (e.g. file.pdf) or managed inbound media references (media://inbound/<id>)`,
     )
     .option("--ref <ref>", "Ref id from snapshot to click after arming")
     .option("--input-ref <ref>", "Ref id for <input type=file> to set directly")
