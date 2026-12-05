@@ -18,7 +18,7 @@ const CONTINUATION =
   "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
 
 function continuation(
-  attemptOverrides: Partial<EmbeddedRunAttemptResult> = {},
+  attemptOverrides: Partial<EmbeddedRunAttemptResult>,
   overrides: Partial<
     Omit<Parameters<typeof resolveSettledToolTerminalContinuation>[0], "attempt">
   > = {},
@@ -79,7 +79,7 @@ function failedToolInput(
   };
 }
 
-function emptyStop(overrides: Partial<EmbeddedRunAttemptResult> = {}) {
+function emptyStop(overrides: Partial<EmbeddedRunAttemptResult>) {
   const assistant = textAssistant();
   return {
     assistantTexts: [],
