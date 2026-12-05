@@ -277,7 +277,7 @@ export async function upgradeStateDirectory(params: {
         bestEffortOnly = outdated.length === 0 && snapshot.valid && !legacySources;
         // Additive-only schema work has no historical content repair to run.
         // Reader-floor upgrades retain the full Doctor detector after convergence.
-        const current =
+        const skipMigration =
           outdated.length === 0 &&
           !configRepair &&
           !includeRepair &&
@@ -303,7 +303,7 @@ export async function upgradeStateDirectory(params: {
             };
           }
         }
-        if (restore && !current) {
+        if (restore && !skipMigration) {
           if (includeRepair && includeTarget && !isUpgradeRestorePath(stateDir, includeTarget)) {
             const reason = `The release trial cannot restore changed included config ${includeTarget}. Run openclaw doctor --fix before retrying the update. Nothing live was changed.`;
             if (bestEffortOnly) {
@@ -321,10 +321,10 @@ export async function upgradeStateDirectory(params: {
             return { status: "refused", reason: refusal };
           }
         }
-        if (!current) {
+        if (!skipMigration) {
           await closeOpenClawStateDatabaseAsync();
         }
-        const restoreTargets = current
+        const restoreTargets = skipMigration
           ? []
           : [
               ...protectedTargets,
@@ -342,7 +342,7 @@ export async function upgradeStateDirectory(params: {
             : undefined;
         // A previous serving process may have stopped before its deferred unlink.
         // Reclaim space inline only on the existing maintenance path.
-        if (!current || defer) {
+        if (!skipMigration || defer) {
           await pruneGenerations(
             stateDir,
             restore?.generation ?? buildId ?? VERSION,
@@ -364,11 +364,11 @@ export async function upgradeStateDirectory(params: {
                 .map((target) => target.path),
               warn: log.warn,
               defer,
-              deferOnly: current,
+              deferOnly: skipMigration,
             },
           );
         }
-        if (restore && !current) {
+        if (restore && !skipMigration) {
           const postgres = protectedTargets.filter((target) => target.engine === "postgres");
           if (postgres.length > 0) {
             await preflightPostgresUpgrade(
@@ -381,7 +381,7 @@ export async function upgradeStateDirectory(params: {
           targets: restoreTargets,
           config,
         });
-        if (current) {
+        if (skipMigration) {
           completeRestore?.();
           return { status: "current" };
         }
