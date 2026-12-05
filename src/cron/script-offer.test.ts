@@ -78,6 +78,22 @@ describe("compareCronJobWithScript", () => {
       evidence: { ...evidence, definition: scriptEvidenceDefinition(twoLimits) },
     }));
     expect(compareCronJobWithScript(twoLimits, twoLimitRuns)).toBeUndefined();
+
+    const thousands = { ...job, message: job.message.replace("85", "85,000") };
+    const thousandRuns = history([62, 91_000, 70, 88_000, 55, 93_000]).map(
+      ({ entry, evidence }) => ({
+        entry,
+        evidence: { ...evidence, definition: scriptEvidenceDefinition(thousands) },
+      }),
+    );
+    expect(compareCronJobWithScript(thousands, thousandRuns)).toBeUndefined();
+
+    const oldestUnread = compareCronJobWithScript(
+      job,
+      history([undefined, 62, 91, 70, 88, 55, 93]),
+    );
+    expect(oldestUnread?.runs["run-6"]).toEqual({ verdict: "same", choice: "alert" });
+    expect(oldestUnread?.offer).toBeUndefined();
   });
 });
 

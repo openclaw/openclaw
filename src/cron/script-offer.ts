@@ -33,9 +33,12 @@ const REPLAYED_EXEC_ARGS = new Set(["command", "workdir", "env", "timeoutSeconds
 const IGNORED_EXEC_ARGS = new Set(["title", "yieldMs"]);
 /** Recording the outcome is what a script's return value does; every other action reads or changes state. */
 const IGNORED_AUTOMATION_ACTIONS = new Set(["record_result"]);
-/** Longer phrases first, so "at or above" never reads as "above". */
+/**
+ * Longer phrases first, so "at or above" never reads as "above". A number that goes on
+ * ("85,000", "85k") is not read as a shorter limit.
+ */
 const LIMIT_PATTERN =
-  /\b(at or above|at least|at or below|at most|greater than|more than|higher than|exceeds?|above|over|less than|lower than|below|under)\s+(-?\d+(?:\.\d+)?)/gi;
+  /\b(at or above|at least|at or below|at most|greater than|more than|higher than|exceeds?|above|over|less than|lower than|below|under)\s+(-?\d+(?:\.\d+)?)(?![\d,.]*\d|[a-z])/gi;
 const LIMIT_OPERATORS: Record<string, ">" | ">=" | "<" | "<="> = {
   "at or above": ">=",
   "at least": ">=",
@@ -292,7 +295,10 @@ export function compareCronJobWithScript(
     return undefined;
   }
   const rule = fitRule(runs, limit);
-  const agrees = checked.every((run) => checks[run.key]?.verdict === "same");
+  // Runs too old to be judged still need their reading: one that lacks it may have done more.
+  const agrees =
+    checked.every((run) => checks[run.key]?.verdict === "same") &&
+    runs.every((run) => rule !== undefined && readValue(run, rule) !== undefined);
   const tokens = checked.flatMap((run) => (run.tokens === undefined ? [] : [run.tokens]));
   return {
     runs: checks,
