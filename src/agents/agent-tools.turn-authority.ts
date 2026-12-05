@@ -6,6 +6,7 @@ import {
   markAgentToolExecutionUnavailable,
 } from "./agent-tool-availability.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
+import { formatClientCapabilityRefusal } from "./openclaw-tools.client-caps.js";
 import { guardOwnerTool } from "./scheduled-owner-tool-guard.js";
 import { boundToolOperations } from "./tool-operation-identity.js";
 import { restrictToolOperations } from "./tool-operation-policy.js";
@@ -96,18 +97,26 @@ export function resolveTurnToolSurface(params: {
       (!turnTool.prepareArguments || turnTool.prepareArguments === prepareCronToolArguments) &&
       !turnTool.prepareBeforeToolCallParams &&
       !turnTool.finalizeBeforeToolCallParams;
+    // A client-capability tool on a turn with no capable client names that cause first:
+    // the open Control UI is the next step for any sender, the owner included.
+    const missingClientCaps =
+      turnTool && !isAgentToolExecutionAvailable(turnTool)
+        ? turnTool.requiredClientCaps
+        : undefined;
     const gated = gateAgentToolExecution(
       tool,
       !turnTool
         ? (params.outsideTurnReason?.(tool.name) ??
             `${tool.name} is not available during a child-completion turn because it is outside the authority carried from its requester. Do not retry ${tool.name}.`)
-        : scopedReads
-          ? `On this system-started turn, ${tool.name} runs only the ${CRON_SCOPED_READ_ACTIONS.join(", ")} actions. ${operatorRefusalText("owner-only", `run other ${tool.name} actions`)} Do not retry them.`
-          : `${operatorRefusalText("owner-only", `run ${tool.name}`)} ${
-              tool.requiredClientCaps?.length
-                ? `The Gateway owner can request it again from the open Control UI with ${tool.requiredClientCaps.join(", ")}.`
-                : `Do not retry ${tool.name}.`
-            }`,
+        : missingClientCaps?.length
+          ? formatClientCapabilityRefusal(tool.name, missingClientCaps)
+          : scopedReads
+            ? `On this system-started turn, ${tool.name} runs only the ${CRON_SCOPED_READ_ACTIONS.join(", ")} actions. ${operatorRefusalText("owner-only", `run other ${tool.name} actions`)} Do not retry them.`
+            : `${operatorRefusalText("owner-only", `run ${tool.name}`)} ${
+                tool.requiredClientCaps?.length
+                  ? `The Gateway owner can request it again from the open Control UI with ${tool.requiredClientCaps.join(", ")}.`
+                  : `Do not retry ${tool.name}.`
+              }`,
     );
     // Copying hook metadata also copies the availability binding; re-mark the denial
     // so dependent affordances (for example collector spawns) never treat it as callable.

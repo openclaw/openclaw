@@ -6,6 +6,15 @@ import UIKit
 /// the layout pass that added the row; that pass found no row to place.
 @MainActor
 struct ChatReadingPositionSendTests {
+    private final class Collection: UICollectionView {
+        private(set) var layoutCalls = 0
+
+        override func layoutIfNeeded() {
+            self.layoutCalls += 1
+            super.layoutIfNeeded()
+        }
+    }
+
     private final class Source: NSObject, UICollectionViewDataSource {
         let count: Int
         let marker: ChatReadingPosition.Marker
@@ -26,12 +35,12 @@ struct ChatReadingPositionSendTests {
         }
     }
 
-    @Test func `a sent turn whose row registers after the layout pass is placed in the next pass`() {
+    @Test func `sent turn placement does not force layout`() {
         let layout = UICollectionViewFlowLayout()
         layout.itemSize = CGSize(width: 393, height: 100)
         layout.minimumLineSpacing = 0
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
-        let collection = UICollectionView(frame: window.bounds, collectionViewLayout: layout)
+        let collection = Collection(frame: window.bounds, collectionViewLayout: layout)
         collection.contentInsetAdjustmentBehavior = .never
         collection.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")
         let position = ChatReadingPosition()
@@ -56,7 +65,9 @@ struct ChatReadingPositionSendTests {
         #expect(collection.contentOffset.y == 2100, "\(collection.contentOffset.y)")
 
         position.register(marker, key: .cell(.row(turnID)))
+        let callsBeforePass = collection.layoutCalls
         collection.layoutIfNeeded()
+        #expect(collection.layoutCalls - callsBeforePass == 1)
         // Clamped to the end: the whole row sits above the bottom edge.
         #expect(abs(collection.contentOffset.y - (3000 - 852)) < 0.5)
     }

@@ -37,6 +37,7 @@ import {
   readSessionEventTargetCommandOwner,
   readSessionEventTargetEnvironment,
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetRuntimePolicySessionKey,
   readSessionEventTargetScheduledRequester,
   resolveSessionEventKey,
 } from "./session-event-target.js";
@@ -249,6 +250,7 @@ export function buildSessionEventContext(params: {
   const ctx: MsgContext = {
     AgentId: agentId,
     SessionKey: sessionKey,
+    RuntimePolicySessionKey: readSessionEventTargetRuntimePolicySessionKey(target),
     Body: text,
     BodyForAgent: text,
     InternalTurnSource: "event",

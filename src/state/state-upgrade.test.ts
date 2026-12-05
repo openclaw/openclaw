@@ -9,7 +9,6 @@ import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-loc
 import { readAdmittedConfigSnapshot } from "../commands/config-preflight-snapshot.js";
 import { noteSessionTranscriptHealth } from "../commands/doctor-session-transcripts.js";
 import * as startupMigrations from "../commands/doctor-startup-migrations.js";
-import * as cronAdoption from "../commands/doctor/cron/inference-binding-migration.js";
 import * as automaticConfigRepair from "../commands/doctor/shared/automatic-config-repair.js";
 import * as legacyConfig from "../commands/doctor/shared/legacy-config-compat.js";
 import { createConfigIO } from "../config/io.factory.js";
@@ -172,7 +171,7 @@ it.each(["valid", "invalid", "restore-fails"] as const)(
           .spyOn(startupMigrations, "planDoctorStartupMigrations")
           .mockImplementation(async (params) =>
             (await plan(params)).map((owner) =>
-              owner.id === "cron-inference-bindings"
+              owner.id === "cron-payloads"
                 ? Object.assign(owner, {
                     pending: "work" as const,
                     apply: async () => {
@@ -223,7 +222,7 @@ it.each(["valid", "invalid", "restore-fails"] as const)(
           await lock?.release();
         }
         if (mode !== "restore-fails") {
-          expect(warn).toHaveBeenCalledWith(expect.stringContaining("cron-inference-bindings"));
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining("cron-payloads"));
           if (mode === "invalid") {
             expect(JSON.parse(fs.readFileSync(state.configPath, "utf8"))).toHaveProperty(
               "session.reset.idleMinutes",
@@ -366,10 +365,10 @@ it("does not schedule credential store recovery for a reminder that follows its 
 });
 
 it.each([false, true])(
-  "adopts a legacy automation account during boot without Doctor (quarantined: %s)",
+  "preserves a legacy automation during boot without recording an account (quarantined: %s)",
   async (quarantined) => {
     await withOpenClawTestState(
-      { label: "boot-cron-adoption", env: { OPENAI_API_KEY: undefined } },
+      { label: "boot-cron-preservation", env: { OPENAI_API_KEY: undefined } },
       async (state) => {
         const cfg: OpenClawConfig = {
           agents: {
@@ -419,34 +418,16 @@ it.each([false, true])(
           });
         }
         const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline proof"));
-        const adoption = vi.spyOn(cronAdoption, "maybeRepairCronInferenceBindings");
         await upgradeStateOnGatewayStart(state.env, () => true);
-        const expected = {
-          ...before,
-          inferenceBinding: {
-            version: 1,
-            provider: "openai",
-            profileId: "openai:default",
-            authorizationId: expect.any(String),
-            authRequirement: "api-key",
-            source: "auto",
-          },
-        };
         expect((await loadCronJobsStore(storePath)).jobs[0]).toEqual(
-          quarantined
-            ? expect.objectContaining({
-                id: "legacy-job",
-                inferenceBinding: expected.inferenceBinding,
-              })
-            : expected,
+          quarantined ? expect.objectContaining({ id: "legacy-job" }) : before,
         );
         const build = readMachineState("state.upgrade.convergedBuild", { env: state.env });
         expect(build).toBeTypeOf("string");
-        const adopted = (await loadCronJobsStore(storePath)).jobs;
+        const jobs = (await loadCronJobsStore(storePath)).jobs;
         await upgradeStateOnGatewayStart(state.env, () => true);
-        expect(adoption).toHaveBeenCalledOnce();
         expect(fetch).not.toHaveBeenCalled();
-        expect((await loadCronJobsStore(storePath)).jobs).toEqual(adopted);
+        expect((await loadCronJobsStore(storePath)).jobs).toEqual(jobs);
       },
     );
   },

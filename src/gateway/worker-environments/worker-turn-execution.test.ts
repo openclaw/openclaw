@@ -680,10 +680,7 @@ describe("worker turn execution", () => {
         const identity = { protocolFeatures: [] } as never;
         const surface = await runtime.getSurface(identity);
         const refused = surface.tools.find((tool) => tool.definition.name === "local_search");
-        if (scenario === "prompt-hook") {
-          expect(refused).toBeUndefined();
-          throw new WorkerRunnerCapacityError();
-        }
+        // The session keeps the definition; the refusal answers at the Gateway.
         assert(refused, "expected local_search to stay listed");
         expect(refused.execution).toBe("gateway");
         refusal = await runtime.invoke(
@@ -731,9 +728,9 @@ describe("worker turn execution", () => {
         expect(authorize.mock.calls[0]![1]).toEqual(
           expect.arrayContaining(["local_action", "remote_search"]),
         );
-        if (scenario === "refused") {
-          expect(JSON.stringify(refusal)).toContain("refused on this turn");
-        }
+        expect(JSON.stringify(refusal)).toContain(
+          scenario === "refused" ? "refused on this turn" : "outside the tools this run allows",
+        );
       } finally {
         userInput.mockRestore();
         input.preparedRunAdmission.close();
