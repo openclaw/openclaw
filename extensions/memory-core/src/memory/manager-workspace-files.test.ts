@@ -71,17 +71,17 @@ describe("Gateway index over Harness workspace files", () => {
     release = undefined;
   });
 
-  it("drops generated Dream reports once excluded and keeps curated edits fresh", async () => {
-    const dreamingDir = path.join(fixture.paths.memory, "dreaming", "light");
+  it("drops excluded notes once configured and keeps curated edits fresh", async () => {
+    const archiveDir = path.join(fixture.paths.memory, "archive");
     const current = path.join(fixture.paths.memory, "current.md");
-    await fs.mkdir(dreamingDir, { recursive: true });
-    await fs.writeFile(path.join(dreamingDir, "report.md"), "generatedmarker only in dream");
+    await fs.mkdir(archiveDir, { recursive: true });
+    await fs.writeFile(path.join(archiveDir, "old.md"), "generatedmarker only in archive");
     await fs.writeFile(current, "canonicalmarker in memory");
     const { manager: unscoped } = await createIndexedManager();
     expect(await search(unscoped, "generatedmarker")).not.toEqual([]);
 
     // Each step mirrors one unforced `openclaw memory index` run.
-    const cfg = createConfig({ excludePaths: ["memory/dreaming/**"] });
+    const cfg = createConfig({ excludePaths: ["memory/archive/**"] });
     const index = async () => {
       const manager = await fixture.getFreshManager(cfg, "cli", true);
       await manager.sync({ reason: "cli" });

@@ -224,12 +224,12 @@ describe("Memory observation lifecycle", () => {
   });
 
   it("rebaselines shared exclusions when a differently scoped agent joins and leaves", async () => {
-    const dreaming = path.join(state.workspaceDir, "memory", "dreaming", "light");
-    await fs.mkdir(dreaming, { recursive: true });
-    await start({ excludePaths: ["memory/dreaming/**"] });
+    const archive = path.join(state.workspaceDir, "memory", "archive", "2025");
+    await fs.mkdir(archive, { recursive: true });
+    await start({ excludePaths: ["memory/archive/**"] });
     const entry = observer.observations[0]!;
     const report = {
-      path: path.relative(entry.root.rootDir, path.join(dreaming, "report.md")),
+      path: path.relative(entry.root.rootDir, path.join(archive, "old.md")),
       kind: "file" as const,
     };
     expect(entry.options.exclude?.(report)).toBe(true);
