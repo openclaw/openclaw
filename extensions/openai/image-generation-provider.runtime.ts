@@ -35,6 +35,7 @@ import {
   resolveOpenAIImageRequestSize,
   resolveOutputMime,
 } from "./image-generation-request-options.js";
+import { OPENAI_CHATGPT_MODERN_MODEL_IDS } from "./model-route-contract.js";
 import { resolveModelAuthPolicy } from "./provider-policy-api.js";
 import { resolveConfiguredOpenAIBaseUrl } from "./shared.js";
 
@@ -309,7 +310,10 @@ async function resolveCodexImageRetryModels(cfg: OpenClawConfig = {}): Promise<s
       continue;
     }
     const resolved = resolveModelRefFromString({ ...selection, aliasIndex, raw: modelRef });
-    const qualified = resolved?.alias ? `${resolved.ref.provider}/${resolved.ref.model}` : modelRef;
+    const qualified =
+      resolved && (resolved.alias || OPENAI_CHATGPT_MODERN_MODEL_IDS.includes(modelRef))
+        ? `${resolved.ref.provider}/${resolved.ref.model}`
+        : modelRef;
     if (!qualified.startsWith(OPENAI_MODEL_REF_PREFIX)) {
       continue;
     }

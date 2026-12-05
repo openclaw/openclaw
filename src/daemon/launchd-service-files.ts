@@ -27,7 +27,7 @@ import { assertNoSystemLaunchDaemonOwnership } from "./launchd-system.js";
 import { formatLine, normalizeWindowsPathSeparators } from "./output.js";
 import { resolveDaemonHomeDir, resolveGatewayStateDir } from "./paths.js";
 import { resolveGatewaySupervisorLogPaths } from "./restart-logs.js";
-import { isNodeRuntime } from "./runtime-binary.js";
+import { isNodeRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import {
   publishServiceFile,
   matchesServiceFilePublication,
@@ -540,6 +540,38 @@ export async function writeLaunchAgentPlist(
   await publishLaunchAgentPlist({ label, plistPath, contents: plist, definitionTransaction });
   return { plistPath, stdoutPath };
 }
+
+async function replaceMissingLaunchAgentNode(argv: string[], node: string, env: GatewayServiceEnv) {
+  const { resolveReplacementServiceNode } = await import("./runtime-paths.js");
+  const replacement = await resolveReplacementServiceNode(env);
+  if (!replacement) {
+    return;
+  }
+  const { position } = resolveRuntimeScriptPosition(argv);
+  if (typeof position === "number") {
+    const entry = argv[position]!;
+    const npmPackage = "lib/node_modules/openclaw";
+    const oldRoot = path.resolve(path.dirname(node), "..", npmPackage);
+    const { buildGatewayInstallEntrypointCandidates, resolveGatewayInstallEntrypoint } =
+      await import("./gateway-entrypoint.js");
+    if (
+      buildGatewayInstallEntrypointCandidates(oldRoot).includes(entry) &&
+      (await fs.access(entry).then(() => false, isMissingPathError))
+    ) {
+      const { resolveOpenClawPackageRoot } = await import("../infra/openclaw-root.js");
+      const root = await resolveOpenClawPackageRoot({ argv1: process.argv[1] });
+      // Only rebind to the invoking global npm install, never a temporary CLI or the cwd.
+      const next =
+        root?.endsWith(`/${npmPackage}`) && (await resolveGatewayInstallEntrypoint(root));
+      if (!next) {
+        return;
+      }
+      argv[position] = next;
+    }
+  }
+  argv[0] = replacement;
+}
+
 export async function rewriteLaunchAgentPlistForRestart({
   repairMissingNode,
   env,
@@ -581,8 +613,7 @@ export async function rewriteLaunchAgentPlistForRestart({
       readDaemonRuntimePin({ kind: "gateway", env: pinEnv }, existing),
     );
     if (!pin) {
-      const { resolveReplacementServiceNode } = await import("./runtime-paths.js");
-      existing.programArguments[0] = (await resolveReplacementServiceNode(env)) ?? node;
+      await replaceMissingLaunchAgentNode(existing.programArguments, node, env);
     }
   }
 

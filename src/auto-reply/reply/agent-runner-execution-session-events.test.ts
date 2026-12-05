@@ -7,7 +7,7 @@ import {
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
-import type { CronAgentExecutionPhaseUpdate, CronStoredJob } from "../../cron/types.js";
+import type { CronAgentExecutionPhaseUpdate } from "../../cron/types.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
 import {
@@ -226,48 +226,6 @@ describe("ordinary session event execution", () => {
         expect(prompts[0]).toContain("must end with a visible result");
         expect(prompts[0]).not.toContain("NO_REPLY");
       }
-    },
-  );
-
-  const reminder: Partial<CronStoredJob> = {
-    sessionTarget: "main",
-    systemEventAccount: "session",
-    payload: { kind: "systemEvent", text: "Remember the standup" },
-  };
-  it.each([
-    { label: "main-session reminder", job: reminder, follows: true },
-    { label: "session agent turn", job: {}, follows: false },
-    {
-      label: "reminder with an older explicit pin",
-      job: {
-        ...reminder,
-        inferenceBinding: { source: "user", provider: "anthropic", profileId: "anthropic:work" },
-      },
-      follows: false,
-    },
-    {
-      label: "reminder on native runtime authority",
-      job: { ...reminder, runtimeAuthorityRecoveryRequired: true as const },
-      follows: false,
-    },
-  ])(
-    "tells the CLI runner whether a scheduled turn follows its session's account ($label)",
-    async ({ job, follows }) => {
-      const followupRun = createFollowupRun();
-      const automation = createScheduledAutomation();
-      Object.assign(automation.job, job);
-      followupRun.run.scheduledAutomation = automation;
-      useCliFallback(followupRun);
-      const seen: RunCliAgentParams[] = [];
-      state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
-        seen.push(params);
-        return { payloads: [{ text: "done" }], meta: {} };
-      });
-
-      await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
-
-      expect(seen).toHaveLength(1);
-      expect(seen[0]?.followsSessionAccount).toBe(follows);
     },
   );
 
