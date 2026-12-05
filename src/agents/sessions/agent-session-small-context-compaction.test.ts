@@ -294,4 +294,32 @@ describe("AgentSession small-context compaction", () => {
       expect(chars / 4).toBeLessThan(servingWindow);
     }
   });
+
+  it("fits a manual checkpoint's quotes to the model window", async () => {
+    const model = { ...testModel, contextWindow: 8_192, maxTokens: 1_024 };
+    const sessionManager = SessionManager.inMemory();
+    for (let turn = 0; turn < 20; turn += 1) {
+      sessionManager.appendMessage(
+        makeUserMessage(`Ask ${turn}. ${"requirement ".repeat(400)}`, turn + 1),
+      );
+      sessionManager.appendMessage(createAssistant(model, `Answer ${turn}.`));
+    }
+    sessionManager.appendMessage(makeUserMessage("Latest request.", 21));
+    const { session } = await createTestSession({
+      model,
+      settingsManager: smallSettings(),
+      sessionManager,
+    });
+    streamMocks.streamSimple.mockImplementation((activeModel: Model) =>
+      createAssistantResultStream(
+        createAssistant(activeModel, [{ type: "text", text: checkpointText() }]),
+      ),
+    );
+
+    const result = await session.compact();
+
+    // The human messages total about 22k tokens; the stored summary still fits the window.
+    expect(result.summary).toContain("Ask 19.");
+    expect(result.summary.length / 4).toBeLessThan(model.contextWindow - 1_024);
+  });
 });

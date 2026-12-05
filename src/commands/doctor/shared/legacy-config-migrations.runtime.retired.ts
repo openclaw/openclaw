@@ -150,8 +150,15 @@ function migrateLosslessCompactionProvider(raw: Record<string, unknown>, changes
   if (models.size !== 1 || !summaryModel || config.summaryModel !== undefined) {
     return;
   }
-  config.summaryModel = summaryModel;
   const llm = ensureRecord(entry, "llm");
+  // An explicit denial is the user's policy; the legacy selector does not override it.
+  if (llm.allowModelOverride === false) {
+    changes.push(
+      `Left plugins.entries.${LOSSLESS_CONTEXT_ENGINE_ID}.llm.allowModelOverride false; the legacy Lossless compaction model "${summaryModel}" was not applied.`,
+    );
+    return;
+  }
+  config.summaryModel = summaryModel;
   llm.allowModelOverride = true;
   const allowed = Array.isArray(llm.allowedModels) ? llm.allowedModels : [];
   llm.allowedModels = allowed.includes(summaryModel) ? allowed : [...allowed, summaryModel];
