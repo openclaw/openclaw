@@ -165,6 +165,44 @@ describe("unavailable plugin migration owners", () => {
   });
 
   it.each([
+    { source: "npm", waits: true },
+    { source: "archive", waits: false },
+    { source: "path", waits: false },
+  ] as const)(
+    "during a package swap, a present $source install waits for convergence: $waits",
+    async ({ source, waits }) => {
+      await withHome(async (home) => {
+        const pluginId = `${source}-install`;
+        const config = {
+          gateway: { mode: "local" as const },
+          plugins: { entries: { [pluginId]: { enabled: true } } },
+        };
+        await writeOpenClawConfig(home, config);
+        const npmRecord = await installFixture(home, pluginId, `@fixture/${pluginId}`, "1.0.0");
+        // Convergence updates only registry-sourced installs; it skips archive and path installs.
+        const record =
+          source === "npm"
+            ? npmRecord
+            : {
+                source,
+                sourcePath: npmRecord.installPath,
+                installPath: npmRecord.installPath,
+                version: "1.0.0",
+              };
+        await seedInstalledPluginIndex({ [pluginId]: record }, { config });
+        const available = await inspectPluginMigrationAvailability({
+          cfg: config,
+          env: process.env,
+          deferInstallation: true,
+        });
+        expect(available.pending.map((pending) => pending.pluginId)).toEqual(
+          waits ? [pluginId] : [],
+        );
+      });
+    },
+  );
+
+  it.each([
     { kind: "object", value: {} },
     { kind: "array", value: [] },
   ])(

@@ -25,6 +25,7 @@ import {
 import { isPayloadMissing } from "../../../plugins/payload-verification.js";
 import { createPluginCache, withPluginCache } from "../../../plugins/plugin-cache.js";
 import { normalizePluginPolicyId } from "../../../plugins/plugin-policy-id.js";
+import { isPluginInstallRecordUpdateSource } from "../../../plugins/update-source.js";
 import {
   isArtifactPreservingStateRead,
   withOpenClawStateDatabaseReadSnapshot,
@@ -176,12 +177,15 @@ export async function inspectPluginMigrationAvailability(params: {
             // A private rehearsal copy is already bound to an explicit local payload. The
             // updating parent does not own an install record for that copy, so waiting for
             // package convergence would hide its Doctor contract from the canary. A present
-            // `source: "path"` install is operator-managed: package convergence skips it, so
+            // `path` or `archive` install is operator-managed: package convergence skips it, so
             // waiting would only move the same contract to a second Doctor. Unrecorded
             // config paths stay deferred because their source may be stale during an update.
+            const record = context.records[pluginId];
             const availableWithoutPackageConvergence =
               (bundled && !blocked) ||
-              (!unavailable && context.records[pluginId]?.source === "path") ||
+              (!unavailable &&
+                record !== undefined &&
+                !isPluginInstallRecordUpdateSource(record)) ||
               (plugin?.origin === "config" &&
                 rehearsalRoot !== undefined &&
                 isPathInside(rehearsalRoot, plugin.rootDir) &&
