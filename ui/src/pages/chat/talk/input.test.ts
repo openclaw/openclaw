@@ -409,6 +409,25 @@ describe("realtime Talk microphone inputs", () => {
     );
   });
 
+  it.each([
+    [
+      "NotReadableError",
+      "This browser can’t use the camera right now. If another app is using it, close that app and try again.",
+    ],
+    ["InvalidStateError", "The browser couldn’t use the camera from this page. Try again."],
+  ])("reports a camera %s without assuming its cause", async (name, message) => {
+    const cause = new DOMException("Synthetic browser camera failure", name);
+    const getUserMedia = vi.fn().mockRejectedValue(cause);
+    stubMediaDevices({ getUserMedia });
+
+    const error: unknown = await openRealtimeTalkCamera(undefined).catch(
+      (reason: unknown) => reason,
+    );
+    expect(error).toHaveProperty("cause", cause);
+    expect(formatUiError(error)).toBe(message);
+    expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({ video: true });
+  });
+
   it("reports a missing camera", async () => {
     const getUserMedia = vi.fn().mockRejectedValue(new DOMException("missing", "NotFoundError"));
     stubMediaDevices({ getUserMedia });

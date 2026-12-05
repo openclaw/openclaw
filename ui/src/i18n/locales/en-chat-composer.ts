@@ -116,14 +116,15 @@ const catalog = {
       },
       cameraAccessFailed:
         "Couldn’t access the camera. Check this browser’s camera permission and try again.",
-      cameraBusy: "The camera is busy or unavailable to the browser.",
+      cameraBusy:
+        "This browser can’t use the camera right now. If another app is using it, close that app and try again.",
       cameraFallback: "Camera {number}",
       cameraInput: "Camera",
       cameraInsecureContext:
         "Camera access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
       cameraListUnsupported: "This browser cannot list cameras.",
       cameraNoneFound: "No camera was found.",
-      cameraPageInactive: "Cameras are unavailable while this page is inactive.",
+      cameraPageInactive: "The browser couldn’t use the camera from this page. Try again.",
       cameraPermissionBlocked:
         "Camera access is blocked. Allow camera access in browser site settings.",
       cameraPreview: "Camera preview",
