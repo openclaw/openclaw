@@ -439,6 +439,16 @@ describe("custodian page", () => {
     expect(page.textContent).toContain("NO_REPLY");
   });
 
+  it("omits History without a permission notice for a read-only operator", async () => {
+    const { context, setGatewaySnapshot } = createContext(vi.fn(), ["openclaw.changes.list"]);
+    const hello = context.gateway.snapshot.hello!;
+    setGatewaySnapshot({
+      hello: { ...hello, auth: { role: "operator", scopes: ["operator.read"] } },
+    });
+    const { page } = await mountPage(context, { onboarding: false });
+    expect(page.querySelector(".custodian__history-toggle, .custodian__error")).toBeNull();
+  });
+
   it("keeps replacement-connection history when the previous request finishes late", async () => {
     const pending = createDeferred<SystemChangesListResult>();
     const request = vi.fn((method: string) =>
