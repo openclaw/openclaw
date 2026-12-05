@@ -67,6 +67,16 @@ independent preimage for the affected database. If the trial fails, the launcher
 restores the previous release and only the recorded raised-floor images;
 compatible databases stay in place. Writes made only to a raised-floor database
 during the failed trial are discarded when its image is restored.
+
+Startup does not copy databases for a new build ID, compatible data repairs,
+or config repairs. Config files keep their recovery images. The Gateway prunes
+obsolete images before migrating schemas or copying a new image. A same-schema
+startup with no new image can remove obsolete SQLite images after the Gateway's
+core runtime is ready. Pending trial images remain protected. If an optional data
+repair fails, earlier owners' committed changes stay in place and the next start
+plans the remaining work again. An owner whose output an older build cannot read
+must raise that store's reader floor.
+
 See [PostgreSQL update recovery](/gateway/postgresql#updates-and-schema-migrations)
 for server-backed storage requirements.
 
@@ -1934,7 +1944,7 @@ not a self-contained package artifact. Use `openclaw update --channel dev` to
 switch to the supported checkout and build flow. On the first switch to a newer
 dev build, OpenClaw starts the Git worktree it already built as a trial. If that
 build fails to start after migrating state, the launcher restores the previous
-npm installation and its data. Other explicit package specs
+npm installation and only the data backed up for the trial. Other explicit package specs
 keep their package-manager behavior. Dev target inspection fetches only the selected
 upstream source, respecting the repository's ref mappings and exclusions. It does
 not download unrelated branches or change the repository's shallow boundary.
