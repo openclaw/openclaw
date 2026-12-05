@@ -352,8 +352,8 @@ async function deliverReplyWithNormalization(
   const hasMediaOrControls = reply.hasMedia || telegramButtons !== undefined || hasExecApproval;
   if (strippedFinalToEmpty && !hasMediaOrControls && effectivePayload.presentation === undefined) {
     // The final held only reasoning. Record it as an intentional suppression, as a
-    // silent final is, so cleanup reclaims retained pages and the turn settles silent
-    // rather than as an empty failure. A drained buffered answer keeps its delivery.
+    // silent final is, so the turn settles silent rather than as an empty failure.
+    // A drained buffered answer keeps its delivery.
     await flushBufferedFinalAnswer(turn);
     turn.previewLifecycle.observeSuppression();
     return toTelegramReplyDeliveryResult(turn, false);
@@ -393,8 +393,8 @@ async function deliverReplyWithNormalization(
   ) {
     // Untagged reasoning in a flagged model's text block reads like an answer, as it
     // does in the partial preview. Report the block not visible and hold nothing:
-    // core then delivers the final, which carries the reply, and a silent final has
-    // no standalone block message left to reclaim.
+    // core then delivers the final, which carries the reply, and a silent final
+    // leaves no standalone block message behind.
     dropQueuedAnswerBlockRotation(turn, payload, info.assistantMessageIndex);
     return toTelegramReplyDeliveryResult(turn, false);
   }
