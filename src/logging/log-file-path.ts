@@ -7,6 +7,18 @@ import { fileLogTransport } from "./logger-file-transport.js";
 const ROLLING_LOG_FILE_RE = /^(openclaw(?:-[a-z0-9-]+)?)-(\d{4}-\d{2}-\d{2})\.log$/u;
 const MAX_LOG_PROFILE_SEGMENT_LENGTH = 220;
 
+export function resolveDefaultActiveLogFile(): string {
+  if (process.env.VITEST === "true" && process.env.OPENCLAW_TEST_FILE_LOG === "1") {
+    return path.join(
+      process.cwd(),
+      ".artifacts",
+      "test-logs",
+      `${LOG_PREFIX}-vitest-${process.pid}-${formatLocalDate(new Date())}${LOG_SUFFIX}`,
+    );
+  }
+  return resolveDefaultRollingLogFileName();
+}
+
 function encodeLogProfileSegment(profile: string): string {
   let encoded = "";
   for (const char of profile) {
@@ -45,12 +57,17 @@ export function resolveDefaultRollingLogFileName(): string {
   return `${LOG_PREFIX}${profileSuffix}-${formatLocalDate(date)}${LOG_SUFFIX}`;
 }
 
+/** Treat blank settings as omitted without changing explicit paths. */
+export function readExplicitLogFile(file: unknown): string | undefined {
+  return typeof file === "string" && file.length > 0 ? file : undefined;
+}
+
 /** Resolves the configured log file or today's rolling default log path. */
 export async function resolveConfiguredLogFilePath(
   config?: OpenClawConfig | null,
 ): Promise<string> {
   return (
-    config?.logging?.file ??
+    readExplicitLogFile(config?.logging?.file) ??
     fileLogTransport.resolveTarget(
       fileLogTransport.prepareTarget(resolveDefaultRollingLogFileName(), true, true),
     )

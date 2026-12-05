@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { mkdirSync, readdirSync, readlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MessageChannel, type MessagePort, Worker } from "node:worker_threads";
@@ -7,6 +7,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { findSourceImportBackedges } from "../../test/helpers/source-import-closure.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { applyLoggingConfig, resetLogger } from "../logging/logger.js";
+import { captureSqliteWorkerClosePolicy } from "./bun-sqlite-library.js";
 import { initializeGatewayResourceProfile } from "./gateway-resource-profile.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "./runtime-worker-url.js";
@@ -17,6 +19,8 @@ import {
   type HostedWorkerEndpoint,
 } from "./shared-worker-host.js";
 import { sharedHostSqliteKeys } from "./shared-worker-host.types.js";
+import { SqliteWorkerBroker } from "./sqlite-worker-broker.js";
+import type { LoggingOperations } from "./sqlite-worker-logging.test-support.js";
 import { getTrackedWorkerPoolSnapshot } from "./worker-cpu.js";
 import {
   createWorkerPoolMemoryBudget,
@@ -207,6 +211,62 @@ it("lets a synchronous caller observe physical host termination", async () => {
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("reloads file logging for the surviving lean SQLite carrier", async () => {
+  initializeGatewayResourceProfile({ profile: "lean" });
+  const root = tempDirs.make("openclaw-shared-host-logging-");
+  const file = path.join(root, "workers.log");
+  const agent = new SqliteWorkerBroker();
+  const shared = new SqliteWorkerBroker();
+  vi.stubEnv("OPENCLAW_STATE_DIR", root);
+  vi.stubEnv("OPENCLAW_TEST_FILE_LOG", "1");
+  vi.stubEnv("OPENCLAW_LOG_LEVEL", undefined);
+  const open = (broker: SqliteWorkerBroker, carrierClass: "agent" | "shared-state") => {
+    const databasePath = path.join(root, carrierClass + ".sqlite");
+    writeFileSync(databasePath, "");
+    return broker.open<LoggingOperations>(
+      {
+        databasePath,
+        moduleUrl: new URL("./sqlite-worker-logging.test-support.ts", import.meta.url),
+        input: { correlateOperations: true },
+      },
+      undefined,
+      undefined,
+      { carrierClass },
+    );
+  };
+  try {
+    applyLoggingConfig({ level: "debug", file });
+    const first = await open(agent, "agent");
+    const last = await open(shared, "shared-state");
+    if (!first || !last) {
+      throw new Error("Expected both SQLite carriers");
+    }
+    const before = await first.execute({ type: "echo", input: "survivor-before" });
+    const other = await last.execute({ type: "echo", input: "sibling-before" });
+    expect(before.threadId).toBeGreaterThan(0);
+    if (captureSqliteWorkerClosePolicy()) {
+      expect(other.threadId).toBe(before.threadId);
+    }
+    await last.close();
+    await shared.close();
+    applyLoggingConfig({ level: "info", file });
+    const after = await first.execute({ type: "echo", input: "survivor-after" });
+    expect(after.threadId).toBe(before.threadId);
+    await first.close();
+    const records = readFileSync(file, "utf8");
+    expect(records).toContain("worker fixture execute survivor-before");
+    expect(records).toContain("worker fixture execute sibling-before");
+    expect(records).not.toContain("worker fixture execute survivor-after");
+  } finally {
+    try {
+      await Promise.all([agent.close(), shared.close()]);
+    } finally {
+      vi.unstubAllEnvs();
+      resetLogger();
+    }
+  }
+});
 
 it.runIf(process.platform === "linux")(
   "releases a hosted reader's native handles on a logical stop while the host stays up",

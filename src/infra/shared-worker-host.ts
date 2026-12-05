@@ -12,6 +12,7 @@ import {
   type RetainedNativeWorker,
   type RetainedOperation,
 } from "@openclaw/worker-runtime/lifecycle";
+import { createSqliteWorkerFileSettingsChannel } from "../logging/logger.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { getSqliteRuntimeCapabilities } from "./bun-sqlite-library.js";
 import { getDatabaseProcessRole } from "./database-engine/admission-scope.js";
@@ -173,18 +174,28 @@ class SharedWorkerHost {
     captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }).retainSharedHost(
       stopSharedWorkerHostEndpoints,
     );
-    this.worker = createRetainedNativeWorker(url, {
-      env: resolveNodeCompileCacheEnv(),
-      execArgv: resolveRuntimeWorkerThreadExecArgv(url),
-      workerData: {
-        sharedWorkerHost: true,
-        control: port2,
-        databaseEngineSelection: getDatabaseEngineSelection(),
-      },
-      transferList: [port2],
-      // The largest standalone member (SQLite store) uses the same bounded nursery.
-      resourceLimits: { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 16 },
-    });
+    const logging = createSqliteWorkerFileSettingsChannel();
+    try {
+      this.worker = createRetainedNativeWorker(url, {
+        name: "oc-shared",
+        env: resolveNodeCompileCacheEnv(),
+        execArgv: resolveRuntimeWorkerThreadExecArgv(url),
+        workerData: {
+          sharedWorkerHost: true,
+          control: port2,
+          fileLogSettings: logging.endpoint,
+          databaseEngineSelection: getDatabaseEngineSelection(),
+        },
+        transferList: [port2, logging.endpoint.port],
+        // The largest standalone member (SQLite store) uses the same bounded nursery.
+        resourceLimits: { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 16 },
+      });
+    } catch (error) {
+      logging.dispose();
+      this.control.close();
+      port2.close();
+      throw error;
+    }
     this.worker.on("started", () => {
       // Hosted modules publish database admission facts under this one physical thread.
       trackSqliteDatabaseAdmissionWorker(this.worker);
@@ -197,6 +208,7 @@ class SharedWorkerHost {
     this.control.unref();
     this.worker.unref();
     this.worker.on("error", (error) => {
+      logging.dispose();
       this.fail(error);
       // A refused constructor has no native Worker and no exit event to join.
       this.observePhysicalStop();
@@ -212,7 +224,10 @@ class SharedWorkerHost {
         }
       }
     });
-    this.worker.once("exit", (code) => this.joined(code));
+    this.worker.once("exit", (code) => {
+      logging.dispose();
+      this.joined(code);
+    });
   }
 
   /** Physical join: the last logically stopped endpoint settles only now. */

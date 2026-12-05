@@ -3,6 +3,7 @@ import "../shared/detached-async-context.js";
 import { MessagePort, parentPort, workerData } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { routeLogsToStderr } from "../logging/state.js";
+import { bindSqliteWorkerFileSettings } from "../logging/worker-file-settings.js";
 import { installDatabaseEngineSelection } from "./database-engine/context.js";
 import {
   runInHostedWorkerEndpoint,
@@ -28,6 +29,7 @@ if (!parentPort || !isRecord(workerData) || !(workerData.control instanceof Mess
   throw new Error("Shared worker host requires its control port");
 }
 const control = workerData.control;
+bindSqliteWorkerFileSettings(workerData.fileLogSettings);
 if (isRecord(workerData.databaseEngineSelection)) {
   installDatabaseEngineSelection(
     // SAFETY: The main thread sends its installed selection object unchanged.

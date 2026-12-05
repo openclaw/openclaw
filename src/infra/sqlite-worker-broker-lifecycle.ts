@@ -1,5 +1,6 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { clearActiveProgressLine } from "../../packages/terminal-core/src/progress-line.js";
+import { createSqliteWorkerFileSettingsChannel } from "../logging/logger.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
@@ -231,23 +232,44 @@ export function createSqliteWorkerLifecycle({
     }
     // Only native carriers inherit workerData. Hosted carriers bind the pool on open.
     const postgresPool = hosted ? undefined : createPostgresPoolEndpoints();
-    const { worker, exited } = runInDetachedAsyncContext(() => ({
-      worker: hosted
-        ? createHostedWorker(carrierUrl, {}, { key: hostedKey, ready: false })
-        : createCpuTrackedWorker(
-            carrierUrl,
-            {
-              // V8's default young generation lets each carrier keep ~60 MiB of idle nursery.
-              resourceLimits: { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 16 },
-              env: resolveNodeCompileCacheEnv(),
-              execArgv: resolveRuntimeWorkerThreadExecArgv(carrierUrl),
-              workerData: { postgresPool },
-              transferList: postgresPoolTransferList(postgresPool),
-            },
-            () => slot.current?.observation.requestClass,
-          ),
-      exited: createDeferredCore(),
-    }));
+    const { exited, logging } = runInDetachedAsyncContext(() => {
+      const exited = createDeferredCore();
+      return {
+        exited,
+        logging: hosted ? undefined : createSqliteWorkerFileSettingsChannel(exited.promise),
+      };
+    });
+    const createWorker = () =>
+      runInDetachedAsyncContext(() =>
+        hosted
+          ? createHostedWorker(carrierUrl, {}, { key: hostedKey, ready: false })
+          : createCpuTrackedWorker(
+              carrierUrl,
+              {
+                name: "oc-sqlite",
+                // V8's default young generation lets each carrier keep ~60 MiB of idle nursery.
+                resourceLimits: { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 16 },
+                env: resolveNodeCompileCacheEnv(),
+                execArgv: resolveRuntimeWorkerThreadExecArgv(carrierUrl),
+                workerData: {
+                  postgresPool,
+                  fileLogSettings: logging?.endpoint,
+                },
+                transferList: [
+                  ...postgresPoolTransferList(postgresPool),
+                  ...(logging ? [logging.endpoint.port] : []),
+                ],
+              },
+              () => slot.current?.observation.requestClass,
+            ),
+      );
+    let worker: ReturnType<typeof createWorker>;
+    try {
+      worker = createWorker();
+    } catch (error) {
+      logging?.dispose();
+      throw error;
+    }
     if (!isHostedWorkerEndpoint(worker)) {
       // Node forwards worker stderr without passing through the host logger.
       worker.stderr.prependListener("data", clearActiveProgressLine);
