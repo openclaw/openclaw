@@ -159,16 +159,16 @@ leaves the missing `memory/` directory for the first memory write to create.
 An index request that joins an active pass also processes newly observed
 memory-file changes before reporting completion.
 
-When you index with the Gateway stopped, the CLI can use the selected agent’s saved
-embedding account. If onboarding saved an environment-variable reference, make that
-variable available to the CLI process. You do not need to copy the key into your config.
-
 `memory index` and `memory status --index` report indexing failures and exit with
 code 1, including local embedding failures recorded during the sync. When a
 configured embedding fallback takes over, explicit indexing finishes rebuilding
 with that provider before reporting success. Keyword-only indexing still succeeds.
 If vectors are enabled but unavailable, `memory index` warns that vector recall
 is degraded. Background keyword-search fallback is unchanged.
+
+Offline indexing can use the OpenAI key saved by reference during onboarding.
+If an earlier run built a keyword-only index instead, stop the Gateway and rerun
+`openclaw memory index --agent main` with the referenced key available.
 
 Internal Active Memory recall, dreaming-narrative, cron, and heartbeat session transcripts are
 excluded from indexing, including retained compressed narrative archives whose

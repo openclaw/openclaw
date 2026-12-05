@@ -1,5 +1,4 @@
 import {
-  createAgentMemoryEmbeddingAdapter,
   getMemoryEmbeddingProvider,
   type MemoryEmbeddingProvider,
   type MemoryEmbeddingProviderAdapter,
@@ -27,7 +26,6 @@ type CreateEmbeddingProviderOptions = Omit<MemoryEmbeddingProviderCreateOptions,
   provider: string;
   fallback: string;
   outputDimensionality?: number;
-  agentId?: string;
   createProvider?: MemoryManagerProviderFactory;
 };
 
@@ -55,12 +53,7 @@ function resolveAdapterCreateOptions(
   adapter: MemoryEmbeddingProviderAdapter,
   options: CreateEmbeddingProviderOptions,
 ): MemoryEmbeddingProviderCreateOptions {
-  const {
-    outputDimensionality,
-    agentId: _agentId,
-    createProvider: _createProvider,
-    ...base
-  } = options;
+  const { outputDimensionality, createProvider: _createProvider, ...base } = options;
   const createOptions = {
     ...base,
     fallback: "none",
@@ -128,10 +121,7 @@ async function createWithAdapter(
   options: CreateEmbeddingProviderOptions,
 ): Promise<EmbeddingProviderResult> {
   const createOptions = resolveAdapterCreateOptions(adapter, options);
-  const create = () =>
-    options.agentId
-      ? createAgentMemoryEmbeddingAdapter(options.agentId, adapter, createOptions)
-      : adapter.create(createOptions);
+  const create = () => adapter.create(createOptions);
   const result = await (options.createProvider
     ? options.createProvider(adapter, create)
     : create());

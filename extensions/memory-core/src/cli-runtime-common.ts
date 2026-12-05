@@ -1,4 +1,3 @@
-import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { AcquireConfiguredProviderLocalService } from "openclaw/plugin-sdk/embedding-providers";
 import {
   normalizeExtraMemoryPathEntries,
@@ -218,19 +217,7 @@ export async function withMemoryCommand(params: {
       close: async (manager) => {
         await manager.close?.();
       },
-      run: async (manager) => {
-        try {
-          await params.run({ manager, cfg, agentId });
-        } catch (error) {
-          if (agentIds.length === 1 || getAsyncWorkSignal()?.aborted) {
-            throw error;
-          }
-          defaultRuntime.error(
-            terminalText`${params.commandName} failed (${agentId}): ${formatErrorMessage(error)}`,
-          );
-          process.exitCode = 1;
-        }
-      },
+      run: async (manager) => params.run({ manager, cfg, agentId }),
     });
   }
   return cfg;

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import {
@@ -18,8 +19,27 @@ import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existe
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { waitForGatewayRootWorkIdle } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { localOwnerScope } from "./local-state-owner-scope.js";
 import { registerSignalExitGate } from "./signal-exit-barrier.js";
+
+const localOwnerScope = new AsyncLocalStorage<{
+  method: string;
+  assertCurrent: () => void;
+  holdsOfflineTarget?: (databasePath: string, configPath: string) => boolean;
+}>();
+
+/** Only the command holding offline custody can resolve accounts for this target. */
+export function holdsOfflineLocalState(methods: readonly string[]): boolean {
+  const scope = localOwnerScope.getStore();
+  if (!scope?.holdsOfflineTarget || !methods.includes(scope.method)) {
+    return false;
+  }
+  const selected = resolveStateDir(process.env);
+  const root = resolveIdentityPathViaExistingAncestorSync(selected);
+  return scope.holdsOfflineTarget(
+    path.join(root, "state", "openclaw.sqlite"),
+    resolveConfigPath(process.env, selected),
+  );
+}
 
 type LocalMutationScope = {
   env: NodeJS.ProcessEnv;
@@ -200,21 +220,22 @@ export async function runWithLocalStateOwner<T>(params: {
         ? parent.holdsOfflineTarget
         : undefined;
     try {
-      const offlineCommand = () => (active && holdsOfflineTarget ? params.method : undefined);
-      return await localOwnerScope.run({ assertCurrent, holdsOfflineTarget, offlineCommand }, () =>
-        params.runLocal({
-          env,
-          // Loading config can write state. Config-free owners must reach their own admission first.
-          get config() {
-            assertCurrent();
-            config ??= loadConfig();
-            assertCurrent();
-            return config;
-          },
-          signal: controller.signal,
-          assertCurrent,
-          ...(holdsOfflineTarget ? { localGatewayAbsent: true } : {}),
-        }),
+      return await localOwnerScope.run(
+        { method: params.method, assertCurrent, holdsOfflineTarget },
+        () =>
+          params.runLocal({
+            env,
+            // Loading config can write state. Config-free owners must reach their own admission first.
+            get config() {
+              assertCurrent();
+              config ??= loadConfig();
+              assertCurrent();
+              return config;
+            },
+            signal: controller.signal,
+            assertCurrent,
+            ...(holdsOfflineTarget ? { localGatewayAbsent: true } : {}),
+          }),
       );
     } finally {
       active = false;
