@@ -15,6 +15,7 @@ import { waitForFast } from "../test-helpers/wait-for.ts";
 import { isArchiveHeld } from "./session-archive-hold.ts";
 import {
   archiveConfirmedSessionsWithUndo,
+  archiveSessionGroupWithUndo,
   archiveSessionWithUndo,
   confirmSessionArchive,
 } from "./session-organizer-archive.runtime.ts";
@@ -68,6 +69,28 @@ function guardedTarget(index: number) {
     expectedCategory: null,
   };
 }
+
+it("explains how to retry incomplete group enumeration before confirming or archiving", async () => {
+  const h = createHarness();
+  const group = "Projects";
+  const page = {
+    ...sessionsResult([gatewayRow(1, { category: group })]),
+    totalCount: 2,
+    hasMore: true,
+    nextOffset: 1,
+  };
+  h.request.mockResolvedValue(page);
+
+  await expect(archiveSessionGroupWithUndo(h.host, group, h.scope)).rejects.toThrow(
+    "OpenClaw couldn’t load every session in this group, so it didn’t archive any. Choose Archive all again.",
+  );
+  expect(h.request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+    ["sessions.list", expect.objectContaining({ group, offset: 0 })],
+    ["sessions.list", expect.objectContaining({ group, offset: 1 })],
+  ]);
+  expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
+  expect(h.patch).not.toHaveBeenCalled();
+});
 
 describe("session organizer nested archive choice", () => {
   it("confirms only the selected offline parent without discovering or archiving its subtree", async () => {

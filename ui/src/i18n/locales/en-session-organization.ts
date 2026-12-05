@@ -222,7 +222,8 @@ const enSessionOrganization = {
     archiveGroupSessionOne: "1 session",
     archiveGroupSessionOther: "{count} sessions",
     archiveGroupEmpty: "There are no unarchived sessions in this group.",
-    archiveGroupListFailed: "Couldn’t load all sessions in the group. Try again.",
+    archiveGroupListFailed:
+      "OpenClaw couldn’t load every session in this group, so it didn’t archive any. Choose Archive all again.",
     automationPauseArchiveOne: "This session’s automations will pause.",
     automationPauseArchiveOther:
       "Automations are bound to {count} of these conversations. Archiving a conversation pauses its automations.",
