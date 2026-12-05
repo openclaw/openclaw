@@ -671,29 +671,15 @@ export function ChatClawHubCardBody(
                   <span>{t("chat.clawhub.details")}</span>
                 </button>
               </Show>
-              <Show when={authorizing() && authorizationUrl()}>
-                {(url) => (
-                  <a
-                    class="btn chat-clawhub-card__reopen chat-clawhub-card__secondary"
-                    title={t("chat.clawhub.reopenAuthorization")}
-                    aria-label={t("chat.clawhub.reopenAuthorization")}
-                    href={url()}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <Icon name="externalLink" />
-                    <span>{t("chat.clawhub.reopenAuthorization")}</span>
-                  </a>
-                )}
-              </Show>
               <Loading>
                 <Show when={primaryLabel()}>
                   {(label) => (
                     <button
                       type="button"
                       class={[
-                        "btn primary",
+                        "btn",
                         {
+                          primary: !authorizationUrl(),
                           "chat-clawhub-card__install":
                             !installing() &&
                             !installProgress()?.failure &&
@@ -718,6 +704,18 @@ export function ChatClawHubCardBody(
                   )}
                 </Show>
               </Loading>
+              <Show when={authorizationUrl()}>
+                {(url) => (
+                  <a
+                    class="btn primary chat-clawhub-card__reopen"
+                    href={url()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {t("chat.clawhub.reopenAuthorization")}
+                  </a>
+                )}
+              </Show>
             </div>
           </ChatClawHubCardRow>
         )}

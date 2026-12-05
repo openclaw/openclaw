@@ -323,6 +323,54 @@ describe("ClawHub chat recommendations", () => {
     );
   });
 
+  it("waits for the authorization URL before opening a tab and offers a primary link if blocked", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const note = deferred<unknown>();
+    const finish = deferred<unknown>();
+    const url = "https://authorization.example/connect";
+    const { card, harness, client } = mount(async (method, params) => {
+      if (method === "plugins.inspect") {
+        return createInspectResult({
+          mcpAuth: [{ serverName: "whatsapp", state: "requires-authorization" }],
+        });
+      }
+      if (method === "mcp.authLogin") {
+        return { done: false, status: "running" };
+      }
+      if (method === "wizard.next") {
+        return params && typeof params === "object" && "answer" in params
+          ? finish.promise
+          : note.promise;
+      }
+      return detail(true, {}, { pluginId: "whatsapp" });
+    });
+    harness.emit(client, false);
+    harness.emit(client, true, {
+      hello: gatewayHelloForMethods(["plugins.inspect", "mcp.authLogin"]),
+    });
+    await waitForSolid(() => expect(part(card, "sign-in")?.textContent).toBe("Sign in"));
+    part(card, "sign-in")!.click();
+    await waitForSolid(() =>
+      expect(part(card, "status")?.textContent).toContain("Waiting for authorization"),
+    );
+    expect.soft(open).not.toHaveBeenCalled();
+    expect(part(card, "reopen")).toBeNull();
+
+    note.resolve({
+      done: false,
+      status: "running",
+      step: { id: "login", type: "note", externalUrl: url },
+    });
+    await waitForSolid(() => expect(part(card, "reopen")).not.toBeNull());
+    expect(open).toHaveBeenCalledExactlyOnceWith(url, "_blank", "noopener,noreferrer");
+    const link = part(card, "reopen");
+    expect(link?.getAttribute("href")).toBe(url);
+    expect(link?.getAttribute("target")).toBe("_blank");
+    expect(link?.textContent).toBe("Reopen authorization");
+    expect([...card.querySelectorAll(".chat-clawhub-card__actions .primary")]).toEqual([link]);
+    finish.resolve({ done: true, status: "done" });
+  });
+
   // A saved pending authorization is not a live one: the card must still offer sign-in.
   it.each(["requires-authorization", "pending-authorization", "unauthenticated"] as const)(
     "offers sign-in for an installed plugin until its account is connected (%s)",
