@@ -1722,7 +1722,8 @@ const enSettings = {
         "Copy cookies from a Chrome-family profile into an isolated managed profile.",
       importBrowserLogins: "Import browser logins…",
       cookieSync: "Cookie sync",
-      cookieSyncUnavailable: "Cookie sync requires remote mode with an external OpenClaw CLI.",
+      cookieSyncUnavailable:
+        "Cookie sync requires a remote Gateway connection and the OpenClaw CLI on this Mac.",
       cookieSyncEnabled: "Sync cookies to the remote computer",
       cookieSyncHint:
         "Continuously copy this Mac's logged-in cookies for the domains below into the remote OpenClaw browser profile. Off by default.",
@@ -1734,7 +1735,7 @@ const enSettings = {
       targetProfile: "Target profile",
       targetProfileHint: "Managed profile on the remote computer that receives the cookies.",
       syncStatus: "Cookie sync status",
-      syncStates: { off: "Off", idle: "Idle", running: "Syncing", error: "Error" },
+      syncStates: { off: "Off", idle: "Idle", running: "Syncing", error: "Sync failed" },
       developer: "Developer",
       debugTools: "Show Debug tools",
       debugWindow: "Debug window",
