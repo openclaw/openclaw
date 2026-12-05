@@ -85,6 +85,36 @@ it("drops a departed viewer's live-output upgrade while preserving the shared ap
   expectWire(request, "unsubscribe");
 });
 
+it("drops a canceled history upgrade queued behind another viewer's request", async () => {
+  const sent = createDeferred();
+  const reply = createDeferred<{ key: string }>();
+  const { coordinator, request } = createClient(async (_method, params) => {
+    if (params.initialHistory) {
+      sent.resolve();
+      return reply.promise;
+    }
+    return { key: params.key };
+  });
+  const sidebar = await coordinator.acquire("main", { mode: "narration" });
+  const first = coordinator.acquire("main", { initialHistory: { limit: 10 } });
+  await sent.promise;
+  const view = new AbortController();
+  const queued = coordinator.acquire("main", {
+    initialHistory: { limit: 20 },
+    signal: view.signal,
+  });
+  // Allow the second ready observer to enqueue its upgrade behind the first wire request.
+  await Promise.resolve();
+  view.abort();
+  reply.resolve({ key: "main" });
+  const owner = await first;
+  await expect(queued).rejects.toMatchObject({ name: "AbortError" });
+  expectWireCalls(request, "subscribe", [{ mode: "narration" }, { initialHistory: { limit: 10 } }]);
+  await coordinator.release(owner);
+  await coordinator.release(sidebar);
+  expectWire(request, "unsubscribe");
+});
+
 it("settles the final plain release after a failed provisional output/approval admission", async () => {
   const { approval, coordinator, request } = pendingApprovalClient();
   const plain = await coordinator.acquire("main");

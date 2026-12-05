@@ -226,8 +226,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         (!narration && entry.mode === "narration") ||
         (includeLiveToolOutput && !entry.includeLiveToolOutput)
       ) {
-        signal?.throwIfAborted();
-        const upgrade = await this.#requestSubscribe(entry, false, options.initialHistory);
+        const upgrade = await this.#requestSubscribe(entry, false, options.initialHistory, {
+          signal,
+        });
         initialHistory ??= upgrade.initialHistory;
       }
       if (this.#retired) {
@@ -325,7 +326,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     const removeEntry = entry.handles.size === 1;
     const request = removeEntry
       ? this.#requestMessages(entry)
-      : this.#requestSubscribe(entry, false, undefined, subscription);
+      : this.#requestSubscribe(entry, false, undefined, { releasing: subscription });
     const tracked = request
       .then(() => this.#finishRelease(subscription, owner, removeEntry))
       .finally(() => {
@@ -409,9 +410,10 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     entry: SessionMessageSubscriptionEntry,
     requestedApprovals: boolean,
     initialHistory?: GatewaySessionMessageSubscriptionOptions["initialHistory"],
-    releasing?: GatewaySessionMessageSubscription,
+    options?: { releasing?: GatewaySessionMessageSubscription; signal?: AbortSignal },
   ): Promise<SessionMessageSubscriptionResponse> {
     const send = async (): Promise<SessionMessageSubscriptionResponse> => {
+      options?.signal?.throwIfAborted();
       if (this.#retired) {
         throw new Error("Session message subscription belongs to a replaced Gateway connection");
       }
@@ -419,7 +421,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       let includeLiveToolOutput = entry.pendingLiveToolOutputOwners > 0;
       let hasFullOwner = entry.pendingFullOwners > 0;
       for (const handle of entry.handles) {
-        if (handle !== releasing) {
+        if (handle !== options?.releasing) {
           includeLiveToolOutput ||= handle.includeLiveToolOutput === true;
           hasFullOwner ||= handle.mode !== "narration";
         }
