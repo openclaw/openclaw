@@ -257,7 +257,7 @@ type RestartTrace = NonNullable<QaSuiteScenarioResult["restartTrace"]>;
 type QaFlowActionOptions = {
   allowAfterAbort?: boolean;
   cleanupApi?: QaFlowApi;
-  restart?: { action?: RestartTrace["failedAction"]; inboundAttempted: boolean };
+  restart?: { action?: RestartTrace["failedAction"]; turn: RestartTrace["turn"] };
   path?: string;
 };
 
@@ -314,10 +314,19 @@ async function runFlowAction(
     const args = await Promise.all(inputs.map((entry) => resolveValue(entry, api, vars)));
     // Value resolution may cross the deadline, so fence every callable at invocation time.
     throwIfFlowAborted(api, options);
-    if (transportAction === "sendInbound" && options.restart) {
-      options.restart.inboundAttempted = true;
+    const restart = options.restart;
+    if (transportAction === "sendInbound" && restart?.turn === "before-inbound") {
+      restart.turn = "unknown";
     }
     const result = await callable(...args);
+    if (
+      restart?.turn === "unknown" &&
+      isPlainObject(result) &&
+      result.hasPendingCodeModeWait === true
+    ) {
+      // A successful observation proves model output, not that a later checkpoint is pending.
+      restart.turn = "session-model-output";
+    }
     if (typeof action.saveAs === "string" && action.saveAs.trim()) {
       vars[action.saveAs.trim()] = result;
     }
@@ -453,7 +462,7 @@ export async function runScenarioFlow(params: {
   const restart: QaFlowActionOptions["restart"] =
     params.api.scenario.id === "gateway-restart-multi-live" ||
     params.api.scenario.id === "gateway-restart-full-access-live"
-      ? { inboundAttempted: false }
+      ? { turn: "before-inbound" }
       : undefined;
   const steps: QaSuiteStep[] = params.flow.steps.map((step, i) => ({
     name: step.name,
@@ -484,7 +493,6 @@ export async function runScenarioFlow(params: {
   }));
   const result = await params.api.runScenario(params.scenarioTitle, steps);
   if (restart) {
-    const checkpoint = vars.checkpointTranscript ?? vars.checkpoint;
     const failed = result.steps.find((step) => step.status === "fail");
     const name = params.flow.steps.find((step) => step.name === failed?.name)?.name;
     result.restartTrace = {
@@ -492,11 +500,7 @@ export async function runScenarioFlow(params: {
       failedStep: failed && (name ?? `step ${result.steps.indexOf(failed) + 1}`),
       failedAction: failed && restart.action ? { ...restart.action } : undefined,
       checkpoint: readQaRestartCheckpoint(result.details),
-      turn: !restart.inboundAttempted
-        ? "before-inbound"
-        : isPlainObject(checkpoint) && checkpoint.hasPendingCodeModeWait === true
-          ? "pending-checkpoint"
-          : "unknown",
+      turn: restart.turn,
     };
   }
   return isPlainObject(vars.modelSwitchEvidence)

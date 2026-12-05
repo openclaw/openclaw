@@ -726,6 +726,10 @@ describe("qa suite runtime agent session helpers", () => {
     });
     const trace = `Pending restart checkpoint not observed; checkpoint=2 nativeWait=${expected}`;
     expect(result.details).toBe(trace);
+    expect(result.restartTrace).toMatchObject({
+      checkpoint: `checkpoint=2 nativeWait=${expected}`,
+      turn: "session-model-output",
+    });
     for (const file of [artifacts.reportPath, artifacts.summaryPath, artifacts.evidencePath]) {
       const report = await fs.readFile(file, "utf8");
       expect(report).toContain(trace);
