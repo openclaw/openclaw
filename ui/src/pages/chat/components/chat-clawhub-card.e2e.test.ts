@@ -307,8 +307,8 @@ describeControlUiE2e("Chat plugin installation status", () => {
         id: "connected",
         installed: true,
         auth: "authorized",
-        status: "Connected",
-        action: "Manage",
+        status: "Signed in",
+        action: "Settings",
       },
       {
         id: "signed-out",
@@ -588,6 +588,8 @@ describeControlUiE2e("Chat plugin installation status", () => {
   });
 
   it("runs the existing MCP wizard inline through cancellation, expiry, retry and success", async () => {
+    const sessionKey = "agent:research:calendar-request";
+    const otherKey = "agent:main:other-chat";
     const context = await newContext({ width: 1280, height: 900 });
     await context.route("https://authorization.example/**", (route) =>
       route.fulfill({ contentType: "text/html", body: "Synthetic authorization service" }),
@@ -609,6 +611,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
     const gateway = await installMockGateway(
       page,
       {
+        sessionKey,
         featureMethods: [
           ...pluginMethods,
           "mcp.authLogin",
@@ -617,9 +620,24 @@ describeControlUiE2e("Chat plugin installation status", () => {
           "wizard.status",
         ],
         heldMethods: ["wizard.next"],
-        historyMessages: [{ role: "assistant", content: [card], timestamp: 1_780_000_000_000 }],
+        sessions: [
+          { key: sessionKey, label: "Calendar request", kind: "direct", hasMessages: true },
+          { key: otherKey, label: "Other chat", kind: "direct", hasMessages: true },
+        ],
+        sessionTranscripts: {
+          [sessionKey]: {
+            messages: [{ role: "assistant", content: [card], timestamp: 1_780_000_000_000 }],
+          },
+          [otherKey]: {
+            messages: [
+              { role: "assistant", content: "Another conversation", timestamp: 1_780_000_000_000 },
+            ],
+          },
+        },
         methodResponses: {
           ...pluginMethodResponses(),
+          "agents.list": agentRoster({ main: "Main", research: "Research" }, "main", "per-sender"),
+          "plugins.list": inventory([calendarPlugin]),
           "plugins.catalog.get": {
             plugin: {
               id: card.id,
@@ -670,7 +688,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
       await writeFile(artifacts + "/" + name + "-bounds.json", JSON.stringify(bounds));
     };
     try {
-      await page.goto(server.baseUrl + "chat");
+      await page.goto(controlUiSessionUrl(server.baseUrl, sessionKey));
       for (let attempt = 0; attempt < 3; attempt++) {
         const before = (await gateway.getRequests("wizard.next")).length;
         await surface
@@ -751,16 +769,40 @@ describeControlUiE2e("Chat plugin installation status", () => {
             .toBe("Connection expired");
           await capture("connection-expired");
         } else {
+          await page.evaluate(
+            (destination) => {
+              history.pushState(null, "", destination);
+              dispatchEvent(new PopStateEvent("popstate"));
+            },
+            controlUiSessionUrl(server.baseUrl, otherKey),
+          );
+          await page.getByText("Another conversation", { exact: true }).waitFor();
+          expect(
+            (await gateway.getRequests("wizard.cancel")).map((req) => req.params),
+          ).not.toContainEqual(expect.objectContaining(match));
           await gateway.setMethodResponse("plugins.inspect", inspection("authorized"));
           await gateway.resolveDeferred("wizard.next", { done: true, status: "done" }, { match });
-          await surface.getByRole("button", { name: "Manage", exact: true }).waitFor();
+          await page.goBack();
+          const settings = surface.getByRole("button", { name: "Settings", exact: true });
+          await settings.waitFor();
           await expect
             .poll(() => surface.locator(".chat-clawhub-card__status").textContent())
-            .toBe("Connected");
+            .toBe("Signed in");
           await capture("connection-recovered");
+          await settings.click();
+          await page.waitForURL("**/settings/plugins/calendar-plus?view=settings");
         }
       }
-      expect(await gateway.getRequests("mcp.authLogin")).toHaveLength(3);
+      const logins = await gateway.getRequests("mcp.authLogin");
+      expect(logins).toHaveLength(3);
+      for (const { params } of logins) {
+        expect(params).toEqual({
+          serverName: "calendar",
+          sessionId: expect.any(String),
+          agentId: "research",
+          sessionKey,
+        });
+      }
       expect(await gateway.getRequests("wizard.cancel")).not.toHaveLength(0);
     } finally {
       await context.close();
