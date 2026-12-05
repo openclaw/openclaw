@@ -309,23 +309,25 @@ export function registerModelCapabilityCommands(capability: Command): void {
                     });
                     const text = collectTextContentBlocks(result.content).join("").trim();
                     const detail = result.errorMessage?.trim();
-                    let quotaHint: string | undefined;
+                    const ending = detail && /[.!?]$/u.test(detail) ? "" : ".";
+                    let target = `for provider "${prepared.selection.provider}" model "${prepared.selection.modelId}"${detail ? `: ${detail}` : ""}${ending}`;
                     if (result.stopReason === "error") {
                       const { classifyAssistantFailoverReason } =
                         await import("../../agents/embedded-agent-helpers/assistant-message-failures.js");
-                      // Diagnose this response without discovering a provider or retrying the request.
+                      const { getModelProviderRuntimePluginHandle } =
+                        await import("../../plugins/provider-hook-runtime.js");
                       const reason = classifyAssistantFailoverReason(result, {
-                        providerOwner: null,
+                        provider: prepared.model.provider,
+                        providerOwner:
+                          getModelProviderRuntimePluginHandle(prepared.model)?.plugin ?? null,
                       });
                       if (reason === "billing") {
-                        quotaHint =
-                          "Check the provider's billing and available quota before retrying.";
+                        target +=
+                          " Check the provider's billing and available quota before retrying.";
                       } else if (reason === "rate_limit") {
-                        quotaHint = "Retry after the provider's rate limit resets.";
+                        target += " Retry after the provider's rate limit resets.";
                       }
                     }
-                    const detailEnding = quotaHint && detail && /[.!?]$/u.test(detail) ? "" : ".";
-                    const target = `for provider "${prepared.selection.provider}" model "${prepared.selection.modelId}"${detail ? `: ${detail}` : ""}${detailEnding}${quotaHint ? ` ${quotaHint}` : ""}`;
                     if (!text) {
                       // Keep AI runtime imports out of command registration and help loading.
                       const {
