@@ -642,7 +642,7 @@ it("reports a skipped run that could not complete as failed", async () => {
   ui.errorText = (error) => String(error).replace("synthetic-private-detail", "[redacted]");
   ui.s.scribe = "claim-consolidation";
   const view = await render();
-  expect(view.textContent).toContain("1 of 1 recent run failed");
+  expect(view.textContent).toContain("Recent runs: 1 of 1 failed");
   const details = view.querySelector<HTMLDetailsElement>(".scribe-run details")!;
   expect(details.open).toBe(false);
   expect(details.querySelector("summary")?.textContent).toBe("Show details");

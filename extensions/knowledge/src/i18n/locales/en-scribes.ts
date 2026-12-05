@@ -62,7 +62,7 @@ export default {
     needsWrite: "Starting a scribe needs write access to this Gateway.",
     connectPluginFirst: "Connect the {plugin} plugin first.",
     runs: {
-      failedOne: "{count} of {total} recent run failed",
+      failedOne: "Recent runs: {count} of {total} failed",
       failed: "{count} of {total} recent runs failed",
       skippedOne: "{count} of {total} recent run skipped",
       skipped: "{count} of {total} recent runs skipped",
