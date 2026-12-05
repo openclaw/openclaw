@@ -20,6 +20,14 @@ describe("OpenClaw ID display errors", () => {
     expect(result.detail).toBe("internal diagnostic");
   });
 
+  it("points a device-list refusal to a browser approved for this Claw", () => {
+    const diagnostic = "only an owner device of this claw sees people";
+    expect(openClawIdUiError(refusal("not_owner", diagnostic), "devices")).toEqual({
+      message: "Use a browser that’s approved to manage access to this Claw.",
+      detail: diagnostic,
+    });
+  });
+
   it("explains how to sign in again after a refused link code or approval read", () => {
     const message =
       "OpenClaw can’t use your OpenClaw ID sign-in. In the account menu, sign out if that option is available, then sign in again.";
