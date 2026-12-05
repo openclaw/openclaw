@@ -61,6 +61,22 @@ function checkpoint(scan: Awaited<ReturnType<typeof scanSessionIngestionSource>>
 }
 
 describe("session ingestion", () => {
+  it("counts repeated quotations of a 10,000-segment message in one streaming pass", async () => {
+    const { archiveFile, scan } = await createArchive();
+    const chunk = Array.from({ length: 200 }, () => "lamp")
+      .join(" ")
+      .slice(0, 799);
+    // About 8,000,000 characters in one source line; the exporter wraps it into 10,000 segments.
+    const text = Array.from({ length: 10_000 }, () => chunk).join(" ");
+    await fs.writeFile(archiveFile, `${JSON.stringify(messageRecord("message-1", text))}\n`);
+    const { candidates } = await scan();
+    expect(candidates).toHaveLength(10_000);
+    // Each identical segment owns the next occurrence of the same corpus quotation.
+    expect(candidates.every((candidate, index) => (candidate.renderedRepeat ?? 0) === index)).toBe(
+      true,
+    );
+  });
+
   it("excludes unknown sessions from memory ingestion", () => {
     expect(corpusSource({ sessionKind: "unknown", transcriptSource: "sqlite" })).toBeNull();
   });

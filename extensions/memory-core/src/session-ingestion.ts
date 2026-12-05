@@ -82,6 +82,11 @@ export type SessionIngestionCandidate = SessionIngestionMessage & {
   /** Released hashes for this physical source and its canonical counterpart, physical first. */
   released: { hashes: readonly [string, string?]; timestampMs: number; sqliteScope?: string };
   alreadySeen?: true;
+  /**
+   * Earlier wrapped segments of the same source line that render identically. Their
+   * corpus occurrences come first, so this segment can only own a later one.
+   */
+  renderedRepeat?: number;
   hash: string;
   lineNumber: number;
   scope: string;
@@ -459,6 +464,10 @@ async function scanSessionEntryLines(
     seen: Set<string>;
     sourceLine: number;
     segment: number;
+    /** First segment of the current source line, counted once the line turns out to wrap. */
+    firstSegment?: string;
+    /** Digests of the wrapped line's final corpus quotations, with their counts so far. */
+    lineQuotes?: Map<string, number>;
     legacyMatch?: { firstLine: number; count: number };
     candidates: SessionIngestionCandidate[];
     progressBlockIndex?: number;
@@ -481,15 +490,30 @@ async function scanSessionEntryLines(
     const lineNumber = page.lineMap[offset] ?? index + 1;
     state.segment = lineNumber === state.sourceLine ? state.segment + 1 : 0;
     state.sourceLine = lineNumber;
-    if (index < startIndex) {
+    if (params.maxCandidates !== undefined && state.candidates.length >= params.maxCandidates) {
       return;
     }
-    if (params.maxCandidates !== undefined && state.candidates.length >= params.maxCandidates) {
+    const chunk = page.lines[offset] ?? "";
+    // Identical segments of one wrapped line render the same corpus quotation; each owns the
+    // next occurrence. Count digests in one pass; unwrapped lines keep only a reference.
+    let renderedRepeat = 0;
+    if (state.segment === 0) {
+      state.firstSegment = chunk;
+      state.lineQuotes = undefined;
+    } else {
+      const quotes = (state.lineQuotes ??= new Map());
+      if (state.firstSegment !== undefined) {
+        countLineQuote(quotes, quoteDigest(params.source, lineNumber, state.firstSegment));
+        state.firstSegment = undefined;
+      }
+      renderedRepeat = countLineQuote(quotes, quoteDigest(params.source, lineNumber, chunk));
+    }
+    if (index < startIndex) {
       return;
     }
     // Lines arrive in order; candidates stop at the first line after the cap.
     state.scannedEndIndex = index + 1;
-    const snippet = normalizeSessionCorpusSnippet(page.lines[offset] ?? "");
+    const snippet = normalizeSessionCorpusSnippet(chunk);
     if (snippet.length < SESSION_INGESTION_MIN_SNIPPET_CHARS) {
       return;
     }
@@ -543,6 +567,7 @@ async function scanSessionEntryLines(
     state.candidates.push({
       contentIndex: index,
       ...(alreadySeen ? { alreadySeen: true } : {}),
+      ...(renderedRepeat > 0 ? { renderedRepeat } : {}),
       released: {
         hashes: legacyHash
           ? params.source.buildOptions.agentId
@@ -587,6 +612,23 @@ async function scanSessionEntryLines(
   // A checkpoint beyond the export's end scanned nothing and clamps to its line count.
   state.scannedEndIndex = Math.min(state.scannedEndIndex, summary.lineCount);
   return { summary, entryIdsHash: ids.digest("hex"), previousEntryIdsHash, ...state };
+}
+
+/** Digest of the exact corpus line a segment renders to, after citation truncation. */
+function quoteDigest(source: SessionIngestionSource, lineNumber: number, chunk: string) {
+  const rendered = renderSessionCorpusLine(
+    `${source.agentId}/${source.sessionPath}`,
+    lineNumber,
+    normalizeSessionCorpusSnippet(chunk),
+  );
+  return createHash("sha256").update(rendered).digest("base64url");
+}
+
+/** Records one more occurrence and returns how many came before it. */
+function countLineQuote(quotes: Map<string, number>, digest: string) {
+  const earlier = quotes.get(digest) ?? 0;
+  quotes.set(digest, earlier + 1);
+  return earlier;
 }
 
 export function renderSessionCorpusLine(source: string, line: number, snippet: string): string {

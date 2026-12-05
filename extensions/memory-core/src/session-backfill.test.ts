@@ -24,6 +24,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { runMemorySessionBackfillCli } from "./cli-session-backfill.js";
 import { writeBackfillDiaryEntries } from "./dreaming-dreams-file.js";
 import { writeSessionIngestionState } from "./dreaming-ingestion-state.js";
+import { ingestDreamingPhaseSignals } from "./dreaming-phases.js";
 import {
   clearMemoryCoreWorkspaceNamespace,
   SESSION_BACKFILL_REWIND_NAMESPACE,
@@ -663,6 +664,149 @@ describe("runSessionBackfill", () => {
     const afterReapply = await readShortTermRecallEntries({ workspaceDir });
     expect(reapplied.candidateCount).toBe(3);
     expect(hashStagedContent(afterReapply)).toBe(firstContentHash);
+  });
+
+  it.each([
+    ["the first rollback, before any rewind baseline", "first"],
+    ["a workspace whose earlier applies left no journal", "unjournaled"],
+    ["a journaled rollback", "baseline"],
+  ] as const)("re-applies after %s without duplicating corpus lines", async (_label, mode) => {
+    const workspaceDir = await createIsolatedWorkspace(`rollback-corpus-${mode}-`);
+    await seedOwner(
+      "old",
+      "Keep offline router backups for twelve months.",
+      "2026-10-05T12:00:00.000Z",
+    );
+    if (mode === "baseline") {
+      await markSessionBackfillRewindBaseline({ workspaceDir, agentId: "main" });
+    }
+    const applied = await runBackfill(workspaceDir, { apply: true });
+    expect(applied.stagedEntries).toBe(1);
+    // Live Dreaming then imports a newer chat on its own; it leaves no backfill receipt.
+    await seedOwner(
+      "swept",
+      "Review the router backup report tomorrow.",
+      "2026-12-04T12:00:00.000Z",
+    );
+    await ingestDreamingPhaseSignals({
+      workspaceDir,
+      nowMs: Date.parse("2026-12-04T18:00:00.000Z"),
+      cfg: { agents: { defaults: { workspace: workspaceDir, userTimezone: "UTC" } } },
+      config: { enabled: true, lookbackDays: 7, limit: 20, timezone: "UTC" },
+    } as unknown as Parameters<typeof ingestDreamingPhaseSignals>[0]);
+    const corpusDir = path.join(workspaceDir, "memory", ".dreams", "session-corpus");
+    const readCorpus = async () =>
+      Object.fromEntries(
+        await Promise.all(
+          (await fs.readdir(corpusDir))
+            .toSorted()
+            .map(async (file) => [file, await fs.readFile(path.join(corpusDir, file), "utf-8")]),
+        ),
+      );
+    const corpus = await readCorpus();
+    expect(Object.keys(corpus)).toEqual(["2026-10-05.txt", "2026-12-04.txt"]);
+    if (mode === "unjournaled") {
+      await clearMemoryCoreWorkspaceNamespace({
+        namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
+        workspaceDir,
+      });
+    }
+
+    const rollback = await runBackfill(workspaceDir, { rollback: true });
+    expect(rollback.rollback).toEqual({ removedDiaryEntries: 1, removedStagedEntries: 1 });
+    // Only backfill's own import reopens; the message Dreaming imported stays imported.
+    const preview = await runBackfill(workspaceDir);
+    expect(preview.days.map((day) => day.day)).toEqual(["2026-10-05"]);
+    const reapplied = await runBackfill(workspaceDir, { apply: true });
+    expect(reapplied.stagedEntries).toBe(1);
+    expect((await runBackfill(workspaceDir, { apply: true })).candidateCount).toBe(0);
+
+    expect(await readCorpus()).toEqual(corpus);
+    const staged = (await readShortTermRecallEntries({ workspaceDir })).map(
+      (entry) => `${entry.path}:${entry.startLine}`,
+    );
+    expect(staged.toSorted()).toEqual([
+      "memory/.dreams/session-corpus/2026-10-05.txt:1",
+      "memory/.dreams/session-corpus/2026-12-04.txt:1",
+    ]);
+  });
+
+  async function seedWrappedAfterDreaming(sessionId: string, earlier: number, segments: string[]) {
+    const workspaceDir = await createIsolatedWorkspace("wrapped-segment-");
+    await seedCanonicalTranscript(sessionId, [
+      ...Array.from({ length: earlier }, (_, index) =>
+        ownerMessage(`Router note number ${index + 1} for the uplink.`, "2026-12-04T10:00:00.000Z"),
+      ),
+      // One source line the exporter wraps into these 800-character segments.
+      ownerMessage(segments.join(" "), "2026-12-04T11:00:00.000Z"),
+    ]);
+    await ingestDreamingPhaseSignals({
+      workspaceDir,
+      nowMs: Date.parse("2026-12-04T18:00:00.000Z"),
+      cfg: { agents: { defaults: { workspace: workspaceDir, userTimezone: "UTC" } } },
+      config: { enabled: true, lookbackDays: 7, limit: 20, timezone: "UTC" },
+    } as unknown as Parameters<typeof ingestDreamingPhaseSignals>[0]);
+    const corpusPath = path.join(
+      workspaceDir,
+      "memory",
+      ".dreams",
+      "session-corpus",
+      "2026-12-04.txt",
+    );
+    const segmentLines = async () =>
+      (await fs.readFile(corpusPath, "utf-8")).split("\n").filter((line) => line.includes("lamp"));
+    return { workspaceDir, segmentLines };
+  }
+
+  const lampText = (lead: string) =>
+    `${lead} ${Array.from({ length: 200 }, () => "lamp").join(" ")}`.slice(0, 799);
+
+  it.each([
+    ["identical segments", "wrapped", lampText("lamp"), lampText("lamp")],
+    [
+      // A long citation truncates the quotation before the segments differ.
+      "segments that differ only past the citation truncation",
+      `wrapped-${"c".repeat(52)}`,
+      `${lampText("lamp").slice(0, 260)} alpha ${lampText("lamp")}`.slice(0, 799),
+      `${lampText("lamp").slice(0, 260)} omega ${lampText("lamp")}`.slice(0, 799),
+    ],
+  ])(
+    "appends a wrapped segment Dreaming left pending when the corpus already quotes %s",
+    async (_label, sessionId, first, second) => {
+      const { workspaceDir, segmentLines } = await seedWrappedAfterDreaming(sessionId, 79, [
+        first,
+        second,
+      ]);
+      // The sweep's 80-candidate cap imports the first segment and leaves the second pending.
+      const [imported] = await segmentLines();
+      expect(await segmentLines()).toHaveLength(1);
+
+      const applied = await runBackfill(workspaceDir, { apply: true });
+      expect(applied.candidateCount).toBe(1);
+      // Both segments render the same corpus quotation, and each keeps its own line.
+      expect(await segmentLines()).toEqual([imported, imported]);
+      expect((await runBackfill(workspaceDir, { apply: true })).candidateCount).toBe(0);
+
+      // After a rollback reset, each segment reuses its own occurrence.
+      await runBackfill(workspaceDir, { rollback: true });
+      await runBackfill(workspaceDir, { apply: true });
+      expect(await segmentLines()).toHaveLength(2);
+    },
+  );
+
+  it("imports every segment of a very long message once, in one streaming pass", async () => {
+    const segments = Array.from({ length: 400 }, () => lampText("lamp"));
+    const { workspaceDir, segmentLines } = await seedWrappedAfterDreaming(
+      "long-wrapped",
+      0,
+      segments,
+    );
+    expect(await segmentLines()).toHaveLength(80);
+
+    await runBackfill(workspaceDir, { apply: true });
+    expect(await segmentLines()).toHaveLength(400);
+    expect((await runBackfill(workspaceDir, { apply: true })).candidateCount).toBe(0);
+    expect(await segmentLines()).toHaveLength(400);
   });
 
   it("resets agent ingestion state when legacy staged entries have no rewind journal", async () => {
