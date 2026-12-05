@@ -194,6 +194,8 @@ export type ChatQueueItem = {
   replyToId?: string;
   localCommandArgs?: string;
   localCommandName?: string;
+  /** Text came from an agent-authored widget prompt; commands are never interpreted. */
+  widgetPrompt?: true;
   pendingRunId?: string;
   sendAttempts?: number;
   sendError?: string;

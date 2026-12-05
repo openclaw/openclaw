@@ -197,6 +197,7 @@ export async function continueSessionQueuedInputs(
                 ...(message["__openclaw"]?.suppressCommandInterpretation === true
                   ? { suppressCommandInterpretation: true }
                   : {}),
+                ...(message["__openclaw"]?.widgetPrompt === true ? { widgetPrompt: true } : {}),
                 queueMode: "followup",
               },
               {
