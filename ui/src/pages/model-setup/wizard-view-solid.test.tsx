@@ -240,7 +240,7 @@ it("shows device-code expiry only near the end and retires an expired code", asy
   flush();
   expect(container.querySelector("code")).toBeNull();
   expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-    "This code expired. No account was added.",
+    "The sign-in timer ended. If you haven’t approved access, select Cancel sign-in and start again.",
   );
   expect(container.querySelector(".wizard-sign-in__ring")).toBeNull();
 });

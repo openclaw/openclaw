@@ -165,7 +165,7 @@ const enModelSetup = {
       stillWaiting:
         "OpenClaw is still waiting for sign-in to finish. If you haven’t approved access, select Try again to reopen the sign-in page.",
       deviceCodeExpired:
-        "This code expired. No account was added. Close this window and sign in again.",
+        "The sign-in timer ended. If you haven’t approved access, select Cancel sign-in and start again.",
       cancelSignIn: "Cancel sign-in",
       deviceCodeWarning:
         "Continue only if you started this sign-in. If someone sent you this code, cancel.",
