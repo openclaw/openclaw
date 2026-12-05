@@ -437,7 +437,8 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
         directory = candidate;
       }
       const canonical = fs.realpathSync.native(directory);
-      token = acquireSqliteStagingToken(canonical, "create");
+      // This private root has one token owner. Keep its lock through retirement.
+      token = acquireSqliteStagingToken(canonical, "create", { exclusiveCreate: true });
       const captures = path.join(canonical, kind);
       fs.mkdirSync(captures, { mode: 0o700 });
       const capture = mkdtempPluginCaptureSync(path.join(captures, prefix));
