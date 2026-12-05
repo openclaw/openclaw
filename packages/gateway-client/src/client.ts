@@ -236,15 +236,17 @@ export class GatewayClient {
       typeof opts.requestTimeoutMs === "number" && Number.isFinite(opts.requestTimeoutMs)
         ? opts.requestTimeoutMs
         : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
+    const handshakeTimeoutOptions = {
+      env: this.opts.env,
+      configuredTimeoutMs: this.opts.preauthHandshakeTimeoutMs,
+    };
+    const handshakeTimeoutMs = resolvePreauthHandshakeTimeoutMs(handshakeTimeoutOptions);
     const connectChallengeTimeoutMs = resolveConnectChallengeTimeoutMs(
       this.opts.connectChallengeTimeoutMs,
-      {
-        env: this.opts.env,
-        configuredTimeoutMs: this.opts.preauthHandshakeTimeoutMs,
-      },
+      handshakeTimeoutOptions,
     );
     this.protocol = new GatewayProtocolClient<AssembledConnect>({
-      createSocket: (handlers) => this.createSocket(handlers),
+      createSocket: (handlers) => this.createSocket(handlers, handshakeTimeoutMs),
       createRequestId: randomUUID,
       createRequestError: (error) => new GatewayClientRequestError(error),
       createRequestTimeoutError: (method, timeoutMs, requestSent) =>
@@ -584,6 +586,7 @@ export class GatewayClient {
           `gateway connect challenge timeout (waited ${elapsedMs}ms, limit ${connectChallengeTimeoutMs}ms)`,
       },
       reconnect: { initialMs: 1_000, multiplier: 2, maxMs: 30_000 },
+      connectTimeoutMs: handshakeTimeoutMs,
       requestTimeoutMs: this.requestTimeoutMs,
       shouldRetrySocketFactoryError: (error) =>
         !(error instanceof GatewayWebSocketTransportConfigurationError) &&
@@ -638,7 +641,10 @@ export class GatewayClient {
     this.protocol.start();
   }
 
-  private createSocket(handlers: GatewayProtocolSocketHandlers): GatewayProtocolSocket {
+  private createSocket(
+    handlers: GatewayProtocolSocketHandlers,
+    handshakeTimeoutMs: number,
+  ): GatewayProtocolSocket {
     const url = this.opts.url ?? DEFAULT_GATEWAY_CLIENT_URL;
     const configuredEdgeAuthHeaders = this.opts.edgeAuthHeaders;
     const edgeAuthHeaders =
@@ -652,10 +658,6 @@ export class GatewayClient {
     }
     // Block plaintext before device-token lookup. Credentials may be loaded from
     // host storage later in sendConnect(), and chat payloads are sensitive too.
-    const handshakeTimeoutMs = resolvePreauthHandshakeTimeoutMs({
-      env: this.opts.env,
-      configuredTimeoutMs: this.opts.preauthHandshakeTimeoutMs,
-    });
     const transport = resolveGatewayWebSocketTransport({
       url,
       tlsFingerprint: this.opts.tlsFingerprint,
