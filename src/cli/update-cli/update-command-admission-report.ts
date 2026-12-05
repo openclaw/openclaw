@@ -43,7 +43,10 @@ import {
   writeControlPlaneUpdateRestartSentinelBestEffort,
 } from "./update-command-result.js";
 import { completeUpdateCommandRun, type prepareUpdateCommand } from "./update-command-run.js";
-import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
+import {
+  resolveServiceRefreshEnv,
+  withOwnedManagedUpdateEnv,
+} from "./update-command-service-env.js";
 import { GatewayServiceUpdateOwnershipError } from "./update-command-service-plan.js";
 
 type Run = NonNullable<UpdateCommandOptions["run"]>;
@@ -96,6 +99,7 @@ export async function tryRunReleaseUpdateCommand(
 ): Promise<boolean> {
   // Release readers use process.env; retain admission's service selectors
   // through routing and execution so they cannot touch the caller's profile.
+  const operatorEnv = resolveServiceRefreshEnv(process.env);
   return await withOwnedManagedUpdateEnv(env, async () => {
     const channelConfig = opts.dryRun ? undefined : await readUpdateChannelConfig(false);
     const switchesToGit =
@@ -144,6 +148,7 @@ export async function tryRunReleaseUpdateCommand(
       json: Boolean(opts.json),
       restart: prepared.shouldRestart,
       runningRoot: prepared.discoveredRoot,
+      operatorEnv,
       channel: prepared.requestedChannel ?? undefined,
       storedChannel: channelConfig?.storedChannel ?? undefined,
       sha: opts.sha,
