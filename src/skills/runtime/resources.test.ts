@@ -8,6 +8,7 @@ import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import { loggingState } from "../../logging/state.js";
 import { escapeSkillXml, formatSkillsCompactForPrompt } from "../loading/skill-contract.js";
+import { loadSkillRootRecords } from "../loading/skill-root-loader.js";
 import { loadWorkspaceSkills } from "../loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../loading/workspace-skill-prompt.js";
 import {
@@ -405,6 +406,71 @@ it
       : fs.symlink(target, alias));
     await expect(prepare(await loadSnapshot())).rejects.toMatchObject(
       invalidBundle(/skill="linked".*root=.*linked/s),
+    );
+  },
+);
+
+it.runIf(process.platform !== "win32").each([
+  ["bundled", "openclaw-bundled"],
+  ["custodian", "openclaw-custodian"],
+  ["bundled-plugin", "openclaw-extra"],
+] as const)(
+  "delivers hardlinked %s skill resources with exact bytes and permissions",
+  async (kind, source) => {
+    const packageDir = await fs.realpath(temps.make("skill-package-"));
+    const directory = path.join(packageDir, "skills", "shipped");
+    await fs.mkdir(path.join(directory, "scripts"), { recursive: true });
+    const script = "#!/bin/sh\nprintf ready\\n\n";
+    await fs.writeFile(path.join(packageDir, "instructions.md"), markdown);
+    await fs.writeFile(path.join(packageDir, "check.sh"), script, { mode: 0o700 });
+    await fs.link(path.join(packageDir, "instructions.md"), path.join(directory, "SKILL.md"));
+    await fs.link(path.join(packageDir, "check.sh"), path.join(directory, "scripts/check.sh"));
+    let baseDir = directory;
+    if (kind === "bundled-plugin") {
+      vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", packageDir);
+      baseDir = path.join(workspace, "plugin-skills", "shipped");
+      await fs.mkdir(path.dirname(baseDir), { recursive: true });
+      await fs.symlink(directory, baseDir);
+    }
+    // Bundled-plugin discovery supplies its trusted-origin hardlink decision.
+    const entries = loadSkillRootRecords({
+      dir: baseDir,
+      source,
+      ...(kind === "bundled-plugin" ? { rejectHardlinks: false } : {}),
+    });
+    expect(entries).toHaveLength(1);
+    const snapshot = await buildSkillSnapshot(workspace, { entries });
+    const delivery = await prepare(snapshot);
+    const worker = await materialize(delivery!);
+    const skill = worker.snapshot.resolvedSkills[0]!;
+    await expectFile(skill.baseDir, "SKILL.md", markdown, 0o400);
+    await expectFile(skill.baseDir, "scripts/check.sh", script, 0o500);
+    expect((await fs.stat(skill.filePath)).nlink).toBe(1);
+  },
+);
+
+it.runIf(process.platform !== "win32").each(["root", "file"] as const)(
+  "rejects a bundled-plugin %s symlink escaping its trusted tree",
+  async (kind) => {
+    const directory = await writeSkill("linked");
+    const packageDir = temps.make("skill-package-");
+    vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", packageDir);
+    const entries = loadWorkspaceSkills(workspace, { workspaceOnly: true });
+    const skill = entries[0]!.skill;
+    skill.source = "openclaw-extra";
+    if (kind === "root") {
+      const alias = path.join(packageDir, "linked");
+      await fs.symlink(directory, alias);
+      skill.baseDir = alias;
+      skill.filePath = path.join(alias, "SKILL.md");
+      await fs.link(skill.filePath, path.join(workspace, "cached.md"));
+    } else {
+      vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", directory);
+      await fs.writeFile(path.join(workspace, "outside.txt"), "outside");
+      await fs.symlink(path.join(workspace, "outside.txt"), path.join(directory, "alias.txt"));
+    }
+    await expect(prepare(await buildSkillSnapshot(workspace, { entries }))).rejects.toMatchObject(
+      invalidBundle(kind === "root" ? /skill="linked".*hardlink/s : /skill="linked".*alias.txt/s),
     );
   },
 );
