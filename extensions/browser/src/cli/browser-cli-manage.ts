@@ -523,6 +523,20 @@ export function registerBrowserManageCommands(
     });
 
   browser
+    .command("handoff")
+    .description("Associate one Gateway-managed tab with an explicit chat session")
+    .argument("<targetId>", BROWSER_TAB_REFERENCE_HELP)
+    .requiredOption("--session <key>", "Full destination session key (agent:<id>:<session>)")
+    .action(async (targetId: string, opts: { session: string }, cmd) => {
+      await runManagementRequest<{ targetId: string; sessionKey: string }>(cmd, {
+        path: "/tabs/handoff",
+        body: { targetId, sessionKey: opts.session },
+        successMessage: (receipt) =>
+          `associated tab ${receipt.targetId} with ${receipt.sessionKey}`,
+      });
+    });
+
+  browser
     .command("focus")
     .description("Focus a tab by tab reference")
     .argument("<targetId>", BROWSER_TAB_REFERENCE_HELP)

@@ -1,0 +1,61 @@
+import { z } from "zod";
+import { getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
+import { isOperatorOnlyBrowserPageUrl } from "../browser/cdp-target-filter.js";
+import { normalizeBrowserTabsResult } from "../browser/client.js";
+import { resolveBrowserSessionKey } from "../browser/session-tab-identity.js";
+import * as registry from "../browser/session-tab-registry.js";
+import { resolveBrowserTabOrThrow } from "../browser/target-id.js";
+
+const browserSessionKeySchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(512)
+  .refine(
+    (value) => Boolean(resolveBrowserSessionKey(value)),
+    "Browser tab scope requires an agent-qualified session key",
+  );
+export const handoffSchema = z.object({
+  targetId: z.string().trim().min(1),
+  sessionKey: browserSessionKeySchema,
+});
+
+export async function handoffBrowserTab(params: {
+  targetId: string;
+  sessionKey: string;
+  listing: unknown;
+  profile?: string;
+  defaultProfile?: string;
+  assertCurrent: () => void;
+}) {
+  const tab = resolveBrowserTabOrThrow(
+    params.targetId,
+    normalizeBrowserTabsResult(params.listing).tabs,
+  );
+  if (
+    !params.profile ||
+    params.profile !== params.defaultProfile ||
+    tab.urlUnavailableReason ||
+    isOperatorOnlyBrowserPageUrl(tab.url)
+  ) {
+    throw new Error("Tab handoff requires a regular tab on the default Gateway profile");
+  }
+  const profile = params.profile;
+  const runtime = getOptionalBrowserStateRuntime() ?? undefined;
+  const assertCurrent = () => {
+    params.assertCurrent();
+    for (const dashboard of runtime?.sessionDashboards?.values() ?? []) {
+      if (dashboard.mayOwnTarget(profile, tab.targetId)) {
+        throw new Error("Isolated dashboard tabs are not eligible for handoff");
+      }
+    }
+  };
+  await registry.handoffManagedSessionBrowserTab({
+    sessionKey: params.sessionKey,
+    targetId: tab.targetId,
+    profile: params.profile,
+    aliases: [tab.tabId, tab.label].filter((alias): alias is string => Boolean(alias)),
+    authority: { runtime, assertCurrent },
+  });
+  return { targetId: tab.targetId, sessionKey: params.sessionKey };
+}

@@ -37,6 +37,7 @@ export type SessionBrowserDashboard = {
   session: SessionBrowserAuthority["target"];
   paused: boolean;
   page?: PlaywrightOwnedPage;
+  mayOwnTarget: (profile: string, targetId: string) => boolean;
   signal: AbortSignal;
   assertCurrent: () => void;
   assertDefinitionCurrent: () => Promise<void>;

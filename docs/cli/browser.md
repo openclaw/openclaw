@@ -300,6 +300,19 @@ metadata is unavailable. Do not pass it to OpenClaw browser commands; keep using
 
 Raw target ids are volatile diagnostic handles, not durable agent memory. Chromium can replace the underlying raw target during a navigation or form submit. OpenClaw then keeps the stable `tabId` or label attached to the replacement tab, when it can prove the match. Prefer `suggestedTargetId`.
 
+To explicitly associate an existing Gateway-managed tab with one chat, use its
+tab reference and the destination's full session key:
+
+```bash
+openclaw browser --browser-profile openclaw handoff t1 --session agent:main:my-chat
+```
+
+Handoff adds runtime session membership; it does not focus or move the tab,
+open a panel, or share the tab with other chats. Ordinary `open` and `focus`
+do not associate tabs. Handoff applies only to the default managed profile on the Gateway host and
+refuses tabs owned by another chat or a dashboard. New handoffs do not survive
+a Gateway restart. Other session tab lifecycle rules still apply.
+
 ## Snapshot / screenshot / actions
 
 Snapshot:

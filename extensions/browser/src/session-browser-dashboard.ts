@@ -104,6 +104,11 @@ async function createResource(
     definition,
     session: authority.target,
     paused: operation === "stop",
+    // Only an open operation can have a page whose target is not known yet.
+    mayOwnTarget: (profile, targetId) =>
+      definition.profile === profile &&
+      operation === "open" &&
+      (!resource.page || resource.page.targetId === targetId),
     signal: controller.signal,
     assertCurrent,
     assertDefinitionCurrent: async () => {
