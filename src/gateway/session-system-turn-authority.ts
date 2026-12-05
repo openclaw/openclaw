@@ -4,6 +4,7 @@ import { getSessionControllerEntryForOperation } from "../sessions/session-contr
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
+import { sessionHasNonPrincipalParticipants } from "./session-restart-requester-sharing.js";
 import {
   prepareSessionPrincipalRunAuthority,
   resolveSessionSystemTurnProfileId,
@@ -34,13 +35,31 @@ export function captureSessionRestartOperatorSource(
   }
 }
 
+/** Restart recovery without a saved requester; it never borrows a shared session's principal. */
+class RestartRequesterSourceUnavailableError extends Error {
+  constructor() {
+    super(
+      "Restart recovery has no saved requester for this shared session; send a new message to continue.",
+    );
+    this.name = "RestartRequesterSourceUnavailableError";
+  }
+}
+
 /** Captured restart requesters retain their source; unattributed inputs use the session principal. */
 export async function prepareSessionSystemTurnAuthority(
-  params: Omit<
+  rawParams: Omit<
     Parameters<typeof prepareSessionPrincipalRunAuthority>[0],
     "profileId" | "sessionPrincipal" | "recoveredOperatorAuthority"
-  > & { operatorSource?: QueuedOperatorRecoverySource },
+  > & {
+    operatorSource?: QueuedOperatorRecoverySource;
+    /**
+     * Restart recovery: without a saved requester, a session that anyone else has joined
+     * is refused instead of running with its principal's grants.
+     */
+    requireRequesterSourceWhenShared?: true;
+  },
 ) {
+  const { requireRequesterSourceWhenShared, ...params } = rawParams;
   const entry = await readSessionEntryReadOnlyInWorker(
     {
       agentId: params.agentId,
@@ -70,6 +89,9 @@ export async function prepareSessionSystemTurnAuthority(
     } finally {
       restored.release();
     }
+  }
+  if (requireRequesterSourceWhenShared && sessionHasNonPrincipalParticipants(entry)) {
+    throw new RestartRequesterSourceUnavailableError();
   }
   const profileId = resolveSessionSystemTurnProfileId(entry);
   return profileId

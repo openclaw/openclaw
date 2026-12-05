@@ -496,6 +496,7 @@ async function resumeRestartStore(
               sessionId: entry.sessionId,
               preserveRecordedSource: true,
               operatorSource: marker.operatorSource,
+              requireRequesterSourceWhenShared: true,
               assertCurrent: () => signal.throwIfAborted(),
             });
             admissionStage = "target";

@@ -232,7 +232,8 @@ async function recoverRequesterCompletionCustody(params: {
       let authority: { authority: AdmittedRunOperatorAuthority; release: () => void } | undefined;
       try {
         // Re-admit the spawning requester's saved source; the woken turn checks session access
-        // when it starts. Older rows use the session principal, else the System write baseline.
+        // when it starts. Older rows use the session principal, else the System write baseline,
+        // but only while nobody else has joined the session; a shared one stays pending.
         const source = child.requesterOperatorSource;
         authority = source
           ? await restoreGatewayQueuedOperatorRecovery({ agentId, source, context, assertCurrent })
@@ -243,6 +244,7 @@ async function recoverRequesterCompletionCustody(params: {
               storePath,
               sessionId: entry.sessionId,
               preserveRecordedSource: true,
+              requireRequesterSourceWhenShared: true,
               assertCurrent,
             });
         await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
