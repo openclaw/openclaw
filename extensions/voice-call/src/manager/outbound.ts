@@ -151,6 +151,7 @@ export async function initiateCall(
         ? { voicemailManagedByHost: true }
         : {}),
       ...(requesterSessionKey ? { requesterSessionKey } : {}),
+      ...(opts.sessionCreation ? { sessionCreation: opts.sessionCreation } : {}),
       ...(brief ? { brief } : {}),
       ...(brief?.maxDurationSeconds
         ? { maxDurationSeconds: Math.min(brief.maxDurationSeconds, ctx.config.maxDurationSeconds) }

@@ -977,6 +977,11 @@ The Gateway records the authenticated creator and their sandbox requirement
 together before a new session first runs, including chat, the OpenAI-compatible
 HTTP endpoints, Talk, recovery, forks, checkpoint branches, cron, outbound
 messages, and spawned children.
+Voice Call keeps the requirement of whoever placed a call (the `voicecall.initiate`
+or `voicecall.start` caller, or the session that used the `voice_call` tool) on
+the call and its callbacks. A required call's turns run in a session created with
+that requirement; a call routed to an existing session without it, or to a
+non-agent key such as `global`, does not start a turn.
 Delegated child work inherits a required parent's original creator and sandbox
 policy, even after role changes. Recovery and branching requested by another
 person use that person's own role rather than the source session's policy.
