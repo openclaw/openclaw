@@ -63,7 +63,7 @@ const enModelSetup = {
         "Use a local model service or set up a private GGUF model on the computer running OpenClaw.",
       ollamaButton: "Check & set up",
       providerNotReady:
-        "Couldn’t find a usable local model from {provider}. Review the setup result, then try again.",
+        "Couldn’t find a usable local model from {provider}. Close this dialog and choose Check again.",
     },
     manual: {
       title: "Connect with an API key or token",
