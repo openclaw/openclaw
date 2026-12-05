@@ -145,9 +145,9 @@ describe("bundled plugin postinstall", () => {
     });
     await copyPostinstallFixture(root);
     expect(runPostinstall(root).status).toBe(0);
-    const build = path.join(base, "releases/build");
-    await fs.mkdir(build, { recursive: true });
-    await fs.rename(root, path.join(build, "openclaw"));
+    const releaseDir = path.join(base, "releases/build");
+    await fs.mkdir(releaseDir, { recursive: true });
+    await fs.rename(root, path.join(releaseDir, "openclaw"));
     const result = spawnSync(
       process.execPath,
       [
@@ -155,7 +155,7 @@ describe("bundled plugin postinstall", () => {
         "-e",
         'import { value } from "./openclaw/dist/extensions/demo/setup-entry.js"; console.log(value);',
       ],
-      { cwd: build, encoding: "utf8" },
+      { cwd: releaseDir, encoding: "utf8" },
     );
     expect(result.stdout.trim(), result.stderr).toBe("42");
   });
