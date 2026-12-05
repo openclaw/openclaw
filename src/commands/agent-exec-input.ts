@@ -25,6 +25,7 @@ export type AgentExecCliOptions = {
   localModelLean?: boolean;
   authEnvOnly?: boolean;
   timeout?: string;
+  failOnToolError?: boolean;
   json?: boolean;
 };
 

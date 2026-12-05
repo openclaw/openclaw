@@ -136,6 +136,11 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/agent", "docs.openclaw.ai/cli/age
       "--timeout <seconds>",
       "Per-attempt deadline in seconds (default agents.defaults.timeoutSeconds, 48 hours; 0 disables it)",
     )
+    .option(
+      "--fail-on-tool-error",
+      "Exit 1 when the turn completes but a tool failure stayed unresolved",
+      false,
+    )
     .option("--json", "Emit the stable agent-exec JSON envelope", false)
     .addHelpText(
       "after",
