@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -16,7 +17,14 @@ import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
+import * as openclawRoot from "../infra/openclaw-root.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import {
+  CONTROL_PLANE_UPDATE_SENTINEL_META_ENV,
+  UPDATE_RUN_ID_ENV,
+} from "../infra/update-control-plane-sentinel.js";
+import { applyDevUpdateTargetEnv } from "../infra/update-dev-target.js";
+import { prepareManagedHandoffLeaseStore } from "../infra/update-managed-service-handoff-lease.js";
 import {
   getUpdateRunAsync,
   getUpdateRunStatusAsync,
@@ -196,7 +204,7 @@ describe("release preparation", () => {
       },
     );
 
-    it.each(["plain", "detached", "tracked", "ENOSPC"] as const)(
+    it.each(["plain", "lockfile", "detached", "tracked", "ENOSPC"] as const)(
       "publishes the first buildable worktree only for plain dev (%s)",
       async (mode) => {
         const { source, git, remote } = await repository(
@@ -215,10 +223,14 @@ describe("release preparation", () => {
         await git("commit", "-am", "buildable parent");
         const parent = (await git("rev-parse", "HEAD")).stdout.trim();
         const failure = mode === "ENOSPC" ? "ENOSPC: no space left on device, write" : "broken tip";
-        await fs.writeFile(
-          script,
-          recordBuild + `console.error(${JSON.stringify(failure)}); process.exit(42);`,
-        );
+        if (mode === "lockfile") {
+          await fs.writeFile(path.join(source, "pnpm-lock.yaml"), "stale fixture lockfile");
+        } else {
+          await fs.writeFile(
+            script,
+            recordBuild + `console.error(${JSON.stringify(failure)}); process.exit(42);`,
+          );
+        }
         await git("commit", "-am", "broken build with compatible Node");
         await git("push", remote, "HEAD:main");
         const tip = (await git("rev-parse", "HEAD")).stdout.trim();
@@ -237,7 +249,7 @@ describe("release preparation", () => {
         }
         const attempts = (await fs.readFile(builds, "utf8")).trim().split("\n");
         const trial = await readTrial();
-        if (mode !== "plain") {
+        if (mode === "detached" || mode === "tracked" || mode === "ENOSPC") {
           expect(attempts).toHaveLength(1);
           expect(attempts[0]).toContain(tip);
           expect(trial).toBeNull();
@@ -248,7 +260,10 @@ describe("release preparation", () => {
         const adminDir = (
           await exec("git", ["-C", release, "rev-parse", "--absolute-git-dir"])
         ).stdout.trim();
-        expect(attempts).toEqual([`${tip} ${adminDir}`, `${parent} ${adminDir}`]);
+        expect(attempts).toEqual([
+          ...(mode === "lockfile" ? [] : [`${tip} ${adminDir}`]),
+          `${parent} ${adminDir}`,
+        ]);
         expect((await getUpdateRunAsync(trial!.runId))?.target).toMatchObject({
           kind: "git",
           sha: parent,
@@ -288,9 +303,10 @@ describe("release preparation", () => {
         const switchOptions = { ...opts, fullIntegrityCheck: version === null };
         const prepared = await prepareUpdateCommand(switchOptions);
 
-        if (version) {
-          await fs.writeFile(path.join(source, "build.cjs"), "process.exit(130);");
-        }
+        await fs.writeFile(
+          path.join(source, "build.cjs"),
+          version ? "process.exit(130);" : "process.exit(42);",
+        );
         await git("commit", "--allow-empty", "-am", "captured upstream");
         await git("push", remote, "HEAD:main");
         const tip = (await git("rev-parse", "HEAD")).stdout.trim();
@@ -332,27 +348,54 @@ describe("release preparation", () => {
         ).toBe("");
         expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
         expect((await readUpdateChannelConfig(false)).storedChannel).not.toBe("dev");
+        const handoff = applyDevUpdateTargetEnv({}, prepared.devTarget!);
+        vi.stubEnv("OPENCLAW_UPDATE_DEV_TARGET_REF", handoff.OPENCLAW_UPDATE_DEV_TARGET_REF);
+        const runId = randomUUID();
+        const handoffId = randomUUID();
+        const meta = path.join(root, "handoff.json");
+        writeJsonFile(meta, { version: 1, meta: { runId, handoffId, root: pkg } });
+        vi.stubEnv(UPDATE_RUN_ID_ENV, runId);
+        vi.stubEnv(CONTROL_PLANE_UPDATE_SENTINEL_META_ENV, meta);
+        vi.stubEnv("OPENCLAW_UPDATE_RUN_HANDOFF", "1");
+        vi.spyOn(openclawRoot, "resolveOpenClawPackageRootSync").mockReturnValue(pkg);
+        const store = await prepareManagedHandoffLeaseStore();
+        const claim = store.acquire(await fs.realpath(pkg), handoffId, { kind: "update" });
+        if (claim.kind !== "acquired") {
+          throw new Error("Could not acquire the fixture's update lease");
+        }
+        const helper = await prepareUpdateCommand(switchOptions);
+        const foreign = store.bind(claim.lease, process.ppid);
+        if (!foreign) {
+          throw new Error("Could not bind the fixture's other executor");
+        }
+        await expect(tryRunReleaseUpdateCommand(switchOptions, helper)).rejects.toMatchObject({
+          reason: "invalid-dev-target",
+        });
+        expect(store.bind(foreign, process.pid)).not.toBeNull();
+        expect(await tryRunReleaseUpdateCommand(switchOptions, helper)).toBe(false);
+        const legacy = await updateGitRelease({
+          ...(await buildUpdateCommandRunner()),
+          gitRoot: checkout,
+          previousPackageRoot: pkg,
+          timeoutMs: 30_000,
+          startedAt: Date.now(),
+          opts: {
+            channel: "dev",
+            devTarget: helper.devTarget,
+            inspectGitTarget: async () => {},
+            beforeGitMutation: async () => {},
+            validateCandidate: async () => [],
+          },
+        });
+        expect(
+          legacy.steps
+            .filter(({ name }) => name === "preflight-build")
+            .map(({ exitCode }) => exitCode),
+        ).toEqual(version ? [130] : [42, 0]);
         if (version) {
-          const legacy = await updateGitRelease({
-            ...(await buildUpdateCommandRunner()),
-            gitRoot: checkout,
-            previousPackageRoot: pkg,
-            timeoutMs: 30_000,
-            startedAt: Date.now(),
-            opts: {
-              channel: "dev",
-              devTarget: prepared.devTarget,
-              inspectGitTarget: async () => {},
-              beforeGitMutation: async () => {},
-              validateCandidate: async () => [],
-            },
-          });
-          expect(
-            legacy.steps
-              .filter(({ name }) => name === "preflight-build")
-              .map(({ exitCode }) => exitCode),
-          ).toEqual([130]);
           expect(legacy.status).toBe("error");
+        } else {
+          expect(legacy).toMatchObject({ status: "ok", after: { sha } });
         }
       },
     );

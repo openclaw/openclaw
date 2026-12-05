@@ -2,13 +2,21 @@ import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readPackageVersion } from "../../infra/package-json.js";
-import { resolveManagedServiceUpdateFailureExitCode } from "../../infra/update-control-plane-sentinel.js";
-import { readDevUpdateTarget } from "../../infra/update-dev-target.js";
+import {
+  resolveManagedServiceUpdateFailureExitCode,
+  UPDATE_RUN_ID_ENV,
+} from "../../infra/update-control-plane-sentinel.js";
+import {
+  isFullGitObjectId,
+  readDevUpdateTarget,
+  resolveDevUpdateTargetRevision,
+} from "../../infra/update-dev-target.js";
 import {
   isMainPackageTarget,
   resolveGlobalInstallSpec,
   verifyPackageUpdateRecovery,
 } from "../../infra/update-global.js";
+import { isCurrentManagedServiceUpdateHandoffProcess } from "../../infra/update-managed-service-handoff-current.js";
 import { UpdateRunAdmissionBusyError } from "../../infra/update-run-admission.js";
 import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
 import { assertUpdateRecoveryAdmission } from "../../infra/update-run-recovery-admission.js";
@@ -131,6 +139,26 @@ export async function tryRunReleaseUpdateCommand(
     });
     await assertUpdateRecoveryAdmission();
     const devTarget = switching ? (prepared.devTarget ?? readDevUpdateTarget()) : undefined;
+    // The in-place executor already holds this installation's slot. Another release
+    // selection would refuse its own live lease before it could build the admitted target.
+    if (
+      devTarget &&
+      isFullGitObjectId(resolveDevUpdateTargetRevision(devTarget)) &&
+      (await isCurrentManagedServiceUpdateHandoffProcess({
+        root: prepared.discoveredRoot,
+        runId: opts.run?.runId ?? env[UPDATE_RUN_ID_ENV],
+        env,
+      }))
+    ) {
+      prepared.devTarget = devTarget;
+      return legacyRoute(owned);
+    }
+    if (devTarget?.mode === "detached" && devTarget.walk) {
+      throw new UpdatePreMutationError(
+        "invalid-dev-target",
+        "The managed update helper no longer owns this selection. Run the update again.",
+      );
+    }
     const refusal = opts.reapplyLocalOverrides
       ? "--reapply-local-overrides is not supported by prepared-release updates. Save your local dist edits, update without this flag, then reapply the overrides by hand. See https://docs.openclaw.ai/install/updating#local-packaged-code-overrides"
       : opts.fullIntegrityCheck

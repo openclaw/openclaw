@@ -11,7 +11,7 @@ const TRACKED_VALUE =
   "openclaw-dev-target:v1:eyJ1cHN0cmVhbVJlZiI6Im9yaWdpbi9tYWluIiwidXBzdHJlYW1TaGEiOiJmcm96ZW4tc2hhIn0";
 
 const INVALID_TARGET_MESSAGE =
-  "Invalid internal OPENCLAW_UPDATE_DEV_TARGET_REF contract; expected a plain Git ref or a supported tracked-target encoding.";
+  "Invalid internal OPENCLAW_UPDATE_DEV_TARGET_REF contract; expected a plain Git ref or a supported target encoding.";
 
 describe("dev update target environment", () => {
   it("preserves the legacy plain detached-ref contract", () => {
@@ -59,6 +59,34 @@ describe("dev update target environment", () => {
     expect(resolveDevUpdateTargetRevision({ mode: "detached", ref: "refs/tags/dev" })).toBe(
       "refs/tags/dev",
     );
+  });
+
+  it("retains the bounded candidate window, replay base and serving schemas across a handoff", () => {
+    const ref = "a".repeat(64);
+    const older = ["b".repeat(64), "c".repeat(64)];
+    const replayFrom = "d".repeat(64);
+    const servingSchemas = { state: 41, agent: 43 };
+    const target = { mode: "detached", ref, walk: { older, replayFrom, servingSchemas } } as const;
+    expect(withEnv(applyDevUpdateTargetEnv({}, target), readDevUpdateTarget)).toEqual(target);
+    for (const invalid of [
+      { ref: "main", older, servingSchemas },
+      { ref, older: ["origin/main"], servingSchemas },
+      { ref, older: [ref], servingSchemas },
+      {
+        ref,
+        older: Array.from({ length: 10 }, (_, i) => i.toString(16).padStart(64, "0")),
+        servingSchemas,
+      },
+      { ref, older, replayFrom: "old-main", servingSchemas },
+      { ref, older },
+      { ref, older, servingSchemas: { state: -1, agent: 43 } },
+      { ref, older, upstreamRef: "origin/main", servingSchemas },
+    ]) {
+      const value = `openclaw-dev-target:v2:${Buffer.from(JSON.stringify(invalid)).toString("base64url")}`;
+      withEnv({ OPENCLAW_UPDATE_DEV_TARGET_REF: value }, () => {
+        expect(readDevUpdateTarget).toThrow(INVALID_TARGET_MESSAGE);
+      });
+    }
   });
 
   it.each([

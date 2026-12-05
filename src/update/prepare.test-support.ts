@@ -132,6 +132,9 @@ if (args[0] === 'config' && args[1] === 'get') { console.log('undefined'); proce
 fs.appendFileSync('steps.txt', args.join(' ') + '\\n');
 if (args[0] === 'install') {
   if (args.join(' ') !== 'install --frozen-lockfile') process.exit(9);
+  if (fs.readFileSync('pnpm-lock.yaml', 'utf8') === 'stale fixture lockfile') {
+    console.error('ERR_PNPM_OUTDATED_LOCKFILE'); process.exit(1);
+  }
   process.exit(0);
 }
 const pkg = JSON.parse(fs.readFileSync('package.json'));

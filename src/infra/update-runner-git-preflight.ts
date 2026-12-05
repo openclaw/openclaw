@@ -7,6 +7,7 @@ import { hasErrnoCode } from "./errno.js";
 import { readPackageManagerSpec } from "./package-json.js";
 import { DEV_BRANCH } from "./update-channels.js";
 import {
+  DEV_UPDATE_CANDIDATE_LIMIT,
   resolveDevUpdateTargetRevision,
   type DevUpdateTarget,
   type DevUpdateWalk,
@@ -37,7 +38,6 @@ import {
 } from "./update-runner-git-commands.js";
 import { prepareGitCandidateNodeRuntime } from "./update-runner-git-node-preflight.js";
 import {
-  DEV_UPDATE_CANDIDATE_LIMIT,
   hasSameReplayConflictObjects,
   LOCAL_REPLAY_CONFLICT_REASON,
   replayLocalCommits,
@@ -279,11 +279,11 @@ async function testPreflightCandidate(
     if (failure) {
       if (
         (release || handedOffWalk) &&
-        (isInterruptedGitStep(failure) ||
+        (failure.exitCode === null ||
+          isInterruptedGitStep(failure) ||
           failure.killed ||
           failure.outputLimitExceeded ||
-          (failure.termination && failure.termination !== "exit") ||
-          !["preflight-build", "preflight-ui-build", "preflight-lint"].includes(failure.name))
+          (failure.termination && failure.termination !== "exit"))
       ) {
         return structuralFailure(failure);
       }
