@@ -650,6 +650,19 @@ describe("cron.runs session visibility", () => {
       { scheduled: true, humanOwned: true },
     ));
 
+  it("withholds a script that would run after the automation’s scratch is cleared", () =>
+    withCronHistory(async (fixture) => {
+      const { cron, jobId, query } = fixture;
+      await recordDiskCheckRuns(fixture);
+      await cron.update(jobId, { payload: { kind: "agentTurn", skipIfScratchEmpty: true } });
+      await expectNoOffer(query, jobId);
+      await cron.update(jobId, { payload: { kind: "agentTurn", skipIfScratchEmpty: false } });
+      expectReply(
+        await query({ id: jobId }),
+        expect.objectContaining({ scriptOffer: expect.any(Object) }),
+      );
+    }));
+
   it("offers only deadlines that the script can preserve without clamping", () =>
     withCronHistory(async (fixture) => {
       const { cron, jobId, query } = fixture;

@@ -28,6 +28,9 @@ export function buildCronScriptSwitchPayload(
   if (source.kind !== "agentTurn") {
     throw new TypeError("Only an agent turn can switch to an offered script.");
   }
+  if (source.skipIfScratchEmpty) {
+    throw new TypeError("The script cannot skip runs when the automation’s scratch is empty.");
+  }
   const { timeoutSeconds } = source;
   if (
     timeoutSeconds !== undefined &&
