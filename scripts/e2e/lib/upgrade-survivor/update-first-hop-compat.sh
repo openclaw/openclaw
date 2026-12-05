@@ -362,10 +362,14 @@ run_negative_control() {
 
 run_positive_hops() {
   local lane=positive
-  openclaw_prepublish_plugin_registry_run_published setup_lane "$lane" 18792
+  local port=18792
+  openclaw_prepublish_plugin_registry_run_published setup_lane "$lane" "$port"
   local previous_pid current_pid hop target assert_started route=""
   local service_pids
   service_pids=("$(cat "$ARTIFACT_DIR/$lane-before.pid")")
+  # Process liveness can precede the release of Gateway startup's SQLite
+  # maintenance lease. Exercise the updater against a serving source Gateway.
+  openclaw_e2e_wait_gateway_ready "${service_pids[0]}" "$ARTIFACT_DIR/$lane-gateway.log" 300 "$port"
   local hops=(first second)
   if [ "$ADMISSION_PROTOCOL" = "1" ]; then
     hops+=(unsupported-admission)
