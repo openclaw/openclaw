@@ -92,6 +92,7 @@ export type PreparedModelWorkerOutcome =
               profileDefaultBindings?: readonly ProfileDefaultBinding[];
               runtimeModels: Map<string, Model[]>;
               providerExpiries: Map<string, number>;
+              refreshedResponseKeys?: ReadonlySet<string>;
               /** Planned generated catalogs; only the main thread persists them. */
               pluginCatalogs: readonly PersistedPluginModelCatalog[];
               configuredRuntimeModels: PreparedModelRuntimeCatalogFacts["configuredRuntimeModels"];
