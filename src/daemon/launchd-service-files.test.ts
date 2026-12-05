@@ -19,6 +19,7 @@ import {
 import { decodeLaunchAgentPlistFixture } from "./launchd-plist.test-support.js";
 import { readLaunchAgentProgramArguments } from "./launchd-runtime.js";
 import * as serviceFiles from "./launchd-service-files.js";
+import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
 const native = vi.hoisted(() => ({
   ownership: vi.fn<typeof import("./launchd-system.js").assertNoSystemLaunchDaemonOwnership>(),
@@ -263,8 +264,9 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
 
   it("starts the installed command after its unpinned Node was removed", async () => {
     mockPlutil();
-    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     const { env, args, plistPath, home } = fixture("removed-node", { FIXTURE: "started" });
+    await seedCompletedRuntimePinMigration(env);
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     const oldNode = path.join(home, "node");
     await fs.symlink(process.execPath, oldNode);
     await stageLaunchAgent({
