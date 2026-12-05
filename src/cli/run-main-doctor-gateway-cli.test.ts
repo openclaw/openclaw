@@ -3,13 +3,15 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as LaunchdRuntime from "../daemon/launchd-runtime.js";
 import {
   readCorrespondingLaunchAgentCommand,
   readLoadedLaunchAgentState,
 } from "../daemon/launchd-runtime.js";
 import { refuseNewerDoctorDatabaseWithGatewayCli } from "./run-main-doctor-gateway-cli.js";
 
-vi.mock("../daemon/launchd-runtime.js", () => ({
+vi.mock("../daemon/launchd-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof LaunchdRuntime>()),
   readLoadedLaunchAgentState: vi.fn(),
   readCorrespondingLaunchAgentCommand: vi.fn(),
 }));
