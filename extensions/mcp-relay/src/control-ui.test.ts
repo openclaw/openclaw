@@ -311,6 +311,28 @@ it("revokes another person's grant as admin and shows the authoritative result",
   expect(document.querySelector('[role="status"]')?.textContent).toContain("Team app revoked.");
 });
 
+it("rereads the list without repeating an unconfirmed revocation", async () => {
+  const { request } = fixture([ownedGrants, grants]);
+  await shows("Personal app");
+  request.mockRejectedValueOnce(new Error("Synthetic unconfirmed revocation"));
+  click("Revoke");
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+      "OpenClaw couldn’t confirm it removed this connection for Personal app. Select Refresh to check the list.",
+    ),
+  );
+  expect(button("Revoke")).toBeDefined();
+  expect(document.querySelector('[role="status"]')?.textContent).toBe("");
+  click("Refresh");
+  await shows("No connected apps yet");
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(request.mock.calls).toEqual([
+    ["mcp-relay.grants", {}],
+    ["mcp-relay.revoke", { grantId: grant.grantId }],
+    ["mcp-relay.grants", {}],
+  ]);
+});
+
 it("preserves a confirmed revocation when only the following refresh fails", async () => {
   const pendingRefresh = Promise.withResolvers<unknown>();
   const { request } = fixture([ownedGrants, { revoked: true }, pendingRefresh.promise, grants]);

@@ -64,7 +64,8 @@ export default {
         "This connection request is no longer available. Start a new connection from the app.",
       approve: "OpenClaw couldn’t confirm that it approved {app}’s connection request.",
       deny: "OpenClaw couldn’t confirm that it denied {app}’s connection request.",
-      revoke: "Couldn’t confirm revocation for {app}. Select Refresh to check its access.",
+      revoke:
+        "OpenClaw couldn’t confirm it removed this connection for {app}. Select Refresh to check the list.",
       pair: "Couldn’t get a pairing code. Select Create pairing code to try again.",
       returnToApp: "OpenClaw accepted your choice but couldn’t return you to {app}.",
     },
