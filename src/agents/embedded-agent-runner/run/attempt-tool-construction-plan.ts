@@ -2,7 +2,9 @@ import { TOOL_NAME_SEPARATOR } from "../../agent-bundle-mcp-names.js";
 import {
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
+  markAgentToolExecutionUnavailable,
 } from "../../agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../../agent-tool-metadata.js";
 import type { AnyAgentTool } from "../../agent-tools.types.js";
 import { mayMatchGlobWithPrefix } from "../../glob-pattern.js";
 import {
@@ -97,14 +99,17 @@ export function gateEmbeddedAttemptToolsAllow<T extends AnyAgentTool>(
     return tools;
   }
   const allowed = new Set(applyEmbeddedAttemptToolsAllow(tools, toolsAllow, options));
-  return tools.map((tool) =>
-    allowed.has(tool) || !isAgentToolExecutionAvailable(tool)
-      ? tool
-      : gateAgentToolExecution(
-          tool,
-          `${tool.name} is outside the tools this run allows. Do not retry ${tool.name}.`,
-        ),
-  );
+  return tools.map((tool) => {
+    if (allowed.has(tool) || !isAgentToolExecutionAvailable(tool)) {
+      return tool;
+    }
+    const gated = gateAgentToolExecution(
+      tool,
+      `${tool.name} is outside the tools this run allows. Do not retry ${tool.name}.`,
+    );
+    // Plugin and MCP ownership keep the catalog id; copying it also copies availability, so re-mark.
+    return markAgentToolExecutionUnavailable(copyAgentToolMetadata(tool, gated));
+  });
 }
 
 /**
