@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withEnvAsync } from "../test-utils/env.js";
 import { acquirePackageReleaseLease } from "./package-release-lease.js";
 import {
@@ -150,13 +151,27 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     fs.writeFileSync(path.join(root("reused"), "replacement"), "must retain reused registration");
     const quarantineAlias = path.join(prefix, "releases", ".collecting-alias-deadbeef");
     fs.symlinkSync(path.dirname(outside), quarantineAlias);
+    git("worktree", "add", "--quiet", "--detach", root("raced"), "HEAD");
+    const racedAdmin = git("-C", root("raced"), "rev-parse", "--absolute-git-dir").trim();
+    const movedCheckout = path.join(dir, "moved-checkout");
     // Retire after the other adds so this recovery case still names absent administration.
     git("worktree", "remove", "--", root("retired"));
     const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
-    for (const id of ["old", "selected", "locked", "alias", "broken-alias", "forged"]) {
+    for (const id of ["old", "selected", "locked", "alias", "broken-alias", "forged", "raced"]) {
       fs.utimesSync(releasePrefix(id), past, past);
     }
 
+    let moved = false;
+    const lstat = fsPromises.lstat;
+    const statSpy = vi.spyOn(fsPromises, "lstat").mockImplementation(async (...args) => {
+      const observed = await lstat(...args);
+      if (!moved && args[0] === racedAdmin && args[1]?.bigint) {
+        // Move the real checkout after ownership inspection, before the collector locks it.
+        git("worktree", "move", root("raced"), movedCheckout);
+        moved = true;
+      }
+      return observed;
+    });
     const outcome = await withEnvAsync(
       { GIT_DIR: path.join(dir, "absent-git-dir"), GIT_COMMON_DIR: repo, GIT_WORK_TREE: repo },
       () =>
@@ -165,7 +180,10 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
           prefix,
           readOpenRuns: noOpenRuns,
         }),
-    );
+    ).finally(() => {
+      statSpy.mockRestore();
+    });
+    expect(moved).toBe(true);
     const registrations = git("worktree", "list", "--porcelain", "-z")
       .split("\0")
       .filter((field) => field.startsWith("worktree "))
@@ -177,6 +195,8 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     expect(fs.readFileSync(path.join(root("interrupted"), "replacement"), "utf8")).toBe(
       "must survive collection",
     );
+    expect(registrations).toContain(movedCheckout);
+    expect(fs.existsSync(path.join(racedAdmin, "gitdir"))).toBe(true);
     expect.soft(registrations).toContain(outside);
     expect(registrations.filter((rootPath) => rootPath === root("reused"))).toHaveLength(1);
     expect(fs.existsSync(reusedAdmin)).toBe(true);
@@ -202,7 +222,7 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     expect(outcome.removed.toSorted()).toEqual(
       [releasePrefix("alias"), releasePrefix("broken-alias"), releasePrefix("old")].toSorted(),
     );
-    expect(outcome.warnings).toHaveLength(5);
+    expect(outcome.warnings).toHaveLength(6);
     expect(outcome.warnings).toEqual(
       expect.arrayContaining([
         expect.stringContaining(releasePrefix("forged")),
@@ -210,6 +230,7 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
         expect.stringContaining(partial),
         expect.stringContaining(reused),
         expect.stringContaining(quarantineAlias),
+        expect.stringContaining(releasePrefix("raced")),
       ]),
     );
   });

@@ -153,6 +153,10 @@ async function removeReleaseContainer(
         const lock = { ...administration, fd, marker: fsSync.fstatSync(fd, { bigint: true }) };
         locks.set(fd, lock);
         assertGitReleaseLockCurrent(lock);
+        const registeredRoot = readGitWorktreeBacklink(lock.gitDir);
+        if (!registeredRoot || path.relative(registeredRoot, lock.originalRoot) !== "") {
+          throw new Error(`Git registration no longer names release ${lock.originalRoot}.`);
+        }
       } catch (error) {
         if (!locks.has(fd)) {
           fsSync.closeSync(fd);
