@@ -1,4 +1,5 @@
 import type { Browser, BrowserContext, CDPSession, Dialog, Frame, Page } from "playwright-core";
+import type { BrowserObservationSource } from "./cdp-observation-source.js";
 import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";
 import type { BrowserEngineId } from "./engines/types.js";
 
@@ -27,6 +28,9 @@ export type BrowserNetworkRequest = {
   failureText?: string;
 };
 
+/** Internal document provenance; stripped when observations leave the browser owner. */
+export type ObservedEntry<T> = T & { observationSource?: BrowserObservationSource };
+
 export type BrowserObservedDialogRecord = {
   id: string;
   type: string;
@@ -44,10 +48,17 @@ export type BrowserObservedState = {
   };
 };
 
-export class BrowserObservedDialogBlockedError extends Error {
-  readonly browserState: BrowserObservedState;
+export type RetainedBrowserObservedState = {
+  dialogs: {
+    pending: ObservedEntry<BrowserObservedDialogRecord>[];
+    recent: ObservedEntry<BrowserObservedDialogRecord>[];
+  };
+};
 
-  constructor(browserState: BrowserObservedState) {
+export class BrowserObservedDialogBlockedError extends Error {
+  readonly browserState: RetainedBrowserObservedState;
+
+  constructor(browserState: RetainedBrowserObservedState) {
     super("Browser action blocked by a modal dialog.");
     this.name = "BrowserObservedDialogBlockedError";
     this.browserState = browserState;
@@ -60,7 +71,7 @@ export function isBrowserObservedDialogBlockedError(
   return err instanceof BrowserObservedDialogBlockedError;
 }
 
-export type PendingObservedDialog = BrowserObservedDialogRecord & {
+export type PendingObservedDialog = ObservedEntry<BrowserObservedDialogRecord> & {
   dialog: Dialog;
 };
 
@@ -89,16 +100,16 @@ export type ActionDownloadCapture = {
 };
 
 export type PageState = {
-  console: BrowserConsoleMessage[];
-  errors: BrowserPageError[];
-  readNetworkRequests?: (clear?: boolean) => BrowserNetworkRequest[];
+  console: ObservedEntry<BrowserConsoleMessage>[];
+  errors: ObservedEntry<BrowserPageError>[];
+  readNetworkRequests?: (clear?: boolean) => ObservedEntry<BrowserNetworkRequest>[];
   armIdUpload: number;
   armIdDownload: number;
   downloadWaiterDepth: number;
   actionDownloadCapture?: ActionDownloadCapture;
   nextObservedDialogId: number;
   pendingDialogs: PendingObservedDialog[];
-  recentDialogs: BrowserObservedDialogRecord[];
+  recentDialogs: ObservedEntry<BrowserObservedDialogRecord>[];
   armedDialogResponse?: ArmedDialogResponse;
   dialogAbortControllers: Set<AbortController>;
   /** Persistent session and queue for page-scoped emulation overrides. */
