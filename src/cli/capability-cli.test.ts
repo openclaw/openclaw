@@ -1043,6 +1043,37 @@ describe("capability cli", () => {
     },
   );
 
+  it("resolves the configured vision header before describing the image", async () => {
+    const ref = { source: "env", provider: "default", id: "TEST_VISION_HEADER" } as const;
+    mocks.loadConfig.mockReturnValue({
+      tools: { media: { image: { request: { headers: { Authorization: ref } } } } },
+    });
+    const { resolveCommandConfigWithSecrets } = await vi.importActual<
+      typeof import("./command-config-resolution.js")
+    >("./command-config-resolution.js");
+    const resolver = await import("./command-config-resolution.js");
+    vi.mocked(resolver.resolveCommandConfigWithSecrets).mockImplementationOnce((params) =>
+      resolveCommandConfigWithSecrets({ ...params, localGatewayAbsent: true }),
+    );
+    vi.stubEnv("TEST_VISION_HEADER", "fixture-vision-header");
+    try {
+      await runCapability(
+        "image",
+        "describe",
+        "--file",
+        "photo.jpg",
+        "--model",
+        "ollama/vision",
+        "--json",
+      );
+      expect(
+        firstImageDescribeWithModelCall()?.cfg.tools?.media?.image?.request?.headers?.Authorization,
+      ).toBe("fixture-vision-header");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("prepares input once before retrying explicit image models", async () => {
     primeImageFallback();
     mocks.describePreparedImageWithModel
