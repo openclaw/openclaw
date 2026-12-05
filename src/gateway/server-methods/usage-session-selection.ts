@@ -197,6 +197,8 @@ export async function selectUsageSessions(params: {
   page?: {
     sessions: Array<{ agentId: string; sessionId: string; mtime: number; key: string }>;
     keys: ReadonlySet<string>;
+    /** `<key>\0<session id>`: recorded history the whole store gives to another owner. */
+    historyElsewhere: ReadonlySet<string>;
   };
 }): Promise<UsageSessionSelection[]> {
   const {
@@ -300,8 +302,9 @@ export async function selectUsageSessions(params: {
     ].filter(
       (id) =>
         id === base.sessionId ||
-        familyOwners.get(usageSessionIdentity(base.agentId, id))?.entry.sessionId ===
-          base.sessionId,
+        (familyOwners.get(usageSessionIdentity(base.agentId, id))?.entry.sessionId ===
+          base.sessionId &&
+          !params.page?.historyElsewhere.has(`${base.key}\0${id}`)),
     );
     return {
       ...base,

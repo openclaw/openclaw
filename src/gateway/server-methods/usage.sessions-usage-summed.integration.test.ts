@@ -117,6 +117,14 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
             label: `${agentId} ${index}`,
             ...creators[index % creators.length],
           });
+          if (agentId === "main" && index === 4) {
+            // Another key directly owns the family's earlier session; off the page it still wins.
+            const retained = `agent:main:dashboard:retained-${index}`;
+            await upsertSessionEntryCore(
+              { ...scope, sessionKey: retained, sessionId: `${sessionId}-earlier` },
+              { sessionId: `${sessionId}-earlier`, updatedAt: base - 86_400_000, label: retained },
+            );
+          }
           const [provider, model] = models[index % models.length]!;
           await persistSessionTranscriptTurn(scope, {
             cwd: state.workspaceDir,
@@ -168,6 +176,24 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
             });
           }
         }
+      }
+      // Recent small sessions sort the retained owner of main-4's history off the 50-row page;
+      // the selection of main-4 below still reads main-4's row.
+      for (let index = 0; index < 40; index += 1) {
+        const sessionId = `small-${index}`;
+        const scope = {
+          agentId: "main",
+          sessionKey: `agent:main:dashboard:${sessionId}`,
+          sessionId,
+          storePath: path.join(state.sessionsDir("main"), "sessions.json"),
+        };
+        const at = now - 3_600_000 - index * 60_000;
+        await upsertSessionEntryCore(scope, { sessionId, updatedAt: at, label: sessionId });
+        await persistSessionTranscriptTurn(scope, {
+          cwd: state.workspaceDir,
+          updateMode: "none",
+          messages: [{ message: usageMessage(60, at, 0.0001, 1), now: at }],
+        });
       }
       for (const agentId of ["main", "opus"]) {
         for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId })) {
@@ -226,6 +252,8 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
               "agent:main:dashboard:missing",
             ],
           },
+          // The retained owner of main-4's history sorts off the page; main-4 is selected.
+          { sort: "tokens", selectedSessions: ["agent:main:dashboard:summed-main-4"] },
         ]) {
           const params = { ...request, groupBy, ...order };
           const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");

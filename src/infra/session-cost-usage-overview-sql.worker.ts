@@ -104,6 +104,11 @@ type UsageOverviewSqlReport = {
   filters: Record<"provider" | "model" | "tool", Array<{ value: string; sessions: number }>>;
   /** Sessions through the page end in table order, with every session tied with the last. */
   page: UsageOverviewSqlPageRow[];
+  /**
+   * Recorded history of page rows that the agent's whole store gives to another owner, or
+   * to none: the page selection sees only page keys and cannot decide that itself.
+   */
+  pageHistoryElsewhere: Array<{ sessionKey: string; sessionId: string }>;
 };
 
 /** Why a store keeps the per-session overview path. */
@@ -638,7 +643,17 @@ UNION ALL SELECT ${columns({
       sessionKey: rowKeys[Number(row.k2)]!,
       mtimeMs: Number(row.num),
     })),
+    pageHistoryElsewhere: [],
   };
+  if (params.grouping === "family") {
+    for (const sessionKey of new Set(report.page.map((row) => row.sessionKey))) {
+      for (const sessionId of store[sessionKey]!.usageFamilySessionIds ?? []) {
+        if (owners.get(usageSessionIdentity(params.agentId, sessionId))?.key !== sessionKey) {
+          report.pageHistoryElsewhere.push({ sessionKey, sessionId });
+        }
+      }
+    }
+  }
   return { report, members };
 }
 

@@ -293,6 +293,13 @@ export const usageHandlers: GatewayRequestHandlers = {
                             agent.report.page.map((row) => row.sessionKey),
                           ),
                         ),
+                        historyElsewhere: new Set(
+                          summedAgents.flatMap((agent) =>
+                            agent.report.pageHistoryElsewhere.map(
+                              (row) => `${row.sessionKey}\0${row.sessionId}`,
+                            ),
+                          ),
+                        ),
                       },
                     }
                   : {}),
