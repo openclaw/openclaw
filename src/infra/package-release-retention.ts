@@ -1,8 +1,11 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { runCommandWithTimeout } from "../process/exec.js";
 import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
+import { gitCommandArgv } from "./git-exec.js";
+import { readGitMetadataDirectories } from "./git-root.js";
 import { readPackageReleaseLeases, packageReleaseLeaseDir } from "./package-release-lease.js";
 import {
   PACKAGE_RELEASES_DIR,
@@ -11,6 +14,7 @@ import {
   type PackageReleaseSlot,
 } from "./package-release-slot-path.js";
 import { readPackageReleaseIdentity, type PackageReleaseIdentity } from "./package-release-slot.js";
+import { isPathStrictlyInside } from "./path-guards.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
 
 /** Covers a process that started from a release but has not taken its lease yet. */
@@ -137,9 +141,34 @@ export async function collectPackageReleases(params: {
     ) {
       continue;
     }
-    // Move it out of the release namespace first, so a partial removal is never a release.
+    // Move the remaining container out of the release namespace before deleting it.
     const doomed = path.join(releasesDir, `.collecting-${id}-${randomBytes(4).toString("hex")}`);
     try {
+      const physicalPrefix = await fs.realpath(releasePrefix);
+      // Git owns a linked release's registration and must approve removal before its files go.
+      for (const root of packageRootsIn(releasePrefix, selected)) {
+        if (!(await fs.lstat(path.join(root, ".git")).catch(ignoreMissingPath))) {
+          continue;
+        }
+        const metadata = readGitMetadataDirectories(root);
+        if (!metadata) {
+          throw new Error(`Could not resolve Git metadata for release ${root}.`);
+        }
+        // Removing a package alias must not remove an outside checkout it names.
+        if (
+          !isPathStrictlyInside(physicalPrefix, metadata.physicalRoot) ||
+          metadata.gitDir === metadata.commonDir
+        ) {
+          continue;
+        }
+        const removal = await runCommandWithTimeout(
+          gitCommandArgv(metadata.commonDir, ["worktree", "remove", "--", metadata.physicalRoot]),
+          { cwd: params.prefix, timeoutMs: 30_000, killProcessTree: true },
+        );
+        if (removal.code !== 0 || removal.killed || removal.signal) {
+          throw new Error(removal.stderr || `Git could not remove release worktree ${root}.`);
+        }
+      }
       await fs.rename(releasePrefix, doomed);
       await fs.rm(doomed, { recursive: true, force: true });
       for (const lease of leases.stale) {

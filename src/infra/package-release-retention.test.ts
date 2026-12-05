@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -49,6 +50,81 @@ async function switchTo(
 }
 
 describe.skipIf(process.platform === "win32")("release collection", () => {
+  it("retires only collectible Git worktrees and preserves locks and outside checkouts", async () => {
+    const repo = path.join(dir, "repo");
+    fs.mkdirSync(repo);
+    const git = (...args: string[]) =>
+      execFileSync(
+        "git",
+        [
+          "-c",
+          "core.hooksPath=/dev/null",
+          "-c",
+          "commit.gpgsign=false",
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.com",
+          "-C",
+          repo,
+          ...args,
+        ],
+        { encoding: "utf8" },
+      );
+    git("init", "--quiet");
+    fs.writeFileSync(
+      path.join(repo, "package.json"),
+      JSON.stringify({ name: "openclaw", version: "1.0.0" }),
+    );
+    fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\ndist/\n");
+    git("add", ".");
+    git("commit", "--quiet", "-m", "fixture");
+
+    const prefix = path.join(dir, "prefix");
+    const releasePrefix = (id: string) => path.join(prefix, "releases", id);
+    const root = (id: string) => path.join(releasePrefix(id), "openclaw");
+    for (const id of ["old", "selected", "young", "locked"]) {
+      git("worktree", "add", "--quiet", "--detach", root(id), "HEAD");
+    }
+    fs.symlinkSync(path.relative(prefix, root("selected")), path.join(prefix, "openclaw"));
+    fs.mkdirSync(path.join(root("old"), "node_modules"));
+    fs.writeFileSync(path.join(root("old"), "node_modules", "fixture"), "ignored build dependency");
+    git("worktree", "lock", root("locked"));
+
+    const outside = path.join(dir, "outside");
+    const missing = path.join(dir, "missing");
+    git("worktree", "add", "--quiet", "--detach", outside, "HEAD");
+    git("worktree", "add", "--quiet", "--detach", missing, "HEAD");
+    fs.rmSync(missing, { recursive: true });
+    fs.mkdirSync(releasePrefix("alias"));
+    fs.symlinkSync(outside, root("alias"));
+    const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
+    for (const id of ["old", "selected", "locked", "alias"]) {
+      fs.utimesSync(releasePrefix(id), past, past);
+    }
+
+    const outcome = await collectPackageReleases({
+      slot: path.join(prefix, "openclaw"),
+      prefix,
+      readOpenRuns: noOpenRuns,
+    });
+    const registrations = git("worktree", "list", "--porcelain", "-z")
+      .split("\0")
+      .filter((field) => field.startsWith("worktree "))
+      .map((field) => field.slice("worktree ".length));
+    expect(registrations).not.toContain(root("old"));
+    expect(fs.existsSync(root("old"))).toBe(false);
+    for (const kept of [root("selected"), root("young"), root("locked"), outside]) {
+      expect(registrations).toContain(kept);
+      expect(fs.existsSync(path.join(kept, "package.json"))).toBe(true);
+    }
+    expect(registrations).toContain(missing);
+    expect(outcome.removed.toSorted()).toEqual(
+      [releasePrefix("alias"), releasePrefix("old")].toSorted(),
+    );
+    expect(outcome.warnings).toEqual([expect.stringContaining(releasePrefix("locked"))]);
+  });
+
   it("removes only releases deselected more than a day ago that nothing names", async () => {
     const fixture = createPackageReleasePrefixFixture(dir);
     fixture.addRelease("old", "2026.10.9");
