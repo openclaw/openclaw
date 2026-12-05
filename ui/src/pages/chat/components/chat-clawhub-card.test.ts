@@ -96,7 +96,7 @@ function mount(
           return currentRecommendation();
         },
         agentId,
-        sessionKey: "agent:main:card-origin",
+        sessionKey: "global",
       }),
     { wrapper: provider.wrapper },
   );
@@ -242,18 +242,22 @@ describe("ClawHub chat recommendations", () => {
   it("installs an official plugin from the card and leaves policy review to the plugin page", async () => {
     let installed = false;
     const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
-    const { card, context, request } = mount(async (method) => {
-      if (method === "plugins.install") {
-        installed = true;
-        return {
-          ok: true,
-          plugin: { id: "whatsapp" },
-          restartRequired: false,
-          warnings: ["Link a phone to finish setup."],
-        };
-      }
-      return detail(installed, { author: "@openclaw" });
-    });
+    const { card, context, request } = mount(
+      async (method) => {
+        if (method === "plugins.install") {
+          installed = true;
+          return {
+            ok: true,
+            plugin: { id: "whatsapp" },
+            restartRequired: false,
+            warnings: ["Link a phone to finish setup."],
+          };
+        }
+        return detail(installed, { author: "@openclaw" });
+      },
+      recommendation,
+      "research",
+    );
     await vi.waitFor(() => expect(part(card, "install")?.textContent?.trim()).toBe("Install"));
     expectPublisher(card, recommendation.name);
     await vi.waitFor(() => expect(part(card, "icon svg")).not.toBeNull());
@@ -277,7 +281,8 @@ describe("ClawHub chat recommendations", () => {
         {
           source: "clawhub",
           packageName: "@openclaw/whatsapp",
-          sessionKey: "agent:main:card-origin",
+          sessionKey: "global",
+          agentId: "research",
         },
         expect.anything(),
       ],

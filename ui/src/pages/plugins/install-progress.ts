@@ -34,6 +34,7 @@ function freshInstallIntent(original: PluginInstallRequest): PluginInstallRetry 
   // review tokens or the originating chat in an application-scoped retry receipt.
   const {
     sessionKey: _sessionKey,
+    agentId: _agentId,
     acknowledgeInstallPolicyWarning: _policy,
     acknowledgeCapabilities: _capabilities,
     ...request

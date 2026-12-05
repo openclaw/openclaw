@@ -390,7 +390,9 @@ export function ChatClawHubCardBody(
     const review = await installPluginFromChatCard(
       context,
       scope.client,
-      { ...request, sessionKey: props.sessionKey },
+      props.sessionKey
+        ? { ...request, sessionKey: props.sessionKey, agentId: props.agentId }
+        : request,
       id,
     );
     installAdmission = false;

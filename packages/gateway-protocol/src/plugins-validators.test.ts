@@ -153,10 +153,11 @@ describe("plugin lifecycle protocol validators", () => {
     };
     install.accepts(
       { ...clawhub, version: "2.1.0", sessionKey: "agent:main:chat", ...acknowledgments },
-      { ...official, ...acknowledgments },
+      { ...official, sessionKey: "global", agentId: "research", ...acknowledgments },
     );
     install.rejects(
       { ...clawhub, sessionKey: "" },
+      { ...official, sessionKey: "global", agentId: "" },
       { ...clawhub, sessionKey: "a".repeat(CHAT_SEND_SESSION_KEY_MAX_LENGTH + 1) },
       { ...official, acknowledgeInstallPolicyWarning: false },
       { ...official, packageName: "memory-plus" },

@@ -1,7 +1,11 @@
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
-import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import {
+  loadTranscriptEvents,
+  replaceSessionEntrySync,
+} from "../../config/sessions/session-accessor.js";
 import { ManagedPluginLifecycleError } from "../../plugins/management-lifecycle-error.js";
 import type { installManagedPlugin } from "../../plugins/management-mutations.js";
 import type { readPluginMcpAuthStatus } from "../../plugins/mcp-auth-status.js";
@@ -14,7 +18,12 @@ import { getRpcSource, isRpcSourceQueued } from "../../sessions/session-controll
 import { useUserProfileCatalogForTest } from "../../test-utils/user-profile-catalog.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
-import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
+import {
+  dispatchInboundMessageMock,
+  installGatewayTestHooks,
+  testState,
+  writeSessionStore,
+} from "../test-helpers.js";
 import { getTestPluginRegistry } from "../test-helpers.plugin-registry.js";
 import { expectHistorySuccess, requestHistory } from "./chat-history-fixtures.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
@@ -65,7 +74,12 @@ beforeEach(async () => {
     application: await applyRuntime!(firstInstall),
   }));
 });
-async function requestInstall(f: Fixture, sessionKey?: string, client = f.client) {
+async function requestInstall(
+  f: Fixture,
+  sessionKey?: string,
+  agentId?: string,
+  client = f.client,
+) {
   const respond = vi.fn<RespondFn>();
   f.context.applyPluginLifecycleChange ??= async () => application;
   await handleGatewayRequest({
@@ -77,6 +91,7 @@ async function requestInstall(f: Fixture, sessionKey?: string, client = f.client
         source: "clawhub",
         packageName: "@fixture/workboard",
         ...(sessionKey ? { sessionKey } : {}),
+        ...(agentId ? { agentId } : {}),
       },
     },
     context: f.context,
@@ -86,6 +101,28 @@ async function requestInstall(f: Fixture, sessionKey?: string, client = f.client
     extraHandlers: pluginMutationHandlers,
   });
   return respond.mock.calls[0];
+}
+
+async function seedGlobalConversations(f: Fixture) {
+  const template = path.join(path.dirname(f.scope.storePath), "{agentId}", "sessions.json");
+  testState.sessionStorePath = template;
+  testState.sessionConfig = { scope: "global" };
+  testState.agentsConfig = { ownership: "explicit", entries: { main: {}, research: {} } };
+  testState.agentConfig = { systemAgent: { agentId: "main" } };
+  const row = (agentId: string) => ({
+    sessionKey: "global",
+    agentId,
+    sessionId: `${agentId}-global`,
+    storePath: template.replace("{agentId}", agentId),
+  });
+  const targets = { main: row("main"), research: row("research") };
+  for (const target of Object.values(targets)) {
+    await writeSessionStore({
+      ...target,
+      entries: { global: { sessionId: target.sessionId, updatedAt: Date.now() } },
+    });
+  }
+  return targets;
 }
 
 describe("plugin install from a chat card", () => {
@@ -161,6 +198,20 @@ describe("plugin install from a chat card", () => {
     );
     expect(JSON.stringify(history.messages)).toContain(answer);
     expect(JSON.stringify(history.messages)).not.toContain(note);
+  });
+
+  it("continues only in the selected agent's global conversation", async ({ signal }) => {
+    await using f = await createFixture({ active: false });
+    const targets = await seedGlobalConversations(f);
+    const receipt = await requestInstall(f, "global", "research");
+    expect(receipt).toMatchObject([true, { plugin }, undefined]);
+    const recorder = await withinTest(f.dispatchedRecorder, signal);
+    expect(dispatchInboundMessageMock.mock.calls[0]?.[0]).toMatchObject({
+      ctx: { AgentId: "research", SessionKey: "global" },
+    });
+    await recorder.persistApproved();
+    expect(JSON.stringify(await loadTranscriptEvents(targets.research))).toContain(note);
+    expect(JSON.stringify(await loadTranscriptEvents(targets.main))).not.toContain(note);
   });
 
   it("keeps the install receipt without a turn if MCP sign-in is pending or cannot be inspected", async () => {
@@ -280,13 +331,22 @@ describe("plugin install from a chat card", () => {
 
   it("refuses an install targeting an agent outside the admin's named role", async () => {
     await using f = await createFixture({ active: false });
+    await seedGlobalConversations(f);
     const admin = roleClient("write", "card-installer");
     admin.connect.scopes = ["operator.admin"];
-    const roles = rolePolicyConfig(["other"]);
+    const roles = rolePolicyConfig(["main"]);
     roles.gateway!.roles!.definitions!.write!.scopes.push("operator.admin");
     const cfg = { ...f.context.getRuntimeConfig(), ...roles };
     f.context.getRuntimeConfig = () => cfg;
-    expect(await requestInstall(f, f.scope.sessionKey, admin)).toMatchObject([
+    expect(await requestInstall(f, f.scope.sessionKey, "research", admin)).toMatchObject([
+      false,
+      undefined,
+      {
+        code: "INVALID_REQUEST",
+        message: 'agent "research" does not match session key agent "main"',
+      },
+    ]);
+    expect(await requestInstall(f, "global", "research", admin)).toMatchObject([
       false,
       undefined,
       { code: "FORBIDDEN", message: expect.stringContaining("agent") },

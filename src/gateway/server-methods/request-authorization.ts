@@ -120,11 +120,11 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     return { error: scopeAuthorization.error };
   }
   // A card install keeps its admin gate above and also needs ordinary chat authority.
-  const installChat =
+  const installSessionKey =
     params.method === "plugins.install"
       ? readSessionSharingStringParam(params.requestParams, "sessionKey")
       : undefined;
-  const sessionMethod = installChat ? "chat.send" : params.method;
+  const sessionMethod = installSessionKey ? "chat.send" : params.method;
   // Check once: a run's authority is decided when its request starts and holds until it ends.
   const runtimeIdentity = params.client?.internal?.agentRuntimeIdentity;
   if (
@@ -360,7 +360,12 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     if (params.consumeSessionTurn && (params.method !== "chat.send" || sessionPolicy)) {
       throw new Error("Session turn consumers require core chat.send admission");
     }
-    let requestParams = installChat ? { sessionKey: installChat } : params.requestParams;
+    let requestParams = installSessionKey
+      ? {
+          sessionKey: installSessionKey,
+          agentId: readSessionSharingStringParam(params.requestParams, "agentId"),
+        }
+      : params.requestParams;
     if (sessionMethod === "chat.send" && !sessionPolicy) {
       const cfg = params.context.getRuntimeConfig();
       const normalized = resolveChatSendAuthorizationParams(cfg, requestParams);

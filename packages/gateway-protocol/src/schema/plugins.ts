@@ -596,6 +596,7 @@ export const PluginsInspectResultSchema = closedObject({
 const PluginInstallOptions = {
   /** Chat card that requested the install; resume its conversation after activation. */
   sessionKey: Type.Optional(ChatSendSessionKeyString),
+  agentId: Type.Optional(NonEmptyString),
   /** False preserves existing enablement policy while installing the source. */
   enable: Type.Optional(Type.Boolean()),
   mode: Type.Optional(stringLiteralUnion(["install", "update"])),
