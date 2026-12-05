@@ -3,6 +3,7 @@ import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agent
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation-return.js";
+import { prepareCommandTranscriptInput } from "../../config/sessions/command-transcript.js";
 import { lookupSessionGoalOperation } from "../../config/sessions/goals-operations-read.js";
 import type { SessionGoalOperationResult } from "../../config/sessions/goals-operations.js";
 import { resolveRestartResumeScope } from "../../config/sessions/session-restart-resume-scope.js";
@@ -55,6 +56,7 @@ import {
   prepareChatSendSteerDocumentContext,
 } from "./chat-send-message-injection.js";
 import type { ChatSendInternalOptions } from "./chat-send-options.js";
+import { isChatSendTextCommand } from "./chat-send-request.js";
 import { readChatSendRetryComparison } from "./chat-send-retry-comparison.js";
 import { createChatSendSessionInitialization } from "./chat-send-session-binding.js";
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
@@ -249,6 +251,13 @@ export async function handleChatSendWithStorage(
       : undefined;
     const runtimeGoalCommitted = admission.runtimeGoal ? createDeferredCore() : undefined;
     const userTurn = createGatewayChatUserTurnController({
+      ...(isChatSendTextCommand(request)
+        ? {
+            commandTranscriptInput: {
+              text: await prepareCommandTranscriptInput(request.rawMessage),
+            },
+          }
+        : {}),
       onMessagePersisted: runtimeGoalCommitted?.resolve,
       ...setup,
       client,

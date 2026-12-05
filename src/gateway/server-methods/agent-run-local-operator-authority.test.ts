@@ -5,6 +5,7 @@ import {
   createCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
+import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
 import {
   claimAgentRunDelegatedAuthority,
   resetAgentRunRegistryForTest,
@@ -154,6 +155,62 @@ it.each([
     ...rest,
   });
 });
+
+it.each(["fresh", "restored", "incognito"])(
+  "inherits only a live participant parent's creation grant (%s)",
+  (origin) => {
+    const profileId = "guest";
+    const participant = (id: string) => ({
+      ...createParticipationTestAuthority(
+        { kind: "send", profileId: id, sessionKey: "agent:main:shared", tools: ["automations"] },
+        ["operator.cron"],
+      ),
+      canonicalIdentity: { profileId: id },
+    });
+    const authority = participant(profileId);
+    const parent = expectDefined(
+      admitChat({
+        runId: operationalRunInstance.runId,
+        operatorAuthority: authority,
+        grant: authority.grant,
+        hasRestoredCronContinuation: origin === "restored",
+        isIncognito: origin === "incognito",
+      }),
+      "parent admission",
+    );
+    const scope = expectDefined(
+      createCronCreatorAuthorityCapability(
+        parent.runId,
+        parent.callerOrigin,
+        parent.managementEntitlement,
+        undefined,
+        undefined,
+        parent.callerScopedCreation,
+        parent,
+      ),
+      "parent scope",
+    );
+    const child = (grant = authority.grant, id = profileId) =>
+      admitAgent({
+        client: createClient({ syntheticClient: true, agentRuntimeIdentity }),
+        grant,
+        operatorAuthority: participant(id),
+        request: { lane: "subagent" },
+      });
+    runWithCronCreatorAuthorityCapability(scope, () => {
+      expect(child()).toEqual({
+        runId: "run-local-operator",
+        callerOrigin: { kind: "unknown" },
+        personalProfileId: profileId,
+        personalEditsOnly: true,
+        ...(origin === "fresh" ? { callerScopedCreation: true } : {}),
+      });
+      expect(child(decideTurnGrant([]))).toBeUndefined();
+      expect(child(authority.grant, "other")).toBeUndefined();
+    });
+    expect(child()).toBeUndefined();
+  },
+);
 
 it.each(["agent", "chat"] as const)(
   "keeps %s creator grants after the issuing device is revoked mid-run, until the run closes",

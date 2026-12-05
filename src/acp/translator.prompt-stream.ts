@@ -156,7 +156,9 @@ export class AcpTranslatorPromptStream {
               !event.data.parentToolCallId &&
               typeof event.data.bufferEnd === "number",
           )?.data.bufferEnd;
-          return typeof end === "number" && end > 0 && end <= run.text.length ? end : previous;
+          return typeof end === "number" && end > 0 && end <= run.text.length
+            ? run.text.slice(0, end)
+            : previous;
         })
         .catch(() => previous);
     }
@@ -221,7 +223,14 @@ export class AcpTranslatorPromptStream {
           if (state === "final" && blockType === "text" && !fullText.startsWith(sent)) {
             let boundary = pending.textLengthBeforeTool;
             if (boundary instanceof Promise) {
-              boundary = await boundary;
+              const recovered = await boundary;
+              if (typeof recovered === "string") {
+                // Only retire narration that the editor actually received from this snapshot.
+                const count = Math.min(recovered.length, sent.length);
+                boundary = sent.startsWith(recovered.slice(0, count)) ? count : undefined;
+              } else {
+                boundary = recovered;
+              }
               if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
                 return;
               }

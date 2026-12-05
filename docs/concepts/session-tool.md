@@ -218,6 +218,109 @@ If you need the exact raw transcript, inspect the scoped SQLite transcript rows 
 
 Use [`sessions_search`](/concepts/session-search) for exact full-text recall across visible user and assistant transcript text. Its results include a `sessionKey` for a follow-up `sessions_history` call; visibility filtering and output bounds match the history boundary.
 
+### Reading recorded shell commands
+
+Use `view: "exec"` to recall shell commands from one session. In these examples,
+replace `agent:main:main` with a known session key you can read, or use `current`
+for the calling session. Omit `view` for ordinary chat history. Neither activity
+view includes conversation text, pending inputs, or Code Mode JavaScript, and
+neither can be combined with `conversationOnly: true`.
+
+To find command failures without returning their output:
+
+```js
+return await sessions_history({
+  sessionKey: "agent:main:main",
+  view: "exec",
+  failuresOnly: true,
+  matchLimit: 5,
+});
+```
+
+Omit `failuresOnly` to see all recorded command requests. Each row can include
+`command`, a timestamp, call and message IDs, and the requested `host` or `node`.
+Direct and recorded nested calls use the same fields. A requested target isn't
+proof of where the command ran. `failuresOnly` selects `failed` and `blocked`
+rows, not running commands, pending approvals, requested stops, or unknown
+outcomes. A numeric `exitCode` can survive even when the reason for the exit
+didn't. A missing `status` doesn't mean success.
+
+Add `includeTools: true` for recorded output. A preview keeps up to 4,000
+source characters per command, fewer with a smaller `maxChars`, plus a truncation
+marker when clipped. Missing output doesn't mean the command printed nothing. The read must contain one matching call and result
+with the same call ID and run identity. If the result names a tool, that name
+must also match. A result named `exec` without its call could belong to Code
+Mode. With output enabled, the unfiltered view can return that result as a
+reference with no command, output, or outcome. Unnamed orphans never appear as
+command rows.
+
+### Reading file operations
+
+Use `view: "files"` for a compact list of recorded read, write, edit, and patch
+operations. To distinguish their targets from paths the tool confirmed it changed:
+
+```js
+const page = await sessions_history({
+  sessionKey: "agent:main:main",
+  view: "files",
+  matchLimit: 10,
+});
+if ("error" in page) return page;
+const changedPaths = page.messages.filter((row) => row.status === "changed").map((row) => row.path);
+return { ...page, changedPaths: [...new Set(changedPaths)] };
+```
+
+Rows name the `operation` and `path`, plus `movePath` for a rename. A patch can
+have several rows. A write or edit can record `changed` or `unchanged`.
+`attempted` identifies a request and `returned` identifies a tool return. Neither
+proves a change. This isn't a working-tree diff: the view doesn't infer file
+operations from shell commands or return file contents, replacement text, or
+patch bodies, even with `includeTools: true`. A clipped group can yield only a
+reference and truncation flags, not a complete path list.
+
+### Finding activity across sparse pages
+
+By default, `limit` counts source messages, not commands or file operations.
+Add `matchLimit: 1..256` to either activity view to seek older pages until the
+read finds that many matching command or operation rows. References don't
+count. The tool keeps the whole last page, so it can return more than the
+target, including sibling operations from a single patch.
+
+An empty page can still have older history. This example reads one more window
+from the same session, even if the first window had no matches:
+
+```js
+const query = { sessionKey: "agent:main:main", view: "files", matchLimit: 5, limit: 16 };
+const recent = await sessions_history(query);
+if ("error" in recent || !recent.olderCursor) return recent;
+const older = await sessions_history({ ...query, cursor: recent.olderCursor });
+if ("error" in older || older.windowReset) return older;
+return { older, recent };
+```
+
+Start at the tail or pass the returned `olderCursor` as `cursor`. It stays on
+the same boundary across appends. Don't calculate an offset or use a newer
+cursor, `messageId`, `sessionId`, or `pendingBefore` with `matchLimit`.
+In this mode, `limit` defaults to 32 and is capped at 64 per Gateway read.
+Each call makes at most 8 reads (`scan.pages`) and requests at most 256 source
+messages in total (`scan.requested`). Empty pages, discarded pages, and retries
+consume their requested limits. These are request budgets, not bounds on physical
+database reads. The complete JSON response, including metadata, is at most 80 KiB.
+
+Use `scan.stopReason` to decide what to do next:
+
+- `target`: enough matches. Use `olderCursor` for more.
+- `end`: no older visible history remains, even if the target wasn't reached.
+- `budget`: a read, requested-limit, or response-byte budget stopped the scan. Continue from `olderCursor` when present. If the next page was too large, the cursor stays at the last fitting boundary. If the first page is too large, the tool retries one source row. A row that still won't fit returns references and truncation flags.
+- `noCursor`: the Gateway indicated more history but supplied no usable, advancing older cursor. Stop even if `hasMore` is true.
+- `reset`: the history window changed. The tool discards the scan's matches and cursor and sets `windowReset: true`. Discard earlier pages from that window and restart at the tail.
+
+If a failed result's call is outside the window, `scan.resultAnchors` can contain
+its source message ID. To investigate it or a named orphan, make a separate
+read with the same session key and view, the result's `messageId` (not its
+`toolCallId`), and a larger bounded `limit`. Omit `matchLimit`. If the pair
+still doesn't fit, don't attribute the result to a command or file.
+
 ## Managing session settings and groups
 
 The `sessions` tool exposes bounded self-service surfaces. Gateway owners retain the full tool. An explicit non-owner sender receives `assign_owner` for visible sessions. An admitted operator with `operator.sessions.write` can also rename sessions they created with a label-only patch. Rename defaults to the current session and preserves its identity, history, workspace, settings, and running work. Renaming another created session requires its `sessions_list` `sessionId` as `expectedSessionId`. An admitted non-admin operator with `operator.write` can archive or restore only sessions they created. They can stop sessions they created or are assigned to as a human owner, subject to existing session access checks. The narrower `operator.sessions.write` scope alone does not expose those controls. For a non-owner operator with session-write authority, the default sandbox exposes `sessions_create` and label-only renaming through `sessions`. Explicit sandbox allowlists and denials still apply; explicitly permitting `sessions` retains the actions allowed by the caller’s authority. Other settings, deletion, cloud-profile discovery, and global group actions remain owner-gated. Senderless system runs keep their existing session-management surface, subject to tool policy, scopes, and live caller checks.

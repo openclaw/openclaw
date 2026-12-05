@@ -3596,7 +3596,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatEffortBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.6cd8e6da4ad00701","source":"Fast"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatEffortBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.fe88cbe40853ac50","source":"High"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatEffortBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.98bf2898e2ca7ed5","source":"Low"},
-    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatEffortBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.63773ec872117e63","source":"Maximum"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatEffortBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.f3daa1915e33827f","source":"Max"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatEffortBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5d17e5cdeaafd324","source":"Medium"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatEffortBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.89e5302cc420c198","source":"Minimal"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatEffortBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a32aae275e7067b3","source":"Off"},

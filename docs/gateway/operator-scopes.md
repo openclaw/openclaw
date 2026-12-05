@@ -486,7 +486,9 @@ list is empty. With neither field set, the defaults are:
 `sessions_yield`, `session_project`, `github_publish`, `skills_search`, `skills_read`, `web_search`,
 `web_fetch`, `tool_search`, `tool_describe`, `dispatch_action`, `view_image`, and
 `progress_card`. A participant who already has automation access can also find and
-edit their own automations. This does not give them the inviter’s automations.
+edit their own automations. Explicitly allowing `automations` also lets them create
+jobs within the invitation’s permissions. Sharing a conversation does not grant access
+to another participant’s automations.
 `invitedTools: []` permits no tools; `invitedAlsoAllow: []` keeps the defaults.
 
 For example, replace a role's participant tools with file reads and discovery:
@@ -1000,8 +1002,8 @@ file tools, an unavailable sandbox backend or failed provisioning is an error,
 not a fallback to the Gateway or a node. `/elevated`, `exec` host overrides, and
 configured host targets do not bypass that exec-tool policy. Direct messages and
 side questions keep the session's requirement when their sandbox mode is
-classified under a per-sender key, the chat bash command (`!`, `/bash`) is
-refused, and automation scripts of a child of a required session do not run.
+classified under a per-sender key, the chat bash command (`!`, `/bash`) runs in
+the session's sandbox, and automation scripts of a child of a required session do not run.
 This is not a restriction on every execution path available to the role.
 
 By default, the agent's managed GitHub identity is not injected into sandboxed

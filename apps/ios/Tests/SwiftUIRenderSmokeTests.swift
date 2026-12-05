@@ -117,7 +117,8 @@ struct SwiftUIRenderSmokeTests {
         }
     }
 
-    @Test @MainActor func `settings Licenses destination builds in light and dark mode`() {
+    @Test @MainActor func `settings Licenses destination builds in light and dark mode`() throws {
+        let document = try #require(LicenseDocumentLoader.bundledDocuments().first)
         var windows: [UIWindow] = []
         defer { windows.forEach { $0.isHidden = true } }
 
@@ -135,6 +136,9 @@ struct SwiftUIRenderSmokeTests {
             .preferredColorScheme(scheme)
 
             windows.append(Self.host(root, size: CGSize(width: 393, height: 852)))
+            let detail = NavigationStack { LicenseDocumentDetailView(document: document) }
+                .preferredColorScheme(scheme)
+            windows.append(Self.host(detail, size: CGSize(width: 393, height: 852)))
         }
     }
 

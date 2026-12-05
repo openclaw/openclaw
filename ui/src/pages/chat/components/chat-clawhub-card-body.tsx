@@ -2,6 +2,7 @@
 import { createDeferred } from "@solidjs/signals";
 import { createMemo, createSignal, isPending, Loading, onSettled, Show } from "solid-js";
 import type { ClawHubRecommendation } from "../../../../../src/shared/clawhub-recommendations.js";
+import { pathForPluginSettings } from "../../../app-route-paths.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../../app/operator-access.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { WizardLogin } from "../../../components/wizard-login-controller.tsx";
@@ -112,6 +113,10 @@ export function ChatClawHubCardBody(
           : null;
       },
       getName: () => state.presentation?.name,
+      getChatOrigin: () =>
+        props.sessionKey && props.agentId
+          ? { sessionKey: props.sessionKey, agentId: props.agentId }
+          : undefined,
       refresh: async () => {
         load(true);
       },
@@ -358,6 +363,10 @@ export function ChatClawHubCardBody(
   const installing = () =>
     Boolean(installProgress() && installProgress()?.finishedAt === undefined);
   const authState = () => mcpLogin.dialog.state();
+  const signedInPluginId = () => {
+    const result = readyStatus();
+    return result?.connection === "connected" && !result.disabled ? result.pluginId : undefined;
+  };
   const authorizing = () => authState().phase === "starting" || authState().phase === "step";
   const authFailure = () =>
     Boolean(card()?.inspection?.mcpAuth?.some((entry) => entry.state !== "authorized")) &&
@@ -370,7 +379,21 @@ export function ChatClawHubCardBody(
   };
   const interactiveAuth = () => {
     const current = authState();
-    return current.phase === "step" && !(current.step.type === "note" && current.step.externalUrl);
+    if (current.phase !== "step") {
+      return false;
+    }
+    const { step } = current;
+    if (step.type === "note") {
+      return !step.externalUrl;
+    }
+    // A callback-only handoff needs no dialog over the card's link. Keep codes and refusals visible.
+    return !(
+      step.type === "progress" &&
+      step.executor === "gateway" &&
+      !step.deviceCode &&
+      !step.reason &&
+      authorizationUrl()
+    );
   };
   const connect = () => {
     const server = card()?.inspection?.mcpAuth?.find((entry) => entry.state !== "authorized");
@@ -436,7 +459,7 @@ export function ChatClawHubCardBody(
     return t(
       result.disabled
         ? "chat.clawhub.disabled"
-        : result.connection === "connected"
+        : signedInPluginId()
           ? "chat.clawhub.connected"
           : "pluginsPage.installed",
     );
@@ -459,6 +482,9 @@ export function ChatClawHubCardBody(
       return t("common.retry");
     }
     const result = readyStatus();
+    if (signedInPluginId()) {
+      return t("pluginsPage.detailSettings");
+    }
     return result?.installed
       ? t(
           result.connection === "sign-in" && !result.disabled
@@ -500,7 +526,13 @@ export function ChatClawHubCardBody(
       load(true);
       return;
     }
-    if (result?.installed && result.connection === "sign-in" && !result.disabled) {
+    const pluginId = signedInPluginId();
+    if (pluginId) {
+      context.navigate("plugin-settings", {
+        pathname: pathForPluginSettings(pluginId, context.basePath),
+        search: "?view=settings",
+      });
+    } else if (result?.installed && result.connection === "sign-in" && !result.disabled) {
       connect();
     } else {
       props.onOpenListing(!result?.installed && result?.canInstall === true);
@@ -619,12 +651,11 @@ export function ChatClawHubCardBody(
                           </Show>
                           <Show
                             when={
-                              readyStatus()?.connection === "connected" &&
+                              signedInPluginId() &&
                               !installing() &&
                               !authorizing() &&
                               !authFailure() &&
-                              !installProgress()?.failure &&
-                              !readyStatus()?.disabled
+                              !installProgress()?.failure
                             }
                           >
                             <Icon name="check" style={{ width: "16px", height: "16px" }} />
@@ -654,29 +685,15 @@ export function ChatClawHubCardBody(
                   <span>{t("chat.clawhub.details")}</span>
                 </button>
               </Show>
-              <Show when={authorizing() && authorizationUrl()}>
-                {(url) => (
-                  <a
-                    class="btn chat-clawhub-card__reopen chat-clawhub-card__secondary"
-                    title={t("chat.clawhub.reopenAuthorization")}
-                    aria-label={t("chat.clawhub.reopenAuthorization")}
-                    href={url()}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <Icon name="externalLink" />
-                    <span>{t("chat.clawhub.reopenAuthorization")}</span>
-                  </a>
-                )}
-              </Show>
               <Loading>
                 <Show when={primaryLabel()}>
                   {(label) => (
                     <button
                       type="button"
                       class={[
-                        "btn primary",
+                        "btn",
                         {
+                          primary: !authorizationUrl(),
                           "chat-clawhub-card__install":
                             !installing() &&
                             !installProgress()?.failure &&
@@ -701,6 +718,19 @@ export function ChatClawHubCardBody(
                   )}
                 </Show>
               </Loading>
+              <Show when={authorizationUrl()}>
+                {(url) => (
+                  <a
+                    class="btn primary chat-clawhub-card__reopen"
+                    data-link-reader-external
+                    href={url()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {t("chat.clawhub.reopenAuthorization")}
+                  </a>
+                )}
+              </Show>
             </div>
           </ChatClawHubCardRow>
         )}
