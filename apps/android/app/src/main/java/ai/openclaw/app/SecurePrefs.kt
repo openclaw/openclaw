@@ -6,7 +6,6 @@ import ai.openclaw.app.gateway.GatewayBootstrapHandoff
 import ai.openclaw.app.gateway.GatewayCustomHeaders
 import ai.openclaw.app.gateway.GatewayRegistryStore
 import ai.openclaw.app.gateway.GatewayStoreMigration
-import ai.openclaw.app.node.asStringOrNull
 import ai.openclaw.app.node.parseHexColorArgb
 import ai.openclaw.app.voice.VoiceWakePreferences
 import android.content.Context
@@ -437,6 +436,8 @@ class SecurePrefs(
     _notificationForwardingQuietEnd.value = normalizedEnd
     return true
   }
+
+  internal fun notificationForwardingSessionKey(): String? = loadNotificationForwardingSessionKey(gatewayRegistry.activeStableId.value)
 
   internal fun setNotificationForwardingSessionKey(value: String?) {
     val stableId = gatewayRegistry.activeStableId.value ?: return

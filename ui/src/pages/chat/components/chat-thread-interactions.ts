@@ -30,11 +30,11 @@ import type { InlineCommandPresentation } from "../chat-inline-command-presentat
 // Pane-local search, context menus, selection actions, and presentation resets.
 import type { ChatToolMessageSource } from "../chat-run-presentation.ts";
 import type { SubagentRoster } from "../chat-spawned-subagent.ts";
+import type { ChatState } from "../chat-state-contract.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { resetChatThreadState } from "../chat-thread.ts";
 import type { ChatTranscriptMetadata } from "../chat-transcript-metadata.ts";
 import type { ChatTypingActorView, ChatTypingOverflow } from "../chat-typing-presence.ts";
-import type { FailedMessageEditSource } from "../failed-message-edit.ts";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
 import type { CompactionStatus, RunOutputUsage } from "../tool-stream-contract.ts";
 import type { createAsyncQuestionPresentation } from "./chat-async-question.ts";
@@ -103,6 +103,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
 
 type ReplyMessageAccess = {
   revision: number;
+  revealedMessageKeys?: ReadonlySet<string>;
   navigationId: string | null;
   read: (messageId: string) => unknown;
   /** How the Gateway answered a lookup without a message. */
@@ -163,6 +164,8 @@ export type ChatThreadProps = Omit<
     /** Existing pane owner, forwarded into the transcript's detached render root. */
     toolMessageSource?: ChatToolMessageSource;
     guardianNotices?: ChatGuardianNotice[];
+    /** Pane scope for transient sharing notices, separate from canonical history. */
+    historyState?: ChatState;
     streamSegments: ChatStreamSegment[];
     reasoning?: import("../tool-stream-contract.ts").ChatReasoning | null;
     stream: string | null;
@@ -173,6 +176,7 @@ export type ChatThreadProps = Omit<
     queue: ChatQueueItem[];
     initialTurnId?: string;
     pendingInputs?: ChatPendingInputsPage["items"];
+    canResend?: boolean;
     chatBubbleMode?: boolean;
     showThinking: boolean;
     showToolCalls: boolean;
@@ -184,7 +188,6 @@ export type ChatThreadProps = Omit<
     retryAt?: number;
     onRetryRun?: (runId: string) => void;
     onStartNewSession?: (runId: string, summary: string) => void;
-    failedMessageEditSource?: FailedMessageEditSource;
     failureActionsRunId?: string;
     onDismissPendingInput?: (inputId: string) => void;
     waitingApproval?: boolean;
@@ -229,6 +232,9 @@ export type ChatThreadProps = Omit<
       anchorRect: DOMRect,
       widget?: WidgetCommentEditorScope,
     ) => void;
+    resolveHomeAgentSelection?: (
+      sourceNode?: Node | null,
+    ) => ((selection: ChatSelectionSource) => void) | undefined;
     onCompanionSelection?: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
     onNewSessionSelection?: (selection: ChatSelectionSource) => void;
     /** Shows one of the session's subagents. */
@@ -247,6 +253,7 @@ type TranscriptInteractionProps = Pick<
   | "onForkMessage"
   | "onFocusComposer"
   | "onAddToChat"
+  | "resolveHomeAgentSelection"
   | "onCompanionSelection"
   | "onNewSessionSelection"
 >;
@@ -336,13 +343,9 @@ export function resetThreadPresentation(paneId?: string, owner?: ParentNode) {
   resetChatThreadState(paneId);
 }
 
-/** Toggles transcript search and retains the shortcut origin for focus restoration. */
-export function toggleTranscriptSearch(
-  paneId: string,
-  triggerEvent?: Event,
-  restoreFocus?: () => void,
-): void {
-  getTranscriptState(paneId).search.toggle(triggerEvent, restoreFocus);
+/** Toggles transcript search and restores focus when it closes. */
+export function toggleTranscriptSearch(paneId: string, restoreFocus?: () => void): void {
+  getTranscriptState(paneId).search.toggle(restoreFocus);
 }
 
 let activeReplyContextMenu: {
@@ -377,7 +380,7 @@ function toggleTouchMessageMeta(event: PointerEvent, messageElements: Iterable<H
   ) {
     return;
   }
-  const group = target.closest(".chat-group--with-footer");
+  const group = target.closest(".chat-inter-session-message, .chat-group--with-footer");
   if (
     !(group instanceof HTMLElement) ||
     !transcript.contains(group) ||
@@ -503,9 +506,11 @@ export function handleTranscriptPointerUp(
   if (event.button !== 0 || event.ctrlKey || typeof props.onCompanionSelection !== "function") {
     return;
   }
+  const sourceNode = event.currentTarget instanceof Node ? event.currentTarget : null;
   handleChatSelectionPointerUp(event, {
     paneId: props.paneId,
     onAddToChat: props.onAddToChat,
+    onAddToHomeAgent: props.resolveHomeAgentSelection?.(sourceNode),
     onAskSideChat: (selection, anchorRect) => props.onCompanionSelection?.(selection, anchorRect),
     onAskNewSession: (selection) => props.onNewSessionSelection?.(selection),
   });

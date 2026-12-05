@@ -9,6 +9,7 @@ import { beginGatewayBootLifecycle } from "../infra/gateway-boot-lifecycle.js";
 import * as checkpoint from "../infra/startup-migration-checkpoint.js";
 import { hasActiveStartupMigrationLeaseForTest } from "../infra/startup-migration-checkpoint.test-support.js";
 import { readStartupMigrationWarning } from "../infra/state-migrations.messages.js";
+import type { PluginDoctorConfigContracts } from "../plugins/doctor-contract-registry.js";
 import { ExitError } from "../runtime.js";
 import {
   deleteConfigMachineState,
@@ -20,13 +21,34 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { runDoctorConfigPreflight } from "./doctor-config-preflight.js";
 import { useDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
 import {
   runStartupConfigPreflight,
   type StartupConfigPreflightOptions,
 } from "./startup-config-preflight.js";
 
+type CompatibilityArgs = Parameters<PluginDoctorConfigContracts["applyCompatibilityMigrations"]>;
+
+async function observeCompatibilityRepairs() {
+  // Count historical repair passes, not diagnostic or empty config views.
+  const registry = await import("../plugins/doctor-contract-registry.js");
+  const read = registry.readPluginDoctorContracts;
+  const repairs = vi.fn<(...args: CompatibilityArgs) => void>();
+  vi.spyOn(registry, "readPluginDoctorContracts").mockImplementation(async (params) => {
+    if (params.surface !== "configRepair" || !params.historicalWebhookListeners) {
+      return read(params);
+    }
+    const contracts = await read({ ...params, surface: "configRepair" });
+    return {
+      ...contracts,
+      applyCompatibilityMigrations: (...args: CompatibilityArgs) => {
+        repairs(...args);
+        return contracts.applyCompatibilityMigrations(...args);
+      },
+    };
+  });
+  return repairs;
+}
 const inPreflightHome = useDoctorConfigPreflightHome();
 const localConfig = { gateway: { mode: "local" }, plugins: { enabled: false } };
 const backupConfig = {
@@ -118,7 +140,6 @@ it.each(["current", "webhook-repair"] as const)(
         beforeStatePreparation: (snapshot) =>
           recheckGatewayRunBootstrap({ opts: {}, runtime, snapshot }),
       };
-      const registry = await import("../plugins/doctor-contract-registry.js");
       if (source === "webhook-repair") {
         await expect(runStartupConfigPreflight(options)).rejects.toMatchObject({
           code: 78,
@@ -129,7 +150,7 @@ it.each(["current", "webhook-repair"] as const)(
         expect(await fs.readFile(configPath, "utf8")).toBe(original);
         await expect(fs.stat(`${configPath}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
       } else {
-        const migrations = vi.spyOn(registry, "applyPluginDoctorCompatibilityMigrations");
+        const migrations = await observeCompatibilityRepairs();
         const ready = await runStartupConfigPreflight(options);
         expect(ready.snapshot.valid).toBe(true);
         expect(readConfigMachineState(`webhookListeners:${configPath}`)).toBe(true);
@@ -158,8 +179,7 @@ it("records no-pin completion with a read-only included config and skips it on r
     const included = JSON.stringify(localConfig);
     await fs.writeFile(configPath, original);
     await fs.writeFile(includedPath, included);
-    const registry = await import("../plugins/doctor-contract-registry.js");
-    const migrations = vi.spyOn(registry, "applyPluginDoctorCompatibilityMigrations");
+    const migrations = await observeCompatibilityRepairs();
     await withEnvAsync({ OPENCLAW_CONFIG_READONLY: "1" }, async () => {
       expect((await runStartupConfigPreflight({ gateway: true })).snapshot.valid).toBe(true);
       expect(readConfigMachineState(`webhookListeners:${configPath}`)).toBe(true);
@@ -182,8 +202,7 @@ it("skips a channel startup completed after Doctor left it pending", async () =>
     });
     await fs.writeFile(configPath, original);
     writeConfigMachineState(`webhookListeners:${configPath}`, { ...doctorRecord, msteams: [] });
-    const registry = await import("../plugins/doctor-contract-registry.js");
-    const migrations = vi.spyOn(registry, "applyPluginDoctorCompatibilityMigrations");
+    const migrations = await observeCompatibilityRepairs();
     expect((await runStartupConfigPreflight({ gateway: true })).snapshot.valid).toBe(true);
     expect(migrations).not.toHaveBeenCalled();
     expect(await fs.readFile(configPath, "utf8")).toBe(original);
@@ -208,38 +227,23 @@ it.each([
   ["localhost", "loopback"],
   ["0.0.0.0", "lan"],
 ] as const)(
-  "leaves legacy bind %s untouched until Doctor repairs it",
+  "repairs supported legacy bind %s during startup and preserves its authored backup",
   async (legacy, canonical) => {
-    await withPreflightHome(async (home, stateDir, configPath) => {
-      const original = JSON.stringify({
-        gateway: { mode: "local", bind: legacy },
-        plugins: { enabled: false },
-      });
+    await withPreflightHome(async (_home, _stateDir, configPath) => {
+      const original = Buffer.from(
+        JSON.stringify({
+          gateway: { mode: "local", bind: legacy },
+          plugins: { enabled: false },
+        }),
+      );
       await fs.writeFile(configPath, original);
 
-      const blocked = await runStartupConfigPreflight({ gateway: true, observe: false });
-
-      expect(blocked.snapshot.valid).toBe(false);
-      expect(blocked.snapshot.legacyIssues).toContainEqual(
-        expect.objectContaining({ path: "gateway.bind" }),
-      );
-      expect(await fs.readFile(configPath, "utf8")).toBe(original);
-      expect(
-        (await fs.readdir(stateDir)).filter((name) => name.startsWith("openclaw.json.")),
-      ).toEqual([]);
-
-      await runDoctorConfigPreflight({
-        observe: false,
-        migrateState: false,
-        migrateLegacyConfig: false,
-        repairPrefixedConfig: true,
-        invalidConfigNote: false,
-      });
-      const ready = await runStartupConfigPreflight({ gateway: true });
+      const ready = await runStartupConfigPreflight({ gateway: true, observe: false });
 
       expect(ready.snapshot.valid).toBe(true);
       expect(ready.snapshot.config.gateway?.bind).toBe(canonical);
       expect(JSON.parse(await fs.readFile(configPath, "utf8")).gateway.bind).toBe(canonical);
+      expect(await fs.readFile(`${configPath}.bak`)).toEqual(original);
     });
   },
 );

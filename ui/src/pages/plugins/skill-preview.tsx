@@ -15,7 +15,6 @@ import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
 import "./custom-elements.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { renderPluginCapabilitySection as PluginCapabilitySection } from "./overview.tsx";
-import "./skill-preview.css";
 import { showPluginToolPreview, type PluginToolPreview } from "./tool-preview.tsx";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
@@ -34,7 +33,6 @@ type SkillDocument =
   | { status: "error"; message: string; retryable: boolean };
 
 type SkillPreviewIdentity = { description?: string; publisher?: string };
-const skillSummarySegmenter = new Intl.Segmenter(undefined, { granularity: "sentence" });
 type PluginSkillPreviewState = {
   request: SkillRequest;
   identity?: SkillPreviewIdentity;
@@ -153,16 +151,6 @@ export function PluginSkillPreview(props: {
           return current.status === "ready" ? current : undefined;
         };
         const close = () => props.preview.close();
-        const summary = () => {
-          const description = state().identity?.description?.trim();
-          if (!description) {
-            return undefined;
-          }
-          for (const { segment } of skillSummarySegmenter.segment(description)) {
-            return segment.trim();
-          }
-          return undefined;
-        };
         return (
           <openclaw-modal-dialog
             label={state().request.skillName}
@@ -174,6 +162,8 @@ export function PluginSkillPreview(props: {
               style={{
                 height: "min(660px, 82dvh, var(--openclaw-modal-height-limit))",
                 "overflow-wrap": "anywhere",
+                // Let an unusually tall header scroll with the outer dialog rather than hiding SKILL.md.
+                "grid-template-rows": "auto minmax(min(8rem, 25%), 1fr) auto",
               }}
             >
               <header
@@ -220,14 +210,9 @@ export function PluginSkillPreview(props: {
                         {(publisher) => <span class="plugin-card-author">@{publisher()}</span>}
                       </Show>
                     </div>
-                    <Show when={summary()}>
+                    <Show when={state().identity?.description?.trim()}>
                       {(description) => (
-                        <p
-                          class="installed-plugins-card__summary"
-                          style={{ "min-height": "0", "line-height": "1.35", overflow: "hidden" }}
-                        >
-                          {description()}
-                        </p>
+                        <p class="plugin-skill-dialog__description">{description()}</p>
                       )}
                     </Show>
                   </div>

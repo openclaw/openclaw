@@ -156,9 +156,12 @@ describe("memory transcript read adapters", () => {
     const result = await runWithSessionActorStorage(binding, () =>
       runWithSessionTranscriptReadFence(receipt, read),
     );
+    // The admitted turn stays readable by ID; the abandoned branch does not revive.
     expect(result).toMatchObject([
       { entryId: "root", message: { content: "Root" }, carriers: [{ content: "Root facts" }] },
+      { entryId: "current", message: { content: "Current input" }, carriers: [] },
     ]);
+    expect(result).toHaveLength(2);
     await expect(
       runWithSessionTranscriptReadFence({ ...receipt, generation: "stale" }, read),
     ).rejects.toThrow("anchor changed");
@@ -513,8 +516,19 @@ describe("memory transcript read adapters", () => {
           const visible = await reader.visible({});
           assert(visible.kind === "page");
           expect(ids(visible.events.map((row) => row.event))).toEqual(["user", "answer"]);
-          expect(await reader.replayGroups({ entryIds: ["user", "current-user"] })).toMatchObject([
-            { entryId: "user", message: { role: "user", content: "Question" }, carriers: [] },
+          expect(
+            await reader.replayGroups({ entryIds: ["user", "current-user", "future"] }),
+          ).toEqual([
+            expect.objectContaining({
+              entryId: "user",
+              message: expect.objectContaining({ role: "user", content: "Question" }),
+              carriers: [],
+            }),
+            expect.objectContaining({
+              entryId: "current-user",
+              message: expect.objectContaining({ role: "user", content: "Current input" }),
+              carriers: [],
+            }),
           ]);
         });
       }),

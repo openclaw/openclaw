@@ -1,6 +1,7 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { omitPendingSessionFailure } from "../../config/sessions/session-entry-view.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -12,9 +13,14 @@ import { isIncognitoSessionKey, scopeLegacySessionKeyToAgent } from "../../routi
 import { prepareChatHistoryResponsePage } from "../chat-history-response-page.js";
 import { SerializedJsonArray } from "../serialized-json.js";
 import { registerDeflatedSegment } from "../server/ws-compression.js";
+import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
+import { presentSessionPin, usesLegacySessionPins } from "../session-pin-compatibility.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
-import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
-import { prepareProjectedSessionPresentation } from "../session-row-presentation.js";
+import {
+  prepareSessionRowSharing,
+  withReadySessionRows,
+  type SessionRowReadView,
+} from "../session-row-prepared-read.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import {
   hiddenSessionNotFound,
@@ -30,6 +36,7 @@ import {
   resolveSessionVisibility,
 } from "../session-sharing.js";
 import { resolveSessionStoreIdentity } from "../session-store-key.js";
+import { buildGatewaySessionRow } from "../session-utils-row.js";
 import { readChatHistoryPage, type ChatHistoryMessageProjector } from "./chat-history-pages.js";
 import {
   respondChatHistoryReadError,
@@ -38,6 +45,21 @@ import {
 } from "./chat-history-recovery.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
+/** Unsaved sessions bypass the resident presenter but use the same recipient wire contract. */
+export function buildUnsavedHistoryRow({
+  client,
+  ...params
+}: Parameters<typeof buildGatewaySessionRow>[0] & Pick<GatewayRequestHandlerOptions, "client">) {
+  const row = buildGatewaySessionRow(params);
+  if (!usesLegacySessionPins(client)) {
+    presentSessionPin(row, null);
+  }
+  const present = prepareSessionFastModePresentation(client);
+  row.fastMode = present(row.fastMode);
+  row.effectiveFastMode = present(row.effectiveFastMode);
+  return row;
+}
+
 /** Prepare the admitted RPC page, keeping worker-encoded messages opaque for publication. */
 export async function readChatHistoryRequestPage(
   params: ChatHistoryPageParams,
@@ -45,6 +67,7 @@ export async function readChatHistoryRequestPage(
     cfg: OpenClawConfig;
     method: ChatHistoryMethod;
     deltaCursor?: string;
+    pendingFailure?: { runId: string };
     projectMentions: ChatHistoryMessageProjector;
   },
 ) {
@@ -73,6 +96,13 @@ export async function readChatHistoryRequestPage(
   }
   const { encodedResponse, encodedMessagesDeflate, messageModelIndex } = historyPage;
   if (!encodedResponse) {
+    // Held pages use the ordinary unencoded path; remove the receipt before budgeting it.
+    if (request.pendingFailure) {
+      historyPage.messages = omitPendingSessionFailure(
+        historyPage.messages,
+        request.pendingFailure,
+      );
+    }
     return { historyPage, responsePage: prepareChatHistoryResponsePage(historyPage, params) };
   }
   if (encodedMessagesDeflate) {
@@ -101,6 +131,7 @@ export async function prepareChatHistorySessionRead({
   sessionKey,
   agentIdOverride,
   requestedSessionId,
+  controlUiMessageAnchor,
   retainedSessionId,
 }: Pick<
   GatewayRequestHandlerOptions,
@@ -110,6 +141,7 @@ export async function prepareChatHistorySessionRead({
   sessionKey: string;
   agentIdOverride?: string;
   requestedSessionId?: string;
+  controlUiMessageAnchor?: boolean;
   retainedSessionId?: string;
 }) {
   const unavailable = (message: string) => respondChatHistoryUnavailable(method, respond, message);
@@ -193,7 +225,7 @@ export async function prepareChatHistorySessionRead({
   const authorizeSharing = (
     current: NonNullable<ReturnType<typeof selectSession>>,
     read: SessionRowReadView,
-  ) => authorizeSharingFacts(current, prepareProjectedSessionPresentation(read, client).sharing);
+  ) => authorizeSharingFacts(current, prepareSessionRowSharing(read, client).sharing);
   const selectedSession = await measureDiagnosticsTimelineSpan(
     `gateway.${method}.session_entry`,
     () =>
@@ -217,6 +249,8 @@ export async function prepareChatHistorySessionRead({
         kind: "transcript-binding",
         params: {
           target: { agentId: sessionAgentId, sessionId: requestedSessionId, storePath },
+          // Search links select an original in this chat's history, even across idle resets.
+          ancestorOfSessionId: controlUiMessageAnchor ? entry?.sessionId : undefined,
         },
       },
       signal,
@@ -260,6 +294,7 @@ export async function prepareChatHistorySessionRead({
       });
       signal?.throwIfAborted();
     }
+    let currentRecord = selectedSession.record;
     const readCurrentSharing = (read: SessionRowReadView) => {
       const current = selectSession(read);
       if (!current) {
@@ -314,6 +349,7 @@ export async function prepareChatHistorySessionRead({
       if (!sharing) {
         return undefined;
       }
+      currentRecord = current.record;
       return currentEntry
         ? {
             visibility: resolveSessionVisibility(currentEntry),
@@ -332,6 +368,9 @@ export async function prepareChatHistorySessionRead({
     signal?.throwIfAborted();
     return {
       selectedSession,
+      get currentRecord() {
+        return currentRecord;
+      },
       entry,
       queries,
       readCurrentSharing,

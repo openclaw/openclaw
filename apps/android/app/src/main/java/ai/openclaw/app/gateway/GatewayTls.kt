@@ -1,6 +1,8 @@
 package ai.openclaw.app.gateway
 
 import android.annotation.SuppressLint
+import android.net.http.X509TrustManagerExtensions
+import androidx.annotation.Keep
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -42,16 +44,13 @@ data class GatewayTlsParams(
   val expectedFingerprint: String?,
 )
 
-/** SSL primitives and accepted route trust installed into OkHttp. */
+/** SSL primitives and configured route trust installed into OkHttp. */
 class GatewayTlsConfig internal constructor(
   val sslSocketFactory: SSLSocketFactory,
   val trustManager: X509TrustManager,
   val hostnameVerifier: HostnameVerifier,
-  private val effectiveFingerprint: AtomicReference<String?>,
-) {
-  val effectiveFingerprintSha256: String?
-    get() = effectiveFingerprint.get()
-}
+  val params: GatewayTlsParams,
+)
 
 /** Distinguishes non-TLS endpoints from unreachable endpoints during probing. */
 enum class GatewayTlsProbeFailure {
@@ -227,12 +226,6 @@ internal fun buildGatewayTlsConfig(
 ): GatewayTlsConfig {
   val expectedInput = params.expectedFingerprint?.takeIf { it.isNotBlank() }
   val expected = expectedInput?.let(::normalizeGatewayTlsFingerprintInput)
-  val effectiveFingerprint = AtomicReference(expected)
-
-  fun recordAcceptedFingerprint(chain: Array<X509Certificate>) {
-    val certificate = chain.firstOrNull() ?: return
-    effectiveFingerprint.set(certificate.sha256Fingerprint())
-  }
 
   @SuppressLint("CustomX509TrustManager")
   val trustManager =
@@ -273,19 +266,16 @@ internal fun buildGatewayTlsConfig(
         authType: String,
       ) {
         if (chain.isEmpty()) throw CertificateException("empty certificate chain")
-        val fingerprint = chain[0].sha256Fingerprint()
         if (expectedInput != null) {
           if (expected == null) {
             throw CertificateException("invalid gateway TLS fingerprint")
           }
-          if (fingerprint != expected) {
+          if (chain[0].sha256Fingerprint() != expected) {
             throw CertificateException("gateway TLS fingerprint mismatch")
           }
-          effectiveFingerprint.set(fingerprint)
           return
         }
         defaultTrust.checkServerTrusted(chain, authType)
-        effectiveFingerprint.set(fingerprint)
       }
 
       override fun checkServerTrusted(
@@ -296,7 +286,6 @@ internal fun buildGatewayTlsConfig(
         if (expectedInput == null && defaultTrust is X509ExtendedTrustManager) {
           // Preserve the connected hostname for Android's domain-aware platform trust manager.
           defaultTrust.checkServerTrusted(chain, authType, socket)
-          recordAcceptedFingerprint(chain)
         } else {
           checkServerTrusted(chain, authType)
         }
@@ -309,10 +298,24 @@ internal fun buildGatewayTlsConfig(
       ) {
         if (expectedInput == null && defaultTrust is X509ExtendedTrustManager) {
           defaultTrust.checkServerTrusted(chain, authType, engine)
-          recordAcceptedFingerprint(chain)
         } else {
           checkServerTrusted(chain, authType)
         }
+      }
+
+      // Android looks this overload up by name. Without it OkHttp indexes every system CA
+      // when constructing the client, even when the leaf pin is the only trust anchor.
+      @Keep
+      fun checkServerTrusted(
+        chain: Array<X509Certificate>,
+        authType: String,
+        host: String,
+      ): List<X509Certificate> {
+        if (expectedInput != null) {
+          checkServerTrusted(chain, authType)
+          return listOf(chain.first())
+        }
+        return X509TrustManagerExtensions(defaultTrust).checkServerTrusted(chain, authType, host)
       }
 
       override fun getAcceptedIssuers(): Array<X509Certificate> = defaultTrust.acceptedIssuers
@@ -331,7 +334,7 @@ internal fun buildGatewayTlsConfig(
     sslSocketFactory = context.socketFactory,
     trustManager = trustManager,
     hostnameVerifier = verifier,
-    effectiveFingerprint = effectiveFingerprint,
+    params = params.copy(expectedFingerprint = expected ?: expectedInput),
   )
 }
 

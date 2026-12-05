@@ -4,13 +4,16 @@ import {
 } from "../../auto-reply/reply-payload.js";
 import {
   filterMessagingToolMediaDuplicates,
+  getMatchingMessagingToolReplyTargets,
   filterMessagingToolReplyPayload,
   resolveMessagingToolPayloadDedupe,
 } from "../../auto-reply/reply/reply-payloads-dedupe.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import {
-  normalizeTextForComparison,
+  currentMessagingToolText,
+  visibleMessageText,
+  getProgressPost,
   resolveCurrentSourceMessagingToolPartial,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
 import {
@@ -152,21 +155,27 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         accountId: params.agentAccountId,
         messagingToolSentTargets: delivery.messagingToolSentTargets,
       };
-      const decision = resolveMessagingToolPayloadDedupe(route);
-      const sentTexts = decision.shouldDedupePayloads
-        ? decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
-          ? decision.routeSentTexts
-          : delivery.messagingToolSentTexts
-        : [];
+      const matchingTargets = getMatchingMessagingToolReplyTargets(route);
+      const decision = resolveMessagingToolPayloadDedupe(route, matchingTargets);
+      const sourceTexts =
+        decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
+          ? matchingTargets.map(
+              (target) => getProgressPost(target) ?? currentMessagingToolText(target) ?? "",
+            )
+          : decision.shouldDedupePayloads
+            ? delivery.messagingToolSentTexts
+            : [];
+      const partial: Parameters<typeof resolveCurrentSourceMessagingToolPartial>[0] = {
+        currentSourceMessagingToolHeldPartial: undefined,
+        currentSourceMessagingToolSentTexts: sourceTexts.map((value) =>
+          typeof value === "string" ? visibleMessageText(value) : value,
+        ),
+      };
       const sentMediaUrls = decision.shouldDedupePayloads
         ? decision.matchingRoute && !decision.useGlobalSentMediaUrlEvidenceFallback
           ? decision.routeSentMediaUrls
           : delivery.messagingToolSentMediaUrls
         : [];
-      const partial: Parameters<typeof resolveCurrentSourceMessagingToolPartial>[0] = {
-        currentSourceMessagingToolHeldPartial: undefined,
-        currentSourceMessagingToolSentTextsNormalized: sentTexts.map(normalizeTextForComparison),
-      };
       const toolOnlySourceDelivered =
         params.sourceReplyDeliveryMode === "message_tool_only" &&
         (delivery.didDeliverSourceReplyViaMessageTool ||

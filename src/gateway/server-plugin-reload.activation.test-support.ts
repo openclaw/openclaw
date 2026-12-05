@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
-import { expect, vi } from "vitest";
+import { expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { registerPluginHttpRoute } from "../plugins/http-registry.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../test-utils/gateway-scheduler-clock.js";
+import { startChannelHealthMonitor } from "./channel-health-monitor.js";
+import { createTestChannelManager } from "./server-channels.test-support.js";
+import {
   reloadFailure,
+  observeSettlement,
   heldWork,
   probeHttpRoute,
   pluginInstance,
@@ -136,6 +144,212 @@ export async function verifyServiceCleanupRecovery(createFixture: RecoveryFixtur
     new Set(["first", "sibling"]),
   );
   expectSiblingUnchanged(fixture);
+}
+
+export function registerPluginReloadHealthTests(createFixture: RecoveryFixtureFactory) {
+  it("leaves replacement startup to the reload when the crash-loop breaker clears", () =>
+    verifyBreakerRecoveryDuringActivation(createFixture));
+  it("recovers a disconnected replacement while its sibling is still starting", () =>
+    verifyRecoveryWhileSiblingStarts(createFixture, "ready-first"));
+  it("starts a later replacement channel while the first channel is still preparing", () =>
+    verifyRecoveryWhileSiblingStarts(createFixture, "slow-first"));
+  it("recovers a disconnected account while another account on its channel is still starting", () =>
+    verifyRecoveryWhileAccountStarts(createFixture));
+}
+
+async function verifyBreakerRecoveryDuringActivation(createFixture: RecoveryFixtureFactory) {
+  const time = createGatewaySchedulerClock(Date.now());
+  const scheduler = createTestGatewayScheduler(time.clock);
+  const fixture = await createFixture({
+    abortOnCandidateStart: false,
+    register(api, owner) {
+      registerReloadChannel(api, {
+        id: owner,
+        startAccount: ({ abortSignal }) => waitForChannelAbort(abortSignal),
+      });
+    },
+    afterPublish: async () => {
+      await time.advanceBy(60_001);
+      expect(manager.getAutostartSuppression()).toBeNull();
+      expect(manager.hasCurrentAccountTask("sibling", "default")).toBe(true);
+    },
+  });
+  const manager = createTestChannelManager({
+    scheduler,
+    getRuntimeConfig: fixture.getConfig,
+    getPluginRegistry: () => fixture.registryOwner.registry,
+    tryRecoverAutostartSuppression: async () => undefined,
+  });
+  fixture.runtime.channelManager = manager;
+  manager.setAutostartSuppression({ reason: "crash-loop-breaker", message: "safe mode" });
+  const monitor = startChannelHealthMonitor({ channelManager: manager, scheduler });
+  try {
+    await manager.startChannels();
+    await fixture.reload();
+    expect(manager.hasCurrentAccountTask("first", "default")).toBe(true);
+  } finally {
+    monitor.shutdown();
+    await manager.stopChannel("first");
+    await manager.stopChannel("sibling");
+    await scheduler.stop();
+  }
+}
+
+async function verifyRecoveryWhileSiblingStarts(
+  createFixture: RecoveryFixtureFactory,
+  order: "ready-first" | "slow-first",
+) {
+  const time = createGatewaySchedulerClock(Date.now());
+  const scheduler = createTestGatewayScheduler(time.clock);
+  const ready = "a-ready";
+  const slow = "z-slow";
+  const preparing = heldWork();
+  let published = false;
+  let readyConnected = createDeferredCore<() => void>();
+  const fixture = await createFixture({
+    abortOnCandidateStart: false,
+    afterPublish: async () => {
+      published = true;
+    },
+    registerFirst(api) {
+      for (const id of order === "ready-first" ? [ready, slow] : [slow, ready]) {
+        registerReloadChannel(api, {
+          id,
+          config: {
+            isConfigured: async () => {
+              if (published && id === slow) {
+                await preparing.run();
+              }
+              return true;
+            },
+          },
+          startAccount: ({ accountId, abortSignal, setStatus }) => {
+            setStatus({ accountId, connected: true, lifecycle: "ready" });
+            if (id === ready && published) {
+              readyConnected.resolve(() => setStatus({ accountId, connected: false }));
+            }
+            return waitForChannelAbort(abortSignal);
+          },
+        });
+      }
+    },
+  });
+  const manager = createRecoveryChannelManager(fixture);
+  fixture.runtime.channelManager = manager;
+  const monitor = startChannelHealthMonitor({ channelManager: manager, scheduler });
+  const readyIsConnected = () => {
+    const status = manager.getRuntimeSnapshot({ channelId: ready }).channels[ready];
+    return status?.running === true && status.connected === true;
+  };
+  const startChannel = manager.startChannel;
+  let readyStart: ReturnType<typeof startChannel> | undefined;
+  vi.spyOn(manager, "startChannel").mockImplementation((channel, account, options) => {
+    const result = startChannel(channel, account, options);
+    if (channel === ready && options?.reason === "plugin-reload") {
+      readyStart = result;
+    }
+    return result;
+  });
+  try {
+    await manager.startChannels();
+    const reload = fixture.reload();
+    const { state } = observeSettlement(reload);
+    try {
+      await awaitGateBeforeSettlement(preparing.entered, reload, "slow replacement never prepared");
+      // Join any ready-channel start the reload actually issued before this health check.
+      let disconnect: (() => void) | undefined;
+      if (readyStart) {
+        await readyStart;
+        disconnect = await readyConnected.promise;
+      }
+      const beforeCheck = readyIsConnected();
+      if (order === "ready-first") {
+        assert(disconnect);
+        disconnect();
+      }
+      readyConnected = createDeferredCore<() => void>();
+      const check = time.advanceBy(600_001);
+      // On the parent the monitor can start the ready channel, then wait on the slow one.
+      await Promise.race([readyConnected.promise, check]);
+      const atCheck = readyIsConnected();
+      expect(state.settled).toBe(false);
+      expect({ beforeCheck, atCheck }).toEqual({ beforeCheck: true, atCheck: true });
+    } finally {
+      preparing.release();
+      await reload;
+    }
+  } finally {
+    monitor.shutdown();
+    await monitor.waitForIdle();
+    await manager.stopChannel(ready);
+    await manager.stopChannel(slow);
+    await scheduler.stop();
+  }
+}
+
+async function verifyRecoveryWhileAccountStarts(createFixture: RecoveryFixtureFactory) {
+  const time = createGatewaySchedulerClock(Date.now());
+  const scheduler = createTestGatewayScheduler(time.clock);
+  const channel = "multi-account";
+  const work = heldWork();
+  let defaultReady = createDeferredCore<() => void>();
+  let published = false;
+  const fixture = await createFixture({
+    abortOnCandidateStart: false,
+    afterPublish: async () => {
+      published = true;
+    },
+    registerFirst(api) {
+      registerReloadChannel(api, {
+        id: channel,
+        config: {
+          listAccountIds: () => ["default", "work"],
+          resolveAccount: (_cfg, accountId) => ({ accountId }),
+          isConfigured: async ({ accountId }) => {
+            if (published && accountId === "work") {
+              await work.run();
+            }
+            return true;
+          },
+        },
+        startAccount: ({ accountId, abortSignal, setStatus }) => {
+          setStatus({ accountId, connected: true, lifecycle: "ready" });
+          if (published && accountId === "default") {
+            defaultReady.resolve(() => setStatus({ accountId, connected: false }));
+          }
+          return waitForChannelAbort(abortSignal);
+        },
+      });
+    },
+  });
+  const manager = createRecoveryChannelManager(fixture);
+  fixture.runtime.channelManager = manager;
+  const monitor = startChannelHealthMonitor({ channelManager: manager, scheduler });
+  try {
+    await manager.startChannel(channel);
+    const reload = fixture.reload();
+    try {
+      const [disconnect] = await awaitGateBeforeSettlement(
+        Promise.all([defaultReady.promise, work.entered]),
+        reload,
+        "reload settled before the replacement accounts reached startup",
+      );
+      defaultReady = createDeferredCore<() => void>();
+      disconnect();
+      // The parent can recover default and then wait on work in the same health check.
+      await Promise.race([defaultReady.promise, time.advanceBy(600_001)]);
+      const snapshot = manager.getRuntimeSnapshot({ channelId: channel });
+      expect(snapshot.channelAccounts[channel]?.default?.connected).toBe(true);
+    } finally {
+      work.release();
+      await reload;
+    }
+  } finally {
+    monitor.shutdown();
+    await monitor.waitForIdle();
+    await manager.stopChannel(channel);
+    await scheduler.stop();
+  }
 }
 
 export async function verifyIndependentPostCommitActivation(

@@ -8,11 +8,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import type WebSocket from "ws";
 import { createInfoWarnErrorLogger } from "../../test/helpers/mock-logger.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createCronTool } from "../agents/tools/cron-tool.js";
 import * as routedReplies from "../auto-reply/reply/route-reply.js";
 import { resetConfigRuntimeState } from "../config/config.js";
 import type * as CronDelivery from "../cron/delivery.js";
 import { readCronRunRecordsForTests } from "../cron/run-history.test-support.js";
-import { loadCronStore, saveCronStore } from "../cron/store.js";
+import { loadCronStore } from "../cron/store.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../cron/store/paths.js";
 import type { CronJobCreate } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
@@ -32,6 +33,7 @@ import {
   expectEnqueuedRunPayload,
   installCronSystemEventConsumer,
   makeCronJob,
+  runCronJobAndWaitForFailureAlert,
   runCronJobAndWaitForFinished,
   waitForCronEvent,
 } from "./server-cron.events.test-support.js";
@@ -131,7 +133,6 @@ async function setupCronTestRun() {
   testState.sessionConfig = undefined;
   testState.cronEnabled = false;
   testState.cronTriggersEnabled = undefined;
-  await saveCronStore(storePath, { version: 1, jobs: [] });
   caseDir = dir;
 }
 
@@ -352,6 +353,38 @@ describe("gateway server cron", () => {
     vi.useRealTimers();
     sendCronAnnouncePayloadStrictMock.mockClear();
     await setupCronTestRun();
+  });
+
+  test("saves one job after correcting a rejected schedule in its original plan", async ({
+    onTestFinished,
+  }) => {
+    const { ws } = await startCronClient();
+    vi.stubEnv("OPENCLAW_GATEWAY_URL", ws.url);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const tool = createCronTool({ requireCreationPlan: true });
+    const job = makeCronJob("Planned reminder", {
+      schedule: { kind: "at", at: new Date(Date.now() + 86_400_000).toISOString() },
+    });
+    await tool.execute("plan", { action: "plan", names: [job.name] });
+    const add = (schedule: unknown) =>
+      tool.execute("add", { action: "add", job: { ...job, schedule } });
+    await expect(add({ date: "tomorrow", time: "09:00" })).rejects.toMatchObject({
+      gatewayCode: "INVALID_REQUEST",
+    });
+    await expect(add({ kind: "at", at: "not-a-time" })).rejects.toMatchObject({
+      gatewayCode: "INVALID_REQUEST",
+    });
+    await expect(add({ kind: "cron", expr: "0 0 30 2 *" })).rejects.toThrow(/no upcoming run time/);
+    const saved = await add(job.schedule);
+    expect(saved.details).toMatchObject({ automationCreation: { status: "created" } });
+    await expect(add(job.schedule)).rejects.toThrow(/unused position/);
+    expect(
+      (await loadCronStore(expectDefined(testState.cronStorePath, "cron store"))).jobs,
+    ).toEqual([
+      expect.objectContaining({ name: job.name, schedule: job.schedule, payload: job.payload }),
+    ]);
   });
 
   test("broadcasts cron attention state without repeating job definitions", async () => {
@@ -874,39 +907,14 @@ describe("gateway server cron", () => {
     expect(JSON.stringify(directCall.body)).not.toContain("ABCD-1234");
   }, 45_000);
 
-  test("persists settled failure-alert outcomes for cron get and list", async () => {
+  test("persists settled failure-alert outcomes for cron get and list", async ({ signal }) => {
     // Delivery persistence is independent of cold fallback-session creation and runtime preparation.
     testState.sessionStorePath = path.join(caseDir, "sessions.json");
     await writeSessionStore({
       entries: { main: { sessionId: "cron-failure-alert-session", updatedAt: Date.now() } },
     });
-    const { request, add, run } = await startCronClient();
+    const { request, add, ws } = await startCronClient();
     await prepareGatewayReplyRuntimeForTest({ force: true });
-
-    const expectOutcome = async (jobId: string, expected: Record<string, unknown>) => {
-      await vi.waitFor(async () => {
-        const getResult = await request("cron.get", { id: jobId });
-        expect(getResult.payload).toMatchObject(expected);
-        for (const compact of [false, true]) {
-          const listResult = await request("cron.list", {
-            compact,
-            includeDeliveryPreviews: false,
-          });
-          const listed = rows(listResult, "jobs").find((job) => job.id === jobId);
-          expect(listed).toMatchObject(expected);
-        }
-      });
-    };
-    const runFailureAlert = async (name: string, failureAlert: Record<string, unknown>) => {
-      cronIsolatedRun.mockResolvedValueOnce({ status: "error", error: "job failed" });
-      const jobId = await add(name, {
-        sessionTarget: "isolated",
-        delivery: { mode: "none" },
-        failureAlert: { after: 1, ...failureAlert },
-      });
-      await run(jobId);
-      return jobId;
-    };
 
     for (const outcome of ["delivered", "failed", "unreached"] as const) {
       const error = outcome === "failed" ? "alert transport rejected" : "adapter_returned_no_send";
@@ -918,20 +926,37 @@ describe("gateway server cron", () => {
           return { status: "suppressed", reason: "adapter_returned_no_send" };
         });
       }
-      const jobId = await runFailureAlert(
-        `${outcome} failure alert`,
-        outcome === "unreached"
-          ? { mode: "announce", channel: "telegram", to: "123" }
-          : { mode: "webhook", to: `https://example.invalid/${outcome}-failure-alert` },
-      );
-      await expectOutcome(jobId, {
+      cronIsolatedRun.mockResolvedValueOnce({ status: "error", error: "job failed" });
+      const jobId = await add(`${outcome} failure alert`, {
+        sessionTarget: "isolated",
+        delivery: { mode: "none" },
+        failureAlert:
+          outcome === "unreached"
+            ? { after: 1, mode: "announce", channel: "telegram", to: "123" }
+            : { after: 1, mode: "webhook", to: `https://example.invalid/${outcome}-failure-alert` },
+      });
+      await runCronJobAndWaitForFailureAlert(ws, jobId, {
+        fallback: outcome !== "delivered",
+        signal,
+      });
+      const expected = {
         lastFailureNotificationDelivered: outcome === "delivered",
         lastFailureNotificationDeliveryStatus:
           outcome === "delivered" ? "delivered" : "not-delivered",
         ...(outcome === "delivered"
           ? {}
           : { lastFailureNotificationDeliveryError: expect.stringContaining(error) }),
-      });
+      };
+      const getResult = await request("cron.get", { id: jobId });
+      expect(getResult.payload).toMatchObject(expected);
+      for (const compact of [false, true]) {
+        const listResult = await request("cron.list", {
+          compact,
+          includeDeliveryPreviews: false,
+        });
+        const listed = rows(listResult, "jobs").find((job) => job.id === jobId);
+        expect(listed).toMatchObject(expected);
+      }
     }
     await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
   }, 45_000);

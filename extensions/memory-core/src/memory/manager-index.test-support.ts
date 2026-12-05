@@ -38,6 +38,7 @@ type ManagerResult = Awaited<ReturnType<GetMemorySearchManager>>;
 
 type ManagerIndexFixtureConfig = {
   extraPaths?: MemoryExtraPath[];
+  excludePaths?: string[];
   sources?: Array<"memory" | "sessions">;
   sessionMemory?: boolean;
   rememberAcrossConversations?: boolean;
@@ -47,11 +48,7 @@ type ManagerIndexFixtureConfig = {
   batchEnabled?: boolean;
   model?: string;
   outputDimensionality?: number;
-  multimodal?: {
-    enabled?: boolean;
-    modalities?: Array<"image" | "audio" | "all">;
-    maxFileBytes?: number;
-  };
+  multimodal?: NonNullable<NonNullable<ManagerConfig["memory"]>["search"]>["multimodal"];
   vectorEnabled?: boolean;
   ftsTokenizer?: "unicode61" | "trigram";
   cacheEnabled?: boolean;
@@ -188,6 +185,7 @@ vi.mock("./embeddings.js", async (importOriginal) => {
         };
       }
       const providerId =
+        options.provider === "local" ||
         options.provider === "gemini" ||
         options.provider === "fallback-provider" ||
         options.provider === "batch-test" ||
@@ -370,6 +368,7 @@ export function createManagerIndexFixture(deps: {
           query: { minScore: params.minScore ?? 0 },
           cache: params.cacheEnabled !== undefined ? { enabled: params.cacheEnabled } : undefined,
           extraPaths: params.extraPaths,
+          excludePaths: params.excludePaths,
           multimodal: params.multimodal,
           sources: params.sources,
           rememberAcrossConversations:

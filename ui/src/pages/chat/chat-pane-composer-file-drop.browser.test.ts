@@ -29,6 +29,8 @@ it.each([false, true])(
     const input = expectDefined(pane.querySelector("textarea"), "Chat composer");
     await expect.poll(() => input.value).toBe(draft);
     if (rich) {
+      // A mention loads the rich editor after the textarea receives the draft.
+      await vi.dynamicImportSettled();
       await expect.poll(() => pane.querySelector('[data-composer-editor="true"]')).not.toBeNull();
       expect(pane.querySelectorAll(".chat-composer-mention")).toHaveLength(1);
     } else {

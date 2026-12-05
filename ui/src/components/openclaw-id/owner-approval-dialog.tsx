@@ -2,16 +2,17 @@
 import "./owner-devices-dialog.css";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { pathForRoute } from "../../app-route-paths.ts";
 import { resolveControlUiPaths } from "../../app/browser.ts";
 import { registerOpenClawIdDialogsEnglish } from "../../i18n/locales/en-openclaw-id-dialogs.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
+import { shouldHandleNavigationClick } from "../../lib/navigation-click.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { ownerApprovalFor } from "../../lib/openclaw-id/owner-approval-lifetime.ts";
 import type { OwnerApproval, OwnerApprovalRequest } from "../../lib/openclaw-id/owner-approval.ts";
 import { openClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
+import { accessPageHref } from "../../pages/access/access-location.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
 import { IconButton } from "../solid/icon-button.tsx";
 import { clawNameFromHostname } from "./claw-name.ts";
@@ -193,20 +194,29 @@ function ApprovalRow(props: {
       <Show when={props.request.uncertain}>
         <openclaw-modal-actions class="exec-approval-actions openclaw-id-owner-enter">
           <Show
-            when={props.request.member}
+            when={props.request.memberDevice}
             fallback={
               <button type="button" class="btn primary" onClick={() => props.onDevices()}>
                 {t("openclawId.yourDevices")}
               </button>
             }
           >
-            <a
-              class="btn primary"
-              href={`${pathForRoute("plugin", resolveControlUiPaths(window.location.pathname)[0])}?plugin=openclaw-id-access&id=access`}
-              onClick={() => props.onClose()}
-            >
-              {t("openclawId.approvalMemberDevices")}
-            </a>
+            {(device) => (
+              <a
+                class="btn primary"
+                href={accessPageHref(resolveControlUiPaths(window.location.pathname)[0], {
+                  member: device().accountId,
+                  device: device().peerKey,
+                })}
+                onClick={(event) => {
+                  if (shouldHandleNavigationClick(event)) {
+                    props.onClose();
+                  }
+                }}
+              >
+                {t("openclawId.approvalMemberDevices")}
+              </a>
+            )}
           </Show>
         </openclaw-modal-actions>
       </Show>
@@ -255,7 +265,7 @@ export function showOwnerApprovalDialog(params: {
             <Show when={projection?.read().error}>
               {(message) => (
                 <div class="openclaw-id-devices__error openclaw-id-owner-enter" role="alert">
-                  <OpenClawIdErrorMessage error={openClawIdUiError(message(), "approval")} />
+                  <OpenClawIdErrorMessage error={openClawIdUiError(message(), "approvalRead")} />
                   <Show when={!projection?.read().requests.some((request) => request.uncertain)}>
                     <openclaw-modal-actions class="exec-approval-actions">
                       <button type="button" class="btn primary" onClick={() => owner?.retry()}>

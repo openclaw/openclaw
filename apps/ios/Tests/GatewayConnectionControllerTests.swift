@@ -628,9 +628,12 @@ private func pendingHandoffDiagnostic(
         #expect(withoutApprovalScope.scopes.contains("operator.talk.secrets"))
         #expect(!withoutApprovalScope.scopesAreExplicit)
         #expect(withoutApprovalScope.caps == [
+            OpenClawGatewayClientCapability.chatVideoUpload,
             OpenClawGatewayClientCapability.agentKind,
+            OpenClawGatewayClientCapability.approvals,
             OpenClawGatewayClientCapability.inlineWidgets,
             OpenClawGatewayClientCapability.modelSelectionPolicy,
+            GatewayServerCapability.sessionScopedStreamDeltas.rawValue,
             OpenClawGatewayClientCapability.ultrafast,
         ])
 
@@ -818,13 +821,26 @@ private func pendingHandoffDiagnostic(
         #expect(appModel.canAutoReconnect)
     }
 
-    @Test @MainActor func `stable gateway owner preserves focused chat across route changes`() throws {
-        let appModel = NodeAppModel()
-        defer { appModel.disconnectGateway() }
-        let currentConfig = Self.makeGatewayConnectConfig()
+    @Test @MainActor func `stable gateway owner preserves focused chat across route changes`() async throws {
+        let registry = await GatewayRegistryTestIsolation()
+        defer { registry.restore() }
+        let currentConfig = Self.makeGatewayConnectConfig(stableID: "connect-chat-\(UUID().uuidString)")
+        let replacementID = "switch-chat-\(UUID().uuidString)"
+        defer {
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: currentConfig.stableID, sessionKey: nil)
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: replacementID, sessionKey: nil)
+        }
+        try #require(GatewaySettingsStore.upsertGatewayRegistryEntry(.init(
+            stableID: currentConfig.stableID, kind: .manual, name: "Launch test", host: "localhost", port: 443,
+            useTLS: true, contextPath: nil, lastConnectedAtMs: nil), activate: true))
+        GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: currentConfig.stableID, sessionKey: "old-chat")
+        let appModel = NodeAppModel(restoringSavedGatewayRoute: true)
+        defer { appModel.suspendGatewayForTargetReview() }
         let focusedSessionKey = "agent:main:ios-focused"
         appModel.applyGatewayConnectConfig(currentConfig)
-        appModel.focusChatSession(focusedSessionKey)
+        #expect(appModel.chatSessionKey == "main")
+        appModel.openChat(sessionKey: focusedSessionKey)
+        GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: currentConfig.stableID, sessionKey: "old-chat")
 
         let replacementURL = try #require(URL(string: "wss://127.0.0.1:2"))
         let refreshedRoute = Self.makeGatewayConnectConfig(
@@ -835,10 +851,11 @@ private func pendingHandoffDiagnostic(
 
         let replacementConfig = Self.makeGatewayConnectConfig(
             url: replacementURL,
-            stableID: "manual|replacement.example.com|443")
+            stableID: replacementID)
+        GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: replacementID, sessionKey: "other-chat")
         appModel.applyGatewayConnectConfig(replacementConfig, forceReconnect: true)
 
-        #expect(appModel.chatSessionKey != focusedSessionKey)
+        #expect(appModel.chatSessionKey == "other-chat")
     }
 
     @Test @MainActor func `replacement preflight does not adopt old route pairing failure`() {
@@ -1663,6 +1680,39 @@ private func pendingHandoffDiagnostic(
 
         #expect(appModel.connectedGatewayID == second.stableID)
         #expect(!appModel.talkMode.isGatewayConnected)
+    }
+
+    @Test @MainActor func `background lease resumes both suppressed loops`() async {
+        let model = NodeAppModel()
+        defer {
+            model.disconnectGateway()
+            model.setScenePhase(.active)
+        }
+        // Start without a background lease. Both real loops stop before dialing.
+        model.isBackgrounded = true
+        model.applyGatewayConnectConfig(Self.makeGatewayConnectConfig())
+        await waitUntil { model.backgroundReconnectSuppressed && model.connection == GatewayConnection() }
+        #expect(model.backgroundReconnectSuppressed && model.connection == GatewayConnection())
+
+        // A background grace lease clears suppression without replacing either loop.
+        model.setScenePhase(.background)
+        await waitUntil(timeout: .seconds(1)) { model.connection.node != .idle && model.connection.operator != .idle }
+        #expect(model.isBackgrounded)
+        #expect(model.connection.node != .idle && model.connection.operator != .idle)
+    }
+
+    @Test @MainActor func `disconnect settles both suppressed loops`() async {
+        let model = NodeAppModel()
+        model.isBackgrounded = true
+        model.applyGatewayConnectConfig(Self.makeGatewayConnectConfig())
+        await waitUntil { model.backgroundReconnectSuppressed && model.connection == GatewayConnection() }
+        #expect(model.backgroundReconnectSuppressed)
+
+        model.disconnectGateway()
+        await waitUntil { !model.hasGatewaySessionResetInFlight }
+        #expect(!model.hasGatewaySessionResetInFlight)
+        #expect(model.activeGatewayConnectConfig == nil)
+        #expect(!model._test_hasGatewayLoopTasks().node && !model._test_hasGatewayLoopTasks().operator)
     }
 
     @Test @MainActor func `forced reconnect reset clears active gateway loop tasks`() async {
@@ -3346,7 +3396,7 @@ private func pendingHandoffDiagnostic(
             expectedID = "manual|127.0.0.1|3"
         case .failure:
             let failed = await controller.connectManual(host: "127.0.0.1", port: 70000, useTLS: false)
-            #expect(failed == .failed("This paired gateway has an invalid saved endpoint."))
+            #expect(failed == .failed("Couldn’t connect. Check this host’s address."))
             expectedID = currentID
         }
         #expect(controller.hasPendingConnectionHandoff)
@@ -3412,7 +3462,7 @@ private func pendingHandoffDiagnostic(
 
         let result = await controller.switchToGateway(stableID: discoveredID)
 
-        #expect(result == .failed("Kitchen Gateway is not currently discoverable on this network."))
+        #expect(result == .failed("Couldn’t find Kitchen Gateway on this network."))
         #expect(GatewaySettingsStore.activeGatewayEntry()?.stableID == activeID)
         #expect(appModel.activeGatewayConnectConfig == nil)
     }
@@ -3438,7 +3488,7 @@ private func pendingHandoffDiagnostic(
 
         let result = await controller.connectActiveGateway()
 
-        #expect(result == .failed("Kitchen Gateway is not currently discoverable on this network."))
+        #expect(result == .failed("Couldn’t find Kitchen Gateway on this network."))
         #expect(GatewaySettingsStore.activeGatewayEntry()?.stableID == discoveredID)
         #expect(appModel.activeGatewayConnectConfig == nil)
     }

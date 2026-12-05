@@ -21,6 +21,7 @@ import { resolveSubagentAnnounceTimeoutMs } from "../subagents/announce/subagent
 import type { FollowupCompletionOwner } from "../subagents/completion/session-followup-completion.types.js";
 import {
   getGatewayToolCallerIdentity,
+  readRetainedRequesterToolCaller,
   resolveGatewayToolOperatorSelection,
 } from "./gateway-caller-context.js";
 import {
@@ -53,7 +54,7 @@ export function startSessionsSendReplyFlow(
           agentId: params.requesterAgentId,
         })
       : completion
-        ? completion.request.custody.run(run)
+        ? completion.request.custody.runWithRequester(run)
         : runWithGatewayToolContinuationContext(run, { agentId: params.requesterAgentId });
   const run = async () => {
     const settledReply = params.reply ?? (await completion?.take());
@@ -90,7 +91,7 @@ export function startSessionsSendReplyFlow(
             runAnnounceAgentCall({
               agentParams: {
                 message: annotateInterSessionPromptText(message, inputProvenance),
-                extraSystemPrompt,
+                ...(extraSystemPrompt !== undefined && { extraSystemPrompt }),
                 agentId: request.requesterAgentId,
                 sessionKey: request.requesterSessionKey,
                 expectedExistingSessionId: request.requesterSessionId,
@@ -106,7 +107,7 @@ export function startSessionsSendReplyFlow(
                 threadId: stringifyRouteThreadId(params.requesterOrigin?.threadId),
               },
               privateCompletion: true,
-              agentToolCaller: params.requester,
+              agentToolCaller: params.requester ?? readRetainedRequesterToolCaller(),
               expectFinal: true,
               onAccepted: (payload) => {
                 const receipt = asOptionalRecord(payload);
@@ -251,6 +252,7 @@ export function prepareSessionsSendReplyContext(params: {
       ? {
           agentId: caller.agentId,
           sessionKey: caller.sessionKey,
+          runtimePolicySessionKey: caller.runtimePolicySessionKey,
           requesterOrigin,
         }
       : undefined;

@@ -502,9 +502,18 @@ export async function runTestProjects(
         spec.env = { ...spec.env, ...preparedEnv };
       }
     }
+    const compiled = runnable.filter(
+      ({ spec, execution }) => !spec.watchMode && !execution?.options.watch,
+    );
     const code = await prepareVitestRuntime(
-      runnable.flatMap(({ spec, cliArgs }) => {
-        const selections = resolveVitestRuntimeCliSelections(spec.config, cliArgs, spec.env);
+      runnable.flatMap((entry) => {
+        const { spec, cliArgs } = entry;
+        const selections = resolveVitestRuntimeCliSelections(
+          spec.config,
+          cliArgs,
+          spec.env,
+          !compiled.includes(entry),
+        );
         // These selections are invocation-owned; their include files are not written yet.
         for (const selection of selections) {
           selection.includePatterns = spec.includePatterns;
@@ -523,9 +532,6 @@ export async function runTestProjects(
     if (termination.signal) {
       return;
     }
-    const compiled = runnable.filter(
-      ({ spec, execution }) => !spec.watchMode && !execution?.options.watch,
-    );
     if (compiled.length) {
       const supportsPreset = (selection: typeof shouldUseRuntimeOnlyVitestWorkers) =>
         compiled.every(

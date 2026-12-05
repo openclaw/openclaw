@@ -49,7 +49,7 @@ vi.mock("./install-security-scan.js", async () => {
 vi.resetModules();
 
 const { installPluginFromGitSpec } = await import("./git-install.js");
-const { parseGitPluginSpec } = await import("./git-source-spec.js");
+const { formatLocalGitSpecForDisplay, parseGitPluginSpec } = await import("./git-source-spec.js");
 const { onInternalDiagnosticEvent } = await import("../infra/diagnostic-events.js");
 const install = (options: Partial<Parameters<typeof installPluginFromGitSpec>[0]> = {}) =>
   installPluginFromGitSpec({ spec: demoSpec, ...options });
@@ -153,6 +153,27 @@ async function installWithSecurityEvents(options: Parameters<typeof installPlugi
 }
 
 describe("parseGitPluginSpec", () => {
+  it("displays a local path and ref without changing the clone URL", () => {
+    const repo = path.resolve("checkouts/@acme/demo");
+    const url = pathToFileURL(repo).href.replaceAll("@", "%40");
+    const spec = `git:${url}@feature/foo`;
+    expect(formatLocalGitSpecForDisplay(spec)).toBe(`${repo} (ref: feature/foo)`);
+    expect(expectParsedGitSpec(spec).url).toBe(url);
+  });
+
+  it.each([undefined, "feature/foo"])("keeps the scoped checkout when the ref is %s", (ref) => {
+    const repo = "./checkouts/@acme/demo";
+    const spec = ref ? `${repo}@${ref}` : repo;
+    expect(expectParsedGitSpec(`git:${spec}`)).toMatchObject({ url: path.resolve(repo), ref });
+  });
+
+  it.each(["./my-plugin", "../my-plugin"])("resolves %s from the caller's directory", (repo) => {
+    expect(expectParsedGitSpec(`git:${repo}@v1`)).toMatchObject({
+      url: path.resolve(repo),
+      ref: "v1",
+    });
+  });
+
   it.skipIf(process.platform !== "win32").each([
     [".\\plugin fixtures\\local ü 空", "main"],
     ["..\\plugin fixtures\\local ü 空", "main"],

@@ -5,16 +5,13 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getScopedDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { readBackupEngineImage } from "../infra/database-engine/physical-store-inspection.js";
-import { readBackupEngine } from "../infra/database-engine/physical-store.js";
+import { readBackupEngine, type BackupEngine } from "../infra/database-engine/physical-store.js";
 import type { DatabasePortPluginOwners } from "../infra/database-engine/port-descriptor.js";
 import {
   withDatabasePortPostgres,
   withDatabasePortConnection,
 } from "../infra/database-engine/port-provider.js";
-import {
-  admitDatabasePortDescriptor,
-  inspectDatabasePort,
-} from "../infra/database-engine/port.worker.js";
+import { admitDatabasePortDescriptor } from "../infra/database-engine/port.worker.js";
 import {
   assertPostgresCatalog,
   postgresCatalogQuery,
@@ -344,30 +341,28 @@ function requirePostgresUpgradeAnchor(sourcePath: string) {
 }
 
 /** Read the physical version without opening a writable family connection. */
-export async function inspectPostgresUpgradeInWorker(params: {
-  sourcePath: string;
-  config: OpenClawConfig;
-}) {
-  const anchor = requirePostgresUpgradeAnchor(params.sourcePath);
-  return withDatabasePortConnection(params.config, async (client) => {
-    const { store: family, version } = await readPostgresStoreMetadata(client, anchor);
-    // Total relation size already includes indexes and TOAST. Partition parents
-    // have no storage; their ordinary-table partitions are counted individually.
-    const size = await client.query<{ physical_bytes: string }>(
-      "SELECT COALESCE(SUM(pg_total_relation_size(c.oid)), 0)::text AS physical_bytes FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind IN ('r', 'm')",
-      [anchor.namespace],
-    );
-    const physicalBytes = Number(size.rows[0]!.physical_bytes);
+export async function inspectPostgresUpgrade(
+  anchor: Extract<BackupEngine, { engine: "postgres" }>,
+  config: OpenClawConfig,
+) {
+  return withDatabasePortConnection(config, async (client) => {
+    const { store: family, version, minReader } = await readPostgresStoreMetadata(client, anchor);
     const retainedAgentIds: string[] = [];
     const registeredAgentDatabases: { agentId: string; path: string }[] = [];
+    let appVersion: string | undefined;
     if (family === "state") {
-      const present = await client.query(
-        "SELECT to_regclass($1) IS NOT NULL AS present, to_regclass($2) IS NOT NULL AS registered",
+      const present = await client.query<{
+        present: boolean;
+        registered: boolean;
+        app_version: string | null;
+      }>(
+        `SELECT to_regclass($1) IS NOT NULL AS present, to_regclass($2) IS NOT NULL AS registered, (SELECT app_version FROM ${quote(anchor.namespace)}.schema_meta WHERE meta_key = 'primary') AS app_version`,
         [
           `${quote(anchor.namespace)}.agent_deletion_journal`,
           `${quote(anchor.namespace)}.agent_databases`,
         ],
       );
+      appVersion = present.rows[0]?.app_version ?? undefined;
       if (present.rows[0]?.present) {
         const retained = await client.query<{ agent_id: string }>(
           `SELECT agent_id FROM ${quote(anchor.namespace)}.agent_deletion_journal WHERE cleanup_completed = 1 AND delete_files = 0`,
@@ -383,14 +378,7 @@ export async function inspectPostgresUpgradeInWorker(params: {
         );
       }
     }
-    return {
-      ...anchor,
-      family,
-      version,
-      physicalBytes,
-      retainedAgentIds,
-      registeredAgentDatabases,
-    };
+    return { version, minReader, appVersion, retainedAgentIds, registeredAgentDatabases };
   });
 }
 
@@ -483,28 +471,6 @@ export async function clonePostgresUpgradeInWorker(params: {
   });
 }
 
-/** Verify the migrated namespace, not its local SQLite anchor. */
-export async function validatePostgresUpgradeInWorker(params: {
-  anchorPath: string;
-  config: OpenClawConfig;
-  expectedVersion: number;
-}) {
-  const anchor = requirePostgresUpgradeAnchor(params.anchorPath);
-  await withDatabasePortPostgres(params.config, anchor, async (client, descriptor, version) => {
-    if (version !== params.expectedVersion) {
-      throw new Error(
-        `Protected PostgreSQL copy has schema ${version}; expected ${params.expectedVersion}.`,
-      );
-    }
-    await inspectDatabasePort(
-      { engine: "postgres", db: client, namespace: anchor.namespace },
-      descriptor,
-      anchor.storeId,
-      true,
-    );
-  });
-}
-
 /** Adoption requires both exact role ownership and the preserved anchor's physical store ID. */
 export async function retirePostgresUpgradeInWorker(params: {
   anchorPath: string;
@@ -533,27 +499,14 @@ export async function retirePostgresUpgradeInWorker(params: {
   });
 }
 
-export type PostgresUpgradeInspection = {
-  engine: "postgres";
-  storeId: string;
-  namespace: string;
-  family: string;
-  version: number;
-  physicalBytes: number;
-  retainedAgentIds: string[];
-  registeredAgentDatabases: { agentId: string; path: string }[];
-};
 type PostgresUpgradeClone = Parameters<typeof clonePostgresUpgradeInWorker>[0];
-type PostgresUpgradeValidation = Parameters<typeof validatePostgresUpgradeInWorker>[0];
 type PostgresUpgradeRetirement = Parameters<typeof retirePostgresUpgradeInWorker>[0];
 
 export type Capture = Parameters<typeof capturePostgresBackupInWorker>[0];
 export type Restore = Parameters<typeof preparePostgresRestoreInWorker>[0];
 export type BackupTask =
-  | { operation: "inspect-upgrade"; params: { sourcePath: string; config: OpenClawConfig } }
   | { operation: "preflight-upgrade"; params: { sourcePaths: string[]; config: OpenClawConfig } }
   | { operation: "clone-upgrade"; params: Omit<PostgresUpgradeClone, "assertCurrent"> }
-  | { operation: "validate-upgrade"; params: PostgresUpgradeValidation }
   | { operation: "retire-upgrade"; params: PostgresUpgradeRetirement }
   | { operation: "discard"; params: { config: OpenClawConfig; namespaces: string[] } }
   | { operation: "capture"; params: Omit<Capture, "assertCurrent"> }
@@ -580,7 +533,6 @@ export type BackupTask =
     };
 export type BackupReply =
   | void
-  | PostgresUpgradeInspection
   | { namespace: string }
   | PostgresExportEnvelope
   | string

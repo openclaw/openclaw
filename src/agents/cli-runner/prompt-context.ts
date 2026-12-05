@@ -22,13 +22,17 @@ import {
   buildCurrentInboundPrompt,
   buildRuntimeContextCustomMessage,
 } from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import { remapSkillReferencePaths } from "../embedded-agent-runner/sandbox-skills.js";
 import { resolveSessionGitCoauthorPrompt } from "../git-coauthor-prompt.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { buildMediaTaskRuntimeContext } from "../media-generation-task-status.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { prepareAgentPromptRepoRoot } from "../prompt-projects.js";
 import { sessionProjectGuidanceSource } from "../session-project-guidance.js";
-import { appendModelIdentitySystemPrompt, buildModelIdentityPromptLine } from "../system-prompt.js";
+import {
+  appendModelIdentitySystemPrompt,
+  buildModelIdentityPromptLine,
+} from "../system-prompt-model-identity.js";
 import { buildProactiveSubagentOrchestrationSection } from "../ultra-orchestration.js";
 import { cliBackendLog } from "./log.js";
 import { resolveCliSkillsPrompt } from "./skills-prompt.js";
@@ -124,8 +128,11 @@ export async function prepareCliTurnPromptContext(
   const prependContext = params.prependContext
     .filter((value): value is string => Boolean(value?.trim()))
     .join("\n\n");
-  // Optional context failures must not erase Runtime facts or delivery instructions.
-  let appendContext = [runtimeFacts?.relocatable, params.deliveryGuidance]
+  const turnContext = params.runtimeContextFragments?.length
+    ? labelRuntimeContextText(projectRuntimeContextFragments(params.runtimeContextFragments))
+    : undefined;
+  // Optional context failures must not erase Runtime facts, delivery or this turn's instructions.
+  let appendContext = [runtimeFacts?.relocatable, params.deliveryGuidance, turnContext]
     .filter((value): value is string => Boolean(value?.trim()))
     .join("\n\n");
   try {
@@ -144,9 +151,7 @@ export async function prepareCliTurnPromptContext(
       runtimeFacts?.relocatable,
       ...params.context,
       params.deliveryGuidance,
-      params.runtimeContextFragments?.length
-        ? labelRuntimeContextText(projectRuntimeContextFragments(params.runtimeContextFragments))
-        : undefined,
+      turnContext,
       buildProactiveSubagentOrchestrationSection({
         enabled: params.thinkLevel === "ultra",
         hasSessionsSpawn: params.capabilityToolNames.has("sessions_spawn"),
@@ -225,10 +230,13 @@ export async function prepareCliSystemPrompt({
       await import("../prepared-model-runtime-generation-scope.js");
     const generation = getPreparedModelRuntimePluginGeneration();
     const borrowed = generation ? getPreparedModelRuntimeBorrowedSnapshot(generation) : undefined;
+    const { preparedModelRuntimeConfigsMatch } = await import("../prepared-model-runtime.js");
     if (
-      borrowed?.config === params.config &&
+      borrowed &&
       borrowed.agentId === params.agentId &&
-      borrowed.workspaceDir === params.workspaceDir
+      borrowed.workspaceDir === params.workspaceDir &&
+      // Channel turns run on an equivalent config clone; match by fingerprint like lease borrowing.
+      preparedModelRuntimeConfigsMatch(borrowed.config, params.config)
     ) {
       preparedModelRuntime = borrowed;
     } else {
@@ -257,6 +265,7 @@ export async function prepareCliSystemPrompt({
     ...params,
     requesterProfileId,
     prepareSessionProjectGuidance: sessionProjectGuidanceSource({
+      workspaceDir: runtimeCwd,
       config: params.config,
       agentId: params.agentId,
       sessionKey: params.sessionKey,
@@ -327,6 +336,22 @@ export function buildCliCurrentPrompt(
         privateContext ? undefined : { prependContext: notes.sessionGapContext },
       ),
   };
+}
+
+export function prepareCliToolResolvedPrompt(
+  run: RunCliAgentParams,
+  messageToolAvailable: boolean,
+  skills: Awaited<ReturnType<typeof resolveCliSkillsPrompt>>,
+): string {
+  if (run.controlOperation !== undefined) {
+    return run.prompt;
+  }
+  const prompt =
+    run.finalizePromptForResolvedTools?.({ prompt: run.prompt, messageToolAvailable }) ??
+    run.prompt;
+  return run.skillsSnapshot?.librarySelections?.length
+    ? remapSkillReferencePaths(prompt, skills.usagePaths)
+    : prompt;
 }
 
 export async function prepareCliPromptSources(params: {

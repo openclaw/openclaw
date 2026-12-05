@@ -6,8 +6,10 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import { communicationEntryBinding } from "../../sessions/communication-admission.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { writeSessionUsageSourceFacts } from "../../state/openclaw-agent-session-usage-schema.js";
 import { readSessionActivitySummary } from "./activity-summary.js";
 import { prepareLegacyAcpMigrationSourcesForEntryWrite } from "./session-accessor.sqlite-acp-provenance.js";
+import { prepareSessionArchiveUndoWrite } from "./session-accessor.sqlite-archive-undo.js";
 import { conversationPublication } from "./session-accessor.sqlite-conversation-publication.js";
 import {
   linkSessionConversation,
@@ -39,8 +41,13 @@ import type {
 import { advanceSessionEntryMaintenanceAgeFact } from "./session-accessor.sqlite-maintenance-age.js";
 import { clearSessionCollaborationForKey } from "./session-accessor.sqlite-node-artifacts.js";
 import { prepareSessionEntryWindowRow } from "./session-accessor.sqlite-provenance.js";
-import { bindSessionNode, bindSessionRoot } from "./session-accessor.sqlite-session-row.js";
+import {
+  bindSessionNode,
+  bindSessionRoot,
+  bindSessionUsageSourceFacts,
+} from "./session-accessor.sqlite-session-row.js";
 import { hasValidSessionEntryIdentity } from "./session-accessor.sqlite-status.js";
+import { readCommittedShellReceipts } from "./session-accessor.sqlite-transcript-identity.js";
 import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
 import {
@@ -158,8 +165,40 @@ function prepareSessionEntryWrite(
     options,
   );
   normalizedEntry = normalized.entry;
+  const shell = normalizedEntry.pendingShellCalls;
+  if (options.shellCallMutation && shell) {
+    // Only a committed result bearing the host's private receipt key settles a call.
+    // Reconcile inside this transaction so a crash between result append and cleanup is harmless.
+    const settled = readCommittedShellReceipts(
+      database,
+      normalizedEntry.sessionId,
+      shell.calls.map((call) => call.key),
+    );
+    const calls = shell.calls.filter((call) => !settled.has(call.key));
+    if (calls.length > 64) {
+      throw new Error(
+        "Too many shell commands are awaiting a saved result; the new command was not started.",
+      );
+    }
+    normalizedEntry = {
+      ...normalizedEntry,
+      pendingShellCalls: calls.length ? { ...shell, calls } : undefined,
+    };
+  }
+  const archiveUndo = prepareSessionArchiveUndoWrite({
+    database,
+    sessionKey,
+    previous: canonicalPreviousEntry,
+    next: normalizedEntry,
+    options,
+    actorPreparation: actorPreparation !== undefined,
+  });
+  if (archiveUndo === "requires-transaction") {
+    return undefined;
+  }
   // Public/plugin projections omit this server-owned field. Same-session replacements
   // retain publication; only an explicit field clear or a new session id revokes it.
+  // Manual reset commits clear the field while retaining the transcript id.
   if (
     !Object.hasOwn(normalizedEntry, "publicShare") &&
     canonicalPreviousEntry?.sessionId === normalizedEntry.sessionId
@@ -181,6 +220,7 @@ function prepareSessionEntryWrite(
   );
   const persisted = splitSessionEntrySnapshots(canonicalEntry, {
     previousEntry: canonicalPreviousEntry,
+    previousRow: options.allowStoredAliases ? undefined : canonicalPreviousRow,
   });
   if (
     actorPreparation &&
@@ -209,6 +249,13 @@ function prepareSessionEntryWrite(
     }),
     ...legacySources,
   };
+  // Usage sources keep the session facts they are reported under; new sources take them
+  // from the entry when the usage writer adds them.
+  const usageFacts = bindSessionUsageSourceFacts(sessionKey, canonicalEntry);
+  const usageFactsChanged =
+    canonicalPreviousEntry !== undefined &&
+    JSON.stringify(usageFacts) !==
+      JSON.stringify(bindSessionUsageSourceFacts(sessionKey, canonicalPreviousEntry));
   const previousColumns = new Map(Object.entries(canonicalPreviousRow ?? {}));
   const nodeChanged =
     options.allowStoredAliases === true ||
@@ -278,7 +325,7 @@ function prepareSessionEntryWrite(
         nodeChanged &&
         persisted.snapshotsChanged &&
         !persisted.snapshotsRemoved &&
-        persisted.snapshots.length > 0
+        persisted.snapshotUpserts.length > 0
           ? queries.postgres?.nodeWithSnapshots
           : undefined;
       const writeNodeWithWindow =
@@ -315,7 +362,7 @@ function prepareSessionEntryWrite(
                   }
                   if (writeNodeWithSnapshots) {
                     writeNodeWithSnapshots(
-                      { node: sessionNode, snapshots: persisted.snapshots },
+                      { node: sessionNode, snapshots: persisted.snapshotUpserts },
                       withLegacySources,
                     );
                   } else if (writeNodeWithWindow) {
@@ -343,6 +390,9 @@ function prepareSessionEntryWrite(
                       ? queries.retainWindow
                       : queries.claimWindow;
                     writeWindow(window.row);
+                  }
+                  if (usageFactsChanged) {
+                    writeSessionUsageSourceFacts(database.db, sessionKey, usageFacts);
                   }
                   if (conversation) {
                     linkSessionConversation({

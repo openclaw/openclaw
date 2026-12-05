@@ -21,7 +21,11 @@ type PluginIconOwnerHost = {
   onUnavailable?: () => void;
 };
 
-export function pluginIconFetchContext(context: ApplicationContext): PluginIconFetchContext {
+export function pluginIconFetchContext(
+  context: Pick<ApplicationContext, "resourceBasePath"> & {
+    gateway: Pick<ApplicationContext["gateway"], "connection" | "snapshot">;
+  },
+): PluginIconFetchContext {
   return {
     resourceBasePath: context.resourceBasePath,
     gatewayUrl: context.gateway.connection.gatewayUrl,

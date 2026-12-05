@@ -15,13 +15,13 @@ import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import {
-  MCP_APP_VIEW_EXPIRED_EVENT,
   MCP_APP_MESSAGE_EVENT,
   MCP_APP_CONTEXT_EVENT,
   type McpAppContextEventDetail,
   type McpAppContextState,
   type McpAppMessageEventDetail,
-} from "./mcp-app-security.ts";
+} from "./mcp-app-pane-events.ts";
+import { MCP_APP_VIEW_EXPIRED_EVENT } from "./mcp-app-security.ts";
 import { mockMcpSandboxProxyReady, mountView } from "./mcp-app-view.test-support.ts";
 import { McpAppPanel } from "./solid/mcp-app-panel.tsx";
 const bridgeMocks = vi.hoisted(() => ({
@@ -473,25 +473,6 @@ describe("mcp-app-view localization", () => {
     );
   });
 
-  it("forwards update-model-context through the bound Gateway view", async () => {
-    const { bridge, request } = await mountBridge(`view-context-${crypto.randomUUID()}`);
-    expect(bridge.capabilities).toMatchObject({ updateModelContext: { text: {} } });
-    await expect(
-      bridge.updateModelContextHandler?.({
-        content: [{ type: "text", text: "selected item" }],
-      }),
-    ).resolves.toBeDefined();
-    expect(request).toHaveBeenCalledWith(
-      "mcp.app.updateModelContext",
-      {
-        sessionKey: "agent:main:main",
-        viewId: expect.any(String),
-        content: [{ type: "text", text: "selected item" }],
-      },
-      { signal: expect.any(AbortSignal) },
-    );
-  });
-
   it("retains model context when its refresh fails and clears only a confirmed null", async () => {
     const state = {
       updateId: "retained-context",
@@ -512,6 +493,15 @@ describe("mcp-app-view localization", () => {
     request.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("Context read interrupted"));
     await expect(bridge.updateModelContextHandler!({ content: state.content })).resolves.toEqual(
       {},
+    );
+    expect(request).toHaveBeenCalledWith(
+      "mcp.app.updateModelContext",
+      {
+        sessionKey: "agent:main:main",
+        viewId: "view-context-read-failure",
+        content: state.content,
+      },
+      { signal: expect.any(AbortSignal) },
     );
     expectHost(bridge, { "openai/modelContext": state });
     expect(received).toHaveLength(0);
@@ -708,6 +698,7 @@ describe("mcp-app-view localization", () => {
   it("does not let App parameters replace the mounted session, agent, or view", async () => {
     const viewId = "bound-view";
     const { bridge, request } = await mountBridge(viewId);
+    expect(bridge.capabilities).toMatchObject({ updateModelContext: { text: {} } });
     const hostileAppInput = {
       content: [{ type: "text", text: "context" }],
       sessionKey: "foreign",

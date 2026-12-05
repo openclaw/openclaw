@@ -362,13 +362,13 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
   }
 
   recordDynamicToolResult(
-    params: Parameters<CodexToolProgressProjection["recordDynamicToolResult"]>[0] & {
-      details?: unknown;
-    },
+    params: Parameters<CodexToolProgressProjection["recordDynamicToolResult"]>[0],
   ): void {
     this.toolSearchEvidenceProjection?.recordDynamicToolResult(params);
     this.toolProgressProjection.recordDynamicToolResult(params);
-    const source = this.options.resolveDynamicToolResultContentSource?.(params.tool);
+    const source =
+      this.options.resolveDynamicToolResultContentSource?.(params.tool) ??
+      params.resultContentSource;
     this.toolTranscriptProjection.recordDynamicToolResult(params, source);
   }
 

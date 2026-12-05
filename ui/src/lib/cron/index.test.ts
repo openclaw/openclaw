@@ -280,7 +280,7 @@ it("keeps the draft's frozen revision when exact conflict recovery fails", async
     cronForm: { name: "Unsaved" },
     cronEditingJob: { configRevision: "stale" },
   });
-  expect(state.cronError).toContain("could not be loaded");
+  expect(state.cronError).toContain("Copy your edits before reloading the page");
   firstList.resolve(jobsPage([current]));
   await pending;
   expect(state).toMatchObject({
@@ -441,6 +441,27 @@ it.each`
   expect(request).not.toHaveBeenCalled();
 });
 
+it("copies the saved script and its limits without inheriting its authority", async () => {
+  const payload = {
+    kind: "script" as const,
+    script: 'return { notify: "done" };\n',
+    toolsAllow: [],
+    timeoutSeconds: 42,
+    toolBudget: 3,
+  };
+  const source = makeJob({
+    delivery: { mode: "none" },
+    payload: { ...payload, toolsAllowIsDefault: true },
+    owner: { agentId: "main", sessionKey: "agent:main:main", accountId: "source" },
+  });
+  const { state, submit } = cloneJob(source);
+  expect(state.cronForm).toMatchObject({ payloadLocked: true, payloadText: payload.script });
+  const create = await submit();
+  expect(create).toMatchObject({ enabled: false, activationPending: true });
+  expect(create.payload).toEqual(payload);
+  expect(create).not.toHaveProperty("owner");
+});
+
 it.each([
   ["systemEvent", agentPayload(hiddenPolicy), undefined],
   [
@@ -505,6 +526,9 @@ it.each([
 it("round-trips hidden delivery destinations through clone and edit", async () => {
   const sourceJob = createCronJob("job-routing", "Routed job", {
     sessionKey: "agent:ops:main",
+    enabled: false,
+    deleteAfterRun: false,
+    schedule: { kind: "at", at: "2030-01-02T03:04:00.000Z" },
     delivery: {
       mode: "announce",
       accountId: "ops-bot",
@@ -517,7 +541,11 @@ it("round-trips hidden delivery destinations through clone and edit", async () =
 
   const addPayload = await cloneJob(sourceJob).submit();
   expect(addPayload.delivery).toEqual(sourceJob.delivery);
-  expect(addPayload.sessionKey).toBe("agent:ops:main");
+  expect(addPayload).toMatchObject({
+    sessionKey: "agent:ops:main",
+    enabled: false,
+    deleteAfterRun: false,
+  });
 
   const { state, submit } = editJob(sourceJob);
   state.cronForm.deliveryThreadId = "thread-42";

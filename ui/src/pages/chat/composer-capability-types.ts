@@ -7,10 +7,12 @@ import type { ComposerLibraryProps } from "./composer-library-session.ts";
 export type ChatComposerPlusMenuView =
   | "root"
   | "skills"
+  | "resources"
   | "connectors"
   | "libraries"
   | `library:${string}`
-  | `plugin:${string}`;
+  | `plugin:${string}`
+  | "session-tools";
 
 export type ChatComposerMenuSkill = {
   key: string;

@@ -57,6 +57,7 @@ export type StoredComposerSession = {
   goalMode?: ChatGoalDraftMode;
   replyTarget?: ChatReplyTarget;
   draftRevision?: number;
+  draftAttachmentVersion?: string;
   queue?: ChatQueueItem[];
   updatedAt: number;
 };
@@ -77,6 +78,7 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     left.agentId === right.agentId &&
     left.sessionKey === right.sessionKey &&
     left.orderKey === right.orderKey &&
+    left.widgetPrompt === right.widgetPrompt &&
     left.attachmentPayload?.key === right.attachmentPayload?.key
   );
 }
@@ -237,6 +239,9 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
   if (replyToId) {
     item.replyToId = replyToId;
   }
+  if (entry.widgetPrompt === true) {
+    item.widgetPrompt = true;
+  }
   if (
     entry.sendState === "executing-command" ||
     (entry.sendState === "unconfirmed" && normalizeOptionalString(entry.localCommandName))
@@ -363,6 +368,9 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
     ...(goalMode ? { goalMode } : {}),
     ...(replyTarget ? { replyTarget } : {}),
     ...(draftRevision !== undefined ? { draftRevision } : {}),
+    ...(typeof entry.draftAttachmentVersion === "string" && entry.draftAttachmentVersion
+      ? { draftAttachmentVersion: entry.draftAttachmentVersion }
+      : {}),
     ...(queue && queue.length > 0 ? { queue } : {}),
     updatedAt,
   };
