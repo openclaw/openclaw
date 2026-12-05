@@ -129,6 +129,9 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         ],
       )
     : params.attempt.toolsAllow;
+  // A fixed session listing builds bundle tools whatever this turn's run allowlist says, so a
+  // later turn can call them; the allowlist refuses them below. Participation still narrows.
+  const bundleRuntimeAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
   const bundleMetadataSnapshot = params.setup.getCurrentAttemptPluginMetadataSnapshot();
   // Scoped registries are partial views; only complete snapshots can bypass bundle discovery.
   const bundleManifestRegistry =
@@ -144,7 +147,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   };
   const bundleMcpEnabled = shouldCreateBundleMcpRuntimeForAttempt({
     toolsEnabled: auxiliaryToolsEnabled,
-    toolsAllow: bundleToolsAllow,
+    toolsAllow: bundleRuntimeAllow,
     resolveConfiguredMcpNamespaces: () => {
       const configuredNames = Object.keys(params.attempt.config?.mcp?.servers ?? {});
       if (configuredNames.length === 0) {
@@ -211,7 +214,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     phases.mark("attempt.bundle-tools.lsp");
     const bundleLspEnabled = shouldCreateBundleLspRuntimeForAttempt({
       toolsEnabled: auxiliaryToolsEnabled,
-      toolsAllow: bundleToolsAllow,
+      toolsAllow: bundleRuntimeAllow,
     });
     bundleLspRuntime = bundleLspEnabled
       ? await createBundleLspToolRuntime({
