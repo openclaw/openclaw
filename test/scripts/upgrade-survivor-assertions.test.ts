@@ -411,6 +411,15 @@ describe("upgrade recovery result assertions", () => {
       expect(verify().status).toBe(0);
       writeJson(receipt, lifecycle);
       expect(verify().stderr).toContain("without a launcher trial");
+      writeJson(receipt, { status: "ok", run: lifecycle });
+      expect(verify().stderr).toContain("without a launcher trial");
+      writeJson(receipt, {
+        status: "ok",
+        mode: "npm",
+        steps: [{ name: "global install swap", exitCode: 0 }],
+        run: lifecycle,
+      });
+      expect(verify().status).toBe(0);
     } finally {
       rmSync(root, { force: true, recursive: true });
     }

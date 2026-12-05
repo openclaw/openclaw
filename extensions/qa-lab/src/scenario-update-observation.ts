@@ -129,32 +129,32 @@ export async function observeQaGatewayUpdate(
       { timeout: Math.max(1, options.deadlineMs - Date.now()) },
     );
     const candidate = candidateIdentity.parse(JSON.parse(stdout));
-    if (options.expected === "rollback") {
-      assert(trial, "Missing expected rollback trial");
-      assert.equal(trial.buildId, candidate.buildId, "Launcher rolled back a different candidate");
-      assert.equal(trial.phase, "rolled-back", "Expected an update rollback");
-      assert.equal(trial.outcome?.status, "rolled-back", "Missing expected rollback outcome");
-      await gateway.call("health", {}, { deadlineMs: options.deadlineMs });
-      assert(previous?.buildId, "No previous serving build for expected rollback");
+    await gateway.call("health", {}, { deadlineMs: options.deadlineMs });
+    if (options.expected === "rollback" || options.expected === "preparation") {
+      const rollback = options.expected === "rollback";
+      assert(trial, "No new release trial for the expected update outcome");
+      assert.equal(trial.buildId, candidate.buildId, "Launcher selected a different candidate");
+      assert.equal(
+        trial.phase,
+        rollback ? "rolled-back" : "pending",
+        "Unexpected release trial phase",
+      );
+      if (rollback) {
+        assert.equal(trial.outcome?.status, "rolled-back", "Missing expected rollback outcome");
+      }
+      assert(previous?.buildId, "No previous serving build to verify");
       assert.equal(
         gateway.evidenceIdentity?.buildId,
         previous.buildId,
-        "Rollback did not restore the serving build",
+        "Previous build is not serving",
       );
       assert.equal(
         gateway.evidenceIdentity?.version,
         previous.version,
-        "Rollback did not restore the serving version",
+        "Previous version is not serving",
       );
       return;
     }
-    if (options.expected === "preparation") {
-      assert(trial, "Missing expected preparation trial");
-      assert.equal(trial.phase, "pending", "Expected a prepared release, not an activated update");
-      assert.equal(trial.buildId, candidate.buildId, "Updater prepared a different build");
-      return;
-    }
-    await gateway.call("health", {}, { deadlineMs: options.deadlineMs });
     assertServingUpdate(candidate.buildId, gateway.evidenceIdentity?.buildId, trial ?? undefined);
     assert.equal(
       gateway.evidenceIdentity?.version,

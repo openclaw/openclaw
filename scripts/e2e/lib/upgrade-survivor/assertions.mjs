@@ -1781,10 +1781,19 @@ function assertStatusJson([file, candidate, trialFile, updateFile]) {
         assertTerminalUpdateReceipt(run, "skipped");
         assert(!hasTrial, "Already-current update started a release trial");
       } else {
-        if (run.phase !== "activating" || run.status !== "running") {
+        const prepared = run.phase === "activating" && run.status === "running";
+        if (!prepared) {
           assertCompletedUpdate(receipt);
+          if (receipt.run && run.phase !== undefined) {
+            assertTerminalUpdateReceipt(run, "succeeded");
+          }
         }
-        if (receipt.phase !== undefined || hasTrial) {
+        // Published npm drivers can swap the package in place, without a release launcher.
+        const inPlaceSwap =
+          receipt.run &&
+          receipt.mode === "npm" &&
+          receipt.steps?.some((step) => step.name === "global install swap" && step.exitCode === 0);
+        if (hasTrial || prepared || (run.phase !== undefined && !inPlaceSwap)) {
           assert(hasTrial, "Update reported activation without a launcher trial");
           trial = readJson(trialFile);
           assert(trial.runId && trial.runId === run.runId, "Launcher settled a different update");

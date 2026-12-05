@@ -69,7 +69,8 @@ do not poll the update service.
 
 Set `scenario.execution.expectedUpdateOutcome` to `preparation` for a deliberately staged
 release or `rollback` for a deliberately rejected candidate. These require the corresponding new
-trial; they do not disable verification. Use `activation` when a flow drives an update outside
+trial and must leave the previous build serving; they do not disable verification. Use
+`activation` when a flow drives an update outside
 its Gateway RPC adapter and specifically requires a fresh activation. Installed-package Docker
 scenarios verify their own serving process before teardown, not the outer QA Gateway.
 

@@ -52,6 +52,16 @@ it("does not accept a launcher and Gateway that agree on the wrong same-version 
       }),
     );
     await expect(verify({ deadlineMs })).rejects.toThrow("different candidate");
+    const verifyPreparation = await observeQaGatewayUpdate(gateway);
+    await fs.writeFile(
+      path.join(releases, ".trial"),
+      JSON.stringify({ runId: "new", phase: "pending", buildId: "selected" }),
+    );
+    await verifyPreparation({ deadlineMs, expected: "preparation" });
+    gateway.evidenceIdentity = { ...gateway.evidenceIdentity, buildId: "selected" };
+    await expect(verifyPreparation({ deadlineMs, expected: "preparation" })).rejects.toThrow(
+      "Previous build is not serving",
+    );
   } finally {
     await fs.rm(state, { recursive: true, force: true });
   }
