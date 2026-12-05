@@ -188,7 +188,12 @@ test.each(["claude", "cursor"])("%s bundle commands are slash-only", async (form
       const commandsDir = path.join(bundle, format === "cursor" ? ".cursor/commands" : "commands");
       await fs.mkdir(manifestDir, { recursive: true });
       await fs.mkdir(commandsDir, { recursive: true });
-      await fs.writeFile(path.join(manifestDir, "plugin.json"), '{"name":"review-bundle"}');
+      await fs.writeFile(
+        path.join(manifestDir, "plugin.json"),
+        '{name: "review-bundle", commands: "actions",}',
+      );
+      await fs.mkdir(path.join(bundle, "actions"));
+      await fs.writeFile(path.join(bundle, "actions", "triage.md"), "Triage $ARGUMENTS");
       await fs.writeFile(path.join(commandsDir, "bundle-review.md"), "Review $ARGUMENTS");
       const cfg = agentConfig(workspace);
       cfg.plugins = {
@@ -199,6 +204,7 @@ test.each(["claude", "cursor"])("%s bundle commands are slash-only", async (form
       const result = await listCommands(cfg, {});
       expect(result.ok).toBe(true);
       const commands = (result.payload as CommandsListResult).commands;
+      expect(commands.map((command) => command.name)).toContain("triage");
       expect(commands.find((command) => command.name === "manual_review")).toMatchObject({
         source: "skill",
         skillModelVisible: false,

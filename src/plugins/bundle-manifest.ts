@@ -152,7 +152,7 @@ export function resolveBundleComponentPaths(
   return mergeBundlePathLists(existingDefaults, declared);
 }
 
-export function resolveBundleCommandPaths(
+function resolveBundleCommandPaths(
   value: unknown,
   rootDir: string,
   format: "claude" | "cursor",
@@ -160,6 +160,16 @@ export function resolveBundleCommandPaths(
   return resolveBundleComponentPaths(value, rootDir, [
     format === "cursor" ? ".cursor/commands" : "commands",
   ]);
+}
+
+export function readBundleCommandPaths(rootDir: string, format: "claude" | "cursor"): string[] {
+  const manifest = loadBundleManifestFile({
+    rootDir,
+    manifestRelativePath: BUNDLE_MANIFEST_PATHS[format],
+    rejectHardlinks: true,
+    allowMissing: format === "claude",
+  });
+  return manifest.ok ? resolveBundleCommandPaths(manifest.raw.commands, rootDir, format) : [];
 }
 
 function resolveCursorComponents(

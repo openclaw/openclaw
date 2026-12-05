@@ -15,9 +15,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { walkDirectorySync } from "../../infra/fs-safe.js";
-import { readRootJsonObjectSync } from "../../infra/json-files.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { BUNDLE_MANIFEST_PATHS, resolveBundleCommandPaths } from "../../plugins/bundle-manifest.js";
+import { readBundleCommandPaths } from "../../plugins/bundle-manifest.js";
 import {
   hasExplicitPluginConfig,
   normalizePluginsConfig,
@@ -46,16 +45,6 @@ const skillsLogger = createSubsystemLogger("skills");
 const skillCommandDebugOnce = createDedupeCache({ ttlMs: 0, maxSize: 1024 });
 const BUNDLE_COMMAND_MAX_BYTES = 1 * 1024 * 1024;
 const bundleCommandsLogger = createSubsystemLogger("plugins/bundle-commands");
-
-function resolveCommandRootDirs(rootDir: string, format: "claude" | "cursor"): string[] {
-  const result = readRootJsonObjectSync({
-    rootDir,
-    relativePath: BUNDLE_MANIFEST_PATHS[format],
-    boundaryLabel: "plugin root",
-    rejectHardlinks: true,
-  });
-  return resolveBundleCommandPaths(result.ok ? result.value.commands : undefined, rootDir, format);
-}
 
 function listMarkdownFilesRecursive(rootDir: string): string[] {
   return walkDirectorySync(rootDir, {
@@ -292,7 +281,7 @@ function assembleWorkspaceSkillCommandSpecs(
       if (!activationState.activated) {
         continue;
       }
-      for (const relativeRoot of resolveCommandRootDirs(record.rootDir, record.bundleFormat)) {
+      for (const relativeRoot of readBundleCommandPaths(record.rootDir, record.bundleFormat)) {
         const commandRoot = path.resolve(record.rootDir, relativeRoot);
         if (!fs.existsSync(commandRoot)) {
           continue;
