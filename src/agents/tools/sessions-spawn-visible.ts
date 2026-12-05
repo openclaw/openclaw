@@ -284,13 +284,15 @@ export async function maybeSpawnVisibleSession(
     preparedSessionEntry: requesterEntry ?? null,
   });
   // Gateway creation inherits the exact parent's requirement before admitting a child run.
+  // A paired device runs the child's tools on that machine, outside any sandbox.
   const childRuntimeSandboxed =
-    requesterRuntime.sandboxRequired ||
-    resolveSandboxRuntimeStatus({
-      cfg,
-      sessionKey: `agent:${targetAgentId}:dashboard:pending`,
-      preparedSessionEntry: null,
-    }).sandboxed;
+    placement?.kind !== "device" &&
+    (requesterRuntime.sandboxRequired ||
+      resolveSandboxRuntimeStatus({
+        cfg,
+        sessionKey: `agent:${targetAgentId}:dashboard:pending`,
+        preparedSessionEntry: null,
+      }).sandboxed);
   const requesterSandboxed = params.options?.sandboxed === true || requesterRuntime.sandboxed;
   if (!childRuntimeSandboxed && (requesterSandboxed || params.sandbox === "require")) {
     return {

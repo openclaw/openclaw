@@ -946,3 +946,33 @@ describe("device-folder placement constraints", () => {
     expect(reclaim).not.toHaveBeenCalled();
   });
 });
+
+describe("required-sandbox placement", () => {
+  beforeEach(() => {
+    mocks.resolveTarget.mockReturnValue(targetWithEntry({ sessionId, sandbox: "required" }));
+  });
+  it.each([{ autoDevice: true as const }, { deviceId: "device-1" }])(
+    "refuses a paired-device dispatch %j before provisioning",
+    async (target) => {
+      const dispatch = vi.fn();
+      const respond = await invoke(dispatchContext(dispatch), target);
+      expectDispatchError(respond, expect.stringContaining("requires a sandbox"));
+      expect(dispatch).not.toHaveBeenCalled();
+    },
+  );
+  it("refuses a move onto a paired device", async () => {
+    const move = vi.fn();
+    const respond = await invokeSessionMove(
+      makeContext({
+        workerPlacementDispatchService: { dispatch: vi.fn(), move },
+        workerSessionPlacementService: { getMany: () => new Map() },
+      }),
+      {
+        expected: { generation: 1, environmentId: "cloud-environment", ownerEpoch: 1 },
+        target: { kind: "device", deviceId: "device-1" },
+      },
+    );
+    expectDispatchError(respond, expect.stringContaining("requires a sandbox"));
+    expect(move).not.toHaveBeenCalled();
+  });
+});

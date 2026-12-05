@@ -61,6 +61,9 @@ function respondInvalidWorkerSession(respond: RespondFn, message: string): void 
 }
 
 const MAX_AUTO_DEVICE_PLACEMENT_ATTEMPTS = 3;
+// A paired device runs the session's tools on that machine, outside any sandbox.
+const REQUIRED_SANDBOX_DEVICE_ERROR =
+  "This session requires a sandbox, and a paired device runs its tools outside one. Keep it on the Gateway or choose a cloud worker.";
 
 async function withWorkerSessionTarget(
   method: "dispatch" | "move" | "reclaim",
@@ -247,6 +250,13 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
           runSetupScript,
         });
       assertCloudProfileAllowed();
+      if (
+        entry.sandbox === "required" &&
+        (params.deviceId !== undefined || params.autoDevice === true)
+      ) {
+        respondInvalidWorkerSession(respond, REQUIRED_SANDBOX_DEVICE_ERROR);
+        return;
+      }
       let { dispatchTarget } = resolved;
       if (
         entry.deviceFolder &&
@@ -565,6 +575,10 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
     return withWorkerSessionTarget("move", params, context, respond, async (resolved) => {
       const { entry, session, service: placementService } = resolved;
       const { sessionId, sessionKey } = session;
+      if (entry.sandbox === "required" && params.target.kind === "device") {
+        respondInvalidWorkerSession(respond, REQUIRED_SANDBOX_DEVICE_ERROR);
+        return;
+      }
       if (entry.deviceFolder) {
         respondInvalidWorkerSession(
           respond,
