@@ -17,9 +17,9 @@ const listeners = resolveGlobalSet(
 
 it("reads hydrated tool history without detaching it for background result placement", async () => {
   await withTranscriptState("placement-read", async ({ scope }) => {
-    const seed = SessionManager.open(scope);
+    const seed = await SessionManager.openAsync(scope);
     const message = { ...toolResult("ordinary tool result"), details: { files: [["one"]] } };
-    const id = seed.appendMessage(message);
+    const id = await seed.appendMessageAsync(message);
     const clone = vi.spyOn(transcriptSnapshot, "cloneTranscriptView");
     try {
       for (let turn = 0; turn < 3; turn++) {
