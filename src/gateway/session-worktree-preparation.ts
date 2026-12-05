@@ -46,6 +46,7 @@ import { listWorkspaceProjects } from "../projects/project-registry.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
 import { generateWorktreeSessionTitle } from "./dashboard-session-title.js";
+import { ADMIN_SCOPE } from "./operator-scopes.js";
 import {
   canRequesterUseRepositoryUrl,
   hasFullProjectAccess,
@@ -116,6 +117,14 @@ export async function resolveSessionWorktreeBase(
   }
 }
 
+/** Only an explicit administrator may run repository setup on the Gateway host. */
+export function canRunSessionWorktreeSetup(
+  requiredProfile: string | undefined,
+  scopes: readonly string[] | undefined,
+): boolean {
+  return !requiredProfile && scopes?.includes(ADMIN_SCOPE) === true;
+}
+
 /** One worktree preparation owner for synchronous creation and admitted first turns. */
 export async function prepareSessionWorktree(params: {
   cfg: OpenClawConfig;
@@ -133,6 +142,7 @@ export async function prepareSessionWorktree(params: {
   acceptedSource?: AcceptedWorktreeSource;
   withRollback?: SpawnParentWorktreeSource["withRollback"];
   onProgress?: CreateManagedWorktreeParams["onProgress"];
+  prepareCheckout?: CreateManagedWorktreeParams["prepareCheckout"];
   onPromptReady?: (prepared: PreparedGatewaySessionLifecycle) => Promise<void>;
 }): ReturnType<PrepareGatewaySessionLifecycle> {
   const { target, commitGuard } = params;
@@ -343,6 +353,7 @@ export async function prepareSessionWorktree(params: {
           repoRoot: workspace,
           baseRef: params.baseRef,
           checkoutCommit: params.checkoutCommit,
+          prepareCheckout: params.prepareCheckout,
           runSetupScript: sandboxRequired ? false : params.runSetupScript,
           provisionIgnoredFiles: !sandboxRequired,
         })
@@ -584,6 +595,8 @@ export async function prepareSessionWorktreeCreation(params: {
   }
   const inheritedSource = parentSource;
   const withSource = inheritedSource?.withCurrent;
+  // The child keeps the project identity of the source it inherits.
+  const projectId = inheritedSource?.projectId;
   const withCommit: PreparedGatewaySessionLifecycle["withCommit"] = withSource
     ? async (run) =>
         await withWorktreeSourceWait(withSource, waitBudget, (current) => {
@@ -636,6 +649,7 @@ export async function prepareSessionWorktreeCreation(params: {
     return {
       ok: true,
       value: {
+        projectId,
         withCommit,
         pendingWorktree: {
           ...(params.projectGitUrl ? {} : { workspace }),
@@ -687,5 +701,7 @@ export async function prepareSessionWorktreeCreation(params: {
     waitBudget,
     withRollback: inheritedSource?.withRollback,
   });
-  return prepared.ok ? ok({ ...prepared.value, ...(withCommit ? { withCommit } : {}) }) : prepared;
+  return prepared.ok
+    ? ok({ ...prepared.value, projectId, ...(withCommit ? { withCommit } : {}) })
+    : prepared;
 }

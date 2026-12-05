@@ -13,13 +13,13 @@ import {
   isSessionTitleSource,
   isSessionToolOverrides,
   isSessionWorktreeSource,
-} from "../protocol-validators.generated/session.js";
+} from "../protocol-validators.generated/session-input.js";
 import type { SessionCreateParams } from "./create.ts";
 import {
-  listSessionPlacementRecoveryStorageKeys,
   sessionPlacementRecoveryExactStorageKey,
   sessionPlacementRecoveryExactStorageKeys,
 } from "./session-placement-recovery-storage-key.ts";
+import { listSessionPlacementRecoveryStorageKeys } from "./session-placement-recovery-storage-scope.ts";
 
 export type SessionPlacementStartMode = "dispatch" | "recover" | "retry" | "resend";
 

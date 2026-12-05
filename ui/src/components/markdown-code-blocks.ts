@@ -105,6 +105,18 @@ export function handleMarkdownCodeBlockClick(event: Event): void {
   );
 }
 
+/** Opens a collapsed fence through its own Expand control, which also resumes deferred highlighting. */
+export function expandMarkdownCodeBlock(viewport: Element): void {
+  // Both fence renderers place the Expand control directly after the viewport.
+  const expand = viewport.nextElementSibling;
+  if (
+    expand instanceof HTMLElement &&
+    expand.matches(".code-block-expand[aria-expanded='false']")
+  ) {
+    expand.click();
+  }
+}
+
 function handleCodeBlockDisclosure(target: Element): void {
   const wrapper = target.closest<HTMLElement>(".code-block-wrapper");
   if (!wrapper) {
@@ -253,9 +265,7 @@ export function renderMarkdownCodeBlock(
     return `<div class="${wrapperClass}">${renderCodeBlockHeader(lang, copyButton)}${codeBlock}</div>`;
   }
   const jsonSource =
-    !blockArt && highlight !== false && (!lang || lang.toLowerCase() === "json")
-      ? (options.json ?? parseMarkdownJson(text))
-      : null;
+    !blockArt && highlight !== false ? (options.json ?? parseMarkdownJson(text, lang)) : null;
   const tree = jsonSource ? renderMarkdownJsonTree(jsonSource) : "";
   const hiddenCount = { count: String(hiddenLineCount) };
   const expandLabel = t(

@@ -162,6 +162,7 @@ function configuredIndexMismatch(
 export function resolveConfiguredScopeHash(params: {
   workspaceDir: string;
   extraPaths?: MemoryExtraPath[];
+  excludePaths?: readonly string[];
   multimodal: {
     enabled: boolean;
     modalities: string[];
@@ -173,10 +174,18 @@ export function resolveConfiguredScopeHash(params: {
       const path = entry.path.replaceAll("\\", "/");
       return entry.pattern ? { path, pattern: entry.pattern } : path;
     })
-    .toSorted((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+    // Scope hashes persist across runtimes; locale collation can equate distinct paths.
+    .toSorted((left, right) => {
+      const leftKey = JSON.stringify(left);
+      const rightKey = JSON.stringify(right);
+      return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+    });
   return hashText(
     JSON.stringify({
       extraPaths,
+      ...(params.excludePaths?.length
+        ? { excludePaths: [...new Set(params.excludePaths)].toSorted() }
+        : {}),
       multimodal: {
         enabled: params.multimodal.enabled,
         modalities: [...params.multimodal.modalities].toSorted(),

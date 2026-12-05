@@ -15,7 +15,7 @@ import {
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
-import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../tool-search-protocol.js";
+import { TOOL_SEARCH_CONTROL_TOOL_NAMES, type ToolSearchConfig } from "../tool-search-protocol.js";
 import {
   buildToolSchemaDirectoryPrompt,
   restrictToolSearchCatalog,
@@ -92,8 +92,8 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
     agentId?: string;
     sessionKey?: string;
     contextTokenBudget?: number;
-    toolSearchDirectoryLean?: boolean;
     usageRanking?: ToolUsageRankingSnapshot;
+    toolSearchConfig?: ToolSearchConfig;
   };
 }) {
   const baselineTools = [...params.tools];
@@ -121,7 +121,9 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
         return {
           tools: allowedTools,
           toolSchemaDirectoryPrompt: undefined,
-          callableToolNames: normalizeUniqueStringEntries(allowedTools.map((tool) => tool.name)),
+          callableToolNames: normalizeUniqueStringEntries(
+            allowedTools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name),
+          ),
         };
       }
       const allowedEntries = filterTools(catalog.entries, toolsAllow, (entry) =>
@@ -175,14 +177,17 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
                   { ...params.catalogPrompt, catalogRef: catalog.ref },
                   {
                     contextTokenBudget: params.catalogPrompt.contextTokenBudget,
-                    toolSearchDirectoryLean: params.catalogPrompt.toolSearchDirectoryLean,
                     usageRanking: params.catalogPrompt.usageRanking,
                   },
                 )
             : undefined,
         callableToolNames: normalizeUniqueStringEntries([
-          ...tools.map((tool) => tool.name),
-          ...(catalogReachable ? allowedEntries.map((entry) => entry.name) : []),
+          ...tools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name),
+          ...(diagnosticCatalogReachable
+            ? allowedEntries
+                .filter((entry) => isAgentToolExecutionAvailable(entry.tool))
+                .map((entry) => entry.name)
+            : []),
         ]),
       };
     },

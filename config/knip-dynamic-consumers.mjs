@@ -724,5 +724,23 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     addNamedImport(names, targetFile);
   }
 
+  const nativeSystemdPath = "scripts/e2e/lib/upgrade-survivor/native-systemd.mjs";
+  const nativeSystemdSource = fs.readFileSync(nativeSystemdPath, "utf8");
+  const inspectorCopyRoot = nativeSystemdSource.match(
+    /fs\.copyFileSync\(\s*path\.resolve\(\s*harness\s*,\s*["']([^"'\r\n]+)["']\s*,\s*relative\s*\)\s*,\s*destination\s*\)/u,
+  )?.[1];
+  // The service-account child imports the copied module; map it back through
+  // the live copy root without exempting the module's other exports.
+  if (inspectorCopyRoot) {
+    for (const [, bindings, copiedPath] of nativeSystemdSource.matchAll(
+      /\bimport\s*\{([^}]+)\}\s*from\s*\$\{JSON\.stringify\(\s*pathToFileURL\(\s*path\.join\(\s*inspectorRoot\s*,\s*["']([^"'\r\n]+)["']\s*,?\s*\)\s*,?\s*\)\.href\s*,?\s*\)\}/gu,
+    )) {
+      addNamedImport(
+        importedNames(`import {${bindings}} from "${copiedPath}"`, copiedPath),
+        path.resolve(path.dirname(nativeSystemdPath), inspectorCopyRoot, copiedPath),
+      );
+    }
+  }
+
   return `${source}\n${imports.join("\n")}`;
 }

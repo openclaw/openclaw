@@ -9,12 +9,12 @@ import {
   resetComposerFixture,
 } from "./chat-composer.test-support.ts";
 
-function pointerDown(target: HTMLElement) {
-  const event = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 });
+function press(target: HTMLElement, type = "mousedown") {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 });
   target.dispatchEvent(event);
   return event;
 }
-function mount(overrides: Parameters<typeof createComposerProps>[0] = {}) {
+function mount(overrides: Parameters<typeof createComposerProps>[0]) {
   const container = document.body.appendChild(createComposerContainer());
   renderComposerInto(container, createComposerProps(overrides));
   const input = container.querySelector<HTMLTextAreaElement>("textarea")!;
@@ -46,7 +46,10 @@ function editable(initial: string, trackTyping = false) {
     onTypingChange,
   };
 }
-afterEach(() => resetComposerFixture());
+afterEach(() => {
+  document.documentElement.removeAttribute("data-ipad-browser");
+  return resetComposerFixture();
+});
 
 it("does not steal focus when a menu replaces the clicked content", () => {
   const { container, input } = mount({ draft: "Keep this draft" });
@@ -62,17 +65,18 @@ it("does not steal focus when a menu replaces the clicked content", () => {
   expect(document.activeElement).toBe(input);
 });
 
-it("preserves only its own textarea focus during primary pointer actions", () => {
+it("keeps iPad composer actions in place until click without cancelling pointerdown", () => {
+  document.documentElement.setAttribute("data-ipad-browser", "");
   const send = mount({ canAbort: true, draft: "Follow up", onAbort: vi.fn(), onSend: vi.fn() });
   send.input.focus();
-  // Native target listeners precede Solid's delegated bubble handler.
-  send.button().addEventListener("pointerdown", () => send.input.blur(), { once: true });
-  expect(pointerDown(send.button()).defaultPrevented).toBe(true);
+  // Cancelling pointerdown can prevent the compatibility click on WebKit touch.
+  expect(press(send.button(), "pointerdown").defaultPrevented).toBe(false);
+  expect(press(send.button()).defaultPrevented).toBe(true);
   const stop = mount({ canAbort: true, onAbort: vi.fn() });
   stop.input.focus();
-  expect(pointerDown(stop.button(true)).defaultPrevented).toBe(true);
+  expect(press(stop.button(true)).defaultPrevented).toBe(true);
   document.body.appendChild(document.createElement("input")).focus();
-  expect(pointerDown(send.button()).defaultPrevented).toBe(false);
+  expect(press(send.button()).defaultPrevented).toBe(false);
 });
 
 it.each([false, true])("retains focus after activation (stop=%s)", (stop) => {
@@ -86,7 +90,7 @@ it.each([false, true])("retains focus after activation (stop=%s)", (stop) => {
       }
     : editable("Send this", true);
   view.input.focus();
-  pointerDown(view.button(stop));
+  press(view.button(stop));
   view.button(stop).click();
   expect(view.onSend).toHaveBeenCalledOnce();
   expect(view.input.value).toBe("");
@@ -102,7 +106,7 @@ it("does not leave composition state stuck after pointer Send", () => {
   const { input, button, onSend } = editable("構成中");
   input.focus();
   input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
-  pointerDown(button());
+  press(button());
   button().click();
   expect(onSend).toHaveBeenCalledOnce();
   input.value = "next";

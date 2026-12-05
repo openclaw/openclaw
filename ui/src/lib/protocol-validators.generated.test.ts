@@ -39,13 +39,15 @@ import { readTranscriptDisplayPosition } from "../../../src/chat/transcript-disp
 import { CHAT_TRANSCRIPT_METADATA_KEYS } from "../pages/chat/chat-transcript-metadata.ts";
 import * as approvalChecks from "./protocol-validators.generated/approvals.js";
 import * as boardChecks from "./protocol-validators.generated/board.js";
+import * as chatChecks from "./protocol-validators.generated/chat.js";
 import * as historyStateChecks from "./protocol-validators.generated/history-state.js";
-import * as sessionChecks from "./protocol-validators.generated/session.js";
+import * as sessionInputChecks from "./protocol-validators.generated/session-input.js";
 
 const checks = {
-  ...sessionChecks,
+  ...chatChecks,
   ...approvalChecks,
   ...boardChecks,
+  ...sessionInputChecks,
   ...historyStateChecks,
   isSessionParticipantIdentity,
 };
@@ -155,7 +157,7 @@ const historySchema = Type.Object(
 const history = {
   stateRevision: { pendingInputs: "inputs-1", sessionInfo: "session-1" },
   pendingInputs: { items: [], total: 0 },
-  sessionInfo: { key: "s", kind: "direct", sessionId: "session-1" },
+  sessionInfo: { key: "s", kind: "direct", sessionId: "session-1", hasMessages: false },
 };
 const fileReadMetadataSchema = Type.Pick(SessionsFilesGetResultSchema, ["root", "source"]);
 const invalidOwner = { key: "s", kind: "direct", owner: { actor: { type: "unknown" } } };

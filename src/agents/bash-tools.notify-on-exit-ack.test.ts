@@ -19,6 +19,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { processSessionInstanceId } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { startDeferredNotifyRun } from "./bash-tools.notify-on-exit-ack.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
@@ -50,6 +51,7 @@ const startNotifyRun = async (
   const process = await startDeferredNotifyRun({
     spawn: supervisorSpawnMock,
     sessionKey: QUEUE_KEY,
+    agentId: "main",
     notifyDeliveryContext: { channel: "telegram", to: "-100123", threadId: 42 },
     ...options,
   });
@@ -59,9 +61,17 @@ const startNotifyRun = async (
     throw new Error("Expected an exec completion receipt");
   }
   await expect(result.value.accepted).resolves.toEqual({ ok: true });
-  return { id: process.run.session.id, receipt: result.value };
+  return {
+    id: process.run.session.id,
+    context: `exec:${processSessionInstanceId(process.run.session)}`,
+    receipt: result.value,
+  };
 };
-const processTool = createProcessTool();
+const processTool = createProcessTool({
+  agentId: "main",
+  scopeKey: QUEUE_KEY,
+  sessionKey: QUEUE_KEY,
+});
 const execute = (action: "poll" | "log" | "clear", sessionId: string) =>
   processTool.execute(`${action}-${sessionId}`, { action, sessionId });
 const contexts = () => peekSystemEventEntries(QUEUE_KEY).map((event) => event.contextKey);
@@ -125,15 +135,15 @@ it("isolates identical completions across exact full-slug reuse", async () => {
   const second = await startNotifyRun();
 
   expect(second.id).toBe(first.id);
-  const context = `exec:${first.id}`;
-  expect(contexts()).toEqual([context, "marker", context]);
+  expect(second.context).not.toBe(first.context);
+  expect(contexts()).toEqual([first.context, "marker", second.context]);
   const queued = peekSystemEventEntries(QUEUE_KEY);
   expect(queued[0]?.id).not.toBe(queued[2]?.id);
 
   await pollAndAcknowledge(second.id, queued);
-  expect(contexts()).toEqual([context, "marker"]);
+  expect(contexts()).toEqual([first.context, "marker"]);
   acknowledgeInternalToolResult(await execute("poll", second.id));
-  expect(contexts()).toEqual([context, "marker"]);
+  expect(contexts()).toEqual([first.context, "marker"]);
 });
 
 it("keeps an identical successor queued when an earlier consumer settles", async () => {
@@ -155,10 +165,28 @@ it("keeps an identical successor queued when an earlier consumer settles", async
   expect(peekSystemEventEntries(QUEUE_KEY)).toEqual([]);
 });
 
-it("consumes a finished completion that the model reads with process log", async () => {
+it("keeps a finished completion through child reads until its own chat reads the log", async () => {
   const { id } = await startNotifyRun();
   const queued = peekSystemEventEntries(QUEUE_KEY);
   expect(queued).toHaveLength(1);
+
+  const sessionKey = "agent:main:subagent:reader";
+  writeSessionEntry(openOpenClawAgentDatabase({ agentId: "main", env: state.env }), sessionKey, {
+    sessionId: "child-reader",
+    updatedAt: Date.now(),
+    parentSessionKey: QUEUE_KEY,
+  });
+  // The child can read via ancestry or an explicitly shared process scope. Neither is delivery to the parent.
+  for (const [action, scopeKey] of [
+    ["log", sessionKey],
+    ["poll", QUEUE_KEY],
+  ] as const) {
+    const child = createProcessTool({ agentId: "main", scopeKey, sessionKey });
+    const result = await child.execute(action, { action, sessionId: id });
+    expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+    acknowledgeInternalToolResult(result);
+    expect(peekSystemEventEntries(QUEUE_KEY)).toEqual(queued);
+  }
 
   const log = await execute("log", id);
   expect(peekSystemEventEntries(QUEUE_KEY)).toEqual(queued);

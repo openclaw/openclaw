@@ -3,6 +3,7 @@ import type { SessionToolOverrides } from "../config/sessions/types.js";
 /** Shared session MCP runtime constants and ownership contracts. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
+import type { McpToolCatalog, McpToolCatalogDiagnostic } from "./agent-bundle-mcp-catalog.types.js";
 import type {
   RequesterMcpConnect,
   SessionMcpRequesterScope,
@@ -11,6 +12,8 @@ import type {
 } from "./agent-bundle-mcp-types.js";
 import type { bindMcpClientElicitation } from "./mcp-client-elicitation.runtime.js";
 import type { McpServerConnectionResolved } from "./mcp-connection-resolver.js";
+import { McpOAuthDiagnosticError } from "./mcp-oauth-identity.js";
+import { McpStartupBackoffError } from "./mcp-startup-backoff.js";
 import type { McpToolCatalogMetadata } from "./mcp-tool-metadata.js";
 import type { createNativeMcpClientBridge } from "./native-mcp-runtime-client.js";
 
@@ -18,6 +21,61 @@ export const SESSION_MCP_RUNTIME_MANAGER_KEY = Symbol.for("openclaw.sessionMcpRu
 export const SESSION_MCP_RUNTIME_SWEEP_INTERVAL_MS = 60 * 1000;
 // Includes runtimes being created or drained; idle owners yield capacity at the limit.
 export const SESSION_MCP_MAX_LIVE_RUNTIMES = 256;
+
+export type McpServerBackoffState = {
+  session: BundleMcpSession;
+  failures: number;
+  retryAfterMs?: number;
+};
+
+function projectBundleMcpCatalogFailure(
+  catalog: McpToolCatalog | undefined,
+  diagnostic: McpToolCatalogDiagnostic,
+  error?: unknown,
+): McpToolCatalog {
+  const promptMessage =
+    error instanceof McpStartupBackoffError || error instanceof McpOAuthDiagnosticError
+      ? error.promptMessage
+      : undefined;
+  return {
+    ...(catalog ?? { version: 1, servers: {}, tools: [] }),
+    generatedAt: Date.now(),
+    diagnostics: [{ ...diagnostic, ...(promptMessage ? { promptMessage } : {}) }],
+  };
+}
+
+/** One server's failure projection, keeping its last listed tools when known. */
+export function projectServerCatalogFailure(
+  serverName: string,
+  safeServerName: string,
+  previous: McpToolCatalog | undefined,
+  launchSummary: string,
+  message: string,
+  error?: unknown,
+): McpToolCatalog {
+  return projectBundleMcpCatalogFailure(
+    previous,
+    { serverName, safeServerName, launchSummary, message },
+    error,
+  );
+}
+
+/** Reuse known server metadata when a live catalog needs an immediate retry. */
+export function projectBundleMcpCatalogRetry(
+  catalog: McpToolCatalog | undefined,
+  serverName: string,
+  message: string,
+): McpToolCatalog | undefined {
+  const server = catalog?.servers[serverName];
+  return server
+    ? projectBundleMcpCatalogFailure(catalog, {
+        serverName,
+        safeServerName: server.safeServerName ?? serverName,
+        launchSummary: server.launchSummary,
+        message,
+      })
+    : undefined;
+}
 
 export class SessionMcpRuntimeCapacityError extends Error {
   constructor(
@@ -37,17 +95,46 @@ export function resolveSessionMcpRuntimeIdleTtlMs(cfg?: OpenClawConfig): number 
 export function shouldLoadRequesterScopedMcpHarnessRuntime(params: {
   sessionId: string;
   requesterSenderId?: string | null;
+  policyContext?: {
+    operatorProfileId?: string;
+    messageChannel?: string | null;
+    messageProvider?: string | null;
+  };
 }): boolean {
-  if (params.requesterSenderId?.trim()) {
+  // This is a load hint only. The runtime requires the host's live turn capture.
+  if (
+    params.requesterSenderId?.trim() ||
+    (params.policyContext?.operatorProfileId &&
+      (params.policyContext.messageChannel ?? params.policyContext.messageProvider) === "webchat")
+  ) {
     return true;
   }
+
   const manager = (globalThis as Record<PropertyKey, unknown>)[SESSION_MCP_RUNTIME_MANAGER_KEY] as
     | SessionMcpRuntimeManager
     | undefined;
   return (manager?.getAdvertisedScopedCatalog(params.sessionId)?.tools.length ?? 0) > 0;
 }
 
+/**
+ * Last complete tool catalog per server identity, shared by every session of that
+ * identity. Sessions advertise it without starting their own server, so a server
+ * process exists only for sessions that use it.
+ */
+export type ServerMcpCatalogs = {
+  get(identity: string): McpToolCatalog | undefined;
+  remember(identity: string, catalog: McpToolCatalog): void;
+  forget(identity: string): void;
+  /**
+   * Returns the identity's catalog. A cold identity runs `list` once; concurrent
+   * callers join it, and list for themselves only when that listing failed.
+   */
+  discover(identity: string, list: () => Promise<McpToolCatalog>): Promise<McpToolCatalog>;
+  clear(): void;
+};
+
 export type CreateSessionMcpRuntime = (params: {
+  serverCatalogs?: ServerMcpCatalogs;
   sessionId: string;
   sessionKey?: string;
   agentId?: string;
@@ -82,7 +169,7 @@ export type BundleMcpSession = {
   toolMetadata?: McpToolCatalogMetadata;
   withElicitation?: ReturnType<typeof bindMcpClientElicitation>;
   nativeBridge?: ReturnType<typeof createNativeMcpClientBridge>;
-  nativeSubscription?: McpSubscription;
+  catalogSubscription?: McpSubscription;
 };
 
 export type ServerMcpRuntime = SessionMcpRuntime & {

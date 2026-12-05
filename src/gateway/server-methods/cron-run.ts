@@ -77,7 +77,7 @@ export const cronRunHandler = scopedCronJobHandler(
       }));
     let run: unknown;
     let finished = false;
-    // cron.run stays an enqueue (#40192); waiting is opt-in and bounded by the caller.
+    // cron.run stays an enqueue; waiting is opt-in and bounded by the caller.
     // The outcome is read through cron.runs so it honors the same history visibility.
     if (p.waitTimeoutMs !== undefined && "enqueued" in result && !runQueuesBehindCaller) {
       finished = await context.cron.waitForManualRun(result.runId, p.waitTimeoutMs, options.signal);

@@ -9,7 +9,9 @@ import {
   createGatewayStoreTestStore,
   stubGatewayStoreTestGlobals,
 } from "../../app/gateway-store.test-support.ts";
-import { projectSidebarArchiveVisibility } from "../../components/app-sidebar-session-archive-visibility.ts";
+import { projectSidebarAgentVisibility } from "../../components/app-sidebar-session-archive-visibility.ts";
+import { createSessionDataHost } from "../../components/session-data-controller.test-support.ts";
+import { SessionDataOwner } from "../../components/session-data.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { readSessionMethodAccess } from "../session-method-access.ts";
 import { showToast } from "../toast.ts";
@@ -239,21 +241,19 @@ it.each([false, true])(
     const archive = h.patch(true);
     expect(h.row()).toMatchObject({ archived: true, pinned: false });
     await expect(archive).resolves.toEqual({ queued: true });
+    const sessionData = new SessionDataOwner(createSessionDataHost(), () => undefined);
     const visibility = (statusFilter: "active" | "archived") =>
-      projectSidebarArchiveVisibility({
-        sourceRows: h.sessions.presentation.result?.sessions ?? [],
-        sessionData: {
-          childSessionRowsByParent: {},
-          loadedChildSessionKeys: new Set(),
-          loadingChildSessionKeys: new Set(),
-          childSessionErrorsByParent: new Map(),
+      projectSidebarAgentVisibility(
+        {
+          sessionData,
+          sessionDataContext: { sessions: h.sessions },
+          sessionsStatusFilter: statusFilter,
+          sessionsShowSystem: false,
+          gatewayTimeForSavedPin: () => 1,
         },
-        selectedAgentId: "main",
-        statusFilter,
-        now: 1,
-        deletionState: h.sessions.deletionState,
-        archiveVisibility: h.sessions.archiveVisibility,
-      });
+        "main",
+        h.sessions.presentation.result?.sessions ?? [],
+      );
     expect(visibility("active").rows).toHaveLength(0);
     expect(visibility("archived").rows.map((row) => row.key)).toEqual(["agent:main:offline"]);
     expect(h.gateway.snapshot.deferredIntentCount).toBe(1);

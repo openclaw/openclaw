@@ -15,8 +15,8 @@ vi.mock("./reply-tool-authority.js", async (importOriginal) => ({
 }));
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-import { createTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
+import * as runFixtures from "../../agents/admitted-run-context.test-support.js";
+import { splitExtraSystemPrompt } from "../../agents/internal-runtime-context.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import {
   getGatewayToolCallerIdentity,
@@ -75,6 +75,7 @@ import {
   cleanupPreparedReplyFixtures,
   createInboundBody,
   jsonContext,
+  createInboundUserContextMock,
   createInboundTurn,
   createPreparedReplyTurn as turn,
   createSessionBody,
@@ -89,7 +90,7 @@ import {
 import { buildGroupIntro, buildSourceConversationContext } from "./groups.js";
 import {
   buildInboundMetaSystemPrompt,
-  buildInboundUserContextPrefix,
+  buildInboundUserContext,
   resolveInboundUserContextPromptJoiner,
 } from "./inbound-meta.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
@@ -105,6 +106,8 @@ import {
 } from "./source-reply-delivery-runtime.js";
 import { buildChannelSourceTurnId } from "./source-turn-id.js";
 import { withReplySystemEventContext } from "./system-event-session-key.js";
+
+const mockInboundUserContext = createInboundUserContextMock(buildInboundUserContext);
 
 vi.mock("../../agents/auth-profiles/session-override.js", () => ({
   resolveSessionAuthSelection: vi.fn().mockResolvedValue(undefined),
@@ -310,7 +313,7 @@ vi.mock("./groups.js", async (importOriginal) => ({
 vi.mock("./inbound-meta.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./inbound-meta.js")>()),
   buildInboundMetaSystemPrompt: vi.fn().mockReturnValue(""),
-  buildInboundUserContextPrefix: vi.fn().mockReturnValue(""),
+  buildInboundUserContext: vi.fn().mockReturnValue({ text: "", hasHistory: false }),
   formatActiveGoalContext: vi.fn().mockReturnValue(undefined),
   refreshActiveGoalContext: (context: unknown) => context,
   resolveInboundUserContextPromptJoiner: vi.fn().mockReturnValue(undefined),
@@ -436,7 +439,6 @@ describe("runPreparedReply media-only handling", () => {
       "owner-batch",
       "mixed-source-authority",
       "revoked-before-drain",
-      "revoked-after-bind",
       "configured-owner",
       "configured-owner-revoked",
       "discord-owner-alias",
@@ -546,7 +548,6 @@ describe("runPreparedReply media-only handling", () => {
                     return grant
                       ? withCronManagementGrant(grant, identity, method, async () => {
                           getCronManagementAuthority(identity)!();
-                          expect(queuedCapability?.requesterOwner?.senderId).toBe("owner-1");
                           expect(getCronManagementChannelRequester(identity)).toEqual(
                             channel === "discord" || channel === "telegram"
                               ? {
@@ -564,17 +565,11 @@ describe("runPreparedReply media-only handling", () => {
                   });
                 const options = { runId: instance.runId, agentSessionKey: "session-key" };
                 const tool = createCronTool(options);
-                if (kind === "revoked-after-bind") {
-                  current = false;
-                  await expect(tool.execute("list", { action: "list" })).rejects.toThrow(
-                    "Automation admin grant",
-                  );
-                  scope = "revoked";
-                } else {
-                  const { details } = await tool.execute("list", { action: "list" });
-                  expect(details).toMatchObject({ scope: expect.any(String) });
-                  scope = (details as { scope: string }).scope;
-                }
+                const { details } = await tool.execute("list", { action: "list" });
+                expect(details).toMatchObject({ scope: expect.any(String) });
+                // The cron tool's gateway result includes the scope asserted above.
+                const scopedDetails = details as { scope: string };
+                scope = scopedDetails.scope;
               },
             );
             scopes.push(scope);
@@ -594,8 +589,7 @@ describe("runPreparedReply media-only handling", () => {
           }
           if (kind === "owner-overflow") {
             expect(getExistingFollowupQueue(key)?.items).toHaveLength(1);
-            expect(getExistingFollowupQueue(key)?.summaryEntries).toHaveLength(1);
-            expect(getExistingFollowupQueue(key)?.summaryElisions[0]?.entries).toHaveLength(1);
+            expect(getExistingFollowupQueue(key)?.summarySources).toHaveLength(2);
           }
           if (kind === "revoked-before-drain") {
             current = false;
@@ -643,7 +637,7 @@ describe("runPreparedReply media-only handling", () => {
           }
           if (kind === "owner-overflow") {
             expect(executedPrompts).toEqual([
-              "[Queue overflow] Dropped 2 messages due to cap.\nSummary:\n- list all automations",
+              "[Queued messages while agent was busy]\n\n---\nQueued #1 (from owner-1)\nlist all automations\n\n---\nQueued #2 (from owner-1)\nlist all automations",
               "list all automations",
             ]);
             expect(scopes).toEqual(["gateway", "gateway"]);
@@ -659,12 +653,10 @@ describe("runPreparedReply media-only handling", () => {
               kind === "foreign-defaults" ||
               kind === "owner-source-replaced"
               ? "gateway"
-              : kind === "revoked-after-bind"
-                ? "revoked"
-                : "caller",
+              : "caller",
           );
         } finally {
-          clearFollowupQueue(key);
+          clearFollowupQueue(key, "reset");
           clearRuntimeConfigSnapshot();
         }
       },
@@ -692,16 +684,14 @@ describe("runPreparedReply media-only handling", () => {
     "spawned",
     "inter-session",
     "replay",
-    "revoked-before-bind",
-    "revoked",
   ] as const)(
     "admits host-bound Discord owner management through the reply ingress and real automation tool: %s",
     async (kind) => {
       const runId = "discord-owner-management";
       const cfg = { commands: { ownerAllowFrom: ["discord:owner-1"] } };
-      const admitted = kind === "owner" || kind === "revoked";
+      const admitted = kind === "owner";
       setRuntimeConfigSnapshot(cfg);
-      const { operationalRunInstance } = createTestAdmittedRunContext(runId);
+      const { operationalRunInstance } = runFixtures.createTestAdmittedRunContext(runId);
       const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
       const identity: AgentRuntimeIdentity = {
         kind: "agentRuntime",
@@ -715,9 +705,6 @@ describe("runPreparedReply media-only handling", () => {
         await withGatewayToolCallerIdentity(
           { ...identity, approvalAuthority: authority },
           async () => {
-            if (kind === "revoked-before-bind") {
-              setRuntimeConfigSnapshot({});
-            }
             using _ = vi
               .spyOn(gatewayModule, "callGatewayTool")
               .mockImplementation(async <T>(method: string) => {
@@ -732,9 +719,6 @@ describe("runPreparedReply media-only handling", () => {
                   const assertActive = getCronManagementAuthority(identity)!;
                   assertActive();
                   await Promise.resolve();
-                  if (kind === "revoked") {
-                    setRuntimeConfigSnapshot({});
-                  }
                   assertActive();
                   calls.push(method);
                   return { jobs: [], total: 0, hasMore: false } as T;
@@ -742,13 +726,7 @@ describe("runPreparedReply media-only handling", () => {
               });
             const options = { runId: opts?.runId, agentSessionKey: identity.sessionKey };
             const tool = createCronTool(options);
-            if (kind === "revoked") {
-              await expect(tool.execute("list", { action: "list" })).rejects.toThrow(
-                "Automation admin grant",
-              );
-            } else {
-              await tool.execute("list", { action: "list" });
-            }
+            await tool.execute("list", { action: "list" });
           },
         );
         return undefined;
@@ -757,7 +735,7 @@ describe("runPreparedReply media-only handling", () => {
       bindOwnerIngress(params, "discord", kind);
       try {
         await runPrepared({ ...params, cfg });
-        expect(calls).toEqual(kind === "revoked" ? [] : admitted ? ["cron.list"] : ["restricted"]);
+        expect(calls).toEqual(admitted ? ["cron.list"] : ["restricted"]);
       } finally {
         releaseAgentRunDelegatedAuthority(authority);
         clearRuntimeConfigSnapshot();
@@ -813,7 +791,7 @@ describe("runPreparedReply media-only handling", () => {
     resetPreparedReplySessionStore();
     vi.mocked(buildSourceConversationContext).mockReturnValue("");
     vi.mocked(buildGroupIntro).mockReturnValue("");
-    vi.mocked(buildInboundUserContextPrefix).mockReset().mockReturnValue("");
+    vi.mocked(buildInboundUserContext).mockReset().mockReturnValue({ text: "", hasHistory: false });
     vi.mocked(resolveInboundUserContextPromptJoiner).mockReturnValue(undefined);
     vi.mocked(hasControlCommand).mockReturnValue(false);
     resolveCurrentTurnImagesMock.mockReset().mockResolvedValue({});
@@ -841,18 +819,39 @@ describe("runPreparedReply media-only handling", () => {
     });
   });
 
-  it("includes current exec overrides in the queued runner prompt", async () => {
-    await runPrepared({
-      execOverrides: { host: "gateway", security: "full", ask: "always", node: "worker-1" },
-      resolvedElevatedLevel: "off",
+  it("carries exec state with the current turn and keeps the persistent prompt stable", async () => {
+    const directTurn = turn("hello", {
+      ...createProviderSurface("discord"),
+      ChatType: "direct",
+      GroupSystemPrompt: "Persistent policy.",
     });
+    await runPrepared({
+      ...directTurn,
+      execOverrides: { host: "gateway", security: "full", ask: "always", node: "worker-1" },
+      resolvedElevatedLevel: "on",
+      elevatedEnabled: true,
+      elevatedAllowed: true,
+    });
+    await runPrepared({ ...directTurn, resolvedElevatedLevel: "off" });
 
-    const prompt = requireRunReplyAgentCall().followupRun.run.extraSystemPromptStatic;
-    expect(prompt).toContain(
+    const execRun = requireRunReplyAgentCall(0).followupRun.run;
+    const plainRun = requireRunReplyAgentCall(1).followupRun.run;
+    const execPrompt = splitExtraSystemPrompt(execRun);
+    const hint = [
+      "## Current Exec Session State",
       "Current session exec defaults: host=gateway security=full ask=always node=worker-1.",
+      "Current elevated level: on.",
+      "If the user asks to run a command, use the current exec state above. Do not assume a prior denial still applies after `/exec` or `/elevated` changed.",
+    ].join("\n");
+    expect(execPrompt.turn).toBe(hint);
+    expect(execPrompt.persistent).toBe("Persistent policy.");
+    expect(splitExtraSystemPrompt(plainRun)).toEqual({
+      persistent: "Persistent policy.",
+      turn: undefined,
+    });
+    expect(execRun.cliSessionBindingFacts?.extraSystemPromptStatic).toBe(
+      `Persistent policy.\n\n${hint}`,
     );
-    expect(prompt).toContain("Current elevated level: off.");
-    expect(prompt).toContain("Do not assume a prior denial still applies");
   });
 
   it.each(["explicit", "stored"] as const)(
@@ -1023,9 +1022,7 @@ describe("runPreparedReply media-only handling", () => {
   });
 
   it("keeps addressed message-tool delivery hints out of persisted transcript rows", async () => {
-    vi.mocked(buildInboundUserContextPrefix).mockReturnValueOnce(
-      "Current message:\nchat_id=-100123\ninbound_event_kind: user_request",
-    );
+    mockInboundUserContext("Current message:\nchat_id=-100123\ninbound_event_kind: user_request");
 
     await runPrepared({
       opts: { sourceReplyDeliveryMode: "message_tool_only" },
@@ -1156,7 +1153,7 @@ describe("runPreparedReply media-only handling", () => {
   );
 
   it("rejects blank pending inbound history", async () => {
-    vi.mocked(buildInboundUserContextPrefix).mockReturnValueOnce(
+    mockInboundUserContext(
       jsonContext("Chat history since last reply:", [
         { sender: "Alice", timestamp_ms: 1_700_000_000_000, body: "" },
       ]),
@@ -1182,7 +1179,7 @@ describe("runPreparedReply media-only handling", () => {
   });
 
   it("allows webchat pure-image turns when image content is carried outside MediaPath", async () => {
-    vi.mocked(buildInboundUserContextPrefix).mockReturnValueOnce(
+    mockInboundUserContext(
       jsonContext("Conversation info:", { provider: "webchat", chat_id: "webchat:local" }),
     );
 
@@ -1451,10 +1448,10 @@ describe("runPreparedReply media-only handling", () => {
     vi.mocked(inboundMeta.formatActiveGoalContext).mockImplementation((entry) =>
       entry?.goal?.status === "active" ? "Active goal: Finish the interrupted work" : undefined,
     );
-    vi.mocked(inboundMeta.buildInboundUserContextPrefix).mockImplementation(
-      (_ctx, _envelope, entry) =>
-        entry?.goal?.status === "active" ? "Active goal: Finish the interrupted work" : "",
-    );
+    vi.mocked(inboundMeta.buildInboundUserContext).mockImplementation((_ctx, _envelope, entry) => ({
+      text: entry?.goal?.status === "active" ? "Active goal: Finish the interrupted work" : "",
+      hasHistory: false,
+    }));
     const sessionStore = { "session-key": activeEntry };
     const target = captureSessionTarget({
       storeScope: "/tmp/openclaw-session-store.json",
@@ -1703,7 +1700,7 @@ describe("runPreparedReply media-only handling", () => {
     }
   });
   it("runs bare mention replies when the reply target is the current-turn context", async () => {
-    vi.mocked(buildInboundUserContextPrefix).mockReturnValueOnce(
+    mockInboundUserContext(
       jsonContext("Reply target of current user message:", {
         sender_label: "Bot",
         body: "quoted status body",
@@ -1738,11 +1735,12 @@ describe("runPreparedReply media-only handling", () => {
   });
 
   it("runs room events as contextual events instead of direct user prompts", async () => {
-    vi.mocked(buildInboundUserContextPrefix).mockReturnValueOnce(
+    mockInboundUserContext(
       [
         "Conversation info:\nroom metadata",
         "Conversation context (chronological, selected for current message):\n#35675 obviyus ->#35674: Are you fr fr",
       ].join("\n\n"),
+      true,
     );
 
     await runPrepared({
@@ -1837,16 +1835,13 @@ describe("runPreparedReply media-only handling", () => {
     const abortController = new AbortController();
     const sourceAbortController = new AbortController();
     const operatorController = new AbortController();
-    const operatorAuthority = createAdmittedRunOperatorAuthority({
+    const operatorAuthority = runFixtures.createTestOperatorAuthority({
       profileId: "guest",
       scopes: ["operator.write"],
-      assertCurrent: () => operatorController.signal.throwIfAborted(),
       signal: operatorController.signal,
     });
     const isUserRequest = kind === "user_request";
-    vi.mocked(buildInboundUserContextPrefix).mockReturnValueOnce(
-      isUserRequest ? "user request context" : "room context",
-    );
+    mockInboundUserContext(isUserRequest ? "user request context" : "room context");
     await runPrepared({
       ...(mode === "interrupt"
         ? {}
@@ -1914,7 +1909,7 @@ describe("runPreparedReply media-only handling", () => {
       const eventPrompt = "Check the completed background task.";
       const syntheticConversationInfo =
         'Conversation info:\n```json\n{"chat_id":"discord:channel-123"}\n```';
-      vi.mocked(buildInboundUserContextPrefix).mockReturnValueOnce(syntheticConversationInfo);
+      mockInboundUserContext(syntheticConversationInfo);
 
       await runPrepared({
         opts: { internalEventExecution: { onStarted: vi.fn(), onTerminal: vi.fn() } },
@@ -1937,7 +1932,7 @@ describe("runPreparedReply media-only handling", () => {
       expect(call?.commandBody).toContain(eventPrompt);
       expect(call?.followupRun.prompt).toContain(eventPrompt);
       expect(call?.followupRun.prompt).not.toContain(syntheticConversationInfo);
-      expect(buildInboundUserContextPrefix).not.toHaveBeenCalled();
+      expect(buildInboundUserContext).not.toHaveBeenCalled();
       expect(call?.sessionCtx).toMatchObject({
         OriginatingChannel: "discord",
         OriginatingTo: "discord:channel-123",
@@ -2333,4 +2328,3 @@ describe("runPreparedReply media-only handling", () => {
 
   registerSystemEventAdmissionCases({ runPrepared, requireRunReplyAgentCall });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

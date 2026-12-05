@@ -31,6 +31,35 @@ describe("browser url pattern matching", () => {
     expect(matchBrowserUrlPattern("https://example.com/a", "https://example.com/b")).toBe(false);
   });
 
+  it.each([
+    // Managed waits: Playwright's rules for string patterns.
+    ["http://host/", "http://host/login", true, false],
+    ["http://host/login", "http://host/login?next=/dash", true, false],
+    ["http://host", "http://host/", true, true],
+    ["HTTP://HOST:80/dash", "http://host/dash", true, true],
+    ["*", "http://host/dash", true, false],
+    ["**/{dash,home}", "http://host/home", true, true],
+    ["**/{dash,home}", "http://host/other", true, false],
+    ["**/a\\*b", "http://host/a*b", true, true],
+    ["**/a\\*b", "http://host/axb", true, false],
+    ["http://host/**/dash", "http://host/dash", true, true],
+    // Existing-session waits and responsebody: plain strings match as substrings.
+    ["https://example.com/api", "https://example.com/api?cursor=1", false, true],
+    ["/api?filter={active}", "https://example.com/api?filter={active}&cursor=1", false, true],
+    ["*", "http://host/dash", false, true],
+    ["http://host/**/dash", "http://host/dash", false, false],
+    ["http://host/**/dash", "http://host//dash", false, true],
+    ["/dash", "http://host/app/dash?tab=1", false, true],
+    ["/dash", "http://host/app/dash?tab=1", true, false],
+    // Shared glob rules.
+    ["**/dash", "http://host/app/dash", false, true],
+    ["**/dash", "http://host/app/dash?tab=1", true, false],
+    ["http://host/**/dash", "http://host/a/b/dash", true, true],
+    ["http://host/*/dash", "http://host/a/b/dash", false, false],
+  ])("matches %s against %s (playwright %s) as %s", (pattern, url, playwright, expected) => {
+    expect(matchBrowserUrlPattern(pattern, url, { playwright })).toBe(expected);
+  });
+
   it("rejects empty patterns", () => {
     expect(matchBrowserUrlPattern("", "https://example.com")).toBe(false);
     expect(matchBrowserUrlPattern("   ", "https://example.com")).toBe(false);

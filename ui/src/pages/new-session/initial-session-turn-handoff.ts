@@ -4,7 +4,7 @@ import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiErrorDetails } from "../../lib/format-error.ts";
-import { isAgentRuntimeRestrictionErrorDetails } from "../../lib/protocol-validators.generated/session.js";
+import { isAgentRuntimeRestrictionErrorDetails } from "../../lib/protocol-validators.generated/session-input.js";
 import type { SessionCreateOutcome } from "../../lib/sessions/create.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -23,7 +23,11 @@ type InitialTurn = {
   client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
   agentId: string;
   result: SessionCreateOutcome;
-  turn: Parameters<typeof buildInitialChatSubmission>[1] & { attachments: ChatAttachment[] };
+  turn: Parameters<typeof buildInitialChatSubmission>[1] & {
+    attachments: ChatAttachment[];
+    /** The turn came from an agent-authored widget prompt; retries keep command suppression. */
+    widgetPrompt?: true;
+  };
 };
 
 function retainInitialSessionTurn(options: InitialTurn, retryAfter?: Promise<boolean>): boolean {
@@ -40,6 +44,7 @@ function retainInitialSessionTurn(options: InitialTurn, retryAfter?: Promise<boo
       mentions: turn.mentions,
       sessionKey: result.key,
       sessionId: typeof result.entry?.sessionId === "string" ? result.entry.sessionId : undefined,
+      ...(turn.widgetPrompt ? { widgetPrompt: true } : {}),
       retryAfter,
     });
   return handedOffAttachments;
