@@ -1,14 +1,15 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { SQLInputValue } from "node:sqlite";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as sqlite from "../infra/node-sqlite.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { ensureOpenClawAgentSchema } from "../state/openclaw-agent-db-schema.js";
 import { dumpGitBackupDatabase, restoreGitBackupDirectory } from "./git-backup-codec.js";
 import { expectDatabaseRows } from "./git-backup.test-support.js";
 import { createGlobalDatabase } from "./local-repository.schema.test-support.js";
-import { withDatabase } from "./local-repository.test-support.js";
+import { createGenericDatabase, withDatabase } from "./local-repository.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let root: string, sourcePath: string, outputPath: string, targetPath: string;
@@ -126,4 +127,40 @@ it("preserves TEXT, storage classes, key order, quoted DDL, and CASE triggers", 
     restoreGitBackupDirectory({ sourcePath: outputPath, targetPath: refusedTarget }),
   ).rejects.toThrow(/incomplete input/iu);
   await expect(fs.stat(refusedTarget)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("requires SQLite to account for the whole schema entry before publishing the restore", async () => {
+  const otherPath = path.join(root, "other.sqlite");
+  createGenericDatabase(otherPath, { values: ["leave intact"] });
+  const otherBytes = await fs.readFile(otherPath);
+  const tableSql = "CREATE TABLE restore_fixture (value TEXT NOT NULL)";
+  createGlobalDatabase(sourcePath);
+  withDatabase(sourcePath, (source) => {
+    source.exec(tableSql);
+    source.prepare("INSERT INTO restore_fixture VALUES (?)").run("restore me");
+  });
+  const identity = { role: "global" } as const;
+  await dump(identity);
+  const sourceBytes = await fs.readFile(sourcePath);
+
+  {
+    const open = sqlite.openNodeSqliteDatabase;
+    // Simulate a shorter SQLite statement boundary using only valid, single-statement SQL.
+    using _ = vi.spyOn(sqlite, "openNodeSqliteDatabase").mockImplementationOnce((...args) => {
+      const database = open(...args);
+      const prepare = database.prepare.bind(database);
+      database.prepare = (sql) => prepare(sql === `${tableSql};` ? tableSql : sql);
+      return database;
+    });
+    await expect(restore(identity)).rejects.toThrow(/not a single SQL statement/u);
+  }
+  await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
+
+  await restore(identity);
+  expectDatabaseRows(targetPath, {
+    "SELECT value FROM restore_fixture": [{ value: "restore me" }],
+    "PRAGMA integrity_check": [{ integrity_check: "ok" }],
+  });
+  expect(await fs.readFile(sourcePath)).toEqual(sourceBytes);
+  expect(await fs.readFile(otherPath)).toEqual(otherBytes);
 });
