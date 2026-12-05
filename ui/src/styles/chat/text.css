@@ -222,24 +222,28 @@
 }
 
 .markdown-table__viewport {
+  --table-fade: 28px;
+
   max-width: 100%;
   overflow-x: auto;
 }
 
 .markdown-table--can-scroll-right .markdown-table__viewport {
-  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  scroll-padding-right: var(--table-fade);
+  mask-image: linear-gradient(to right, black calc(100% - var(--table-fade)), transparent);
 }
 
 .markdown-table--can-scroll-left .markdown-table__viewport {
-  mask-image: linear-gradient(to right, transparent, black 28px);
+  scroll-padding-left: var(--table-fade);
+  mask-image: linear-gradient(to right, transparent, black var(--table-fade));
 }
 
 .markdown-table--can-scroll-left.markdown-table--can-scroll-right .markdown-table__viewport {
   --markdown-table-scroll-mask: linear-gradient(
     to right,
     transparent,
-    black 28px,
-    black calc(100% - 28px),
+    black var(--table-fade),
+    black calc(100% - var(--table-fade)),
     transparent
   );
   mask-image: var(--markdown-table-scroll-mask);
