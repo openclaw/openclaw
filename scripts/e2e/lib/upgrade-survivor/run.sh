@@ -3074,7 +3074,8 @@ if [ "$SCENARIO" = "legacy-operator-state" ]; then
 fi
 phase apply-baseline-config-recipe apply_baseline_config_recipe
 if [ "$SCENARIO" = "feishu-channel" ] &&
-  { [ "$baseline_version" = "2026.12.1" ] || [ "$baseline_version" = "2026.12.2" ]; }; then
+  { [ "$baseline_version" = "2026.12.1" ] || [ "$baseline_version" = "2026.12.2" ] ||
+    [ "$baseline_version" = "2026.12.3" ]; }; then
   # This webhook was authored on a fresh baseline, not inherited from a legacy
   # listener. Let the baseline Doctor record that before the first update adds
   # historical-installation evidence and the launcher starts the candidate.
