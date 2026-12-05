@@ -6,7 +6,6 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { normalizeUniqueSingleOrTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import {
   parseFrontmatterBlock,
   stripFrontmatterBlock,
@@ -18,10 +17,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { walkDirectorySync } from "../../infra/fs-safe.js";
 import { readRootJsonObjectSync } from "../../infra/json-files.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import {
-  CLAUDE_BUNDLE_MANIFEST_RELATIVE_PATH,
-  mergeBundlePathLists,
-} from "../../plugins/bundle-manifest.js";
+import { BUNDLE_MANIFEST_PATHS, resolveBundleCommandPaths } from "../../plugins/bundle-manifest.js";
 import {
   hasExplicitPluginConfig,
   normalizePluginsConfig,
@@ -51,21 +47,14 @@ const skillCommandDebugOnce = createDedupeCache({ ttlMs: 0, maxSize: 1024 });
 const BUNDLE_COMMAND_MAX_BYTES = 1 * 1024 * 1024;
 const bundleCommandsLogger = createSubsystemLogger("plugins/bundle-commands");
 
-function readClaudeBundleManifest(rootDir: string): Record<string, unknown> {
+function resolveCommandRootDirs(rootDir: string, format: "claude" | "cursor"): string[] {
   const result = readRootJsonObjectSync({
     rootDir,
-    relativePath: CLAUDE_BUNDLE_MANIFEST_RELATIVE_PATH,
+    relativePath: BUNDLE_MANIFEST_PATHS[format],
     boundaryLabel: "plugin root",
     rejectHardlinks: true,
   });
-  return result.ok ? result.value : {};
-}
-
-function resolveClaudeCommandRootDirs(rootDir: string): string[] {
-  const raw = readClaudeBundleManifest(rootDir);
-  const declared = normalizeUniqueSingleOrTrimmedStringList(raw.commands);
-  const defaults = fs.existsSync(path.join(rootDir, "commands")) ? ["commands"] : [];
-  return mergeBundlePathLists(defaults, declared);
+  return resolveBundleCommandPaths(result.ok ? result.value.commands : undefined, rootDir, format);
 }
 
 function listMarkdownFilesRecursive(rootDir: string): string[] {
@@ -288,7 +277,7 @@ function assembleWorkspaceSkillCommandSpecs(
     for (const record of registry.plugins) {
       if (
         record.format !== "bundle" ||
-        record.bundleFormat !== "claude" ||
+        (record.bundleFormat !== "claude" && record.bundleFormat !== "cursor") ||
         !(record.bundleCapabilities ?? []).includes("commands")
       ) {
         continue;
@@ -303,7 +292,7 @@ function assembleWorkspaceSkillCommandSpecs(
       if (!activationState.activated) {
         continue;
       }
-      for (const relativeRoot of resolveClaudeCommandRootDirs(record.rootDir)) {
+      for (const relativeRoot of resolveCommandRootDirs(record.rootDir, record.bundleFormat)) {
         const commandRoot = path.resolve(record.rootDir, relativeRoot);
         if (!fs.existsSync(commandRoot)) {
           continue;

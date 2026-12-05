@@ -152,11 +152,21 @@ export function resolveBundleComponentPaths(
   return mergeBundlePathLists(existingDefaults, declared);
 }
 
+export function resolveBundleCommandPaths(
+  value: unknown,
+  rootDir: string,
+  format: "claude" | "cursor",
+): string[] {
+  return resolveBundleComponentPaths(value, rootDir, [
+    format === "cursor" ? ".cursor/commands" : "commands",
+  ]);
+}
+
 function resolveCursorComponents(
   raw: Record<string, unknown>,
   rootDir: string,
 ): Pick<BundlePluginManifest, "skills" | "capabilities"> {
-  const commands = resolveBundleComponentPaths(raw.commands, rootDir, [".cursor/commands"]);
+  const commands = resolveBundleCommandPaths(raw.commands, rootDir, "cursor");
   const skills = mergeBundlePathLists(
     resolveBundleComponentPaths(raw.skills, rootDir, ["skills"]),
     commands,
@@ -356,7 +366,7 @@ function resolveClaudeComponents(
   rootDir: string,
 ): Pick<BundlePluginManifest, "skills" | "settingsFiles" | "hooks" | "capabilities"> {
   const skillRoots = resolveBundleComponentPaths(raw.skills, rootDir, ["skills"]);
-  const commands = resolveBundleComponentPaths(raw.commands, rootDir, ["commands"]);
+  const commands = resolveBundleCommandPaths(raw.commands, rootDir, "claude");
   const agents = resolveBundleComponentPaths(raw.agents, rootDir, ["agents"]);
   const outputStyles = resolveBundleComponentPaths(raw.outputStyles, rootDir, ["output-styles"]);
   const skills = mergeBundlePathLists(skillRoots, commands, agents, outputStyles);

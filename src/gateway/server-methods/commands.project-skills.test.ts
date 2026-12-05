@@ -173,7 +173,7 @@ test("restricted creators preview project skills only from public repositories",
   });
 });
 
-test("command catalogs distinguish manual-only skills from slash-only bundle templates", async () => {
+test.each(["claude", "cursor"])("%s bundle commands are slash-only", async (format) => {
   await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
     withSkillState(async (root) => {
       const workspace = path.join(root, "workspace");
@@ -184,13 +184,12 @@ test("command catalogs distinguish manual-only skills from slash-only bundle tem
         description: "Manual review",
         frontmatterExtra: "disable-model-invocation: true",
       });
-      await fs.mkdir(path.join(bundle, ".claude-plugin"), { recursive: true });
-      await fs.mkdir(path.join(bundle, "commands"));
-      await fs.writeFile(
-        path.join(bundle, ".claude-plugin", "plugin.json"),
-        '{"name":"review-bundle"}',
-      );
-      await fs.writeFile(path.join(bundle, "commands", "bundle-review.md"), "Review $ARGUMENTS");
+      const manifestDir = path.join(bundle, `.${format}-plugin`);
+      const commandsDir = path.join(bundle, format === "cursor" ? ".cursor/commands" : "commands");
+      await fs.mkdir(manifestDir, { recursive: true });
+      await fs.mkdir(commandsDir, { recursive: true });
+      await fs.writeFile(path.join(manifestDir, "plugin.json"), '{"name":"review-bundle"}');
+      await fs.writeFile(path.join(commandsDir, "bundle-review.md"), "Review $ARGUMENTS");
       const cfg = agentConfig(workspace);
       cfg.plugins = {
         allow: ["review-bundle"],
