@@ -60,6 +60,7 @@ import type {
 } from "./worker-environments/placement-record.js";
 import { createPlacementSessionRetirement } from "./worker-environments/placement-session-retirement.js";
 import type { WorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
+import { findPendingWorkerWorkspaceResult } from "./worker-environments/placement-workspace-result.js";
 import { createRepositoryPublicationPreparation } from "./worker-environments/repository-publication-preparation.js";
 import { refreshRepositoryRefs } from "./worker-environments/repository-ref-refresh.js";
 import { createRepositoryWorkspaceMutationService } from "./worker-environments/repository-workspace-mutation.js";
@@ -486,13 +487,9 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
                 !isReconciliationPaused() &&
                 nodeWorkerSupervisorTransport?.hasCurrentRunner(nodeId)
               ) {
-                const [retained] = await params.placements.listPendingWorkspaceResultsAsync(
-                  result.sessionId,
-                );
+                const retained = await findPendingWorkerWorkspaceResult(params.placements, result);
                 if (
-                  retained?.claimId === result.claimId &&
-                  retained.runId === result.runId &&
-                  retained.environmentId === result.environmentId &&
+                  retained?.environmentId === result.environmentId &&
                   retained.ownerEpoch === result.ownerEpoch &&
                   retained.placementGeneration === result.placementGeneration &&
                   retained.gatewayInstanceId === result.gatewayInstanceId &&

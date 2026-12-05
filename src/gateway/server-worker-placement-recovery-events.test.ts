@@ -341,7 +341,7 @@ describe("worker placement recovery session events", () => {
         runtime.bindNodeWorkerSupervisorTransport(transport());
         if (handoff === "before reconnect") {
           const pending = vi.spyOn(placements, "listPendingWorkspaceResultsAsync");
-          const journals = placements.listWorkspaceReconciliationOwners;
+          const journals = placements.listWorkspaceReconciliationOwners.bind(placements);
           vi.spyOn(placements, "listWorkspaceReconciliationOwners").mockImplementationOnce(
             async () => {
               runtime.runnerAvailability.markChanged("node-1");
@@ -362,7 +362,7 @@ describe("worker placement recovery session events", () => {
               new Error("Session writer changed before workspace acceptance"),
             );
             // Only this ordering releases startup: its handoff follows the edge's empty snapshot.
-            const list = placements.listPendingWorkspaceResultsAsync;
+            const list = placements.listPendingWorkspaceResultsAsync.bind(placements);
             vi.spyOn(placements, "listPendingWorkspaceResultsAsync").mockImplementationOnce(
               async (...args) => {
                 const results = await list(...args);
