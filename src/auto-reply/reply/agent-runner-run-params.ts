@@ -162,8 +162,11 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
       "Reconcile the results with the conversation and continue any outstanding authorized work. " +
       "Report requested results not yet delivered, meaningful outcome changes, or new unresolved failures, blockers, or decisions. " +
       // A result-required turn rejects silence, so offering it only forces a retry or fallback.
-      (resolveFollowupReplyExpectation(turn.followupRun, turn.followupRun.run.config) ===
-      "result-required"
+      (resolveFollowupReplyExpectation({
+        queued: turn.followupRun,
+        config: turn.followupRun.run.config,
+        operation: turn.replyOperation,
+      }) === "result-required"
         ? "Do not recap routine output, duplicate or superseded results, or failures already recovered from. " +
           "This turn must end with a visible result: if nothing changed since your last report, say so in one short line."
         : "Stay silent for routine output, duplicate or superseded results, and failures already recovered from; do not recap them or announce that nothing changed. " +
