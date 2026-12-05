@@ -1396,7 +1396,10 @@ describe("Codex app-server supervised branch lifecycle", () => {
         return nativeThreadResult(probeThreadId, "native-effective", "native-provider");
       }
       if (method === "thread/start" || method === "thread/resume") {
-        return nativeThreadResult(finalThreadId, "native-effective", "native-provider");
+        return {
+          ...nativeThreadResult(finalThreadId, "native-effective", "native-provider"),
+          reasoningEffort: "high",
+        };
       }
       if (method === "thread/inject_items" || method === "thread/unsubscribe") {
         return {};
@@ -1507,6 +1510,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
       threadId: finalThreadId,
       model: "native-effective",
       modelProvider: "native-provider",
+      reasoningEffort: "high",
       preserveNativeModel: true,
       agentWorkspaceDeveloperInstructions,
       conversationSourceTransferComplete: true,
@@ -1568,11 +1572,13 @@ describe("Codex app-server supervised branch lifecycle", () => {
     expect(resumedConfig[questionKey]).toBe(expectedQuestionSetting);
     expect(resumed).toMatchObject({
       threadId: finalThreadId,
+      reasoningEffort: "high",
       preserveNativeModel: true,
       conversationSourceTransferComplete: true,
       lifecycle: { action: "resumed" },
     });
     expect(testCodexAppServerBindingStore.read(identity)).toMatchObject({
+      reasoningEffort: "high",
       appServerRuntimeFingerprint: buildCodexAppServerConnectionFingerprint(
         commonParams.appServer,
         attempt.agentDir,
