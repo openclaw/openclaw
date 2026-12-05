@@ -4,7 +4,6 @@ import type { ExpressionBuilder, Generated } from "kysely";
 import { sql } from "kysely";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { bindSessionUsageSourceFacts } from "../config/sessions/session-accessor.sqlite-session-row.js";
-import type { SessionEntry } from "../config/sessions/types.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   ensureSessionUsageTables,
@@ -117,7 +116,10 @@ function fillSessionUsageSourceFacts(db: EngineConnection, sourceIds?: readonly 
         }
         if (isRecord(entry)) {
           // SAFETY: the binder normalizes every field it reads from the stored entry.
-          const facts = bindSessionUsageSourceFacts(row.session_key, entry as SessionEntry);
+          const facts = bindSessionUsageSourceFacts(
+            row.session_key,
+            entry as Parameters<typeof bindSessionUsageSourceFacts>[1],
+          );
           executeSqliteQuerySync(
             db,
             kysely

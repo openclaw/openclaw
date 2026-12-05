@@ -461,7 +461,7 @@ it("keeps each usage source's applied seq and session facts, and fills stores wr
 
     // The entry writer keeps the facts current when sharing changes.
     await upsertSessionEntryCore(
-      { agentId, sessionKey: "agent:main:dashboard:by-agent", sessionId: "by-agent", storePath },
+      { agentId, sessionKey: "agent:main:dashboard:by-agent", sessionId: "by-agent" },
       { sessionId: "by-agent", updatedAt: now + 1, visibility: "draft" },
     );
     expect(facts()[0]).toMatchObject({ session_id: "by-agent", private: 1 });
