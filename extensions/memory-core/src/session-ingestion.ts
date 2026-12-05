@@ -464,8 +464,10 @@ async function scanSessionEntryLines(
     seen: Set<string>;
     sourceLine: number;
     segment: number;
-    /** Raw text of the current source line's earlier segments. */
-    lineChunks: string[];
+    /** First segment of the current source line, counted once the line turns out to wrap. */
+    firstSegment?: string;
+    /** Digests of the wrapped line's final corpus quotations, with their counts so far. */
+    lineQuotes?: Map<string, number>;
     legacyMatch?: { firstLine: number; count: number };
     candidates: SessionIngestionCandidate[];
     progressBlockIndex?: number;
@@ -474,7 +476,6 @@ async function scanSessionEntryLines(
     seen: new Set<string>(),
     sourceLine: -1,
     segment: 0,
-    lineChunks: [],
     candidates: [],
     scannedEndIndex: startIndex,
   });
@@ -489,13 +490,25 @@ async function scanSessionEntryLines(
     const lineNumber = page.lineMap[offset] ?? index + 1;
     state.segment = lineNumber === state.sourceLine ? state.segment + 1 : 0;
     state.sourceLine = lineNumber;
-    const chunk = page.lines[offset] ?? "";
-    const earlierChunks = state.segment > 0 ? state.lineChunks : [];
-    state.lineChunks = [...earlierChunks, chunk];
-    if (index < startIndex) {
+    if (params.maxCandidates !== undefined && state.candidates.length >= params.maxCandidates) {
       return;
     }
-    if (params.maxCandidates !== undefined && state.candidates.length >= params.maxCandidates) {
+    const chunk = page.lines[offset] ?? "";
+    // Identical segments of one wrapped line render the same corpus quotation; each owns the
+    // next occurrence. Count digests in one pass; unwrapped lines keep only a reference.
+    let renderedRepeat = 0;
+    if (state.segment === 0) {
+      state.firstSegment = chunk;
+      state.lineQuotes = undefined;
+    } else {
+      const quotes = (state.lineQuotes ??= new Map());
+      if (state.firstSegment !== undefined) {
+        countLineQuote(quotes, quoteDigest(params.source, lineNumber, state.firstSegment));
+        state.firstSegment = undefined;
+      }
+      renderedRepeat = countLineQuote(quotes, quoteDigest(params.source, lineNumber, chunk));
+    }
+    if (index < startIndex) {
       return;
     }
     // Lines arrive in order; candidates stop at the first line after the cap.
@@ -554,7 +567,7 @@ async function scanSessionEntryLines(
     state.candidates.push({
       contentIndex: index,
       ...(alreadySeen ? { alreadySeen: true } : {}),
-      ...renderedRepeatField(earlierChunks, snippet),
+      ...(renderedRepeat > 0 ? { renderedRepeat } : {}),
       released: {
         hashes: legacyHash
           ? params.source.buildOptions.agentId
@@ -601,12 +614,21 @@ async function scanSessionEntryLines(
   return { summary, entryIdsHash: ids.digest("hex"), previousEntryIdsHash, ...state };
 }
 
-function renderedRepeatField(earlierChunks: string[], snippet: string) {
-  // Only wrapped lines pay for normalizing their earlier segments.
-  const renderedRepeat = earlierChunks.filter(
-    (chunk) => normalizeSessionCorpusSnippet(chunk) === snippet,
-  ).length;
-  return renderedRepeat > 0 ? { renderedRepeat } : {};
+/** Digest of the exact corpus line a segment renders to, after citation truncation. */
+function quoteDigest(source: SessionIngestionSource, lineNumber: number, chunk: string) {
+  const rendered = renderSessionCorpusLine(
+    `${source.agentId}/${source.sessionPath}`,
+    lineNumber,
+    normalizeSessionCorpusSnippet(chunk),
+  );
+  return createHash("sha256").update(rendered).digest("base64url");
+}
+
+/** Records one more occurrence and returns how many came before it. */
+function countLineQuote(quotes: Map<string, number>, digest: string) {
+  const earlier = quotes.get(digest) ?? 0;
+  quotes.set(digest, earlier + 1);
+  return earlier;
 }
 
 export function renderSessionCorpusLine(source: string, line: number, snippet: string): string {

@@ -654,17 +654,14 @@ describe("runSessionBackfill", () => {
     ]);
   });
 
-  it("appends a wrapped segment Dreaming left pending even when an identical segment is in the corpus", async () => {
+  async function seedWrappedAfterDreaming(sessionId: string, earlier: number, segments: string[]) {
     const workspaceDir = await createIsolatedWorkspace("wrapped-segment-");
-    const chunk = Array.from({ length: 200 }, () => "lamp")
-      .join(" ")
-      .slice(0, 799);
-    await seedCanonicalTranscript("wrapped", [
-      ...Array.from({ length: 79 }, (_, index) =>
+    await seedCanonicalTranscript(sessionId, [
+      ...Array.from({ length: earlier }, (_, index) =>
         ownerMessage(`Router note number ${index + 1} for the uplink.`, "2026-12-04T10:00:00.000Z"),
       ),
-      // Rendered as two identical 800-character segments of one source line.
-      ownerMessage(`${chunk} ${chunk}`, "2026-12-04T11:00:00.000Z"),
+      // One source line the exporter wraps into these 800-character segments.
+      ownerMessage(segments.join(" "), "2026-12-04T11:00:00.000Z"),
     ]);
     await ingestDreamingPhaseSignals({
       workspaceDir,
@@ -681,19 +678,58 @@ describe("runSessionBackfill", () => {
     );
     const segmentLines = async () =>
       (await fs.readFile(corpusPath, "utf-8")).split("\n").filter((line) => line.includes("lamp"));
-    // The sweep's 80-candidate cap imports the first segment and leaves the second pending.
-    expect(await segmentLines()).toHaveLength(1);
+    return { workspaceDir, segmentLines };
+  }
 
-    const applied = await runBackfill(workspaceDir, { apply: true });
-    expect(applied.candidateCount).toBe(1);
-    expect(await segmentLines()).toHaveLength(2);
-    expect((await runBackfill(workspaceDir, { apply: true })).candidateCount).toBe(0);
-    expect(await segmentLines()).toHaveLength(2);
+  const lampText = (lead: string) =>
+    `${lead} ${Array.from({ length: 200 }, () => "lamp").join(" ")}`.slice(0, 799);
 
-    // After a rollback reset, each identical segment reuses its own occurrence.
-    await runBackfill(workspaceDir, { rollback: true });
+  it.each([
+    ["identical segments", "wrapped", lampText("lamp"), lampText("lamp")],
+    [
+      // A long citation truncates the quotation before the segments differ.
+      "segments that differ only past the citation truncation",
+      `wrapped-${"c".repeat(52)}`,
+      `${lampText("lamp").slice(0, 260)} alpha ${lampText("lamp")}`.slice(0, 799),
+      `${lampText("lamp").slice(0, 260)} omega ${lampText("lamp")}`.slice(0, 799),
+    ],
+  ])(
+    "appends a wrapped segment Dreaming left pending when the corpus already quotes %s",
+    async (_label, sessionId, first, second) => {
+      const { workspaceDir, segmentLines } = await seedWrappedAfterDreaming(sessionId, 79, [
+        first,
+        second,
+      ]);
+      // The sweep's 80-candidate cap imports the first segment and leaves the second pending.
+      const [imported] = await segmentLines();
+      expect(await segmentLines()).toHaveLength(1);
+
+      const applied = await runBackfill(workspaceDir, { apply: true });
+      expect(applied.candidateCount).toBe(1);
+      // Both segments render the same corpus quotation, and each keeps its own line.
+      expect(await segmentLines()).toEqual([imported, imported]);
+      expect((await runBackfill(workspaceDir, { apply: true })).candidateCount).toBe(0);
+
+      // After a rollback reset, each segment reuses its own occurrence.
+      await runBackfill(workspaceDir, { rollback: true });
+      await runBackfill(workspaceDir, { apply: true });
+      expect(await segmentLines()).toHaveLength(2);
+    },
+  );
+
+  it("imports every segment of a very long message once, in one streaming pass", async () => {
+    const segments = Array.from({ length: 400 }, () => lampText("lamp"));
+    const { workspaceDir, segmentLines } = await seedWrappedAfterDreaming(
+      "long-wrapped",
+      0,
+      segments,
+    );
+    expect(await segmentLines()).toHaveLength(80);
+
     await runBackfill(workspaceDir, { apply: true });
-    expect(await segmentLines()).toHaveLength(2);
+    expect(await segmentLines()).toHaveLength(400);
+    expect((await runBackfill(workspaceDir, { apply: true })).candidateCount).toBe(0);
+    expect(await segmentLines()).toHaveLength(400);
   });
 
   it("resets agent ingestion state when legacy staged entries have no rewind journal", async () => {
