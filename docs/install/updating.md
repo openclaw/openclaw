@@ -451,7 +451,9 @@ keep these invariants. Implementation details and rationale are
   two failed starts, or an exhausted trial budget triggers launcher rollback.
   The rollback reason lists the last startup phase the launcher observed for each
   candidate attempt, or `unknown` if it saw no matching phase. When available,
-  it includes the child PID, elapsed time, and exit code or signal.
+  it includes the child PID, elapsed time, and exit code or signal. Find these
+  details in the launcher log, `openclaw update status`, or `openclaw doctor`.
+  The app alert explains the rollback and how to retry instead.
   State preparation and startup share the twenty-minute ceiling, with at most
   ten minutes after state preparation. Owners: `src/update/launcher.ts`,
   `src/update/launcher.test.ts`.
