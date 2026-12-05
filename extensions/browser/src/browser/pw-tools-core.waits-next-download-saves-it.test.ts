@@ -253,6 +253,34 @@ describe("pw-tools-core", () => {
     },
   );
 
+  it("fails a clicked download promptly when its iframe request is denied and no download event arrives", async () => {
+    await withTempDir(async (tempDir) => {
+      createDownloadEventHarness();
+      const click = vi.fn(async () => {});
+      setPwToolsCoreCurrentRefLocator({ click });
+      sessionMocks.withPageNavigationRequestGuard.mockImplementationOnce(
+        async ({ action, tolerateSubframeDenial }) => {
+          const result = await action("https://example.com/");
+          if (tolerateSubframeDenial === false) {
+            throw new Error("subframe navigation blocked by policy");
+          }
+          return result;
+        },
+      );
+
+      await expect(
+        mod.downloadViaPlaywright({
+          ...target,
+          ref: "e12",
+          path: path.join(tempDir, "iframe.bin"),
+          timeoutMs: 1000,
+          ssrfPolicy: strictPolicy,
+        }),
+      ).rejects.toThrow("subframe navigation blocked by policy");
+      expect(click).toHaveBeenCalledOnce();
+    })();
+  });
+
   it.runIf(process.platform !== "win32")(
     "replaces a hardlink path without overwriting the outside inode",
     withTempDir(async (tempDir) => {

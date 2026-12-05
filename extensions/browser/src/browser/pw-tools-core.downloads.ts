@@ -397,7 +397,7 @@ export async function downloadViaPlaywright(
     const locator = refLocator(page, ref);
     await runCancellablePageInteraction(
       page,
-      opts,
+      { ...opts, rejectSubframeDenial: true },
       async (signal) => await locator.click({ timeout, signal }),
       ref,
     );
