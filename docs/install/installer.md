@@ -172,7 +172,7 @@ checks also default to five minutes.
     - If its bin directory was missing from the caller's original `PATH`, the final summary keeps the shell setup step visible, prints a shell-specific PATH repair, and uses the quoted executable path for immediate commands. A piped installer cannot change its parent shell's environment.
     - npm-prefix and daemon-status checks use a default five-second timeout; completed checks return without waiting for that deadline.
     - For an unconfigured install, starts onboarding before doctor or gateway checks. With `--no-onboard` or no TTY, it prints the command to finish setup later.
-    - For a configured install, runs repair Doctor and refreshes the Gateway service, keeping its recorded `--port`. On Linux, an enabled but inactive service stays stopped: the installer refreshes its files without starting it. A running service still restarts, and a failed service can still start after repair. Upgrade repair failures are fatal; plugin update failures remain warnings.
+    - For a configured install, runs repair Doctor and refreshes the Gateway service, keeping its recorded `--port`. On Linux, an enabled but inactive service stays stopped. If the installed CLI supports refreshing its files without starting, the installer refreshes them; otherwise it leaves them unchanged. A running service still restarts, and a failed service can still start after repair. Upgrade repair failures are fatal; plugin update failures remain warnings.
     - When `--verify` runs, it checks the installed version and checks gateway health only after configuration exists.
 
   </Step>

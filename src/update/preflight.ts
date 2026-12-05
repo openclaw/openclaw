@@ -38,6 +38,29 @@ async function existingAncestor(file: string): Promise<string> {
   }
 }
 
+/** Check the install command before resolving a target that may itself require npm. */
+export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutMs: number) {
+  const command = [npm, "--version"];
+  let detail: string;
+  try {
+    const result = await runCommandWithTimeout(command, {
+      baseEnv: { ...env, PATH: `${path.dirname(npm)}${path.delimiter}${env.PATH ?? ""}` },
+      timeoutMs,
+      killProcessTree: true,
+    });
+    if (result.code === 0) {
+      return null;
+    }
+    detail = `exit ${result.code ?? result.termination}`;
+  } catch (error) {
+    detail = formatErrorMessage(error);
+  }
+  return {
+    message: `The updater could not run npm at ${npm}. Install npm alongside the Node.js used by the Gateway, then retry.`,
+    detail: `${command.join(" ")}: ${detail}`,
+  };
+}
+
 export async function preflight(params: {
   target: UpdateTarget;
   runningRoot: string;
@@ -88,18 +111,21 @@ export async function preflight(params: {
     }
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);
-    reason = "missing-tool";
-    // Git releases provision the target's pinned pnpm during preparation.
-    const tool = params.target.kind === "git" ? "git" : "npm";
-    const result = await runCommandWithTimeout(
-      tool === "npm" ? resolveNpmCommand(["--version"]) : [tool, "--version"],
-      { env, timeoutMs: 10_000, killProcessTree: true },
-    );
-    if (result.code !== 0) {
-      return refuse(
-        reason,
-        `Required tool ${tool} is unavailable. Install it and retry the update.`,
+    const node = params.node ?? process.execPath;
+    const bun = isBunRuntime(node) || (node === process.execPath && process.versions.bun);
+    if (params.target.kind === "git" || bun) {
+      reason = "missing-tool";
+      const tool = params.target.kind === "git" ? "git" : "npm";
+      const result = await runCommandWithTimeout(
+        tool === "npm" ? resolveNpmCommand(["--version"]) : [tool, "--version"],
+        { env, timeoutMs: 10_000, killProcessTree: true },
       );
+      if (result.code !== 0) {
+        return refuse(
+          reason,
+          `Required tool ${tool} is unavailable. Install it and retry the update.`,
+        );
+      }
     }
     if (params.target.kind === "git") {
       // The release builds from the commit; local edits would silently stop running.
@@ -145,8 +171,7 @@ export async function preflight(params: {
       const parsed: { node?: string } = JSON.parse(metadata.stdout || "{}");
       engine = parsed.node;
     }
-    const node = params.node ?? process.execPath;
-    if (isBunRuntime(node) || (node === process.execPath && process.versions.bun)) {
+    if (bun) {
       reason = "bun-runtime-unsupported";
       const runtime = await resolveBunRuntimeInfo(node, env);
       if (runtime.status === "probe-failed") {
@@ -192,17 +217,6 @@ export async function preflight(params: {
     }
     return { ok: true };
   } catch (error) {
-    if (
-      reason === "missing-tool" &&
-      params.target.kind === "package" &&
-      hasErrnoCode(error, "ENOENT")
-    ) {
-      const bin = path.dirname(params.node ?? process.execPath);
-      return refuse(
-        reason,
-        `The updater could not start npm. Install npm alongside Node.js in ${bin} and retry the update. The Gateway service may have a different PATH than your shell.`,
-      );
-    }
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
       (hasErrnoCode(error, "EACCES") ||

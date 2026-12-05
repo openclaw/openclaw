@@ -173,11 +173,12 @@ async function main(): Promise<void> {
     const baseEnv = { ...buildEnv, OPENCLAW_DEV_SOURCE_ROOT: baseRoot };
     // Ignored plugin distributions are source inputs too. Each revision must
     // produce its own assets before Vite or input equality can compare them.
+    let basePreparationPassed = true;
     for (const [sourceRoot, env] of [
       [repoRoot, candidateEnv],
       [baseRoot, baseEnv],
     ] as const) {
-      run(
+      const prepared = run(
         process.execPath,
         [
           "--import",
@@ -187,7 +188,11 @@ async function main(): Promise<void> {
         ],
         sourceRoot,
         env,
+        sourceRoot === baseRoot,
       );
+      if (sourceRoot === baseRoot) {
+        basePreparationPassed = prepared;
+      }
     }
 
     // Both builds use the candidate's toolchain and shared dependencies; only
@@ -205,24 +210,27 @@ async function main(): Promise<void> {
     run(process.execPath, candidateBuildArgs, candidateUiRoot, candidateEnv);
     const candidateDist = path.join(repoRoot, "dist/control-ui");
     let identicalInputs = false;
-    try {
-      const consumedInputs: string[] = JSON.parse(
-        fs.readFileSync(path.join(candidateDist, ".build-inputs.json"), "utf8"),
-      );
-      const candidateInputs = await createControlUiBuildInputs(repoRoot, candidateEnv, ["build"]);
-      const baseInputs = await createControlUiBuildInputs(baseRoot, baseEnv, ["build"]);
-      identicalInputs =
-        candidateInputs.inputSignature(consumedInputs) ===
-        baseInputs.inputSignature(consumedInputs);
-    } catch {
-      // Historical input capture may be unavailable. The existing base build
-      // owns that outcome and its absolute-budget fallback below.
+    if (basePreparationPassed) {
+      try {
+        const consumedInputs: string[] = JSON.parse(
+          fs.readFileSync(path.join(candidateDist, ".build-inputs.json"), "utf8"),
+        );
+        const candidateInputs = await createControlUiBuildInputs(repoRoot, candidateEnv, ["build"]);
+        const baseInputs = await createControlUiBuildInputs(baseRoot, baseEnv, ["build"]);
+        identicalInputs =
+          candidateInputs.inputSignature(consumedInputs) ===
+          baseInputs.inputSignature(consumedInputs);
+      } catch {
+        // Historical input capture may be unavailable. The existing base build
+        // owns that outcome and its absolute-budget fallback below.
+      }
     }
     if (identicalInputs) {
       console.log("Control UI comparison: identical build inputs; reusing candidate as base.");
     }
     const baseBuildPassed =
-      identicalInputs || run(process.execPath, baseBuildArgs, baseUiRoot, baseEnv, true);
+      basePreparationPassed &&
+      (identicalInputs || run(process.execPath, baseBuildArgs, baseUiRoot, baseEnv, true));
     const loader = path.join(repoRoot, "scripts/tsx.mjs");
     run(process.execPath, [
       "--import",
