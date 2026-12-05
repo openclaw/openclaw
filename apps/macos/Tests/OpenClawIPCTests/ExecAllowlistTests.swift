@@ -733,6 +733,9 @@ struct ExecAllowlistTests {
         for command in [
             ["/bin/bash", "-xc", "/usr/bin/printf safe_marker"],
             ["/bin/bash", "-ec", "/usr/bin/printf safe_marker"],
+            ["/bin/bash", "-norc", "-ec", "/usr/bin/printf safe_marker"],
+            ["/bin/bash", "-init-file", "/tmp/rc", "-c", "/usr/bin/printf safe_marker"],
+            ["/bin/bash", "-rcfile", "/tmp/rc", "-c", "/usr/bin/printf safe_marker"],
             ["/bin/bash", "-euxc", "/usr/bin/printf safe_marker"],
             ["/bin/bash", "-cx", "/usr/bin/printf safe_marker"],
             ["/bin/bash", "-O", "extglob", "-xc", "/usr/bin/printf safe_marker"],
@@ -760,6 +763,10 @@ struct ExecAllowlistTests {
         for command in [
             ["/bin/bash", "./script.sh", "-c", "/usr/bin/printf safe_marker"],
             ["/bin/bash", "-x", "-C", "echo ok", "-c", "/usr/bin/printf safe_marker"],
+            ["/bin/bash", "-norc", "./script.sh", "/usr/bin/printf safe_marker"],
+            ["/bin/bash", "-verbose", "./script.sh", "-c", "/usr/bin/printf safe_marker"],
+            ["/bin/bash", "-init-file", "-c", "/usr/bin/printf safe_marker"],
+            ["/bin/bash", "-rcfile", "-c", "/usr/bin/printf safe_marker"],
         ] {
             let resolutions = ExecCommandResolution.resolveForAllowlist(
                 command: command,
@@ -776,6 +783,7 @@ struct ExecAllowlistTests {
         for command in [
             ["/bin/bash", "-i", "-c", "/usr/bin/printf safe_marker"],
             ["/bin/bash", "-ic", "/usr/bin/printf safe_marker"],
+            ["/bin/bash", "-e", "-rcfile", "/usr/bin/printf unreviewed", "-c", "true"],
             ["/bin/bash", "--rcfile", "/tmp/payload.sh", "-i", "-c", "/usr/bin/printf safe_marker"],
             ["/usr/bin/fish", "--interactive", "-c", "/usr/bin/printf safe_marker"],
         ] {

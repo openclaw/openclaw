@@ -638,6 +638,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
                   ? requesterRunInstance
                   : undefined,
                 sameRequesterTask ? subagentRuns.getRequesterCompletion(next) : undefined,
+                sameRequesterTask ? subagentRuns.getProducingRunModel(next) : undefined,
               );
               custodyTransferred = true;
             }

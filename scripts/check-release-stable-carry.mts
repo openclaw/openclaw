@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { isRecord } from "./lib/record-shared.mjs";
 import { frozenStableBaseline, validateStableCarry } from "./lib/release-stable-carry.mts";
 import { classifyReleaseTrain, parseReleaseVersion } from "./lib/release-version.mjs";
-import { loadReleaseNotesForTag } from "./render-github-release-notes.mts";
+import { loadPublicationReleaseNotes } from "./render-github-release-notes.mts";
 
 // The caller has authenticated the publication manifest for this target. Recovery after
 // promotion has no selector to move; never substitute the candidate as its own predecessor.
@@ -13,6 +13,8 @@ export function checkPublishedStableCarry(
   targetSha: string,
   currentLatest: string,
   historyRoot = process.cwd(),
+  toolingRoot?: string,
+  candidateRoot = historyRoot,
 ) {
   if (currentLatest === tag) {
     return;
@@ -42,7 +44,12 @@ export function checkPublishedStableCarry(
       `npm latest moved from ${previous} to ${currentLatest}. Refresh publication evidence.`,
     );
   }
-  const notes = loadReleaseNotesForTag({ rootDir: process.cwd(), tag, ref: targetSha });
+  const notes = loadPublicationReleaseNotes({
+    rootDir: candidateRoot,
+    targetSha,
+    tag,
+    toolingRoot,
+  });
   const record = notes.record ?? notes.section;
   if (frozenStableBaseline(tag, record) !== previous) {
     throw new Error(
@@ -61,9 +68,17 @@ export function checkPublishedStableCarry(
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [path, tag, sha, latest, historyRoot] = process.argv.slice(2);
+  const [path, tag, sha, latest, historyRoot, toolingRoot, candidateRoot] = process.argv.slice(2);
   if (!path || !tag || !sha || !latest) {
     throw new Error("Pass the manifest, release tag, target SHA and current npm latest tag.");
   }
-  checkPublishedStableCarry(JSON.parse(readFileSync(path, "utf8")), tag, sha, latest, historyRoot);
+  checkPublishedStableCarry(
+    JSON.parse(readFileSync(path, "utf8")),
+    tag,
+    sha,
+    latest,
+    historyRoot,
+    toolingRoot,
+    candidateRoot,
+  );
 }

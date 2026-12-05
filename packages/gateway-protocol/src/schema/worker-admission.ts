@@ -13,6 +13,7 @@ import {
   WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE,
   WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_TOOL_METHODS,
+  WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE,
   WorkerToolSurfaceSchema,
 } from "./worker-gateway-tool.js";
 import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "./worker-model-observation.js";
@@ -25,9 +26,11 @@ import {
   LiveSequenceSchema,
   LiveTextSchema,
   WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
+  WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES,
   WorkerAdmissionFailureReasonSchema,
   WorkerErrorShapeSchema,
   WorkerIdentifierSchema,
+  WorkerProviderIdSchema,
   WorkerProtocolCloseReasonSchema,
   WorkerProviderReplayStateSchema,
   WORKER_TRANSCRIPT_MAX_CONTENT_PARTS,
@@ -108,6 +111,7 @@ export const WORKER_PROTOCOL_FEATURES = [
   WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE,
+  WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE,
   "worker-inference-v1",
 ] as const;
 export const WORKER_PROTOCOL_MAX_METHOD_LENGTH = 64;
@@ -238,8 +242,8 @@ export const WorkerHeartbeatRequestFrameSchema = workerRequestSchema(
 export const WorkerHeartbeatResponseFrameSchema = workerResponseSchema(WorkerHeartbeatResultSchema);
 
 const transcriptSchemas = workerMessageSchemas(
-  LiveTextSchema,
-  Type.String({ minLength: 1, maxLength: WORKER_PROTOCOL_MAX_PAYLOAD_BYTES }),
+  Type.String({ maxLength: WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES }),
+  Type.String({ minLength: 1, maxLength: WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES }),
   Type.Integer({ minimum: 0 }),
 );
 
@@ -376,13 +380,13 @@ const WorkerLiveThinkingPayloadSchema = closedObject({
 
 const WorkerLiveToolCommonProperties = {
   name: WorkerIdentifierSchema,
-  toolCallId: WorkerIdentifierSchema,
+  toolCallId: WorkerProviderIdSchema,
   hideFromChannelProgress: Type.Optional(Type.Literal(true)),
 };
 
 const WorkerToolAttemptFields = {
   name: WorkerIdentifierSchema,
-  toolCallId: WorkerIdentifierSchema,
+  toolCallId: WorkerProviderIdSchema,
   attemptId: WorkerIdentifierSchema,
 };
 const WorkerToolAttemptSchema = Type.Union([
@@ -420,7 +424,7 @@ const WorkerLiveApprovalCommonProperties = {
   kind: Type.Enum(["exec", "plugin", "unknown"]),
   title: LiveTextSchema,
   itemId: Type.Optional(WorkerIdentifierSchema),
-  toolCallId: Type.Optional(WorkerIdentifierSchema),
+  toolCallId: Type.Optional(WorkerProviderIdSchema),
   approvalId: Type.Optional(WorkerIdentifierSchema),
   approvalSlug: Type.Optional(WorkerIdentifierSchema),
   command: OptionalLiveTextSchema,

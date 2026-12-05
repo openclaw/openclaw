@@ -268,6 +268,15 @@ export async function prepareGitHubPublicationSource(params: {
       }
     }),
     sessionChanges.subscribeFacts((change) => {
+      // Run-list projections change neither the captured session facts nor its lifetime.
+      if (
+        !change.factsInvalidated &&
+        ("all" in change
+          ? change.scope === "agent-runs" || change.scope === "subagent-runs"
+          : change.scope === "runtime" && !change.facts)
+      ) {
+        return;
+      }
       if ("all" in change || change.sessionKey === params.selector.sessionKey) {
         revoke();
       }

@@ -108,14 +108,13 @@ function createDiscordIngressResolver(params: {
 
 function createDiscordCommandContext(
   params: DiscordCommandAccessParams,
-  kind: "direct" | "channel",
-  defaultId: string,
+  kind: "direct" | "group" | "channel",
 ) {
   return {
     subject: createDiscordDmIngressSubject(params.sender),
     conversation: {
       kind,
-      id: params.conversationId ?? defaultId,
+      id: params.conversationId ?? params.sender.id,
       parentId: params.conversationParentId,
       threadId: params.conversationThreadId,
     },
@@ -144,7 +143,7 @@ export async function resolveDiscordDmCommandAccess(
     ...params,
     useDefaultPairingStore: params.readStoreAllowFrom == null,
   }).message({
-    ...createDiscordCommandContext(params, "direct", params.sender.id),
+    ...createDiscordCommandContext(params, "direct"),
     event: {
       kind: params.eventKind ?? "native-command",
       authMode: "inbound",
@@ -162,6 +161,8 @@ export async function resolveDiscordDmCommandAccess(
 
 export async function resolveDiscordTextCommandAccess(
   params: DiscordCommandAccessParams & {
+    conversationId: string;
+    isGroupDm: boolean;
     ownerAllowFrom?: string[];
     memberAccessConfigured: boolean;
     memberAllowed: boolean;
@@ -188,7 +189,7 @@ export async function resolveDiscordTextCommandAccess(
   const useCommandGate = params.hasControlCommand || params.sender.isPluralKit;
   const resolver = createDiscordIngressResolver(params);
   return await resolver[useCommandGate ? "command" : "message"]({
-    ...createDiscordCommandContext(params, "channel", "discord-command"),
+    ...createDiscordCommandContext(params, params.isGroupDm ? "group" : "channel"),
     accessGroupMembership,
     dmPolicy: "allowlist",
     groupPolicy: useCommandGate || params.memberAccessConfigured ? "allowlist" : "open",

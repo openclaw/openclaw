@@ -23,8 +23,8 @@ const cleanups: Array<() => void> = [];
 let sandbox: string;
 const homeScope = () => [process.env.HOME, process.env.OPENCLAW_TEST_HOME];
 
-function installOwnedEnv() {
-  const testEnv = installTestEnv({ mode: "hermetic" });
+async function installOwnedEnv() {
+  const testEnv = await installTestEnv({ mode: "hermetic" });
   const databasePath = resolveOpenClawStateSqlitePath();
   cleanups.push(() => {
     // Callers close their handles before the environment removes its filesystem tree.
@@ -50,7 +50,7 @@ afterEach(() => {
   cleanupTempDirs(tempDirs);
 });
 
-it("does not reuse a legacy database in a recycled PID namespace", () => {
+it("does not reuse a legacy database in a recycled PID namespace", async () => {
   const legacyPath = path.join(
     sandbox,
     `openclaw-test-state/${process.pid}-7/state/openclaw.sqlite`,
@@ -60,7 +60,7 @@ it("does not reuse a legacy database in a recycled PID namespace", () => {
   legacy.exec("PRAGMA user_version = 9; CREATE TABLE agent_databases (agent_id TEXT PRIMARY KEY)");
   legacy.close();
   const legacyBytes = fs.readFileSync(legacyPath);
-  const testEnv = installOwnedEnv();
+  const testEnv = await installOwnedEnv();
   expect(listOpenClawRegisteredAgentDatabases()).toEqual([]);
   const database = openOpenClawStateDatabase();
   expect(database.path).toBe(path.join(testEnv.tempHome, ".openclaw", "state", "openclaw.sqlite"));
@@ -71,13 +71,13 @@ it("does not reuse a legacy database in a recycled PID namespace", () => {
   expect(fs.readFileSync(legacyPath)).toEqual(legacyBytes);
 });
 
-it("owns distinct nested and subsequent generations and restores the caller's state", () => {
+it("owns distinct nested and subsequent generations and restores the caller's state", async () => {
   const callerState = path.join(sandbox, "caller-state");
   fs.mkdirSync(callerState);
   fs.writeFileSync(path.join(callerState, "keep"), "caller-owned");
   setTestEnvValue("OPENCLAW_STATE_DIR", callerState);
   const callerHome = homeScope();
-  const outer = installOwnedEnv();
+  const outer = await installOwnedEnv();
   const outerDatabase = openOpenClawStateDatabase();
   expect(resolveOpenClawStateSqlitePath()).toBe(outer.databasePath);
   expect(openOpenClawStateDatabase()).toBe(outerDatabase);
@@ -89,7 +89,7 @@ it("owns distinct nested and subsequent generations and restores the caller's st
   });
   expect(resolveOpenClawStateSqlitePath()).toBe(outer.databasePath);
 
-  const inner = installOwnedEnv();
+  const inner = await installOwnedEnv();
   expect(inner.databasePath).not.toBe(outer.databasePath);
   expect(openOpenClawStateDatabase().path).toBe(inner.databasePath);
   cleanups.pop()?.();
@@ -102,13 +102,13 @@ it("owns distinct nested and subsequent generations and restores the caller's st
   expect(fs.existsSync(outer.databasePath)).toBe(false);
   expect(homeScope()).toEqual(callerHome);
   expect(process.env.OPENCLAW_STATE_DIR).toBe(callerState);
-  const next = installOwnedEnv();
+  const next = await installOwnedEnv();
   expect([outer.databasePath, inner.databasePath]).not.toContain(next.databasePath);
   expect(fs.readFileSync(path.join(callerState, "keep"), "utf8")).toBe("caller-owned");
 });
 
 it("shares the owned path across module reloads, inherited workers, and subprocesses", async () => {
-  const testEnv = installOwnedEnv();
+  const testEnv = await installOwnedEnv();
   const freshPaths = await vi.importActual<
     typeof import("../src/state/openclaw-state-db.paths.js")
   >("../src/state/openclaw-state-db.paths.js?lifetime");

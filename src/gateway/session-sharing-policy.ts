@@ -35,6 +35,7 @@ import {
 import type { GatewayClient, SessionMutationAuthorization } from "./server-methods/types.js";
 import { isSessionCreatorProfile, prepareSessionCreatorProfile } from "./session-creator.js";
 import { resolveSessionMemberAccess } from "./session-member-access.js";
+import { prepareSessionMemberProfile } from "./session-member-profile.js";
 import {
   captureSessionSharingMemoryFacts,
   readSessionSharingMemoryFacts,
@@ -550,8 +551,12 @@ export function authorizePreparedSessionMutation(
   const sharing = { cfg: params.cfg, client: params.client, target };
   const identity = sharingIdentity(params.client, resolveGatewayOperatorRoleActor(params.client));
   const cap = { value: prepared.policy?.sessions.others };
+  const member = prepareSessionMemberProfile(identity?.id, prepared.aliases)(
+    (id) => facts.membership.has(id),
+    (id) => facts.memberAccess?.[id],
+  );
   const role = resolveSessionSharingRole(
-    { ...sharing, isMember: Boolean(identity && facts.membership.has(identity.id)) },
+    { ...sharing, isMember: member.present },
     cap,
     prepareSessionCreatorProfile(identity?.id, prepared.aliases),
   );
@@ -563,10 +568,7 @@ export function authorizePreparedSessionMutation(
       scopes: params.client?.connect.scopes ?? [],
       creator: role === "owner",
       admin: role === "admin",
-      member: {
-        present: Boolean(identity && facts.membership.has(identity.id)),
-        access: identity ? facts.memberAccess?.[identity.id] : undefined,
-      },
+      member,
       visibility: resolveSessionVisibility(target.entry),
       incognito: target.entry.incognito,
     }),
@@ -722,7 +724,9 @@ export function authorizeSessionMutationTargetPolicy(
   return authorizeSessionSharingTarget(
     {
       ...params,
-      participation: ["chat.send", "chat.abort", "session.typing"].includes(params.method),
+      participation: ["chat.send", "chat.abort", "chat.videoUpload", "session.typing"].includes(
+        params.method,
+      ),
     },
     policy
       ? {

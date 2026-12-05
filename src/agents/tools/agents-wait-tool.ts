@@ -537,11 +537,12 @@ async function collectNativeSubagentResults(
     abortError: () => createAbortError("agents_wait aborted."),
   });
   // Every harness runs tools under its admitted run, so collection settles that run's receipts.
+  // A completed entry is terminal for every status; the parent now holds the result to handle.
   const run = getGatewayToolCallerIdentity()?.operationalRunInstance;
   if (run) {
     retireAcceptedSessionSpawnCollectionForRun(
       run,
-      result.completed.flatMap((entry) => (entry.status === "done" ? [entry.runId] : [])),
+      result.completed.map((entry) => entry.runId),
     );
   }
   const noAuthorizedTargets =

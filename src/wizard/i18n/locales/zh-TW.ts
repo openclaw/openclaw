@@ -437,6 +437,8 @@ export const zh_TW = {
       flowQuickstart: "QuickStart（建議）",
       flowQuickstartHint: "建議的本機設定。之後可用 {command} 修改細節。",
       intro: "OpenClaw 設定",
+      databaseUpgradeRequired:
+        "代理程式資料需要更新。請停止閘道和所有執行中的代理程式，執行 {command}，然後重新啟動設定。",
       invalidConfigTitle: "設定無效",
       keepCurrent: "保留目前值",
       localGateway: "本機 Gateway",

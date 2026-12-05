@@ -15,6 +15,8 @@ import { monitorQaChildFailure } from "./gateway-child-process.js";
 import { createQaGatewayCliError } from "./gateway-log-redaction.js";
 import type { QaGatewayProcessBoundaryConfig } from "./gateway-process-boundary.js";
 import { createQaRepairProgressObserver } from "./gateway-repair-progress.js";
+import { parseQaCliJsonOutput } from "./json.js";
+import { verifyQaMemoryIndexCommand } from "./memory-index-oracle.js";
 
 export type QaGatewayChildCommand = {
   executablePath: string;
@@ -190,5 +192,9 @@ export async function runQaGatewayCliCommand(params: {
   if (hasStdin) {
     child.stdin?.end(params.stdin);
   }
-  return await result;
+  const output = await result;
+  await verifyQaMemoryIndexCommand(params.args, async (args) =>
+    parseQaCliJsonOutput(await runQaGatewayCliCommand({ ...params, args, stdin: undefined }), args),
+  );
+  return output;
 }

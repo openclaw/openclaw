@@ -78,6 +78,7 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     left.agentId === right.agentId &&
     left.sessionKey === right.sessionKey &&
     left.orderKey === right.orderKey &&
+    left.widgetPrompt === right.widgetPrompt &&
     left.attachmentPayload?.key === right.attachmentPayload?.key
   );
 }
@@ -237,6 +238,9 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
   const replyToId = normalizeOptionalString(entry.replyToId);
   if (replyToId) {
     item.replyToId = replyToId;
+  }
+  if (entry.widgetPrompt === true) {
+    item.widgetPrompt = true;
   }
   if (
     entry.sendState === "executing-command" ||

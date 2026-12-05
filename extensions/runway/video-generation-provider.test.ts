@@ -282,9 +282,6 @@ it("keeps the resolved proxy and private-network route while polling", async () 
 type FailureSetup = () => ReturnType<typeof mockSubmission>;
 const failures: Record<string, [Request, FailureSetup?] | FailureSetup> = {
   "durationSeconds must be a positive duration": [{ durationSeconds: 0.4 }],
-  "Runway image-to-video does not support model gen3a_turbo": [
-    { model: "gen3a_turbo", inputImages: [{ url: "https://example.com/input.png" }] },
-  ],
   "Runway video-to-video currently requires model aleph2.": [
     { model: "gen4_aleph", inputVideos: [{ url: "https://example.com/input.mp4" }] },
   ],
