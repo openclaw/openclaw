@@ -575,8 +575,10 @@ async function runTuiUnlocked(
       return sessionGenerations.get(key) ?? 0;
     },
     set sessionGeneration(value: number) {
-      const key = generationKey();
-      sessionGenerations.set(key, Math.max(this.sessionGeneration, value));
+      if (value > this.sessionGeneration) {
+        sessionGenerations.set(generationKey(), value);
+        chatLog.dismissBtw();
+      }
     },
     activeChatRunId: null,
     pendingSubmit: null,
