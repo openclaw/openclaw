@@ -226,15 +226,20 @@ function seedLegacyMeetingTranscripts(stateDir) {
 
 async function seedLegacyCronScheduledAuthority(stateDir, packageRoot) {
   const createdAtMs = Date.parse("2026-07-01T10:00:00.000Z");
+  // These jobs prove authority migration, not execution. Keep them from coming due
+  // while the Gateways serve: startup runs missed agent jobs two minutes later, and
+  // that turn rebuilds the main session's legacy skills snapshot before the
+  // automatic-migration assertion reads it.
+  const anchorMs = Date.now();
   const base = {
     enabled: true,
     createdAtMs,
     updatedAtMs: createdAtMs,
-    schedule: { kind: "every", everyMs: 3_600_000, anchorMs: createdAtMs },
+    schedule: { kind: "every", everyMs: 86_400_000, anchorMs },
     sessionTarget: "isolated",
     wakeMode: "now",
     delivery: { mode: "none" },
-    state: { nextRunAtMs: createdAtMs + 3_600_000 },
+    state: { nextRunAtMs: anchorMs + 86_400_000 },
   };
   const jobs = [
     {
