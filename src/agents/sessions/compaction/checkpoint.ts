@@ -6,10 +6,7 @@ import type {
   StreamFn,
   Tool,
 } from "@openclaw/llm-core";
-import {
-  estimateStringChars,
-  estimateTokensFromChars,
-} from "@openclaw/normalization-core/cjk-chars";
+import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   CompactionPreparation,
@@ -67,6 +64,7 @@ const ORIGIN_PATTERN = "User|Inter-session input";
 const REF_PATTERN = /\[m:(\d+)\]/g;
 const QUOTE_START = new RegExp(`^${QUOTE_PREFIX}\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`);
 const RECENT_START = new RegExp(`^\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`);
+const OMITTED_QUOTES_LINE = /^\(\d+ more messages not quoted\.\)$/;
 
 /**
  * One citable message: `ref` is its 1-based position in the loaded session branch, shifted past
@@ -162,6 +160,8 @@ function readPreviousCheckpoint(summary: string): PreviousCheckpoint {
         messages.push(recent);
       } else if (line === RECOVERY_FOOTER) {
         break;
+      } else if (OMITTED_QUOTES_LINE.test(line)) {
+        recent = undefined;
       } else if (recent) {
         recent.text += `\n${line}`;
       }
@@ -269,8 +269,9 @@ function validateCheckpoint(
   return { problems, complete: missing.length === 0 && !oversized };
 }
 
+/** The estimator the compacted-request check applies to the stored summary. */
 function estimateTokens(text: string): number {
-  return estimateTokensFromChars(estimateStringChars(text));
+  return Math.ceil(estimateStringTokenPressure(text));
 }
 
 function omittedQuotesLine(count: number): string {
@@ -562,8 +563,15 @@ export async function runCheckpointCompaction(params: {
       ? undefined
       : readPreviousCheckpoint(source.previousSummary);
   // Region refs are branch positions; a bounded view restarts them, so shift them past the
-  // previous entry's refs instead of letting a reused number take over an old citation.
-  const previousRefs = (previous?.messages ?? []).map((message) => message.ref);
+  // previous entry's refs instead of letting a reused number take over an old citation. A
+  // citation whose quote did not fit keeps its number reserved and stays citable.
+  const previousCited = [...(previous?.checkpoint ?? "").matchAll(REF_PATTERN)].map((match) =>
+    Number(match[1]),
+  );
+  const previousRefs = [
+    ...(previous?.messages ?? []).map((message) => message.ref),
+    ...previousCited,
+  ];
   const previousMaxRef = previousRefs.length > 0 ? Math.max(...previousRefs) : undefined;
   const firstRegionRef = Math.min(Infinity, ...source.messages.map((message) => message.ref));
   const shift =
@@ -577,7 +585,7 @@ export async function runCheckpointCompaction(params: {
   for (const message of [...(previous?.messages ?? []), ...region]) {
     messages.set(message.ref, message);
   }
-  const refs = new Set(messages.keys());
+  const refs = new Set([...messages.keys(), ...previousCited]);
   const historyTools =
     params.toolNames.has("sessions_search") && params.toolNames.has("sessions_history");
   // A smaller prepared room lowers the requested budget so a valid reply always fits.

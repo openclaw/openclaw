@@ -232,7 +232,8 @@ vi.mock("./command/cli-compaction.js", () => ({
     compactionTestState.runCliTurnCompactionLifecycleMock(...args),
 }));
 
-vi.mock("../auto-reply/reply/agent-runner-memory.js", () => ({
+vi.mock("../auto-reply/reply/agent-runner-memory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../auto-reply/reply/agent-runner-memory.js")>()),
   runMemoryFlushIfNeeded: (params: Parameters<RunMemoryFlush>[0]) =>
     compactionTestState.runMemoryFlushIfNeededMock(params),
 }));

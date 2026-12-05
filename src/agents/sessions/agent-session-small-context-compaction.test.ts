@@ -251,4 +251,47 @@ describe("AgentSession small-context compaction", () => {
       1,
     );
   });
+
+  it("fits the summary request to a recovery window smaller than the catalog window", async () => {
+    // The catalog advertises 128k; overflow recovery learned the endpoint serves 8k.
+    const model = { ...testModel, contextWindow: 128_000, maxTokens: 1_024 };
+    const servingWindow = 8_000;
+    const settingsManager = smallSettings();
+    const sessionManager = SessionManager.inMemory();
+    for (let turn = 0; turn < 10; turn += 1) {
+      sessionManager.appendMessage(
+        makeUserMessage(`Request ${turn}. ${"detail ".repeat(1_000)}`, turn + 1),
+      );
+      sessionManager.appendMessage(createAssistant(model, `Answer ${turn}.`));
+    }
+    sessionManager.appendMessage(makeUserMessage("Latest request.", 11));
+    const { session } = await createTestSession({ model, settingsManager, sessionManager });
+    const requestChars: number[] = [];
+    streamMocks.streamSimple.mockImplementation(
+      (activeModel: Model, context: { messages: unknown[] }) => {
+        requestChars.push(JSON.stringify(context.messages).length);
+        return createAssistantResultStream(
+          createAssistant(activeModel, [{ type: "text", text: checkpointText() }]),
+        );
+      },
+    );
+
+    await session[agentSessionAutomaticCompaction](undefined, "unresolved", {
+      requestBudget: createCompactionRequestBudget({
+        contextWindow: servingWindow,
+        reserveTokens: 1_024,
+        systemPrompt: session.agent.state.systemPrompt,
+        tools: session.agent.state.tools,
+      }),
+    });
+
+    expect(sessionManager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(
+      1,
+    );
+    expect(requestChars.length).toBeGreaterThan(0);
+    // About four characters per token: every summary request fits the serving window.
+    for (const chars of requestChars) {
+      expect(chars / 4).toBeLessThan(servingWindow);
+    }
+  });
 });

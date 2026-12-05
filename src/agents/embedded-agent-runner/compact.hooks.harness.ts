@@ -600,7 +600,8 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
       guardSessionManager: guardSessionManagerMock,
     }));
 
-    vi.doMock("../agent-settings.js", () => ({
+    vi.doMock("../agent-settings.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../agent-settings.js")>()),
       applyAgentCompactionSettingsFromConfig: applyAgentCompactionSettingsFromConfigMock,
     }));
   }

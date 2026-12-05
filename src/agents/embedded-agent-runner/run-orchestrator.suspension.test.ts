@@ -66,9 +66,10 @@ beforeAll(async () => {
   vi.doUnmock("../../plugins/provider-runtime.js");
   vi.doUnmock("../../plugins/provider-hook-runtime.js");
   vi.doMock("../models-config.js", () => ({ ensureOpenClawModelsJson: vi.fn() }));
-  vi.doMock("./model.js", async () => {
+  vi.doMock("./model.js", async (importOriginal) => {
     const { AuthStorage, ModelRegistry } = await import("../sessions/index.js");
     return {
+      ...(await importOriginal<typeof import("./model.js")>()),
       resolveModelAsync: async (provider: string, modelId: string) => {
         const resolved = createResolvedEmbeddedRunnerModel(provider, modelId);
         const authStorage = AuthStorage.inMemory();
