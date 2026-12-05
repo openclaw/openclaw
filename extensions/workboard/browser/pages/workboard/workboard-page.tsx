@@ -35,6 +35,7 @@ import {
   buildAgentFilterOptions,
   normalizeActiveAgentFilter,
   matchesAgentScope,
+  workboardAgentsList,
 } from "./agent-filter.ts";
 import { matchesBoardFilter, WORKBOARD_ALL_BOARDS_FILTER } from "./board-filter.ts";
 import { openLinkedCardDetails, reconcileCardOverlays } from "./card-navigation.ts";
@@ -60,7 +61,7 @@ import {
 import { reconcileSelectionScope } from "./view-selection.tsx";
 import { SessionsBoard } from "./view-sessions-board.tsx";
 import { SessionsScopeHeading } from "./view-sessions-scope.tsx";
-import { WorkboardUnavailableBoard } from "./view-unavailable-board.tsx";
+import { WorkboardUnavailableTarget } from "./view-unavailable-target.tsx";
 import { WorkboardView } from "./view.tsx";
 
 export function createWorkboardPage(
@@ -78,7 +79,7 @@ export function createWorkboardPage(
     type PagePresentation = {
       workboardProps: WorkboardProps & { onRefresh: () => void };
       selectedBoard: (typeof state.boards)[number] | null | undefined;
-      boardUnavailable: boolean;
+      unavailableTarget: "board" | "card" | undefined;
       boards: typeof state.boards;
       boardDraft: BoardDraft | null;
       revision: number;
@@ -96,6 +97,7 @@ export function createWorkboardPage(
     let observedScope: string | null | undefined;
     let lastLinkedCard: string | undefined;
     let pendingLinkedCard: string | undefined;
+    let linkedCardUnavailable = false;
     const routeBoardId = () =>
       context.props.boardId || context.props.boardFilter || WORKBOARD_ALL_BOARDS_FILTER;
     const state = workboard.state;
@@ -128,9 +130,9 @@ export function createWorkboardPage(
       ) {
         return loaded;
       }
-      // Keep failed navigation pending; consume successes once so dismissing stays final.
+      // Keep failed reads pending; settle successful reads once so closing details stays final.
       pendingLinkedCard = undefined;
-      openLinkedCardDetails(
+      linkedCardUnavailable = !openLinkedCardDetails(
         state,
         linkedCard,
         host.agents.defaultId ?? host.connection.assistantAgentId,
@@ -210,10 +212,8 @@ export function createWorkboardPage(
     };
     const update = () => {
       synchronizeConnection();
-      const agents = host.agents.rows;
-      const defaultId = host.agents.defaultId;
-      const defaultAgentId = defaultId ?? host.connection.assistantAgentId;
-      const agentsList = defaultId === null ? null : { defaultId, agents: [...agents] };
+      const defaultAgentId = host.agents.defaultId ?? host.connection.assistantAgentId;
+      const agentsList = workboardAgentsList(host.agents);
       const boardId = routeBoardId();
       const scope = host.agents.scopeId;
       if (observedScope !== scope) {
@@ -247,6 +247,7 @@ export function createWorkboardPage(
           }
           pendingLinkedCard = linkedCard;
           lastLinkedCard = linkedCard;
+          linkedCardUnavailable = false;
         }
         const force = configureWorkboardLiveRefresh({
           host: workboard,
@@ -363,7 +364,12 @@ export function createWorkboardPage(
       setPresentation({
         workboardProps,
         selectedBoard,
-        boardUnavailable: selectedBoard === undefined && workboard.boardsReady,
+        unavailableTarget:
+          selectedBoard === undefined && workboard.boardsReady
+            ? "board"
+            : selectedBoard !== undefined && lastLinkedCard && linkedCardUnavailable
+              ? "card"
+              : undefined,
         boards: state.boards,
         boardDraft,
         revision: ++revision,
@@ -515,8 +521,10 @@ export function createWorkboardPage(
                   />
                 }
               >
-                <Match when={current().boardUnavailable}>
-                  <WorkboardUnavailableBoard
+                <Match when={current().unavailableTarget}>
+                  <WorkboardUnavailableTarget
+                    kind={current().unavailableTarget!}
+                    boardId={current().selectedBoard?.id}
                     heading={<PageHeading />}
                     navigation={host.navigation}
                     onFocusTarget={onFocusTarget}
@@ -542,7 +550,7 @@ export function createWorkboardPage(
                 </Match>
               </Switch>
               {/* Keyed: one draft object lives for one dialog, so closing never reads a cleared draft. */}
-              <Show when={!current().boardUnavailable && current().boardDraft} keyed>
+              <Show when={current().unavailableTarget !== "board" && current().boardDraft} keyed>
                 {(draft) => (
                   <BoardModal
                     draft={draft}

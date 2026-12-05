@@ -298,7 +298,7 @@ internal enum class NodeEventSendOutcome {
 
 internal data class GatewayCanvasHostRoute(
   val url: String,
-  val tlsFingerprintSha256: String?,
+  val tls: GatewayTlsParams?,
 )
 
 /** Preserve the first six retry slots; prolonged outages converge to a finite 30–60s timer band. */
@@ -604,20 +604,13 @@ class GatewaySession(
     synchronized(lifecycleLock) {
       val connection = readyConnection() ?: return@synchronized null
       val url = pluginSurfaceUrls["canvas"] ?: return@synchronized null
-      // TLS validation can learn the certificate during the WebSocket handshake. Read
-      // the live TLS config so the widget document inherits that exact trust.
-      val fingerprint =
-        connection.tlsConfig
-          ?.effectiveFingerprintSha256
-          ?.let(::normalizeGatewayTlsFingerprintInput)
       GatewayCanvasHostRoute(
         url = url,
-        tlsFingerprintSha256 =
-          gatewayTlsFingerprintForCanvasSurface(
-            fingerprint = fingerprint,
+        tls =
+          gatewayTlsParamsForCanvasSurface(
+            params = connection.tlsConfig?.params,
             surfaceUrl = url,
             endpoint = connection.target.endpoint,
-            isTlsConnection = connection.tlsConfig != null,
           ),
       )
     }
@@ -2604,19 +2597,18 @@ private fun GatewayEndpoint.matchesGatewayAuthority(
     it == "http://${formatGatewayAuthority(surfaceHost.trim().trimEnd('.'), surfacePort)}".toHttpUrlOrNull()
   } == true
 
-/** Retains pins for the same TLS authority, canonicalizing numeric hosts without adding DNS aliases. */
-internal fun gatewayTlsFingerprintForCanvasSurface(
-  fingerprint: String?,
+/** Retains configured trust for the same TLS authority without adding DNS aliases. */
+internal fun gatewayTlsParamsForCanvasSurface(
+  params: GatewayTlsParams?,
   surfaceUrl: String,
   endpoint: GatewayEndpoint,
-  isTlsConnection: Boolean,
-): String? {
-  if (!isTlsConnection || fingerprint == null) return null
+): GatewayTlsParams? {
+  if (params == null) return null
   val surface = runCatching { java.net.URI(surfaceUrl) }.getOrNull() ?: return null
   if (!surface.scheme.equals("https", ignoreCase = true)) return null
   val surfaceHost = surface.host?.trim()?.trimEnd('.') ?: return null
   if (!surfaceHost.equals(endpoint.host.trim().trimEnd('.'), ignoreCase = true) && ':' !in surfaceHost && ':' !in endpoint.host) return null
-  return fingerprint.takeIf { endpoint.matchesGatewayAuthority(surfaceHost, surface.port.takeIf { it > 0 } ?: 443) }
+  return params.takeIf { endpoint.matchesGatewayAuthority(surfaceHost, surface.port.takeIf { it > 0 } ?: 443) }
 }
 
 internal fun buildGatewayWebSocketUrl(

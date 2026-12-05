@@ -173,7 +173,7 @@ it.skipIf(process.platform === "win32").each([
       );
     }
     subagentRuns.delete(RUN_ID);
-    const processTool = createProcessTool({ scopeKey: sessionKey });
+    const processTool = createProcessTool({ scopeKey: sessionKey, sessionKey, agentId: "main" });
     await fs.writeFile(releaseFile, "go");
     await waitForExecScope(sessionKey);
     expect(getFinishedSession(sessionId)?.exitCode).toBe(7);

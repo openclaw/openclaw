@@ -71,10 +71,9 @@ the connection must hold `operator.admin`. The deployment-level
 The **Owner** field under **Agent** shows the human responsible for an automation.
 Its current human owner or an administrator can select another existing profile.
 Transferring ownership pauses the automation, cancels any active occurrence, and
-retires captured credentials and operator authority; it does not lend the previous
-owner's account to the recipient.
-The recipient must select an available inference account or recapture runtime
-authority before resuming model execution.
+retires captured operator authority. Model execution uses the owning agent's
+normal credentials or the automation's explicit `model@profile` pin.
+The recipient must recapture runtime authority when required before resuming model execution.
 Existing jobs inherit a human owner from trusted creator provenance when available.
 Jobs without that provenance remain administrator-managed.
 
@@ -486,7 +485,9 @@ list is empty. With neither field set, the defaults are:
 `sessions_yield`, `session_project`, `github_publish`, `skills_search`, `skills_read`, `web_search`,
 `web_fetch`, `tool_search`, `tool_describe`, `dispatch_action`, `view_image`, and
 `progress_card`. A participant who already has automation access can also find and
-edit their own automations. This does not give them the inviter’s automations.
+edit their own automations. Explicitly allowing `automations` also lets them create
+jobs within the invitation’s permissions. Sharing a conversation does not grant access
+to another participant’s automations.
 `invitedTools: []` permits no tools; `invitedAlsoAllow: []` keeps the defaults.
 
 For example, replace a role's participant tools with file reads and discovery:
@@ -1000,8 +1001,8 @@ file tools, an unavailable sandbox backend or failed provisioning is an error,
 not a fallback to the Gateway or a node. `/elevated`, `exec` host overrides, and
 configured host targets do not bypass that exec-tool policy. Direct messages and
 side questions keep the session's requirement when their sandbox mode is
-classified under a per-sender key, the chat bash command (`!`, `/bash`) is
-refused, and automation scripts of a child of a required session do not run.
+classified under a per-sender key, the chat bash command (`!`, `/bash`) runs in
+the session's sandbox, and automation scripts of a child of a required session do not run.
 This is not a restriction on every execution path available to the role.
 
 By default, the agent's managed GitHub identity is not injected into sandboxed
@@ -1351,6 +1352,10 @@ has `operator.admin`: a non-admin caller sees only its own pairing entries, and
 can approve, reject, rotate, revoke, or remove only its own device entry. This
 holds on every transport: a device token used as the bearer on a Gateway HTTP
 plugin route such as `/api/v1/admin/rpc` gets the same answers as over WebSocket.
+The `/pair pending` and `/pair approve` commands use these same manual-pairing
+rules and lifecycle. A verified channel command owner can still approve a node;
+that channel authority grants only the `operator.pairing` ceiling for operator
+scopes.
 
 ## Node pairing approvals
 

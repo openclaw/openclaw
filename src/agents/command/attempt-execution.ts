@@ -137,6 +137,9 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
         sessionId: params.sessionId,
         agentId: params.sessionAgentId,
         senderId: params.runContext.senderId,
+        senderName: params.runContext.senderName,
+        senderUsername: params.runContext.senderUsername,
+        senderE164: params.runContext.senderE164,
         modelProvider: params.providerOverride,
         modelId: params.modelOverride,
         sandboxToolPolicy: completionSandboxStatus?.sandboxed
@@ -646,7 +649,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     ...buildCommonCommandRunParams(params, { disableTools, bootstrapPromptWarningSignaturesSeen }),
     ...buildCommandAttemptToolContext(params),
     messageTo: params.opts.replyTo ?? params.opts.to,
-    messageThreadId: params.opts.threadId,
     hasRepliedRef: params.runContext.hasRepliedRef,
     /** Session-scoped settings every embedded turn of the session runs with. */
     permissionMode: params.sessionEntry?.permissionMode,

@@ -5,6 +5,7 @@ import { registerUsageEnglish } from "../../i18n/locales/en-usage.ts";
 import {
   createMsFormatter,
   formatCompactTokenCount,
+  formatNumber,
   formatUsd,
   formatTimeMs,
 } from "../../lib/format.ts";
@@ -41,6 +42,15 @@ export function unpricedCostLabel(cost: number, missingCostEntries: number): str
 }
 
 function formatHeadlineCost(totals: UsageTotals): string {
+  if (totals.missingCostEntries > 0 && totals.totalCost > 0) {
+    // A lower bound must not round up to more than was measured.
+    const cost = formatNumber(totals.totalCost, {
+      style: "currency",
+      currency: "USD",
+      roundingMode: "floor",
+    });
+    return t("usage.overview.atLeastCost", { cost });
+  }
   return (
     unpricedCostLabel(totals.totalCost, totals.missingCostEntries) ??
     formatUsageCost(totals.totalCost)

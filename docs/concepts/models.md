@@ -596,7 +596,8 @@ download immediately, stop the Gateway through its service owner, run
 
 Remote data can update or add models only for providers declared by installed
 plugin manifests. It cannot supply API base URLs or request headers, and a
-catalog older than the installed release's build stamp is ignored. Hosted
+catalog published before the installed release's bundled catalog last changed
+(its newest plugin manifest commit) is ignored. Hosted
 metadata does not override a provider's account-discovery or model-admission
 rules.
 
