@@ -9,6 +9,8 @@ import { resolveQuestionTimeoutMs } from "../tools/ask-user-tool-normalization.j
 type McpTerminalOutcome = Loopback.McpLoopbackToolCallTerminalOutcome;
 export type CliToolTerminalOutcome = (McpTerminalOutcome | { outcome: "completed" }) & {
   resultContentSource?: ObservedToolResultContentSource;
+  /** The host refused the call before any network request, so it returned no network content. */
+  trustedPreflightFailure?: boolean;
 };
 export type CliLoopbackCall = {
   admitted: Loopback.McpLoopbackToolCallStart;

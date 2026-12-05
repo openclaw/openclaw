@@ -22,6 +22,8 @@ import {
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
 import { claudeStopHookFeedback } from "../cli-output.test-helpers.js";
+import { bindRunTurnTaintOwner } from "../embedded-agent-runner/run/turn-taint-state.js";
+import { ToolInputError } from "../tool-input-error.js";
 import { jsonResult } from "../tools/tool-results.js";
 import { createCliEventHandlers } from "./execute-events.js";
 import { buildContext, buildToolTracking } from "./execute-events.tool-result-args.test-support.js";
@@ -502,6 +504,55 @@ describe("cli tool result events", () => {
       (event) => event.stream === "tool" && event.data.phase === "result",
     );
     expect(resultEvent?.data.resultContentSource).toBeUndefined();
+  });
+
+  it.each([
+    {
+      name: "trusted preflight failure",
+      error: () => new ToolInputError("missing key"),
+      taints: false,
+    },
+    { name: "network failure", error: () => new Error("upstream 502"), taints: true },
+  ])("taints the turn after a failed loopback web_search only for a $name", ({ error, taints }) => {
+    const context = buildContext(`claude-failed-network-${taints}`);
+    const operationalRunInstance = {};
+    context.params.admittedRunContext = {
+      operationalRunInstance,
+    } as unknown as PreparedCliRunContext["params"]["admittedRunContext"];
+    const owner = bindRunTurnTaintOwner(
+      operationalRunInstance as Parameters<typeof bindRunTurnTaintOwner>[0],
+    );
+    context.resultContentSourceByToolName = new Map([["web_search", "network"]]);
+    const tracking = createCliToolTracking(context);
+    tracking.beginGatewayCapture(context.params.runId, () => {});
+    const { events, start, emitResult } = eventFixture(context, tracking);
+    onTestFinished(() => tracking.finalizeCapture(() => {}));
+    const args = { query: "failed" };
+
+    start("ws-failed", "mcp__openclaw__web_search", args);
+    const capture = markMcpLoopbackToolCallStarted({
+      captureKey: context.params.runId,
+      toolName: "web_search",
+      args,
+    });
+    if (!capture) {
+      throw new Error("Expected loopback capture");
+    }
+    recordMcpLoopbackToolCallResult({
+      captureHandle: capture,
+      toolName: "web_search",
+      args,
+      outcome: "failed",
+      result: error(),
+    });
+    markMcpLoopbackToolCallFinished(capture);
+    emitResult("ws-failed", "mcp__openclaw__web_search", true, "failed");
+
+    const resultEvent = events.find(
+      (event) => event.stream === "tool" && event.data.phase === "result",
+    );
+    expect(resultEvent?.data.resultContentSource).toBe(taints ? "network" : undefined);
+    expect(owner?.isTainted()).toBe(taints);
   });
 
   it.each([false, true])(
