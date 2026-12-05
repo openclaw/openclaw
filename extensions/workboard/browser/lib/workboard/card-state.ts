@@ -37,13 +37,13 @@ export function nextWorkboardCardPosition(
   card: WorkboardCard,
   status: WorkboardStatus,
 ): number {
-  const boardId = card.metadata?.automation?.boardId?.trim() || "default";
+  const boardId = workboardCardBoardId(card);
   const positions = cards
     .filter(
       (candidate) =>
         candidate.id !== card.id &&
         candidate.status === status &&
-        (candidate.metadata?.automation?.boardId?.trim() || "default") === boardId,
+        workboardCardBoardId(candidate) === boardId,
     )
     .map((candidate) => candidate.position);
   // Archived cards still own their persisted positions in the canonical store.
