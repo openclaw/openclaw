@@ -7,7 +7,8 @@ const enNativeGateway = {
       "The app sent Gateway sign-in details OpenClaw couldn’t use. Reconnect in the app.",
     nativeAuthorization:
       "OpenClaw couldn’t use the app’s response to authorize this window. Reconnect in the app.",
-    nativeGateway: "This window belongs to a different Gateway. Select the Gateway in the app.",
+    nativeGateway:
+      "This window was opened for a different Gateway address. Select the Gateway in the app.",
     nativeUnavailable:
       "Native Gateway authorization is unavailable. Reopen this window in the app.",
     nativeChallenge: "OpenClaw couldn’t use the Gateway’s request to verify this connection.",

@@ -442,7 +442,9 @@ describe("native authenticated Control UI", () => {
       expect(gateway!.snapshot.lastError).toBe(expected);
     } else if (scenario.kind === "target") {
       expect(bridge.postMessage).not.toHaveBeenCalled();
-      expect(gateway!.snapshot.lastError).toContain("different Gateway");
+      expect(gateway!.snapshot.lastError).toBe(
+        "This window was opened for a different Gateway address. Select the Gateway in the app.",
+      );
     } else {
       expect(gateway!.snapshot.lastError).toBeTruthy();
       await vi.advanceTimersByTimeAsync(30_000);
