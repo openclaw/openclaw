@@ -33,6 +33,50 @@ describe("application placement delivery recovery", () => {
     vi.unstubAllGlobals();
   });
 
+  it("restarts each explicit provisioning Retry clock while retaining the prompt timestamp", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const request = startupRequest({
+      "sessions.describe": () => ({
+        session: { placement: createStartupPlacement("failed", 1) },
+      }),
+      "sessions.dispatch": () => {
+        throw new GatewayRequestError({ code: "INVALID_REQUEST", message: "Setup failed" });
+      },
+    });
+    const { key, startup, input, gateway } = createPlacementStartupHarness(request);
+    startup.start(input);
+    await vi.runAllTimersAsync();
+    expect(startup.get(key)).toMatchObject({ phase: "failed", startedAt: 1_000 });
+
+    for (const retryAt of [11_000, 21_000]) {
+      vi.setSystemTime(retryAt);
+      startup.retry(key);
+      await vi.runAllTimersAsync();
+      expect(startup.get(key)).toMatchObject({
+        phase: "failed",
+        startedAt: retryAt,
+        initialTurn: { createdAt: 1_000, sendRunId: input.recovery.messageId },
+      });
+
+      vi.setSystemTime(retryAt + 1_000);
+      gateway.snapshot.phase = "reconnecting";
+      startup.resumeRecovery();
+      gateway.snapshot.phase = "connected";
+      startup.resumeRecovery();
+      await vi.runAllTimersAsync();
+      expect(startup.get(key)?.startedAt).toBe(retryAt);
+      startup.pause(key, "Stopped", {
+        readSessionPlacementRecovery,
+        pauseSessionPlacementRecovery,
+      });
+      await vi.runAllTimersAsync();
+      expect(startup.get(key)?.startedAt).toBe(retryAt);
+    }
+    expect(startupCalls(request, "sessions.dispatch")).toHaveLength(3);
+    expect(startupCalls(request, "chat.send")).toHaveLength(0);
+  });
+
   it.each([
     [true, "retryable", 1250],
     [false, "timeout", 500],
@@ -309,6 +353,7 @@ describe("application placement delivery recovery", () => {
       expect(chatSubmissions.readInitial(key, client)?.pendingRunId).toBe(
         sends[1]?.[1]?.idempotencyKey,
       );
+      expect(chatSubmissions.readInitial(key, client)?.message?.timestamp).toBe(input.createdAt);
     },
   );
 

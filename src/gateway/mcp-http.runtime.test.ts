@@ -2,6 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../agents/agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import { createComputerTool } from "../agents/tools/computer-tool.js";
 import * as mcp from "./mcp-http-request.test-support.js";
 import {
@@ -300,6 +305,23 @@ describe("MCP loopback Computer Use schema", () => {
         tools: computerDenied ? [] : [createComputerTool({ pairedNodeComputerUse })],
       };
     });
+  });
+
+  it("keeps a refused computer listed without discovering paired nodes", async () => {
+    const source = createComputerTool();
+    const refused = markAgentToolExecutionUnavailable(
+      copyAgentToolMetadata(source, gateAgentToolExecution(source, "Unavailable on this turn")),
+    );
+    resolveGatewayScopedTools.mockReturnValue({ agentId: "main", tools: [refused] });
+    const resolved = await new ToolCache().resolve(
+      scopeParams({
+        sessionKey: "agent:main:main",
+        senderIsOwner: true,
+        modelHasVision: true,
+      }),
+    );
+    expect(resolved.toolSchema.some((tool) => tool.name === "computer")).toBe(true);
+    expect(listNodes).not.toHaveBeenCalled();
   });
 
   it.each([

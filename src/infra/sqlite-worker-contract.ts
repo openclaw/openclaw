@@ -57,6 +57,7 @@ export type SqliteWorkerDatabaseAuthority = {
   assertAccess(): void;
   assertCreate?(databasePath: string): void;
   prepareCreate?(databasePath: string): Promise<void>;
+  created?: (identity: DatabasePathIdentity) => void;
   acquireSchema(): { assertCurrent(): void; release(): void };
 };
 

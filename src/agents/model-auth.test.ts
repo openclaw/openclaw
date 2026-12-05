@@ -787,28 +787,29 @@ describe("resolveApiKeyForProviderCore – synthetic local auth for custom provi
   });
 
   it.each([
-    [0, true],
-    [1, true],
-    [0, false],
-    [1, false],
+    [0, "http://192.168.0.222:11434/v1", "ollama-local", true],
+    [1, "http://192.168.0.222:11434/v1", "ollama-local", true],
+    [0, "https://api.example.com/v1", "ollama-local", false],
+    [1, "https://api.example.com/v1", "ollama-local", false],
+    [1, "http://llama:8080/v1", "ollama-local", true],
+    [1, "http://llama:8080/v1", undefined, false],
   ] as const)(
-    "resolves local-marker auth with %i saved rows only for local endpoints (%s)",
-    async (modelCount, local) => {
-      const provider = local ? "custom-192-168-0-222-11434" : "custom-remote";
+    "resolves local auth with %i saved rows at %s and key %s: %s",
+    async (modelCount, baseUrl, apiKey, accepted) => {
       const result = configuredAuth(
-        provider,
+        "mylocal",
         {
-          baseUrl: local ? "http://192.168.0.222:11434/v1" : "https://api.example.com/v1",
+          baseUrl,
           api: "openai-completions",
-          apiKey: "ollama-local",
+          apiKey,
           models: Array.from({ length: modelCount }, () => createModelConfig()),
         },
         { allowAuthProfileFallback: false },
       );
-      if (local) {
+      if (accepted) {
         expectAuthFields(await result, CUSTOM_LOCAL_AUTH_MARKER, "models.json (local marker)");
       } else {
-        await expect(result).rejects.toThrow('No API key found for provider "custom-remote"');
+        await expect(result).rejects.toThrow('No API key found for provider "mylocal"');
       }
     },
   );

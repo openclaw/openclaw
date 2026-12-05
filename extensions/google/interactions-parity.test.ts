@@ -39,6 +39,92 @@ afterEach(() => {
 
 describe("Google Interactions provider parity", () => {
   it.each([
+    ["gemini-4-carbon", true],
+    ["gemini-4-neon", true],
+    ["models/gemini-4-hydrogen", true],
+    ["gemini-3.5-flash-lite", false],
+    ["gemini-4-argon", false],
+    ["gemini-4-neon-preview", false],
+  ] as const)("owns native turn-context projection for %s", async (id, native) => {
+    const requestModel = { ...model, id };
+    const provider = buildGoogleProvider();
+    const selected = select(requestModel);
+    assert(selected, "Google must own the Interactions stream");
+    const wrapped = provider.wrapStreamFn?.({
+      provider: "google",
+      modelId: id,
+      streamFn: selected,
+    });
+    assert(wrapped, "Google must provide the transport wrapper");
+    const payloads: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: RequestInit) => {
+        if (typeof init?.body !== "string") {
+          throw new Error("Expected serialized Interactions input");
+        }
+        payloads.push(JSON.parse(init.body));
+        return success();
+      }),
+    );
+    const question = { type: "text", text: "Which project is current?" };
+    const fact = { type: "text", text: "The current project is amber." };
+    const result = await (
+      await wrapped(
+        requestModel,
+        {
+          messages: [
+            { role: "user", content: "Earlier question.", timestamp: 0 },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Earlier answer." }],
+              api: requestModel.api,
+              provider: requestModel.provider,
+              model: requestModel.id,
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              stopReason: "stop",
+              timestamp: 0,
+            },
+            { role: "user", content: question.text, timestamp: 1 },
+            {
+              role: "user",
+              content: fact.text,
+              timestamp: 2,
+              runtimeContext: { retained: true },
+            },
+          ],
+        },
+        { apiKey: "synthetic-key" },
+      )
+    ).result();
+    expect(result.stopReason).toBe("stop");
+    expect(payloads).toEqual([
+      expect.objectContaining({
+        input: [
+          { type: "user_input", content: [{ type: "text", text: "Earlier question." }] },
+          { type: "model_output", content: [{ type: "text", text: "Earlier answer." }] },
+          ...(native
+            ? [
+                { type: "system_input", content: [fact] },
+                { type: "user_input", content: [question] },
+              ]
+            : [
+                { type: "user_input", content: [question] },
+                { type: "user_input", content: [fact] },
+              ]),
+        ],
+      }),
+    ]);
+  });
+
+  it.each([
     { proxy: { mode: "explicit-proxy", url: "http://8.8.8.8:8080" } },
     { tls: { insecureSkipVerify: false } },
   ])("dispatches Interactions through managed request settings %j", async (request) => {

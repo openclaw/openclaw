@@ -15,12 +15,14 @@ import {
   type SessionCostUsageRollupRow,
 } from "./session-cost-usage-cache.kernel.js";
 import {
+  hasUsageCountedTranscriptFiles,
   listUsageCountedTranscriptSources,
   readUsageCostTranscriptSourceStats,
   resolveUsageCostTranscriptFiles,
   resolveUsageCostTranscriptPaths,
   resolveUsageCostTranscriptSourcePath,
 } from "./session-cost-usage-collection.js";
+import { readUsageOverviewSqlInWorker } from "./session-cost-usage-overview-sql.worker.js";
 import {
   partitionUsageCostRollup,
   type UsageCostPartition,
@@ -44,6 +46,7 @@ import {
 import {
   canUseUsageCostRollupForPartial,
   decodeUsageCostRollupEnvelope,
+  encodeUsageCostRollupFacts,
   type UsageCostRollupEnvelope,
   isUsageCostRollupFresh,
   USAGE_COST_ROLLUP_VERSION,
@@ -275,6 +278,19 @@ export async function executeUsageCostWorker(
         }
       }),
     );
+  if (operation.kind === "overview-sql") {
+    return readUsageOverviewSqlInWorker({
+      operation,
+      agentId: location.agentId,
+      hasFileSources: () =>
+        hasUsageCountedTranscriptFiles(location.agentId, {
+          ...access,
+          storePath: location.storePath,
+          minMtimeMs: operation.startMs,
+        }),
+      readCache: readCacheOrEmpty,
+    });
+  }
   if (operation.kind === "summary" || operation.kind === "overview") {
     return projectUsageCostQuartersInWorker({
       operation,
@@ -287,6 +303,10 @@ export async function executeUsageCostWorker(
           })
         ).map((source) => ({ sessionFile: source.sourcePath, sessionId: source.sessionId })),
       readFreshness,
+      isCacheStore: (marker) => {
+        const database = target(marker.agentId, marker.storePath);
+        return database.path === cacheDatabase.path && database.agentId === cacheDatabase.agentId;
+      },
       readCache: readCacheOrEmpty,
       scan: {
         pricingFingerprint: operation.pricingFingerprint,
@@ -542,6 +562,7 @@ export async function executeUsageCostWorker(
         pendingUsageRows.push({
           rollupId: row.key,
           pricingFingerprint: loaded.entry.pricingFingerprint,
+          facts: encodeUsageCostRollupFacts(loaded.entry, row.updatedAt),
           updatedAt: row.updatedAt,
           months: partitions.map((partition) => ({ date: partition.date, rows: partition.rows })),
           replace: true,
@@ -663,7 +684,11 @@ export async function executeUsageCostWorker(
       partitions: changedPartitions,
       removedDates,
       replacePartitions,
-      usage: { pricingFingerprint: entry.pricingFingerprint, untimestamped: untimestampedRows },
+      usage: {
+        pricingFingerprint: entry.pricingFingerprint,
+        facts: encodeUsageCostRollupFacts(entry, entry.scannedAt),
+        untimestamped: untimestampedRows,
+      },
     });
     pendingRollups.push({
       row: { key: file.filePath, valueJson, updatedAt: entry.scannedAt },
