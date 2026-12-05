@@ -775,4 +775,18 @@ describe("renderModelSetup", () => {
     expect(container.textContent).toContain("anthropic/claude-opus-4-8");
     expect(container.textContent).not.toContain("openai/gpt-5");
   });
+
+  it("describes a check with no reply without claiming an invalid response", () => {
+    const error = "The model started but did not send a reply. Try again or pick another option.";
+    const container = mount({
+      ...firstRunProps(),
+      page: { phase: "ready", result: { ...ready, setupComplete: false } },
+      verify: { phase: "failed", status: "format", error },
+    });
+    const alert = container.querySelector('[role="alert"]')!;
+    expect(alert.querySelector("strong")?.textContent).toBe(
+      "OpenClaw couldn’t complete the model check.",
+    );
+    expect(text(alert)).toContain(error);
+  });
 });

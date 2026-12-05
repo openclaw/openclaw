@@ -107,7 +107,7 @@ const enModelSetup = {
       rateLimit: "Rate limited",
       billing: "Billing problem",
       timeout: "Timed out",
-      format: "Invalid response",
+      format: "OpenClaw couldn’t complete the model check",
       unavailable: "Unavailable",
       unknown: "Couldn’t check model",
     },
