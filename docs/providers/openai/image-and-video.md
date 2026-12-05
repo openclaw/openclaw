@@ -153,6 +153,9 @@ That Responses request runs on `gpt-6-astra`. If your ChatGPT plan rejects that
 model, OpenClaw tries the OpenAI chat models in `agents.defaults.model` (primary,
 then fallbacks). A known ChatGPT model such as `gpt-6-luna` does not need the
 `openai/` prefix. Configured aliases for OpenAI models also work.
+If a chat model includes an account suffix, such as `gpt-6-luna@openai:work`,
+the image retry uses the model name and stays on the account that started the
+image request.
 Configure `models.providers.openai` explicitly with an API key, custom base
 URL, or Azure endpoint when you want the direct OpenAI Images API route
 instead. If that custom image endpoint is on a trusted LAN/private address,

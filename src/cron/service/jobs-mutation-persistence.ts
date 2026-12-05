@@ -121,6 +121,7 @@ export async function persistUpdatedJob(params: {
           resolveCronJobConfigRevision({
             ...nextJob,
             schedule: previousJob.schedule,
+            displayName: previousJob.displayName,
             operatorSource: previousJob.operatorSource,
           }) === previousRevision;
         noteActiveCronJobScheduleMutation(
