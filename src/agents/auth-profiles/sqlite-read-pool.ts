@@ -14,6 +14,7 @@ import {
 import { isPathInside } from "../../infra/path-guards.js";
 import { registerProcessExitCleanup } from "../../infra/process-exit-cleanup.js";
 import type { SqliteAuthSchema } from "../../infra/sqlite-readonly-auth-schema.js";
+import { retainSnapshotTempDirectory } from "../../infra/sqlite-readonly-location-cleanup.js";
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
@@ -32,6 +33,7 @@ type AuthProfileReadHandle = {
   identity: string | undefined;
   ready: boolean;
   schemaVersion?: number;
+  releaseSnapshot?: () => void;
   idleTimer?: ReturnType<typeof setTimeout>;
 };
 const authProfileReadDatabases = new Map<string, AuthProfileReadHandle>();
@@ -54,6 +56,8 @@ export function closeAuthProfileReadDatabase(databasePath: string): void {
   if (entry.db.isOpen) {
     entry.db.close();
   }
+  entry.releaseSnapshot?.();
+  entry.releaseSnapshot = undefined;
   clearTimeout(entry.idleTimer);
   entry.idleTimer = undefined;
   // Failed closes remain owned so scoped disposal can retain the root and retry.
@@ -127,6 +131,7 @@ export function acquireAuthProfileReadDatabase(
   openReadOnlyDatabase: AuthProfileReadDatabaseOpener,
   schema?: SqliteAuthSchema,
   expectedIdentity?: string,
+  snapshotRoot?: string,
 ): { status: "missing" } | { status: "unreadable" } | { status: "readable"; db: DatabaseSync } {
   const resolvedPath = path.resolve(pathname);
   if (isDeletedAgentDatabasePath(resolvedPath)) {
@@ -152,6 +157,9 @@ export function acquireAuthProfileReadDatabase(
         return { status: "unreadable" };
       }
     }
+    if (snapshotRoot && !cached.releaseSnapshot) {
+      cached.releaseSnapshot = retainSnapshotTempDirectory(snapshotRoot);
+    }
     authProfileReadDatabases.delete(resolvedPath);
     authProfileReadDatabases.set(resolvedPath, cached);
     armReadHandleIdleClose(resolvedPath, cached);
@@ -167,16 +175,25 @@ export function acquireAuthProfileReadDatabase(
       closeAuthProfileReadDatabase(pendingPath);
     }
   }
+  // Inspection owns its separate image; pooled readers pin the caller's snapshot.
+  const releaseSnapshot =
+    !inspection && snapshotRoot ? retainSnapshotTempDirectory(snapshotRoot) : undefined;
   let db: DatabaseSync;
   try {
     db = openReadOnlyDatabase(resolvedPath, {
       timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
     });
   } catch {
+    releaseSnapshot?.();
     return isMissingDatabasePath(resolvedPath) ? { status: "missing" } : { status: "unreadable" };
   }
   // The worker validates identity before transferring rows; native open also binds its own file.
-  const candidate: AuthProfileReadHandle = { db, identity: expectedIdentity, ready: false };
+  const candidate: AuthProfileReadHandle = {
+    db,
+    identity: expectedIdentity,
+    ready: false,
+    releaseSnapshot,
+  };
   if (!inspection) {
     authProfileReadDatabases.set(resolvedPath, candidate);
     unregisterReadHandleExitClose ??= registerProcessExitCleanup(closeAuthProfileReadPool);

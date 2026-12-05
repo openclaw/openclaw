@@ -38,9 +38,10 @@ export async function bootstrapGatewayRun(params: {
   if (!shouldBootstrap) {
     return;
   }
+  let systemdStoresPrepared = false;
   if (process.platform === "linux" && process.env.OPENCLAW_SERVICE_KIND === "gateway") {
     const { prepareSystemdGatewayActivation } = await import("./systemd-activation.js");
-    await startupTrace.measure("gateway-systemd-activation", () =>
+    systemdStoresPrepared = await startupTrace.measure("gateway-systemd-activation", () =>
       prepareSystemdGatewayActivation({
         runtime,
         beforeStatePreparation: () => beforeStatePreparation?.() ?? Promise.resolve(true),
@@ -58,7 +59,13 @@ export async function bootstrapGatewayRun(params: {
     });
     const { reloadTrustedGatewayRunEnvironment } = await import("./pre-bootstrap.js");
     await startupTrace.measure("gateway-run-reload-environment", () =>
-      reloadTrustedGatewayRunEnvironment({ runtime }),
+      reloadTrustedGatewayRunEnvironment({
+        runtime,
+        systemdStoresPrepared:
+          systemdStoresPrepared &&
+          !startupPolicy.skipConfigGuard &&
+          !startupPolicy.validateConfigOnly,
+      }),
     );
   });
 }

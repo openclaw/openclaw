@@ -12,6 +12,11 @@ import {
   loadAuthProfileStoreWithoutExternalProfilesAsync,
 } from "../../agents/auth-profiles/store-runtime.js";
 import { prepareCliDatabaseEngine } from "../../cli/database-engine-selection.js";
+import {
+  prepareGatewayRunBootstrap,
+  reloadTrustedGatewayRunEnvironment,
+  selectGatewayRunEnvironment,
+} from "../../cli/gateway-cli/pre-bootstrap.js";
 import { registerModelsCli } from "../../cli/models-cli.js";
 import { ensureConfigReady } from "../../cli/program/config-guard.js";
 import { agentsDeleteCommand } from "../../commands/agents.commands.delete.js";
@@ -40,6 +45,7 @@ import {
   withPluginCache,
 } from "../../plugins/plugin-cache.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
+import { recordAgentDatabaseAdmissions } from "../../state/agent-database-admission.js";
 import {
   withArtifactPreservingStateReads,
   withExistingOpenClawStateDatabaseArtifactPreservingReadOnly,
@@ -136,6 +142,92 @@ describe.skipIf(!connection)("offline CLI on PostgreSQL", () => {
     });
   });
 
+  it("cleans stale managed environment only after PostgreSQL auth stores are prepared", async () => {
+    await withDatabase("managed_env", async (_client, prefix) => {
+      const referenced = "OPENCLAW_TEST_PROFILE_REF";
+      const stale = "OPENCLAW_TEST_STALE_MANAGED";
+      const configReplacement = "OPENCLAW_TEST_CONFIG_REPLACEMENT";
+      await withOpenClawTestState(
+        {
+          label: "postgres-managed-env",
+          env: {
+            INVOCATION_ID: "postgres-managed-env",
+            OPENCLAW_SERVICE_MANAGED_ENV_KEYS: [referenced, stale, configReplacement].join(","),
+            [referenced]: "profile-value",
+            [stale]: "stale-value",
+            [configReplacement]: "stale-value",
+          },
+        },
+        async (state) => {
+          const database = {
+            engine: "sqlite" as const,
+            families: { agent: { engine: "postgres" as const } },
+            postgres: { connection: connection!, schemaPrefix: prefix },
+          };
+          installDatabaseProcessRole("cli-oneshot");
+          installDatabaseEngineSelection({
+            effectiveEngines: resolveDatabaseFamilyEngines({ database }),
+            postgres: database.postgres,
+          });
+          await state.writeConfig({
+            database,
+            gateway: { mode: "local" },
+            plugins: { enabled: false },
+            env: { vars: { [configReplacement]: "configured-value" } },
+          });
+          await state.writeAuthProfiles({
+            version: 1,
+            profiles: {
+              "fixture:env": {
+                type: "api_key",
+                provider: "fixture",
+                keyRef: { source: "env", provider: "default", id: referenced },
+              },
+            },
+          });
+
+          const params = { opts: {}, runtime: defaultRuntime };
+          expect(await selectGatewayRunEnvironment(params)).toBe(true);
+          expect(await prepareGatewayRunBootstrap(params)).toBe(true);
+          expect(await reloadTrustedGatewayRunEnvironment({ runtime: defaultRuntime })).toBe(true);
+          expect(process.env[stale]).toBe("stale-value");
+          const reloadPrepared = () =>
+            reloadTrustedGatewayRunEnvironment({
+              runtime: defaultRuntime,
+              systemdStoresPrepared: true,
+            });
+          expect(await reloadPrepared()).toBe(true);
+          expect(process.env[stale]).toBe("stale-value");
+
+          recordAgentDatabaseAdmissions([], { source: "diagnostic" });
+          expect(await reloadPrepared()).toBe(true);
+          expect(process.env[stale]).toBe("stale-value");
+
+          recordAgentDatabaseAdmissions(
+            [
+              {
+                agentId: "optional",
+                paths: [],
+                code: "agent-database-inspection-pending",
+                reason: "Synthetic optional agent inspection pending",
+                repairHint: "Wait for the startup owner",
+              },
+            ],
+            { source: "startup" },
+          );
+          expect(await reloadPrepared()).toBe(true);
+          expect(process.env[stale]).toBe("stale-value");
+
+          recordAgentDatabaseAdmissions([], { source: "startup" });
+          expect(await reloadPrepared()).toBe(true);
+          expect(process.env[referenced]).toBe("profile-value");
+          expect(process.env[stale]).toBeUndefined();
+          expect(process.env[configReplacement]).toBe("configured-value");
+        },
+      );
+    });
+  });
+
   it("selects PostgreSQL before auth, persists a key, and leaves Gateway admission usable", async () => {
     await withDatabase("cli", async (client, prefix) => {
       await withOpenClawTestState(
@@ -163,7 +255,8 @@ describe.skipIf(!connection)("offline CLI on PostgreSQL", () => {
             plugins: { enabled: false },
             meta: { migrations: { webhookListeners: true } },
           });
-          vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+          const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+          const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => undefined);
           const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
           vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
             throw new ExitError(code);
@@ -205,7 +298,27 @@ describe.skipIf(!connection)("offline CLI on PostgreSQL", () => {
               }
             };
             await readCold(() => run("list", "--agent", "main", "--json"));
+            expect(json).toHaveBeenLastCalledWith(
+              expect.objectContaining({
+                agentId: "main",
+                profiles: [expect.objectContaining({ id: "openai:offline", provider: "openai" })],
+              }),
+              2,
+            );
+            log.mockClear();
+            await readCold(() => run("list", "--agent", "main"));
+            expect(log).toHaveBeenCalledWith(expect.stringContaining("openai:offline"));
             await run("order", "set", "--provider", "openai", "--agent", "main", "openai:offline");
+            await readCold(() =>
+              run("order", "get", "--provider", "openai", "--agent", "main", "--json"),
+            );
+            expect(json).toHaveBeenLastCalledWith(
+              expect.objectContaining({ agentId: "main", order: ["openai:offline"] }),
+              2,
+            );
+            log.mockClear();
+            await readCold(() => run("order", "get", "--provider", "openai", "--agent", "main"));
+            expect(log).toHaveBeenCalledWith("Auth profile order override: openai:offline");
             await mkdir(state.agentDir("reader"), { recursive: true });
             await saveModelProviderApiKey({
               provider: "openai",
