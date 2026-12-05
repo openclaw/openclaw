@@ -1,12 +1,24 @@
-import { createMemo, createSignal, lazy, Loading, Show } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  Errored,
+  lazy,
+  Loading,
+  Show,
+  type ComponentProps,
+} from "solid-js";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
+import { SettingsLoadingSkeleton } from "../../components/solid/settings-ui.tsx";
+import { formatUiExternalText } from "../../lib/format-error.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { findPreparedModelCandidate } from "../model-setup/prepare-options.ts";
 import { modelCatalogRef } from "./data.ts";
 import { buildLoginProviders } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
+import { LocalCatalog, ProviderCatalog } from "./provider-catalog.tsx";
 import type { ModelProvidersRouteData } from "./route.ts";
 import {
   ModelProviders,
@@ -17,6 +29,10 @@ import {
 const FirstRunModelSetup = lazy(() => import("../model-setup/model-setup-page.tsx"), {
   export: "FirstRunModelSetup",
 });
+const ModelSetup = lazy(() => import("../model-setup/model-setup-page.tsx"), {
+  export: "ModelSetupPage",
+});
+const settingsSetupRoute = { firstRun: false } as const;
 
 export function ModelProvidersContent(props: {
   controller: ModelProvidersOwner;
@@ -47,10 +63,97 @@ export function ModelProvidersContent(props: {
       props.controller.retryCatalog,
       catalogDiscovering,
     );
-  const Discovery = () => props.controller.discovery.render(discoveryData);
   const installedAgents = <InstalledAgents />;
   // First-run setup owns local discovery, so its activations keep their recovery receipt.
   const [firstRunDiscovery, setFirstRunDiscovery] = createSignal(false);
+  const [advancedOpen, setAdvancedOpen] = createSignal(false);
+  const InlineCatalog = (catalog: ComponentProps<typeof ProviderCatalog>) => (
+    <ProviderCatalog
+      {...catalog}
+      onDiscover={() => setAdvancedOpen(true)}
+      renderLocal={(search) => (
+        <Errored fallback={() => <p role="alert">{t("modelProviders.catalog.localLoadError")}</p>}>
+          <Loading
+            fallback={
+              <div aria-busy="true">
+                <h3>{t("modelProviders.catalog.local")}</h3>
+                <SettingsLoadingSkeleton rows={2} />
+              </div>
+            }
+          >
+            <ModelSetup
+              routeData={settingsSetupRoute}
+              agentLabel={discoveryData().agentLabel}
+              credentialChoices={discoveryData().credentialChoices}
+              discoveryOpen={advancedOpen()}
+              onClose={() => {
+                setAdvancedOpen(false);
+                current().props.onRefresh();
+              }}
+              inlineCatalog={(setup) => {
+                const result = createMemo(() =>
+                  setup.page.phase === "ready" ? setup.page.result : undefined,
+                );
+                const providers = createMemo(() => {
+                  const detection = result();
+                  if (!detection) {
+                    return [];
+                  }
+                  return (detection.prepareOptions ?? [])
+                    .map((option) => ({
+                      id: option.id,
+                      brandId: option.brandId ?? option.id,
+                      label: option.label,
+                      description: formatUiExternalText(option.hint ?? ""),
+                      detected: Boolean(
+                        findPreparedModelCandidate(detection, option.id) ||
+                        detection.unavailableCandidates?.some(
+                          (candidate) => candidate.id === option.id,
+                        ),
+                      ),
+                      actionLabel: option.actionLabel ?? t("modelProviders.catalog.connect"),
+                      onConnect: () => setup.onStartPrepare(option),
+                    }))
+                    .toSorted((a, b) => a.label.localeCompare(b.label));
+                });
+                return (
+                  <Show
+                    when={setup.canAdmin && !setup.gatewayTooOld}
+                    fallback={
+                      <p role="note">
+                        {t(
+                          setup.canAdmin
+                            ? "modelSetup.access.gatewayTooOld"
+                            : "modelSetup.access.adminRequired",
+                        )}
+                      </p>
+                    }
+                  >
+                    <LocalCatalog
+                      query={search.query}
+                      connected={catalog.connected}
+                      onManage={catalog.onManage}
+                      providers={providers()}
+                      scanning={setup.detecting === true || setup.page.phase === "loading"}
+                      disabled={
+                        catalog.disabled ||
+                        !setup.canPrepare ||
+                        setup.actionsDisabled ||
+                        setup.activationUnresolved === true
+                      }
+                      scanDisabled={setup.actionsDisabled}
+                      failed={setup.page.phase === "detect-error"}
+                      scan={setup.onDetect}
+                    />
+                  </Show>
+                );
+              }}
+            />
+          </Loading>
+        </Errored>
+      )}
+    />
+  );
   // First-run state: an unresolved activation may still commit, so no catalog attempt may
   // replace it; detection finishing after the catalog paints sends its results below.
   const [firstRunState, setFirstRunState] = createSignal({ unresolved: false, detected: false });
@@ -129,6 +232,7 @@ export function ModelProvidersContent(props: {
           catalogReceipt={agentFailuresOnly() ? undefined : current().props.catalogReceipt}
           catalogDiscoveryError={agentFailuresOnly() ? null : current().props.catalogDiscoveryError}
           catalogProviders={catalogProviders()}
+          renderCatalog={props.firstRun ? undefined : InlineCatalog}
           canConnect={(card) => {
             const providers = connectableProviders();
             return (
@@ -149,12 +253,9 @@ export function ModelProvidersContent(props: {
               void login.open(group.authProviders, { select: group.id });
             }
           }}
-          onDiscover={() =>
-            props.firstRun ? setFirstRunDiscovery(true) : current().props.onDiscover()
-          }
+          onDiscover={() => setFirstRunDiscovery(true)}
           discoverDisabled={
             !current().props.canMutate ||
-            props.controller.discovery.busy ||
             firstRunDiscovery() ||
             current().props.loginBusy ||
             current().props.addProviderOpen
@@ -165,7 +266,6 @@ export function ModelProvidersContent(props: {
       login={
         <>
           <Login />
-          <Discovery />
         </>
       }
     />

@@ -1,11 +1,12 @@
 /* @vitest-environment jsdom */
 
-import { flush } from "solid-js";
+import { createComponent, flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n, t } from "../../i18n/index.ts";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { resolveDefaultModelPresentation, type ModelProviderCard } from "./data.ts";
+import { ProviderCatalog } from "./provider-catalog.tsx";
 import { card, mount, openMoreSettings, props, settingsRow, text } from "./view.test-support.tsx";
 
 function expand(container: Element, providerId = "openai"): Element {
@@ -675,12 +676,28 @@ describe("renderModelProviders", () => {
     button(catalog!, "Connect")?.click();
     expect(onCatalogConnect).toHaveBeenCalledWith("openai");
     // Connected: the catalog moves below as "Add a provider" and marks the provider in use.
-    mount(props({ catalogProviders: [openai] }), container);
+    const onManageProvider = vi.fn();
+    mount(props({ catalogProviders: [openai], onManageProvider, onCatalogConnect }), container);
     expect(container.querySelector(".model-providers__defaults")).not.toBeNull();
     const later = container.querySelector("[data-models-catalog]");
     expect(text(later)).toContain(t("modelProviders.catalog.title"));
     const openaiRow = later?.querySelector('[data-models-catalog-provider="openai"] p');
     expect(text(openaiRow ?? null)).toContain("Connected");
+    button(later!, "Connect")?.click();
+    expect(onCatalogConnect).toHaveBeenCalledTimes(2);
+    expect(onManageProvider).not.toHaveBeenCalled();
+    const settings = mount(
+      props({
+        catalogProviders: [openai],
+        onManageProvider,
+        onCatalogConnect,
+        renderCatalog: (catalog) =>
+          createComponent(ProviderCatalog, { ...catalog, renderLocal: () => undefined }),
+      }),
+    );
+    button(settings.querySelector("[data-models-catalog]")!, "Manage")?.click();
+    expect(onManageProvider).toHaveBeenCalledWith("openai");
+    expect(onCatalogConnect).toHaveBeenCalledTimes(2);
   });
 
   it.each([true])(
