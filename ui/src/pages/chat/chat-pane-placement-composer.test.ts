@@ -121,10 +121,15 @@ it.each([
   expect(state === "failed" ? onReclaim : onRecover).toHaveBeenCalledOnce();
 });
 
-it("requires recovery authority even when a failed worker retains its profile", () => {
+it("explains a pre-start placement failure without offering recovery", () => {
   const row = placementSession("failed", undefined, { profileId: "coding" });
 
-  expect(presentation(row).blocksSend).toBe(true);
+  expect(presentation(row)).toMatchObject({
+    state: { kind: "failed" },
+    blocksSend: true,
+    disabledBanner: undefined,
+    failedUnavailableMessage: "This session can’t accept messages.",
+  });
 });
 
 it("projects local restart work ahead of the stale failed placement", () => {
