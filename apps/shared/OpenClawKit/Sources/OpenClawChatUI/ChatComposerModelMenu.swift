@@ -200,7 +200,7 @@ struct ChatComposerModelMenu: View {
     private var levelLabel: String? {
         guard self.viewModel.showsThinkingPicker, !self.viewModel.isWaitingForComposerModelName else { return nil }
         let current = self.currentLevelID
-        return self.viewModel.thinkingLevelOptions.first { $0.id == current }?.compactLabel
+        return self.viewModel.thinkingLevelOptions.first { $0.id == current }?.displayLabel
     }
 
     private var markAsset: String? {
@@ -228,15 +228,15 @@ struct ChatComposerModelMenu: View {
     }
 }
 
-/// The model control's label: the provider's mark, the name, the muted effort level and speed bolt, and a
-/// chevron. The shield's 44 pt target already leaves visible space before it. Only the name truncates.
+/// The model control's label: the provider's mark, the name, and the muted effort level and speed bolt. The
+/// shield's 44 pt target already leaves visible space before it. Only the name truncates.
 private struct ChatComposerModelChipLabel: View {
     let name: String
     /// The provider's ProviderIcon-* asset; a provider without a shipped mark shows only the name.
     let markAsset: String?
     let level: String?
     let speedBolt: ChatSpeedBolt?
-    /// Leaves room for an identifiable prefix, the ellipsis and the chevron at the default text size.
+    /// Leaves room for an identifiable prefix and the ellipsis at the default text size.
     @ScaledMetric(relativeTo: .callout) private var minimumWidth: CGFloat = 64
     /// One point under the name's size, like the Control UI's trigger mark beside its label.
     @ScaledMetric(relativeTo: .callout) private var markSize: CGFloat = 14
@@ -245,49 +245,42 @@ private struct ChatComposerModelChipLabel: View {
     @ScaledMetric(relativeTo: .callout) private var boltSize: CGFloat = 11
 
     var body: some View {
-        HStack(spacing: 3) {
-            HStack(spacing: 0) {
-                if let markAsset {
-                    // Ink like the name: the chat composer keeps brand color out of its chrome.
-                    Image(markAsset)
-                        .renderingMode(.template)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: self.markSize, height: self.markSize)
-                        .padding(.trailing, self.markGap)
-                        .accessibilityHidden(true)
-                }
-                // One point under the other composer labels, so the name sits back next to the draft.
-                Text(self.name)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if self.level != nil || self.speedBolt != nil {
-                    HStack(spacing: 2) {
-                        if let level {
-                            Text(verbatim: level)
-                        }
-                        if let speedBolt {
-                            speedBolt.image
-                                .renderingMode(.template)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: self.boltSize, height: self.boltSize)
-                        }
-                    }
-                    .foregroundStyle(CleanChatComposerMetrics.footerMutedInk)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.leading, self.levelGap)
+        HStack(spacing: 0) {
+            if let markAsset {
+                // Ink like the name: the chat composer keeps brand color out of its chrome.
+                Image(markAsset)
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: self.markSize, height: self.markSize)
+                    .padding(.trailing, self.markGap)
                     .accessibilityHidden(true)
-                }
             }
-            .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .callout))
-            Image(systemName: "chevron.down")
-                .font(OpenClawChatTypography.composerChevronGlyph)
-                .opacity(0.8)
+            // One point under the other composer labels, so the name sits back next to the draft.
+            Text(self.name)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if self.level != nil || self.speedBolt != nil {
+                HStack(spacing: 2) {
+                    if let level {
+                        Text(verbatim: level)
+                    }
+                    if let speedBolt {
+                        speedBolt.image
+                            .renderingMode(.template)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: self.boltSize, height: self.boltSize)
+                    }
+                }
+                .foregroundStyle(CleanChatComposerMetrics.footerMutedInk)
+                .lineLimit(1)
                 .fixedSize()
+                .padding(.leading, self.levelGap)
                 .accessibilityHidden(true)
+            }
         }
+        .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .callout))
         .foregroundStyle(CleanChatComposerMetrics.footerInk)
         .padding(.trailing, 1)
         .frame(
