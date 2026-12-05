@@ -1,6 +1,7 @@
 /**
  * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/attempt-history-replay-measure.ts
- *   --api openai-responses [--baseline-dir <git-show tree>] [--wire | --allocation]
+ *   --api openai-responses [--baseline-dir <git-show tree> [--baseline-owner <path>]]
+ *   [--rotate-freeze-memo] [--wire [--wire-dir <dir>] | --allocation]
  * Five interleaved A1/A2/B rounds. The timed path starts with hydrated rows and
  * stops before provider serialization. --wire runs the real request builders without I/O.
  * Pass --fixture-db <disposable synthetic clone> --workspace <synthetic workspace>
@@ -8,27 +9,30 @@
  */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { Session } from "node:inspector/promises";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg, tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type { Context, Model } from "../../packages/llm-core/src/types.js";
 import type { AgentMessage, StreamFn } from "../../src/agents/runtime/index.js";
 import type { TranscriptPolicy } from "../../src/agents/transcript-policy.types.js";
-import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
 const { values } = parseArgs({
   options: {
     api: { type: "string", default: "openai-responses" },
     "baseline-dir": { type: "string" },
+    "baseline-owner": { type: "string", multiple: true },
     attempts: { type: "string", default: "32" },
     "fixture-db": { type: "string" },
     workspace: { type: "string" },
     seed: { type: "boolean", default: false },
     allocation: { type: "boolean", default: false },
+    "rotate-freeze-memo": { type: "boolean", default: false },
     wire: { type: "boolean", default: false },
+    "wire-dir": { type: "string" },
   },
 });
 assert(globalThis.gc, "--expose-gc required");
@@ -39,15 +43,17 @@ process.on("exit", () => rmSync(stateDir, { recursive: true, force: true }));
 const attempts = Number(values.attempts);
 assert(Number.isSafeInteger(attempts) && attempts > 0);
 const runner = "src/agents/embedded-agent-runner";
-const replaced = [
-  "src/agents/session-transcript-repair.ts",
-  `${runner}/replay-history-sanitization.ts`,
-  `${runner}/tool-result-projection-key.ts`,
-  `${runner}/tool-result-truncation.ts`,
-  `${runner}/run/attempt-history.ts`,
-  `${runner}/run/attempt-llm-boundary.ts`,
-  `${runner}/run/attempt-tool-call-replay-sanitization.ts`,
-].map((file) =>
+const replaced = (
+  values["baseline-owner"] ?? [
+    "src/agents/session-transcript-repair.ts",
+    `${runner}/replay-history-sanitization.ts`,
+    `${runner}/tool-result-projection-key.ts`,
+    `${runner}/tool-result-truncation.ts`,
+    `${runner}/run/attempt-history.ts`,
+    `${runner}/run/attempt-llm-boundary.ts`,
+    `${runner}/run/attempt-tool-call-replay-sanitization.ts`,
+  ]
+).map((file) =>
   registerPerfOwnerReplacement(
     new URL(`../../${file}`, import.meta.url).href,
     values["baseline-dir"] ? path.join(values["baseline-dir"], file) : undefined,
@@ -74,6 +80,7 @@ const { makeProviderModelFixture } =
 const { freezeTranscriptSnapshot } =
   await import("../../src/config/sessions/transcript-snapshot.js");
 const { createStageTimingTracker } = await import("../../src/shared/stage-timing.js");
+const { freezeTrustedJsonSnapshot } = await import("../../src/shared/immutable-data.js");
 const { buildAnthropicRequest } =
   await import("../../packages/ai/src/transports/anthropic-messages.js");
 const { buildOpenAIResponsesParams } =
@@ -407,9 +414,32 @@ async function request(context: Context) {
   );
 }
 
+function sampledAllocation(
+  node: HeapProfiler.SamplingHeapProfileNode,
+  withinHistory = false,
+): { total: number; history: number } {
+  if (node.callFrame.functionName === "rotateFreezeMemo") {
+    return { total: 0, history: 0 };
+  }
+  const history = withinHistory || node.callFrame.functionName === "prepareEmbeddedAttemptHistory";
+  return node.children.reduce(
+    (sum, child) => {
+      const sampled = sampledAllocation(child, history);
+      sum.total += sampled.total;
+      sum.history += sampled.history;
+      return sum;
+    },
+    { total: node.selfSize, history: history ? node.selfSize : 0 },
+  );
+}
+
 if (values.seed) {
   await loadFixture();
 } else if (values.wire) {
+  const wireDir = values["wire-dir"];
+  if (wireDir) {
+    mkdirSync(wireDir, { recursive: true });
+  }
   for (const variant of [
     "canonical",
     "orphan",
@@ -427,6 +457,9 @@ if (values.seed) {
     }
     assert.equal(bodies[0], bodies[1]);
     assert.equal(bodies[1], bodies[2]);
+    if (wireDir) {
+      writeFileSync(path.join(wireDir, `${api}-${variant}.json`), bodies[0]!);
+    }
     console.log(
       JSON.stringify({
         api,
@@ -448,6 +481,14 @@ if (values.seed) {
   for (const sample of Object.values(pipeline.samples)) {
     sample.length = 0;
   }
+  // Two unrelated graphs each exceed the generic memo's limit. Alternate them
+  // so the retained admission after each rotation cannot satisfy the next one.
+  const churn = values["rotate-freeze-memo"]
+    ? Array.from({ length: 2 }, () => Array.from({ length: 300_000 }, () => ({})))
+    : [];
+  function rotateFreezeMemo(i: number) {
+    freezeTrustedJsonSnapshot(churn[i % churn.length]);
+  }
   globalThis.gc();
   const inspector = new Session();
   if (values.allocation) {
@@ -456,12 +497,15 @@ if (values.seed) {
   const times = [];
   let result = first;
   for (let i = 0; i < attempts; i++) {
+    if (churn.length) {
+      rotateFreezeMemo(i);
+    }
     const started = performance.now();
     result = await pipeline.run();
     times.push(performance.now() - started);
   }
-  const allocationBytes = values.allocation
-    ? sumSampledHeapBytes((await inspector.post("HeapProfiler.stopSampling")).profile.head)
+  const allocation = values.allocation
+    ? sampledAllocation((await inspector.post("HeapProfiler.stopSampling")).profile.head)
     : undefined;
   if (values.allocation) {
     inspector.disconnect();
@@ -477,7 +521,8 @@ if (values.seed) {
       firstCpuMs,
       times,
       cpuMs: pipeline.samples,
-      allocationBytes,
+      allocationBytes: allocation?.total,
+      historyAllocationBytes: allocation?.history,
     }),
   );
 }

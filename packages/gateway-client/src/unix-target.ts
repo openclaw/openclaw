@@ -1,4 +1,4 @@
-import { connect } from "node:net";
+import { Agent } from "node:http";
 import path from "node:path";
 
 export function formatUnixGatewayUrl(socketPath: string, requestPath = "/"): string {
@@ -16,8 +16,9 @@ export function formatUnixGatewayUrl(socketPath: string, requestPath = "/"): str
 }
 
 export function unixWebSocketOptions(socketPath: string) {
-  // ws URL-encodes spaces in its default Unix dialer. The filesystem path is already literal.
-  return { createConnection: () => connect(socketPath), followRedirects: false };
+  // Managed proxies replace custom dialers but preserve an agent's literal IPC destination.
+  const options = { socketPath, keepAlive: false };
+  return { agent: new Agent(options), followRedirects: false };
 }
 
 /** Local, filesystem-authorized WebSocket transport. Never a TCP fallback. */

@@ -218,7 +218,7 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
   if (requesterId) {
     // Same copied transcript, but message policy invalidated its native checkpoint.
     const fresh = (
-      reason: "message-policy" | "auth-unknown" = "message-policy",
+      reason: "message-policy" | "auth-unknown" | "cwd" = "message-policy",
       child = target,
       opener = requesterId,
     ) =>
@@ -262,9 +262,12 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     );
     expect((await fresh()).forkImages).toBeUndefined();
     const steerPng = createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 });
-    const saved = await saveMediaBuffer(steerPng, "image/png");
     const run = context.params.admittedRunContext.operationalRunInstance;
     for (const steerTargetRunId of [run.runId, "another-run"]) {
+      const saved = await saveMediaBuffer(
+        steerTargetRunId === run.runId ? steerPng : png,
+        "image/png",
+      );
       const message = {
         ...makeUserMessage("Look at this screenshot", Date.now()),
         __openclaw: {
@@ -285,16 +288,14 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     assert(nested.status === "created");
     const leaf = { ...target, sessionKey: leafKey, sessionId: nested.transcript.sessionId };
     await upsertSessionEntryCore(leaf, { sessionId: leaf.sessionId, updatedAt: 1 });
+    const requesterTarget = {
+      canonicalKey: leafKey,
+      agentId: leaf.agentId,
+      readSource: { agentId: leaf.agentId, path: leaf.storePath },
+    };
+    const requester = { userEntryId: taskId, run };
     execute.mockImplementation(async function* () {
-      rememberCliForkRequester(
-        {
-          ...leaf,
-          canonicalKey: leafKey,
-          readSource: { agentId: leaf.agentId, path: leaf.storePath },
-        },
-        leaf,
-        { userEntryId: taskId, run },
-      );
+      rememberCliForkRequester(requesterTarget, leaf, requester);
       yield SUCCESS_RESULT;
     });
     const steered = { type: "image", mimeType: "image/png", data: steerPng.toString("base64") };
@@ -306,6 +307,13 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
       ...opening.forkImages,
       steered,
     ]);
+    // A resumed parent has a checkpoint but no fresh opening images to pass on.
+    rememberCliForkRequester(
+      requesterTarget,
+      { ...leaf, cliSessionBindings: { "claude-cli": binding } },
+      requester,
+    );
+    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([steered]);
   }
   expect(quoted.match(/old stopped reply/gu) ?? []).toHaveLength(
     checkpoint === "compaction summary" ? 1 : 0,

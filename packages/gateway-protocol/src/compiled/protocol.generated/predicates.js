@@ -890,7 +890,7 @@ var External = [
     /(^page$|^title$|^sessionKey$|^sessionId$|^agentId$|^workspace$|^file$|^selection$|^detail$)/u,
     /^[\s\S]*$/u,
     /(^kind$|^version$|^issuedAtMs$)/u,
-    /(^type$|^mimeType$|^fileName$|^origin$|^content$|^sizeBytes$|^durationMs$|^width$|^height$)/u,
+    /(^type$|^mimeType$|^fileName$|^origin$|^videoUploadId$|^content$|^sizeBytes$|^durationMs$|^width$|^height$)/u,
     /^.*$/u,
     /(^mcpServers$|^mcpToolsDeny$|^skills$|^webSearch$)/u,
     /^.*$/u,
@@ -1837,7 +1837,7 @@ var External = [
     /(^source$|^name$)/u,
     /(^name$|^description$|^location$)/u,
     /(^id$|^execution$|^replay$|^plugin$|^timeout$|^definition$)/u,
-    /(^pluginId$|^optional$|^replaySafe$|^sideEffecting$|^mcp$)/u,
+    /(^pluginId$|^optional$|^alwaysLoadedRank$|^replaySafe$|^sideEffecting$|^mcp$)/u,
     /(^serverName$|^safeServerName$|^toolName$|^operation$|^node$)/u,
     /(^id$|^displayName$)/u,
     /(^minimumMs$|^argument$|^defaultSeconds$|^paddingMs$)/u,
@@ -6592,6 +6592,9 @@ var External = [
     (value.mimeType === void 0 || !("mimeType" in value) || check_277(value.mimeType)) &&
     (value.fileName === void 0 || !("fileName" in value) || check_277(value.fileName)) &&
     (value.origin === void 0 || !("origin" in value) || check_895(value.origin)) &&
+    (value.videoUploadId === void 0 ||
+      !("videoUploadId" in value) ||
+      check_333(value.videoUploadId)) &&
     (value.content === void 0 || !("content" in value) || check_328(value.content)) &&
     (value.sizeBytes === void 0 || !("sizeBytes" in value) || check_278(value.sizeBytes)) &&
     (value.durationMs === void 0 || !("durationMs" in value) || check_278(value.durationMs)) &&
@@ -23126,6 +23129,9 @@ var External = [
     ) &&
     check_302(value.pluginId) &&
     check_99(value.optional) &&
+    (value.alwaysLoadedRank === void 0 ||
+      !("alwaysLoadedRank" in value) ||
+      check_1394(value.alwaysLoadedRank)) &&
     (value.replaySafe === void 0 || !("replaySafe" in value) || check_64(value.replaySafe)) &&
     (value.sideEffecting === void 0 ||
       !("sideEffecting" in value) ||

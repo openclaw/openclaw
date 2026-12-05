@@ -11,6 +11,7 @@ import {
 } from "../gateway/call.js";
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { GatewaySecretRefUnavailableError } from "../gateway/credentials.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logWarn } from "../logger.js";
 import {
@@ -43,12 +44,27 @@ export type SessionVisibilityDecisionRow = {
   parentSessionKey?: string;
   /** Canonical Gateway relationship projection; raw display lineage is not a fallback when present. */
   childOwnerSessionKeys?: readonly string[];
+  /** Gateway sharing decision that the authenticated requester created this row. */
+  requesterCreated?: boolean;
+  /** Audience facts of the row, as read by `isPrivateSessionAudience`. */
+  visibility?: string;
+  chatType?: string;
+};
+/**
+ * Sandbox reads of the authenticated requester's own sessions. Set only when the sandbox
+ * clamps visibility to the spawn tree; `visibility` is the configured, unclamped mode.
+ */
+export type SessionCreatorReads = {
+  visibility: SessionVisibilityDecisionMode;
+  /** Only the requester reads the current session, so its transcript may hold their sessions. */
+  privateAudience: boolean;
 };
 export type SessionVisibilityDenialReason =
   | "agent_to_agent_disabled"
   | "agent_to_agent_not_allowed"
   | "agent_to_agent_send_not_allowed"
   | "cross_agent_visibility_restricted"
+  | "creator_read_shared_audience"
   | "incognito_session"
   | "invocation_agent_scope_restricted"
   | "session_ownership_lookup_failed_credentials"
@@ -81,6 +97,7 @@ type SessionVisibilityDecisionParams = {
   watch?: boolean;
   visibility: SessionVisibilityDecisionMode;
   a2aPolicy: SessionVisibilityDecisionPolicy;
+  creatorReads?: SessionCreatorReads;
 };
 
 function denied(
@@ -107,6 +124,16 @@ export function resolveIncognitoSessionAccessDecision(
     : undefined;
 }
 
+/** Draft sessions outside group and channel chats have no reader but their creator. */
+export function isPrivateSessionAudience(session: {
+  visibility?: string;
+  chatType?: string;
+}): boolean {
+  return (
+    session.visibility === "draft" && session.chatType !== "group" && session.chatType !== "channel"
+  );
+}
+
 function rowOwnedByRequester(
   row: SessionVisibilityDecisionRow,
   requesterSessionKey: string,
@@ -123,6 +150,40 @@ function rowOwnedByRequester(
 
 /** Core-private policy owner; public SDK wrappers only render this decision. */
 export function createSessionVisibilityDecisionChecker(params: SessionVisibilityDecisionParams): {
+  check: (row: SessionVisibilityDecisionRow) => SessionVisibilityDecision;
+} {
+  const checkRow = createRowCheck(params).check;
+  const creatorReads = params.creatorReads;
+  const checkCreated =
+    creatorReads && params.action !== "send"
+      ? createRowCheck({ ...params, visibility: creatorReads.visibility }).check
+      : undefined;
+  return {
+    check: (row) => {
+      const decision = checkRow(row);
+      // Creator reads admit only a private session the requester created; others may write to a shared one.
+      if (
+        decision.allowed ||
+        !checkCreated ||
+        !row.requesterCreated ||
+        !isPrivateSessionAudience(row)
+      ) {
+        return decision;
+      }
+      // A creator read copies the session into this transcript; every reader here must be the creator.
+      const created = checkCreated(row);
+      return created.allowed && !creatorReads?.privateAudience
+        ? denied(
+            "creator_read_shared_audience",
+            ["sessions.visibility"],
+            ["requesterSessionKey", "targetSessionKey", "requesterCreated"],
+          )
+        : created;
+    },
+  };
+}
+
+function createRowCheck(params: SessionVisibilityDecisionParams): {
   check: (row: SessionVisibilityDecisionRow) => SessionVisibilityDecision;
 } {
   const requesterAgentId =
@@ -257,6 +318,17 @@ function actionPrefix(action: SessionVisibilityDecisionPresentationAction): stri
   return `Session ${action}`;
 }
 
+/** Creator-scoped reads withheld because this transcript has readers besides the creator. */
+export function renderCreatorReadAudienceRefusal(
+  action: SessionVisibilityDecisionPresentationAction,
+  targetSessionKey?: string,
+): string {
+  return operatorRefusalText(
+    "creator-read-shared-audience",
+    targetSessionKey ? `read ${targetSessionKey} here` : `${action} your other sessions here`,
+  );
+}
+
 /** Preserve the established public/tool prose without making prose the policy fact. */
 export function renderSessionVisibilityDenial(
   denial: Extract<SessionVisibilityDecision, { allowed: false }>,
@@ -272,6 +344,8 @@ export function renderSessionVisibilityDenial(
       return `${actionPrefix(params.action)} denied because target agent ownership is unavailable.`;
     case "invocation_agent_scope_restricted":
       return "This run can read only its own agent's sessions.";
+    case "creator_read_shared_audience":
+      return renderCreatorReadAudienceRefusal(params.action, params.targetSessionKey);
     case "cross_agent_visibility_restricted":
       if (params.action === "send") {
         return "Session send visibility is restricted. Configure agents.entries.<id>.tools.agentToAgent.send for explicit send-only destinations, or tools.sessions.visibility=all for shared access. Global agent-to-agent and sandbox limits still apply.";

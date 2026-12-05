@@ -17,6 +17,7 @@ export const chatPaneProperties = {
   compact: { default: false },
   onBackToSubagents: { default: undefined },
   workContext: { default: undefined },
+  workContextAttachment: { default: undefined, attribute: false },
   visuallyPresented: { default: true },
   presented: { default: true },
   active: { default: false },
