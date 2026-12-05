@@ -16,11 +16,9 @@ export {
   resolveAgentConfig,
   resolveAgentDir,
   resolveDefaultAgentId,
-  resolveNativeModelPrimary,
   tryResolveDefaultAgentId,
 } from "../agents/agent-scope.js";
 
-export { resolveConfiguredModelFallbacks } from "../agents/model-selection-resolve.js";
 export { resolveSessionAgentIdStrict, resolveSessionAgentIdsStrict };
 
 /** Preserve the SDK's writable array while core readers share immutable roster facts. */

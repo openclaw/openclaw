@@ -11,7 +11,10 @@ import { splitTrailingAuthProfile } from "openclaw/plugin-sdk/model-ref-parse";
 import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
 import type { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
-import { resolveAgentModelPrimaryValue } from "openclaw/plugin-sdk/provider-onboard";
+import {
+  resolveAgentModelFallbackValues,
+  resolveAgentModelPrimaryValue,
+} from "openclaw/plugin-sdk/provider-onboard";
 import { isPrivateNetworkOptInEnabled } from "openclaw/plugin-sdk/ssrf-policy";
 import { filterStringRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -293,23 +296,19 @@ async function resolveOptionalImageAuth(req: ImageGenerationRequest, apiKeyOnly 
 // working installs keep their route; configured OpenAI models are the recovery order
 // when the account rejects the model that hosts the image_generation tool.
 async function resolveCodexImageRetryModels({
-  cfg,
-  agentId,
+  cfg = {},
+  agent,
 }: ImageGenerationRequest): Promise<string[]> {
-  const [
-    { buildModelAliasIndex, resolveModelRefFromString },
-    { resolveNativeModelPrimary, resolveConfiguredModelFallbacks },
-  ] = await Promise.all([
-    import("openclaw/plugin-sdk/agent-runtime"),
-    import("openclaw/plugin-sdk/agent-scope-runtime"),
-  ]);
-  const selection = { cfg, agentId, defaultProvider: "openai" };
+  const { buildModelAliasIndex, resolveModelRefFromString } =
+    await import("openclaw/plugin-sdk/agent-runtime");
+  const selection = { cfg, agentId: agent?.id, defaultProvider: "openai" };
   const aliasIndex = buildModelAliasIndex(selection);
-  const primary = agentId
-    ? resolveNativeModelPrimary(cfg, agentId)
-    : resolveAgentModelPrimaryValue(cfg.agents?.defaults?.model);
+  const agentModel = agent ?? cfg.agents?.defaults?.model;
   const retryModels = new Set<string>();
-  for (const ref of [primary, ...resolveConfiguredModelFallbacks(selection)]) {
+  for (const ref of [
+    resolveAgentModelPrimaryValue(agentModel),
+    ...resolveAgentModelFallbackValues(agentModel),
+  ]) {
     if (!ref) {
       continue;
     }
