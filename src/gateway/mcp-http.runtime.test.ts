@@ -278,6 +278,21 @@ describe("McpLoopbackToolCache", () => {
     ).toEqual(["memory_search"]);
   });
 
+  it("carries only a grant's allowed tools into automation authority", async () => {
+    const captured: ReadonlySet<string>[] = [];
+    resolveGatewayScopedTools.mockImplementation(() => ({
+      ...scopedToolFixture(["automations", "web_fetch"]),
+      captureFinalCronCreatorTools: (names: ReadonlySet<string>) => captured.push(names),
+    }));
+    const resolved = await cache.resolve({
+      ...scopeParams({ cfg: {}, toolsAllow: ["automations"] }),
+      admittedRunContext: createTestAdmittedRunContext("run-automation-carry"),
+    });
+    // web_fetch stays listed and refused; an automation created here cannot request it.
+    expect(toolNames(resolved)).toEqual(["automations", "web_fetch"]);
+    expect(captured.map((names) => Array.from(names))).toEqual([["automations"]]);
+  });
+
   it.each(["modelHasVision", "pinnedWidgetAuthoring"] as const)(
     "keys cached tools by %s, normalizing only equivalent capabilities",
     async (property) => {

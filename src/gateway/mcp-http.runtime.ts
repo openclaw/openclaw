@@ -393,7 +393,11 @@ async function constructMcpLoopbackTools(
         )
       : [...allowedTools];
   const toolSchema = buildMcpToolSchema(tools);
-  scoped.captureFinalCronCreatorTools?.(new Set(toolSchema.map((tool) => tool.name)));
+  // Automation authority carries only what this grant allows, not every listed definition.
+  const grantedNames = new Set([...allowedTools].map((tool) => tool.name));
+  scoped.captureFinalCronCreatorTools?.(
+    new Set(toolSchema.map((tool) => tool.name).filter((name) => grantedNames.has(name))),
+  );
   const presentedNames = new Set(scoped.tools.map((tool) => tool.name));
   return {
     agentId: scoped.agentId,
