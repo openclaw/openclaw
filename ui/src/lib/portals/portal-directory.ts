@@ -50,7 +50,7 @@ function createPortalDirectory(gateway: ApplicationGateway): PortalDirectory {
   let generation = 0;
   const publish = (next: readonly PortalSummary[]) => {
     portals = next;
-    for (const listener of [...listeners]) {
+    for (const listener of listeners) {
       listener();
     }
   };
