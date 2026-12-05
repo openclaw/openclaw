@@ -68,6 +68,11 @@ export async function approvePendingPairingRequest(params: {
     return formatApprovedPairingReply(await params.pairing.approve(params.requestId));
   } catch (error) {
     if (isGatewayClientRequestError(error) && error.gatewayCode === "INVALID_REQUEST") {
+      if (error.message === "device pairing approval denied") {
+        return {
+          text: "⚠️ Device pairing approval was denied. Ask an administrator to review the pending request.",
+        };
+      }
       return { text: `⚠️ ${error.message}` };
     }
     throw error;

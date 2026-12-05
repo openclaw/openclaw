@@ -633,7 +633,9 @@ describe("device-pair /pair approve", () => {
         gatewayClientScopes: INTERNAL_PAIRING_SCOPES,
         runtimeContext: { devicePairingV1: pairing },
       }),
-    ).resolves.toEqual({ text: "⚠️ device pairing approval denied" });
+    ).resolves.toEqual({
+      text: "⚠️ Device pairing approval was denied. Ask an administrator to review the pending request.",
+    });
     expect(approveDevicePairing).not.toHaveBeenCalled();
   });
 });

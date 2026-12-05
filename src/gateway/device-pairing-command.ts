@@ -4,7 +4,8 @@ import type { PluginCommandDevicePairingV1 } from "../plugins/plugin-command.typ
 import { captureGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
 import { unwrapGatewayMethodDispatchResponse } from "./server-in-process-dispatch.js";
 import type { DeviceSessionAuthz } from "./server-methods/device-management-authz.js";
-import type { GatewayContextResolver, RespondFn } from "./server-methods/types.js";
+import type { ManualDevicePairingDecision } from "./server-methods/devices.js";
+import type { GatewayContextResolver } from "./server-methods/types.js";
 
 /** The host captures admission here; plugins receive operations, never caller-selectable authority. */
 export function createCommandDevicePairing(params: {
@@ -48,24 +49,24 @@ export function createCommandDevicePairing(params: {
     }
     return current;
   };
-  const decide = async <T>(operation: "approve" | "reject", requestId: string): Promise<T> => {
-    const owner = await import("./server-methods/devices.js");
+  const decide = async <T>(
+    operation: "approve" | "reject",
+    requestId: string,
+    run: (params: ManualDevicePairingDecision<T>) => Promise<void>,
+  ): Promise<T> => {
     const gateway = context();
     let result: T | undefined;
-    const respond: RespondFn = (ok, payload, error) => {
-      result = unwrapGatewayMethodDispatchResponse(`device.pair.${operation}`, {
-        ok,
-        payload,
-        error,
-      }) as T;
-    };
-    await owner[
-      operation === "approve" ? "approveManualDevicePairing" : "rejectManualDevicePairing"
-    ]({
+    await run({
       requestId: requestId.trim(),
       authz,
       context: gateway,
-      respond,
+      respond: (ok, payload, error) => {
+        if (!ok) {
+          unwrapGatewayMethodDispatchResponse(`device.pair.${operation}`, { ok, payload, error });
+          return;
+        }
+        result = payload;
+      },
       allowNonOperatorRoles: channelOwner,
       assertCurrent: () => {
         context();
@@ -81,7 +82,13 @@ export function createCommandDevicePairing(params: {
       const { listManualDevicePairing } = await import("./server-methods/devices.js");
       return await listManualDevicePairing(authz, context());
     },
-    approve: (requestId) => decide("approve", requestId),
-    reject: (requestId) => decide("reject", requestId),
+    async approve(requestId) {
+      const { approveManualDevicePairing } = await import("./server-methods/devices.js");
+      return await decide("approve", requestId, approveManualDevicePairing);
+    },
+    async reject(requestId) {
+      const { rejectManualDevicePairing } = await import("./server-methods/devices.js");
+      return await decide("reject", requestId, rejectManualDevicePairing);
+    },
   };
 }

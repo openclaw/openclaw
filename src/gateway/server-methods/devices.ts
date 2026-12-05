@@ -63,7 +63,6 @@ import type {
   GatewayRequestContext,
   GatewayRequestHandler,
   GatewayRequestHandlers,
-  GatewayRequestHandlerOptions,
   RespondFn,
 } from "./types.js";
 import { assertValidParams } from "./validation.js";
@@ -351,7 +350,7 @@ function authorizePairingDecision(
   requestId: string,
   pending: Awaited<ReturnType<typeof getPendingDevicePairing>>,
   authz: DeviceSessionAuthz,
-  { respond, context }: Pick<GatewayRequestHandlerOptions, "respond" | "context">,
+  { respond, context }: Pick<ManualDevicePairingDecision<never>, "respond" | "context">,
   allowNonOperatorRoles = false,
 ): boolean {
   const reason = pending
@@ -420,7 +419,9 @@ function emitDeviceTokenLifecycleSecurityEvent(params: {
   });
 }
 
-type ManualDevicePairingDecision = Pick<GatewayRequestHandlerOptions, "respond" | "context"> & {
+export type ManualDevicePairingDecision<Result> = {
+  context: GatewayRequestContext;
+  respond: (ok: boolean, payload?: Result, error?: Parameters<RespondFn>[2]) => void;
   requestId: string;
   authz: DeviceSessionAuthz;
   /** The existing verified channel-owner flow may manage node roles without delegating admin scopes. */
@@ -461,7 +462,10 @@ export async function approveManualDevicePairing({
   respond,
   allowNonOperatorRoles,
   assertCurrent,
-}: ManualDevicePairingDecision): Promise<void> {
+}: ManualDevicePairingDecision<{
+  requestId: string;
+  device: RedactedPairedDevice;
+}>): Promise<void> {
   if (!authz.isAdminCaller) {
     const pending = await getPendingDevicePairing(requestId);
     if (
@@ -556,7 +560,10 @@ export async function rejectManualDevicePairing({
   context,
   respond,
   assertCurrent,
-}: ManualDevicePairingDecision): Promise<void> {
+}: ManualDevicePairingDecision<{
+  requestId: string;
+  deviceId: string;
+}>): Promise<void> {
   if (authz.callerDeviceId && !authz.isAdminCaller) {
     const pending = await getPendingDevicePairing(requestId);
     if (!authorizePairingDecision("reject", requestId, pending, authz, { respond, context })) {
