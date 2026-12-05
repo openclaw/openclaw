@@ -1206,6 +1206,7 @@ src/infra/native-error-response.ts
 src/infra/native-module-format.ts
 src/infra/net/configured-local-origin-bypass.ts
 src/infra/net/fetch-guard.ts
+src/infra/net/fetch-policy-dispatcher.ts
 src/infra/net/fetch-request-authority.ts
 src/infra/net/form-data.ts
 src/infra/net/guarded-body-stream.ts
@@ -1735,6 +1736,8 @@ src/plugins/doctor-contract-module.ts
 src/plugins/doctor-contract-preparation.ts
 src/plugins/doctor-contract-registry.ts
 src/plugins/doctor-contract-relevance.ts
+src/plugins/doctor-migration-applicability.ts
+src/plugins/doctor-migration-resources.ts
 src/plugins/loader-channel-setup.ts
 src/plugins/doctor-session-route-state-owner-types.ts
 src/plugins/enable.ts
@@ -1905,6 +1908,7 @@ src/plugins/plugin-registry.ts
 src/plugins/plugin-retention-diagnostics.ts
 src/plugins/plugin-return-value.ts
 src/plugins/plugin-tool-execution.ts
+src/plugins/plugin-runtime-artifact-fingerprint.ts
 src/plugins/plugin-runtime-artifact-identity.ts
 src/plugins/plugin-runtime-artifact-resolution.ts
 src/plugins/plugin-runtime-artifact-binding.ts
@@ -1999,6 +2003,7 @@ src/process/gateway-work-admission.ts
 src/process/idle-io-priority.ts
 src/process/kill-tree.ts
 src/process/linux-core-dump.ts
+src/process/linux-exec-cgroup-controllers.ts
 src/process/linux-exec-cgroup-device.ts
 src/process/linux-exec-cgroup.ts
 src/process/linux-oom-score-spawn.ts
@@ -2273,6 +2278,7 @@ src/state/openclaw-agent-session-sharing-schema.ts
 src/state/openclaw-agent-session-snapshots-migration.ts
 src/state/openclaw-agent-session-snapshots-schema.ts
 src/state/openclaw-agent-session-transcript-archive-schema.ts
+src/state/openclaw-agent-session-usage-schema.ts
 src/state/openclaw-agent-standing-intents-schema.ts
 src/state/openclaw-agent-storage-migration.ts
 src/state/openclaw-agent-storage-schema.ts
@@ -2921,6 +2927,7 @@ src/config/sessions/session-transcript-report-policy.ts
 src/config/sessions/session-transcript-replay.types.ts
 src/config/sessions/session-transcript-rewrite-effects.ts
 src/config/sessions/session-transcript-search-policy.ts
+src/config/sessions/session-transcript-search-tokens.ts
 src/config/sessions/session-transcript-turn-state.ts
 src/config/sessions/session-window-created-at.ts
 src/config/sessions/session-work-start.ts

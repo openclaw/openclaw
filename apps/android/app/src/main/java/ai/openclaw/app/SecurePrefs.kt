@@ -437,6 +437,8 @@ class SecurePrefs(
     return true
   }
 
+  internal fun notificationForwardingSessionKey(): String? = loadNotificationForwardingSessionKey(gatewayRegistry.activeStableId.value)
+
   internal fun setNotificationForwardingSessionKey(value: String?) {
     val stableId = gatewayRegistry.activeStableId.value ?: return
     val normalized = value?.trim()?.takeIf { it.isNotEmpty() }

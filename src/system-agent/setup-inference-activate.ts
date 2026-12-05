@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { resolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
+import {
+  resolveAmbientOwnerAgentId,
+  resolveNativeModelPrimary,
+} from "../agents/agent-scope-config.js";
 import { resolveAgentDir, resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
 import type { SetupRuntimeCredential } from "../agents/auth-profiles/setup-access.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
@@ -284,6 +287,12 @@ async function activateCandidate(
   }
   const cfg = snapshot.runtimeConfig ?? snapshot.config;
   const routeAgentId = resolveAmbientOwnerAgentId(cfg, params.agentId);
+  // Use the same baseline as the commit guard, even if setup started after a config change.
+  if (params.requireUnconfiguredPrimary && resolveNativeModelPrimary(cfg, routeAgentId)) {
+    throw new SetupInferenceOwnerDriftError(
+      "The agent already has a default model. Open Models to choose a different one.",
+    );
+  }
   const ctx: StageContext = {
     params,
     snapshot,

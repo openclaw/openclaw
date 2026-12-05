@@ -11,7 +11,11 @@ export type ToolEffectReceipt = Readonly<{
 }>;
 
 const NO_START_RECEIPT: ToolEffectReceipt = Object.freeze({ state: "not_started" });
-type ToolExecutionRefusal = Readonly<{ kind: "gated" | "blocked"; reason: string }>;
+type ToolExecutionRefusal = Readonly<{
+  kind: "gated" | "blocked";
+  reason: string;
+  pureGate?: true;
+}>;
 const executionRefusals = new WeakMap<object, ToolExecutionRefusal>();
 
 /** Host refusals are not successful tool outputs, even when presented as guidance. */
@@ -26,7 +30,7 @@ export function markToolExecutionRefused<T extends object>(
 
 /** Private provenance survives host result transforms, but cannot be forged in tool details. */
 export function readToolExecutionRefusal(value: unknown): ToolExecutionRefusal | undefined {
-  if (typeof value !== "object" || value === null) {
+  if ((typeof value !== "object" || value === null) && typeof value !== "function") {
     return undefined;
   }
   const provenance = getInternalToolResultProvenance(value);

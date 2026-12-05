@@ -39,7 +39,6 @@ import { resolvePluginTools, resolvePluginToolsSteps } from "../plugins/tools.js
 import type { OpenClawPluginToolContext } from "../plugins/types.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { sanitizeNodeIdFragment, sanitizeServerName } from "./agent-bundle-mcp-names.js";
-import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import { bindAgentToolExecutionLocation } from "./agent-tool-metadata.js";
 import { resolveApiKeyForProfile, resolveAuthProfileOrder } from "./auth-profiles.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
@@ -65,7 +64,6 @@ import { preparePluginToolExecutionCapabilities } from "./plugin-tool-execution.
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
-import { listsFixedToolSet } from "./tool-search-config.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
@@ -270,16 +268,13 @@ function createPluginToolDelivery(params: {
 /**
  * A run's personal-library grant also governs the agent's own skills, which plugins author
  * through their manifest `agentSkillsDir`. A personal-default requester (several profiles, or
- * not an administrator) never runs those plugins' tools: a session that lists one tool set
- * keeps them listed and refuses the call; a run without one leaves them out. A
- * workspace-default requester keeps them, rechecked against the grant's current
- * administrator authority before every call.
+ * not an administrator) never gets those plugins' tools; a workspace-default requester keeps
+ * them, rechecked against the grant's current administrator authority before every call.
  */
 function applySkillLibraryGrant(
   tools: AnyAgentTool[],
   options: ResolveOpenClawPluginToolsOptions | undefined,
   registry: ReturnType<typeof getActivePluginRegistry> | undefined,
-  fixedListing: boolean,
 ): AnyAgentTool[] {
   const grant = options?.skillLibraryAuthoring;
   if (!grant) {
@@ -294,15 +289,7 @@ function applySkillLibraryGrant(
       return [tool];
     }
     if (grant.defaultTarget === "personal") {
-      if (!fixedListing) {
-        return [];
-      }
-      const refused = gateAgentToolExecution(
-        tool,
-        `${tool.name} authors the agent's shared skills, and this turn's requester authors only their personal library. Use skill_library instead.`,
-      );
-      copyPluginToolMeta(tool, refused);
-      return [refused];
+      return [];
     }
     const guarded: AnyAgentTool = {
       ...tool,
@@ -525,6 +512,7 @@ function* resolveOpenClawPluginToolSteps(
           assertRequestCurrent();
         }
       : assertCallerCurrent,
+    clientCaps: params.options?.clientCaps,
     toolAllowlist: params.options?.pluginToolAllowlist,
     toolDenylist: params.options?.pluginToolDenylist,
     allowGatewaySubagentBinding: params.options?.allowGatewaySubagentBinding,
@@ -546,7 +534,6 @@ function* resolveOpenClawPluginToolSteps(
       : resolvePluginTools(resolution),
     params.options,
     runtimeRegistry,
-    listsFixedToolSet(pluginToolInputs.context.sessionKey),
   );
   for (const tool of pluginTools) {
     existingToolNames.add(tool.name);

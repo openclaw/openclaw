@@ -24,7 +24,11 @@ export type CronCreatorAuthorityRunScope = {
   readonly signal: AbortSignal;
   readonly grantTokens: Set<string>;
   readonly managementEntitlement?: CronManagementEntitlement;
-  /** Fresh admission only; never transferred with a management continuation. */
+  /** Verified requester bound at admission; job ownership is independent of the chat. */
+  readonly personalProfileId?: string;
+  /** This personal surface only reads or updates existing jobs. */
+  readonly personalEditsOnly?: true;
+  /** Caller-scoped creation, never a grant of host or MCP authority. */
   readonly callerScopedCreation?: true;
   readonly isCurrent?: () => boolean;
   active: boolean;

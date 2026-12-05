@@ -57,6 +57,11 @@ const deniedOperatorRole: GatewayOperatorRoleDefinition = {
   agents: [],
   scopes: [],
 };
+const unrestrictedOperatorRole: GatewayOperatorRoleDefinition = {
+  sessions: { others: "write" },
+  agents: "*",
+  scopes: [ADMIN_SCOPE],
+};
 
 type RoleSessions = GatewayOperatorRoleDefinition["sessions"];
 
@@ -95,29 +100,26 @@ function sessionsNarrowed(before: RoleSessions, after: RoleSessions): boolean {
 
 /**
  * A role write loses access unless the new effective role keeps every operator scope, agent and
- * session permission of the old one. A role that cannot be resolved is not comparable, so it
- * counts as a loss. Other role limits (tools, sandbox, projects) apply to the next request only.
+ * session permission of the old one. An unenforced role has no named-role ceiling; an enforced
+ * but unresolved role denies access. Other limits apply to the next request only.
  */
 export function roleChangeLosesAccess(
   cfg: OpenClawConfig,
   change: UserProfileRoleChange,
   identity: { githubLogin?: string | null; openclawIdAccountIds?: readonly string[] } | undefined,
+  membership?: { before: boolean; after: boolean },
 ): boolean {
-  const definition = (role: string | null) => {
-    const { effectiveRole } = resolveOperatorRoleSelection(
+  const subject = operatorRoleSubject({ ...identity, profileId: change.profileId });
+  const definition = (role: string | null, openclawIdMember: boolean) =>
+    resolveOperatorRolePolicyForAssignment(
       change.profileId,
       role,
       cfg,
       identity?.githubLogin ?? null,
-      operatorRoleSubject({ ...identity, profileId: change.profileId }),
-    );
-    return effectiveRole ? cfg.gateway?.roles?.definitions[effectiveRole] : undefined;
-  };
-  const before = definition(change.previousRole);
-  const after = definition(change.role);
-  if (!before || !after) {
-    return before !== after;
-  }
+      { ...subject, openclawIdMember },
+    ) ?? unrestrictedOperatorRole;
+  const before = definition(change.previousRole, membership?.before ?? subject.openclawIdMember);
+  const after = definition(change.role, membership?.after ?? subject.openclawIdMember);
   return (
     !roleScopesAllow({
       role: "operator",
@@ -599,7 +601,9 @@ export function assertOperatorCloudProfileDispatchAllowed(params: {
   throw new SessionMutationAuthorizationChangedError(
     errorShape(
       ErrorCodes.FORBIDDEN,
-      "Your operator role cannot dispatch to this cloud profile; choose your own session and an allowed profile, or ask a gateway administrator to update your role.",
+      !role || role.scopes.includes(ADMIN_SCOPE)
+        ? "This dispatch requires admin access (operator.admin). For CLI calls, pass --admin to request it."
+        : "Your operator role cannot dispatch to this cloud profile; choose your own session and an allowed profile, or ask a gateway administrator to update your role.",
     ),
   );
 }

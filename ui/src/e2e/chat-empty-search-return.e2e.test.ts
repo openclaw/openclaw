@@ -98,7 +98,7 @@ suite.define(() => {
           const messages = historyMessages.slice();
           if (activity) {
             const sourceSessionKey = "agent:main:activity-source";
-            // A multi-update disclosure centers its row before scrolling to the chosen bubble.
+            // A group of previews centers its row before scrolling to the chosen bubble.
             for (let seq = 24; seq <= (moving ? 29 : 24); seq++) {
               messages[seq - 1] = chatMessage(
                 "assistant",
@@ -108,6 +108,7 @@ suite.define(() => {
                   provenance: {
                     kind: "inter_session",
                     sourceTool: "sessions_send",
+                    sourceSummary: `Verification update ${seq}`,
                     sourceSessionKey,
                   },
                   senderSession: {
@@ -193,14 +194,52 @@ suite.define(() => {
           }
           await search.waitFor({ state: "hidden" });
           await waitForTranscriptScrollIdle(thread);
-          const restored = activity
-            ? thread.locator(".chat-session-activity:not([open]) summary")
-            : selected;
-          await browserExpect(restored).toBeInViewport();
+          if (activity) {
+            await browserExpect(selected.getByRole("button", { expanded: false })).toBeVisible();
+          }
+          await browserExpect(
+            activity ? selected.getByText("Verification update 24", { exact: true }) : selected,
+          ).toBeInViewport();
         },
       );
     },
   );
+
+  it("scrolls to and highlights a match deep inside a closed Markdown section", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+      const log = Array.from(
+        { length: 150 },
+        (_, index) => `line ${index + 1}: ${index === 74 ? "CHECKPOINT_ORCHID" : "steady"}`,
+      ).join("\n");
+      await installMockGateway(page, {
+        historyMessages: [
+          chatMessage("user", "Share the diagnostics"),
+          chatMessage(
+            "assistant",
+            `<details>\n<summary>Diagnostic notes</summary>\n\n\`\`\`text\n${log}\n\`\`\`\n\n</details>`,
+          ),
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const thread = pane.locator(".chat-thread");
+      await thread.getByText("Diagnostic notes").waitFor();
+      await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+      await pane.getByRole("textbox", { name: "Search loaded messages" }).fill("CHECKPOINT_ORCHID");
+      await waitForTranscriptScrollIdle(thread);
+      await expect
+        .poll(() =>
+          thread.evaluate((element) => {
+            const viewport = element.getBoundingClientRect();
+            return Array.from(CSS.highlights.get("openclaw-chat-search") ?? [], (range) => {
+              const rect = (range as Range).getBoundingClientRect();
+              return rect.top >= viewport.top && rect.bottom <= viewport.bottom;
+            });
+          }),
+        )
+        .toEqual([true]);
+    });
+  });
 
   it("keeps the chosen message visible after dismissing search (end of results)", async () => {
     await suite.withPage({ viewport: { width: 1600, height: 900 } }, async ({ page }) => {

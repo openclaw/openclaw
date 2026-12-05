@@ -109,6 +109,7 @@ async function configureSelfHostedTestProvider(params: {
   providerId?: string;
   providerLabel?: string;
   envVar?: string;
+  reasoning?: boolean;
 }) {
   return await configureOpenAICompatibleSelfHostedProviderNonInteractive({
     ctx: params.ctx,
@@ -117,6 +118,7 @@ async function configureSelfHostedTestProvider(params: {
     defaultBaseUrl: "http://127.0.0.1:8000/v1",
     defaultApiKeyEnvVar: params.envVar ?? "VLLM_API_KEY",
     modelPlaceholder: "Qwen/Qwen3-32B",
+    reasoning: params.reasoning,
   });
 }
 
@@ -357,6 +359,77 @@ describe("discoverOpenAICompatibleLocalModels", () => {
 });
 
 describe("configureOpenAICompatibleSelfHostedProviderNonInteractive", () => {
+  it.each([vllm, { providerId: "sglang", providerLabel: "SGLang", envVar: "SGLANG_API_KEY" }])(
+    "keeps $providerLabel setup and discovery reasoning capabilities aligned",
+    async (provider) => {
+      const expected = [
+        { id: "deepseek-v4-flash", reasoning: true },
+        { id: "nemotron-3-super", reasoning: true },
+        { id: "Qwen/Qwen2.5-7B-Instruct", reasoning: false },
+        { id: "yk_nemotron-3-super", reasoning: true },
+        { id: "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", reasoning: true },
+        { id: "nemotron-3-ultra", reasoning: true },
+        { id: "nvidia/nemotron-3-8b-chat-4k-sft", reasoning: false },
+        { id: "yk_deepseek_v4", reasoning: true },
+        { id: "DeepSeek-V4-Flash", reasoning: true },
+        { id: "DeepSeek-R1", reasoning: true },
+        { id: "local-reasoner", reasoning: true },
+        { id: "local-thinking", reasoning: true },
+        { id: "deepseek-chat", reasoning: false },
+        { id: "plain-chat", reasoning: false },
+      ];
+      const configured = [];
+      for (const { id } of expected) {
+        const ctx = createContext({ providerId: provider.providerId, modelId: id });
+        const cfg = await configureSelfHostedTestProvider({ ctx, ...provider });
+        const model = cfg?.models?.providers?.[provider.providerId]?.models[0];
+        configured.push({ id: model?.id, reasoning: model?.reasoning });
+      }
+      expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+      queueCatalog(expected.map(({ id }) => ({ id })));
+      const discovered = await discoverModels(provider.providerLabel, vllmUrl, {
+        discoverRuntimeContext: false,
+      });
+      expect(discovered.map(({ id, reasoning }) => ({ id, reasoning }))).toEqual(expected);
+      expect(configured).toEqual(expected);
+    },
+  );
+
+  it.each([
+    { modelId: "deepseek-v4-flash", reasoning: false },
+    { modelId: "Qwen/Qwen2.5-7B-Instruct", reasoning: true },
+  ])("honors explicit reasoning=$reasoning for $modelId", async ({ modelId, reasoning }) => {
+    const cfg = await configureSelfHostedTestProvider({
+      ctx: createContext({ modelId }),
+      reasoning,
+    });
+    expect(cfg?.models?.providers?.vllm?.models[0]?.reasoning).toBe(reasoning);
+  });
+
+  it.each([
+    { modelId: "deepseek-v4-flash", saved: false, expected: false },
+    { modelId: "plain-chat", saved: true, expected: true },
+    { modelId: "deepseek-v4-flash", saved: false, override: true, expected: true },
+    { modelId: "deepseek-v4-flash", saved: false, otherServer: true, expected: true },
+  ])("reconfigures $modelId with saved reasoning=$saved: %j", async (row) => {
+    const ctx = createContext({ modelId: row.modelId });
+    ctx.config.models = {
+      providers: {
+        vllm: {
+          baseUrl: vllmUrl + "/",
+          models: [
+            expectedModel(row.modelId, {
+              reasoning: row.saved,
+              ...(row.otherServer ? { baseUrl: "http://127.0.0.1:9000/v1" } : {}),
+            }),
+          ],
+        },
+      },
+    };
+    const cfg = await configureSelfHostedTestProvider({ ctx, reasoning: row.override });
+    expect(cfg?.models?.providers?.vllm?.models[0]?.reasoning).toBe(row.expected);
+  });
+
   it("stops setup when the auth profile cannot be persisted", async () => {
     const ctx = createContext();
     const configBefore = structuredClone(ctx.config);

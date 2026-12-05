@@ -240,6 +240,7 @@ export const LockPayloadSchema = z.object({
 export type LockPayload = z.infer<typeof LockPayloadSchema>;
 export type GatewayLockIdentity = {
   pid: number;
+  stateDir?: string;
   ownerId?: string;
   cronOwnerProjection?: "dynamic-default-v1";
   createdAt: string;

@@ -44,8 +44,10 @@ A one-shot reminder can receive the event even if it must wait for its active
 hours. A reminder with an empty window (equal start and end) cannot. An exact cron
 reminder using the same time zone as its active hours is skipped as a receiver
 if none of its scheduled hours and minutes fall inside that window.
+For example, a reminder that repeats every 24 hours at 20:00 UTC skips a
+09:00–17:00 UTC window. It does not take the notice away from a later reminder.
 If the Gateway restarts before that job runs, the notice stays with the job.
-If you change the time of a one-shot reminder or edit a cron reminder’s schedule, its pending notice follows the rescheduled run.
+If you change a reminder’s schedule, its pending notice follows the rescheduled run, even if you switch between a repeating reminder and a one-shot.
 Disabling or removing the job discards its pending notices.
 It does not move to another reminder or to the next user message.
 Use an explicit automation schedule when you need delayed work.
