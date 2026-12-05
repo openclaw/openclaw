@@ -8,6 +8,7 @@ import {
   runSingleChannelSecretStep,
   type SecretInput,
   type WizardPrompter,
+  type WizardSelectParams,
 } from "openclaw/plugin-sdk/setup";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
@@ -130,7 +131,7 @@ function createPrompter(): WizardPrompter {
     note: vi.fn(async () => {}),
     plain: vi.fn(async () => {}),
     progress: vi.fn(() => ({ update: vi.fn(), stop: vi.fn() })),
-    select: vi.fn(async ({ options, message }) => {
+    select: vi.fn(async ({ options, message }: WizardSelectParams<unknown>) => {
       const choice = options.find(({ value }) => value === "retry" || value === ROOM_B);
       if (!choice) {
         throw new Error(`Unexpected select prompt: ${message}`);
