@@ -2,7 +2,11 @@
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isSubagentSessionKey, normalizeOptionalAgentId } from "../../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
-import { canCronScheduleReachActiveHours, isCronWithinActiveHours } from "../active-hours.js";
+import {
+  canCronScheduleReachActiveHours,
+  firstCronActiveTimeInRange,
+  isCronWithinActiveHours,
+} from "../active-hours.js";
 import { isCronJobActive } from "../active-jobs.js";
 import { CronAgentSelectionRequiredError } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -199,8 +203,11 @@ export async function wake(
   const nowMs = state.deps.nowMs();
   const userTimezone = state.deps.resolveUserTimezone?.();
   type Receiver = { job: CronJob; runAtMs: number };
+  const earlierThan = (a: Receiver, b: Receiver | undefined) =>
+    !b || a.runAtMs < b.runAtMs || (a.runAtMs === b.runAtMs && a.job.id < b.job.id);
   let receiver: Receiver | undefined;
   let inWindow: Receiver | undefined;
+  const waiting: Receiver[] = [];
   let nextChanceMs = Infinity;
   for (const candidate of state.store?.jobs ?? []) {
     const runAtMs = resolveDeferredReceiverRunAt(candidate, nowMs, userTimezone);
@@ -223,27 +230,48 @@ export async function wake(
     if (jobTarget?.agentId !== target.agentId || jobTarget.sessionKey !== target.sessionKey) {
       continue;
     }
-    const earlierThan = (other: Receiver | undefined) =>
-      !other ||
-      runAtMs < other.runAtMs ||
-      (runAtMs === other.runAtMs && candidate.id < other.job.id);
-    if (earlierThan(receiver)) {
-      receiver = { job: candidate, runAtMs };
+    const slot = { job: candidate, runAtMs };
+    if (earlierThan(slot, receiver)) {
+      receiver = slot;
     }
     const pendingMs = Math.max(nowMs, runAtMs);
     if (isCronWithinActiveHours(candidate.activeHours, pendingMs, userTimezone)) {
-      if (earlierThan(inWindow)) {
-        inWindow = { job: candidate, runAtMs };
+      if (earlierThan(slot, inWindow)) {
+        inWindow = slot;
       }
+    } else if (candidate.schedule.kind === "at") {
+      waiting.push(slot);
     } else {
-      // A closed cron slot skips. A one-shot waits and could run before the next cron slot.
+      // A closed cron slot skips; its next slot could run.
       const next =
         candidate.schedule.kind === "cron" ? computeJobNextRunAtMs(candidate, pendingMs) : runAtMs;
       nextChanceMs = Math.min(nextChanceMs, next ?? Infinity);
     }
   }
-  if (inWindow && inWindow.runAtMs < nextChanceMs) {
-    receiver = inWindow;
+  if (inWindow) {
+    // A waiting one-shot can compete only if its window opens by the runnable slot.
+    // Compare openings, but keep the original slot for deferred-notice ownership.
+    let first = inWindow;
+    let firstAtMs = first.runAtMs;
+    for (const slot of waiting) {
+      const fromMs = Math.max(nowMs, slot.runAtMs);
+      if (fromMs >= firstAtMs) {
+        continue;
+      }
+      const opening = firstCronActiveTimeInRange(
+        slot.job.activeHours,
+        fromMs,
+        firstAtMs,
+        userTimezone,
+      );
+      if (opening !== undefined && (opening < firstAtMs || earlierThan(slot, first))) {
+        first = slot;
+        firstAtMs = opening;
+      }
+    }
+    if (firstAtMs < nextChanceMs) {
+      receiver = first;
+    }
   }
   if (!state.deps.cronEnabled || state.stopped || !receiver || !state.deps.deferSessionEvent) {
     return {

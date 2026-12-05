@@ -163,6 +163,29 @@ describe("wake (cron timer)", () => {
     },
   );
 
+  it.each([
+    ["00:03", "waiting"],
+    ["00:08", "open"],
+  ])(
+    "selects the first runnable one-shot when the waiting window opens at %s",
+    async (start, expected) => {
+      const waiting = receiverJob({
+        id: "waiting",
+        schedule: oneShot,
+        activeHours: { ...restrictedHours, start },
+      });
+      const at = 240_000;
+      const open = receiverJob({
+        id: "open",
+        schedule: { kind: "at", at: new Date(at).toISOString() },
+        state: { nextRunAtMs: at },
+      });
+      const { state, deferSessionEvent } = createState([waiting, open]);
+      await wake(state, { mode: "next-heartbeat", text: "ping" });
+      expect(deferSessionEvent.mock.calls.map(([, job]) => job.id)).toEqual([expected]);
+    },
+  );
+
   it("rechecks requester authority after resolving the origin route", async () => {
     const { state, enqueueSessionEvent } = createState();
     const entered = createDeferred();
