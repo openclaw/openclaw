@@ -220,11 +220,12 @@ describe("pw-tools-core interaction navigation guard", () => {
             runInNewContext(`(${fn.toString()})(element, args)`, {
               element: { textContent: "Ada" },
               args,
-              setTimeout: () => 0,
+              setTimeout,
+              clearTimeout,
             }),
           )
         : vi.fn(async (fn: (args: unknown) => unknown, args: unknown) =>
-            runInNewContext(`(${fn.toString()})(args)`, { args, setTimeout: () => 0 }),
+            runInNewContext(`(${fn.toString()})(args)`, { args, setTimeout, clearTimeout }),
           );
       install(
         { url: vi.fn(() => localPageUrl), ...(!ref && { evaluate }) },
