@@ -13,7 +13,7 @@ afterEach(() => {
   tempDirs.cleanup();
 });
 
-async function nativeArchiveFixture() {
+async function nativeArchiveFixture(dependencySpec = "file:./dependency") {
   const rootDir = tempDirs.make("openclaw-archive-dependencies-");
   const packageDir = path.join(rootDir, "package");
   const stateDir = path.join(rootDir, "state");
@@ -49,7 +49,7 @@ async function nativeArchiveFixture() {
       name: "native-archive",
       version: "1.0.0",
       openclaw: { extensions: ["./dist/index.cjs"] },
-      dependencies: { "archive-dependency": "file:./dependency" },
+      dependencies: { "archive-dependency": dependencySpec },
     }),
   );
   await fs.writeFile(
@@ -66,6 +66,7 @@ async function nativeArchiveFixture() {
     path.join(packageDir, ".claude-plugin/plugin.json"),
     JSON.stringify({ name: "companion-bundle" }),
   );
+  await fs.writeFile(path.join(packageDir, "broken.tgz"), "not a tarball\n");
   const archivePath = await packToArchive({
     pkgDir: packageDir,
     outDir: rootDir,
@@ -73,6 +74,21 @@ async function nativeArchiveFixture() {
   });
   return { rootDir, archivePath, extensionsDir: path.join(stateDir, "extensions") };
 }
+
+// Files only: an empty extensions directory is not an installed plugin.
+const leftovers = async (dir: string) => {
+  const entries = await fs
+    .readdir(dir, { recursive: true, withFileTypes: true })
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") {
+        return [];
+      }
+      throw error;
+    });
+  return entries
+    .filter((entry) => !entry.isDirectory())
+    .map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)));
+};
 
 it("prepares no archive dependencies when the operator declines the plugin", async () => {
   const { archivePath, extensionsDir } = await nativeArchiveFixture();
@@ -93,6 +109,22 @@ it("prepares no archive dependencies when the operator declines the plugin", asy
     ),
   ).rejects.toBe(declined);
   expect(info.filter((message) => message.includes("Installing plugin dependencies"))).toEqual([]);
+  await expect(leftovers(extensionsDir)).resolves.toEqual([]);
+});
+
+it("leaves nothing installed when npm fails after the operator accepts the plugin", async () => {
+  const { archivePath, extensionsDir } = await nativeArchiveFixture("file:./broken.tgz");
+  const result = await withPluginCache(createPluginCache(), () =>
+    installPluginFromPath({
+      path: archivePath,
+      extensionsDir,
+      config: {},
+      onBeforePluginArtifactCommit: async () => {},
+    }),
+  );
+
+  expect(result).toMatchObject({ ok: false, error: expect.stringContaining("npm install failed") });
+  await expect(leftovers(extensionsDir)).resolves.toEqual([]);
 });
 
 it("installs runnable native archive dependencies with a companion bundle", async () => {

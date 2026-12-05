@@ -135,15 +135,16 @@ describe("git install target ownership", () => {
     expect(await head(installed.targetDir)).toBe(commit);
   });
 
-  async function commitDependencyPlugin(lockfileLink: boolean) {
+  async function commitDependencyPlugin({ lockfileLink = false, helper = "file:./helper" } = {}) {
     writeArtifacts(sourceDir, {
       "package.json": {
         name: "git-fixture",
         version: "1.0.0",
         openclaw: { extensions: ["index.js"] },
-        dependencies: { helper: "file:./helper" },
+        dependencies: { helper },
       },
       "helper/package.json": { name: "helper", version: "1.0.0" },
+      "broken.tgz": "not a tarball\n",
     });
     if (lockfileLink) {
       // The stage is <gitDir>/git-<hash>/<stage>, so this resolves to the test state root.
@@ -152,9 +153,23 @@ describe("git install target ownership", () => {
     await git(sourceDir, "add", ".");
     await git(sourceDir, "-c", "commit.gpgsign=false", "commit", "-m", "dependency");
   }
+  // Files only: an empty per-source parent directory is not an installed plugin.
+  const leftovers = async (dir: string) => {
+    const entries = await fs
+      .readdir(dir, { recursive: true, withFileTypes: true })
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") {
+          return [];
+        }
+        throw error;
+      });
+    return entries
+      .filter((entry) => !entry.isDirectory())
+      .map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)));
+  };
 
   it("leaves files outside the stage untouched when the operator declines the plugin", async () => {
-    await commitDependencyPlugin(true);
+    await commitDependencyPlugin({ lockfileLink: true });
     const outsidePath = state.path("outside.txt");
     await fs.writeFile(outsidePath, operatorNote);
     const declined = new Error("plugin capabilities declined");
@@ -169,10 +184,26 @@ describe("git install target ownership", () => {
       }),
     ).rejects.toBe(declined);
     await expect(fs.readFile(outsidePath, "utf8")).resolves.toBe(operatorNote);
+    await expect(leftovers(state.path("git"))).resolves.toEqual([]);
+  });
+
+  it("leaves nothing installed when npm fails after the operator accepts the plugin", async () => {
+    await commitDependencyPlugin({ helper: "file:./broken.tgz" });
+    const result = await installPluginFromGitSpec({
+      spec,
+      gitDir: state.path("git"),
+      onBeforePluginArtifactCommit: async () => {},
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("npm install failed"),
+    });
+    await expect(leftovers(state.path("git"))).resolves.toEqual([]);
   });
 
   it("installs dependencies once the operator accepts the plugin", async () => {
-    await commitDependencyPlugin(false);
+    await commitDependencyPlugin();
     const installed = await install({
       gitDir: state.path("git"),
       onBeforePluginArtifactCommit: async () => {},
