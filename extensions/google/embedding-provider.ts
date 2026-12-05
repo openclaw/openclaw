@@ -309,7 +309,7 @@ async function resolveGeminiEmbeddingClient(
     baseUrl,
     allowPrivateNetwork: providerConfig?.request?.allowPrivateNetwork,
   });
-  const headerInputs = new Map<string, { path: string; value: unknown }>();
+  const headerInputs = new Map<string, { name: string; path: string; value: unknown }>();
   for (const [path, source] of [
     [
       "models.providers.google.headers",
@@ -318,14 +318,20 @@ async function resolveGeminiEmbeddingClient(
     ["memory.search.remote.headers", remote?.headers],
   ] as const) {
     for (const [name, value] of Object.entries(source ?? {})) {
-      headerInputs.set(name.toLowerCase(), { path: `${path}.${name}`, value: value ?? null });
+      const lower = name.toLowerCase();
+      const key = lower === "authorization" || lower === "x-goog-api-key" ? lower : name;
+      headerInputs.set(key, { name, path: `${path}.${name}`, value: value ?? null });
     }
   }
   const headerOverrides: Record<string, string> = {};
-  for (const [lower, input] of headerInputs) {
-    headerOverrides[lower] = resolveMemorySecretInputString(input) ?? "";
+  let headerCredential: string | undefined;
+  for (const [key, input] of headerInputs) {
+    const value = resolveMemorySecretInputString(input) ?? "";
+    headerOverrides[input.name] = value;
+    if (value && (key === "authorization" || key === "x-goog-api-key")) {
+      headerCredential = value;
+    }
   }
-  const headerCredential = headerOverrides.authorization || headerOverrides["x-goog-api-key"];
   const headers: Record<string, string> = {
     ...headerOverrides,
     ...resolveGoogleApiClientHeaders({

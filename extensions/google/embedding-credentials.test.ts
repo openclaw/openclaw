@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createModelProviderConfig } from "../test-support/model-provider-config.test-support.js";
 import { runGeminiEmbeddingBatches } from "./embedding-batch.js";
 import { createGeminiEmbeddingProvider } from "./embedding-provider.js";
+import { geminiMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapter.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -40,6 +41,17 @@ it.each([
     message: expect.stringContaining(`${path}.X-Embedding-Auth`),
   });
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("retains the persisted index identity for a configured billing header", async () => {
+  const result = await geminiMemoryEmbeddingProviderAdapter.create({
+    config: {},
+    provider: "gemini",
+    model: "gemini-embedding-001",
+    fallback: "none",
+    remote: { apiKey: "synthetic-key", headers: { "X-Goog-User-Project": "project" } },
+  });
+  expect(result.runtime?.cacheKeyData?.headers).toEqual([["X-Goog-User-Project", "project"]]);
 });
 
 it.each<[string, string, string | undefined]>([
