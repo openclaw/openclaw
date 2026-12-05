@@ -1,4 +1,5 @@
 import { For, Show, onSettled } from "solid-js";
+import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import "../../../components/tooltip.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
@@ -206,16 +207,7 @@ function AttachmentTile(props: {
                   controls={props.controls}
                 />
               ) : (
-                <CompactAttachmentFile
-                  attachment={att()}
-                  metadata={
-                    att().workContext ? (
-                      <span class="chat-attachment-file__type">
-                        {t("chat.composer.pageContext")}
-                      </span>
-                    ) : undefined
-                  }
-                />
+                <CompactAttachmentFile attachment={att()} />
               )}
               <Show when={reading() && !preparing()}>
                 <span
@@ -270,19 +262,50 @@ export function AttachmentPreviewStrip(props: {
   entries: readonly AttachmentPreviewEntry[];
   controls: ChatAttachmentControlsProps;
 }) {
+  // A plugin reference reads as one quiet line, like the reply line, not as a file tile.
   return (
-    <div
-      class="chat-attachments-preview"
-      data-disabled={props.controls.disabled ? "true" : undefined}
-      ref={useScrollState(true)}
-    >
-      <ChatSelectionAnnotations {...props.controls} />
+    <>
       <For
-        each={props.entries.filter(({ attachment }) => !attachment.selectionAnnotation)}
+        each={props.entries.filter(({ attachment }) => attachment.workContext)}
         keyed={(entry) => entry.attachment.id}
       >
-        {(entry) => <AttachmentTile entry={entry()} controls={props.controls} />}
+        {(entry) => (
+          <div class="chat-reply-preview composer-context-strip">
+            <span class="chat-reply-preview__label composer-context-strip__label">
+              <span class="composer-context-strip__label-text">{t("chat.composer.workingOn")}</span>
+              <span class="composer-context-strip__label-text">{entry().attachment.fileName}</span>
+            </span>
+            <IconButton
+              size={28}
+              class="chat-reply-preview__dismiss composer-context-strip__dismiss"
+              icon="x"
+              label={t("chat.composer.removeNamedAttachment", {
+                name: entry().attachment.fileName ?? "",
+              })}
+              tooltip={false}
+              disabled={props.controls.disabled}
+              onClick={() => removeDraftAttachment(entry().attachment, props.controls)}
+            />
+          </div>
+        )}
       </For>
-    </div>
+      <Show when={props.entries.some(({ attachment }) => !attachment.workContext)}>
+        <div
+          class="chat-attachments-preview"
+          data-disabled={props.controls.disabled ? "true" : undefined}
+          ref={useScrollState(true)}
+        >
+          <ChatSelectionAnnotations {...props.controls} />
+          <For
+            each={props.entries.filter(
+              ({ attachment }) => !attachment.selectionAnnotation && !attachment.workContext,
+            )}
+            keyed={(entry) => entry.attachment.id}
+          >
+            {(entry) => <AttachmentTile entry={entry()} controls={props.controls} />}
+          </For>
+        </div>
+      </Show>
+    </>
   );
 }

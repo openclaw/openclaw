@@ -54,9 +54,12 @@ suite.define(() => {
       await page.getByRole("button", { name: "Open card", exact: true }).click();
       const dock = page.locator("openclaw-assistant-panel");
       const composer = dock.locator(".agent-chat__input");
-      const chip = composer.locator(".chat-attachment-thumb", { hasText: card.title });
+      const chip = composer.locator(".composer-context-strip", { hasText: card.title });
       await chip.waitFor();
-      expect(await dock.getByText("Working on:").count()).toBe(0);
+      expect(await chip.textContent()).toContain("Working on:");
+      expect(await dock.locator(".assistant-panel-context").getByText("Working on:").count()).toBe(
+        0,
+      );
       const frame = await takeControlUiScreenshotFrame(page, composer, [chip], {
         elements: [chip],
         animations: "disabled",
@@ -99,6 +102,10 @@ suite.define(() => {
         workContext: card,
       });
       expect(await sendAndWait("Thanks")).not.toHaveProperty("workContext");
+      await page.getByRole("button", { name: "Open card", exact: true }).click();
+      await chip.getByRole("button", { name: `Remove ${card.title}`, exact: true }).click();
+      await chip.waitFor({ state: "detached" });
+      expect(await sendAndWait("Without the card")).not.toHaveProperty("workContext");
     });
   });
 
@@ -111,10 +118,11 @@ suite.define(() => {
       const pluginUrl = `${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`;
       const openCard = () => page.getByRole("button", { name: "Open card", exact: true }).click();
       const dock = page.locator("openclaw-assistant-panel");
+      const reference = dock.locator(".agent-chat__input .composer-context-strip");
       const chips = dock.locator(".agent-chat__input .chat-attachment-thumb");
       await page.goto(pluginUrl);
       await openCard();
-      await chips.filter({ hasText: card.title }).waitFor();
+      await reference.filter({ hasText: card.title }).waitFor();
       await dock.locator(".agent-chat__file-input").setInputFiles({
         name: "brief.txt",
         mimeType: "text/plain",
@@ -124,9 +132,9 @@ suite.define(() => {
       await waitForCommittedComposerDraft(page, scopeKey, "", [card.title, "brief.txt"]);
       await page.goto(pluginUrl);
       await openCard();
-      await chips.filter({ hasText: card.title }).waitFor();
+      await reference.filter({ hasText: card.title }).waitFor();
       await chips.filter({ hasText: "brief.txt" }).waitFor();
-      expect(await chips.count()).toBe(2);
+      expect([await reference.count(), await chips.count()]).toEqual([1, 1]);
       await waitForCommittedComposerDraft(page, scopeKey, "", ["brief.txt", card.title]);
     });
   });
