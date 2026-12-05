@@ -28,7 +28,10 @@ export function findMarkdownCodeRegions(
       imageDepth += phase === "enter" ? 1 : -1;
     }
     if (options?.includeFenceBounds && phase === "enter" && token.type === "codeFencedFence") {
-      const region = regions.at(-1)!; // The enclosing codeFenced enter event precedes its fences.
+      const region = regions.at(-1);
+      if (!region?.block) {
+        continue;
+      }
       if (region.fence) {
         region.fence.closeStart = token.start.offset;
       } else {

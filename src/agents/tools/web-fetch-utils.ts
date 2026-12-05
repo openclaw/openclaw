@@ -418,7 +418,8 @@ export function markdownToText(markdown: string): string {
     if (region.block && !fence) {
       continue; // Text mode only strips delimiters from inline and fenced code.
     }
-    text += markdown.slice(pos, start).replaceAll("\0", "\0\0");
+    const prose = markdown.slice(pos, start);
+    text += (fence ? prose.replace(/(^|[\r\n]) {1,3}$/, "$1") : prose).replaceAll("\0", "\0\0");
     pos = end;
     if (!fence) {
       const body = readBacktickRunEnd(markdown, start);
@@ -435,7 +436,8 @@ export function markdownToText(markdown: string): string {
     let bodyEnd = fence.closeStart ?? end;
     if (fence.closeStart === undefined && markdown[start] === "`") {
       // Recover concatenated blocks (closer immediately followed by the next opener)
-      // only if the parser found no real closer and the chain has a terminating fence.
+      // only if the final line joins a closer to trailing prose. Marker-looking
+      // lines followed by more code in an unfinished block remain literal.
       let width = readBacktickRunEnd(markdown, start) - start;
       const parts: string[] = [];
       let from = bodyStart;
@@ -447,7 +449,7 @@ export function markdownToText(markdown: string): string {
           parts.push(markdown.slice(from, at));
           from = at + match[0].length;
           width = run - width;
-        } else if (parts.length && run === width) {
+        } else if (parts.length && run === width && at + match[0].length === bodyEnd) {
           for (const part of parts) {
             text += hideBlock(part);
           }
