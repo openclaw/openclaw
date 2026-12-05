@@ -176,6 +176,12 @@ openclaw wiki apply synthesis "Alpha Summary" \
   --body "Short synthesis body" \
   --source-id source.alpha
 
+openclaw wiki apply entity "Alpha Team" \
+  --entity-type team \
+  --canonical-id team.alpha \
+  --alias alpha \
+  --body "Alpha owns the rollout lane."
+
 openclaw wiki apply metadata entity.alpha \
   --source-id source.alpha \
   --status review \
@@ -212,7 +218,7 @@ Serialized image parts are omitted; serialized text parts are decoded as text.
 
 The plugin also registers a non-exclusive memory corpus supplement, so shared `memory_search` / `memory_get` flows can reach the wiki when the active memory plugin supports corpus selection.
 
-`wiki_apply` accepts structured `claims` payloads for synthesis and metadata updates, so the wiki can store claim-level evidence instead of only page-level prose.
+`wiki_apply` accepts structured `claims` payloads for entity, synthesis, and metadata updates, so the wiki can store claim-level evidence instead of only page-level prose. Entity upserts also accept aliases, routing hints, relationships, and optional person cards; they resolve repeated writes by stable canonical id while preserving the page path and human Notes.
 
 When `context.includeCompiledDigestPrompt` is enabled, the memory prompt supplement also appends a compact snapshot from the lifecycle-owned in-memory cache. Legacy prompt assembly sees that automatically, and non-legacy context engines can pick it up when they explicitly consume memory prompt supplements via `buildActiveMemoryPromptSection(...)`.
 
@@ -255,4 +261,4 @@ unknown ids fail in multi-agent setups.
 - Rollback quarantine clears immediately for an in-process compile. After a separate compiler process publishes, refresh the plugin lifecycle so the daemon can validate that durable publication.
 - Pre-publication-epoch cache rows are rebuildable misses, not migrated state; the next compile replaces them.
 - Obsidian CLI support requires the official `obsidian` CLI to be installed and available on `PATH`.
-- Whole-vault scans for `wiki_search`, `wiki_get` id lookups and misses, and `wiki_apply` metadata updates run in a plugin-owned pool of two worker threads, handing their shared compute slot or worker to a waiting task at the next 64-page checkpoint (deadlines stay with the caller: `wiki_search` keeps its 30-second deadline, other scans run to completion as before); single-page reads (`wiki_get` by exact path, by basename or by claim id) stay on the calling thread, and the gateway main thread only merges returned results and reads a lookup's one matched page, so the gateway event loop stays responsive and short reads never wait behind a scan.
+- Whole-vault scans for `wiki_search`, `wiki_get` id lookups and misses, and `wiki_apply` metadata or entity-identity resolution run in a plugin-owned pool of two worker threads, handing their shared compute slot or worker to a waiting task at the next 64-page checkpoint (deadlines stay with the caller: `wiki_search` keeps its 30-second deadline, other scans run to completion as before); single-page reads (`wiki_get` by exact path, by basename or by claim id, plus the entity selected for mutation) stay on the calling thread, and the gateway main thread only merges returned projections and reads one matched page, so the gateway event loop stays responsive and short reads never wait behind a scan.

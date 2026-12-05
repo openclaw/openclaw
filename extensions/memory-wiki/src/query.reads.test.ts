@@ -4,6 +4,7 @@ import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { compileMemoryWikiVault } from "./compile.js";
 import { loadMemoryWikiCompiledCache } from "./compiled-cache.js";
+import { readMemoryWikiPages } from "./query-reader.js";
 import { buildDigestCandidatePaths } from "./query-scoring.js";
 import { getMemoryWikiPage, searchMemoryWiki } from "./query.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
@@ -223,6 +224,49 @@ describe("wiki query page reads", () => {
 
     expect(sortedPaths(results)).toEqual(["concepts/beta.md", relativePath]);
     expect(opened).toEqual(["alpha.md"]);
+  });
+
+  it("projects entity identities in the reader worker", async () => {
+    const { rootDir, page } = await createVault({ initialize: true });
+    await page("entities/alpha.md", {
+      pageType: "entity",
+      id: "entity.alpha",
+      title: "Alpha",
+      canonicalId: "organization.alpha",
+    });
+    await page("entities/beta.md", {
+      pageType: "entity",
+      id: "entity.beta",
+      title: "Beta",
+      canonicalId: "organization.beta",
+    });
+    await page("sources/source.md", {
+      pageType: "source",
+      id: "source.fixture",
+      title: "Fixture source",
+    });
+    const opened = recordPageOpens();
+
+    const result = await readMemoryWikiPages({
+      select: "entity-identities",
+      rootDir,
+      pageKind: "entity",
+      visibility: null,
+    });
+
+    expect(opened).toEqual([]);
+    expect(result.identities).toEqual([
+      {
+        relativePath: "entities/alpha.md",
+        id: "entity.alpha",
+        canonicalId: "organization.alpha",
+      },
+      {
+        relativePath: "entities/beta.md",
+        id: "entity.beta",
+        canonicalId: "organization.beta",
+      },
+    ]);
   });
 
   it.skipIf(chmodFaultUnavailable)(

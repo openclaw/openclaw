@@ -1,26 +1,19 @@
-import { isUtf8 } from "node:buffer";
-import fs from "node:fs/promises";
 import type { Command } from "commander";
 import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
-import { readRegularFile } from "openclaw/plugin-sdk/file-access-runtime";
 import { callGatewayFromCli } from "openclaw/plugin-sdk/gateway-runtime";
 import { resolveDefaultAgentId } from "openclaw/plugin-sdk/memory-host-core";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
-import {
-  isRecord,
-  normalizeStringEntries,
-  uniqueStrings,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sanitizeTerminalText, terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { OpenClawConfig } from "../api.js";
-import { applyMemoryWikiMutation } from "./apply.js";
 import {
   importChatGptConversations,
   rollbackChatGptImportRun,
   type ChatGptImportResult,
   type ChatGptRollbackResult,
 } from "./chatgpt-import.js";
+import { registerWikiApplyCommands } from "./cli-apply.js";
 import { compileMemoryWikiVault } from "./compile.js";
 import {
   resolveMemoryWikiAgentConfig,
@@ -38,7 +31,7 @@ import {
   runObsidianAction,
 } from "./obsidian.js";
 import { formatOkfImportSummary, importMemoryWikiOkfBundle } from "./okf.js";
-import { renderWikiMutationSummary, renderWikiSearchResults } from "./presentation.js";
+import { renderWikiSearchResults } from "./presentation.js";
 import { WIKI_SEARCH_MODES, type WikiSearchMode } from "./query-scoring.js";
 import { getMemoryWikiPage, searchMemoryWiki } from "./query.js";
 import { syncMemoryWikiImportedSources } from "./source-sync.js";
@@ -85,20 +78,6 @@ type WikiGetCommandOptions = WikiJsonOptions & {
   lines?: number;
   backend?: ResolvedMemoryWikiConfig["search"]["backend"];
   corpus?: ResolvedMemoryWikiConfig["search"]["corpus"];
-};
-
-type WikiApplySynthesisCommandOptions = Omit<WikiApplyMetadataCommandOptions, "clearConfidence"> & {
-  body?: string;
-  bodyFile?: string;
-};
-
-type WikiApplyMetadataCommandOptions = WikiJsonOptions & {
-  sourceId?: string[];
-  contradiction?: string[];
-  question?: string[];
-  confidence?: number;
-  clearConfidence?: boolean;
-  status?: string;
 };
 
 type WikiChatGptImportCommandOptions = WikiJsonOptions & {
@@ -264,28 +243,6 @@ async function callWikiGateway<T>(
   throw new Error(`Invalid Gateway response for ${method}.`);
 }
 
-function normalizeCliStringList(values?: string[]): string[] | undefined {
-  const uniqueValues = uniqueStrings(normalizeStringEntries(values ?? []));
-  return uniqueValues.length > 0 ? uniqueValues : undefined;
-}
-
-function resolveCliMutationMetadata(opts: WikiApplyMetadataCommandOptions) {
-  const sourceIds = normalizeCliStringList(opts.sourceId);
-  const contradictions = normalizeCliStringList(opts.contradiction);
-  const questions = normalizeCliStringList(opts.question);
-  return {
-    ...(sourceIds ? { sourceIds } : {}),
-    ...(contradictions ? { contradictions } : {}),
-    ...(questions ? { questions } : {}),
-    ...(opts.status?.trim() ? { status: opts.status.trim() } : {}),
-  };
-}
-
-function collectCliValues(value: string, acc: string[] = []) {
-  acc.push(value);
-  return acc;
-}
-
 function parseWikiSearchEnumOption<T extends string>(
   value: string,
   allowed: readonly T[],
@@ -295,43 +252,6 @@ function parseWikiSearchEnumOption<T extends string>(
     return value as T;
   }
   throw invalidCliArgument(`Invalid ${label}: ${value}. Expected one of: ${allowed.join(", ")}`);
-}
-
-async function resolveWikiApplyBody(params: { body?: string; bodyFile?: string }): Promise<string> {
-  if (params.body?.trim()) {
-    return params.body;
-  }
-  if (params.bodyFile?.trim()) {
-    // Keep symlinked body files working while the SDK refuses special files.
-    const { buffer: bytes } = await readRegularFile({
-      filePath: await fs.realpath(params.bodyFile),
-    }).catch((error: unknown) => {
-      // SDK admission errors are unclassified; structured I/O errors retain
-      // their original identity and code for callers.
-      if (!(error instanceof Error) || "code" in error) {
-        throw error;
-      }
-      throw new Error(
-        `wiki apply synthesis --body-file could not be read: ${params.bodyFile}. ${error.message}. Supply a regular UTF-8 file (or use --body), then retry.`,
-        { cause: error },
-      );
-    });
-    // Reject before mutation: blank files would wipe an existing synthesis, and
-    // replacement decoding would turn Latin-1 bytes into U+FFFD in the vault.
-    if (!isUtf8(bytes)) {
-      throw new Error(
-        `wiki apply synthesis --body-file must be valid UTF-8: ${params.bodyFile}. Save the file as UTF-8, then retry.`,
-      );
-    }
-    const text = bytes.toString("utf8");
-    if (!text.trim()) {
-      throw new Error(
-        `wiki apply synthesis --body-file is empty: ${params.bodyFile}. Supply nonempty UTF-8 text (or use --body), then retry.`,
-      );
-    }
-    return text;
-  }
-  throw new Error("wiki apply synthesis requires --body or --body-file.");
 }
 
 function formatJsonOrText<T>(
@@ -384,30 +304,12 @@ function invalidCliArgument(message: string): Error & { code: string; exitCode: 
   });
 }
 
-function parseWikiConfidenceOption(value: string): number {
-  const trimmed = value.trim();
-  const confidence = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed) ? Number(trimmed) : Number.NaN;
-  if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
-    throw invalidCliArgument("--confidence must be a number between 0 and 1.");
-  }
-  return confidence;
-}
-
 function parseWikiPositiveIntegerOption(value: string, flag: string): number {
   const parsed = parseStrictPositiveInteger(value);
   if (parsed === undefined) {
     throw invalidCliArgument(`${flag} must be a positive integer.`);
   }
   return parsed;
-}
-
-function addWikiApplyMutationOptions<T extends Command>(command: T): T {
-  return command
-    .option("--source-id <id>", "Source id", collectCliValues)
-    .option("--contradiction <text>", "Contradiction note", collectCliValues)
-    .option("--question <text>", "Open question", collectCliValues)
-    .option("--confidence <n>", "Confidence score between 0 and 1", parseWikiConfidenceOption)
-    .option("--status <status>", "Page status");
 }
 
 async function runWikiStatus(params: {
@@ -691,66 +593,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
       writeOutput(summary);
     });
 
-  const apply = wiki.command("apply").description("Apply narrow wiki mutations");
-  addWikiApplyMutationOptions(
-    vaultCommand(
-      apply,
-      "synthesis",
-      "Create or refresh a synthesis page with managed summary content",
-    )
-      .argument("<title>", "Synthesis title")
-      .option("--body <text>", "Summary body text")
-      .option("--body-file <path>", "Read summary body text from a file"),
-  )
-    .option("--json", "Print JSON")
-    .action(async (title: string, opts: WikiApplySynthesisCommandOptions) => {
-      const { appConfig, config } = requireCommandContext();
-      const metadata = resolveCliMutationMetadata(opts);
-      const sourceIds = metadata.sourceIds;
-      if (!sourceIds) {
-        throw new Error("wiki apply synthesis requires at least one --source-id.");
-      }
-      const body = await resolveWikiApplyBody({ body: opts.body, bodyFile: opts.bodyFile });
-      await syncMemoryWikiImportedSources({ config, appConfig });
-      const result = await applyMemoryWikiMutation({
-        config,
-        mutation: {
-          op: "create_synthesis",
-          title,
-          body,
-          ...metadata,
-          sourceIds,
-          ...(typeof opts.confidence === "number" ? { confidence: opts.confidence } : {}),
-        },
-      });
-      writeOutput(formatJsonOrText(result, opts.json, renderWikiMutationSummary));
-    });
-  addWikiApplyMutationOptions(
-    vaultCommand(apply, "metadata", "Update metadata on an existing page").argument(
-      "<lookup>",
-      "Relative path or page id",
-    ),
-  )
-    .option("--clear-confidence", "Remove any stored confidence value")
-    .option("--json", "Print JSON")
-    .action(async (lookup: string, opts: WikiApplyMetadataCommandOptions) => {
-      const { appConfig, config } = requireCommandContext();
-      await syncMemoryWikiImportedSources({ config, appConfig });
-      const result = await applyMemoryWikiMutation({
-        config,
-        mutation: {
-          op: "update_metadata",
-          lookup,
-          ...resolveCliMutationMetadata(opts),
-          ...(opts.clearConfidence
-            ? { confidence: null }
-            : typeof opts.confidence === "number"
-              ? { confidence: opts.confidence }
-              : {}),
-        },
-      });
-      writeOutput(formatJsonOrText(result, opts.json, renderWikiMutationSummary));
-    });
+  registerWikiApplyCommands({ wiki, requireCommandContext });
 
   const bridge = wiki
     .command("bridge")

@@ -323,6 +323,45 @@ describe("memory-wiki cli", () => {
     expect(await read("syntheses/good.md")).toBe(before);
   });
 
+  it("registers apply entity and writes a routable entity page", async () => {
+    const { rootDir, run } = await createCliVault();
+
+    await run(
+      "apply",
+      "entity",
+      "CLI Alpha Labs",
+      "--entity-type",
+      "organization",
+      "--canonical-id",
+      "organization.cli-alpha",
+      "--alias",
+      "CLI Alpha",
+      "--best-used-for",
+      "tenant routing",
+      "--privacy-tier",
+      "local-private",
+      "--body",
+      "CLI entity summary.",
+    );
+
+    const page = parseWikiMarkdown(
+      await fs.readFile(path.join(rootDir, "entities", "cli-alpha-labs.md"), "utf8"),
+    );
+    expect(page.frontmatter).toMatchObject({
+      pageType: "entity",
+      title: "CLI Alpha Labs",
+      entityType: "organization",
+      canonicalId: "organization.cli-alpha",
+      aliases: ["CLI Alpha"],
+      bestUsedFor: ["tenant routing"],
+      privacyTier: "local-private",
+    });
+    expect(page.body).toContain("CLI entity summary.");
+    await expect(
+      fs.readFile(path.join(rootDir, "entities", "index.md"), "utf8"),
+    ).resolves.toContain("[CLI Alpha Labs](cli-alpha-labs.md)");
+  });
+
   it("forwards --agent through every bridge Gateway call and stops interrupted reads", async () => {
     const { config } = await createCliVault({
       config: {
