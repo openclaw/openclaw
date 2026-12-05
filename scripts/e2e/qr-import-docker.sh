@@ -13,10 +13,10 @@ trap 'docker_e2e_cleanup_package_tgz "$PACKAGE_TGZ"' EXIT
 IMAGE_NAME="$(docker_e2e_resolve_image openclaw-qr-smoke OPENCLAW_QR_SMOKE_IMAGE)"
 docker_e2e_build_or_reuse "$IMAGE_NAME" qr-import "$ROOT_DIR/scripts/docker/install-sh-smoke/Dockerfile" "$ROOT_DIR/scripts/docker"
 
-run_logged qr-import-run docker_e2e_docker_run_cmd run --rm --user node --entrypoint bash \
+run_logged qr-import-run docker_e2e_docker_run_cmd run --rm --user node -e HOME=/home/node --entrypoint bash \
   -v "$PACKAGE_TGZ:/tmp/openclaw-current.tgz:ro" "$IMAGE_NAME" -ec '
     cd "$(mktemp -d)"
-    npm install --omit=dev --no-audit --no-fund /tmp/openclaw-current.tgz
+    npm install --prefix "$PWD" --omit=dev --no-audit --no-fund /tmp/openclaw-current.tgz
     node --input-type=module <<"NODE"
 import assert from "node:assert/strict";
 import { renderQrTerminal } from "openclaw/plugin-sdk/media-runtime";

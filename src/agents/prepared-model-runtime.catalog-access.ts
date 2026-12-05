@@ -629,7 +629,11 @@ export function createPersistentModelCatalogAccess(
       return acquireCatalog(options, trigger);
     }
     if (trigger === "request") {
-      attempt.setPending(fullRefresh || providers.length ? providers : undefined);
+      // A replacement owns the scoped replay across both the provider and native phases.
+      attempt.setPending(
+        fullRefresh || providers.length ? providers : undefined,
+        requireNativeProviderOwnership ? "replay" : "provider",
+      );
     }
     // Each failed demand advances backoff once; worker recovery and rejection share it.
     let providerFailureRecorded = false;
@@ -681,6 +685,9 @@ export function createPersistentModelCatalogAccess(
       return catalog;
     }).finally(() => {
       pending = undefined;
+      if (requireNativeProviderOwnership) {
+        attempt.setPending(undefined, "replay");
+      }
       retryFailedDiscovery();
     });
     pending = { ...demand, promise };
