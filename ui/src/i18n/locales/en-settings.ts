@@ -539,7 +539,7 @@ const enSettings = {
       voiceNotesTitle: "Voice notes",
       modelTitle: "Speech-to-text model",
       invalidModel:
-        "“{value}” isn’t a provider/model reference, so it wasn’t saved. Use provider/model, for example openrouter/openai/whisper-large-v3-turbo.",
+        "“{value}” wasn’t saved. Enter a model as provider/model, such as openrouter/openai/whisper-large-v3-turbo.",
       automatic: "Automatic",
       custom: "Other model (provider/model)",
       providerNotReady: "Not ready",
