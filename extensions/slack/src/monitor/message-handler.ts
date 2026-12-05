@@ -91,6 +91,7 @@ export function createSlackMessageHandler(params: {
     channel: "slack",
     serializeImmediate: true,
     resolveDebounceMs: (entry) => entry.debounceMs,
+    canAppend: (entry, pending) => entry.replyRootSessionKey === pending[0]?.replyRootSessionKey,
     buildKey: (entry) =>
       buildSlackDebounceKey(entry.message, ctx.accountId, entry.opts.eventScope?.teamId),
     // A tap's button acknowledgement belongs to its own flush, so taps never join a batch.
@@ -226,9 +227,7 @@ export function createSlackMessageHandler(params: {
               const syntheticMessage = {
                 ...last.message,
                 text: combinedText,
-                // Entries in this batch share a sender and thread. The preview may already be gone.
-                [draftReplySession]: surviving.find((entry) => entry.replyRootSessionKey)
-                  ?.replyRootSessionKey,
+                [draftReplySession]: last.replyRootSessionKey,
               };
               const sourceMessageIds = surviving.flatMap((entry) =>
                 entry.message.ts ? [entry.message.ts] : [],

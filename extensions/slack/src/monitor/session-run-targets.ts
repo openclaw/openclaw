@@ -82,10 +82,10 @@ export function getSlackThreadReplySessionKey(
   ctx: SlackMonitorContext,
   address: SlackSessionAddress,
 ) {
-  const byAddress = runs.get(ctx.app);
-  const targets =
-    byAddress?.get(addressKey(address, "request")) ?? byAddress?.get(addressKey(address));
-  return targets && [...targets].at(-1)?.route.sessionKey;
+  const requests = runs.get(ctx.app)?.get(addressKey(address, "request"));
+  return requests
+    ? [...requests].at(-1)?.route.sessionKey
+    : getSlackSessionRuns(ctx, address).at(-1)?.route.sessionKey;
 }
 
 export function getSlackSessionRuns(ctx: SlackMonitorContext, address: SlackSessionAddress) {
