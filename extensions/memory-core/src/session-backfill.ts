@@ -77,6 +77,8 @@ type SessionBackfillScan = {
   revision: string;
   fileState: SessionIngestionFileState;
   endIndex: number;
+  /** Live sweeps' cursor on this snapshot; backfill tracks its own position in backfillFromLine. */
+  liveLine: number;
   legacyMatch?: { firstLine: number; count: number };
   // Priority follows timestamps; the durable consumption cursor follows transcript order.
   byTime: Map<string, SessionBackfillCandidate>;
@@ -239,6 +241,7 @@ async function collectSessionBackfillCandidates(params: {
         revision,
         fileState: scan.fileState,
         endIndex,
+        liveLine: scan.resumed ? (checkpoint?.lastContentLine ?? 0) : 0,
         legacyMatch,
         byLine,
         byTime: new Map(
@@ -547,7 +550,12 @@ async function executeSessionBackfillBatchCore(
     }
     hasMore ||= scan.byTime.size > 0;
     const lastContentLine = Math.min(scan.endIndex, scan.byLine.values().next().value ?? Infinity);
-    scan.fileState = { ...scan.fileState, lastContentLine, backfillFromLine: lastContentLine };
+    scan.fileState = {
+      ...scan.fileState,
+      // A date filter can stop backfill below lines Dreaming already consumed; keep its cursor.
+      lastContentLine: Math.max(lastContentLine, Math.min(scan.liveLine, scan.fileState.lineCount)),
+      backfillFromLine: lastContentLine,
+    };
     nextFiles[scan.stateKey] = scan.fileState;
   }
   const continuation = { advanced: Boolean(params.apply) && candidateCount > 0, hasMore };

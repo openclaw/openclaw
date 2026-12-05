@@ -93,6 +93,8 @@ type SessionIngestionScan = {
   candidates: SessionIngestionCandidate[];
   fileState?: SessionIngestionFileState;
   legacyMatch?: { firstLine: number; count: number };
+  /** The saved snapshot still prefixes this export, so cursors saved for it stay valid. */
+  resumed?: true;
   scannedEndIndex: number;
 };
 
@@ -472,6 +474,7 @@ export async function scanSessionIngestionSource(params: {
       ),
     },
     ...(scan.legacyMatch ? { legacyMatch: scan.legacyMatch } : {}),
+    ...(scan === first && previous ? { resumed: true as const } : {}),
     scannedEndIndex: scan.scannedEndIndex,
   };
 }

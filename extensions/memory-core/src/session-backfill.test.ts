@@ -442,6 +442,38 @@ describe("runSessionBackfill", () => {
     },
   );
 
+  it("keeps Dreaming's cursor when a date-filtered backfill imports skipped history", async () => {
+    const { workspaceDir, sweep, corpusDir } = await seedSweptWorkspace("filtered-swept-");
+    const recentPath = path.join(corpusDir, "2026-12-04.txt");
+    const recentCorpus = await fs.readFile(recentPath, "utf-8");
+    const state = await readSessionIngestionState(workspaceDir);
+    // Later imports evict the hash Dreaming recorded for the December message.
+    const later = Array.from({ length: 4096 }, (_, index) => `later-import-${index}`);
+    await writeSessionIngestionState(workspaceDir, {
+      ...state,
+      seenMessages: Object.fromEntries(
+        Object.entries(state.seenMessages).map(([scope, hashes]) => [
+          scope,
+          mergeTrackedMessageHashes(hashes, later),
+        ]),
+      ),
+    });
+
+    const applied = await runBackfill(workspaceDir, {
+      apply: true,
+      from: "2026-10-05",
+      to: "2026-10-05",
+    });
+    expect(applied.stagedEntries).toBe(1);
+    const [file] = Object.values((await readSessionIngestionState(workspaceDir)).files);
+    expect(file?.lastContentLine).toBe(file?.lineCount);
+
+    // The next live sweep resumes where Dreaming stopped, not at backfill's date filter.
+    await sweep();
+    expect(await fs.readFile(recentPath, "utf-8")).toBe(recentCorpus);
+    expect((await runBackfill(workspaceDir)).candidateCount).toBe(0);
+  });
+
   it("treats older-release receipts below a recovered cursor as imported", async () => {
     const { workspaceDir, corpusDir } = await seedSweptWorkspace("released-swept-");
     const state = await readSessionIngestionState(workspaceDir);
