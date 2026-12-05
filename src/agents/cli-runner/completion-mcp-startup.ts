@@ -1,0 +1,96 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import type { SessionEntry, SessionSystemPromptReport } from "../../config/sessions/types.js";
+import type { AcceptedSessionSpawn } from "../accepted-session-spawn.js";
+import { getCliSessionBinding } from "../cli-session.js";
+import type { TrustedSubagentCompletionHandoff } from "../subagents/announce/subagent-announce-handoff.js";
+import {
+  getSubagentChildSessionCandidates,
+  subagentRuns,
+} from "../subagents/registry/subagent-registry-memory.js";
+import {
+  getSubagentRunRuntimeKey,
+  latestSubagentRun,
+} from "../subagents/registry/subagent-run-generation.js";
+import type { PreparedCliRunContext } from "./types.js";
+
+export type CliMcpStartup = { digest: string; schemaHash: string; implicit: boolean };
+const byChild = new WeakMap<object, CliMcpStartup>();
+
+// Bind the advertised names to their native session, not just the latest report at this session key.
+export function cliMcpCatalogDigest(
+  nativeId: string | undefined,
+  { sessionId, sessionKey, provider, model, tools }: SessionSystemPromptReport,
+) {
+  const names = tools.entries.map(({ name }) => name);
+  return sha256Hex(JSON.stringify([nativeId, sessionId, sessionKey, provider, model, names]));
+}
+
+export function captureCliMcpStartup(
+  ctx: PreparedCliRunContext,
+  tools: unknown,
+  sessionId?: string,
+) {
+  const { cliMcpSchemaHash, systemPromptReport: report } = ctx;
+  if (
+    !sessionId ||
+    !cliMcpSchemaHash ||
+    ctx.executionTarget.kind !== "process" ||
+    ctx.params.cliToolAvailability?.native.length ||
+    ctx.params.cliToolAvailability?.discovery?.length ||
+    !Array.isArray(tools)
+  ) {
+    return;
+  }
+  const names = new Set(report.tools.entries.map(({ name }) => `mcp__openclaw__${name}`));
+  if (
+    !tools.length ||
+    tools.length !== names.size ||
+    !tools.every((name) => typeof name === "string" && names.delete(name))
+  ) {
+    return;
+  }
+  const stamp = {
+    digest: cliMcpCatalogDigest(sessionId, report),
+    schemaHash: cliMcpSchemaHash,
+    implicit: ctx.params.cliMcpStartup?.implicit ?? ctx.params.cliToolAvailability === undefined,
+  };
+  return (spawn: AcceptedSessionSpawn) => {
+    const child = subagentRuns.get(spawn.runId);
+    if (
+      child?.completionTarget === "parent" &&
+      child.childSessionKey === spawn.childSessionKey &&
+      child.requesterSessionKey === report.sessionKey
+    ) {
+      byChild.set(getSubagentRunRuntimeKey(child), stamp);
+    }
+  };
+}
+
+export function readCliMcpReplay(
+  handoff: TrustedSubagentCompletionHandoff,
+  entry: SessionEntry | undefined,
+  backend: string,
+) {
+  const report = entry?.systemPromptReport;
+  if (
+    !handoff.sourceSessionId ||
+    report?.source !== "run" ||
+    report.sessionId !== handoff.targetSessionId ||
+    report.sessionKey !== handoff.targetSessionKey ||
+    report.provider !== backend
+  ) {
+    return;
+  }
+  const child = latestSubagentRun(getSubagentChildSessionCandidates(handoff.sourceSessionKey));
+  const stamp =
+    child && child.childSessionIdentity?.sessionId === handoff.sourceSessionId
+      ? byChild.get(getSubagentRunRuntimeKey(child))
+      : undefined;
+  return stamp &&
+    cliMcpCatalogDigest(getCliSessionBinding(entry, backend)?.sessionId, report) === stamp.digest
+    ? {
+        cliMcpStartup: stamp,
+        cliToolAvailability: { native: [], openClaw: report.tools.entries.map(({ name }) => name) },
+      }
+    : undefined;
+}

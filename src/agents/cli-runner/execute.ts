@@ -38,6 +38,7 @@ import {
   restartCliLiveSession,
 } from "./cli-live-session-registry.js";
 import { resolveCliSessionId } from "./cli-run-recovery.js";
+import { cliMcpCatalogDigest } from "./completion-mcp-startup.js";
 import { createCliEventHandlers } from "./execute-events.js";
 import { NODE_CLAUDE_FORWARD_ENV_KEYS, resolveNodeClaudeAuthEnv } from "./execute-logging.js";
 import { stripGatewayLocalClaudeArgs } from "./execute-node-claude.js";
@@ -113,6 +114,16 @@ export async function executePreparedCliRun(
   const useResume = Boolean(
     cliSessionIdToUse && resolvedSessionId && backend.resumeArgs && backend.resumeArgs.length > 0,
   );
+  if (
+    params.cliMcpStartup &&
+    (!useResume ||
+      params.forkCliSessionOnResume ||
+      executionTarget.kind !== "process" ||
+      cliMcpCatalogDigest(resolvedSessionId, context.systemPromptReport) !==
+        params.cliMcpStartup.digest)
+  ) {
+    throw new Error("Cannot resume the CLI requester in its original native session");
+  }
   const resendSystemPromptForSoftResume = context.reusableCliSession.mode === "reuse-with-drift";
   const systemPromptArg = resolveSystemPromptUsage({
     backend,
