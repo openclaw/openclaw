@@ -58,7 +58,7 @@ import {
 import { buildMinimaxSpeechProvider } from "./speech-provider-factory.js";
 import { createMiniMaxWebSearchProvider } from "./src/minimax-web-search-provider.js";
 import {
-  isMinimaxM31ModelId,
+  isMinimaxEffortThinkingModelId,
   isMinimaxLegacyThinkingModel,
   MINIMAX_M31_MODEL_ID,
   MINIMAX_M31_THINKING_LEVELS,
@@ -76,6 +76,7 @@ function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
     }
     if (
       !isMinimaxLegacyThinkingModel(model.id) &&
+      !isMinimaxEffortThinkingModelId(model.id) &&
       ((ctx.thinkingLevel === undefined && options?.reasoning === undefined) ||
         (ctx.thinkingLevel === "adaptive" &&
           asOptionalRecord(model.compat)?.defaultThinkingLevel === "adaptive" &&
@@ -98,11 +99,11 @@ function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
         ),
       });
     }
-    if (!isMinimaxM31ModelId(model.id)) {
+    if (!isMinimaxEffortThinkingModelId(model.id)) {
       return underlying(model, context, options);
     }
     const requested = options?.reasoning ?? ctx.thinkingLevel;
-    // Runtime streams cap reasoning at "high"; keep the session's xhigh/max for M3.1.
+    // Runtime streams cap reasoning at "high"; keep the session's xhigh/max for M3.1 and M4.
     const thinkingLevel =
       requested === "high" && (ctx.thinkingLevel === "xhigh" || ctx.thinkingLevel === "max")
         ? ctx.thinkingLevel
@@ -119,7 +120,7 @@ function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
       context,
       { ...options, reasoning: effort, thinkingBudgets: undefined },
       (payload) => {
-        // M3.1 requires adaptive thinking and uses effort instead of a token budget.
+        // M3.1 and M4 require adaptive thinking and use effort instead of a token budget.
         payload.thinking = { type: "adaptive" };
         payload.output_config = {
           ...(isRecord(payload.output_config) ? payload.output_config : {}),

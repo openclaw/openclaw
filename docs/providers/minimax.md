@@ -22,6 +22,7 @@ Referral link for MiniMax Coding Plan (10% off): [MiniMax Coding Plan](https://p
 | Model                        | Type             | Description                                                                    |
 | ---------------------------- | ---------------- | ------------------------------------------------------------------------------ |
 | `MiniMax-M3`                 | Chat (reasoning) | Default hosted reasoning model                                                 |
+| `MiniMax-M4`                 | Chat (reasoning) | Adjustable effort, 1M context                                                  |
 | `MiniMax-M3.1-Flash`         | Chat (reasoning) | Adjustable effort, 1M context                                                  |
 | `MiniMax-M3.1-Flash-Preview` | Chat (reasoning) | Legacy Preview id for saved configurations                                     |
 | `MiniMax-VL-01`              | Vision           | Image understanding model                                                      |
@@ -41,9 +42,11 @@ Model refs follow the auth path: `minimax/<model>` for API-key setups, `minimax-
 
 `MiniMax-M3.1-Flash` supports text and image input with a 1,000,000-token context window. It is available with pay-as-you-go API keys as well as Token Plan and MiniMax Code. Its bundled cost fields use MiniMax's published per-token pricing: $0.15 input, $0.60 output, and $0.015 cache read per 1M tokens. `MiniMax-M3` remains the default model.
 
+`MiniMax-M4` supports text and image input with a 1,000,000-token context window. Like M3.1 Flash it always thinks and takes the same five effort levels, defaulting to `max`. Its pay-as-you-go pricing is $0.80 per 1M input tokens, $3.10 per 1M output tokens and $0.05 per 1M cache-read tokens.
+
 `MiniMax-M3.1-Flash-Preview` remains recognized for saved configurations, with the same M3.1 capabilities and effort handling. Its legacy Token Plan cost fields remain zero because no per-token Preview pricing was published; this does not mean the service is free. Provider-side availability of the Preview id can change; select `MiniMax-M3.1-Flash` for new configurations.
 
-MiniMax M3 and M3.1 Flash are preferred [Code Mode](/tools/code-mode) models on both API-key and OAuth routes. With no global Code Mode setting, the automatic tier can engage it; explicit agent or model settings still take precedence.
+MiniMax M4, M3 and M3.1 Flash are preferred [Code Mode](/tools/code-mode) models on both API-key and OAuth routes. With no global Code Mode setting, the automatic tier can engage it; explicit agent or model settings still take precedence.
 
 ## Getting started
 
