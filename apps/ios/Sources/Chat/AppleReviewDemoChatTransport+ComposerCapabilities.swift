@@ -58,13 +58,15 @@ extension LocalFixtureChatTransport {
                             name: "create_issue",
                             label: "Create issue",
                             description: "Open an issue with a title and a body."),
-                    ]),
+                    ],
+                    status: .toolsListed),
                 OpenClawChatComposerConnector(
                     name: "Linear",
                     baseEnabled: true,
                     tools: [
                         OpenClawChatComposerTool(name: "search_issues", label: "Search issues"),
-                    ]),
+                    ],
+                    status: .toolsListed),
             ],
             skillsAvailable: true,
             connectorsAvailable: true,

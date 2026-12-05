@@ -1449,7 +1449,10 @@
 }
 
 .code-block-wrapper.has-horizontal-overflow:not(.is-wrapped) .code-block-viewport {
-  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  --code-block-fade: 28px;
+
+  scroll-padding-right: var(--code-block-fade);
+  mask-image: linear-gradient(to right, black calc(100% - var(--code-block-fade)), transparent);
 }
 
 /* Human fences wrap by default, so the toggle appears only while it changes the
@@ -1466,6 +1469,7 @@
 }
 
 /* Include the end padding in the scrollable width so every line can clear the fade. */
+.chat-group.assistant .code-block-wrapper.has-horizontal-overflow:not(.is-wrapped) pre,
 .chat-group.user .code-block-wrapper--wrap-only:not(.is-wrapped) pre {
   width: max-content;
   min-width: 100%;
@@ -1475,6 +1479,7 @@
 .code-block-wrapper--wrap-only.has-horizontal-overflow:not(.is-wrapped) .code-block-viewport {
   --code-block-first-row: calc(10px + var(--code-block-line-height));
 
+  scroll-padding-right: 48px;
   mask-image:
     linear-gradient(to right, black calc(100% - 48px), transparent calc(100% - 34px)),
     linear-gradient(to right, black calc(100% - 28px), transparent);

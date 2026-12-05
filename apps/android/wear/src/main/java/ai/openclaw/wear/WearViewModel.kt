@@ -319,15 +319,25 @@ internal data class WearTerminalChatTransition(
   val observedTerminal: WearReplyTerminal? = null,
 )
 
+private fun WearChatEvent.terminal(session: WearSession?): WearReplyTerminal? {
+  if (session == null || sessionKey != session.key) return null
+  val outcome =
+    when (state) {
+      "final" -> WearReplyOutcome.Final
+      "aborted" -> WearReplyOutcome.Aborted
+      "error" -> WearReplyOutcome.Error
+      else -> return null
+    }
+  return WearReplyTerminal(session.key, session.phoneNodeId, runId, outcome, message = message.takeUnless { outcome == WearReplyOutcome.Error })
+}
+
 internal fun reduceWearTerminalChatEvent(
   current: WearUiState,
   event: WearChatEvent,
 ): WearTerminalChatTransition {
-  if (current.selectedSession == null || event.sessionKey != current.selectedSession.key) {
-    return WearTerminalChatTransition(state = current, reloadHistory = false)
-  }
+  val terminal = event.terminal(current.selectedSession) ?: return WearTerminalChatTransition(state = current, reloadHistory = false)
   // Abort broadcasts can arrive before their partial transcript message is persisted.
-  val finalMessage = event.message?.takeIf { event.state == "final" || event.state == "aborted" }
+  val finalMessage = terminal.message
   val preservedState =
     finalMessage?.let { message ->
       current.copy(messages = mergeEventMessage(current.messages, message))
@@ -336,14 +346,6 @@ internal fun reduceWearTerminalChatEvent(
   // the first delta. A completed terminal is an outcome, not a live run owner.
   // An anonymous live stream still requires history to resolve identity.
   val ownedRunId = current.abortRunId
-  val outcome =
-    when (event.state) {
-      "final" -> WearReplyOutcome.Final
-      "aborted" -> WearReplyOutcome.Aborted
-      "error" -> WearReplyOutcome.Error
-      else -> return WearTerminalChatTransition(state = current, reloadHistory = false)
-    }
-  val terminal = WearReplyTerminal(current.selectedSession.key, current.phoneNodeId, event.runId, outcome, message = finalMessage)
   val pending = current.pendingReply?.takeIf { it.runId == event.runId }
   val completion = terminal.takeIf { pending != null } ?: current.replyCompletion
   val foreignRun = ownedRunId != null && event.runId != null && ownedRunId != event.runId
@@ -367,7 +369,7 @@ internal fun reduceWearTerminalChatEvent(
   return WearTerminalChatTransition(
     state =
       preservedState.copy(
-        streamText = if (outcome == WearReplyOutcome.Final && finalMessage == null) current.streamText else null,
+        streamText = if (terminal.outcome == WearReplyOutcome.Final && finalMessage == null) current.streamText else null,
         activeRunId = null,
         pendingReply = current.pendingReply?.takeUnless { it.runId == event.runId },
         replyTerminal = terminal,
@@ -1693,7 +1695,17 @@ internal class WearViewModel(
     sourceNodeId: String,
   ): List<WearInboundEvent> {
     eventSourceTracker.adopt(sourceNodeId)
-    val pendingEvents = resyncEventBuffer.drainAfterSnapshot(streamId, sequence)
+    val pendingEvents =
+      resyncEventBuffer.drainAfterSnapshot(streamId, sequence) { inbound ->
+        val current = mutableState.value
+        val pending = current.pendingReply ?: return@drainAfterSnapshot
+        if (inbound.event != WearEventType.Chat || inbound.sourceNodeId != sourceNodeId || current.selectedSession?.phoneNodeId != sourceNodeId) return@drainAfterSnapshot
+        val event = parseWearChatEvent(inbound.payload) ?: return@drainAfterSnapshot
+        if (event.runId != pending.runId || current.replyCompletion != null) return@drainAfterSnapshot
+        // The snapshot owns the visible conversation, but may omit a silent run's completion.
+        val terminal = event.terminal(current.selectedSession) ?: return@drainAfterSnapshot
+        mutableState.value = current.copy(replyCompletion = terminal)
+      }
     eventSequenceTracker.adoptSnapshot(streamId, sequence)
     return pendingEvents
   }

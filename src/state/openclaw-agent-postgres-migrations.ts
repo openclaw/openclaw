@@ -56,7 +56,10 @@ import {
   AGENT_PENDING_INPUT_ENDINGS_POSTGRES_MIGRATION_SQL,
   withoutAgentPostgresPendingInputEndings,
 } from "./openclaw-agent-pending-input-endings-schema.js";
-import { AGENT_TEXT_SEARCH_POSTGRES_SQL } from "./openclaw-agent-text-search-migration.js";
+import {
+  AGENT_SEARCH_CASE_POSTGRES_SQL,
+  AGENT_TEXT_SEARCH_POSTGRES_SQL,
+} from "./openclaw-agent-text-search-migration.js";
 import {
   AGENT_TOOL_USAGE_SCHEMA_VERSION,
   agentToolUsagePostgresMigration,
@@ -74,6 +77,7 @@ import {
 } from "./openclaw-agent-write-layout-migration.js";
 import {
   AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+  AGENT_SEARCH_CASE_SCHEMA_VERSION,
   AGENT_STRICT_READER_FLOOR,
   AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
@@ -428,6 +432,17 @@ export function createAgentPostgresMigrations(
       schema: transcriptTriggerSchema,
       sql: `${postgresTranscriptSearchFunctionSql}
         UPDATE schema_meta SET schema_version = ${AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION},
+          app_version = '${VERSION.replaceAll("'", "''")}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`,
+    },
+    {
+      version: AGENT_SEARCH_CASE_SCHEMA_VERSION,
+      minReader: AGENT_STRICT_READER_FLOOR,
+      fromSchema: transcriptTriggerSchema,
+      schema: { ...transcriptTriggerSchema, postgresTextSearchVersion: 3 },
+      sql: `${AGENT_SEARCH_CASE_POSTGRES_SQL}
+        UPDATE schema_meta SET schema_version = ${AGENT_SEARCH_CASE_SCHEMA_VERSION},
           app_version = '${VERSION.replaceAll("'", "''")}',
           updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
         WHERE meta_key = 'primary';`,

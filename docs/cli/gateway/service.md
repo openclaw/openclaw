@@ -66,6 +66,8 @@ problems as warnings with `openclaw doctor --fix` guidance. Stop and uninstall d
 not rewrite configuration. Restart preserves the installed service definition when
 config needs repair; its health check still reports whether the Gateway came back.
 `gateway start` continues to validate configuration before starting the Gateway.
+If a startup check fails unexpectedly, the CLI prints the reason. Use
+`OPENCLAW_DEBUG=1` to include the stack trace.
 
 Restart warns when a recorded managed environment value differs from its
 current durable configuration, naming only affected keys. Run
@@ -227,8 +229,10 @@ Bun executable recorded in an unpinned service without a wrapper. Update refresh
 does the same without creating a pin. Doctor also defaults to the recorded runtime
 when no runtime migration is needed, including an existing but unloaded service.
 On macOS, if the recorded Node was removed while the Gateway was stopped,
-`gateway start` and `gateway restart` use a supported replacement. Explicit runtime
-pins and custom launchers are not replaced.
+`gateway start` and `gateway restart` use a supported replacement. If removing
+that Node also removed its global npm copy of OpenClaw, run the command from
+the new global npm installation. The Gateway uses its entrypoint instead. A
+script that still exists, an explicit runtime pin, or a custom launcher is kept.
 A missing, non-executable, or unsupported recorded Bun falls back to automatic
 Node selection. An explicit `--runtime node` or `--runtime bun` requests automatic
 selection of that runtime.
