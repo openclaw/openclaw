@@ -173,8 +173,10 @@ async function exercisePhoneRecording(
     const startTalk = page.getByRole("menuitem", { name: "Tap to talk", exact: true });
     if (talkReady) {
       await startTalk.waitFor();
-      const path = `${suite.artifactDir}/reply-menu.png`;
-      await page.screenshot({ path, animations: "disabled" });
+      await page.screenshot({
+        path: `${suite.artifactDir}/reply-menu.png`,
+        animations: "disabled",
+      });
     } else {
       expect(await startTalk.count()).toBe(0);
     }
