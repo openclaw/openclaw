@@ -78,6 +78,7 @@ const SESSION_WRITE_METHODS: ReadonlySet<string> = new Set([
   "question.list",
   "chat.send",
   "chat.abort",
+  "chat.videoUpload",
   "chat.steerNow",
   "session.typing",
   "sessions.create",

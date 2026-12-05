@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath, isMissingPathError } from "../infra/errno.js";
 import { normalizeEnvVarKey } from "../infra/host-env-security.js";
 import { resolveGatewayServiceDescription } from "./constants.js";
 import {
@@ -27,6 +27,7 @@ import { assertNoSystemLaunchDaemonOwnership } from "./launchd-system.js";
 import { formatLine, normalizeWindowsPathSeparators } from "./output.js";
 import { resolveDaemonHomeDir, resolveGatewayStateDir } from "./paths.js";
 import { resolveGatewaySupervisorLogPaths } from "./restart-logs.js";
+import { isNodeRuntime } from "./runtime-binary.js";
 import {
   publishServiceFile,
   matchesServiceFilePublication,
@@ -540,6 +541,7 @@ export async function writeLaunchAgentPlist(
   return { plistPath, stdoutPath };
 }
 export async function rewriteLaunchAgentPlistForRestart({
+  repairMissingNode,
   env,
   label,
   plistPath,
@@ -551,6 +553,7 @@ export async function rewriteLaunchAgentPlistForRestart({
   plistPath: string;
   stdout?: NodeJS.WritableStream;
   warn?: (message: string) => void;
+  repairMissingNode?: boolean;
 }): Promise<boolean> {
   const existing = await readLaunchAgentProgramArgumentsFromFile(plistPath, {
     ...resolveLaunchAgentEnvironmentReadOptions(env, label),
@@ -558,6 +561,29 @@ export async function rewriteLaunchAgentPlistForRestart({
   });
   if (!existing?.programArguments.length) {
     return false;
+  }
+
+  const [node] = existing.programArguments;
+  if (
+    repairMissingNode &&
+    !existing.program &&
+    !existing.environment?.OPENCLAW_WRAPPER &&
+    node &&
+    path.isAbsolute(node) &&
+    isNodeRuntime(node) &&
+    (await fs.access(node).then(() => false, isMissingPathError))
+  ) {
+    const { withDaemonRuntimePinMigration, readDaemonRuntimePin } =
+      await import("./runtime-pin-state.js");
+    const { mergeGatewayServiceEnv } = await import("./service-env-merge.js");
+    const pinEnv = { ...mergeGatewayServiceEnv(env, existing), OPENCLAW_LAUNCHD_LABEL: label };
+    const { pin } = await withDaemonRuntimePinMigration(pinEnv, () =>
+      readDaemonRuntimePin({ kind: "gateway", env: pinEnv }, existing),
+    );
+    if (!pin) {
+      const { resolveReplacementServiceNode } = await import("./runtime-paths.js");
+      existing.programArguments[0] = (await resolveReplacementServiceNode(env)) ?? node;
+    }
   }
 
   const publication = await captureLaunchAgentInstallFiles(env);

@@ -2,6 +2,10 @@ import type { AgentMessage } from "@openclaw/agent-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { memoizeFrozenPlainDataProjection } from "./immutable-data.js";
+import {
+  isOwnedTranscriptPayload,
+  markOwnedTranscriptPayload,
+} from "./transcript-payload-ownership.js";
 
 // Native replay retains the exact submitted prompt. Model-context consumers already
 // have its visible content; copying this storage-only payload duplicates the prompt.
@@ -34,7 +38,13 @@ export function stripToolResultDetails(messages: unknown[]): unknown[] {
       return message;
     }
     const sanitized = stripDetails(record);
-    touched ||= sanitized !== message;
+    if (sanitized !== record) {
+      touched = true;
+      // The projection memo seals outputs of immutable sources before returning them.
+      if (isOwnedTranscriptPayload(record)) {
+        markOwnedTranscriptPayload(sanitized);
+      }
+    }
     return sanitized;
   });
   return touched ? out : messages;

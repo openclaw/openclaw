@@ -100,7 +100,7 @@ export function resolveCronOwnerTransferRecoveryError(
     job.ownerTransferPending &&
     (job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent")
   ) {
-    return "This automation needs fresh execution authority. Select an inference account or reauthorize it from an authenticated owner turn before running it.";
+    return "This automation needs fresh execution authority. Reauthorize it from an authenticated owner turn before running it.";
   }
   return undefined;
 }
