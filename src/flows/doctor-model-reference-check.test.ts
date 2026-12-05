@@ -90,10 +90,18 @@ it("uses only prepared Gateway warnings in Doctor", async () => {
       { provider: "ollama", status: "ready", unlistedConfiguredModelIds: ["qwen3:8bb"] },
       { provider: "xai", profileId: "xai:work", status: "auth-rejected" },
       { provider: "offline", status: "unavailable" },
+      { provider: "ollama", status: "unavailable" },
     ],
   });
-  const findings = await detect({});
-  expect(findings).toHaveLength(3);
+  const findings = await detect({
+    models: {
+      providers: {
+        ollama: { baseUrl: "http://127.0.0.1:11599", models: [] },
+        xai: { baseUrl: "https://api.x.ai/v1", models: [] },
+      },
+    },
+  });
+  expect(findings).toHaveLength(4);
   expect(findings[0]).toMatchObject({
     target: "ollama/qwen3:8bb",
     severity: "warning",
@@ -114,6 +122,14 @@ it("uses only prepared Gateway warnings in Doctor", async () => {
     message: "Model discovery is unavailable for offline.",
     fixHint:
       "Run openclaw models list --refresh; if it still fails, check the provider in Models in the Control UI.",
+  });
+  expect(findings[3]).toMatchObject({
+    checkId: "core/doctor/model-references",
+    severity: "info",
+    target: "ollama",
+    message: "The ollama server at http://127.0.0.1:11599/ didn’t answer.",
+    fixHint:
+      "Start the server or fix models.providers.ollama.baseUrl, then run openclaw models list --refresh.",
   });
   expect(call).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({

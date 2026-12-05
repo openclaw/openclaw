@@ -855,6 +855,15 @@ describe("modelsStatusCommand auth overview", () => {
   });
 
   it("reports rejected and unavailable provider catalog outcomes", async () => {
+    mocks.loadConfig.mockReturnValue({
+      ...statusConfig("anthropic/claude-opus-4-6"),
+      models: {
+        providers: {
+          ollama: { baseUrl: "http://127.0.0.1:11599", models: [] },
+          xai: { baseUrl: "https://api.x.ai/v1", models: [] },
+        },
+      },
+    });
     vi.spyOn(gateway, "isImplicitLocalGatewayTarget").mockResolvedValue(true);
     vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity").mockResolvedValue({
       pid: 123,
@@ -866,6 +875,7 @@ describe("modelsStatusCommand auth overview", () => {
       providerOutcomes: [
         { provider: "xai", profileId: "xai:work", status: "auth-rejected" },
         { provider: "offline", status: "unavailable" },
+        { provider: "ollama", status: "unavailable" },
       ],
     });
 
@@ -873,6 +883,7 @@ describe("modelsStatusCommand auth overview", () => {
     expect(localRuntime.error.mock.calls.flat()).toEqual([
       "Model discovery authentication was rejected for xai (profile xai:work). Open Models in the Control UI to check sign-in and catalog access, then run openclaw models list --refresh.",
       "Model discovery is unavailable for offline. Run openclaw models list --refresh; if it still fails, check the provider in Models in the Control UI.",
+      "The ollama server at http://127.0.0.1:11599/ didn’t answer. Start the server or fix models.providers.ollama.baseUrl, then run openclaw models list --refresh.",
     ]);
     expect(localRuntime.log).toHaveBeenCalledOnce();
     expect(payload).not.toHaveProperty("providerOutcomes");

@@ -251,6 +251,57 @@ describe("models list published transport", () => {
     expect(runtime.log).toHaveBeenCalledExactlyOnceWith("No models found.");
   });
 
+  it.each([
+    "http://127.0.0.1:11599",
+    "http://fixture-user:fixture-password@127.0.0.1:11599?access_token=fixture-token#fixture-fragment",
+  ])("names the stopped server and repair before retrying discovery (%s)", async (baseUrl) => {
+    const config: OpenClawConfig = {
+      ...cfg,
+      models: { providers: { ollama: { baseUrl, models: [] } } },
+    };
+    vi.mocked(runtimeConfig.captureRuntimeConfigAsyncReader).mockReturnValue(
+      Object.assign(async () => config, { assertCurrent() {} }),
+    );
+    vi.mocked(gateway.callGateway).mockResolvedValue({
+      models: [],
+      providerOutcomes: [{ provider: "ollama", status: "unavailable" }],
+    });
+
+    await list({ refresh: true });
+
+    expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+      "The ollama server at http://127.0.0.1:11599/ didn’t answer. Start the server or fix models.providers.ollama.baseUrl, then run openclaw models list --refresh.",
+    );
+    expect(JSON.stringify(runtime.error.mock.calls)).not.toContain("fixture-");
+  });
+
+  it("does not print an unparseable server URL", async () => {
+    const config: OpenClawConfig = {
+      ...cfg,
+      models: {
+        providers: {
+          ollama: {
+            baseUrl: "http://fixture-user:fixture-password@[bad]?token=fixture-token",
+            models: [],
+          },
+        },
+      },
+    };
+    vi.mocked(runtimeConfig.captureRuntimeConfigAsyncReader).mockReturnValue(
+      Object.assign(async () => config, { assertCurrent() {} }),
+    );
+    vi.mocked(gateway.callGateway).mockResolvedValue({
+      models: [],
+      providerOutcomes: [{ provider: "ollama", status: "unavailable" }],
+    });
+
+    await list({ refresh: true });
+
+    expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+      "Model discovery is unavailable for ollama. Run openclaw models list --refresh; if it still fails, check the provider in Models in the Control UI.",
+    );
+  });
+
   it("preserves model rows and public discovery facts without printing raw provider errors", async () => {
     const providerOutcomes = [
       { provider: "catalog-provider", status: "ready" },
