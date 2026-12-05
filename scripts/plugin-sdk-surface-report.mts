@@ -352,7 +352,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +2: approved account-qualified command owner resolution and Doctor warnings.
       // +2: approved provider model-profile class and extra-parameter context types.
       // +1: resolveSubagentCapabilities, so the Codex harness applies the subagent depth cap.
-      3958,
+      // +1: required-caller question resolver V2 type; legacy operator/reaction contracts stay public.
+      3959,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
