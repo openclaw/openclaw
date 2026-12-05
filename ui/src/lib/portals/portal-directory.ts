@@ -60,9 +60,8 @@ function createPortalDirectory(gateway: ApplicationGateway): PortalDirectory {
     if (
       !requestClient ||
       loadedClient === requestClient ||
-      !canCallGatewayMethod(snapshot, "portal.list", "operator.read", {
-        requireAdvertisement: false,
-      })
+      // Ask only a Gateway that advertises portals, like the Portals page does.
+      !canCallGatewayMethod(snapshot, "portal.list", "operator.read")
     ) {
       return;
     }
