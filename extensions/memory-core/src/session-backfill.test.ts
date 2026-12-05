@@ -474,6 +474,30 @@ describe("runSessionBackfill", () => {
     expect((await runBackfill(workspaceDir)).candidateCount).toBe(0);
   });
 
+  it("lets Dreaming rescan a changed transcript after a date-filtered backfill", async () => {
+    const { workspaceDir } = await seedSweptWorkspace("filtered-changed-");
+    const state = await readSessionIngestionState(workspaceDir);
+    // The transcript changed after the sweep: its saved snapshot no longer prefixes the export.
+    const files = Object.fromEntries(
+      Object.entries(state.files).map(([key, file]) => [
+        key,
+        { ...file, contentHash: "rewritten-since-sweep", entryIdsHash: "rewritten-since-sweep" },
+      ]),
+    );
+    await writeSessionIngestionState(workspaceDir, { ...state, files });
+
+    const applied = await runBackfill(workspaceDir, {
+      apply: true,
+      from: "2026-10-05",
+      to: "2026-10-05",
+    });
+    expect(applied.stagedEntries).toBe(1);
+    const [file] = Object.values((await readSessionIngestionState(workspaceDir)).files);
+    // Backfill stops before December; without a verified prefix it must not keep the old live cursor.
+    expect(file?.lastContentLine).toBe(1);
+    expect(file?.lastContentLine).toBeLessThan(file!.lineCount);
+  });
+
   it("treats older-release receipts below a recovered cursor as imported", async () => {
     const { workspaceDir, corpusDir } = await seedSweptWorkspace("released-swept-");
     const state = await readSessionIngestionState(workspaceDir);

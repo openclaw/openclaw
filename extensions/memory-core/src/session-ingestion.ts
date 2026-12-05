@@ -474,7 +474,9 @@ export async function scanSessionIngestionSource(params: {
       ),
     },
     ...(scan.legacyMatch ? { legacyMatch: scan.legacyMatch } : {}),
-    ...(scan === first && previous ? { resumed: true as const } : {}),
+    // Only a verified prefix keeps earlier cursors meaningful; a rewound checkpoint at line 0
+    // skips the rescan above even when the snapshot changed.
+    ...(previousSnapshotMatches ? { resumed: true as const } : {}),
     scannedEndIndex: scan.scannedEndIndex,
   };
 }

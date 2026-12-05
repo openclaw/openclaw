@@ -134,6 +134,32 @@ describe("session ingestion", () => {
     expect(classifiedDays).toEqual(["2026-04-06", "2026-04-06"]);
   });
 
+  it.each([
+    ["unchanged", false],
+    ["corrected in place", true],
+  ] as const)(
+    "reports a resumed scan only while the saved snapshot still prefixes the export (%s)",
+    async (_label, rewrite) => {
+      const { archiveFile, scan } = await createArchive();
+      const writeRecords = (records: unknown[]) =>
+        fs.writeFile(archiveFile, `${records.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+      await writeRecords([
+        messageRecord("message-1", "Alpha durable note."),
+        messageRecord("message-2", "Bravo durable note."),
+      ]);
+      // A checkpoint rewound to line 0, as backfill passes for skipped history.
+      const previous = { ...checkpoint(await scan()), lastContentLine: 0 };
+      if (rewrite) {
+        await writeRecords([
+          messageRecord("message-1", "Alpha durable note."),
+          messageRecord("message-2", "Bravo corrected note."),
+        ]);
+      }
+      const resumed = await scan({ previous });
+      expect(resumed.resumed).toBe(rewrite ? undefined : true);
+    },
+  );
+
   it.each(["text", "timestamp", "provenance", "ordinal", "truncation"] as const)(
     "rescans when the previous snapshot changes by %s",
     async (change) => {
