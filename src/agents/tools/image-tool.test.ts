@@ -684,7 +684,11 @@ describe("image tool implicit imageModel config", () => {
         tools: {
           media: {
             models: [
-              { provider: "opencode-go", profile: "opencode-go:chat" },
+              {
+                provider: "opencode-go",
+                profile: "opencode-go:chat",
+                baseUrl: "https://vision.example",
+              },
               { provider: "opencode-go", model: "mimo-v2.5", ...profiles },
             ],
           },
@@ -704,6 +708,7 @@ describe("image tool implicit imageModel config", () => {
       expect(firstImageRequest(describeImage)).toMatchObject({
         provider: "opencode-go",
         model: "mimo-v2.5",
+        requestEndpoint: { baseUrl: "https://vision.example" },
         ...profiles,
       });
       expectToolText(result, "ok opencode-go/mimo-v2.5");
@@ -817,6 +822,7 @@ describe("image tool implicit imageModel config", () => {
                 ? {}
                 : {
                     models: [
+                      { provider: "ollama", capabilities: ["image"], timeoutSeconds: 90 },
                       {
                         provider: "ollama",
                         model,
