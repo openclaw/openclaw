@@ -65,7 +65,7 @@ const ENV_ALLOWLIST = new Set([
   "NO_COLOR",
   "TERM",
 ]);
-export const CLAUDE_NODE_CLEAR_ENV = new Set([
+const CLAUDE_NODE_CLEAR_ENV = new Set([
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_API_KEY_OLD",
   "ANTHROPIC_API_TOKEN",
