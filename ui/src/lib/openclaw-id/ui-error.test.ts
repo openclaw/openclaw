@@ -54,6 +54,15 @@ describe("OpenClaw ID display errors", () => {
     });
   });
 
+  it("points a linked-only action with no local link back to remote access setup", () => {
+    const diagnostic = "this claw is not linked";
+    expect(openClawIdUiError(refusal("not_linked", diagnostic), "setup")).toEqual({
+      message:
+        "Remote access isn’t set up for this Claw. Turn it on from the computer running OpenClaw.",
+      detail: diagnostic,
+    });
+  });
+
   it("distinguishes an unverified account from an unfinished sign-in", () => {
     const diagnostic = "Sign-in did not finish. Try again.";
     expect(openClawIdUiError(refusal("id_token_invalid", diagnostic), "signIn")).toEqual({

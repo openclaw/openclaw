@@ -23,7 +23,7 @@ const enOpenClawId = {
       "OpenClaw ID doesn't have this claw's new keys yet. Publish them from the account menu, then unlink.",
     errorClawChanged: "This claw changed since this warning. Close it and check again.",
     errorNotLinked:
-      "Remote access is not set up. Turn it on from the computer that runs this claw.",
+      "Remote access isn’t set up for this Claw. Turn it on from the computer running OpenClaw.",
     errorIssuerUnavailable: "Could not reach OpenClaw ID. Try again shortly.",
     errorIssuerInvalid:
       "Sign-in stopped because OpenClaw ID could not be verified. Ask the person who manages this claw to check its setup.",
