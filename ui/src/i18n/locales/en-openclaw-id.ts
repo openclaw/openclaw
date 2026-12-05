@@ -53,7 +53,8 @@ const enOpenClawId = {
     errorConflict:
       "The saved setup or access details conflict with this request. Refresh and review them before trying again.",
     errorRequest: "The request could not be accepted. Check the details you entered and try again.",
-    errorSignInLocal: "Sign in from OpenClaw on the computer that runs this claw.",
+    errorSignInLocal:
+      "Sign-in can’t finish from this address. Open the Control UI at localhost on the computer running OpenClaw and sign in there.",
     errorLinkCodeUnavailable: "Could not get a link code. Try again shortly.",
     errorUnavailable: "Could not finish remote access setup. Try again shortly.",
     error_setup:
