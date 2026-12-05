@@ -35,6 +35,7 @@ import {
   rewindSessionBackfillIngestionState,
 } from "./session-backfill-lifecycle.js";
 import { executeSessionBackfillBatch, runSessionBackfill } from "./session-backfill.js";
+import { mergeTrackedMessageHashes } from "./session-ingestion.js";
 import {
   hashStagedContent,
   seedCanonicalTranscript,
@@ -395,6 +396,51 @@ describe("runSessionBackfill", () => {
     expect(preview.days.map((day) => day.day)).toEqual(["2026-10-05"]);
     expect(preview.candidateCount).toBe(1);
   });
+
+  it.each([
+    ["a cursor saved before skipped history was tracked", true],
+    ["a tracked skipped-history marker", false],
+  ])(
+    "does not re-import messages Dreaming already imported once their hashes are evicted (%s)",
+    async (_label, legacyCursor) => {
+      const { workspaceDir, corpusDir } = await seedSweptWorkspace("evicted-swept-");
+      const recentPath = path.join(corpusDir, "2026-12-04.txt");
+      const recentCorpus = await fs.readFile(recentPath, "utf-8");
+      expect(recentCorpus).toContain("Review the router backup report tomorrow.");
+      const state = await readSessionIngestionState(workspaceDir);
+      // 4,096 later Dreaming imports push this chat's imported hash out of the tracked window.
+      const later = Array.from({ length: 4096 }, (_, index) => `later-import-${index}`);
+      const seenMessages = Object.fromEntries(
+        Object.entries(state.seenMessages).map(([scope, hashes]) => [
+          scope,
+          mergeTrackedMessageHashes(hashes, later),
+        ]),
+      );
+      const files = Object.fromEntries(
+        Object.entries(state.files).map(([key, file]) => {
+          const { backfillFromLine, ...legacy } = file as typeof file & {
+            backfillFromLine?: number;
+          };
+          expect(backfillFromLine).toBe(0);
+          return [key, legacyCursor ? legacy : file];
+        }),
+      );
+      await writeSessionIngestionState(workspaceDir, { ...state, files, seenMessages });
+
+      const preview = await runBackfill(workspaceDir);
+      expect(preview.days.map((day) => day.day)).toEqual(["2026-10-05"]);
+      expect(preview.candidateCount).toBe(1);
+      expect((await runBackfill(workspaceDir, { apply: true })).stagedEntries).toBe(1);
+      expect((await runBackfill(workspaceDir, { apply: true })).candidateCount).toBe(0);
+
+      // The physical corpus keeps exactly one copy of the message Dreaming imported.
+      expect(await fs.readFile(recentPath, "utf-8")).toBe(recentCorpus);
+      expect((await fs.readdir(corpusDir)).toSorted()).toEqual([
+        "2026-10-05.txt",
+        "2026-12-04.txt",
+      ]);
+    },
+  );
 
   it("does not advance the cursor past messages excluded by a date range", async () => {
     const workspaceDir = await createIsolatedWorkspace("range-cursor-");

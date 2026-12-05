@@ -219,6 +219,14 @@ async function collectSessionBackfillCandidates(params: {
             count: (legacyMatch?.count ?? 0) + 1,
           };
         } else if (prior !== "applied") {
+          if (
+            !prior &&
+            candidate.contentIndex < (checkpoint?.lastContentLine ?? 0) &&
+            (await params.journal.hasCorpusCopy(candidate))
+          ) {
+            // A live sweep passed this line and imported it; the corpus is its only lasting receipt.
+            continue;
+          }
           pendingCandidates.push(prior ? { ...candidate, existingCorpusLine: prior } : candidate);
         }
       }

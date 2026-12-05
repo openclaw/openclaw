@@ -221,6 +221,18 @@ async function readBackfillHistory(workspaceDir: string) {
   };
 }
 
+/** Changing timezone can move a dated message across either UTC day boundary. */
+function possibleCorpusDays(day: string, timestampMs: number) {
+  const days = new Set([day]);
+  for (const offset of [-86_400_000, 0, 86_400_000]) {
+    const date = new Date(timestampMs + offset);
+    if (timestampMs > 0 && Number.isFinite(date.getTime())) {
+      days.add(date.toISOString().slice(0, 10));
+    }
+  }
+  return days;
+}
+
 function isReleasedHash(hash: string) {
   return /^[0-9a-f]{40}$/u.test(hash);
 }
@@ -275,15 +287,7 @@ export function openSessionBackfillJournal(
       if (!sources.size) {
         return false;
       }
-      // Changing timezone can move a dated message across either UTC day boundary.
-      const possibleDays = new Set([candidate.day]);
-      for (const offset of [-86_400_000, 0, 86_400_000]) {
-        const date = new Date(timestampMs + offset);
-        if (Number.isFinite(date.getTime())) {
-          possibleDays.add(date.toISOString().slice(0, 10));
-        }
-      }
-      for (const day of possibleDays) {
+      for (const day of possibleCorpusDays(candidate.day, timestampMs)) {
         const corpus = await corpusDay(day);
         for (const source of sources) {
           if (corpus.hasReleasedQuote(source, candidate.snippet)) {
@@ -389,6 +393,19 @@ export function openSessionBackfillJournal(
         }
       }
       return disputed || (await matchesRelease(candidate, prior)) ? "unresolved" : undefined;
+    },
+    /**
+     * Live Dreaming imports leave no receipt, and their tracked hashes are bounded.
+     * The corpus line it wrote is the durable evidence for a line backfill revisits.
+     */
+    async hasCorpusCopy(candidate: SessionIngestionCandidate): Promise<boolean> {
+      const timestampMs = candidate.released.timestampMs || candidate.provenance.observedAt;
+      for (const day of possibleCorpusDays(candidate.day, timestampMs)) {
+        if ((await corpusDay(day)).count(candidate.rendered) > 0) {
+          return true;
+        }
+      }
+      return false;
     },
     recordCopies: (copies: SessionIngestionCandidate[]) =>
       write(
