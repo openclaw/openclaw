@@ -843,6 +843,44 @@ describe("image tool implicit imageModel config", () => {
   });
 
   it.each([
+    { name: "generic entry first", exactFirst: false },
+    { name: "exact entry first", exactFirst: true },
+  ])("routes an exact image model entry's endpoint when $name", async ({ exactFirst }) => {
+    await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
+      await withTempAgentDir(async (agentDir) => {
+        const describeImage = vi.fn(replyImageOk);
+        installFastLocalImageProviderStubs({
+          id: "ollama",
+          capabilities: ["image"],
+          describeImage,
+        });
+        const model = "qwen2.5vl:7b";
+        const generic = { provider: "ollama", capabilities: ["image" as const] };
+        const exact = {
+          provider: "ollama",
+          model,
+          baseUrl: "http://127.0.0.1:11435",
+          capabilities: ["image" as const],
+        };
+        const cfg: OpenClawConfig = {
+          agents: { defaults: { imageModel: { primary: `ollama/${model}` } } },
+          tools: {
+            media: {
+              image: { baseUrl: "http://127.0.0.1:11434" },
+              models: exactFirst ? [exact, generic] : [generic, exact],
+            },
+          },
+        };
+        const tool = createRequiredImageTool({ config: cfg, agentDir, workspaceDir });
+        await expectImageToolExecOk(tool, imagePath);
+        expect(firstImageRequest(describeImage).requestEndpoint).toMatchObject({
+          baseUrl: "http://127.0.0.1:11435",
+        });
+      });
+    });
+  });
+
+  it.each([
     { provider: "acme", model: "vision-1", prefixed: false, checkTool: true },
     { provider: "kimchi", model: "vision-1", prefixed: true, checkTool: false },
   ])(
