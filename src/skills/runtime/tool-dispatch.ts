@@ -163,7 +163,9 @@ export async function resolveSkillDispatchTools(params: {
       }
     : undefined;
   let messageToolAvailable = true;
+  const clientCapsWithheldToolNames = new Set<string>();
   const tools = await createOpenClawToolsAsync({
+    clientCapsWithheldToolNames,
     retainUnavailableMessageTool: true,
     onMessageToolAvailability: (available) => {
       messageToolAvailable = available;
@@ -228,11 +230,14 @@ export async function resolveSkillDispatchTools(params: {
       { policy: inheritedToolPolicy, label: "inherited tools" },
       { policy: ownerOnlyCoreToolPolicy, label: "gateway sender owner-only tools" },
     ],
-    declaredToolAllowlist: buildDeclaredToolAllowlistContext({
-      config: params.cfg,
-      workspaceDir: params.workspaceDir,
-      toolDenylist: explicitDenylist,
-    }),
+    declaredToolAllowlist: {
+      ...buildDeclaredToolAllowlistContext({
+        config: params.cfg,
+        workspaceDir: params.workspaceDir,
+        toolDenylist: explicitDenylist,
+      }),
+      clientCapsWithheldToolNames,
+    },
   });
   const callableTools = policyFiltered.filter(isAgentToolExecutionAvailable);
   if (explicitPolicyList.some(hasRestrictiveAllowPolicy)) {

@@ -384,8 +384,10 @@ export async function resolveGatewayScopedTools(
     model: { provider: params.modelProvider, id: params.modelId },
   });
   let messageToolAvailable = true;
+  const clientCapsWithheldToolNames = new Set<string>();
   const openClawToolOptions: Parameters<typeof createOpenClawToolsAsync>[0] = {
     ...commonToolOptions(),
+    clientCapsWithheldToolNames,
     retainUnavailableMessageTool: true,
     onMessageToolAvailability: (available) => {
       messageToolAvailable = available;
@@ -631,11 +633,14 @@ export async function resolveGatewayScopedTools(
     params.messageProvider,
   );
   let nativeCreatorTools = (params.nativeCronCreatorToolAllowlist ?? []).map((name) => ({ name }));
-  const declaredToolAllowlist = buildDeclaredToolAllowlistContext({
-    config: params.cfg,
-    workspaceDir,
-    toolDenylist: catalogDenylist,
-  });
+  const declaredToolAllowlist = {
+    ...buildDeclaredToolAllowlistContext({
+      config: params.cfg,
+      workspaceDir,
+      toolDenylist: catalogDenylist,
+    }),
+    clientCapsWithheldToolNames,
+  };
   // A turn that grants no tools cannot make any configured allowlist entry available, so
   // skip the unknown-entry analysis instead of warning (or caching a warning) for it.
   const toolLessTurn = Array.isArray(params.toolsAllow) && params.toolsAllow.length === 0;

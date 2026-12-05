@@ -103,7 +103,7 @@ export function* assembleOpenClawCodingTools(
   const preparedTools = preparedSurface?.tools;
   const listingClientCaps = options?.listingClientCaps;
   const sandbox = options?.sandbox?.enabled ? options.sandbox : undefined;
-  const { isMemoryFlushRun, memoryFlush, memoryFlushWritePath } =
+  const { isMemoryFlushRun, memoryFlush, memoryFlushWritePath, unavailableCoreToolReason } =
     resolveMemoryFlushToolSetup(options);
   const automationsScope = resolveAutomationsRunScope(options);
   const cronSelfRemoveOnlyJobId = automationsScope.selfJobId;
@@ -418,6 +418,7 @@ export function* assembleOpenClawCodingTools(
       options?.swarmCollector || (options?.disableMessageTool === true && !fixedListing),
     requesterAgentIdOverride: executionAgentId,
   };
+  const clientCapsWithheldToolNames = new Set<string>();
   const pluginToolsOnly = filterToolsByClientCaps(
     skipOrdinaryToolConstruction || includeOpenClawTools || !includePluginTools
       ? []
@@ -429,6 +430,7 @@ export function* assembleOpenClawCodingTools(
         },
     listingClientCaps,
     options?.clientCaps,
+    clientCapsWithheldToolNames,
   );
   // Neither flush arm may regain execution tools outside its persistence projection.
   const ringZeroTools =
@@ -460,7 +462,7 @@ export function* assembleOpenClawCodingTools(
     pluginMetadataSnapshot: options?.preparedModelRuntime?.metadataSnapshot,
     catalog: () => ({
       tools: toolsForModelProvider,
-      declaredToolAllowlist,
+      declaredToolAllowlist: { ...declaredToolAllowlist, clientCapsWithheldToolNames },
       unavailableCoreToolReason,
     }),
     isAvailable: (): boolean => turnAuthorized({ name: "message" }),
@@ -547,6 +549,7 @@ export function* assembleOpenClawCodingTools(
               (options?.config ? createRuntimeConfigReader(options.config) : undefined),
             inheritedToolPolicySource: capabilityProfile.policy.inheritedToolPolicySource,
             processScopeKey: scopeKey,
+            clientCapsWithheldToolNames,
           },
         )
       : pluginToolsOnly),
@@ -577,10 +580,6 @@ export function* assembleOpenClawCodingTools(
         ? options?.memoryFlushTools
         : undefined,
   );
-  const unavailableCoreToolReason =
-    isMemoryFlushRun && memoryFlushWritePath
-      ? "memory-triggered compaction runs expose only read and append-only write"
-      : undefined;
   const toolsForMessageProvider = filterToolsByMessageProvider(
     toolsForMemoryFlush,
     options?.toolPolicyMessageProvider ?? options?.messageProvider,
