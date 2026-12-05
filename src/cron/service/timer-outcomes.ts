@@ -408,10 +408,6 @@ export function applyJobResult(
           job.enabled = false;
           job.state.nextRunAtMs = undefined;
           terminalOneShot = retryDecision.reason !== "aborted";
-          if (terminalOneShot && runFailed) {
-            // Only an explicit enable releases this fresh slot. Never reuse the failed receipt.
-            job.state.forcePreservedNextRunAtMs = Math.max(result.endedAt, result.startedAt + 1);
-          }
           state.deps.log.warn(
             {
               jobId: job.id,
@@ -424,6 +420,13 @@ export function applyJobResult(
             "cron: disabling one-shot job after error",
           );
         }
+      }
+      if (
+        (terminalOneShot && runFailed) ||
+        (result.status === "ok" && completionStatus === "failed")
+      ) {
+        // Only an explicit enable releases this fresh slot. Never reuse the failed receipt.
+        job.state.forcePreservedNextRunAtMs = Math.max(result.endedAt, result.startedAt + 1);
       }
     } else if (
       job.schedule.kind === "on-exit" &&
