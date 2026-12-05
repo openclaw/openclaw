@@ -87,7 +87,6 @@ import {
   resolveRuntimeChannelPromptContext,
   resolveSessionPromptRoute,
 } from "../runtime-capabilities.js";
-import { createUnrecordedScheduledAccountRefusal } from "../scheduled-unrecorded-account.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
@@ -435,13 +434,6 @@ async function prepareCliRunContextWithinReadFence(
   if (usesNativeAuthProfile) {
     effectiveAuthProfileId = undefined;
     authCredential = undefined;
-  } else if (params.nativeAuthOnly && effectiveAuthProfileId) {
-    throw createUnrecordedScheduledAccountRefusal({
-      jobId: params.jobId,
-      runtime: backendResolved.id,
-      modelRef: `${params.modelProvider ?? params.provider}/${params.model ?? "default"}`,
-      profileId: effectiveAuthProfileId,
-    });
   } else if (
     effectiveAuthProfileId &&
     backendAuthPolicy &&
@@ -501,6 +493,12 @@ async function prepareCliRunContextWithinReadFence(
         authCredential = { ...authCredential, token: resolvedAuth.apiKey };
       }
     }
+  }
+  // A scheduled run on the CLI's own login gets no host provider credential, as in v2026.12.2.
+  // A selected stored profile is forwarded, and a reminder that follows its session's own account
+  // keeps the host environment, both as in a chat turn.
+  if (params.trigger === "cron" && !params.followsSessionAccount && !effectiveAuthProfileId) {
+    params = { ...params, nativeAuthOnly: true };
   }
   const extraSystemPrompt = params.extraSystemPrompt?.trim() ?? "";
   const bindingFacts = params.cliSessionBindingFacts;
