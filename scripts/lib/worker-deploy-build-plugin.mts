@@ -334,7 +334,7 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
           // The Gateway admits the bundled owner before projecting the worker's tool surface.
           return `import type { CodeModeExecutor } from "../agents/code-mode-executor-types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isManifestPluginOwnerAllowedByControlPlanePolicy } from "./manifest-control-plane-policy.js";
+import { isManifestPluginOwnerAllowedByControlPlanePolicy } from "./manifest-contract-eligibility.js";
 const plugin = { ...${fs.readFileSync(quickJsManifestPath, "utf8")}, origin: "bundled" as const };
 export function resolvePluginCodeModeExecutor(
   executorId: CodeModeExecutor["id"], config?: OpenClawConfig,
