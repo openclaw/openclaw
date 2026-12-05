@@ -75,7 +75,9 @@ export function freezeTelegramCommandPages(
   return pages.map(({ fullSourceText: _draftSource, ...page }) => {
     if (page.richMessage) {
       const fallback = plainFallbackPages(page);
-      if (fallback.length > 1) page.fallback = fallback;
+      if (fallback.length > 1) {
+        page.fallback = fallback;
+      }
     }
     return page;
   });
@@ -351,15 +353,19 @@ export async function deliverTelegramTextPage<T>(params: TextPageOperation<T>) {
   await runTelegramTextPage(
     { ...params, fallbackLimit: Number.MAX_SAFE_INTEGER },
     (result, page, plainFallback) => {
-      if (plainFallback) {
-        const escaped = escapeTelegramHtml(page.plainText);
-        page = {
+      if (!plainFallback) {
+        delivered = { result, page };
+        return;
+      }
+      const escaped = escapeTelegramHtml(page.plainText);
+      delivered = {
+        result,
+        page: {
           ...page,
           sourceText: page.literalOnly ? `<pre><code>${escaped}</code></pre>` : escaped,
           sourceTextMode: "html",
-        };
-      }
-      delivered = { result, page };
+        },
+      };
     },
   );
   return delivered;

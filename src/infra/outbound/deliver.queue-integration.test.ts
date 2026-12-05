@@ -128,7 +128,9 @@ describe("durable outbound queue delivery", () => {
     });
     await queue.enqueue("command", { text: "/model next" });
     const claim = await queue.claim("command");
-    if (!claim) throw new Error("test fixture did not claim the command");
+    if (!claim) {
+      throw new Error("test fixture did not claim the command");
+    }
     bindIngressReplyHandoff(claim, signal, { assertPending: () => {}, transferred: () => {} });
     return setReplyPayloadMetadata(
       { text },
@@ -231,9 +233,13 @@ describe("durable outbound queue delivery", () => {
           }
           calls.push(page.plainText);
           expect(page).not.toHaveProperty("fallback");
-          if ("richMessage" in page) return { kind: "expand" };
-          if (page.plainText === gap) return { kind: "skip" };
-          if (page.plainText === first)
+          if ("richMessage" in page) {
+            return { kind: "expand" };
+          }
+          if (page.plainText === gap) {
+            return { kind: "skip" };
+          }
+          if (page.plainText === first) {
             return {
               kind: "sent",
               result: { channel: "telegram", messageId: "41" },
@@ -241,11 +247,13 @@ describe("durable outbound queue delivery", () => {
                 cutBeforeNextRequest = true;
               },
             };
-          if (page.plainText === tail || page.plainText === last)
+          }
+          if (page.plainText === tail || page.plainText === last) {
             return {
               kind: "sent",
               result: { channel: "telegram", messageId: page.plainText === tail ? "42" : "44" },
             };
+          }
           throw new Error("adapter-injected fallback reached the transport");
         };
       },
@@ -273,7 +281,9 @@ describe("durable outbound queue delivery", () => {
       expect(calls).toEqual([first + tail, first]);
       expect(liveReceipts).toEqual(["41"]);
       const [pending] = await loadPendingDeliveries(tmpDir);
-      if (!pending) throw new Error("checkpointed reply lost before restart");
+      if (!pending) {
+        throw new Error("checkpointed reply lost before restart");
+      }
       expect(pending).toMatchObject({
         recoveryState: "send_attempt_started",
         preparedBatch: {
@@ -410,7 +420,9 @@ describe("durable outbound queue delivery", () => {
           const result = { channel: "telegram", messageId: "73" };
           const receipt = createMessageReceiptFromOutboundResults({ results: [result] });
           const [pending] = await loadPendingDeliveries(tmpDir);
-          if (!pending?.platformSendAttemptId) throw new Error("missing dispatched native head");
+          if (!pending?.platformSendAttemptId) {
+            throw new Error("missing dispatched native head");
+          }
           expireProducerLease(pending.id);
           replacement = await claimDeliveryPlatformSendAttempt(
             pending.id,
@@ -421,7 +433,9 @@ describe("durable outbound queue delivery", () => {
             true,
             2,
           );
-          if (!replacement) throw new Error("fixture did not replace the claim");
+          if (!replacement) {
+            throw new Error("fixture did not replace the claim");
+          }
           return { kind: "sent", result: { ...result, receipt }, afterCheckpoint };
         },
     });
@@ -450,7 +464,9 @@ describe("durable outbound queue delivery", () => {
       receipt: { platformMessageIds: ["73"] },
       payloadOutcomes: [{ status: "failed", stage: "queue" }],
     });
-    if (result.status !== "partial_failed") throw new Error("missing acceptance evidence");
+    if (result.status !== "partial_failed") {
+      throw new Error("missing acceptance evidence");
+    }
     expect(
       collectNestedErrorCandidates(result.error).find(isChannelPartialDeliveryError)
         ?.deliveryResult,

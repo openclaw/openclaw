@@ -72,7 +72,9 @@ export function createCommandPageProgress(initial: CommandReplyPages) {
       onAccepted: (result: OutboundDeliveryResult) => Promise<void>,
     ) {
       const claimId = owner.claimId;
-      if (!claimId) throw new Error("Missing command reply send claim");
+      if (!claimId) {
+        throw new Error("Missing command reply send claim");
+      }
       const ids = new Set<string>();
       while (plan.remaining.length) {
         const head = plan.remaining[0]!;
@@ -117,10 +119,14 @@ export function createCommandPageProgress(initial: CommandReplyPages) {
                 : { outcome: step.kind }),
             },
           });
-          if (!next) throw new Error("Missing command page checkpoint receipt");
+          if (!next) {
+            throw new Error("Missing command page checkpoint receipt");
+          }
           plan = next;
         } catch (error) {
-          if (step.kind !== "sent") throw error;
+          if (step.kind !== "sent") {
+            throw error;
+          }
           const { result } = step;
           throw new OutboundDeliveryError(formatErrorMessage(error), {
             cause: createChannelPartialDeliveryError(error, {
@@ -140,8 +146,9 @@ export function createCommandPageProgress(initial: CommandReplyPages) {
           observingCheckpoint = false;
         }
       }
-      if (plan.skipped)
+      if (plan.skipped) {
         throw new Error(`Telegram command delivery incomplete: ${plan.skipped} page(s) not sent`);
+      }
     },
   };
 }
@@ -236,7 +243,9 @@ export function createQueuedDeliveryOwner(
       ambiguousTransportError?: true,
     ): Promise<void> {
       // Bookkeeping failed after commit, before the next dispatch. Leave the paid suffix with recovery.
-      if (params.commandProgress?.observingCheckpoint()) return Promise.resolve();
+      if (params.commandProgress?.observingCheckpoint()) {
+        return Promise.resolve();
+      }
       owner.signal?.throwIfAborted();
       // Internal transitions retain captured state; caller-supplied recorders keep their public arguments.
       let recorder = record;
