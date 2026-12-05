@@ -12,6 +12,7 @@ import { settleConsumedRequesterDelivery } from "../completion/subagent-completi
 import { captureSubagentControllerInputRetirement } from "./subagent-controller-inputs.js";
 import type { SubagentLifecycleWakeContext } from "./subagent-registry-lifecycle-context.js";
 import { assertSubagentRegistryWriteSourceCurrent } from "./subagent-registry-persistence.js";
+import { hasRequesterWakeForRun, listSubagentRunsForRequester } from "./subagent-registry-read.js";
 import type { RequesterSettleWakeState, SubagentRunRecord } from "./subagent-registry.types.js";
 import { sameRequesterSettleRunIdentity } from "./subagent-requester-settle-identity.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -203,16 +204,21 @@ export function createRequesterWakeSettlement(params: {
       }
       if (settlesMembers) {
         const requester = batch[0];
+        const runId = admittedWake?.requesterRunId;
         if (
           !admittedWake?.pauseNotice &&
           admittedWake?.requesterYieldBatch &&
           requester?.completionRequesterSessionId &&
-          outcome?.delivered !== true
+          runId &&
+          outcome?.delivered !== true &&
+          !listSubagentRunsForRequester(requester.requesterSessionKey, {
+            requesterAgentId: requester.requesterAgentId,
+            requesterStorePath: requester.requesterStorePath ?? null,
+          }).some((child) => hasRequesterWakeForRun(child, runId))
         ) {
           const error =
             outcome?.error ?? "Child completion could not continue the yielded request.";
           const notice = renderRuntimeCoordinationFailureCopy("child_completion_delivery_failed");
-          const runId = admittedWake.requesterRunId;
           if (runId) {
             // A newer turn, reset, or Stop cannot inherit the failed batch's terminal.
             await persistGatewaySessionLifecycleEvent({
