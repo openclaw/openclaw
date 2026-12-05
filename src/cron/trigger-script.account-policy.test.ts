@@ -1,5 +1,9 @@
 import { expect, it, vi } from "vitest";
+// Load test-runner transforms before the real trigger's production deadline starts.
+import "../agents/acp-workspace-provisioning.js";
+import "../agents/code-mode-node.js";
 import "../agents/openclaw-tools.js";
+import "../plugins/schema-validator.js";
 import type {
   ChannelMessageActionContext,
   ChannelPlugin,
