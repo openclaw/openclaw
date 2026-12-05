@@ -704,6 +704,9 @@ export type CronUpdateOptions = Pick<
   | "streamOperatorSource"
   | "sessionEntryCurrent"
 > & {
+  /** Offer a handoff without changing the job executing on its current owner’s account. */
+  offerOwnerProfileId?: string | null;
+  expectedOfferedOwner?: string;
   /** A creator edited work now owned by another human; do not execute it on their behalf. */
   requireOwnerReauthorization?: true;
   /** The operator source was captured by this request, not kept or retained from the job. */
