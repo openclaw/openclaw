@@ -18,6 +18,8 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.js";
+import { normalizeCronJobCreate, normalizeCronJobPatch } from "../../cron/normalize.js";
 import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
@@ -262,6 +264,80 @@ describe("Gateway automation policy", () => {
       });
     },
   );
+
+  it("never stores an authored inference binding from any entry point", async () => {
+    // Only stored rows from older releases may carry a binding; new input never can.
+    const authored = {
+      version: 1,
+      provider: "openai",
+      profileId: "openai:existing",
+      authorizationId: "a".repeat(64),
+      authRequirement: "api-key",
+      source: "user",
+    };
+    await withCron(async ({ cron, tool, invoke, readJobs }) => {
+      // cron.add over RPC: the closed protocol schema refuses the field.
+      expect(
+        (await invoke("cron.add", { ...jobInput, name: "rpc add", inferenceBinding: authored }))[0],
+      ).toBe(false);
+      // Plugin and declarative registration normalize through the input owner.
+      const plugin = await cron.add(
+        expectDefined(
+          normalizeCronJobCreate({ ...jobInput, name: "plugin add", inferenceBinding: authored }),
+          "plugin input",
+        ),
+      );
+      const ids = [plugin.id];
+      // cron.update over RPC, and a released client's reminder account edit.
+      const reminder = await cron.add({
+        ...jobInput,
+        name: "reminder",
+        sessionTarget: "main",
+        payload: { kind: "systemEvent", text: "Remember" },
+      });
+      ids.push(reminder.id);
+      for (const [id, patch] of [
+        [plugin.id, { description: "rpc edit" }],
+        [reminder.id, { payload: { kind: "agentTurn", model: "openai/gpt-4.1" } }],
+      ] as const) {
+        expect(
+          (await invoke("cron.update", { id, patch: { ...patch, inferenceBinding: authored } }))[0],
+        ).toBe(false);
+      }
+      await cron.update(
+        plugin.id,
+        expectDefined(
+          normalizeCronJobPatch({ description: "plugin edit", inferenceBinding: authored }),
+          "plugin patch",
+        ),
+      );
+      // The model-facing automations tool.
+      setRuntimeConfigSnapshot(managed);
+      await withModelTurn("operator", async (identity) => {
+        const automation = tool(identity);
+        await expect(
+          automation.execute("tool-add", {
+            action: "add",
+            job: { ...jobInput, name: "tool add", inferenceBinding: authored },
+          }),
+        ).rejects.toThrow();
+        await expect(
+          automation.execute("tool-update", {
+            action: "update",
+            jobId: plugin.id,
+            job: { description: "tool edit", inferenceBinding: authored },
+          }),
+        ).rejects.toThrow();
+      });
+      const { jobs } = await readJobs();
+      expect(jobs.map((job) => job.id)).toEqual(expect.arrayContaining(ids));
+      for (const job of jobs) {
+        expect(job, job.name).not.toHaveProperty("inferenceBinding");
+        // No pin: the run selects its account like a chat turn.
+        expect(resolveCronLegacyPinnedProfileId(job, "openai")).toBeUndefined();
+      }
+    });
+  });
 
   it.each(["operator.cron", "operator.write"])(
     "allows %s to manage only the current conversation's jobs without a management policy",
