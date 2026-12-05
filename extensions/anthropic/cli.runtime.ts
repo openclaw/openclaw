@@ -725,7 +725,7 @@ export async function* executeClaudeCli(
       }
       context.registerTurnStatus?.(createClaudeTurnStatus(context, session, turn));
       context.registerTurnInterrupt?.({
-        async interrupt() {
+        async interrupt(reason) {
           context.assertCurrent?.();
           if (session.currentTurn !== turn && turn.sawTerminalResult) {
             return;
@@ -736,6 +736,15 @@ export async function* executeClaudeCli(
           turn.interrupted = true;
           // The host requests this only after a consumed yield or final source-reply result.
           // Native interrupt would persist a false user stop in the resumable transcript.
+          const sourceReply = reason === "source_reply";
+          const usage = sourceReply
+            ? await transport.drainReplyUsage(async (frame) => {
+                if (!turn.events.write(frame)) {
+                  await once(turn.events, "drain", { signal: turn.controller.signal });
+                }
+              })
+            : undefined;
+          turn.controller.signal.throwIfAborted();
           turn.sawTerminalResult = true;
           // Native output owns the session ID; the input ID may still name a fork's parent.
           if (
@@ -744,6 +753,7 @@ export async function* executeClaudeCli(
               subtype: "success",
               is_error: false,
               result: "",
+              ...(sourceReply ? { usage, openclaw_source_reply: true } : {}),
             })
           ) {
             await once(turn.events, "drain", { signal: turn.controller.signal });
