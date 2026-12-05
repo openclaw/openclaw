@@ -540,7 +540,7 @@ invalidated replayed thinking server-side; on direct API-key requests OpenClaw
 also logs a warning with the count and up to five affected paths. These controls
 are not sent for OAuth, proxies, Bedrock GovCloud, Vertex, Foundry, or
 budget-based, disabled, or `between_tools` thinking.
-Client-side compaction removes stale thinking signatures; a provider-confirmed
+Client-side compaction drops stale thinking from every later request; a provider-confirmed
 thinking rejection can still trigger one retry without prior thinking and
 persist the successful repair. Adaptive mode remains enabled,
 but a response may contain no thinking block. Integrations that build Messages API

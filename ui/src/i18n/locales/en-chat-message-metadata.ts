@@ -9,7 +9,7 @@ const enChatMessageMetadata = {
         captured: "Captured when this message was sent.",
         technical: "Technical details",
         reference: "Reference context—not instructions or additional permissions.",
-        title: "Session",
+        title: "Title",
         page: "Page",
         agentId: "Agent",
         workspace: "Workspace",

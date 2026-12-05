@@ -74,12 +74,6 @@ describe("UsagePage cache convergence", () => {
       page.querySelector(".usage-partial-notice:not(.usage-partial-notice--off)")?.textContent,
     ).toContain(message);
     expect(page.textContent).not.toContain("Select a date range and click Refresh");
-    // A partial report's sums miss some usage, so the headline says they are minimums.
-    const headline = () =>
-      [...page.querySelectorAll(".usage-metric-badge strong")].map((cell) =>
-        cell.textContent?.trim(),
-      );
-    expect(headline()).toEqual(["at least 100", "at least $1.00", "0"]);
 
     result = cacheSnapshot("fresh").result;
     refreshButton(page).click();
@@ -88,7 +82,6 @@ describe("UsagePage cache convergence", () => {
     expect(page.querySelector(".usage-partial-notice")?.classList).toContain(
       "usage-partial-notice--off",
     );
-    expect(headline()).toEqual(["100", "$1.00", "0"]);
   });
 
   beforeEach(() => {

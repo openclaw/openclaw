@@ -673,9 +673,21 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
   // Legacy managed layers can also pin denied features or settings on outside requirements,
   // as a boolean, an alias such as collab, a table such as [features.multi_agent_v2],
   // or a top-level setting such as web_search or tools.experimental_request_user_input.enabled.
+  // The same holds for plugins this thread disables, such as Computer Use under a
+  // `computer` deny.
+  const threadPlugins = params.config?.plugins;
+  const deniedPluginIds = isJsonObject(threadPlugins)
+    ? Object.keys(threadPlugins).filter((id) => {
+        const plugin = threadPlugins[id];
+        return isJsonObject(plugin) && plugin.enabled === false;
+      })
+    : [];
   if (
     effectiveConfig &&
-    (additionalDeniedFeatures.length > 0 || askUserDenied || webSearchDenied)
+    (additionalDeniedFeatures.length > 0 ||
+      deniedPluginIds.length > 0 ||
+      askUserDenied ||
+      webSearchDenied)
   ) {
     assertCodexManagedConfigDoesNotPinDeniedSettings(effectiveConfig, {
       deniedFeatures: additionalDeniedFeatures,
@@ -683,6 +695,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
       restrictedSurfaceFeatures: restrictedToolSurface
         ? CODEX_RING_ZERO_RESTRICTED_FEATURES
         : undefined,
+      deniedPluginIds,
       askUserDenied,
       webSearchDenied,
     });

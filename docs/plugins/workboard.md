@@ -756,6 +756,9 @@ a new tab. A board link without a card still opens the board. Opening a card out
 the current agent filter switches the board to **All agents** without changing
 the selected chat agent.
 
+When a card link shows **Card unavailable**, its address stays in place. Choose
+**View board** to open the board without the card link.
+
 Opening a card loads its linked session details independently of the sidebar's
 agent filter and pagination. While details are loading or unavailable, the
 card keeps its link and shows **Session state unknown** or **Session

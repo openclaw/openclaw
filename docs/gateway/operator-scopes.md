@@ -1352,6 +1352,10 @@ has `operator.admin`: a non-admin caller sees only its own pairing entries, and
 can approve, reject, rotate, revoke, or remove only its own device entry. This
 holds on every transport: a device token used as the bearer on a Gateway HTTP
 plugin route such as `/api/v1/admin/rpc` gets the same answers as over WebSocket.
+The `/pair pending` and `/pair approve` commands use these same manual-pairing
+rules and lifecycle. A verified channel command owner can still approve a node;
+that channel authority grants only the `operator.pairing` ceiling for operator
+scopes.
 
 ## Node pairing approvals
 

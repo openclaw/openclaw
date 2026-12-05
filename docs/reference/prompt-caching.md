@@ -75,6 +75,10 @@ the tool from the list:
   listed and refuse each call they do not allow with a visible message, including
   calls made through `dispatch_action`. They refuse the same calls as when they
   removed those tools from the list, so every sender in a group chat sends one list.
+  Configured MCP servers are included: the first narrowed turn in a session, such
+  as a read-only Talk consult, waits for those servers to start and list their
+  tools (about 0.35 s for a small local stdio server, longer for `npx` or `uvx`
+  servers), and later turns reuse that list.
 - Tools that need a client capability, such as `screen` and plugin tools with
   `requiredClientCaps`, are listed on every turn. A turn whose client lacks the
   capability refuses the call and names it. `ask_user` is listed on every turn
@@ -196,7 +200,7 @@ turn instead of rebuilding the system suffix. Routes that retain runtime context
 replay earlier snapshots unchanged. The watch registry and existing read-access
 gates still determine what the model may see; a watch never grants send access.
 
-Embedded turns also carry producer-marked conversation and delivery instructions
+Embedded and CLI-backend turns also carry producer-marked conversation and delivery instructions
 beside the current turn, along with the current exec and elevated state, so channel,
 heartbeat, and inter-session turns in one session share the system prompt. Exec
 authorization still comes from the current turn's execution gates. Subagent role,
@@ -209,8 +213,9 @@ system prompt. Skill, tool, memory, and configuration refreshes retain their
 existing update behavior.
 
 Returned `sessions_send` results carry their success, truncation, and failure
-guidance beside the receiving turn, including recovered deliveries. These
-instructions keep their wording without changing the earlier system prefix.
+guidance beside the receiving turn, including recovered deliveries, on embedded
+and CLI backends alike. These instructions keep their wording without changing
+the earlier system prefix.
 Unrelated caller-supplied system instructions retain their existing placement.
 
 Background results accepted during an active run remain immediately visible and

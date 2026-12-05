@@ -77,13 +77,14 @@ struct ChatComposerAddSheet: View {
         case branches
     }
 
+    static func showsCloseButton(for path: [Route]) -> Bool {
+        path.isEmpty
+    }
+
     @State private var path: [Route] = []
     @State private var detent: PresentationDetent?
     @State private var library = ChatRecentPhotosLibrary()
     @State private var selection = ChatRecentPhotoSelection()
-    /// A change reloads the catalog, which is empty meanwhile; the pages keep the last settled facts until it
-    /// settles, and the switch just flipped shows its new value.
-    @State private var settled: ChatComposerCapabilityFacts?
     @State private var pending: [String: Bool] = [:]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var fittedHeight: CGFloat?
@@ -96,9 +97,9 @@ struct ChatComposerAddSheet: View {
 
     var body: some View {
         let live = ChatComposerCapabilityFacts(self.viewModel)
-        let busy = self.viewModel.composerCapabilitiesBusy
+        let busy = live.busy
         let caps = ChatComposerCapabilityDisplay(
-            facts: busy ? (self.settled ?? live) : live,
+            facts: live,
             pending: self.pending,
             change: { key, isOn, toggle in
                 self.pending[key] = isOn
@@ -108,11 +109,13 @@ struct ChatComposerAddSheet: View {
             })
         let showsBranches = self.viewModel.sessionBranches.count > 1
         let typeSize = self.dynamicTypeSize
-        let rows = self.viewModel.composerAddRows
+        let rows = live.rows
         let supported = self.viewModel.supportsComposerCapabilities
-        let showsSkills = rows?.skills ?? supported
-        let showsConnectors = rows?.connectors ?? supported
-        let showsReset = (rows?.settings ?? supported) && self.viewModel.composerToolOverrides.overrideCount > 0
+        // An initial read can return before the Gateway has a route. Its empty rows aren't a settled catalog.
+        let loading = supported && (rows == nil || (live.loading &&
+                rows?.settings == false && live.catalog.loadFailureMessage == nil))
+        let showsSkills = rows?.skills == true
+        let showsConnectors = rows?.connectors == true
         NavigationStack(path: self.$path) {
             List {
                 self.photoSection
@@ -124,7 +127,16 @@ struct ChatComposerAddSheet: View {
                     self.actionRow("Files", systemImage: "folder", id: "files") { self.onClose(.files) }
                         .disabled(!self.isAttachmentInputEnabled)
                 }
-                if showsSkills || showsConnectors {
+                if loading {
+                    Section {
+                        LabeledContent {
+                            ProgressView().controlSize(.small)
+                        } label: {
+                            self.rowLabel("Use a skill", systemImage: "line.diagonal")
+                        }
+                        self.rowLabel("Connectors", systemImage: "powerplug")
+                    }
+                } else if showsSkills || showsConnectors {
                     Section {
                         if showsSkills {
                             NavigationLink(value: Route.skills) {
@@ -146,10 +158,26 @@ struct ChatComposerAddSheet: View {
                             .accessibilityIdentifier("chat-composer-add-connectors")
                         }
                     }
-                    // Use the same rows for the first read; they occupy their final space but aren't controls yet.
-                    .redacted(reason: rows == nil ? .placeholder : [])
-                    .disabled(!self.viewModel.composerCapabilityControlsAvailable)
-                    .accessibilityHidden(rows == nil)
+                }
+                if let error = live.catalog.loadFailureMessage {
+                    Section {
+                        Button {
+                            Task { await self.viewModel.loadComposerCapabilities(force: true) }
+                        } label: {
+                            HStack {
+                                Text(verbatim: error).font(OpenClawChatTypography.settingsBody)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                if live.loading {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "arrow.clockwise").foregroundStyle(.secondary)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                        }
+                        .disabled(live.loading)
+                        .accessibilityIdentifier("chat-composer-add-retry")
+                    }
                 }
                 if showsBranches {
                     Section {
@@ -159,15 +187,15 @@ struct ChatComposerAddSheet: View {
                         .accessibilityIdentifier("chat-composer-add-branches")
                     }
                 }
-                if showsReset {
+                if live.showsReset {
                     Section {
                         Button {
                             self.viewModel.clearComposerToolOverrides()
                         } label: {
                             Text("Reset tools for this chat").font(OpenClawChatTypography.settingsBody)
                         }
-                        .disabled(self.viewModel.composerClearToolOverridesDisabled)
-                        .accessibilityHint(self.viewModel.composerToolOverrideMutationDisabledReason ?? "")
+                        .disabled(live.resetDisabled)
+                        .accessibilityHint(live.resetHint ?? "")
                         .accessibilityIdentifier("chat-composer-add-reset-tools")
                     }
                 }
@@ -209,7 +237,9 @@ struct ChatComposerAddSheet: View {
                         .accessibilityIdentifier("chat-composer-add-marked")
                     }
                 }
-                OpenClawSheetCloseItem(identifier: "chat-composer-add-close") { self.onClose(nil) }
+                if Self.showsCloseButton(for: self.path) {
+                    OpenClawSheetCloseItem(identifier: "chat-composer-add-close") { self.onClose(nil) }
+                }
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
@@ -247,7 +277,7 @@ struct ChatComposerAddSheet: View {
         // Below full height iOS draws a sheet as glass, which lets the composer's red button tint it.
         .presentationBackground(Color(uiColor: .systemGroupedBackground))
         .task(id: self.library.refreshID) { await self.library.refresh() }
-        .task(id: self.viewModel.composerCapabilityOwnerID) {
+        .task(id: live.ownerID) {
             // After a failed load, opening the sheet is the "Try again".
             await self.viewModel.loadComposerCapabilities(force: self.viewModel.composerCapabilityErrorMessage != nil)
         }
@@ -257,14 +287,8 @@ struct ChatComposerAddSheet: View {
             self.viewModel.statusStrip.surfaceDidOpen(OpenClawChatViewModel.addSheetSurface)
         }
         .onDisappear { self.viewModel.statusStrip.surfaceDidClose(OpenClawChatViewModel.addSheetSurface) }
-        .onChange(of: live, initial: true) { _, live in
-            if !self.viewModel.composerCapabilitiesBusy { self.settled = live }
-        }
         .onChange(of: busy) { _, busy in
-            if !busy {
-                self.settled = ChatComposerCapabilityFacts(self.viewModel)
-                self.pending = [:]
-            }
+            if !busy { self.pending = [:] }
         }
         .onChange(of: self.library.assets) { _, assets in
             // A photo that left the library, or a limited grant, can't stay marked.
@@ -1074,20 +1098,40 @@ private struct ChatComposerBranchesPage: View {
 
 /// What the capability pages draw: skills, connectors and tools, and whether each is on for this chat.
 struct ChatComposerCapabilityFacts: Equatable {
-    var catalog: OpenClawChatComposerCapabilityCatalog
-    var on: [String: Bool] = [:]
+    let catalog: OpenClawChatComposerCapabilityCatalog
+    let ownerID: String
+    let rows: ChatComposerAddRows?
+    let busy: Bool
+    let loading: Bool
+    let showsReset: Bool
+    let resetDisabled: Bool
+    let resetHint: String?
+    private(set) var on: [String: Bool] = [:]
 
     @MainActor
-    init(_ viewModel: OpenClawChatViewModel) {
-        self.catalog = viewModel.composerCapabilityCatalog
+    init(
+        _ viewModel: OpenClawChatViewModel,
+        resolveSession: (OpenClawChatViewModel) -> OpenClawChatSessionEntry? = { $0.currentSessionEntry() })
+    {
+        // The session lookup is independent of the number of skills, connectors and tools.
+        let snapshot = viewModel.composerAddCapabilities(entry: resolveSession(viewModel))
+        self.catalog = snapshot.catalog
+        self.ownerID = snapshot.ownerID
+        self.rows = snapshot.rows
+        self.busy = snapshot.busy
+        self.loading = snapshot.loading
+        self.showsReset = snapshot.showsReset
+        self.resetDisabled = snapshot.resetDisabled
+        self.resetHint = snapshot.resetHint
+        let switches = snapshot.switches
         for skill in self.catalog.skills {
-            self.on[Self.skill(skill.key)] = viewModel.composerSkillEnabled(skill)
+            self.on[Self.skill(skill.key)] = switches.skillEnabled(skill)
         }
         for connector in self.catalog.connectors {
-            self.on[Self.connector(connector.name)] = viewModel.composerConnectorEnabled(connector)
+            self.on[Self.connector(connector.name)] = switches.connectorEnabled(connector)
             for tool in connector.tools {
                 self.on[Self.tool(server: connector.name, tool: tool.name)] =
-                    viewModel.composerToolEnabled(server: connector.name, tool: tool.name)
+                    switches.toolEnabled(tool, server: connector.name)
             }
         }
     }

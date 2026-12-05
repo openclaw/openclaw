@@ -232,6 +232,28 @@ documented mapping of `directory` to `tools`. Engaged independent
 Search is unchanged. Selectors do not change MCP server activation or connection
 behavior.
 
+## Plugin tools that stay loaded
+
+A plugin can mark its most-used tools with `"loading": "always"` in the
+manifest's [`toolMetadata`](/plugins/manifest/capabilities#tool-metadata-reference).
+Those tools keep their full schemas in the model request in both Tool Search
+modes and in [Code Mode](/tools/code-mode), and remain searchable. Plugin tools
+without it are deferred as before.
+
+All marked tools share one budget of 8,000 bytes of tool definitions (name,
+description, and parameters as compact JSON). Each plugin that marks tools gets
+an equal share of it, and a share a plugin does not use goes to the others, so
+one plugin with large tools cannot take the whole budget. Inside its share, a
+plugin's marked tools load in the order its manifest lists them in
+`contracts.tools`. A tool that does not fit stays deferred and searchable, and a
+smaller tool later in the order can still fit. The Gateway log names the tools
+left deferred. Core tools,
+MCP tools, and client tools do not count against the budget.
+
+When `tools.toolSearch` sets `include` or `exclude`, those selectors decide
+placement and plugin requests are ignored. The Codex and Claude CLI harnesses
+keep their own native deferral.
+
 ## Why this exists
 
 Large catalogs are useful but expensive. Sending every tool schema to the model

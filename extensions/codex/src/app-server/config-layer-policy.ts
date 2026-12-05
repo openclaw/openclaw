@@ -104,7 +104,7 @@ const CODEX_LEGACY_FEATURE_ALIASES: ReadonlyMap<string, readonly string[]> = new
   ["image_generation", ["imagegenext"]],
 ]);
 
-const isCodexFeatureEnabled = (value: unknown) =>
+const isCodexSettingEnabled = (value: unknown) =>
   value === true || (isJsonObject(value) && value.enabled === true);
 
 /** Whether an active layer that session flags cannot override itself enables one of these keys. */
@@ -158,6 +158,8 @@ export function assertCodexManagedConfigDoesNotPinDeniedSettings(
     depthLimitedFeatures?: readonly string[];
     /** Set only on a restricted tool surface: the features it disables, beside ask_user and web_search. */
     restrictedSurfaceFeatures?: ReadonlySet<string>;
+    /** Plugins the thread disables, such as Computer Use under a `computer` deny. */
+    deniedPluginIds?: readonly string[];
     askUserDenied?: boolean;
     webSearchDenied?: boolean;
   },
@@ -185,12 +187,12 @@ export function assertCodexManagedConfigDoesNotPinDeniedSettings(
       const keys = [feature, ...(CODEX_LEGACY_FEATURE_ALIASES.get(feature) ?? [])];
       const featureKeys = keys.map((key) => `features.${key}`);
       for (const key of keys) {
-        if (!isCodexFeatureEnabled(features[key])) {
+        if (!isCodexSettingEnabled(features[key])) {
           continue;
         }
         // Codex reports a table's (and a boolean's) origin on its enabled field.
         const origin = origins?.[`features.${key}.enabled`] ?? origins?.[`features.${key}`];
-        if (isNonOverridable(origin, featureKeys, isCodexFeatureEnabled)) {
+        if (isNonOverridable(origin, featureKeys, isCodexSettingEnabled)) {
           const recovery = joinCodexRecoverySteps(
             options.restrictedSurfaceFeatures?.has(feature) === true &&
               "select an agent tool policy that allows this feature",
@@ -201,6 +203,19 @@ export function assertCodexManagedConfigDoesNotPinDeniedSettings(
           );
         }
       }
+    }
+  }
+  for (const id of options.deniedPluginIds ?? []) {
+    const key = `plugins.${id}`;
+    if (!isCodexSettingEnabled(readCodexConfigValue(config, key))) {
+      continue;
+    }
+    // Codex reports a plugin table's origin on its enabled field.
+    const origin = origins?.[`${key}.enabled`] ?? origins?.[key];
+    if (isNonOverridable(origin, [key], isCodexSettingEnabled)) {
+      throw new Error(
+        `Codex tool policy cannot override managed plugin ${id}: managed configuration pins ${key} on. Ask your administrator to allow disabling ${key}, or remove the conflicting tool from this agent's tools.deny; no turn was started.`,
+      );
     }
   }
   if (options.askUserDenied) {
