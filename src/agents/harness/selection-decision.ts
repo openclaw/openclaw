@@ -5,7 +5,7 @@ import { resolveProviderRefOwnership } from "../../plugins/providers.js";
 import { isCliRuntimeAliasForProvider } from "../model-runtime-aliases.js";
 import { resolveAgentHarnessAvailabilityDecision } from "./availability.js";
 import { BUILTIN_AGENT_HARNESS_METADATA } from "./builtin-openclaw-metadata.js";
-import { MissingAgentHarnessError } from "./errors.js";
+import { AgentHarnessPreflightError, MissingAgentHarnessError } from "./errors.js";
 import type { AgentHarnessPolicy } from "./policy.js";
 import { listRegisteredAgentHarnesses, resolveAgentHarnessOwnerPluginId } from "./registry.js";
 import { buildAgentHarnessSupportContext, resolveAutoAgentHarnessSelection } from "./support.js";
@@ -129,11 +129,16 @@ export function resolveAgentHarnessSelectionDecision(
         const providerModel = params.modelId
           ? `${params.provider}/${params.modelId}`
           : params.provider;
-        throw new Error(
-          `Requested agent harness "${runtime}" does not support ${providerModel}${
-            support.reason ? ` (${support.reason})` : ""
-          }.`,
-        );
+        const message = `Requested agent harness "${runtime}" does not support ${providerModel}${
+          support.reason ? ` (${support.reason})` : ""
+        }.`;
+        if (support.userMessage) {
+          throw new AgentHarnessPreflightError(message, {
+            scope: "harness",
+            userMessage: support.userMessage,
+          });
+        }
+        throw new Error(message);
       }
     } else if (
       !isCliRuntimeAliasForProvider({

@@ -222,6 +222,11 @@ export async function handleChatSendSetupError(params: {
   }
   const errorMessage = formatChatSendError(params.error);
   const errorKind = resolveStateContentionPresentation(params.error)?.errorKind;
+  const errorNotice =
+    params.error instanceof ProjectCloneError
+      ? params.error.message
+      : renderAgentHarnessPreflightUserMessage(params.error);
+  const desktopNotice = resolveDesktopChatSendErrorNotice(params.error);
   const restart =
     resolveAgentRunErrorLifecycleFields(params.error, undefined).stopReason === "restart";
   // Before acknowledgment the browser still owns retry after an expected restart.
@@ -253,6 +258,8 @@ export async function handleChatSendSetupError(params: {
             endedAt,
             error: errorMessage,
             errorKind,
+            ...(errorNotice ? { errorNotice } : {}),
+            ...(desktopNotice ? { desktopErrorNotice: desktopNotice } : {}),
           },
         },
       });
@@ -494,7 +501,10 @@ export function createChatSendDispatchErrorLifecycle(params: {
         endedAt: Date.now(),
         error: errorMessage,
         errorKind,
-        notice: err instanceof ProjectCloneError ? err.message : undefined,
+        notice:
+          err instanceof ProjectCloneError
+            ? err.message
+            : renderAgentHarnessPreflightUserMessage(err),
         desktopNotice,
         sessionId: getRpcSourceIdentity(activeRunAbort.entry).sessionId,
         lifecycleRevision:
@@ -619,7 +629,10 @@ export function createChatSendDispatchErrorLifecycle(params: {
   let unstartedDesktopNotice: string | undefined;
   const captureUnstartedFailure = (error: unknown): never => {
     // Source completion flattens this error before delivering the unstarted terminal.
-    unstartedNotice = error instanceof ProjectCloneError ? error.message : undefined;
+    unstartedNotice =
+      error instanceof ProjectCloneError
+        ? error.message
+        : renderAgentHarnessPreflightUserMessage(error);
     unstartedDesktopNotice = resolveDesktopChatSendErrorNotice(error);
     throw error;
   };

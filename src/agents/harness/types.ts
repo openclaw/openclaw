@@ -66,6 +66,8 @@ export type AgentHarnessSupport =
   | {
       supported: false;
       reason?: string;
+      /** Owner-authored public explanation; diagnostic reason remains internal unless explicitly promoted. */
+      userMessage?: string;
       /** Lossless host fallback when this harness cannot reproduce the prepared request. */
       fallbackRuntime?: "openclaw";
     };
