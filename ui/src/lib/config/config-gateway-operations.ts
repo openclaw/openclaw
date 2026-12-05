@@ -148,7 +148,8 @@ export type ConfigWriteCoordinator = {
   retry: () => Promise<boolean>;
   apply: () => Promise<boolean>;
   stageDefaultAgent: (agentId: string) => boolean;
-  patch: (options: ConfigPatchOptions) => Promise<boolean>;
+  /** Observe this attempt's failure only if it is recorded in the shared save status. */
+  patch: (options: ConfigPatchOptions, onFailureReported?: () => void) => Promise<boolean>;
   patchFromSnapshot: (build: ConfigPatchBuilder) => Promise<boolean>;
   runExternalMutation: <T>(
     task: (client: GatewayBrowserClient) => Promise<T>,
@@ -660,11 +661,11 @@ export async function patchConfig(
   state: RuntimeConfigState,
   options: ConfigPatchOptions,
   onSubmitted: ConfigSubmissionObserver,
-): Promise<boolean> {
+): Promise<"saved" | "failed" | "reported-failure"> {
   const client = state.client;
   const currentSnapshot = state.configSnapshot;
   if (!client || !state.connected || !currentSnapshot) {
-    return false;
+    return "failed";
   }
   const connectionEpoch = currentConfigConnectionEpoch(state);
   const baseHash = currentSnapshot.hash;
@@ -672,10 +673,10 @@ export async function patchConfig(
   if (!baseHash || !currentConfig) {
     state.lastError = "Config hash missing; refresh and retry.";
     state.configAutoSaveStatus = "conflict";
-    return false;
+    return "reported-failure";
   }
   if (options.canDispatch && !options.canDispatch()) {
-    return false;
+    return "failed";
   }
   const draftStatus = state.configFormDirty ? state.configAutoSaveStatus : "idle";
   const submitted = {
@@ -701,7 +702,7 @@ export async function patchConfig(
     };
     onSubmitted({ ...submitted, ack: receipt });
     if (!isCurrentConfigConnection(state, client, connectionEpoch)) {
-      return false;
+      return "failed";
     }
     const adoptedStatus = adoptConfigWriteAck(state, submitted, receipt, {
       raw: ack.noop === true ? currentSnapshot.raw : undefined,
@@ -721,7 +722,7 @@ export async function patchConfig(
     if (state.configAutoSaveStatus === "saved") {
       state.configSaveReceipts += 1;
     }
-    return true;
+    return "saved";
   } catch (err) {
     if (isCurrentConfigConnection(state, client, connectionEpoch)) {
       const persisted = persistedConfigReceipt(err);
@@ -731,7 +732,7 @@ export async function patchConfig(
         const adoptedStatus = adoptConfigWriteAck(state, submitted, persisted.ack);
         state.configNeedsApply = true;
         if (adoptedStatus === "conflict") {
-          return false;
+          return "reported-failure";
         }
       }
       const outcome = configMutationFailure(state, err);
@@ -740,8 +741,9 @@ export async function patchConfig(
       if (outcome.status === "rejected") {
         options.onValidationRejected?.();
       }
+      return "reported-failure";
     }
-    return false;
+    return "failed";
   }
 }
 
