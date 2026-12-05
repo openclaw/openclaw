@@ -229,6 +229,28 @@ it("links a task PR without claiming an unverified GitHub state", async () => {
   expect(navigate).not.toHaveBeenCalled();
 });
 
+it("describes a failed collection snapshot with no cached pull requests", async () => {
+  const { view, element, query } = await mountMobileHost(details());
+  try {
+    element.bindings = {
+      ...element.bindings!,
+      pullRequests: {
+        snapshot: { pullRequests: [], rateLimited: false, status: "unavailable" },
+        requestRefresh: () => false,
+      },
+    };
+    await settle(element);
+    const recovery = query(
+      '[data-details-page="root"] [data-details-group="pull-requests"] [role="status"]',
+    );
+    expect(recovery?.querySelector("strong")?.textContent).toBe(
+      "Couldn’t refresh pull request statuses",
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 it("keeps a verified task PR readable without checkout-owned CI actions", async () => {
   const request = pullRequest({ title: "Task PR", headSha: "a".repeat(40) });
   const { element, navigate, show, query } = await mountMobileHost(
