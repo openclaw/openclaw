@@ -152,6 +152,36 @@ Leaving `agents.defaults.timeoutSeconds` unset gives each model attempt the 48-h
 - Config writers that mutate these fields (for example `/models set`, `/models set-image`, and fallback add/remove commands) save the current object form and preserve existing fallback lists when possible.
 - `maxConcurrent`: max parallel agent runs across sessions (each session still serialized). By default, OpenClaw uses `max(8, available CPU parallelism * 4)`, based on `os.availableParallelism()` with `os.cpus().length` as a fallback. This allows 32 runs on 8 available CPUs and 192 on 48. An explicit value overrides the CPU-derived default, including after upgrades.
 
+## `agents.defaults.modelProfile`
+
+Select the behavior profile for the model and runtime already chosen by normal
+model routing. Omit this key, or set `"auto"`, to keep automatic profile selection.
+A named value must be an available canonical `namespace/name` profile reference.
+For example, `"openclaw/base"` selects the shared base profile explicitly.
+
+```json5
+{
+  agents: {
+    defaults: { modelProfile: "openclaw/base" },
+    entries: {
+      research: { modelProfile: "auto" },
+    },
+  },
+}
+```
+
+`agents.entries.<id>.modelProfile` overrides the shared default. An omitted
+per-agent value inherits it; explicit `"auto"` restores automatic selection for
+that agent, even when the default names a profile. The example keeps automatic
+selection for `research` and the base profile for other agents.
+
+Profiles supply behavior defaults, including prompt components and supported
+runtime settings. They do not select the model, provider, credentials, or runtime.
+Existing per-message, session, and configured parameter overrides retain their
+precedence. A missing profile or one incompatible with the selected route fails
+selection with the canonical profile error; OpenClaw does not silently fall back
+to a different profile. Changing this key applies when the next run is prepared.
+
 <a id="agentsdefaultsmodelselectionscope" />
 
 ## `agents.defaults.modelSelectionScope`

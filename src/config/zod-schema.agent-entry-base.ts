@@ -87,6 +87,12 @@ const AgentRuntimeSchema = z
   ])
   .optional();
 
+/** Canonical agentprofiles namespace/name ref, or automatic selection. */
+export const AgentModelProfileSchema = z.union([
+  z.literal("auto"),
+  z.string().regex(/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/),
+]);
+
 export const AgentEntryBaseSchema = z.strictObject({
   id: z.string(),
   name: z.string().optional(),
@@ -97,6 +103,7 @@ export const AgentEntryBaseSchema = z.strictObject({
   cwd: z.string().optional(),
   agentDir: z.string().optional(),
   model: AgentModelSchema.optional(),
+  modelProfile: AgentModelProfileSchema.optional(),
   utilityModel: AgentModelSchema.optional(),
   decisionModel: DecisionModelSchema.optional(),
   models: AgentModelMapSchema.optional(),

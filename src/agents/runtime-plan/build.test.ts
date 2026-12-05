@@ -73,6 +73,67 @@ function preparedHandle(
 }
 
 describe("AgentRuntimePlan", () => {
+  it("defers configured profile selection until an explicit deferred plan needs transport", () => {
+    const config = {
+      agents: {
+        defaults: { modelProfile: "fixture/missing" },
+        entries: { worker: { modelProfile: "auto" } },
+      },
+    };
+    const resolve = vi.spyOn(modelProfiles, "resolveBuiltInModelProfile");
+    try {
+      const deferred = buildPlan({ config, harnessRuntime: "codex", modelProfile: undefined });
+      expect(deferred.modelProfile).toBeUndefined();
+      expect(
+        deferred.prompt.resolveSystemPromptContribution({
+          provider: "openai",
+          modelId: "gpt-5.4",
+          promptMode: "full",
+        }),
+      ).toBeUndefined();
+      expect(resolve).not.toHaveBeenCalled();
+
+      expect(() => deferred.transport.extraParams).toThrow("Unknown profile: fixture/missing");
+      const selected = buildPlan({ config, agentId: "worker", harnessRuntime: "codex" });
+      expect(selected.modelProfile?.resolved.profileId).toBe("openclaw/openai-gpt-5");
+      expect(selected.modelProfile?.resolved.selection.source).toBe("class");
+      expect(() => buildPlan({ config, harnessRuntime: "codex" })).toThrow(
+        "Unknown profile: fixture/missing",
+      );
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
+  it("replaces a stale candidate selection while preserving explicit native prompt deferral", () => {
+    const original = prepareCandidateModelProfile({
+      provider: "openai",
+      modelId: "gpt-5.4",
+      wireModelId: gpt54Model.id,
+      runtime: "openclaw",
+    });
+    const plan = buildPlan({
+      config: { agents: { defaults: { modelProfile: "openclaw/base" } } },
+      preparedModelProfile: original,
+    });
+    expect(plan.modelProfile?.resolved.profileId).toBe("openclaw/base");
+    expect(plan.modelProfile?.resolved.selection.source).toBe("defaults-explicit");
+    expect(original.modelProfile.resolved.profileId).toBe("openclaw/gpt-5");
+    const deferred = buildPlan({
+      config: { agents: { defaults: { modelProfile: "openclaw/base" } } },
+      preparedModelProfile: original,
+      modelProfile: undefined,
+    });
+    expect(deferred.modelProfile).toBeUndefined();
+    expect(
+      deferred.prompt.resolveSystemPromptContribution({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        promptMode: "full",
+      }),
+    ).toBeUndefined();
+  });
+
   afterEach(() => resetConfigRuntimeState());
 
   it("consumes the candidate's prepared profile without selecting another", () => {

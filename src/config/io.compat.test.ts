@@ -1,11 +1,25 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { AnyAgentTool } from "../agents/agent-tools.types.js";
+import {
+  filterLocalModelLeanTools,
+  isLocalModelLeanEnabled,
+  resolveLocalModelLeanPreserveToolNames,
+} from "../agents/local-model-lean.js";
+import { prepareCandidateModelProfile } from "../agents/model-profile-selection.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  closeOpenClawStateDatabaseForTest,
+} from "../state/openclaw-state-db.js";
+import { createPathResolutionEnv, withEnvAsync } from "../test-utils/env.js";
 import { VERSION } from "../version.js";
 import { createConfigIO } from "./io.factory.js";
 import type { ConfigIoFactoryOptions } from "./io.types.js";
 import { normalizeExecSafeBinProfilesInConfig } from "./normalize-exec-safe-bin.js";
+import type { OpenClawConfig } from "./types.openclaw.js";
 
 vi.mock("../commands/doctor/shared/legacy-config-compat.js", () => ({
   applyLegacyDoctorMigrations: () => {
@@ -140,5 +154,119 @@ it("normalizes safe-bin config entries at config load time", () => {
   expect(cfg.agents.entries.ops.tools.exec).toEqual({
     safeBinProfiles: { custom: { deniedFlags: ["-f"] } },
     safeBinTrustedDirs: ["/ops/bin"],
+  });
+});
+
+it("preserves selector-free config and Lean behavior when model profile selection is added", async () => {
+  const authored = {
+    gateway: { mode: "local", port: 18789 },
+    logging: { level: "warn" },
+    agents: {
+      ownership: "explicit",
+      defaults: {
+        model: { primary: "openai/gpt-5.4" },
+        experimental: { localModelLean: true },
+      },
+      entries: {
+        main: { name: "Main", experimental: { localModelLean: false } },
+        worker: { name: "Worker", experimental: { localModelLean: true } },
+        inherited: { name: "Inherited" },
+      },
+    },
+  } satisfies OpenClawConfig;
+  const { configPath, options } = await fixture(authored, {
+    observe: false,
+    pluginValidation: "core-only",
+  });
+  const env = createPathResolutionEnv(path.dirname(configPath), {
+    OPENCLAW_CONFIG_PATH: configPath,
+  });
+  const tools: AnyAgentTool[] = ["read", "browser", "message"].map((name) => ({
+    name,
+    label: name,
+    description: name,
+    parameters: Type.Object({}),
+    execute: async () => ({ content: [], details: {} }),
+  }));
+  const assertBehavior = (config: OpenClawConfig, hasSelection: boolean) => {
+    for (const [agentId, lean] of [
+      ["main", false],
+      ["worker", true],
+      ["inherited", true],
+    ] as const) {
+      const prepared = prepareCandidateModelProfile({
+        config,
+        agentId,
+        provider: "openai",
+        modelId: "gpt-5.4",
+        wireModelId: "gpt-5.4",
+        runtime: "openclaw",
+      });
+      const automatic = !hasSelection || agentId === "worker";
+      expect(prepared.modelProfile.resolved.profileId).toBe(
+        automatic ? "openclaw/gpt-5" : "openclaw/base",
+      );
+      expect(prepared.modelProfile.resolved.selection.source).toBe(
+        automatic ? "class" : "defaults-explicit",
+      );
+      expect(prepared.selection).toEqual(
+        hasSelection
+          ? { defaults: "openclaw/base", agent: agentId === "worker" ? "auto" : undefined }
+          : undefined,
+      );
+      expect(isLocalModelLeanEnabled({ config, agentId })).toBe(lean);
+      expect(
+        filterLocalModelLeanTools({
+          config,
+          agentId,
+          tools,
+          preserveToolNames: resolveLocalModelLeanPreserveToolNames({ forceMessageTool: true }),
+        }).map((tool) => tool.name),
+      ).toEqual(lean ? ["read", "message"] : ["read", "browser", "message"]);
+    }
+  };
+  await withEnvAsync(env, async () => {
+    try {
+      const io = createConfigIO({ ...options, env });
+      const raw = await fs.readFile(configPath, "utf-8");
+      const before = await io.readConfigFileSnapshot();
+      expect(before.valid).toBe(true);
+      expect(before.sourceConfig).toEqual(authored);
+      expect(before.sourceConfigBeforeMigrations).toEqual(authored);
+      expect(before.config.agents?.defaults).not.toHaveProperty("modelProfile");
+      for (const agent of Object.values(before.config.agents?.entries ?? {})) {
+        expect(agent).not.toHaveProperty("modelProfile");
+      }
+      assertBehavior(before.config, false);
+      await expect(fs.readFile(configPath, "utf-8")).resolves.toBe(raw);
+
+      const next = {
+        ...authored,
+        agents: {
+          ...authored.agents,
+          defaults: { ...authored.agents.defaults, modelProfile: "openclaw/base" },
+          entries: {
+            ...authored.agents.entries,
+            worker: { ...authored.agents.entries.worker, modelProfile: "auto" },
+          },
+        },
+      };
+      await io.writeConfigFile(next, { inputBase: "source", observe: false });
+      const after = await createConfigIO({ ...options, env }).readConfigFileSnapshot();
+      expect(after.valid).toBe(true);
+      expect(after.sourceConfig.agents).toEqual(next.agents);
+      expect(after.sourceConfig.gateway).toEqual(authored.gateway);
+      expect(after.sourceConfig.logging).toEqual(authored.logging);
+      expect(Object.keys(after.sourceConfig).toSorted()).toEqual([
+        "agents",
+        "gateway",
+        "logging",
+        "meta",
+      ]);
+      assertBehavior(after.config, true);
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
   });
 });

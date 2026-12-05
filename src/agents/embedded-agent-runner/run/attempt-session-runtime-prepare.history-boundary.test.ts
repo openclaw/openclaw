@@ -112,12 +112,12 @@ async function openSession(sessionId: string) {
   return { run, open: () => SessionManager.openAsync(scope) };
 }
 
-/** A session whose one compaction summary (about 5 KB) fits an 8 KB window until a large turn follows. */
+/** A session whose 9 KB compaction summary exceeds an 8 KB window but fits a 16 KB window. */
 async function openCompactedSession(sessionId: string) {
   const session = await openSession(sessionId);
   const source = await session.open();
   const kept = await source.appendMessageAsync(makeUserMessage("Earlier turn", 1));
-  await source.appendCompactionAsync("Summary. ".repeat(550), kept!, 10_000);
+  await source.appendCompactionAsync("Summary. ".repeat(1_000), kept!, 10_000);
   const pushOut = async () =>
     await (await session.open()).appendMessageAsync(makeUserMessage("x".repeat(5_000), 2));
   return { ...session, pushOut };
@@ -125,9 +125,9 @@ async function openCompactedSession(sessionId: string) {
 
 it("keeps the series across runs when the bounded window drops an old compaction", async () => {
   const session = await openCompactedSession("history-boundary-window");
-  const first = await session.run();
+  const first = await session.run(undefined, 65_536);
   expect(hasCompaction(first.manager)).toBe(true);
-  // A later large turn pushes the compaction summary out of the next run's byte window.
+  // The narrower window cannot fit the summary, even when the reader reserves boundaries.
   await session.pushOut();
   const second = await session.run();
   expect(second.manager.getBoundaryCount()).toBe(1);
@@ -180,7 +180,7 @@ it("keeps an unknown history when its checkpoint and the boundary return to the 
     await (await session.open()).appendMessageAsync(makeUserMessage("y".repeat(4_000), turn));
   }
   const runs = [];
-  for (const maxBytes of [8_192, 16_384, 8_192]) {
+  for (const maxBytes of [8_192, 32_768, 8_192]) {
     const { prepared, manager } = await session.run("P1", maxBytes);
     runs.push({ prepared, compaction: hasCompaction(manager) });
   }

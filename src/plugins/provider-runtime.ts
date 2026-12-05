@@ -10,6 +10,7 @@ import {
   prepareModelProfilePrompt,
   resolveModelProfilePrompt,
 } from "../agents/model-profile-prompt.js";
+import { resolveModelProfileSelection } from "../agents/model-profile-selection.js";
 import type { PreparedModelProfile } from "../agents/model-profile.types.js";
 import { resolveBuiltInModelProfile } from "../agents/model-profiles/built-in.js";
 import {
@@ -171,12 +172,18 @@ export function resolveProviderSystemPromptContribution(
   // standalone callers prepare here; an attempt carries its already selected profile.
   const profile = Object.hasOwn(params, "modelProfile")
     ? params.modelProfile
-    : resolveBuiltInModelProfile({
-        providerId: params.context.provider ?? params.provider,
-        canonicalModelId: params.context.modelId,
-        runtime: "embedded",
-        task: "chat",
-      });
+    : resolveBuiltInModelProfile(
+        {
+          providerId: params.context.provider ?? params.provider,
+          canonicalModelId: params.context.modelId,
+          runtime: "embedded",
+          task: "chat",
+        },
+        resolveModelProfileSelection(
+          params.context.config ?? params.config,
+          params.context.agentId,
+        ),
+      );
   // Resolved values are the input contract; callers need no duplicate prompt metadata.
   const prompt = profile ? prepareModelProfilePrompt(profile.resolved) : undefined;
   const baseOverlay = resolveModelProfilePrompt(

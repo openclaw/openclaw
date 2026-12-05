@@ -104,6 +104,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.entries.*.decisionModel":
     "Per-agent decision model. Unset inherits agents.defaults.decisionModel; an empty string disables decision calls for this agent.",
   "agents.entries.*.models": "Per-agent model catalog overrides keyed by full provider/model IDs.",
+  "agents.entries.*.modelProfile":
+    'Per-agent model behavior profile. Omit to inherit agents.defaults.modelProfile; "auto" selects automatically even when the default names a profile. Missing or incompatible profiles fail selection.',
   "agents.entries.*.modelPolicy":
     "Per-agent model override policy. An explicit allow list replaces the default policy for this agent.",
   "agents.entries.*.modelPolicy.allow":

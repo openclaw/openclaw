@@ -45,6 +45,7 @@ import {
   resolveModelExtraParamSources,
   sanitizeExtraParamsRecord,
 } from "../model-extra-params.js";
+import { resolveModelProfileSelection } from "../model-profile-selection.js";
 import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
 import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../openai-completions-payload-policy.js";
@@ -175,7 +176,7 @@ export function resolvePreparedExtraParams(params: {
           runtime: "embedded",
           task: "chat",
         },
-        undefined,
+        resolveModelProfileSelection(params.cfg, params.agentId),
         profilePolicy,
       );
   const resolvedExtraParams = resolveExtraParams({ ...params, modelProfile, profilePolicy });

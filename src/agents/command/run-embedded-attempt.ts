@@ -452,6 +452,8 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             modelOverride,
           );
           const preparedModelProfile = prepareCandidateModelProfile({
+            config: cfg,
+            agentId: sessionAgentId,
             provider: providerOverride,
             modelId: modelOverride,
             wireModelId: thinkingModel?.id,

@@ -1007,6 +1007,30 @@ describe("provider-runtime", () => {
     });
   });
 
+  it("honors named and automatic config selection in standalone prompt preparation", () => {
+    const config = {
+      agents: {
+        defaults: { modelProfile: "openclaw/base" },
+        entries: { main: { modelProfile: "auto" } },
+      },
+    };
+    const context = {
+      provider: "openrouter",
+      modelId: "openai/gpt-5.4",
+      promptMode: "full" as const,
+    };
+    expect(
+      runtime.resolveProviderSystemPromptContribution({ provider: "openrouter", config, context }),
+    ).toBeUndefined();
+    expect(
+      runtime.resolveProviderSystemPromptContribution({
+        provider: "openrouter",
+        config,
+        context: { ...context, agentId: "main" },
+      })?.stablePrefix,
+    ).toContain("<persona_latch>");
+  });
+
   it("lets provider-owned prompt overlays compose after the built-in GPT-5 overlay", () => {
     mockProvider({
       id: "openrouter",

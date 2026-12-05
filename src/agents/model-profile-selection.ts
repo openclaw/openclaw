@@ -1,12 +1,29 @@
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readAgentConfigEntry } from "./agent-scope-config.js";
 import type {
+  ModelProfileSelection,
   PreparedCandidateModelProfile,
   ProviderModelProfilePolicy,
 } from "./model-profile.types.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 
+/** Keep both scopes so agent auto masks a named default and origins remain accurate. */
+export function resolveModelProfileSelection(
+  config: OpenClawConfig | undefined,
+  agentId?: string,
+): ModelProfileSelection | undefined {
+  const agent = config && agentId ? readAgentConfigEntry(config, agentId)?.modelProfile : undefined;
+  const defaults = config?.agents?.defaults?.modelProfile;
+  return agent === undefined && defaults === undefined
+    ? undefined
+    : Object.freeze({ agent, defaults });
+}
+
 /** Prepare only selected model facts; the caller owns discovery, routing, and native deferral. */
 export function prepareCandidateModelProfile(params: {
+  config?: OpenClawConfig;
+  agentId?: string;
   provider: string;
   modelId: string;
   wireModelId?: string;
@@ -17,6 +34,7 @@ export function prepareCandidateModelProfile(params: {
 }): PreparedCandidateModelProfile {
   const runtime = params.runtime === "openclaw" ? "embedded" : params.runtime;
   const catalogCanonicalModelId = readStringValue(params.modelParams?.canonicalModelId);
+  const selection = resolveModelProfileSelection(params.config, params.agentId);
   const previous = params.previous;
   const context = previous?.modelProfile.resolved.context;
   if (
@@ -26,6 +44,8 @@ export function prepareCandidateModelProfile(params: {
     context.wireModelId === params.wireModelId &&
     context.runtime === runtime &&
     previous.catalogCanonicalModelId === catalogCanonicalModelId &&
+    previous.selection?.agent === selection?.agent &&
+    previous.selection?.defaults === selection?.defaults &&
     previous.policy?.resolveModelProfileClasses === params.policy?.resolveModelProfileClasses &&
     previous.policy?.prepareModelProfileExtraParams ===
       params.policy?.prepareModelProfileExtraParams
@@ -42,9 +62,10 @@ export function prepareCandidateModelProfile(params: {
         runtime,
         task: "chat",
       },
-      undefined,
+      selection,
       params.policy,
     ),
+    ...(selection ? { selection } : {}),
     ...(catalogCanonicalModelId !== undefined ? { catalogCanonicalModelId } : {}),
     policy: params.policy
       ? Object.freeze({

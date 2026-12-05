@@ -184,6 +184,46 @@ describe("prepared status", () => {
     await state.cleanup();
   });
 
+  it.each([undefined, "auto"])(
+    "honors named profile config and per-agent auto in status (%s)",
+    async (agentProfile) => {
+      const config = {
+        agents: {
+          defaults: { modelProfile: "unknown/missing" },
+          entries: { main: { modelProfile: agentProfile } },
+        },
+      };
+      const input = {
+        cfg: config,
+        provider: "fixture",
+        model: "model",
+        thinkingCatalog: [{ provider: "fixture", id: "model", reasoning: true }],
+        resolvedThinkLevel: "low" as const,
+        thinkingExplicit: true,
+      };
+      // An explicit level cannot hide a profile that execution would reject.
+      const execute = () =>
+        profileSelection.prepareCandidateModelProfile({
+          config,
+          agentId: "main",
+          provider: "fixture",
+          modelId: "model",
+          wireModelId: "model",
+          runtime: "openclaw",
+        });
+      if (agentProfile === undefined) {
+        expect(execute).toThrow("Unknown profile: unknown/missing");
+        await expect(prepared(input)).rejects.toThrow("Unknown profile: unknown/missing");
+      } else {
+        expect(execute().modelProfile.resolved.profileId).toBe("openclaw/base");
+        await expect(prepared(input)).resolves.toHaveProperty(
+          "text",
+          expect.stringContaining("think low"),
+        );
+      }
+    },
+  );
+
   it.each([
     { marked: true, expected: "medium (requested high; clamped)" },
     { marked: false, expected: "medium" },

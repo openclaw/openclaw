@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import type { ProviderModelProfilePolicy } from "./model-profile.types.js";
@@ -11,6 +12,75 @@ const selected = {
 };
 
 describe("candidate model profile preparation", () => {
+  it.each([
+    { defaults: undefined, agent: undefined, id: "openclaw/gpt-5", source: "class" },
+    { defaults: "auto", agent: undefined, id: "openclaw/gpt-5", source: "class" },
+    {
+      defaults: "openclaw/base",
+      agent: undefined,
+      id: "openclaw/base",
+      source: "defaults-explicit",
+    },
+    { defaults: "openclaw/base", agent: "auto", id: "openclaw/gpt-5", source: "class" },
+    { defaults: "auto", agent: "openclaw/base", id: "openclaw/base", source: "agent-explicit" },
+    {
+      defaults: "openclaw/gpt-5",
+      agent: "openclaw/base",
+      id: "openclaw/base",
+      source: "agent-explicit",
+    },
+  ])("selects $id from agent=$agent/defaults=$defaults", ({ defaults, agent, id, source }) => {
+    const config: OpenClawConfig = {
+      agents: { defaults: { modelProfile: defaults }, entries: { main: { modelProfile: agent } } },
+    };
+    const prepared = prepareCandidateModelProfile({ ...selected, config, agentId: "MAIN" });
+    expect(prepared.modelProfile.resolved.profileId).toBe(id);
+    expect(prepared.modelProfile.resolved.selection.source).toBe(source);
+  });
+
+  it("invalidates captured selection values and preserves the prior profile", () => {
+    const agent: { modelProfile?: string } = {};
+    const config: OpenClawConfig = {
+      agents: { defaults: { modelProfile: "openclaw/base" }, entries: { main: agent } },
+    };
+    const first = prepareCandidateModelProfile({ ...selected, config, agentId: "main" });
+    expect(
+      prepareCandidateModelProfile({ ...selected, config, agentId: "main", previous: first }),
+    ).toBe(first);
+    agent.modelProfile = "auto";
+    const automatic = prepareCandidateModelProfile({
+      ...selected,
+      config,
+      agentId: "main",
+      previous: first,
+    });
+    expect(automatic).not.toBe(first);
+    expect(automatic.modelProfile.resolved.profileId).toBe("openclaw/gpt-5");
+    expect(first.selection).toEqual({ defaults: "openclaw/base", agent: undefined });
+    expect(first.modelProfile.resolved.selection.source).toBe("defaults-explicit");
+    agent.modelProfile = "openclaw/base";
+    const authored = prepareCandidateModelProfile({
+      ...selected,
+      config,
+      agentId: "main",
+      previous: automatic,
+    });
+    expect(authored.modelProfile.resolved.selection.source).toBe("agent-explicit");
+    expect(Object.isFrozen(authored.selection)).toBe(true);
+  });
+
+  it.each([
+    ["unknown/missing", "Unknown profile: unknown/missing"],
+    ["openclaw/google-gemini-3-5-flash", "Explicit profile does not apply"],
+  ])("keeps canonical missing/incompatible errors for %s", (modelProfile, message) => {
+    expect(() =>
+      prepareCandidateModelProfile({
+        ...selected,
+        config: { agents: { defaults: { modelProfile } } },
+      }),
+    ).toThrow(message);
+  });
+
   it("reuses one immutable profile for unchanged selected facts and policy", () => {
     const policy: ProviderModelProfilePolicy = {
       resolveModelProfileClasses: ({ classes }) => classes,

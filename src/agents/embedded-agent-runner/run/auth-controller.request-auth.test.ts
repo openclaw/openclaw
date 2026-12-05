@@ -1,4 +1,5 @@
 import "../../auth-profiles/external-auth.test-support.js";
+import assert from "node:assert/strict";
 import { afterEach, expect, it, vi } from "vitest";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { getProviderRequestAuth } from "../../../plugins/provider-auth-authority.js";
@@ -472,6 +473,7 @@ it.each([
           }
           if (scenario === "transport-refresh") {
             const current = runtime!.snapshot();
+            assert(current.preparedModelProfile);
             const prepareProfile = vi.spyOn(modelProfiles, "prepareCandidateModelProfile");
             refreshedRuntime = await prepareEmbeddedRunTransport({
               ...transportInput,
@@ -486,7 +488,21 @@ it.each([
             expect(refreshedRuntime.snapshot().preparedModelProfile).toBe(
               current.preparedModelProfile,
             );
-            expect(prepareProfile).not.toHaveBeenCalled();
+            expect(prepareProfile).toHaveBeenCalledTimes(2);
+            for (const [profileInput] of prepareProfile.mock.calls) {
+              expect(profileInput.config).toBe(transportInput.runParams.config);
+              expect(profileInput.agentId).toBe(transportInput.runParams.agentId);
+              expect(profileInput.provider).toBe(provider);
+              expect(profileInput.modelId).toBe(model.id);
+              expect(profileInput.wireModelId).toBe(current.effectiveModel.id);
+              expect(profileInput.modelParams).toBe(current.effectiveModel.params);
+              expect(profileInput.runtime).toBe(current.agentHarness.id);
+              expect(profileInput.previous).toBe(current.preparedModelProfile);
+            }
+            for (const result of prepareProfile.mock.results) {
+              expect(result.type).toBe("return");
+              expect(result.value).toBe(current.preparedModelProfile);
+            }
             expect(captures).toHaveLength(0);
             refreshedRuntime.stopRuntimeAuthRefreshTimer();
           }
