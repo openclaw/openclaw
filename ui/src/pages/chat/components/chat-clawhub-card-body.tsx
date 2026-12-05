@@ -379,7 +379,21 @@ export function ChatClawHubCardBody(
   };
   const interactiveAuth = () => {
     const current = authState();
-    return current.phase === "step" && !(current.step.type === "note" && current.step.externalUrl);
+    if (current.phase !== "step") {
+      return false;
+    }
+    const { step } = current;
+    if (step.type === "note") {
+      return !step.externalUrl;
+    }
+    // A callback-only handoff needs no dialog over the card's link. Keep codes and refusals visible.
+    return !(
+      step.type === "progress" &&
+      step.executor === "gateway" &&
+      !step.deviceCode &&
+      !step.reason &&
+      authorizationUrl()
+    );
   };
   const connect = () => {
     const server = card()?.inspection?.mcpAuth?.find((entry) => entry.state !== "authorized");
@@ -708,6 +722,7 @@ export function ChatClawHubCardBody(
                 {(url) => (
                   <a
                     class="btn primary chat-clawhub-card__reopen"
+                    data-link-reader-external
                     href={url()}
                     target="_blank"
                     rel="noopener noreferrer"

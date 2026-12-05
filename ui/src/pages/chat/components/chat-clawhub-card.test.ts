@@ -325,10 +325,15 @@ describe("ClawHub chat recommendations", () => {
 
   it("waits for the authorization URL before opening a tab and offers a primary link if blocked", async () => {
     const open = vi.spyOn(window, "open").mockReturnValue(null);
-    const note = deferred<unknown>();
-    const finish = deferred<unknown>();
+    const progress = deferred<unknown>();
+    const prompt = deferred<unknown>();
+    const next = vi
+      .fn()
+      .mockReturnValueOnce(progress.promise)
+      .mockReturnValueOnce(prompt.promise)
+      .mockResolvedValue({ done: true, status: "done" });
     const url = "https://authorization.example/connect";
-    const { card, harness, client } = mount(async (method, params) => {
+    const { card, harness, client } = mount(async (method) => {
       if (method === "plugins.inspect") {
         return createInspectResult({
           mcpAuth: [{ serverName: "whatsapp", state: "requires-authorization" }],
@@ -338,9 +343,7 @@ describe("ClawHub chat recommendations", () => {
         return { done: false, status: "running" };
       }
       if (method === "wizard.next") {
-        return params && typeof params === "object" && "answer" in params
-          ? finish.promise
-          : note.promise;
+        return next();
       }
       return detail(true, {}, { pluginId: "whatsapp" });
     });
@@ -356,19 +359,29 @@ describe("ClawHub chat recommendations", () => {
     expect.soft(open).not.toHaveBeenCalled();
     expect(part(card, "reopen")).toBeNull();
 
-    note.resolve({
+    progress.resolve({
       done: false,
       status: "running",
-      step: { id: "login", type: "note", externalUrl: url },
+      step: { id: "login", type: "progress", executor: "gateway", externalUrl: url },
     });
     await waitForSolid(() => expect(part(card, "reopen")).not.toBeNull());
     expect(open).toHaveBeenCalledExactlyOnceWith(url, "_blank", "noopener,noreferrer");
     const link = part(card, "reopen");
+    expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
+    expect(link?.hasAttribute("data-link-reader-external")).toBe(true);
     expect(link?.getAttribute("href")).toBe(url);
     expect(link?.getAttribute("target")).toBe("_blank");
     expect(link?.textContent).toBe("Reopen authorization");
     expect([...card.querySelectorAll(".chat-clawhub-card__actions .primary")]).toEqual([link]);
-    finish.resolve({ done: true, status: "done" });
+    // A provider that needs a pasted callback still gets the interactive wizard.
+    prompt.resolve({
+      done: false,
+      status: "running",
+      step: { id: "callback", type: "text", executor: "client", externalUrl: url },
+    });
+    await waitForSolid(() =>
+      expect(document.querySelector("openclaw-modal-dialog input")).not.toBeNull(),
+    );
   });
 
   // A saved pending authorization is not a live one: the card must still offer sign-in.
