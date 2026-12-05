@@ -33,7 +33,11 @@ type SessionRowSelectionSource = {
   onMembershipChange(listener: (sessionKey?: string) => void): void;
 };
 
-function isSelectionRowInScope(cfg: OpenClawConfig, scope: SelectionScope, row: SelectionTarget) {
+export function isSelectionRowInScope(
+  cfg: OpenClawConfig,
+  scope: SelectionScope,
+  row: SelectionTarget,
+) {
   return (
     scope.paths.has(row.storeTarget.storePath) &&
     (!scope.agentId || row.agentId === scope.agentId) &&
