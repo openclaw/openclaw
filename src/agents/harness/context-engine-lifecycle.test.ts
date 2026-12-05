@@ -666,4 +666,72 @@ describe("harness context engine lifecycle", () => {
     expect(ingestBatch).not.toHaveBeenCalled();
     expect(maintain).not.toHaveBeenCalled();
   });
+
+  it("projects speech-only openclawDelivery.tts.text into assistant content for context engines (#210331)", async () => {
+    const speechOnlyAssistant = {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "deciding reply" },
+        { type: "text", text: "" },
+      ],
+      openclawDelivery: {
+        tts: { tagged: true, text: "Hello from voice." },
+      },
+      timestamp: 2,
+    } as unknown as AgentMessage;
+    const mixedAssistant = {
+      role: "assistant",
+      content: [{ type: "text", text: "Visible text." }],
+      openclawDelivery: {
+        tts: { tagged: true, text: "Spoken supplement." },
+      },
+      timestamp: 3,
+    } as unknown as AgentMessage;
+
+    const assemble = vi.fn<ContextEngine["assemble"]>(async (params) => ({
+      messages: params.messages,
+      estimatedTokens: 0,
+    }));
+    const afterTurn = vi.fn<NonNullable<ContextEngine["afterTurn"]>>(async () => undefined);
+    const contextEngine = createContextEngine({
+      info: { id: "lossless-claw", name: "Lossless Claw" },
+      assemble,
+      afterTurn,
+    });
+
+    await assembleHarnessContextEngine({
+      contextEngine,
+      ...assemblySession,
+      messages: [textMessage("user", "voice note", 1), speechOnlyAssistant, mixedAssistant],
+      modelId: "gpt-test",
+    });
+
+    const assembledMessages = assemble.mock.calls[0]?.[0].messages ?? [];
+    expect((assembledMessages[1] as { content: unknown[] }).content).toContainEqual({
+      type: "text",
+      text: "Hello from voice.",
+    });
+    expect((assembledMessages[2] as { content: unknown[] }).content).toEqual([
+      { type: "text", text: "Visible text." },
+    ]);
+
+    await finalizeTurn({
+      contextEngine,
+      ...finalizationSession,
+      messagesSnapshot: [textMessage("user", "voice note", 1), speechOnlyAssistant],
+      prePromptMessageCount: 1,
+      runMaintenance: async () => undefined,
+    });
+
+    const afterTurnMessages = afterTurn.mock.calls[0]?.[0].messages ?? [];
+    expect((afterTurnMessages[1] as { content: unknown[] }).content).toContainEqual({
+      type: "text",
+      text: "Hello from voice.",
+    });
+    // Must not mutate the original persisted transcript message in place.
+    expect((speechOnlyAssistant as { content: unknown[] }).content).toEqual([
+      { type: "thinking", thinking: "deciding reply" },
+      { type: "text", text: "" },
+    ]);
+  });
 });

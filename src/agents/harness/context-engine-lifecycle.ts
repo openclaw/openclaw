@@ -287,9 +287,13 @@ async function assembleHarnessContextEngineWithinSourceScope(
     : params.maxOutputTokens;
   // Append-only replay policies keep persisted carriers in the assembled window;
   // dropping one here would change the prefix bound to later thinking signatures.
-  const projectedMessages = params.appendOnlyRuntimeContext
+  const strippedMessages = params.appendOnlyRuntimeContext
     ? inputMessages
     : stripRuntimeContextCustomMessages(inputMessages);
+  const projectedMessages =
+    contextEngine.info.id === "legacy"
+      ? strippedMessages
+      : projectSpeechOnlyAssistantMessages(strippedMessages);
   // Filtering already isolates the plugin's working array from authoritative history.
   const messages = projectedMessages === inputMessages ? inputMessages.slice() : projectedMessages;
   const runtimeSettings = buildHarnessContextEngineRuntimeSettings(
@@ -615,15 +619,65 @@ export async function finalizeHarnessContextEngineTurn(
   return { postTurnFinalizationSucceeded };
 }
 
+function projectSpeechOnlyAssistantMessage(message: AgentMessage): AgentMessage {
+  if (!message || typeof message !== "object" || message.role !== "assistant") {
+    return message;
+  }
+  const delivery = (message as { openclawDelivery?: { tts?: { text?: unknown } } })
+    .openclawDelivery;
+  const spoken = typeof delivery?.tts?.text === "string" ? delivery.tts.text : undefined;
+  if (!spoken?.trim()) {
+    return message;
+  }
+  const content = (message as { content?: unknown }).content;
+  if (typeof content === "string") {
+    return content.trim() ? message : ({ ...message, content: spoken } as AgentMessage);
+  }
+  if (!Array.isArray(content)) {
+    return message;
+  }
+  const hasVisibleContent = content.some((block) => {
+    if (!block || typeof block !== "object") {
+      return false;
+    }
+    const record = block as { type?: unknown; text?: unknown };
+    return (
+      record.type === "toolCall" ||
+      (record.type === "text" && typeof record.text === "string" && record.text.trim().length > 0)
+    );
+  });
+  if (hasVisibleContent) {
+    return message;
+  }
+  return {
+    ...message,
+    content: [...content, { type: "text", text: spoken }],
+  } as AgentMessage;
+}
+
+function projectSpeechOnlyAssistantMessages(messages: AgentMessage[]): AgentMessage[] {
+  let changed = false;
+  const projected = messages.map((message) => {
+    const next = projectSpeechOnlyAssistantMessage(message);
+    if (next !== message) {
+      changed = true;
+    }
+    return next;
+  });
+  return changed ? projected : messages;
+}
+
 function buildContextEngineConversationSnapshot(params: {
   messagesSnapshot: AgentMessage[];
   prePromptMessageCount: number;
 }): { messages: AgentMessage[]; prePromptMessageCount: number } {
-  const prePromptMessages = stripRuntimeContextCustomMessages(
-    params.messagesSnapshot.slice(0, params.prePromptMessageCount),
+  const prePromptMessages = projectSpeechOnlyAssistantMessages(
+    stripRuntimeContextCustomMessages(
+      params.messagesSnapshot.slice(0, params.prePromptMessageCount),
+    ),
   );
-  const turnMessages = stripRuntimeContextCustomMessages(
-    params.messagesSnapshot.slice(params.prePromptMessageCount),
+  const turnMessages = projectSpeechOnlyAssistantMessages(
+    stripRuntimeContextCustomMessages(params.messagesSnapshot.slice(params.prePromptMessageCount)),
   );
   return {
     messages: [...prePromptMessages, ...turnMessages],
