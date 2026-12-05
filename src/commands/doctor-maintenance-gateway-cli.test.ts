@@ -89,7 +89,11 @@ describe("Doctor's newer-schema refusal on macOS", () => {
   it("names nothing when the Gateway uses another profile", async () => {
     vi.mocked(readCorrespondingLaunchAgentCommand).mockResolvedValue({
       programArguments,
-      environment: { OPENCLAW_PROFILE: "other-profile" },
+      environment: {
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_CONFIG_PATH: path.join(root, "openclaw.json"),
+        OPENCLAW_PROFILE: "other-profile",
+      },
     });
     await expect(describeCompatibleGatewayCli(process.env)).resolves.toBeUndefined();
   });
