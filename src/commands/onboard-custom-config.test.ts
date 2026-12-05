@@ -15,10 +15,46 @@ import {
   buildOpenAiVerificationProbeRequest,
   parseNonInteractiveCustomApiFlags,
   resolveCustomModelAliasError,
+  resolveCustomProviderId,
 } from "./onboard-custom-config.js";
 import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
 
 const EXPECTED_CUSTOM_PROVIDER_DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
+describe("resolveCustomProviderId", () => {
+  it.each([
+    ["/v2", "/v2", undefined, "custom-localhost-1234-2", "custom-localhost-1234"],
+    ["/v2", "/v2/", undefined, "custom-localhost-1234-2", "custom-localhost-1234"],
+    ["/v2/", "/v2", undefined, "custom-localhost-1234-2", "custom-localhost-1234"],
+    ["/v2", "/v3", undefined, "custom-localhost-1234-3", "custom-localhost-1234"],
+    ["/v2", "/v2", "custom-localhost-1234-2", "custom-localhost-1234-2", undefined],
+    ["/v2", "/v2", "chosen-provider", "chosen-provider", undefined],
+  ])(
+    "resolves stored %s and requested %s with explicit id %s to %s",
+    (storedPath, requestedPath, providerId, expectedId, providerIdRenamedFrom) => {
+      expect(
+        resolveCustomProviderId({
+          config: {
+            models: {
+              providers: {
+                "custom-localhost-1234": { baseUrl: "http://localhost:1234/v1", models: [] },
+                "custom-localhost-1234-2": {
+                  baseUrl: `http://localhost:1234${storedPath}`,
+                  models: [],
+                },
+              },
+            },
+          },
+          baseUrl: `http://localhost:1234${requestedPath}`,
+          providerId,
+        }),
+      ).toEqual({
+        providerId: expectedId,
+        ...(providerIdRenamedFrom ? { providerIdRenamedFrom } : {}),
+      });
+    },
+  );
+});
+
 const manifestPlugins = [
   {
     modelIdNormalization: {
