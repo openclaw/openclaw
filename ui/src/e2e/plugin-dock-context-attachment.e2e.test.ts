@@ -82,6 +82,7 @@ suite.define(() => {
 
       const textarea = composer.locator("textarea").first();
       const send = dock.getByRole("button", { name: "Send message", exact: true });
+      expect((await send.isVisible()) && (await send.isEnabled())).toBe(false);
       const sendAndWait = async (text: string) => {
         const count = (await gateway.getRequests("chat.send")).length;
         await textarea.fill(text);

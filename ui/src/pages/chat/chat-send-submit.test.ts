@@ -149,6 +149,21 @@ describe("attachment frame admission", () => {
 describe("structured Goal admission", () => {
   const intent = { kind: "session-goal-start", version: 1, issuedAtMs: 1_788_000_000_000 } as const;
 
+  it("keeps an attached plugin reference for the next message after starting a Goal", async () => {
+    const reference = createChatWorkContextAttachment({
+      page: "workboard",
+      title: "Welcome email",
+    });
+    const host = makeChatHost({
+      chatMessage: "Draft the welcome email",
+      chatAttachments: [reference],
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    await handleSendChat(host, undefined, { intent });
+    expect(findChatSendPayload(host)).not.toHaveProperty("workContext");
+    expect(host.chatAttachments).toEqual([reference]);
+  });
+
   it("keeps an idle Goal behind an older queued message", async () => {
     const host = makeChatHost({
       chatRunId: "active-run",

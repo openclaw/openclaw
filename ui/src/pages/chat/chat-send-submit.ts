@@ -658,7 +658,7 @@ export async function handleSendChat(
       pendingSettings ??= getPendingChatPickerPatch(host, submittedSessionKey);
       queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     }
-    const cleared = clearComposer(rawParsedCommand ? "annotations" : "none");
+    const cleared = clearComposer(rawParsedCommand || intent ? "annotations" : "none");
     if (messageOverride == null) {
       recordNonTranscriptInputHistory(host, userMessage);
     }
