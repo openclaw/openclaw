@@ -1540,7 +1540,7 @@ async function runTuiUnlocked(
       }
       for (const initialize of [
         refreshAgents,
-        () => sessionRestore.restore(connectedGeneration),
+        () => sessionRestore.restore(connectedGeneration, sessionActions.applySessionSelection),
         () => {
           updateHeader();
           updateFooter();
