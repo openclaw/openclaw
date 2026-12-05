@@ -221,7 +221,6 @@ describe("durable model prompt projection at provider dispatch", () => {
             });
             await submit(session, {
               attempt: { sessionId, userTurnTranscriptRecorder: recorder },
-              appendOnlyRuntimeContext: true,
               runtimeContextMessage: buildRuntimeContextCustomMessage("Synthetic runtime"),
               transcriptPrompt: "original",
               modelPrompt: "",

@@ -8,7 +8,6 @@ import {
   clearBoundaryMaintenanceDeferral,
   declineBoundaryMaintenance,
 } from "../../context-pressure.js";
-import { relocateCurrentRuntimeContextCarrierToTail } from "../../internal-runtime-context.js";
 import {
   createAssistant,
   createTestSession,
@@ -174,18 +173,9 @@ async function fixture(
       },
     ],
   });
-  const appendOnlyRuntimeContext = options.runtimeContext === undefined;
   const convertToLlm = session.agent.convertToLlm.bind(session.agent);
   session.agent.convertToLlm = async (messages) => {
-    const normalized = normalizeMessagesForLlmBoundary(messages, {
-      appendOnlyRuntimeContext,
-      inHistorySystemUpdates: appendOnlyRuntimeContext,
-    });
-    return convertToLlm(
-      appendOnlyRuntimeContext
-        ? normalized
-        : relocateCurrentRuntimeContextCarrierToTail(normalized),
-    );
+    return convertToLlm(normalizeMessagesForLlmBoundary(messages));
   };
   session[agentSessionDeferThresholdCompaction] = true;
   const providerStream: StreamFn = (activeModel, context, streamOptions) =>
@@ -247,7 +237,6 @@ async function fixture(
       toolResultPromptProjectionState: createToolResultPromptProjectionState(),
       trajectoryRecorder: null,
       transcriptLeafId: sessionManager.getLeafId(),
-      appendOnlyRuntimeContext,
       promptActiveSession: (text, promptOptions) => session.prompt(text, promptOptions),
     });
   return { session, sessionManager, events, onPrecheck, onModelRequest, submit };

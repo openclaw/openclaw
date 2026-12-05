@@ -224,10 +224,7 @@ async function fixture(
     ],
   });
   session.agent.transformContext = async (messages) =>
-    normalizeMessagesForLlmBoundary(messages, {
-      appendOnlyRuntimeContext: true,
-      inHistorySystemUpdates: true,
-    });
+    normalizeMessagesForLlmBoundary(messages, {});
   session[agentSessionDeferThresholdCompaction] = true;
   const transport = createOpenAIResponsesTransportStreamFn();
   const providerStream: StreamFn = (activeModel, context, options) => {
@@ -314,7 +311,6 @@ async function fixture(
       toolResultPromptProjectionState: createToolResultPromptProjectionState(),
       trajectoryRecorder: null,
       transcriptLeafId: sessionManager.getLeafId(),
-      appendOnlyRuntimeContext: true,
       runtimeContextMessage:
         buildRuntimeContextCustomMessage("per-turn developer context") ?? undefined,
       promptActiveSession: (text, options) => session.prompt(text, options),

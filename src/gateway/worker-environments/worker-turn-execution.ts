@@ -618,8 +618,6 @@ export async function executeWorkerTurn(
               inferenceOptions: reasoning ? { reasoning } : {},
               systemPrompt: promptContext.systemPromptText,
               runtimeContext: promptContext.runtimeContext,
-              inHistorySystemUpdates: promptContext.inHistorySystemUpdates,
-              includeEmptySnapshots: promptContext.includeEmptySnapshots,
               initialMessages: windowedMessages,
               transcript: {
                 baseLeafId,

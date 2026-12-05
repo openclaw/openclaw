@@ -258,8 +258,6 @@ export async function executeQueuedContextEngineCompaction(input: {
           const pressureBytes = await readCompactionTranscriptBytes({
             target: runtimeTarget,
             rawBytes: undefined,
-            maxBytes: maxActiveTranscriptBytes,
-            runtime: preparedParams,
             signal: params.abortSignal,
           });
           assertCallerActive();

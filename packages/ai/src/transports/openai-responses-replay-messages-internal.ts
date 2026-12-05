@@ -27,7 +27,6 @@ import {
 import { shortHash } from "../utils/hash.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import { parseOpenAIResponsesTextSignature } from "../utils/text-signature.js";
-import { anchorRuntimeContextCarriers } from "./openai-responses-carrier-anchoring.js";
 import {
   buildOpenAIResponsesCompactionReplayPlan,
   readOpenAIResponsesItemRecoveryAnchor,
@@ -386,11 +385,7 @@ function convertResponsesMessagesWithStyle(
     // OpenAI drops input before its checkpoint. Compatible endpoints expect the prompt first.
     messages.splice(nativeOpenAI ? messages.length : 0, 0, ...input);
   }
-  // A checkpoint is already emitted above; it anchors an otherwise userless tail.
-  const replayMessages = anchorRuntimeContextCarriers(
-    transformedMessages,
-    Boolean(replayPlan.compactedWindow || replayPlan.compaction),
-  );
+  const replayMessages = transformedMessages;
   let msgIndex = 0;
   let recoveryAnchor = replayPlan.itemRecovery?.anchor;
   let pastRecoveryBoundary = false;

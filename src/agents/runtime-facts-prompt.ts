@@ -56,7 +56,7 @@ function snapshotSlot({ kind, text }: RuntimeContextFragment): number {
 /**
  * Returns a filter that drops each snapshot identical to the latest copy `sentHistory`, the
  * earlier carriers this request sends, already holds. A snapshot the request does not carry (new
- * session, compacted away, or cleared by the route) is sent in full, its empty form included,
+ * session or compacted away) is sent in full, its empty form included,
  * unless its entry says what the missing copy means.
  */
 export function omitCarriedSnapshots(

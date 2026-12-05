@@ -7,7 +7,6 @@ import type {
   ToolResultBlockParam,
 } from "@anthropic-ai/sdk/resources/messages.js";
 import {
-  hasRuntimeContextMarker,
   supportsClaudeInHistorySystemMessages,
   type Context,
   type Model,
@@ -27,7 +26,6 @@ import type { AnthropicOptions, AnthropicThinkingDisplay } from "../provider-opt
 import { transformProviderMessages } from "../provider-transcript-transform.js";
 import {
   applyClaudeRequestContract,
-  bindsClaudeThinkingPrefix,
   requiresClaudeAdaptiveThinking,
   requiresClaudeBetweenToolsThinking,
   resolveAnthropicThinkingEffort,
@@ -250,7 +248,6 @@ export async function buildAnthropicRequest(
     }
     messages.push(message);
   };
-  const modelRetainsRuntimeContext = bindsClaudeThinkingPrefix(model);
   const inHistorySystemUpdates =
     !isOAuthToken && isDirectAnthropicModel(model) && supportsClaudeInHistorySystemMessages(model);
   const imageBudget = createAnthropicInlineImageBudget();
@@ -509,15 +506,10 @@ export async function buildAnthropicRequest(
     if (output) {
       appendMessage(output);
       if (msg.role === "user") {
-        const runtimeContextRetained =
-          msg.runtimeContext !== undefined
-            ? msg.runtimeContext.retained
-            : msg.runtimeContextCarrierRetained;
         if (
           msg.cacheCheckpoint === false ||
           // A prewarm's trailing item is sent once; the cache entry belongs to the prefix before it.
-          (options?.cachePrewarm === true && end >= transformed.length) ||
-          (hasRuntimeContextMarker(msg) && !(runtimeContextRetained ?? modelRetainsRuntimeContext))
+          (options?.cachePrewarm === true && end >= transformed.length)
         ) {
           cacheBreakpointOptOutMessageIndexes.add(messages.length - 1);
         }

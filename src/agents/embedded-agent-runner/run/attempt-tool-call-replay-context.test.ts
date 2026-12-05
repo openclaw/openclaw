@@ -52,7 +52,6 @@ function sanitize(
       validateGeminiTurns: false,
       preserveSignatures: false,
       dropThinkingBlocks: false,
-      appendOnlyRuntimeContext: false,
     },
     activeModel.provider,
   );

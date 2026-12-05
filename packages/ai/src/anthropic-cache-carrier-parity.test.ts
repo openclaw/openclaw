@@ -126,7 +126,7 @@ describe("Anthropic runtime-context cache lifecycle", () => {
     expect(serialized).toContain("signature");
   });
 
-  it("keeps mixed-media canonical carriers before steering out of the cache through transport replay", async () => {
+  it("caches mixed-media canonical carriers at their persisted position", async () => {
     const carrier = userMessage(
       [
         textBlock("legacy plugin runtime context"),
@@ -140,15 +140,16 @@ describe("Anthropic runtime-context cache lifecycle", () => {
     });
     const wire = payload.messages as Array<{ content: unknown }>;
 
-    expect(wire[0]?.content).toEqual([textBlock("Original question", { type: "ephemeral" })]);
+    expect(wire[0]?.content).toBe("Original question");
     expect(wire[1]?.content).toEqual([
       textBlock("legacy plugin runtime context"),
       {
         type: "image",
         source: { type: "base64", media_type: "image/png", data: "aW1n" },
+        cache_control: { type: "ephemeral" },
       },
     ]);
-    expect(wire[2]?.content).toBe("Steering correction");
+    expect(wire[2]?.content).toEqual([textBlock("Steering correction", { type: "ephemeral" })]);
   });
 
   it.each([false, true])(
@@ -285,20 +286,19 @@ describe("Anthropic runtime-context cache lifecycle", () => {
   });
 
   it.each([
-    ["claude-fable-5-1", false, false],
-    ["claude-opus-5-5", true, undefined],
+    ["claude-fable-5-1", "short", false],
+    ["claude-opus-5-5", "long", undefined],
   ] as const)(
     "preserves reusable prefixes through tool loops and a new turn: %s",
-    async (id, retained, carrierRetained) => {
+    async (id, cacheRetention, carrierRetained) => {
       const model = { ...anthropicModel, id };
-      const cacheRetention = retained ? "long" : "short";
       const cacheControl = {
         type: "ephemeral",
         ...(cacheRetention === "long" ? { ttl: "1h" } : {}),
       };
       const carrier: RuntimeContextMessage = {
         role: "user",
-        content: retained ? [textBlock(runtimeText)] : runtimeText,
+        content: [textBlock(runtimeText)],
         timestamp: 1,
         runtimeContext: carrierRetained === undefined ? {} : { retained: carrierRetained },
       };
@@ -307,32 +307,26 @@ describe("Anthropic runtime-context cache lifecycle", () => {
           user("", 0),
           { ...user(" ", 0), content: [textBlock(" ")] },
           user("Question", 1),
-          ...(retained ? [carrier] : []),
+          carrier,
         ];
         let previousPrefix: unknown[] = [];
         for (let round = 0; round < 3; round++) {
           if (round > 0) {
             appendToolRound(messages, model, round);
           }
-          const replay = retained ? messages : [...messages, carrier];
-          const { payload } = await captureMessages(implementation, model, replay, {
+          const { payload } = await captureMessages(implementation, model, messages, {
             cacheRetention,
           });
           const wire = payload.messages as Array<{ role: string; content: unknown }>;
-          const stable = retained ? wire : wire.slice(0, -1);
-          if (!retained) {
-            expect(wire.at(-1)).toEqual(wireUser(runtimeText));
-          } else {
-            const retainedContent = wire[1]?.content;
-            expect(
-              typeof retainedContent === "string"
-                ? [{ type: "text", text: retainedContent }]
-                : retainedContent,
-            ).toEqual([textBlock(runtimeText, round < 2 ? cacheControl : undefined)]);
-          }
-          expect(stable.at(-1)?.content).toEqual(
+          const retainedContent = wire[1]?.content;
+          expect(
+            typeof retainedContent === "string"
+              ? [{ type: "text", text: retainedContent }]
+              : retainedContent,
+          ).toEqual([textBlock(runtimeText, round < 2 ? cacheControl : undefined)]);
+          expect(wire.at(-1)?.content).toEqual(
             round === 0
-              ? [textBlock(retained ? runtimeText : "Question", cacheControl)]
+              ? [textBlock(runtimeText, cacheControl)]
               : [
                   expect.objectContaining({ type: "tool_result", tool_use_id: `call_${round}_a` }),
                   expect.objectContaining({
@@ -344,7 +338,7 @@ describe("Anthropic runtime-context cache lifecycle", () => {
           );
           // String content is Anthropic's shorthand for one text block; markers may move.
           const prefix = JSON.parse(
-            JSON.stringify(stable, (key, value) => {
+            JSON.stringify(wire, (key, value) => {
               if (key === "cache_control") {
                 return undefined;
               }
@@ -366,12 +360,7 @@ describe("Anthropic runtime-context cache lifecycle", () => {
           cacheRetention,
         });
         const wire = payload.messages as Array<{ content: unknown }>;
-        expect(wire.at(retained ? -1 : -2)?.content).toEqual([
-          textBlock(retained ? runtimeText : "Next question", cacheControl),
-        ]);
-        if (!retained) {
-          expect(wire.at(-1)?.content).toBe(runtimeText);
-        }
+        expect(wire.at(-1)?.content).toEqual([textBlock(runtimeText, cacheControl)]);
       }
     },
   );

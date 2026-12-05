@@ -19,7 +19,7 @@ describe("Google Interactions stream recovery", () => {
 
   const fixtures = makeGoogleInteractionsByteFixtures();
   const capturedMain = z.record(z.string(), z.string()).parse(mainBytes.requests);
-  const options = { supportsSystemInput: true, maxTokens: 128, temperature: 0 };
+  const options = { maxTokens: 128, temperature: 0 };
 
   it.each(fixtures.fallback)("$name keeps main's complete request bytes", ({ name, messages }) => {
     const transcriptBytes = JSON.stringify(messages);
@@ -45,24 +45,21 @@ describe("Google Interactions stream recovery", () => {
       fact: "Runtime fact for queued request 1.",
       question: "Queued request 1. Keep  spaces and Unicode café λ.",
     },
-  ])(
-    "$name sends one native context immediately before its user",
-    ({ messages, fact, question }) => {
-      const body = buildGoogleInteractionsParams(
-        fixtures.model,
-        { systemPrompt: "Stable baseline instructions.", messages: convertToLlm(messages) },
-        options,
-      );
-      expect(body.input.slice(-3)).toEqual([
-        { type: "model_output", content: [{ type: "text", text: "Earlier answer." }] },
-        {
-          type: "system_input",
-          content: [{ type: "text", text: expect.stringContaining(fact) }],
-        },
-        { type: "user_input", content: [{ type: "text", text: question }] },
-      ]);
-    },
-  );
+  ])("$name keeps context in its persisted user-side position", ({ messages, fact, question }) => {
+    const body = buildGoogleInteractionsParams(
+      fixtures.model,
+      { systemPrompt: "Stable baseline instructions.", messages: convertToLlm(messages) },
+      options,
+    );
+    expect(body.input.slice(-3)).toEqual([
+      { type: "model_output", content: [{ type: "text", text: "Earlier answer." }] },
+      { type: "user_input", content: [{ type: "text", text: question }] },
+      {
+        type: "user_input",
+        content: [{ type: "text", text: expect.stringContaining(fact) }],
+      },
+    ]);
+  });
 
   it.each(["EOF", "[DONE]"])(
     "keeps partial replies retryable after %s without completion",
