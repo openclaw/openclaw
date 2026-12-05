@@ -433,12 +433,12 @@ export function resolveCustomProviderNoAuth(params: {
   );
 }
 
-/** Discovers custom endpoint ids without changing the runtime model catalog. */
+/** Returns undefined when the server could not be reached, or an empty list for no usable IDs. */
 export async function discoverCustomApiModelIds(params: {
   baseUrl: string;
   apiKey?: string;
   headers?: Record<string, string>;
-}): Promise<string[]> {
+}): Promise<string[] | undefined> {
   try {
     const { discoverOpenAICompatibleLocalModels } =
       await import("../plugins/provider-self-hosted-discovery.js");
@@ -460,6 +460,9 @@ export async function discoverCustomApiModelIds(params: {
       rawResult: true,
       discoverRuntimeContext: false,
     });
+    if (result.kind === "unreachable") {
+      return undefined;
+    }
     return result.kind === "success"
       ? [
           ...new Set(
@@ -532,10 +535,12 @@ export async function resolveNonInteractiveCustomApiModelIds(params: {
         })));
     modelIds = await discoverCustomApiModelIds({ ...params, apiKey });
   }
-  if (!modelIds.length) {
+  if (!modelIds?.length) {
     throw new CustomApiError(
       "missing_required",
-      "No models could be discovered from the custom provider. Check the base URL and credentials, or pass --custom-model-id explicitly.",
+      modelIds === undefined
+        ? "Could not reach the model server; check that it is running and that --custom-base-url is correct."
+        : "No models could be discovered from the custom provider. Check the base URL and credentials, or pass --custom-model-id explicitly.",
     );
   }
   return modelIds;

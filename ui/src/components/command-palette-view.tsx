@@ -13,6 +13,7 @@ import {
 import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palette.ts";
 import { isMobileBrowserPlatform, keepMobileReturnNative } from "../lib/browser-platform.ts";
 import { MAX_HUMAN_MENTIONS } from "../lib/chat/human-mentions.ts";
+import { preserveComposerActionTarget } from "../lib/composer-input.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
@@ -572,7 +573,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
               </div>
             </div>
             <Show when={current().mode === "compose"}>
-              <div class="agent-chat__composer-footer">
+              <div class="agent-chat__composer-footer" onMouseDown={preserveComposerActionTarget}>
                 <div class="agent-chat__composer-lead">
                   <PaletteSessionControls draft={current().draft} revision={current()} />
                 </div>

@@ -13,6 +13,7 @@ import {
   preparePhysicalSessionStorePath,
   resolveSessionStorePathForScope,
 } from "../../config/sessions/session-store-path.js";
+import { createCommandDevicePairing } from "../../gateway/device-pairing-command.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { dispatchGatewayMethodInProcess } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -115,9 +116,19 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
   ) =>
     await executePluginCommandDispatch(dispatch, {
       ...invocation,
-      ...(sessionTarget
-        ? {
-            runtimeContext: {
+      runtimeContext: {
+        createDevicePairing: (assertCurrent) =>
+          createCommandDevicePairing({
+            operatorAuthority,
+            channelOwner:
+              invocation.senderIsOwner &&
+              invocation.gatewayClientScopes === undefined &&
+              invocation.channel !== "webchat",
+            resolveGatewayContext,
+            assertCurrent,
+          }),
+        ...(sessionTarget
+          ? {
               createSubagents,
               ...(operatorAuthority && resolveGatewayContext
                 ? {
@@ -207,9 +218,9 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
                   }
                 );
               },
-            },
-          }
-        : {}),
+            }
+          : {}),
+      },
     });
   const withNative = params.opts?.withCommandNativeSubagents;
   // A native channel surface already ran this dispatch and is handing its continuation over;

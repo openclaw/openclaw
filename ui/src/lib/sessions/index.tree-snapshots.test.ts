@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { sessionRequest } from "./hydration-family.test-support.ts";
 import { readSessionChangedEvent } from "./reconcile.ts";
 import {
   createGatewayHarness,
@@ -66,11 +67,8 @@ const reference = (row: GatewaySessionRow, snapshotAt: number) => ({
 
 function treeHarness(rows = [child, parent, grandparent]) {
   let response: Promise<SessionsListResult> | undefined;
-  const request = vi.fn(async (method: string) => {
-    if (method !== "sessions.list") {
-      throw new Error(`Unexpected request: ${method}`);
-    }
-    return response ?? sessionsResult(rows, 100);
+  const request = sessionRequest({
+    "sessions.list": () => response ?? sessionsResult(rows, 100),
   });
   const gateway = createGatewayHarness(createTestGatewayClient(request));
   const sessions = createTestSessionCapability(gateway.gateway);
@@ -348,16 +346,15 @@ describe("child roster refresh", () => {
     "refreshes a parent-scoped child query only for $name",
     async ({ payload = {}, historyRow, terminal, refresh = true, rows, incomplete }) => {
       let currentRows = [known];
-      const request = vi.fn(async (method: string, params?: unknown) => {
-        if (method !== "sessions.list") {
-          throw new Error(`Unexpected request: ${method}`);
-        }
-        const children = isRecord(params) && params.spawnedBy === parentKey;
-        return {
-          ...sessionsResult(children ? currentRows : [], 1),
-          hasMore: children && incomplete === true,
-          totalCount: children && incomplete ? 10_001 : children ? currentRows.length : 0,
-        };
+      const request = sessionRequest({
+        "sessions.list": (params) => {
+          const children = isRecord(params) && params.spawnedBy === parentKey;
+          return {
+            ...sessionsResult(children ? currentRows : [], 1),
+            hasMore: children && incomplete === true,
+            totalCount: children && incomplete ? 10_001 : children ? currentRows.length : 0,
+          };
+        },
       });
       const { gateway, emitEvent } = createGatewayHarness(createTestGatewayClient(request));
       const sessions = createTestSessionCapability(gateway);

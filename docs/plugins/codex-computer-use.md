@@ -243,10 +243,12 @@ command.
 `install` enables Codex app-server plugin support, optionally adds a
 configured marketplace source, installs or re-enables the configured plugin
 through Codex app-server, reloads MCP servers, and verifies that the MCP
-server exposes tools. Because installation changes trusted host resources,
-only an owner or an `operator.admin` Gateway client can run `install`. Other
-authorized senders can continue to use the read-only `status` command,
-including with overrides.
+server exposes tools.
+
+Only an owner or an `operator.admin` Gateway client can run
+`/codex computer-use`, including `status`. `status` reports the host's plugin,
+MCP server, and tool names and runs a live check on the host desktop, like the
+other host-wide `/codex` inspection commands.
 
 The explicit owner-authorized `install` command can recover the managed unified
 replacement even when the legacy `computer-use@openai-bundled` plugin is disabled.
