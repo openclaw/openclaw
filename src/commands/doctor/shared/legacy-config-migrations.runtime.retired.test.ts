@@ -454,3 +454,20 @@ it("moves a Lossless compaction provider to the context-engine slot before retir
     }),
   );
 });
+
+it("keeps an explicitly disabled Lossless plugin disabled when retiring its compaction provider", () => {
+  const raw = config({
+    "agents.defaults.compaction": { provider: "lossless-claw", keepRecentTokens: 8_000 },
+    "plugins.entries.lossless-claw": { enabled: false },
+  });
+  const { raw: migrated, changes } = applyAll(raw);
+  expect(migrated).toEqual(
+    config({
+      "agents.defaults.compaction": { keepRecentTokens: 8_000 },
+      "plugins.entries.lossless-claw": { enabled: false },
+    }),
+  );
+  expect(changes).toContain(
+    "Left plugins.entries.lossless-claw disabled; the legacy Lossless compaction provider was not applied.",
+  );
+});

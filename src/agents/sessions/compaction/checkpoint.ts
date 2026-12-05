@@ -30,9 +30,9 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
-/** Checkpoint budget stated in the request; replies up to 1.5x pass validation. */
+/** Default checkpoint budget stated in the request; replies up to 1.5x pass validation. */
 export const CHECKPOINT_BUDGET_TOKENS = 6_000;
-const CHECKPOINT_MAX_TOKENS = CHECKPOINT_BUDGET_TOKENS * 1.5;
+const CHECKPOINT_TOLERANCE = 1.5;
 
 export const CHECKPOINT_SECTIONS = [
   "Goal",
@@ -198,11 +198,12 @@ function buildCheckpointInstruction(params: {
   previous?: Pick<PreviousCheckpoint, "checkpoint" | "legacy">;
   /** Bounded operator focus and resumed request, already wrapped as data. */
   additional?: string;
+  budgetTokens: number;
 }): string {
   const parts = [
     "Write the context checkpoint for this session now. It replaces the conversation above except the most recent messages, which stay verbatim after it; another model continues the work from it alone. Do not continue the conversation, answer questions in it, or call tools. Reply with the checkpoint only.",
     [
-      `Budget: ${CHECKPOINT_BUDGET_TOKENS} tokens. Use exactly these headings, in this order, each on its own line. Write (none) under a heading with nothing to record; never drop a heading.`,
+      `Budget: ${params.budgetTokens} tokens. Use exactly these headings, in this order, each on its own line. Write (none) under a heading with nothing to record; never drop a heading.`,
       ...CHECKPOINT_SECTIONS.map((section) => `## ${section}`),
     ].join("\n"),
     [
@@ -236,10 +237,11 @@ function buildCheckpointInstruction(params: {
   return parts.join("\n\n");
 }
 
-/** Structural problems only; `complete` means every section is present. */
+/** `complete` is false when a section is missing or the reply cannot fit its budget. */
 function validateCheckpoint(
   text: string,
   refs: ReadonlySet<number>,
+  budgetTokens: number,
 ): { problems: string[]; complete: boolean } {
   const problems: string[] = [];
   const missing = findMissingSections(text);
@@ -257,56 +259,79 @@ function validateCheckpoint(
       `unknown message references ${[...unknown].join(", ")}; cite only references from the message index`,
     );
   }
-  const tokens = estimateTokensFromChars(estimateStringChars(text));
-  if (tokens > CHECKPOINT_MAX_TOKENS) {
+  const tokens = estimateTokens(text);
+  const oversized = tokens > Math.floor(budgetTokens * CHECKPOINT_TOLERANCE);
+  if (oversized) {
     problems.push(
-      `the checkpoint is about ${tokens} tokens; keep it within the ${CHECKPOINT_BUDGET_TOKENS}-token budget`,
+      `the checkpoint is about ${tokens} tokens; keep it within the ${budgetTokens}-token budget`,
     );
   }
-  return { problems, complete: missing.length === 0 };
+  return { problems, complete: missing.length === 0 && !oversized };
+}
+
+function estimateTokens(text: string): number {
+  return estimateTokensFromChars(estimateStringChars(text));
+}
+
+function omittedQuotesLine(count: number): string {
+  return `(${count} more messages not quoted.)`;
+}
+
+/** Rendered text around the checkpoint that the summary budget must also hold. */
+function renderOverheadTokens(historyTools: boolean): number {
+  const parts = [RECENT_MESSAGES_HEADING, omittedQuotesLine(99_999)];
+  return estimateTokens((historyTools ? [...parts, RECOVERY_FOOTER] : parts).join("\n\n"));
 }
 
 /**
- * A message's text as quoted: verbatim while it fits the per-quote cap and the summary's remaining
- * quote allowance, else its head and a transcript pointer.
+ * A message rendered as a quote, charged in full to the summary's remaining allowance: verbatim
+ * while it fits the per-quote cap and the allowance, else its head and a transcript pointer, else
+ * nothing.
  */
-function quoteText(
+function renderQuote(
   message: CheckpointMessage,
   historyTools: boolean,
   allowance: { tokens: number },
-): string {
-  const tokens = estimateTokensFromChars(estimateStringChars(message.text));
-  if (tokens <= QUOTE_MAX_TOKENS && tokens <= allowance.tokens) {
-    allowance.tokens -= tokens;
-    return message.text;
-  }
+  render: (text: string) => string,
+): string | undefined {
   const pointer =
     historyTools && message.entryId
       ? ` (full text: sessions_history around message ${message.entryId})`
       : "";
-  return `${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`;
+  const candidates =
+    estimateTokens(message.text) <= QUOTE_MAX_TOKENS
+      ? [message.text, `${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`]
+      : [`${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`];
+  for (const candidate of candidates) {
+    const rendered = render(candidate);
+    // The separator joining it to the summary is charged too.
+    const tokens = estimateTokens(`${rendered}\n\n`);
+    if (tokens <= allowance.tokens) {
+      allowance.tokens -= tokens;
+      return rendered;
+    }
+  }
+  return undefined;
 }
 
-function formatQuote(
-  message: CheckpointMessage,
-  historyTools: boolean,
-  allowance: { tokens: number },
-): string {
-  return quoteText(message, historyTools, allowance)
-    .split("\n")
-    .map(
-      (line, index) =>
-        `${QUOTE_PREFIX}${index === 0 ? `[m:${message.ref} ${message.origin}] ` : ""}${line}`,
-    )
-    .join("\n");
+function citedQuoteLines(message: CheckpointMessage) {
+  return (text: string) =>
+    text
+      .split("\n")
+      .map(
+        (line, index) =>
+          `${QUOTE_PREFIX}${index === 0 ? `[m:${message.ref} ${message.origin}] ` : ""}${line}`,
+      )
+      .join("\n");
 }
 
 /**
  * The stored summary: the checkpoint with each cited message after its first citation, every
  * other human message of the region newest first, and the recovery footer when the session can
- * search its own transcript. A quote over the per-quote cap, or past the summary's quote allowance,
- * is its head and a pointer. The allowance is `QUOTES_MAX_TOKENS`, lowered to what
- * `summaryTokenBudget` leaves after the checkpoint and footer.
+ * search its own transcript. Quotes share one allowance: `QUOTES_MAX_TOKENS`, lowered to what
+ * `summaryTokenBudget` leaves after the checkpoint and the rendered overhead. A quote over the
+ * per-quote cap or the remaining allowance is its head and a pointer; one that cannot fit even
+ * that is counted in a single omission line.
  */
 function renderCheckpointSummary(params: {
   checkpoint: string;
@@ -314,18 +339,19 @@ function renderCheckpointSummary(params: {
   messages: ReadonlyMap<number, CheckpointMessage>;
   /** Citable messages of the compacted region, oldest first. */
   region: readonly CheckpointMessage[];
-  toolNames: ReadonlySet<string>;
+  historyTools: boolean;
   /** Room for the whole rendered summary in the compacted request, when budgeted. */
   summaryTokenBudget?: number;
 }): string {
-  const historyTools =
-    params.toolNames.has("sessions_search") && params.toolNames.has("sessions_history");
-  const fixedText = historyTools ? `${params.checkpoint}${RECOVERY_FOOTER}` : params.checkpoint;
+  const { historyTools } = params;
   const room =
     params.summaryTokenBudget === undefined
       ? QUOTES_MAX_TOKENS
-      : params.summaryTokenBudget - estimateTokensFromChars(estimateStringChars(fixedText));
+      : params.summaryTokenBudget -
+        estimateTokens(params.checkpoint) -
+        renderOverheadTokens(historyTools);
   const allowance = { tokens: Math.max(0, Math.min(QUOTES_MAX_TOKENS, room)) };
+  let omitted = 0;
   const quoted = new Set<number>();
   const lines: string[] = [];
   for (const line of params.checkpoint.trim().split("\n")) {
@@ -335,7 +361,12 @@ function renderCheckpointSummary(params: {
       const message = params.messages.get(ref);
       if (message && !quoted.has(ref)) {
         quoted.add(ref);
-        lines.push(formatQuote(message, historyTools, allowance));
+        const quote = renderQuote(message, historyTools, allowance, citedQuoteLines(message));
+        if (quote === undefined) {
+          omitted += 1;
+        } else {
+          lines.push(quote);
+        }
       }
     }
   }
@@ -345,10 +376,21 @@ function renderCheckpointSummary(params: {
   for (const message of params.region.toReversed()) {
     if (message.origin === "User" && !rendered.has(message.text)) {
       rendered.add(message.text);
-      recent.push(
-        `[m:${message.ref} ${message.origin}] ${quoteText(message, historyTools, allowance)}`,
+      const quote = renderQuote(
+        message,
+        historyTools,
+        allowance,
+        (text) => `[m:${message.ref} ${message.origin}] ${text}`,
       );
+      if (quote === undefined) {
+        omitted += 1;
+      } else {
+        recent.push(quote);
+      }
     }
+  }
+  if (omitted > 0) {
+    recent.push(omittedQuotesLine(omitted));
   }
   const sections = [
     lines.join("\n"),
@@ -536,10 +578,24 @@ export async function runCheckpointCompaction(params: {
     messages.set(message.ref, message);
   }
   const refs = new Set(messages.keys());
+  const historyTools =
+    params.toolNames.has("sessions_search") && params.toolNames.has("sessions_history");
+  // A smaller prepared room lowers the requested budget so a valid reply always fits.
+  const budgetTokens =
+    preparation.summaryTokenBudget === undefined
+      ? CHECKPOINT_BUDGET_TOKENS
+      : Math.min(
+          CHECKPOINT_BUDGET_TOKENS,
+          Math.floor(
+            (preparation.summaryTokenBudget - renderOverheadTokens(historyTools)) /
+              CHECKPOINT_TOLERANCE,
+          ),
+        );
   const instruction = buildCheckpointInstruction({
     index: [...messages.values()].toSorted((left, right) => left.ref - right.ref),
     previous,
     additional: params.additionalInstructions,
+    budgetTokens,
   });
   const finish = (checkpoint: string, qualityDegraded: boolean): CompactionResult => {
     const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
@@ -548,8 +604,8 @@ export async function runCheckpointCompaction(params: {
         checkpoint,
         messages,
         region,
+        historyTools,
         summaryTokenBudget: preparation.summaryTokenBudget,
-        toolNames: params.toolNames,
       }),
       firstKeptEntryId: preparation.firstKeptEntryId,
       tokensBefore: preparation.tokensBefore,
@@ -576,7 +632,7 @@ export async function runCheckpointCompaction(params: {
       failures.push(`${variant} summary: ${attempt.failure}`);
       continue;
     }
-    const first = validateCheckpoint(attempt.text, refs);
+    const first = validateCheckpoint(attempt.text, refs, budgetTokens);
     if (first.problems.length === 0) {
       return finish(attempt.text, attempt.historyDropped);
     }
@@ -589,7 +645,7 @@ export async function runCheckpointCompaction(params: {
       failures.push(`${variant} summary retry: ${attempt.failure}`);
       continue;
     }
-    const second = validateCheckpoint(attempt.text, refs);
+    const second = validateCheckpoint(attempt.text, refs, budgetTokens);
     if (second.complete) {
       return finish(attempt.text, attempt.historyDropped || second.problems.length > 0);
     }

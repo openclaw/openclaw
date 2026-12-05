@@ -283,7 +283,6 @@ const { session } = await createAgentSession({
   resourceLoader,
   tools: customTools.map(({ name }) => name),
   customTools,
-  contextOverflowRecoveryOwner: "caller",
 });
 const attempt = {
   config: {
@@ -335,7 +334,6 @@ const contextGuards = installEmbeddedAttemptContextGuards({
   getPrePromptMessageCount: () => initialMessages,
   getPromptCache: () => undefined,
   getPromptCacheRetention: () => "none",
-  getCompactionReplayEnabled: () => false,
   getServerToolClearingEnabled: () => false,
   toolResultPromptProjectionState: projectionState,
   getSystemPrompt: () => systemPrompt,
@@ -390,7 +388,6 @@ const input = {
       transport: {
         effectiveAgentTransport: "sse",
         effectivePromptCacheRetention: "none",
-        compactionReplayEnabled: false,
       },
     },
     toolCatalog: {
@@ -494,19 +491,10 @@ if (!prepareRequestTokenPressure) {
   };
 }
 async function replay() {
-  const compactionRequestBudget = createCompactionRequestBudget({
-    contextWindow: contextTokenBudget,
-    reserveTokens: 20_000,
-    systemPrompt,
-    tools: session.agent.state.tools,
-    pendingPrompt: attempt.prompt,
-    fixedTokenPressure: estimateFixed?.({ systemPrompt, tools: session.agent.state.tools }),
-  });
   await submitEmbeddedAttemptPrompt({
     attempt,
     activeSession: session,
     contextTokenBudget,
-    compactionRequestBudget,
     images: [],
     modelPrompt: attempt.prompt,
     transcriptPrompt: attempt.prompt,
