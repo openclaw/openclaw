@@ -18,7 +18,7 @@ export function formatChatSelectionQuote(annotation: ChatSelectionAnnotation): s
         return `>     ${line.slice(indent[0].length)}`;
       }
       paragraph = true;
-      return `> ${escapeMarkdownText(line)}`;
+      return `> ${escapeMarkdownText(line, { escapeMathDelimiters: true })}`;
     })
     .join("\n");
   const comment = annotation.comment.trim();

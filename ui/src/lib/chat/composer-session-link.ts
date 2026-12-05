@@ -5,5 +5,8 @@ import { pathForRoute } from "../../app-route-paths.ts";
 // across draft restoration, clipboard actions, undo and sending.
 export function formatComposerSessionLink(title: string, key: string, basePath: string): string {
   const query = new URLSearchParams({ session: key }).toString().replaceAll("%3A", ":");
-  return `[${escapeMarkdownText(title.replace(/[\r\n]+/gu, " "))}](${pathForRoute("chat", basePath)}?${query})`;
+  const label = escapeMarkdownText(title.replace(/[\r\n]+/gu, " "), {
+    escapeMathDelimiters: true,
+  });
+  return `[${label}](${pathForRoute("chat", basePath)}?${query})`;
 }
