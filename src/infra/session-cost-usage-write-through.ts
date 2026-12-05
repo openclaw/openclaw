@@ -1,11 +1,18 @@
+import type { SQLInputValue } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { RawBuilder } from "kysely";
 import { readTranscriptPayload } from "../config/sessions/transcript-payload-read.js";
 import { isCanonicalSessionTranscriptEntry } from "../config/sessions/transcript-tree.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
+import {
+  createSqliteQueryCache,
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+  prepareSqliteQuerySync,
+} from "./kysely-sync.js";
 import { quarterUsageBucket } from "./session-cost-usage-partitions.js";
 import {
   hasSessionUsageTables,
@@ -25,7 +32,10 @@ import {
   sessionUsageRowsFromMonth,
   sessionUsageRowsFromUntimestamped,
   TOTAL_COLUMNS,
+  type SessionUsageModelRow,
+  type SessionUsageQuarterRow,
   type SessionUsageRows,
+  type SessionUsageToolRow,
 } from "./session-cost-usage-rows.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import {
@@ -71,20 +81,55 @@ const SUM_COLUMNS = [
   "timed_cost",
 ] as const;
 
-/** Adds one event's rows to a source's stored rows. */
-function addSessionUsageRows(db: EngineConnection, sourceId: number, rows: SessionUsageRows) {
+type Owned<Row> = { row: Row; sourceId: number };
+
+/** Binds every column of `row` plus `source_id`, so one compiled statement serves each event. */
+function boundRow<Row extends Record<Column, number | string>, Column extends keyof Row & string>(
+  parameter: <Value extends SQLInputValue>(
+    read: (params: Owned<Row>) => Value,
+  ) => RawBuilder<Value>,
+  columns: readonly Column[],
+): { [K in Column]: RawBuilder<Row[K]> } & { source_id: RawBuilder<number> } {
+  const bound = Object.fromEntries(
+    columns.map((column) => [column, parameter((params) => params.row[column])]),
+  );
+  // SAFETY: `bound` holds one RawBuilder per entry of `columns`, keyed by that column.
+  return {
+    ...(bound as { [K in Column]: RawBuilder<Row[K]> }),
+    source_id: parameter((params) => params.sourceId),
+  };
+}
+
+const QUARTER_COLUMNS = [
+  "quarter_time",
+  "first_offset_ms",
+  "last_offset_ms",
+  "latency_min",
+  "latency_max",
+  "latency_p95",
+  ...SUM_COLUMNS,
+] as const satisfies ReadonlyArray<keyof SessionUsageQuarterRow>;
+const MODEL_COLUMNS = [
+  "quarter_time",
+  "provider",
+  "model",
+  "calls",
+  ...TOTAL_COLUMNS,
+] as const satisfies ReadonlyArray<keyof SessionUsageModelRow>;
+
+/** Compiled once per connection: every append turn runs these. */
+const usageWriteQueries = createSqliteQueryCache((db: EngineConnection) => {
   const kysely = getNodeSqliteKysely<WriteThroughDatabase>(db);
-  for (const quarter of rows.quarters) {
-    executeSqliteQuerySync(
-      db,
+  return {
+    quarter: prepareSqliteQuerySync<Owned<SessionUsageQuarterRow>>(db, (parameter) =>
       kysely
         .insertInto("session_usage_quarters")
-        .values({ ...quarter, source_id: sourceId })
+        .values(boundRow(parameter, QUARTER_COLUMNS))
         .onConflict((conflict) =>
           conflict.columns(["source_id", "quarter_time"]).doUpdateSet((eb) => {
-            const stored = (column: keyof typeof quarter) =>
+            const stored = (column: keyof SessionUsageQuarterRow) =>
               eb.ref(`session_usage_quarters.${column}`);
-            const added = (column: keyof typeof quarter) => eb.ref(`excluded.${column}`);
+            const added = (column: keyof SessionUsageQuarterRow) => eb.ref(`excluded.${column}`);
             const sums = Object.fromEntries(
               SUM_COLUMNS.map((column) => [column, eb(stored(column), "+", added(column))]),
             );
@@ -115,14 +160,11 @@ function addSessionUsageRows(db: EngineConnection, sourceId: number, rows: Sessi
             };
           }),
         ),
-    );
-  }
-  for (const model of rows.models) {
-    executeSqliteQuerySync(
-      db,
+    ),
+    model: prepareSqliteQuerySync<Owned<SessionUsageModelRow>>(db, (parameter) =>
       kysely
         .insertInto("session_usage_models")
-        .values({ ...model, source_id: sourceId })
+        .values(boundRow(parameter, MODEL_COLUMNS))
         .onConflict((conflict) =>
           conflict
             .columns(["source_id", "quarter_time", "provider", "model"])
@@ -135,20 +177,60 @@ function addSessionUsageRows(db: EngineConnection, sourceId: number, rows: Sessi
               ),
             ),
         ),
-    );
-  }
-  for (const tool of rows.tools) {
-    executeSqliteQuerySync(
-      db,
+    ),
+    tool: prepareSqliteQuerySync<Owned<SessionUsageToolRow>>(db, (parameter) =>
       kysely
         .insertInto("session_usage_tools")
-        .values({ ...tool, source_id: sourceId })
+        .values(boundRow(parameter, ["quarter_time", "tool", "calls"]))
         .onConflict((conflict) =>
           conflict.columns(["source_id", "quarter_time", "tool"]).doUpdateSet((eb) => ({
             calls: eb(eb.ref("session_usage_tools.calls"), "+", eb.ref("excluded.calls")),
           })),
         ),
-    );
+    ),
+    sources: prepareSqliteQuerySync<
+      { from: string; to: string },
+      { source_id: number; applied_seq: number | null; checkpoint_generation: string | null }
+    >(db, (parameter) =>
+      kysely
+        .selectFrom("session_usage_sources")
+        .select(["source_id", "applied_seq", "checkpoint_generation"])
+        .where(
+          "rollup_key",
+          ">=",
+          parameter((range) => range.from),
+        )
+        .where(
+          "rollup_key",
+          "<",
+          parameter((range) => range.to),
+        )
+        .limit(2),
+    ),
+    applied: prepareSqliteQuerySync<{ sourceId: number; seq: number }>(db, (parameter) =>
+      kysely
+        .updateTable("session_usage_sources")
+        .set({ applied_seq: parameter((params) => params.seq) })
+        .where(
+          "source_id",
+          "=",
+          parameter((params) => params.sourceId),
+        ),
+    ),
+  };
+});
+
+/** Adds one event's rows to a source's stored rows. */
+function addSessionUsageRows(db: EngineConnection, sourceId: number, rows: SessionUsageRows) {
+  const upsert = usageWriteQueries(db);
+  for (const row of rows.quarters) {
+    upsert.quarter({ row, sourceId });
+  }
+  for (const row of rows.models) {
+    upsert.model({ row, sourceId });
+  }
+  for (const row of rows.tools) {
+    upsert.tool({ row, sourceId });
   }
 }
 
@@ -185,18 +267,12 @@ function readCurrentSource(
   seq: number,
   readGeneration: () => string | undefined,
 ): number | null {
-  const kysely = getNodeSqliteKysely<WriteThroughDatabase>(db);
   // Source keys are `sqlite:<agent>:<session>:<store>`; a key range seeks the unique index.
   const prefix = `sqlite:${normalizeAgentId(scope.agentId)}:${scope.sessionId}:`;
-  const sources = executeSqliteQuerySync(
-    db,
-    kysely
-      .selectFrom("session_usage_sources")
-      .select(["source_id", "applied_seq", "checkpoint_generation"])
-      .where("rollup_key", ">=", prefix)
-      .where("rollup_key", "<", `${prefix.slice(0, -1)};`)
-      .limit(2),
-  ).rows;
+  const sources = usageWriteQueries(db).sources({
+    from: prefix,
+    to: `${prefix.slice(0, -1)};`,
+  }).rows;
   const source = sources.length === 1 ? sources[0]! : undefined;
   if (!source || source.applied_seq !== seq - 1) {
     return null;
@@ -286,13 +362,7 @@ export function applyTranscriptEventUsageInTransaction(
           tools: [...untimestamped.tools, ...month.tools],
         });
       }
-      executeSqliteQuerySync(
-        db,
-        getNodeSqliteKysely<WriteThroughDatabase>(db)
-          .updateTable("session_usage_sources")
-          .set({ applied_seq: seq })
-          .where("source_id", "=", sourceId),
-      );
+      usageWriteQueries(db).applied({ sourceId, seq });
     });
   } catch (error) {
     // A failure that ended the whole transaction fails the append, as any write failure does.
