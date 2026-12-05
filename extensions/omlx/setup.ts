@@ -1,5 +1,6 @@
 import type { ProviderAppGuidedSetupContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
+  applyProviderAuthConfigPatch,
   buildApiKeyCredential,
   ensureApiKeyFromEnvOrPrompt,
   normalizeOptionalSecretInput,
@@ -331,7 +332,26 @@ export async function configureOmlxNonInteractive(
             : "omlx:default"
         : listing.provider.apiKey),
   };
-  return config;
+  if (ctx.opts.customImageInput === undefined) {
+    return config;
+  }
+  // Persist the operator's capability choice, not the live catalog's token limits.
+  const selected = listing.setupModels.find((model) => model.id === modelId);
+  return applyProviderAuthConfigPatch(config, {
+    models: {
+      providers: {
+        [OMLX_PROVIDER_ID]: {
+          models: [
+            {
+              id: modelId,
+              name: selected?.name ?? modelId,
+              input: ctx.opts.customImageInput ? ["text", "image"] : ["text"],
+            },
+          ],
+        },
+      },
+    },
+  });
 }
 
 async function listOmlxModels(params: {
@@ -432,6 +452,9 @@ async function listOmlxModels(params: {
     provider.models = buildOpenAICompatibleLiveModels(
       result.rows.map(({ model }) => model),
       provider,
+      undefined,
+      undefined,
+      "configured",
     );
     const chatModels = provider.models.filter(
       (model) => model.inference?.chat !== false && model.inference?.chatEvidence !== "unlikely",
