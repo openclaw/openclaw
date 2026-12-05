@@ -69,8 +69,9 @@ const QUOTE_START = new RegExp(`^${QUOTE_PREFIX}\\[m:(\\d+) (${ORIGIN_PATTERN})\
 const RECENT_START = new RegExp(`^\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`);
 
 /**
- * One citable message: `ref` is its 1-based position in the session branch, stable across
- * compactions. `entryId` is absent for messages read back from a previous entry.
+ * One citable message: `ref` is its 1-based position in the loaded session branch, shifted past
+ * the previous entry's refs when a bounded view restarts the positions. `entryId` is absent for
+ * messages read back from a previous entry.
  */
 export type CheckpointMessage = { ref: number; origin: string; text: string; entryId?: string };
 
@@ -304,7 +305,8 @@ function formatQuote(
  * The stored summary: the checkpoint with each cited message after its first citation, every
  * other human message of the region newest first, and the recovery footer when the session can
  * search its own transcript. A quote over the per-quote cap, or past the summary's quote allowance,
- * is its head and a pointer.
+ * is its head and a pointer. The allowance is `QUOTES_MAX_TOKENS`, lowered to what
+ * `summaryTokenBudget` leaves after the checkpoint and footer.
  */
 function renderCheckpointSummary(params: {
   checkpoint: string;
@@ -313,10 +315,17 @@ function renderCheckpointSummary(params: {
   /** Citable messages of the compacted region, oldest first. */
   region: readonly CheckpointMessage[];
   toolNames: ReadonlySet<string>;
+  /** Room for the whole rendered summary in the compacted request, when budgeted. */
+  summaryTokenBudget?: number;
 }): string {
   const historyTools =
     params.toolNames.has("sessions_search") && params.toolNames.has("sessions_history");
-  const allowance = { tokens: QUOTES_MAX_TOKENS };
+  const fixedText = historyTools ? `${params.checkpoint}${RECOVERY_FOOTER}` : params.checkpoint;
+  const room =
+    params.summaryTokenBudget === undefined
+      ? QUOTES_MAX_TOKENS
+      : params.summaryTokenBudget - estimateTokensFromChars(estimateStringChars(fixedText));
+  const allowance = { tokens: Math.max(0, Math.min(QUOTES_MAX_TOKENS, room)) };
   const quoted = new Set<number>();
   const lines: string[] = [];
   for (const line of params.checkpoint.trim().split("\n")) {
@@ -510,8 +519,20 @@ export async function runCheckpointCompaction(params: {
     source.previousSummary === undefined
       ? undefined
       : readPreviousCheckpoint(source.previousSummary);
+  // Region refs are branch positions; a bounded view restarts them, so shift them past the
+  // previous entry's refs instead of letting a reused number take over an old citation.
+  const previousRefs = (previous?.messages ?? []).map((message) => message.ref);
+  const previousMaxRef = previousRefs.length > 0 ? Math.max(...previousRefs) : undefined;
+  const firstRegionRef = Math.min(Infinity, ...source.messages.map((message) => message.ref));
+  const shift =
+    previousMaxRef !== undefined && firstRegionRef <= previousMaxRef
+      ? previousMaxRef - firstRegionRef + 1
+      : 0;
+  const region = shift
+    ? source.messages.map((message) => ({ ...message, ref: message.ref + shift }))
+    : source.messages;
   const messages = new Map<number, CheckpointMessage>();
-  for (const message of [...(previous?.messages ?? []), ...source.messages]) {
+  for (const message of [...(previous?.messages ?? []), ...region]) {
     messages.set(message.ref, message);
   }
   const refs = new Set(messages.keys());
@@ -526,7 +547,8 @@ export async function runCheckpointCompaction(params: {
       summary: renderCheckpointSummary({
         checkpoint,
         messages,
-        region: source.messages,
+        region,
+        summaryTokenBudget: preparation.summaryTokenBudget,
         toolNames: params.toolNames,
       }),
       firstKeptEntryId: preparation.firstKeptEntryId,
