@@ -9787,6 +9787,14 @@ describe("package artifact reuse", () => {
     const job = workflowJob(PACKAGE_ACCEPTANCE_WORKFLOW, "package_integrity");
     expect(job.if).toBeUndefined();
     expect(job["continue-on-error"]).toBeUndefined();
+    const home = workflowJob(PACKAGE_ACCEPTANCE_WORKFLOW, "stored_home_upgrade");
+    expect(home).toHaveProperty("cache-mode", "read");
+    const checkout = home.steps?.find((step) => step.uses?.startsWith("actions/checkout@"));
+    expect(checkout?.with).toEqual({
+      repository: "openclaw/openclaw",
+      ref: "${{ steps.tooling_identity.outputs.sha }}",
+      "persist-credentials": false,
+    });
     for (const name of [
       "stored_home_upgrade",
       "npm_12_install_sh",

@@ -481,7 +481,8 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
-      - name: Resolve called package tooling identity
+      - &called_package_tooling
+        name: Resolve called package tooling identity
         id: tooling_identity
         env:
           JOB_CONTEXT: ${{ toJSON(job) }}
@@ -1222,6 +1223,8 @@ jobs:
           }
 
   stored_home_upgrade:
+    # The candidate may restore release-made homes, but must never receive a cache write token.
+    cache-mode: read
     needs: [resolve_package, package_integrity]
     if: inputs.suite_profile != 'telegram' && contains(needs.resolve_package.outputs.package_version, '-beta.')
     permissions:
@@ -1242,14 +1245,16 @@ jobs:
       ORIGIN_VERSION: ${{ matrix.version }}
       HOME_SCRIPT: scripts/e2e/stored-home-${{ matrix.row }}.sh
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.resolve_package.outputs.tooling_sha }}
-          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
+      - *called_package_tooling
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: openclaw/openclaw
+          ref: ${{ steps.tooling_identity.outputs.sha }}
+          persist-credentials: false
       - name: Select forward upgrades only
         id: plan
         env:

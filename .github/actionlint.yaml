@@ -39,6 +39,9 @@ paths:
   .github/workflows/ios-release-e2e.yml:
     ignore:
       - '^unexpected key "cache-mode" for "job" section\.'
+  .github/workflows/package-acceptance.yml:
+    ignore:
+      - '^unexpected key "cache-mode" for "job" section\.'
   # GitHub Actions supports concurrency.queue, but actionlint does not yet model it.
   .github/workflows/openclaw-performance.yml:
     ignore:
