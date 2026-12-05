@@ -14,7 +14,7 @@ import {
   thinkingLevels as levels,
 } from "./model-control-view-queries.test-support.ts";
 import { contextWith, renderControl } from "./model-control.test-support.ts";
-import type { NewSessionModelLoadOptions } from "./model-selection.ts";
+import type { ModelSelectionChange, NewSessionModelLoadOptions } from "./model-selection.ts";
 import * as modelTarget from "./model-target.ts";
 import { loadNewSessionPreference, replaceBrowserPreference } from "./preferences.ts";
 
@@ -61,6 +61,77 @@ afterEach(() => {
   managed.reset();
   vi.restoreAllMocks();
 });
+
+it("submits the literal namespaced model ID chosen in the picker", async () => {
+  const agent = { id: "main", model: { primary: "acme/other/bar-1" } };
+  const { control, context, draw } = setup(
+    [
+      { id: "other/bar-1", name: "Bar 1", provider: "acme" },
+      { id: "acme/foo-1", name: "Foo 1", provider: "acme" },
+    ],
+    [],
+    agent,
+  );
+  control.load(context, "main", true, { agent });
+  const findFoo = () =>
+    [...draw().querySelectorAll<HTMLButtonElement>("[data-chat-model-option]")].find(
+      (option) =>
+        option.querySelector(".chat-controls__model-option-name")?.textContent === "Foo 1",
+    );
+  await vi.waitFor(() => expect(findFoo()).toBeDefined());
+  findFoo()!.click();
+  expect(control.modelForSubmission()).toBe("acme/acme/foo-1");
+});
+
+it.each([
+  ["shortened legacy value", "acme/foo-1", false, "acme/acme/foo-1"],
+  ["exact short value in a collision", "acme/foo-1", true, "acme/foo-1"],
+  ["exact qualified value in a collision", "acme/acme/foo-1", true, "acme/acme/foo-1"],
+] as const)(
+  "restores the %s from stored last-used preferences",
+  async (_label, stored, sibling, expected) => {
+    const gatewayUrl = "ws://namespaced-upgrade.example";
+    const storageKey = `openclaw.new-session.preferences.v1:${gatewayUrl}`;
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        agents: { main: { model: stored, thinkingLevel: "low" } },
+      }),
+    );
+    try {
+      const models = [
+        testModel("acme", "other/bar-1"),
+        testModel("acme", "acme/foo-1", { reasoning: true, thinkingLevels: levels(["low"]) }),
+        ...(sibling
+          ? [testModel("acme", "foo-1", { reasoning: true, thinkingLevels: levels(["low"]) })]
+          : []),
+      ];
+      const { context } = contextWith(models);
+      context.config.current.newSessionModelDefaults = "last-used";
+      const onSave = vi.fn<ModelSelectionChange>((change) =>
+        replaceBrowserPreference(gatewayUrl, "main", {
+          ...loadNewSessionPreference(gatewayUrl, "main"),
+          ...change,
+        }),
+      );
+      const control = managed.make(() => undefined, onSave);
+      control.load(context, "main", true, {
+        agent: { id: "main", model: { primary: "acme/other/bar-1" } },
+        preference: loadNewSessionPreference(gatewayUrl, "main"),
+      });
+      await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+      expect(control.modelForSubmission()).toBe(expected);
+      expect(control.thinkingLevel).toBe("low");
+      expect(loadNewSessionPreference(gatewayUrl, "main")).toMatchObject({
+        thinkingLevel: "low",
+        model: stored,
+      });
+      expect(onSave).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem(storageKey);
+    }
+  },
+);
 
 it("reuses runtime resolution until model inputs change, including mutable defaults", async () => {
   const local = { id: "local", source: "model" as const };

@@ -8,6 +8,7 @@ import { CliPluginInvocationResources } from "../cli/plugin-invocation-resources
 import * as pluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
 import * as configPreparation from "../cli/update-cli/update-command-config.js";
 import * as watcherModule from "../gateway/update-run-watcher.js";
+import * as windowsBoot from "../gateway/windows-boot-plugin-command.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import * as installStatus from "../infra/update-install-status.js";
@@ -196,16 +197,18 @@ it("converges plugins after a ready Gateway has migrated the deferred serving st
           status: { root: null, installKind: "package", packageManager: "npm" },
           installReceipt: null,
         });
-      const run = vi
-        .spyOn(processExec, "runCommandWithTimeout")
-        .mockImplementationOnce(async () => ({
-          stdout: JSON.stringify(await maintainPlugins(maintenanceOptions)),
-          stderr: "",
-          code: 0,
-          signal: null,
-          killed: false,
-          termination: "exit",
-        }));
+      const run =
+        process.platform === "win32"
+          ? vi.spyOn(windowsBoot, "runWindowsBootPluginCommand")
+          : vi.spyOn(processExec, "runCommandWithTimeout");
+      run.mockImplementationOnce(async () => ({
+        stdout: JSON.stringify(await maintainPlugins(maintenanceOptions)),
+        stderr: "",
+        code: 0,
+        signal: null,
+        killed: false,
+        termination: "exit",
+      }));
       try {
         schedulePluginMaintenance();
         await Promise.all(backgroundWork);

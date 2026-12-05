@@ -94,6 +94,37 @@ function createUpdateLeafAction(
   };
 }
 
+function registerPluginMaintenanceCommand(update: Command, boot = false) {
+  update
+    .command(boot ? "plugins-on-boot" : "plugins", { hidden: boot })
+    .description("Update installed plugins for this release (run by openclaw update)")
+    .requiredOption("--channel <channel>", "Update channel the plugins follow")
+    .requiredOption("--timeout <seconds>", "Budget for plugin maintenance in seconds")
+    .option("--accept-capabilities", "Accept widened plugin capabilities", false)
+    .option("--json", "Output result as JSON", false)
+    .action(async (opts: { channel: string; timeout: string; acceptCapabilities: boolean }) => {
+      const [{ maintainPlugins }, { normalizeUpdateChannel }, { parseUpdateTimeoutMs }] =
+        await Promise.all([
+          import("../update/plugins.js"),
+          import("../infra/update-channels.js"),
+          import("./update-cli/shared.js"),
+        ]);
+      const channel = normalizeUpdateChannel(opts.channel);
+      if (!channel) {
+        throw new Error(`Unknown update channel: ${opts.channel}`);
+      }
+      const result = await maintainPlugins(
+        {
+          channel,
+          timeoutMs: parseUpdateTimeoutMs(opts.timeout)!,
+          acceptCapabilities: !boot && opts.acceptCapabilities,
+        },
+        boot ? process.stdin : undefined,
+      );
+      defaultRuntime.writeJson(result, 0);
+    });
+}
+
 function registerUpdateFinalizationCommand(update: Command, name: string, hidden: boolean) {
   const command = update.command(name, { hidden });
   command
@@ -251,7 +282,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
       }, timeoutMs);
       try {
         const { checkRelease } = await import("../update/check-release.js");
-        const result = await checkRelease();
+        const result = await checkRelease({ timeoutMs });
         defaultRuntime.writeJson(result, 0);
         if (!result.ok) {
           process.exitCode = 1;
@@ -273,31 +304,10 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
       defaultRuntime.writeJson(await publishAppRelease(process.env, opts.serviceRuntime), 0);
     });
 
-  update
-    .command("plugins")
-    .description("Update installed plugins for this release (run by openclaw update)")
-    .requiredOption("--channel <channel>", "Update channel the plugins follow")
-    .requiredOption("--timeout <seconds>", "Budget for plugin maintenance in seconds")
-    .option("--accept-capabilities", "Accept widened plugin capabilities", false)
-    .option("--json", "Output result as JSON", false)
-    .action(async (opts: { channel: string; timeout: string; acceptCapabilities: boolean }) => {
-      const [{ maintainPlugins }, { normalizeUpdateChannel }, { parseUpdateTimeoutMs }] =
-        await Promise.all([
-          import("../update/plugins.js"),
-          import("../infra/update-channels.js"),
-          import("./update-cli/shared.js"),
-        ]);
-      const channel = normalizeUpdateChannel(opts.channel);
-      if (!channel) {
-        throw new Error(`Unknown update channel: ${opts.channel}`);
-      }
-      const result = await maintainPlugins({
-        channel,
-        timeoutMs: parseUpdateTimeoutMs(opts.timeout)!,
-        acceptCapabilities: opts.acceptCapabilities,
-      });
-      defaultRuntime.writeJson(result, 0);
-    });
+  registerPluginMaintenanceCommand(update);
+  if (process.platform === "win32") {
+    registerPluginMaintenanceCommand(update, true);
+  }
 
   update
     .command("adopt-immutable")

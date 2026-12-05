@@ -3,6 +3,7 @@ import { Loading, createSignal } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { CronCompactJob, CronJobsListResult } from "../../../api/types.ts";
+import { t } from "../../../i18n/index.ts";
 import { createApplicationGateway } from "../../../test-helpers/application-context-fixtures.ts";
 import {
   compactCronJobFixture,
@@ -154,7 +155,9 @@ it("replaces cached progress after a failed child read settles", async () => {
     expect(view.container.textContent).toContain("Waiting for delegated work"),
   );
   view.update({ subagentSessionsUnavailable: true });
-  await waitForSolid(() => expect(view.container.textContent).toContain("No active work"));
+  await waitForSolid(() =>
+    expect(view.container.textContent).toContain(t("sessionProgressCard.runtime.idle")),
+  );
 });
 
 it("admits each real Environment content source without an empty section", async () => {

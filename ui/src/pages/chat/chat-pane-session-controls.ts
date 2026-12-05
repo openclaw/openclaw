@@ -440,6 +440,11 @@ export function renderChatPaneComposerControls(params: {
             ? selectedSession.invitedPermission
             : selectedSession?.permissionMode,
       pending: permissionPending,
+      // Only the native OpenClaw runtime applies a mode to its running turn; others keep theirs.
+      appliesNextTurn:
+        selectedSession?.hasActiveRun === true &&
+        selectedSession.agentRuntime !== undefined &&
+        selectedSession.agentRuntime.id !== "openclaw",
       onSelect: async (permissionMode) => {
         const activeChange = selection.pending;
         if (

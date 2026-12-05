@@ -32,13 +32,19 @@
 
 Detail for the root rule [decide authority once](../../AGENTS.md#decide-authority-once).
 
-- `decideOperatorAdmission` (`operator-admission.ts`) decides once per turn or request from prepared owners and committed config. `decideTurnGrant` is the only producer of `TurnGrant` (`owner`, `automations`, `skillAuthoring`, `questionReplace`, `commands`; type in `src/agents/admitted-run-operator-authority.types.ts`).
-- Queued, retried, replayed and continuation turns (exec wake, restart resume, tool handoff, cron) re-enter admission from their recorded source. Turn kind and provenance never widen or narrow the grant.
-- Consumers read the grant (`grant.owner`), never `senderIsOwner` producers, `ownerAllowFrom`, socket scopes or turn kind. Owner-only tools rely on the turn tool gate (`resolveTurnToolSurface` → `gateAgentToolExecution`); tools add no local owner refusal.
-- Run and turn-claim liveness checks are fences, not authority. Multi-phase admission and mid-run "no longer active" refusals fall under the root ban. Stop on access loss: a permission writer whose committed write lowers or removes a named person's access (`session.members.remove`, `session.members.setAccess`, `users.setRole`) calls `stopWorkStartedBy` (`chat-abort-stop-work.ts`), which selects work by the recorded requester and never reads authority (lint). Config reloads and role policy edits apply to the next request.
-- Refusals: `operatorRefusalText` or `OperatorRefusalError` with a cause from `operator-refusal.ts`. A new cause goes in that table with one next step; never inline refusal text.
-- New permission: add the fact to admission and the field in `decideTurnGrant`, then a cell per entry kind in `operator-admission.table.test.ts` (continuations: `owed-exec-requester.test.ts`). Same principal, same grant by every entry.
-- Lint: `openclaw-boundaries/no-operator-permission-read` (live permission reads, run-authority minting, access re-checks; per-file counts) and `no-turn-authority-derivation` (`scripts/lib/`). Their lists only shrink: fix a finding by reading the grant, never by adding a file or raising a count.
+- `decideOperatorAdmission` (`operator-admission.ts`) uses prepared facts and committed config. Produce `TurnGrant` through `decideTurnGrant`. Config reloads and role policy edits apply at the next admission.
+- Admit queued, replayed, or recovered work that starts a turn under its original authenticated source. Apply that operation's start requirements and require the original durable access-policy grant when one was recorded. Use [display-only recovery](../../docs/concepts/multi-user.md#restarted-command-output-without-requester-custody) for supported legacy command output without requester custody.
+- Use the existing admission, approval, or mutation owner for a distinct operation initiated within a turn. `captureGatewayOperatorContinuation` can narrow the handoff's scopes under current policy while the parent keeps its admission. When handing a permission change from a command to the session writer, bind the physical store, session ID, and lifecycle revision, including `null`.
+- Resolve command-owner selectors against the verified sender, channel, and account at ingress or admission. Let `resolveTurnToolSurface` enforce owner-only execution. Tools use `grant.owner` for owner-dependent behavior. Keep turn kind and provenance out of grant derivation.
+- Build operator admission refusals with `operatorRefusalText` or `OperatorRefusalError` from `operator-refusal.ts`. Give each new cause one next step.
+- Add new permission facts to admission and grant fields to `decideTurnGrant`. Verify that equivalent requests with the same authenticated source and target agree across entry points in `operator-admission.table.test.ts`. Cover recovered exec in `owed-exec-requester.test.ts`.
+- Keep the lists for `no-operator-permission-read` and `no-turn-authority-derivation` (`scripts/lib/`) shrink-only. Resolve findings through the admitted grant or the existing owner of the new operation.
+
+## Stop on access loss
+
+- The writer determines what access was lost. Once session access loss, an access-lowering role change, or profile retirement commits, the writer requests Stop through `stopWorkStartedBy` (`chat-abort-stop-work.ts`). The Stop owner matches work by its recorded requester and uses the writer's access-loss decision. Scope session-local Stop to the exact agent, physical store, and session incarnation.
+- After definitive revocation or expiry of a durable plugin grant, request Stop for that exact grant through the [Gateway access-policy lifetime capability](../../docs/plugins/sdk-overview/infrastructure.md#gateway-access-policy-lifetime).
+- If the access-change API reports Stop, return `stopped` or `unconfirmed` separately from the write result. Committed access loss remains in effect when Stop is `unconfirmed`.
 
 ## Run Authority And Worker Upgrades
 

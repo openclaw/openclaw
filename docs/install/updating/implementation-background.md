@@ -867,15 +867,6 @@ update failures retain the final consistency reason code and attempt count in
 must contain this diagnostic change. Snapshot checks and retry limits are unchanged;
 the reason identifies the failed check, not the writer or underlying cause.
 
-Candidate Doctor preserves same-conversation automation continuations when adopting
-a stored inference account. It carries forward the original authenticated source
-only when its old executable revision still matches, then binds that source and
-existing standing-grant references to the restricted definition. It also records
-a determinable host-managed account and its explicitly selected Codex runtime;
-native-owned and model-locked sessions remain unchanged. Stale captures
-stay stale; runtime authorization, conversation identity and revocation checks
-remain required. The candidate must contain this repair.
-
 An external supervisor's accepted native update (`update migrate`, then
 `update finish`) is recorded in update history as a succeeded run that started
 at migration. A later recorded update therefore lets `openclaw update cleanup`
@@ -1069,6 +1060,12 @@ waits up to 5 seconds for an outside reader or probe to close before it gives
 up; a tool that keeps the database open for the whole update still stops the
 migration, and the error names the database it could not take over. Close that
 tool, then run `openclaw update repair`.
+
+The 2026.9.9 updater itself keeps its shared state database open while waiting
+for Doctor. If the older updater's fingerprint matches and SQLite admits a
+writer beside the WAL reader, Doctor can migrate shared state under its normal
+maintenance transactions and use fresh migration backups. It does not authorize
+the old updater to restore its snapshot over writes it could not attribute.
 
 The post-plugin Doctor runs for plugin changes, deferred model retirement, and
 pending deferred plugin migrations. Before each Doctor, the updater observes its

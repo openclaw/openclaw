@@ -8,6 +8,7 @@ import type { SessionSystemPromptReport } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import type { CronScheduledToolCallerOrigin } from "../../cron/scheduled-tool-policy.js";
+import type { ImageContent } from "../../llm/types.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../logging/diagnostic-run-activity.js";
 import type {
   CliBackendExecute,
@@ -20,6 +21,7 @@ import type { SpawnSecretInput } from "../../process/supervisor/types.js";
 import type { AdmittedRunContext } from "../admitted-run-context.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
+import type { CliForkImageSource } from "../cli-fork-requester.js";
 import type { resolveCliSessionReuse } from "../cli-session.js";
 import type { AgentRunExecutionContext } from "../command/execution-context.types.js";
 import type { ContextWindowInfo } from "../context-window-guard.js";
@@ -142,8 +144,13 @@ export type RunCliAgentParams = Pick<
   onBeforeForkedCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
   /** Private seam: report the credential/runtime owner only after a successful real turn. */
   onSuccessfulAuthBinding?: (binding: AgentExecutionAuthBinding) => void;
-  /** An unbound scheduled run may use native login, never a host credential profile. */
+  /** A scheduled run on the CLI's own login: no host provider credential reaches the child. */
   nativeAuthOnly?: true;
+  /**
+   * Host-set by the reply runner for a main-session reminder that follows the session's own
+   * account: the scheduled run keeps the CLI's host environment, like a chat turn in that session.
+   */
+  followsSessionAccount?: boolean;
   onBeforeFreshCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
   /** Effective turn-local exec policy resolved before entering the CLI runtime. */
   execOverrides?: ExecPolicyOverrides;
@@ -282,6 +289,9 @@ export type PreparedCliRunContext = {
   openClawHistoryPrompt?: string;
   /** Quoted updates for the prepared native resume or the stopped turns after its fork checkpoint. */
   resumeContext?: string;
+  forkImages?: RunCliAgentParams["images"];
+  freshImageSources?: ReadonlyMap<ImageContent, CliForkImageSource>;
+  forkReplay?: import("../../config/sessions/cli-session-binding.js").CliForkReplay;
   transcriptCursor?: CliSessionBinding["transcriptCursor"];
   /** The account this turn runs under and whether saved history may enter its prompt. */
   cliHistoryAdmission?: import("./history-boundary.js").CliHistoryAdmission;

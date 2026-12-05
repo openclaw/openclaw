@@ -143,7 +143,6 @@ export async function add(
         keepDeclarationFor: opts?.keepDeclarationFor,
         systemOwned: opts?.systemOwned,
         createdActor: opts?.createdActor,
-        inferenceBinding: opts?.inferenceBinding,
         sourceConversation: opts?.sourceConversation,
         operatorSource: opts?.operatorSource,
         skillLibrarySelections: opts?.skillLibrarySelections,
@@ -299,6 +298,9 @@ async function updateLoadedJob(params: {
       toolsAllowExecTarget: opts?.toolsAllowExecTarget,
       bindSourceConversation: opts?.bindSourceConversation,
       watchedCommandExited: opts?.watchedCommandExited,
+      requireOwnerReauthorization: opts?.requireOwnerReauthorization,
+      operatorSourceCaptured: opts?.operatorSourceCaptured,
+      adoptPersonalOwner: opts?.adoptPersonalOwner,
       captured: false,
     },
   };

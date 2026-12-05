@@ -10,10 +10,7 @@ title: "Agent"
 
 Run one agent turn through the Gateway. The explicit `--local` flag and `agent exec` are the embedded execution paths.
 
-Gateway-backed turns are operator input. An agent's `exec` subprocess carrying
-`OPENCLAW_SHELL=exec` cannot use this command to report back to another session;
-use its attributed session tool or normal subagent completion instead. This
-does not change operator terminal use or the separate embedded execution paths.
+When a `--local` error points you to logs, the terminal names the local log file or tells you if file logging is off or unavailable. `openclaw logs --follow` follows the Gateway instead.
 
 Pass at least one session selector: `--to`, `--session-key`, `--session-id`, or `--agent`. Explicitly blank or whitespace-only selector values are rejected before local or Gateway dispatch, even when another selector supplies a valid target. Omit an unused selector instead of passing an empty value.
 
@@ -143,7 +140,7 @@ Run-stat fields are additive and may be absent:
 - `codeModeEngaged`: `true` only when [code mode](/tools/code-mode) actually owned the model tool surface for the run. `tools.codeMode.enabled=true` alone does not guarantee engagement, and harnesses that own their native tool surface always read `false` because OpenClaw code mode never owns their tools.
 - `assistantTurns`: completed assistant/provider round trips in the run; omitted when none completed.
 - `bridgeCalls`: inner tool-search/code-mode bridge call counts (`search`/`describe`/`call`). These are not provider requests and can overlap the nested activity in `toolSummary`; do not add the counters together.
-- `toolSummary`: observed tool-terminal count, tool names, failures, and any reported tool time. The embedded runtime includes both outer and nested tool terminals, not only model-visible calls; this is not a physical-work or provider-request total.
+- `toolSummary`: observed tool-terminal count, tool names, failures, and any reported tool time. The embedded runtime counts across retries within the selected model attempt and includes both outer and nested tool terminals, not only model-visible calls. This is not a physical-work or provider-request total.
 
 The agent run-stat fields appear on `agentMeta` in the `openclaw agent --json` response: `result.meta.agentMeta` for Gateway runs and top-level `meta.agentMeta` for `--local` runs. The tool summary is beside it, at `toolSummary` in the same `meta` object. That response is not the `agent exec` envelope.
 

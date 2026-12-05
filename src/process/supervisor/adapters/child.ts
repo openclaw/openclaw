@@ -30,6 +30,7 @@ import { createOutputRelay } from "../service-child-output-relay.js";
 import { createServiceChildRelayAdapter } from "../service-child-relay-host.js";
 import type {
   AwaitedStdoutConsumer,
+  ChildStdinMode,
   ProcessAdapterConstruction,
   ProcessAdapterStartup,
   SpawnProcessAdapter,
@@ -119,7 +120,7 @@ type ChildAdapterInput = ProcessAdapterConstruction & {
   input?: string;
   prepareInput?: () => void | Promise<void>;
   prepareTargetSpawn?: () => void | Promise<void>;
-  stdinMode?: "inherit" | "pipe-open" | "pipe-closed";
+  stdinMode?: ChildStdinMode;
   secretInput?: SpawnSecretInput;
   stderrDestination?: Writable;
 } & (
@@ -193,7 +194,7 @@ export async function createChildAdapter(
       argv0: preparedSpawn.argv0,
       cwd: params.cwd,
       env: preparedSpawn.env,
-      stdinMode,
+      stdinMode: stdinMode === "overlapped" ? "pipe-open" : stdinMode,
       input: params.input,
       prepareInput: params.prepareInput,
       secretInput: params.secretInput,
@@ -212,7 +213,11 @@ export async function createChildAdapter(
   // owns a process group that can be killed without touching the node host.
   const useDetached = process.platform !== "win32";
 
-  const stdio: SpawnStdioEntry[] = [stdinMode === "inherit" ? "inherit" : "pipe", "pipe", "pipe"];
+  const stdio: SpawnStdioEntry[] = [
+    stdinMode === "inherit" || stdinMode === "overlapped" ? stdinMode : "pipe",
+    "pipe",
+    "pipe",
+  ];
   // Readiness delivers the secret after stdin input and Windows Job readiness, both awaited;
   // construction failures before that release the pipe here.
   using secretOwner = new DisposableStack();

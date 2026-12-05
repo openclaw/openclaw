@@ -36,7 +36,9 @@ import { wakeUpdateRunWatcher } from "../update-run-watcher.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
 import { admitGatewayUpdateRequest } from "./update-admission.js";
 import { appUpdateNoticePublisher } from "./update-app-notice.js";
-import { updateHandlers as legacyUpdateHandlers } from "./update.js";
+import { updateRecoveryCleanupHandler } from "./update-cleanup.js";
+import { updateReportHandler } from "./update-report.js";
+import { updateStatusHandlers } from "./update-status.js";
 
 export const updateRunHandler: GatewayRequestHandler = async (request) => {
   const { respond, client, context } = request;
@@ -255,6 +257,8 @@ async function readInstallStatus() {
 
 /** All owned installs update through prepared releases. */
 export const routedUpdateHandlers: GatewayRequestHandlers = {
-  ...legacyUpdateHandlers,
+  ...updateStatusHandlers,
+  "update.report": updateReportHandler,
+  "update.recovery.cleanup": updateRecoveryCleanupHandler,
   "update.run": updateRunHandler,
 };

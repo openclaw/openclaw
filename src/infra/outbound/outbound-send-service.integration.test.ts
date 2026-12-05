@@ -17,6 +17,7 @@ import {
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { runMessageAction } from "./message-action-runner.js";
 import { executeSendAction } from "./outbound-send-service.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -124,4 +125,55 @@ it("records a receipt-only plugin action in destination history once", async () 
     details: { ok: true, messageId: "native-message" },
   }));
   expect(result).toEqual({ coreSends: 0, history: [visibleRow] });
+});
+
+// A direct message in a shared main session: the turn's policy key names the person, the run
+// writes to the main session. The message tool passes both keys to runMessageAction.
+it.each([
+  { destination: "agent:main:main", history: [] },
+  { destination: "agent:main:telegram:direct:456", history: [[{ type: "text", text: "Hi" }]] },
+])("records a message-tool send into $destination only when it is another session", async (c) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const dir = tempDirs.make("openclaw-run-session-send-");
+    const storePath = path.join(dir, "agents", "main", "sessions", "sessions.json");
+    const cfg = { session: { store: storePath } };
+    const destinationRoute = { ...route, sessionKey: c.destination, baseSessionKey: c.destination };
+    const plugin = createOutboundTestPlugin({
+      id: "telegram",
+      outbound: {
+        deliveryMode: "direct",
+        sendText: async () => ({ channel: "telegram", messageId: "platform-message" }),
+      },
+      messaging: {
+        targetResolver: { looksLikeId: () => true },
+        resolveOutboundSessionRoute: () => destinationRoute,
+      },
+    });
+    const registry = captureActivePluginRegistrySnapshot();
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]));
+    try {
+      const result = await runMessageAction({
+        cfg,
+        action: "send",
+        params: { channel: "telegram", target: "123", message: "Hi" },
+        sessionKey: "agent:main:telegram:direct:123",
+        sourceReplySessionKey: "agent:main:main",
+        agentId: "main",
+      });
+      expect(result).toMatchObject({ kind: "send", handledBy: "core" });
+      const entry = loadSessionEntryReadOnly({ sessionKey: c.destination, storePath });
+      const events = entry
+        ? await loadTranscriptEvents({
+            sessionKey: c.destination,
+            sessionId: entry.sessionId,
+            storePath,
+          })
+        : [];
+      expect(events.map(readTranscriptEventMessage).flatMap((m) => (m ? [m.content] : []))).toEqual(
+        c.history,
+      );
+    } finally {
+      restoreActivePluginRegistrySnapshot(registry);
+    }
+  });
 });

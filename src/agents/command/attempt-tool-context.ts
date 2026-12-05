@@ -35,6 +35,9 @@ export function buildCommandAttemptToolContext(
     currentInboundAudio: params.runContext.currentInboundAudio,
     replyToMode: params.runContext.replyToMode,
     senderId: params.runContext.senderId,
+    senderName: params.runContext.senderName,
+    senderUsername: params.runContext.senderUsername,
+    senderE164: params.runContext.senderE164,
     mcpRequesterProfileId: params.runContext.mcpRequesterProfileId,
     senderIsOwner: params.opts.senderIsOwner,
     ownerNumbers: resolveOwnerPromptNumbers({

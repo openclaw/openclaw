@@ -6,6 +6,11 @@ import {
   readCliUsage,
   supportsCliJsonlToolEvents,
 } from "./cli-output-records.js";
+import {
+  createUsageAccumulator,
+  mergeUsageIntoAccumulator,
+  toNormalizedUsage,
+} from "./embedded-agent-runner/usage-accumulator.js";
 import { deriveSessionTotalTokens } from "./usage.js";
 
 /** Keep context on the parent model call; a terminal result may bill many calls. */
@@ -14,18 +19,29 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
   let parentStreamId: string | undefined;
   let refinedParentId: string | undefined;
   let measuredParentId: string | undefined;
-  return (
-    parsed: Record<string, unknown>,
-    previousUsage: CliUsage | undefined,
-    previousDiagnosticUsage: CliUsage | undefined,
-  ) => {
+  const resultTotals = createUsageAccumulator();
+  let diagnosticUsage: CliUsage | undefined;
+  return (parsed: Record<string, unknown>, previousUsage: CliUsage | undefined) => {
     let usage = previousUsage;
     const nextUsage = readCliUsage(parsed);
-    const isClaudeTerminalResult = claudeStreamJson && parsed.type === "result";
-    const diagnosticUsage =
-      isClaudeTerminalResult && nextUsage && usage ? nextUsage : previousDiagnosticUsage;
+    const isClaudeTerminalResult =
+      claudeStreamJson && parsed.type === "result" && !isClaudeSubagentRecord(parsed);
+    if (isClaudeTerminalResult && nextUsage) {
+      // Each result bills one query. A background-task continuation can finish another
+      // query in this turn; the CLI's dollar total, by contrast, spans the warm process.
+      const continuation = resultTotals.total > 0;
+      mergeUsageIntoAccumulator(resultTotals, nextUsage);
+      if (continuation) {
+        diagnosticUsage = toNormalizedUsage(resultTotals);
+      } else if (usage) {
+        diagnosticUsage = nextUsage;
+      }
+    }
     if (nextUsage) {
-      params.onUsage?.(nextUsage, isClaudeTerminalResult);
+      params.onUsage?.(
+        isClaudeTerminalResult ? (diagnosticUsage ?? nextUsage) : nextUsage,
+        isClaudeTerminalResult,
+      );
     }
     if (claudeStreamJson && !isClaudeSubagentRecord(parsed)) {
       const evt =

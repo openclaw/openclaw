@@ -13,6 +13,11 @@ Catalog reference for provider plugins: shared live model discovery, catalog
 helpers, pricing normalization, and the narrower single-provider entry point.
 Part of the [Building provider plugins](/plugins/sdk-provider-plugins) guide.
 
+Every model row in a bundled manifest catalog needs a `name` a person would
+recognise, such as `"GPT-6 Luna"`. Leave the provider out of it: pickers and
+error messages show the provider's own name beside the model. A contract test
+fails when a row has no name, a name equal to its ID, or a name with "via".
+
 For lightweight model-reference normalization, use
 `openclaw/plugin-sdk/model-ref-parse`. Its `normalizeGooglePreviewModelId`
 and `normalizeAntigravityPreviewModelId` exports share the catalog's alias
@@ -50,7 +55,11 @@ Pass the resolved API key, `rawResult: true`, and `discoverRuntimeContext: false
 to list models without updating the runtime catalog. The optional
 `configuredProvider: { config, id }` resolves only that provider row's header and
 transport SecretRefs and applies its existing private-network, proxy, and TLS policy.
-The authored configuration keeps its original secret references.
+The authored configuration keeps its original secret references. A catalog hook
+that consumes raw rows can set `captureServingLimits: true` when the server’s
+`max_model_len` is a serving ceiling. Valid observations apply only to the
+matching model, API, and endpoint in the accepted catalog; setup does not need
+this option.
 
 If your provider exposes an OpenAI-compatible `/models` API, opt the
 single-provider helper into shared discovery. Bundled providers with such an
@@ -543,6 +552,14 @@ is configured; it must not require credentials or make network requests.
 OpenClaw's `models list --all` display currently executes static catalogs
 only for bundled provider plugins, with an empty config, empty env, and no
 agent/workspace paths.
+
+Both builders are called without arguments. Context-aware implementations use
+the existing `catalog.run(ctx)` and `catalog.staticRun(ctx)` hooks. Their optional
+`ctx.manifestModelDefaults` contains deeply frozen model IDs and
+`compat.defaultThinkingLevel` values from host-admitted bundled profile
+associations. The provider must explicitly consume those defaults; the host
+does not replace custom output. No bundled association is enabled by this
+prerequisite.
 
 If your auth flow also needs to patch `models.providers.*`, aliases, and
 the agent default model during onboarding, use the preset helpers from

@@ -5,6 +5,7 @@ import type { Runtime } from "./inventory-connection.ts";
 export function applyFullCronRuntime(previous: CronJob, event: Omit<Runtime, "revision">): CronJob {
   return {
     ...previous,
+    ...event.lastDelivery,
     updatedAtMs: event.job.updatedAtMs,
     state: {
       ...previous.state,
@@ -19,6 +20,7 @@ export function applyFullCronRuntime(previous: CronJob, event: Omit<Runtime, "re
       lastDurationMs: event.job.state.lastDurationMs,
       lastMeaningfulResult: event.job.state.lastMeaningfulResult,
       lastTriggerEvalAtMs: event.job.state.lastTriggerEvalAtMs,
+      ...event.lastDelivery,
       ...(event.action === "finished"
         ? { lastError: event.error, lastDurationMs: event.durationMs }
         : {}),
@@ -46,6 +48,7 @@ export function applyCompactCronRuntime(
     lastDurationMs: runtime.lastDurationMs,
     lastMeaningfulResult: runtime.lastMeaningfulResult,
     lastTriggerEvalAtMs: runtime.lastTriggerEvalAtMs,
+    ...event.lastDelivery,
     ...(event.action === "finished"
       ? { lastRunError: event.error ?? null, lastDurationMs: event.durationMs }
       : {}),

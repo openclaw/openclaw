@@ -12,6 +12,7 @@ import {
   normalizeMainKey,
   parseAgentSessionKey,
 } from "../routing/session-key.js";
+import { readPrivateCommandDisplay } from "../shared/private-command-display.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
 import type { ChatLog } from "./components/chat-log.js";
 import type { TuiAgentsList, TuiBackend, TuiSessionMutationResult } from "./tui-backend.js";
@@ -71,6 +72,7 @@ type SessionActionContext = {
   clearLocalRunIds?: () => void;
   rememberSessionKey?: (sessionKey: string) => void | Promise<void>;
   onSessionSelection?: () => void;
+  switchEditor?: (next: { key: string; agentId: string }) => void;
 };
 
 export function createSessionActions(context: SessionActionContext) {
@@ -107,6 +109,7 @@ export function createSessionActions(context: SessionActionContext) {
       return false;
     }
 
+    context.switchEditor?.(nextSelection);
     client.cancelPendingRequests?.(captureTuiSessionSelection(state));
     // Retire the previous session's runs before history can adopt a new
     // in-flight owner; otherwise its completion can promote an old run.
@@ -130,6 +133,7 @@ export function createSessionActions(context: SessionActionContext) {
     btw.clear();
     updateHeader();
     updateFooter();
+    updateAutocompleteProvider();
     return true;
   };
 
@@ -427,7 +431,10 @@ export function createSessionActions(context: SessionActionContext) {
     chatLog.dropPendingUser(runId);
   };
 
-  const loadHistory = async (): Promise<TuiHistoryLoadResult> => {
+  const loadHistory = async ({
+    preserveBtw = false,
+  }: { preserveBtw?: boolean } = {}): Promise<TuiHistoryLoadResult> => {
+    const incarnation = preserveBtw ? captureTuiSessionIncarnation(state) : undefined;
     // History rebuilds mutate shared UI state after multiple awaits. Only the
     // latest request may render, or a slow reload can replace a newer selection.
     const generation = ++historyLoadGeneration;
@@ -523,6 +530,7 @@ export function createSessionActions(context: SessionActionContext) {
             includeTuiHistoryMessage(message, state.sessionInfo.verboseLevel),
         },
       });
+      const restoreBtw = incarnation?.isCurrent() ? chatLog.captureBtw() : undefined;
       chatLog.clearAll();
       btw.clear();
       chatLog.addSystem(`session ${state.currentSessionKey}`);
@@ -562,7 +570,10 @@ export function createSessionActions(context: SessionActionContext) {
             includeThinking: state.showThinking,
           });
           if (text) {
-            chatLog.finalizeAssistant(text, undefined, extractTuiImageSources(message));
+            const privateRunId = readPrivateCommandDisplay(message)
+              ? (entry.identity?.runId ?? entry.identity?.id ?? undefined)
+              : undefined;
+            chatLog.finalizeAssistant(text, privateRunId, extractTuiImageSources(message));
           }
           continue;
         }
@@ -598,6 +609,7 @@ export function createSessionActions(context: SessionActionContext) {
           `runtime prewarm failed: ${record.runtimePluginsPrewarm.error ?? "unknown"}`,
         );
       }
+      restoreBtw?.();
       void rememberSessionKey?.(state.currentSessionKey);
       tui.requestRender(true);
       const status = sessionInfo?.status;

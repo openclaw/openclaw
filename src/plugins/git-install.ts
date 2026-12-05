@@ -21,7 +21,11 @@ import {
 } from "../infra/safe-package-install.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { resolveUserPath } from "../utils.js";
-import { isImmutableGitCommitRef, parseGitPluginSpec } from "./git-source-spec.js";
+import {
+  formatLocalGitSpecForDisplay,
+  isImmutableGitCommitRef,
+  parseGitPluginSpec,
+} from "./git-source-spec.js";
 import { resolveDefaultPluginGitDir, resolvePluginGitRepoDir } from "./install-paths.js";
 import {
   preflightPluginGitInstallPolicy,
@@ -111,11 +115,11 @@ export async function installPluginFromGitSpec(
     return availability;
   }
   const prepare = async (repoDir: string): Promise<GitPluginInstallResult> => {
-    params.logger?.info?.(
-      `Cloning ${sanitizeForLog(redactSensitiveUrlLikeString(parsed.label))}...`,
-    );
+    const label = formatLocalGitSpecForDisplay(parsed.input) ?? parsed.label;
+    params.logger?.info?.(`Cloning ${sanitizeForLog(redactSensitiveUrlLikeString(label))}...`);
     const acquired = await acquireGitSource({
       ...parsed,
+      label,
       repoDir,
       refMode: "resolve-remote",
       timeoutMs: params.timeoutMs,

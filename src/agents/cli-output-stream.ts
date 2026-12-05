@@ -371,7 +371,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       sawTerminalResult = true;
     }
     observeSessionId(parsed);
-    ({ usage, diagnosticUsage } = observeUsage(parsed, usage, diagnosticUsage));
+    ({ usage, diagnosticUsage } = observeUsage(parsed, usage));
     if (
       parsed.type === "assistant" &&
       isRecord(parsed.message) &&

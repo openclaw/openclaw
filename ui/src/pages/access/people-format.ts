@@ -27,7 +27,7 @@ export function countDevices(count: number): string {
 }
 
 /** "just now", "5 min ago", "3 h ago" or "2 days ago" for a past time in ms. */
-export function formatAgo(atMs: number, nowMs: number): string {
+function formatAgo(atMs: number, nowMs: number): string {
   const elapsed = Math.max(0, nowMs - atMs);
   if (elapsed < MINUTE_MS) {
     return "just now";

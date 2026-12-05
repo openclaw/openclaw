@@ -122,7 +122,7 @@ describe("Models provider login", () => {
       ];
       await waitForSolid(() =>
         expect(keys().map((button) => button.querySelector("strong")?.textContent)).toEqual([
-          "OpenCode API key",
+          "OpenCode Zen API key",
           "OpenCode Go API key",
         ]),
       );

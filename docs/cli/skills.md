@@ -243,7 +243,8 @@ selected agent with an unsent repair request. Your other drafts stay intact.
 Relative Markdown links, `{baseDir}/`, `./` and `../` paths start in the
 folder advertised by the loader. For a symlinked skill, `../review/SKILL.md`
 can name a sibling beside the installed link or beside its physical target.
-Markdown links ignore URL fragments; a `#` in a literal path is part of the filename.
+To link to a folder, end the Markdown destination with `/`, as in `[examples](assets/)`.
+Image links still need a file. Markdown links ignore URL fragments; a `#` in a literal path is part of the filename.
 A named reference such as “`review`’s `scripts/check.sh`” uses that catalog skill's folder.
 Bare paths without `./`, such as `referencez/gone.md`, are not checked unless
 they name a known source tree or skill resource directory, or explicitly name the owning skill.

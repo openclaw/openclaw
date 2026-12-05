@@ -231,7 +231,6 @@ function createUserInput(
 ) {
   return {
     type: "user",
-    // Same-turn images go to the model as native content blocks; the first prompt uses @paths.
     message: {
       role: "user",
       content: images.length
@@ -480,6 +479,13 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   // A replay receipt acknowledges consumption within the current query. Keep its
   // queue slot until that query's result so it cannot acknowledge the next task twice.
   const replayedTaskId = tasks.readReplayedTaskId(message, turn.submittedInputUuids);
+  // Keep native receipts, not copies of submitted pixels in the host's diagnostic output.
+  const replay = message.type === "user" && message.isReplay === true ? message.message : undefined;
+  if (isRecord(replay) && Array.isArray(replay.content)) {
+    replay.content = replay.content.filter(
+      (block: unknown) => !isRecord(block) || block.type !== "image",
+    );
+  }
   if (replayedTaskId) {
     turn.pendingBackgroundTaskIds.delete(replayedTaskId);
     turn.foregroundTaskIds.delete(replayedTaskId);
@@ -500,6 +506,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   }
   let completesTurn = false;
   let holdsForInput = false;
+  let priorInputResult = false;
   let failed = false;
   if (message.type === "result") {
     failed = isFailedClaudeResult(message);
@@ -514,7 +521,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       : undefined;
     // A prior input's continuation answers that input, not this one. Without a run ID
     // the queue order is the only correlation, so a failure still ends this turn.
-    const priorInputResult =
+    priorInputResult =
       notifiedTaskId !== undefined &&
       session.taskOwners.get(notifiedTaskId) !== turn.inputUuid &&
       (!failed || runTaskId !== undefined);
@@ -556,7 +563,12 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   // delivered through normal reply hooks without waiting for the children.
   const outputMessage =
     message.type === "result" && !completesTurn
-      ? { ...message, openclaw_interim_result: true }
+      ? {
+          ...message,
+          openclaw_interim_result: true,
+          // Forward a prior input's answer without billing it to this turn.
+          usage: priorInputResult ? undefined : message.usage,
+        }
       : message;
   if (!turn.events.write(outputMessage)) {
     await once(turn.events, "drain", { signal: turn.controller.signal });
@@ -742,7 +754,10 @@ export async function* executeClaudeCli(
         },
       });
       const hostGenerated = context.promptOrigin === "host";
-      await transport.send(createUserInput(context, context.prompt, turn.inputUuid, hostGenerated));
+      const images = context.promptContext?.forkInputImages;
+      await transport.send(
+        createUserInput(context, context.prompt, turn.inputUuid, hostGenerated, images),
+      );
       context.registerMessageInjection?.({
         isAvailable: () => canInjectInput(session, turn),
         acceptsImages: true,

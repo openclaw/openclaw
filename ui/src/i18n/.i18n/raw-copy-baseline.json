@@ -1049,7 +1049,7 @@
       "kind": "html-text",
       "name": "text",
       "path": "ui/src/pages/access/recovery-uses.tsx",
-      "text": "Browsers added with a member's recovery kit. These records stay after a kit is replaced or a member or browser is removed. Dismissing an Inbox notice does not remove its record."
+      "text": "Browsers added with a member's recovery kit. These records stay after a kit is replaced or a member or browser is removed. Dismissing the alert in Notifications does not remove its record."
     },
     {
       "count": 1,
@@ -1141,6 +1141,13 @@
       "name": "placeholder",
       "path": "ui/src/pages/config/talk-transcription.tsx",
       "text": "openrouter/openai/whisper-large-v3-turbo"
+    },
+    {
+      "count": 1,
+      "kind": "html-text",
+      "name": "text",
+      "path": "ui/src/pages/config/updates-history.tsx",
+      "text": "(npm"
     },
     {
       "count": 1,

@@ -9,6 +9,8 @@ export type CapabilityEnvelope = {
   transport: CapabilityTransport;
   provider?: string;
   model?: string;
+  requestedAuthProfileIdHash?: string;
+  authProfileIdHash?: string;
   usage?: NormalizedUsage;
   lastCallUsage?: NormalizedUsage;
   attempts: Array<Record<string, unknown>>;

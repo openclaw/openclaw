@@ -184,6 +184,7 @@ vi.mock("./embeddings.js", async (importOriginal) => {
         };
       }
       const providerId =
+        options.provider === "local" ||
         options.provider === "gemini" ||
         options.provider === "fallback-provider" ||
         options.provider === "batch-test" ||

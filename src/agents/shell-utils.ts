@@ -70,17 +70,9 @@ async function resolvePowerShellPath(): Promise<string> {
   return "powershell.exe";
 }
 
-// Non-interactive placeholder shells that reject "-c"-style invocations.
-// macOS LaunchDaemon service users commonly use /usr/bin/false so login sessions
-// cannot be opened; honoring SHELL in that case causes every exec to exit 1.
+// Service users get placeholder shells (macOS LaunchDaemons /usr/bin/false, Linux
+// /usr/sbin/nologin) that exit 1 for every command, so exec never runs them.
 const NON_INTERACTIVE_SHELLS = new Set(["false", "nologin"]);
-
-function isNonInteractiveShell(shellPath: string): boolean {
-  if (!shellPath) {
-    return false;
-  }
-  return NON_INTERACTIVE_SHELLS.has(path.basename(shellPath));
-}
 
 function getPosixShellArgs(shellPath: string): string[] {
   switch (path.basename(shellPath)) {
@@ -200,17 +192,19 @@ export async function getShellConfig(): Promise<ShellConfig> {
     ]);
   }
 
-  const rawEnvShell = process.env.SHELL?.trim();
-  let shell = rawEnvShell && !isNonInteractiveShell(rawEnvShell) ? rawEnvShell : undefined;
-  // Fish rejects common bashisms used by tools, so prefer bash when detected.
-  if (shell && path.basename(shell) === "fish") {
-    shell =
-      (await resolveShellFromPathAsync("bash")) ?? (await resolveShellFromPathAsync("sh")) ?? shell;
-  }
-  // Placeholder SHELL (or unset): prefer a resolved sh/bash on PATH so we do not
-  // re-invoke the placeholder and get a spurious exitCode=1.
+  const envShell = process.env.SHELL?.trim();
+  const envShellName = envShell ? path.basename(envShell) : "";
+  let shell =
+    envShell && envShellName !== "fish" && !NON_INTERACTIVE_SHELLS.has(envShellName)
+      ? envShell
+      : undefined;
+  // Models write bash: placeholder, unset and fish SHELL use bash, then sh, from PATH.
+  // Fish rejects bashisms, so it runs only when neither exists.
   shell ??=
-    (await resolveShellFromPathAsync("sh")) ?? (await resolveShellFromPathAsync("bash")) ?? "sh";
+    (await resolveShellFromPathAsync("bash")) ??
+    (await resolveShellFromPathAsync("sh")) ??
+    (envShellName === "fish" ? envShell : undefined) ??
+    "sh";
   return createArgvShellConfig(shell, getPosixShellArgs(shell));
 }
 
@@ -294,63 +288,15 @@ function normalizeShellName(value: string): string {
     .replace(/[^a-zA-Z0-9_-]/g, "");
 }
 
-export function detectRuntimeShell(): string | undefined {
-  const overrideShell = process.env.OPENCLAW_SHELL?.trim();
-  if (overrideShell) {
-    const name = normalizeShellName(overrideShell);
-    if (name) {
-      return name;
-    }
-  }
-
-  if (process.platform === "win32") {
-    if (process.env.POWERSHELL_DISTRIBUTION_CHANNEL) {
-      return "pwsh";
-    }
-    return "powershell";
-  }
-
-  const envShell = process.env.SHELL?.trim();
-  if (envShell && !isNonInteractiveShell(envShell)) {
-    const name = normalizeShellName(envShell);
-    if (name) {
-      return name;
-    }
-  }
-
-  if (process.env.POWERSHELL_DISTRIBUTION_CHANNEL) {
-    return "pwsh";
-  }
-  if (process.env.BASH_VERSION) {
-    return "bash";
-  }
-  if (process.env.ZSH_VERSION) {
-    return "zsh";
-  }
-  if (process.env.FISH_VERSION) {
-    return "fish";
-  }
-  if (process.env.KSH_VERSION) {
-    return "ksh";
-  }
-  if (process.env.NU_VERSION || process.env.NUSHELL_VERSION) {
-    return "nu";
-  }
-
-  return undefined;
-}
-
-/** Headless sessions may have no shell hints even though exec selects a shell. */
+/** Names the shell host exec runs; a container or paired node shell is not visible here. */
 export async function resolveRuntimeShell(
   params: {
     execHost?: ExecTarget;
     sandboxed?: boolean;
   } = {},
 ): Promise<string | undefined> {
-  const detected = detectRuntimeShell();
-  // The Gateway's fallback says nothing about a container or paired node's shell.
-  if (detected || params.sandboxed || params.execHost === "sandbox" || params.execHost === "node") {
-    return detected;
+  if (params.sandboxed || params.execHost === "sandbox" || params.execHost === "node") {
+    return undefined;
   }
   return normalizeShellName((await getShellConfig()).shell);
 }
@@ -370,9 +316,9 @@ export function sanitizeBinaryOutput(
 
 /** Keep one ANSI parser per process stream so control sequences can span callbacks. */
 export function createStreamingBinaryOutputSanitizer(
-  onCsi?: (sequence: string) => void,
+  onControl?: (sequence: string) => void,
 ): (text: string) => string {
-  const ansiStripper = new AnsiSequenceStripper(onCsi);
+  const ansiStripper = new AnsiSequenceStripper(onControl);
   return (text) => sanitizeStrippedBinaryOutput(ansiStripper.write(text));
 }
 
