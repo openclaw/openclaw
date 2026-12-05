@@ -1,8 +1,13 @@
 import { Compile } from "typebox/compile";
 import { describe, expect, it } from "vitest";
 import * as p from "./index.js";
-import { PluginCatalogEntrySchema } from "./schema/plugins.js";
+import {
+  PluginCatalogEntrySchema,
+  PluginDiscoveryDetailSchema,
+  PluginsInspectResultSchema,
+} from "./schema/plugins.js";
 import { validation } from "./schema/protocol-validation.test-support.js";
+import { CHAT_SEND_SESSION_KEY_MAX_LENGTH } from "./session-limits.js";
 
 const install = validation(p.validatePluginsInstallParams);
 const reload = validation(p.validatePluginsReloadParams);
@@ -17,6 +22,30 @@ const consent = { reviewToken: "surface-sha256" };
 const invalidConsent = [true, {}, { reviewToken: "" }, { ...consent, unexpected: true }];
 
 describe("plugin lifecycle protocol validators", () => {
+  it("bounds optional prompt metadata to three strings of 128 Unicode code points", () => {
+    const schemas = [
+      PluginCatalogEntrySchema.properties.recommendedPrompts,
+      PluginDiscoveryDetailSchema.properties.recommendedPrompts,
+      PluginsInspectResultSchema.properties.overview.properties.recommendedPrompts,
+    ];
+    for (const schema of schemas) {
+      const validate = Compile(schema);
+      for (const prompts of [[], ["one", "x".repeat(128), "😀".repeat(128)]]) {
+        expect(validate.Check(prompts)).toBe(true);
+      }
+      for (const prompts of [
+        ["one", "two", "three", "four"],
+        ["x".repeat(129)],
+        ["😀".repeat(129)],
+        [""],
+        [false],
+        "one",
+      ]) {
+        expect(validate.Check(prompts)).toBe(false);
+      }
+    }
+  });
+
   it("keeps server-owned tool branding eligibility optional and boolean", () => {
     const catalogEntry = Compile(PluginCatalogEntrySchema);
     const plugin = {
@@ -123,10 +152,13 @@ describe("plugin lifecycle protocol validators", () => {
       acknowledgeCapabilities: consent,
     };
     install.accepts(
-      { ...clawhub, version: "2.1.0", ...acknowledgments },
-      { ...official, ...acknowledgments },
+      { ...clawhub, version: "2.1.0", sessionKey: "agent:main:chat", ...acknowledgments },
+      { ...official, sessionKey: "global", agentId: "research", ...acknowledgments },
     );
     install.rejects(
+      { ...clawhub, sessionKey: "" },
+      { ...official, sessionKey: "global", agentId: "" },
+      { ...clawhub, sessionKey: "a".repeat(CHAT_SEND_SESSION_KEY_MAX_LENGTH + 1) },
       { ...official, acknowledgeInstallPolicyWarning: false },
       { ...official, packageName: "memory-plus" },
       { ...clawhub, acknowledgeCapabilities: true },

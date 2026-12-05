@@ -5,6 +5,7 @@ import { getEnvironmentData } from "node:worker_threads";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { inspectSharedAuthLegacyRowsReadOnlyAsync } from "../../agents/auth-profiles/shared-store-bootstrap.js";
 import { recordUpdateDatabaseWrites } from "../../cli/update-cli/update-command-database-receipts.js";
 import { prepareDoctorDatabaseMigrations } from "../../commands/doctor-schema-migrations.js";
 import { repairLegacySessionEntryStates } from "../../commands/doctor-session-delivery-state.js";
@@ -47,11 +48,12 @@ import { createUpdateDatabaseBackupWithFixtureTransport } from "./backup-capture
 import { installDatabaseEngineSelection } from "./context.js";
 import { resetDatabaseEngineSelectionForTest } from "./context.test-support.js";
 import type { StoreSchema } from "./contract.js";
+import { readAgentCatalog } from "./doctor-migration.postgres.test-support.js";
 import { openEngineStore } from "./open.js";
 import { getPostgresPhysicalFacts } from "./physical-facts.js";
 import type { PortDescriptor } from "./port-descriptor.js";
-import { postgresCatalogQuery, readPostgresCatalog } from "./postgres-catalog.js";
 import { resolveDatabaseFamilyEngines } from "./registry.js";
+import { assertRepositoryDiskMigration } from "./repository-disk-migration.test-support.js";
 import { statePortProvider } from "./state-port.js";
 
 // Keep the actual read contracts in-process so all consumers see the
@@ -143,12 +145,6 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
     });
   }
 
-  // Fingerprints include namespace-qualified definitions; compare catalogs after relocation.
-  const readAgentCatalog = async (schema: string) =>
-    readPostgresCatalog((await rows(postgresCatalogQuery(schema, true)))[0].catalog)
-      .map((fact) => JSON.stringify(fact).replaceAll(schema, "fixture_namespace"))
-      .toSorted();
-
   beforeAll(async () => {
     const worker = await vi.importActual<typeof StateReadWorker>(
       "../../state/openclaw-state-read-worker.js",
@@ -216,7 +212,7 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
       }
     });
     namespaces.add(targetNamespace);
-    targetAgentCatalog = await readAgentCatalog(targetNamespace);
+    targetAgentCatalog = await readAgentCatalog(client, targetNamespace);
   });
 
   afterAll(async () => {
@@ -251,20 +247,27 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
     `);
   }
 
-  async function prepare(fail = false, provenance = true) {
+  async function prepare(fail = false, provenance = true, sourceVersion = target - 1) {
+    const source = {
+      ...predecessor,
+      ...originalMigrations!.find((migration) => migration.version === sourceVersion + 1)!
+        .fromSchema,
+      version: sourceVersion,
+    };
     // Build an honestly absent optional fragment, rather than dropping a sealed table.
     await prepareSource(
       provenance
-        ? predecessor
+        ? source
         : {
-            ...predecessor,
-            postgresFragments: predecessor.postgresFragments?.filter(
+            ...source,
+            postgresFragments: source.postgresFragments?.filter(
               ({ id }) => id !== "agent_provenance",
             ),
           },
     );
     const registered = originalMigrations!.find((migration) => migration.version === target)!;
     stateEngineSchema.postgresMigrations = [
+      ...originalMigrations!.filter((migration) => migration.version < target),
       {
         ...registered,
         backup,
@@ -303,7 +306,7 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
     }
   }
 
-  it.each([24, 25, 26, 27, 28, 31, 33, 34, 35])(
+  it.each([24, 25, 26, 27, 28, 31, 33, 34, 35, 36])(
     "backs up and restores the real version %s before the registered migration",
     async (sourceVersion) => {
       stateEngineSchema.postgresMigrations = originalMigrations;
@@ -365,7 +368,7 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
   it.each([true, false])(
     "migrates installed Template facts from v35 with optional provenance present: %s",
     async (provenance) => {
-      await prepare(false, provenance);
+      await prepare(false, provenance, 35);
       await client.query(`
         INSERT INTO "${namespace}".claw_package_refs VALUES (
           'starter', 'skill', 'clawhub', '@fixture/claw', '0.1.1', 'sha256:claw',
@@ -377,8 +380,8 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
             : ""
         }
       `);
-      expect((await runDoctor()).warnings).toEqual([]);
-      expect(admit(stateEngineSchema)?.version).toBe(36);
+      expect((await runDoctor(35)).warnings).toEqual([]);
+      expect(admit(stateEngineSchema)?.version).toBe(stateEngineSchema.version);
       expect(
         (
           await client.query(`SELECT schema_version, origin, package_integrity
@@ -401,6 +404,22 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
           { relation: null },
         ]);
       }
+    },
+  );
+
+  it.each([true, false])(
+    "migrates v37 repository authority without activating absent storage: %s",
+    async (present) => {
+      await assertRepositoryDiskMigration({
+        present,
+        client,
+        connection: connection!,
+        namespace,
+        pathname,
+        prepareSource,
+        runDoctor,
+      });
+      expect(admit(stateEngineSchema)?.version).toBe(target);
     },
   );
 
@@ -806,6 +825,13 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
       );
       const beforeNavigation = await readNavigationFunction();
       if (sourceVersion === 32) {
+        await client.query(
+          `INSERT INTO "${agentNamespace}".auth_profile_state (state_key, state_json, updated_at) VALUES ('primary', '{}', 1)`,
+        );
+        await expect(inspectSharedAuthLegacyRowsReadOnlyAsync(agentPath)).resolves.toEqual({
+          store: null,
+          state: { state_json: "{}", updated_at: 1 },
+        });
         expect(() =>
           withOpenClawAgentDatabaseReadOnly(() => {}, {
             agentId: "main",
@@ -924,7 +950,7 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
           closeOpenClawStateDatabaseForTest();
           expect(await readAgent()).toEqual([{ value_json: '"after"' }]);
           expect(admit(candidate, agentPath)?.version).toBe(candidate.version);
-          expect(await readAgentCatalog(agentNamespace)).toEqual(targetAgentCatalog);
+          expect(await readAgentCatalog(client, agentNamespace)).toEqual(targetAgentCatalog);
           expect(await readAllocation()).toEqual([{ last_value: "72", is_called: true }]);
           expect(await readNavigationFunction()).toEqual([
             { proisstrict: true, proconfig: ["search_path=pg_catalog"] },

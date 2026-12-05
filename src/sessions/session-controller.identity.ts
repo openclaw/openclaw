@@ -1,23 +1,72 @@
+import { createHash } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { LruCache } from "../infra/lru-cache.js";
 import { diagnosticLogger as diag } from "../logging/diagnostic-runtime.js";
+import { normalizeAgentId } from "../routing/session-key.js";
 import type {
   ReplyOperation,
   SessionControllerInput,
   SessionControllerEntry,
 } from "./session-controller.contracts.js";
 import * as controllerStorage from "./session-controller.storage.js";
+import type { SessionTarget } from "./session-controller.target.js";
 
-/** A retained source grants no admission once its owning mailbox has retired it. */
-export function isLiveSessionControllerSource(input: SessionControllerInput): boolean {
-  const { owner } = input.mailbox;
-  return (
-    controllerStorage.sessionControllers.get(owner.id) === owner &&
-    owner.mailbox === input.mailbox &&
-    input.mailbox.entries.includes(input) &&
-    input.phase !== "consumed" &&
-    !input.retirementRequested &&
-    !input.abortSignal.aborted
-  );
+const AMBIGUITY_REMINDER_MS = 60_000;
+type AmbiguityWarning = { membership: string; warnedAt: number };
+const warningsByLookup = new LruCache<LruCache<AmbiguityWarning>>(256);
+
+// Cap retained text even for unusually long selectors or large sets of conflicting owners.
+function warningToken(value: string): string {
+  return value.length <= 1024 ? value : createHash("sha256").update(value, "utf16le").digest("hex");
+}
+
+export function reportSessionControllerAmbiguity(
+  field: "sessionKey" | "sessionId",
+  key: string,
+  matches: readonly SessionControllerEntry[],
+  target?: SessionTarget,
+): void {
+  if (matches.length < 2 && !warningsByLookup.size) {
+    return;
+  }
+  const lookup = warningToken(`${target ? "scoped:" : ""}${field}=${key}`);
+  let warnings = warningsByLookup.get(lookup);
+  if (!warnings) {
+    if (matches.length < 2) {
+      return;
+    }
+    warnings = new LruCache<AmbiguityWarning>(8);
+    warningsByLookup.set(lookup, warnings);
+  }
+  // A store can select additional aliases and resolve independently of a key-only lookup.
+  const scope = target
+    ? warningToken(
+        JSON.stringify([
+          target.storeScope,
+          target.agentId ? normalizeAgentId(target.agentId) : null,
+          [...new Set(target.aliases)].toSorted(),
+        ]),
+      )
+    : "";
+  if (matches.length < 2) {
+    warnings.delete(scope);
+    if (!warnings.size) {
+      warningsByLookup.delete(lookup);
+    }
+    return;
+  }
+  const entryIds = matches
+    .map((entry) => entry.id)
+    .toSorted()
+    .join(",");
+  const membership = warningToken(entryIds);
+  const now = performance.now();
+  const previous = warnings.get(scope);
+  if (previous?.membership === membership && now - previous.warnedAt < AMBIGUITY_REMINDER_MS) {
+    return;
+  }
+  warnings.set(scope, { membership, warnedAt: now });
+  diag.warn(`ambiguous session controller identity: ${field}=${key} entryIds=${entryIds}`);
 }
 
 /** Reads logical identity from an exact reserved or adopted controller source. */
@@ -25,12 +74,15 @@ export function getSessionControllerSourceIdentity(input: SessionControllerInput
   sessionId: string;
   sessionKey: string;
   agentId?: string;
+  storePath?: string;
 }> {
   const operation = input.claim?.operation;
+  const target = input.target ?? input.mailbox.owner.target;
   return {
     sessionId: operation?.sessionId ?? input.sourceSessionId ?? input.target?.incarnation ?? "",
     sessionKey: operation?.key ?? input.target?.sessionKey ?? input.mailbox.key,
     agentId: operation?.agentId ?? input.target?.agentId,
+    ...(target ? { storePath: target.physicalStorePath ?? target.storeScope } : {}),
   };
 }
 
@@ -88,17 +140,12 @@ export function resolveReplyRunForCurrentSessionId(sessionId: string): ReplyRunI
   const matches = [...controllerStorage.sessionControllers.values()].filter(
     (entry) => entry.active?.hasOwnedSessionId(id) === true,
   );
+  reportSessionControllerAmbiguity("sessionId", id, matches);
   if (matches.length === 0) {
     return { kind: "none" };
   }
   if (matches.length === 1) {
     return { kind: "one", operation: matches[0]!.active! };
   }
-  diag.warn(
-    `ambiguous session controller identity: sessionId=${id} entryIds=${matches
-      .map((entry) => entry.id)
-      .toSorted()
-      .join(",")}`,
-  );
   return { kind: "ambiguous", operations: matches.map((entry) => entry.active!) };
 }

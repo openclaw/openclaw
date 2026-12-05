@@ -252,6 +252,17 @@ describe("generateVoiceResponse", () => {
     );
   });
 
+  it.each([
+    { payloads: [] },
+    { payloads: [{ text: "provider failed: synthetic-private-detail", isError: true }] },
+    { payloads: [{ text: "```js\nconst x = 1;\n```" }] },
+  ])("reports unusable output as a failed generation (%j)", async ({ payloads }) => {
+    const { result } = await runGenerateVoiceResponse(payloads);
+    expect(result.text).toBeNull();
+    expect(result.error).toBeTruthy();
+    expect(result.error).not.toContain("synthetic-private-detail");
+  });
+
   it("returns the lifecycle rejection without starting the embedded agent", async () => {
     const { runtime, runEmbeddedAgent, runWithWorkAdmission } = createAgentRuntime([]);
     runWithWorkAdmission.mockRejectedValueOnce(
@@ -361,13 +372,15 @@ describe("generateVoiceResponse", () => {
     expect(onEarlyText).toHaveBeenCalledWith("Accepted retry response.");
     expect(result).toEqual({ text: "Accepted retry response.", deliveredEarly: true });
   });
-
   it.each([
     ['```json\n{"spoken":"Fenced JSON works."}\n```', "Fenced JSON works."],
     ['prefix "spoken": "Hello\\nthere" tail', "Hello there"],
     ['prefix "spoken": "" tail', null],
-    ['prefix "spoken": "bad\\q" tail', 'prefix "spoken": "bad\\q" tail'],
+    ['{"spoken":"\\\\q \\z"}{"spoken":"T"}', "\\q z T"],
     ['{"spoken":""}', null],
+    ['{"spoken":"One."}{"spoken":"Two."}', "One. Two."],
+    ['{"spoken":"First.\n\nSecond."}{"spoken":"Third."}', "First. Second. Third."],
+    ['{"spoken":"A\\\nB"}{"spoken":"Tail."}', '{"spoken":"A\\ B"}{"spoken":"Tail."}'],
     [
       "The user responded with short text. I should keep the response concise.\n\nSounds good.",
       "Sounds good.",
@@ -376,11 +389,10 @@ describe("generateVoiceResponse", () => {
     "recovers spoken JSON while preserving plain-text fallback: %j",
     async (text, expected) => {
       const { result } = await runGenerateVoiceResponse([{ text }]);
-
       expect(result.text).toBe(expected);
+      expect(result.error).toBeUndefined();
     },
   );
-
   it("inherits the call agent model ahead of the global default", async () => {
     const { args } = await generated({
       coreConfig: {
@@ -532,7 +544,10 @@ describe("generateVoiceResponse", () => {
   it("uses the configured core main key for restored call aliases", async () => {
     const { args, sessionStore } = await generated({
       voiceConfig: voiceConfig({ agentId: "voice" }),
-      coreConfig: { session: { mainKey: "work" } },
+      coreConfig: {
+        agents: { defaults: { model: { primary: "openai/gpt-5.6-sol" } } },
+        session: { mainKey: "work" },
+      },
       agentId: "voice",
       sessionKey: "agent:voice:main",
       transcript: [],
@@ -540,6 +555,41 @@ describe("generateVoiceResponse", () => {
 
     expect(sessionStore["agent:voice:work"]?.sessionId).toBeTypeOf("string");
     expect(args.sessionKey).toBe("agent:voice:work");
+  });
+
+  it("stamps a required call's new session with its placer and required sandbox", async () => {
+    const sessionCreation = {
+      actor: { type: "human", source: "profile", id: "guest" },
+      sandbox: "required",
+    } as const;
+
+    const { sessionStore } = await generated({ sessionCreation });
+
+    expect(sessionStore[defaultSessionKey]).toMatchObject({
+      createdActor: sessionCreation.actor,
+      sandbox: "required",
+    });
+    expect((await generated()).sessionStore[defaultSessionKey]).not.toHaveProperty("sandbox");
+  });
+
+  it.each([
+    { session: "an existing session without the requirement", sessionKey: defaultSessionKey },
+    { session: "the shared global session", sessionKey: "global" },
+  ])("refuses a required call's turn in $session", async ({ sessionKey }) => {
+    const { runtime, runEmbeddedAgent, sessionStore } = createAgentRuntime([spoken("unsafe")]);
+    const bare = { sessionId: "existing-session", updatedAt: 100 };
+    sessionStore[defaultSessionKey] = { ...bare };
+
+    const { result } = await runGenerateVoiceResponse([], {
+      runtime,
+      sessionKey,
+      sessionCreation: { sandbox: "required" },
+    });
+
+    expect(result.text).toBeNull();
+    expect(result.error).toContain("requires a sandboxed session");
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    expect(sessionStore).toEqual({ [defaultSessionKey]: bare });
   });
 
   it("rejects an empty recorded owner before session work", async () => {

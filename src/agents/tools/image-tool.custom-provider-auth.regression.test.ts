@@ -4,7 +4,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import type { OpenClawConfig } from "../../config/config.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import { buildMediaUnderstandingRegistry } from "../../media-understanding/provider-registry.js";
-import type { MediaUnderstandingProvider } from "../../media-understanding/types.js";
+import type { MediaUnderstandingProvider } from "../../media-understanding/provider-types.js";
 import type { ImageDescriptionRequest } from "../../plugin-sdk/media-understanding.js";
 import { createAuthProfileStoreFixture } from "../auth-profiles/credential-fixtures.test-support.js";
 import { getApiKeyForModelCore, hasUsableCustomProviderApiKey } from "../model-auth.js";
@@ -135,7 +135,8 @@ describe("image custom provider auth regression", () => {
         authStorage: {} as never,
         modelRegistry: {} as never,
       }),
-      loadImageWebMediaRuntime: async () => mediaRuntimeMock,
+      loadWebMedia: mediaRuntimeMock.loadWebMedia,
+      optimizeImageBufferForWebMedia: mediaRuntimeMock.optimizeImageBufferForWebMedia,
     });
   });
 
@@ -288,7 +289,8 @@ describe("image tool provider loading", () => {
       },
       resolveRegisteredMediaUnderstandingProvider: resolveProvider,
       resolveImageCompressionPolicy: async () => ({ imageCount: 1 }),
-      loadImageWebMediaRuntime: async () => mediaRuntimeMock,
+      loadWebMedia: mediaRuntimeMock.loadWebMedia,
+      optimizeImageBufferForWebMedia: mediaRuntimeMock.optimizeImageBufferForWebMedia,
     });
   });
 
@@ -317,6 +319,7 @@ describe("image tool provider loading", () => {
     ]);
     expect(result.content).toEqual([
       { type: "text", text: "Image 1:\nimage\n\nImage 2:\nimage-two" },
+      { type: "text", text: "Image model: selected/vision" },
     ]);
     expect(genericDescribe).not.toHaveBeenCalled();
     expect(resolveProvider).not.toHaveBeenCalled();
@@ -329,7 +332,10 @@ describe("image tool provider loading", () => {
       providerId === "selected" ? primary : makeProvider(providerId),
     );
     const result = await executeImage({ fallbacks: ["fallback/vision", "unused/vision"] });
-    expect(result.content).toEqual([{ type: "text", text: "fallback" }]);
+    expect(result.content).toEqual([
+      { type: "text", text: "fallback" },
+      { type: "text", text: "Image model: fallback/vision" },
+    ]);
     expect(resolveProvider.mock.calls.map(([params]) => params.providerId)).toEqual([
       "selected",
       "fallback",
@@ -338,7 +344,10 @@ describe("image tool provider loading", () => {
 
   it("keeps config-backed generic image dispatch with an empty prepared family", async () => {
     const result = await executeImage({ configuredProvider: "selected", preparedProviders: [] });
-    expect(result.content).toEqual([{ type: "text", text: "generic image" }]);
+    expect(result.content).toEqual([
+      { type: "text", text: "generic image" },
+      { type: "text", text: "Image model: selected/vision" },
+    ]);
     expect(genericDescribe).toHaveBeenCalledWith(expect.objectContaining({ provider: "selected" }));
     expect(resolveProvider).not.toHaveBeenCalled();
   });

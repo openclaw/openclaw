@@ -1,33 +1,31 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { createMemo, For } from "solid-js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { registerSessionMenuEnglish } from "../../i18n/locales/en-session-menu.ts";
 import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-session-organization.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 
+registerSessionMenuEnglish();
 registerSessionOrganizationEnglish();
 
 type CategoryCellProps = {
   loading: boolean;
-  knownCategories: string[];
+  categoryOptions: string[];
   groupWriteDisabledReason?: string;
+  groupCreateDisabledReason?: string;
   onAssignCategory: (key: string, category: string | null) => void;
   onRequestNewCategory: (sessionKey?: string) => void;
 };
 
 export function CategoryCell(props: CategoryCellProps & { row: GatewaySessionRow }) {
   const current = createMemo(() => normalizeOptionalString(props.row.category) ?? "");
-  const options = createMemo(() =>
-    current() && !props.knownCategories.includes(current())
-      ? [...props.knownCategories, current()]
-      : props.knownCategories,
-  );
   return (
     <td>
       <select
         disabled={props.loading || Boolean(props.groupWriteDisabledReason)}
-        title={props.groupWriteDisabledReason ?? undefined}
+        title={props.groupWriteDisabledReason ?? (current() || undefined)}
         aria-label={t("sessionsView.moveToGroup")}
-        class="session-group-select"
+        class="settings-select session-group-select"
         onChange={(e) => {
           if (props.groupWriteDisabledReason) {
             return;
@@ -45,14 +43,20 @@ export function CategoryCell(props: CategoryCellProps & { row: GatewaySessionRow
         <option value="" selected={!current()}>
           {t("sessionsView.ungrouped")}
         </option>
-        <For each={options()}>
+        <For each={props.categoryOptions}>
           {(name) => (
-            <option value={name} selected={current() === name}>
+            <option value={name} title={name} selected={current() === name}>
               {name}
             </option>
           )}
         </For>
-        <option data-action="create">{t("sessionsView.newGroup")}</option>
+        <option
+          data-action="create"
+          disabled={Boolean(props.groupCreateDisabledReason)}
+          title={props.groupCreateDisabledReason}
+        >
+          {t("sessionsView.newGroup")}
+        </option>
       </select>
     </td>
   );

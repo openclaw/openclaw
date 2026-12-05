@@ -3,7 +3,6 @@
  *
  * Handles host paths, file URLs, temporary media paths, and workspace root assertions.
  */
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { URL } from "node:url";
@@ -12,12 +11,15 @@ import {
   assertNoWindowsNetworkPath,
   hasEncodedFileUrlSeparator,
   resolveAbsolutePathForRead,
-  resolvePathPrefixSync,
+  resolvePathPrefix,
+  resolveRootPath,
   safeFileURLToPath,
   type PathAliasPolicy,
 } from "@openclaw/fs-safe/advanced";
 import { isWindowsDrivePath } from "@openclaw/fs-safe/archive";
 import { isPassThroughRemoteMediaSource } from "@openclaw/media-core/media-source-url";
+import { respellUnderRoot } from "../infra/path-containment.js";
+import { canAccess } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { resolveConfigDir, shortenHomePath } from "../utils.js";
@@ -138,13 +140,13 @@ async function resolveRawPathViaExistingAncestor(rawPath: string): Promise<strin
   try {
     // Kernel traversal checks search permissions even inside symlink targets;
     // native realpath alone can erase a denied directory followed by '..'.
-    if (fs.existsSync(rawPath)) {
+    if (await canAccess(rawPath)) {
       return (await resolveAbsolutePathForRead(rawPath, { symlinks: "follow" })).canonicalPath;
     }
   } catch {
     // The prefix resolver owns missing paths and the original error contract.
   }
-  const { existingPath, unresolvedSegments } = resolvePathPrefixSync(rawPath);
+  const { existingPath, unresolvedSegments } = await resolvePathPrefix(rawPath);
   return path.resolve(existingPath, ...unresolvedSegments);
 }
 
@@ -155,7 +157,8 @@ export async function assertSandboxPath(params: {
   allowLinkedWorktrees?: boolean;
   allowFinalSymlinkForUnlink?: boolean;
   allowFinalHardlinkForUnlink?: boolean;
-}) {
+  directoryOnly?: boolean;
+}): Promise<ReturnType<typeof resolveSandboxPath> & { directoryExists?: boolean }> {
   const root = params.allowLinkedWorktrees
     ? await resolveHostRootAsync(params.root, resolveSandboxInputPath(params.filePath, params.cwd))
     : path.resolve(params.root);
@@ -213,15 +216,21 @@ export async function assertSandboxPath(params: {
   if (process.platform !== "win32") {
     paths.add(path.isAbsolute(rawPath) ? rawPath : `${resolutionCwd}${path.sep}${rawPath}`);
   }
+  let directoryExists: boolean | undefined;
   for (const absolutePath of paths) {
-    await assertNoPathAliasEscape({
-      absolutePath,
-      rootPath: root,
-      boundaryLabel: "sandbox root",
-      policy,
-    }).catch(rethrowHostPathAliasError);
+    const boundary = { absolutePath, rootPath: root, boundaryLabel: "sandbox root", policy };
+    if (params.directoryOnly) {
+      // The traversal already observes the type. Only file callers need a hardlink check.
+      const { kind } = await resolveRootPath(boundary).catch(rethrowHostPathAliasError);
+      if (kind !== "directory" && kind !== "missing") {
+        throw new Error(`Sandbox path is not a directory: ${params.filePath}`);
+      }
+      directoryExists ??= kind === "directory";
+    } else {
+      await assertNoPathAliasEscape(boundary).catch(rethrowHostPathAliasError);
+    }
   }
-  return resolved;
+  return directoryExists === undefined ? resolved : { ...resolved, directoryExists };
 }
 
 export function assertMediaNotDataUrl(media: string): void {
@@ -255,12 +264,19 @@ export function resolveManagedMediaRoot(candidate: string): string | undefined {
 export async function resolveAllowedManagedMediaPath(
   candidate: string,
 ): Promise<string | undefined> {
+  const managedMediaRoot = path.resolve(resolveConfigDir(), "media");
   const expanded = normalizeSandboxInputPath(candidate);
-  if (!resolveManagedMediaRoot(expanded)) {
+  if (!hostPathLooksAbsolute(expanded)) {
     return undefined;
   }
-  const resolved = path.resolve(expanded);
-  const managedMediaRoot = path.resolve(resolveConfigDir(), "media");
+  // Same owner spelling as the tmp root above, so an aliased config dir still matches.
+  const lexical = path.resolve(expanded);
+  const resolved = isPathInside(managedMediaRoot, lexical)
+    ? lexical
+    : ((await respellUnderRoot(managedMediaRoot, expanded)) ?? lexical);
+  if (!resolveManagedMediaRoot(resolved)) {
+    return undefined;
+  }
   await assertNoPathAliasEscape({
     absolutePath: resolved,
     rootPath: managedMediaRoot,
@@ -388,8 +404,15 @@ async function resolveAllowedTmpMediaPath(params: {
   if (!candidateIsAbsolute) {
     return undefined;
   }
-  const resolved = path.resolve(resolveSandboxInputPath(params.candidate, params.sandboxRoot));
   const openClawTmpDir = path.resolve(resolvePreferredOpenClawTmpDir());
+  const requested = resolveSandboxInputPath(params.candidate, params.sandboxRoot);
+  // Re-spell through the containment owner so /private/tmp and /tmp (or any aliased prefix)
+  // compare as one location; a lexically inside path keeps its spelling so the alias-escape
+  // walk below reports links that leave the root.
+  const lexical = path.resolve(requested);
+  const resolved = isPathInside(openClawTmpDir, lexical)
+    ? lexical
+    : ((await respellUnderRoot(openClawTmpDir, requested)) ?? lexical);
   if (!isPathInside(openClawTmpDir, resolved)) {
     return undefined;
   }

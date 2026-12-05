@@ -10,7 +10,6 @@ import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-to
 import type { CronStoredJob } from "../../cron/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getCronManagementAuthority } from "../cron-creator-authority-grant.js";
-import { assertActiveAgentRuntimeAuthority } from "./agent-runtime-authority.js";
 import {
   cronJobMatchesCallerScope,
   readCronCallerScope,
@@ -69,8 +68,7 @@ function resolveBindTarget(
   if (!cronJobMatchesCallerScope({ job, callerScope, defaultAgentId })) {
     return { refusal: BIND_WRONG_CONVERSATION };
   }
-  // The caller scope matches on the stamped owner; occurrences run as the job's effective
-  // agent and look the parent up in that agent's sessions, so both must be this agent.
+  // Binding creates a new parent link; matching the original owner alone is not enough.
   if (tryResolveCronJobEffectiveAgentId(job, defaultAgentId) !== callerScope.agentId) {
     return { refusal: BIND_OTHER_AGENT };
   }
@@ -88,11 +86,7 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
   async (options) => {
     const { params, respond, context, client, signal } = options;
     const { sessionMutationCommitGuard, hasCurrentClientAuthority } = options;
-    assertActiveAgentRuntimeAuthority(client, context);
     sessionMutationCommitGuard?.();
-    if (hasCurrentClientAuthority?.() === false) {
-      throw new Error("Automation caller authority is no longer active");
-    }
     const jobId = resolveCronJobId(params);
     if (!jobId) {
       respondMissingCronJobId(respond, "cron.bind");
@@ -127,14 +121,12 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
         client,
         callerScope,
         sessionMutationCommitGuard,
-        hasCurrentClientAuthority,
       });
       capture = await captureCronCreatorSession(
         job,
         callerScope,
-        { client, context, signal },
+        { client, context, signal, hasCurrentClientAuthority },
         cfg,
-        true,
       );
     } catch (err) {
       respondInvalidCronParams(respond, "cron.bind", formatErrorMessage(err));
@@ -175,7 +167,6 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
       sessionMutationCommitGuard: () => {
         sessionMutationCommitGuard?.();
         creator.assertCurrent();
-        capture.assertOperatorSourceCurrent?.();
       },
       hasCurrentClientAuthority,
     });
@@ -219,6 +210,8 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
       }
       respondInvalidCronParams(respond, "cron.bind", formatErrorMessage(err));
       return;
+    } finally {
+      capture.disposeOperatorSource?.();
     }
     context.logGateway.info("cron: job bound to parent conversation", { jobId });
     respond(

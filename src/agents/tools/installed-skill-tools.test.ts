@@ -6,6 +6,14 @@ import {
   markAgentToolExecutionUnavailable,
 } from "../agent-tool-availability.js";
 import type { InstalledSkill } from "../installed-skill-catalog.js";
+import { fakeTool } from "../test-helpers/fake-tool.js";
+import { resolveLiveToolResultMaxChars } from "../tool-result-limits.js";
+import {
+  createToolSearchCatalogRef,
+  createToolSearchTools,
+  registerHeadlessToolSearchCatalog,
+  TOOL_CALL_RAW_TOOL_NAME,
+} from "../tool-search.js";
 import { createInstalledSkillTools } from "./installed-skill-tools.js";
 
 const guideMetadata = {
@@ -206,3 +214,47 @@ it("bounds concurrent cold searches and retains metadata outside the body budget
   expect(peak).toBeLessThanOrEqual(4);
   expect(reader).toHaveBeenCalledTimes(1_024);
 });
+
+it.each([true, false])(
+  "pages oversized instructions to the model budget, read=%s",
+  async (withRead) => {
+    const lines = Array.from({ length: 6000 }, (_, index) => `step ${index}: "quoted" detail`);
+    const content = [...lines, "FINAL CANARY"].join("\n");
+    const source = { filePath: guideMetadata.location, readContent: content };
+    const tools = createInstalledSkillTools([skill({ source })], {
+      modelContextWindowTokens: 128_000,
+    });
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({
+      catalogRef,
+      tools: withRead ? [...tools, fakeTool("read", "Read files")] : tools,
+    });
+    const dispatch = expectDefined(
+      createToolSearchTools({ catalogRef, modelContextWindowTokens: 128_000 }).find(
+        (t) => t.name === TOOL_CALL_RAW_TOOL_NAME,
+      ),
+      "dispatch",
+    );
+    const result = await dispatch.execute("oversized", {
+      id: "skills_read",
+      args: { name: "guide" },
+    });
+    const block = result.content[0];
+    if (block?.type !== "text") {
+      throw new Error("Expected the dispatched skill text");
+    }
+    const { text } = block;
+    const shown = Number(/showing lines 1-(\d+) of 6001/u.exec(text)?.[1]);
+    const next = withRead
+      ? `read({"path":"/skills/guide/SKILL.md","offset":${shown + 1}})`
+      : `read the rest of /skills/guide/SKILL.md from line ${shown + 1}`;
+    expect(shown).toBeGreaterThan(100);
+    expect(text).toContain(`\n${lines[shown - 1]}\n\n[Skill instructions incomplete:`);
+    expect(text).toContain(next);
+    expect(text).not.toContain("FINAL CANARY");
+    expect(block.text.length).toBeLessThanOrEqual(
+      resolveLiveToolResultMaxChars({ contextWindowTokens: 128_000 }),
+    );
+    expect(result.details).toMatchObject({ result: { details: { content } } });
+  },
+);

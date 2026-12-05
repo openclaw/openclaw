@@ -132,6 +132,9 @@ suite.define(() => {
             );
             await page.goto(suite.server.baseUrl + "new");
             const effort = page.locator('[data-chat-thinking-select="true"]');
+            const modelLabel = page.locator(
+              '[data-chat-model-select="true"] .chat-controls__inline-select-label',
+            );
             await expect
               .poll(() => effort.getAttribute("data-chat-thinking-value"))
               .toBe(configuredDefaults ? "" : "low");
@@ -141,8 +144,8 @@ suite.define(() => {
                 .toContain("high");
             }
             await expect
-              .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
-              .toContain(configuredDefaults ? "GPT-4.1" : "GPT-4.1 mini");
+              .poll(() => modelLabel.textContent())
+              .toBe(configuredDefaults ? "GPT-4.1" : "4.1 mini");
             if (source === "browser" && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
               await page.screenshot({
                 path: path.join(suite.artifactDir, configuredDefaults ? "after.png" : "before.png"),
@@ -367,9 +370,7 @@ suite.define(() => {
               await expect
                 .poll(() => page.locator(".new-session-page__message").inputValue())
                 .toBe("Resume this draft");
-              await expect
-                .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
-                .toContain("GPT-4.1 mini");
+              await expect.poll(() => modelLabel.textContent()).toBe("4.1 mini");
             }
             await page
               .locator(".new-session-page__message")
@@ -412,6 +413,7 @@ suite.define(() => {
               await page.keyboard.press("ControlOrMeta+K");
               const palette = page.locator("openclaw-command-palette");
               const prompt = palette.locator(".cmd-palette__input");
+              await prompt.press("Tab");
               await prompt.fill("Start another task\nUsing configured defaults");
               const start = palette.getByRole("button", {
                 name: "Start new session in background",

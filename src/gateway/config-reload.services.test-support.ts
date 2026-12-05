@@ -1,13 +1,13 @@
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/config.js";
+import { hashRuntimeConfigValue } from "../config/runtime-snapshot.js";
 import {
   attachRuntimeConfigWriteApplication,
   createRuntimeConfigWriteApplication,
 } from "../config/runtime-write-application.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import * as sqliteRuntime from "../plugin-sdk/sqlite-runtime.js";
-import { PluginHostCleanupTimeoutError } from "../plugins/host-hook-cleanup-timeout.js";
 import { getPluginRuntimeGeneration, PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
@@ -42,7 +42,7 @@ import {
   makeWrite,
   makeZeroDebounceHookWrite,
 } from "./config-reload.test-support.js";
-import { PluginAdmittedWorkTimeoutError } from "./server-plugin-reload-cleanup.js";
+import { PluginAdmittedWorkDeferredError } from "./server-plugin-reload-cleanup.js";
 
 const loadedPlugins = await Promise.all(
   ["browser", "workboard", "file-transfer"].map(async (pluginId) => {
@@ -288,7 +288,7 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         expect(harness.onRestart).not.toHaveBeenCalled();
       });
 
-      it("defers a saved replacement until work and cleanup settle after its bounded receipt fails", async () => {
+      it("applies a later Talk edit while plugin work and cleanup keep the replacement deferred", async () => {
         const initialConfig: OpenClawConfig = {
           ...codexConfig("read-only"),
           agents: { entries: { main: {} } },
@@ -309,16 +309,14 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         let cleanupCall: Promise<void> | undefined;
         const harness = createReloaderHarness(async () => snapshotOf(config, configHash), {
           initialConfig,
-          // Stands in for the reload owner's 60s pre-stop drain expiring on the held work.
+          // Stands in for the reload owner deferring a replacement while work is retained.
           onHotReload: async (plan) => {
             if (plan.reloadPlugins && instance.retainedWorkCount > 0) {
               throw drainFailure(
                 "failed-automatic-drain",
-                new PluginAdmittedWorkTimeoutError(
-                  new Set(["codex"]),
+                new PluginAdmittedWorkDeferredError(
+                  "plugin codex has retained work; the previous plugin generation stays active",
                   [instance],
-                  new PluginHostCleanupTimeoutError("plugin codex admitted work"),
-                  60_000,
                 ),
               );
             }
@@ -337,7 +335,13 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           );
           await flushReload(harness.reloader);
           // Release a waiting writer so its own admitted plugin work can finish.
-          await expect(application.result).resolves.toBe("failed");
+          await expect(application.result).resolves.toMatchObject({
+            status: "deferred",
+            reason: expect.stringContaining("previous plugin generation stays active"),
+            appliesWhen: expect.stringContaining("After the retained plugin work finishes"),
+          });
+          await flushWatcherChange(harness);
+          expect(harness.onHotReload).toHaveBeenCalledTimes(1);
           config = { ...config, agents: { entries: { main: { skills: [] } } } };
           configHash = "pending-plugin-and-skills-config";
           await flushWatcherChange(harness);
@@ -350,6 +354,29 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
             harness.onConfigRevisionApplied,
           );
 
+          const pending = config;
+          const talk = { transcription: { provider: "parakeet-local" } };
+          config = { ...pending, talk };
+          configHash = "pending-plugin-and-talk-config";
+          await flushWatcherChange(harness);
+          const talkWrite = createRuntimeConfigWriteApplication();
+          talkWrite.recordConfigChange(pending, config);
+          harness.emitWrite(
+            attachRuntimeConfigWriteApplication(
+              { ...makeWrite(config, configHash), runtimeRefresh: { includeAuthStoreRefs: false } },
+              talkWrite,
+            ),
+          );
+          await flushReload(harness.reloader);
+          await expect(talkWrite.result).resolves.toBe("applied");
+          const partial = { ...initialConfig, talk };
+          expect(harness.onNoopConfigCommit.mock.lastCall?.[1]).toEqual(partial);
+          expect(harness.onConfigRevisionApplied.mock.lastCall?.[0]).toBe(
+            hashRuntimeConfigValue(partial),
+          );
+          expect(harness.onConfigAccepted).not.toHaveBeenCalled();
+          expect(harness.onHotReload).toHaveBeenCalledTimes(2);
+
           // The pre-stop drain also joins cleanup calls, so the retry waits for them too.
           cleanupCall = instance.runCleanup(() => cleanup.promise);
           releaseWork();
@@ -360,7 +387,13 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           await cleanupCall;
           await flushReload(harness.reloader);
           expectApplied(harness, 3, config);
+          expect(harness.onConfigRevisionApplied.mock.lastCall?.[0]).toBe(
+            hashRuntimeConfigValue(config),
+          );
           expect(harness.onHotReload.mock.lastCall?.[0].reloadPlugins).toBe(true);
+          expect(harness.onHotReload.mock.lastCall?.[0].changedPaths).not.toContain(
+            "talk.transcription",
+          );
           expect(harness.log.error).not.toHaveBeenCalled();
           expect(harness.log.info).toHaveBeenCalledWith(
             expect.stringContaining("config reload deferred:"),

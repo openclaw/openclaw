@@ -19,7 +19,10 @@ import { resolveRuntimeServiceBuildId } from "../version.js";
 import { configuredDefaultRepository } from "./configured-default-repository.js";
 import type { NodeDesktopStreamBroker } from "./desktop/node-stream-broker.js";
 import type { DesktopSessionRegistry } from "./desktop/session-registry.js";
-import type { NodeWorkerSupervisorTransport } from "./node-registry-private.js";
+import {
+  waitForNodeWorkerSupervisor,
+  type NodeWorkerSupervisorTransport,
+} from "./node-registry-private.js";
 import type { GatewayContextResolver, GatewayRequestContext } from "./server-methods/types.js";
 import { createWorkerRuntimeInstallProgressPublisher } from "./server-worker-runtime-install-progress.js";
 import { retryGatewayWorkerStartupRecovery } from "./server-worker-startup-recovery.js";
@@ -32,6 +35,7 @@ import {
   DEVICE_WORKER_PROVIDER_ID,
 } from "./worker-environments/device-provider.js";
 import type { WorkerLiveEventReceiver } from "./worker-environments/live-events.js";
+import type { NodeBootstrapTarget } from "./worker-environments/node-bootstrap-artifact-contract.js";
 import type { createNodeBootstrapArtifactProvider } from "./worker-environments/node-bootstrap-artifact.js";
 import { createWorkerNodeEnrollmentManager } from "./worker-environments/node-enrollment.js";
 import { nodeWorkerGatewayNamespace as resolveNodeWorkerGatewayNamespace } from "./worker-environments/node-worker-gateway-namespace.js";
@@ -49,6 +53,11 @@ import {
   writePreparedPoolPresenceDemand,
 } from "./worker-environments/prepared-pool-presence-worker.js";
 import type { WorkerPlacementDispatchContract } from "./worker-environments/service-contract.js";
+import {
+  readWorkerProfileSelection,
+  requireInstall,
+  requireWorkerProfile,
+} from "./worker-environments/service-validation.js";
 import type { WorkerEnvironmentService } from "./worker-environments/service.js";
 import type { WorkerEnvironmentServiceOptions } from "./worker-environments/service.types.js";
 import { listRetainedWorkerBundleHashes } from "./worker-environments/worker-bundle-retention.js";
@@ -96,7 +105,7 @@ export async function loadGatewayWorkerEnvironmentStartupState() {
     ]);
   const store = await createWorkerEnvironmentStore();
   const placementStore = createWorkerSessionPlacementStore();
-  const records = store.list();
+  const records = store.listForDisplay().environments;
   const durableProviderIds = uniqueStrings(
     records.flatMap((record) =>
       record.state === "destroyed" || record.state === "failed" || record.state === "orphaned"
@@ -181,7 +190,11 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     warn: (message) => workerEnvironmentLog.warn(message),
   });
   // A crashed gateway can leak local turn claims; drop them before workers re-admit turns.
-  await params.startup.placementStore.clearLocalTurnClaimsAfterRestartAsync();
+  await retryGatewayWorkerStartupRecovery({
+    operation: "workerPlacements.clearLocalTurnClaims",
+    run: () => params.startup.placementStore.clearLocalTurnClaimsAfterRestartAsync(),
+    warn: (message) => workerEnvironmentLog.warn(message),
+  });
   const placementGate = createWorkerSessionPlacementGate(params.startup.placementStore, {
     // Claims loaded before this Gateway acquired the state lock remain usable only by
     // workspace recovery. Worker authority is minted from claims created in this lifecycle.
@@ -249,7 +262,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
   const nodeWorkerBundleTransfer = createNodeWorkerBundleTransferService();
   const nodeBootstrapTransfer = createWorkerBootstrapArtifactTransferService();
   const bootstrapProducers = new Map<
-    WorkerExecutionMode,
+    `${WorkerExecutionMode}:${"bundle" | "npm"}`,
     {
       registry: ReturnType<typeof params.getPluginRegistry>;
       metadata: ReturnType<typeof getGatewayPluginMetadataSnapshot>;
@@ -311,11 +324,17 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     }
     return artifact;
   };
-  const prepareNodeArtifact = async (profileSnapshot: WorkerProfile, signal?: AbortSignal) => {
+  const prepareNodeArtifact = async (
+    profileSnapshot: WorkerProfile,
+    signal?: AbortSignal,
+    target?: NodeBootstrapTarget,
+  ) => {
     const mode = profileSnapshot.executionMode === "remote-exec" ? "remote-exec" : "worker-turn";
+    const install = requireInstall({ profileSnapshot });
+    const artifactKey = `${mode}:${install}` as const;
     let registry = params.getPluginRegistry();
     let metadata = getGatewayPluginMetadataSnapshot();
-    let generation = bootstrapProducers.get(mode);
+    let generation = bootstrapProducers.get(artifactKey);
     if (!generation || generation.registry !== registry || generation.metadata !== metadata) {
       const [{ createNodeBootstrapArtifactProvider }, { resolveNodeBootstrapPlugins }] =
         await Promise.all([
@@ -325,7 +344,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
       signal?.throwIfAborted();
       registry = params.getPluginRegistry();
       metadata = getGatewayPluginMetadataSnapshot();
-      generation = bootstrapProducers.get(mode);
+      generation = bootstrapProducers.get(artifactKey);
       if (!generation || generation.registry !== registry || generation.metadata !== metadata) {
         const packageRoot = resolveOpenClawPackageRootSync({
           moduleUrl: import.meta.url,
@@ -341,6 +360,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
         const producer = createNodeBootstrapArtifactProvider({
           packageRoot,
           runningBuildId,
+          install,
           plugins: resolveNodeBootstrapPlugins({
             registry,
             metadata,
@@ -352,10 +372,25 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
           retireBootstrapProducer(generation.producer);
         }
         generation = { registry, metadata, producer };
-        bootstrapProducers.set(mode, generation);
+        bootstrapProducers.set(artifactKey, generation);
       }
     }
-    return generation.producer.prepare(signal);
+    const artifact = await generation.producer.prepare(signal);
+    signal?.throwIfAborted();
+    if (
+      install === "bundle" &&
+      target &&
+      !artifact.platforms?.some(
+        ({ platform, arch }) =>
+          platform === target.platform && (target.arch === undefined || arch === target.arch),
+      )
+    ) {
+      const label = target.arch ? `${target.platform}/${target.arch}` : target.platform;
+      throw new Error(
+        `Cloud worker runtime has no prepared dependencies for ${label}; prepare the matching runtime on the Gateway before provisioning`,
+      );
+    }
+    return artifact;
   };
   const nodeWorkerBundleRetention: NodeWorkerBundleRetention = {
     isEnvironmentOwnedNode,
@@ -378,7 +413,16 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     getLocalTlsFingerprint: () => params.resolveGatewayContext()?.gatewayTlsFingerprint,
     resolveAvailability: deviceRuntime.resolveAvailability,
     transfer: nodeBootstrapTransfer,
-    prepareArtifact: async (record, signal) => prepareNodeArtifact(record.profileSnapshot, signal),
+    prepareArtifact: async (record, signal) => {
+      const provider = resolveWorkerProvider(params.getPluginRegistry(), record.providerId);
+      const { machineClass, os } = readWorkerProfileSelection(record.profileSnapshot);
+      const target = provider?.resolveNodeRuntimeTarget?.(
+        requireWorkerProfile(record.profileSnapshot.settings),
+        machineClass,
+        os,
+      );
+      return prepareNodeArtifact(record.profileSnapshot, signal, target);
+    },
   });
   let createGatewayTools: NonNullable<
     WorkerEnvironmentServiceOptions["createGatewayTools"]
@@ -410,6 +454,13 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
   });
   const workerEnvironmentService = createWorkerEnvironmentService({
     resolveGatewayContext: params.resolveGatewayContext,
+    waitForRetainedNode: async (nodeId, options) => {
+      const context = params.resolveGatewayContext();
+      if (!context) {
+        throw new Error("Worker node registry is unavailable");
+      }
+      await waitForNodeWorkerSupervisor(context.nodeRegistry, nodeId, options);
+    },
     scheduler: params.scheduler,
     projectNamespace: nodeWorkerGatewayNamespace,
     prepareComputer: computers.prepare,
@@ -461,11 +512,11 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     prepareInstallation,
     ensureNodeWorkerBundle: nodeWorkerBundleInstaller,
     prepareNodeBootstrap: nodeEnrollment.prepare,
-    prepareNodeArtifacts: async (profileSnapshot, signal) => {
+    prepareNodeArtifacts: async (profileSnapshot, signal, target) => {
       // Cancellation releases the caller; the producers retain their shared work.
       const [bootstrapResult, bundleResult] = await racePromiseWithAbortSignal(
         Promise.allSettled([
-          prepareNodeArtifact(profileSnapshot, signal),
+          prepareNodeArtifact(profileSnapshot, signal, target),
           prepareInstallation("bundle", signal),
         ]),
         signal,

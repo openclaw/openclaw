@@ -31,6 +31,7 @@ type ApplicationConfig = {
   automaticallyFetchFavicons: boolean;
   communityInvite: boolean;
   chatBubblesEnabled?: boolean;
+  openclawIdEnabled?: boolean;
   composerPredictionsEnabled?: boolean;
   /** Null until the serving Gateway publishes its bootstrap policy. */
   newSessionModelDefaults?: "last-used" | "configured" | null;
@@ -73,6 +74,7 @@ const DEFAULT_APPLICATION_CONFIG: ApplicationConfig = {
   automaticallyFetchFavicons: false,
   communityInvite: false,
   chatBubblesEnabled: false,
+  openclawIdEnabled: false,
   composerPredictionsEnabled: false,
   newSessionModelDefaults: null,
   terminalEnabled: readDocumentTerminalEnabled() ?? false,
@@ -88,12 +90,12 @@ function loadControlUiPresentation(
   seamColor: string | undefined,
   isCurrent: () => boolean,
 ) {
-  const root = document.documentElement;
+  // Every theme sets a focus ring. Only an operator accent change needs new favicon colors.
+  const seamChanged = applyControlUiOperatorSeamColor(seamColor);
   if (
+    seamChanged ||
     environment ||
-    seamColor ||
-    root.hasAttribute(CONTROL_UI_ENVIRONMENT_ATTRIBUTE) ||
-    root.style.getPropertyValue("--ring")
+    document.documentElement.hasAttribute(CONTROL_UI_ENVIRONMENT_ATTRIBUTE)
   ) {
     void import("./control-ui-environment-presentation.runtime.ts").then(
       ({ applyControlUiPresentation }) => {
@@ -128,6 +130,7 @@ function normalizeApplicationConfig(parsed: ControlUiBootstrapConfig): Applicati
     automaticallyFetchFavicons: Boolean(parsed.automaticallyFetchFavicons),
     communityInvite: parsed.communityInvite === true,
     chatBubblesEnabled: parsed.chatBubblesEnabled === true,
+    openclawIdEnabled: parsed.openclawIdEnabled === true,
     composerPredictionsEnabled: parsed.composerPredictionsEnabled === true,
     newSessionModelDefaults: parsed.newSessionModelDefaults ?? "last-used",
     terminalEnabled: Boolean(parsed.terminalEnabled),
@@ -226,7 +229,6 @@ export function createApplicationConfigCapability(params: {
       seamColor = parsed.seamColor;
     }
   }
-  applyControlUiOperatorSeamColor(seamColor);
   loadControlUiPresentation(current.environment, seamColor, () => publishedVersion === 0);
   // Navigation credentials need not match a bearer selected by the app.
   let authCandidates: string[] = [];

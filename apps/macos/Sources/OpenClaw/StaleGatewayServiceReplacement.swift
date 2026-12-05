@@ -1,0 +1,153 @@
+import Foundation
+
+/// An in-place app update leaves the previous build's app-managed Gateway running. This build
+/// publishes its seeded runtime as the release launcher's pending release and restarts the
+/// service once. The launcher owns the trial: the new build migrates state at boot, and a failed
+/// trial restores the previous release with its pre-migration databases. Credentials are
+/// prepared only after the trial settles, so they never migrate state an older Gateway serves.
+@MainActor
+struct StaleGatewayServiceReplacement {
+    /// Every handoff failure, so startup reports it instead of credential recovery steps.
+    struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? {
+            self.message
+        }
+    }
+
+    let publish: () async throws -> Void
+    let restart: () async -> String?
+    /// Receives the restart error, which decides only if the launcher never starts the trial:
+    /// the restart's own health wait is shorter than a long migration.
+    let settle: (String?) async throws -> Void
+
+    func run() async throws {
+        do {
+            try await self.publish()
+            try await self.settle(self.restart())
+        } catch let error as Failure {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw Failure(message: error.localizedDescription)
+        }
+    }
+
+    /// Replacing the service moves the Gateway to this build's version, so it follows the same
+    /// update policy as setup and post-update repair: extended-stable and channel install
+    /// policies keep the operator's Gateway.
+    nonisolated static func admits(
+        connectionMode: AppState.ConnectionMode,
+        hostsLocalGateway: Bool,
+        isPaused: Bool,
+        launchAgentUsesManagedCLI: Bool,
+        gatewayUpdateChannel: String?,
+        installPolicy: String?,
+        launchAgentWriteDisabled: Bool) -> Bool
+    {
+        GatewayAutostartPolicy.shouldStartGateway(
+            mode: connectionMode,
+            paused: isPaused,
+            hostsLocalGateway: hostsLocalGateway) && CLIInstallPrompter.managedRepairGatesOpen(
+            launchAgentUsesManagedCLI: launchAgentUsesManagedCLI,
+            gatewayUpdateChannel: gatewayUpdateChannel,
+            installPolicy: installPolicy,
+            launchAgentWriteDisabled: launchAgentWriteDisabled)
+    }
+
+    static func detect(
+        previous: GatewayLaunchAgentManager.InstalledServiceCLI?,
+        bundle: Bundle = .main,
+        profile: AppProfile = .current) async -> Self?
+    {
+        let app = AppStateStore.shared
+        let hostsLocalGateway = app.hostsLocalGatewayWithRemotePrimary
+        let runtimes = profile.stateDirectoryURL().appendingPathComponent("runtime", isDirectory: true)
+        guard let buildID = bundle.infoDictionary?["OpenClawRuntimeBuildID"] as? String,
+              let previous
+        else { return nil }
+        let appManaged = previous.usesAppManagedCLI
+        guard Self.admits(
+            connectionMode: app.connectionMode,
+            hostsLocalGateway: hostsLocalGateway,
+            isPaused: app.isPaused,
+            launchAgentUsesManagedCLI: appManaged,
+            gatewayUpdateChannel: OpenClawConfigFile.gatewayUpdateChannel(),
+            installPolicy: CLIInstallPolicy.storedPolicy(),
+            launchAgentWriteDisabled: GatewayLaunchAgentManager.isLaunchAgentWriteDisabled()),
+            GatewayLaunchAgentManager.bundledRuntimeReplacementError(
+                appManaged: appManaged,
+                installedRuntimePath: previous.prefix.first,
+                stateDirectory: profile.stateDirectoryURL()) == nil,
+            // Ordinary launches stop here; only a stale service seeds this build early.
+            !previous.matchesBundledRuntime(BundledRuntime(root: runtimes.appendingPathComponent(buildID))),
+            let runtime = try? await BundledRuntime.seed(bundle: bundle, profile: profile)
+        else { return nil }
+        return Self.replacing(previous, with: runtime, profile: profile)
+    }
+
+    /// Service custody is checked once, before this build changes the service definition.
+    static func replacing(
+        _ previous: GatewayLaunchAgentManager.InstalledServiceCLI,
+        with runtime: BundledRuntime,
+        profile: AppProfile = .current) -> Self?
+    {
+        guard previous.serviceAuthority != nil else { return nil }
+        let releases = profile.stateDirectoryURL().appendingPathComponent("git-install/releases")
+        return Self(
+            publish: {
+                if let error = GatewayLaunchAgentManager.serviceUpdateAuthorityError(for: previous) {
+                    throw GatewayHostingError(message: error)
+                }
+                try await runtime.publishServiceBun()
+                // The same environment as the app's service commands: publication stages launchd.
+                let result = await ShellExecutor.runDetailed(
+                    command: profile.localCLICommand(
+                        prefix: runtime.cliCommand,
+                        arguments: ["update", "publish-app", "--service-runtime", runtime.serviceBun.path, "--json"]),
+                    cwd: runtime.packageRoot.path,
+                    env: GatewayLaunchAgentManager.daemonEnvironment(runtime: runtime, profile: profile),
+                    timeout: CLIInstaller.managedUpdateTimeout)
+                guard result.success, !result.timedOut, result.exitCode == 0 else {
+                    let detail = [result.preflightError, result.stderr, result.errorMessage]
+                        .compactMap { $0?.nonEmpty }.first ?? "The updated Gateway could not be published."
+                    throw GatewayHostingError(message: String(detail.suffix(4000)))
+                }
+            },
+            // The CLI reloads the staged launchd definition; a bare kickstart reuses the loaded one.
+            restart: { await GatewayLaunchAgentManager.runDaemonCommand(["restart"], runtime: runtime) },
+            settle: { try await Self.awaitTrial(releases: releases, restartError: $0) })
+    }
+
+    /// The launcher records the trial outcome; reading it never opens state.
+    nonisolated static func awaitTrial(
+        releases: URL,
+        restartError: String? = nil,
+        deadline: Date = Date().addingTimeInterval(21 * 60),
+        startGrace: TimeInterval = 15,
+        poll: Duration = .seconds(2)) async throws
+    {
+        let started = Date()
+        struct Trial: Decodable {
+            struct Outcome: Decodable { let reason: String? }
+            let phase: String
+            let outcome: Outcome?
+        }
+        while Date() < deadline {
+            try Task.checkCancellation()
+            let trial = try? JSONDecoder().decode(
+                Trial.self, from: Data(contentsOf: releases.appendingPathComponent(".trial")))
+            switch trial?.phase {
+            case "committed": return
+            case "rolled-back":
+                throw Failure(message: "The updated Gateway did not start (\(trial?.outcome?.reason ?? "unknown")). " +
+                    "The previous Gateway is running again with its data. Quit and reopen OpenClaw to retry.")
+            case "pending" where restartError != nil && Date().timeIntervalSince(started) > startGrace:
+                throw Failure(message: restartError ?? "")
+            default: try await Task.sleep(for: poll)
+            }
+        }
+        throw Failure(message: "The updated Gateway did not report a result in time. Reopen OpenClaw to check again.")
+    }
+}

@@ -6,7 +6,6 @@ import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { resolveCommandAuthorization, resolveCommandAuthorizationAsync } from "./command-auth.js";
 import {
-  hasCommandSyntax,
   hasControlCommand,
   hasInlineCommandTokens,
   shouldComputeCommandAuthorized,
@@ -148,15 +147,10 @@ describe("resolveCommandAuthorization", () => {
     expect(resolveLegacy).not.toHaveBeenCalled();
   });
 
-  it.each([
-    {
-      name: "uses explicit owner allowlist when allowFrom is wildcard",
-      channelConfig: { allowFrom: ["*"] },
-    },
-  ])("$name", ({ channelConfig }) => {
+  it("uses explicit owner allowlist when allowFrom is wildcard", () => {
     const cfg = {
       commands: { ownerAllowFrom: ["whatsapp:+15551234567"] },
-      channels: { whatsapp: channelConfig },
+      channels: { whatsapp: { allowFrom: ["*"] } },
     } as OpenClawConfig;
     const resolveSender = (senderId: string) =>
       authorize(
@@ -663,7 +657,6 @@ describe("control command parsing", () => {
     "![nested [diagram]][figure]",
     "@bot ![diagram](https://example.com/diagram.png)",
   ])("keeps Markdown images out of command classification: %s", (body) => {
-    expect(hasCommandSyntax(body)).toBe(false);
     expect(shouldComputeCommandAuthorized(body)).toBe(false);
     expect(hasControlCommand(body)).toBe(false);
   });

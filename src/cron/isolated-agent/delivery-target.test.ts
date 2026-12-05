@@ -13,6 +13,8 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../p
 import { createOutboundTestPlugin } from "../../test-utils/channel-plugins.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import { makeCronJob } from "../delivery.test-helpers.js";
+import { resolveCronFailureAlertSessionRoute } from "../service/notification-intents.js";
 
 const { extractDeliveryInfoMock, sessionEntries } = vi.hoisted(() => ({
   extractDeliveryInfoMock: vi.fn(),
@@ -171,7 +173,39 @@ function setLastSessionEntry(context: DeliveryContext) {
 
 describe("resolveDeliveryTarget", () => {
   it.each([
-    // Regression #91613: the shared main bucket can belong to another conversation.
+    [undefined, 0, true, 0, 2],
+    ["room:default", undefined, true, undefined, 1],
+    ["room:default", 0, false, undefined, 1],
+    ["room:default", 0, true, 0, 3],
+    ["room:other", 0, true, undefined, 2],
+  ] as const)(
+    "resolves historical routes only for explicit thread inheritance (%s, %s, %s)",
+    async (to, threadId, inheritSessionThread, expectedThread, routeCalls) => {
+      const resolveRoute = vi.fn(forumMessagingForTest.resolveOutboundSessionRoute!);
+      setPlugins(
+        plugin("forum", {
+          messaging: { ...forumMessagingForTest, resolveOutboundSessionRoute: resolveRoute },
+        }),
+      );
+      const sessionKey = `agent:${AGENT_ID}:source`;
+      setSessionEntry(sessionKey, { channel: "forum", to: "room:default", threadId });
+      const result = await resolveTarget({ channel: "forum", to, sessionKey }, makeCfg(), {
+        dryRun: true,
+        inheritSessionThread,
+      });
+      expect(result).toMatchObject({
+        ok: true,
+        to: to ?? "room:default",
+        threadId: expectedThread,
+        sessionRoute: { to: to ?? "room:default" },
+      });
+      expect(result.ok && result.sessionRoute?.threadId).toBe(expectedThread);
+      expect(resolveRoute).toHaveBeenCalledTimes(routeCalls);
+    },
+  );
+
+  it.each([
+    // The shared main bucket can belong to another conversation.
     ["shared recipient", undefined, "alpha", "wrong room"],
     ["missing target", undefined, "alpha", "requires target"],
     ["empty recipient", "telegram:", "telegram", "Target is required"],
@@ -198,20 +232,159 @@ describe("resolveDeliveryTarget", () => {
     expect(result).toMatchObject({ ok: true, channel: "alpha", to: "room-allowed" });
   });
 
-  it("falls back to the session for a whitespace-only account", async () => {
-    setLastSessionEntry({
-      channel: "forum",
-      to: "room:other-conversation",
-      accountId: "session-account",
-    });
-
-    const cfg = makeCfg({
-      bindings: [{ agentId: AGENT_ID, match: { channel: "forum", accountId: "account-b" } }],
-    });
-    const result = await resolveTarget({ channel: "forum", to: "room:ops", accountId: "   " }, cfg);
-
-    expect(result).toMatchObject({ ok: true, accountId: "session-account", to: "room:ops" });
+  it("retains native allowFrom recovery for current alerts without a captured source", async () => {
+    const sessionKey = `agent:${AGENT_ID}:conversation`;
+    setSessionEntry(sessionKey, { channel: "alpha", to: "room-denied" });
+    const alert = { channel: "last" } as const;
+    const job = makeCronJob({ agentId: AGENT_ID, sessionTarget: "current", sessionKey });
+    const session = resolveCronFailureAlertSessionRoute(job, AGENT_ID, alert);
+    const cfg = makeCfg({ channels: { alpha: { allowFrom: ["room-allowed"] } } });
+    expect(
+      await resolveTarget(
+        { ...alert, sessionKey: session.sessionKey, sessionTarget: "current" },
+        cfg,
+        { boundConversationKey: session.conversationKey },
+      ),
+    ).toMatchObject({ ok: true, to: "room-allowed" });
   });
+
+  it.each(["reject", "replace"] as const)(
+    "keeps a bound alert owed when its channel tries to %s the remembered recipient",
+    async (policy) => {
+      if (policy === "replace") {
+        const channel = plugin("alpha");
+        setPlugins({
+          ...channel,
+          config: { ...channel.config, resolveAllowFrom: () => ["room-allowed"] },
+          outbound: {
+            ...createStubOutbound("Alpha"),
+            resolveTarget: ({ to, mode }) =>
+              to
+                ? { ok: true, to: mode === "implicit" ? "room-allowed" : to.trim() }
+                : { ok: false, error: new Error("missing test target") },
+          },
+        });
+      }
+      const sessionKey = `agent:${AGENT_ID}:conversation`;
+      setSessionEntry(sessionKey, { channel: "alpha", to: "room-denied" });
+      const cfg = makeCfg({ channels: { alpha: { allowFrom: ["room-allowed"] } } });
+      expect(
+        await resolveTarget({ channel: "last", sessionKey }, cfg, {
+          boundConversationKey: sessionKey,
+        }),
+      ).toMatchObject({
+        ok: false,
+        channel: "alpha",
+      });
+    },
+  );
+
+  it("never selects even one otherwise usable channel for a bound alert", async () => {
+    vi.mocked(resolveMessageChannelSelection).mockClear();
+    const sessionKey = `agent:${AGENT_ID}:conversation`;
+    const resolved = await resolveTarget({ channel: "last", sessionKey }, makeCfg(), {
+      boundConversationKey: sessionKey,
+    });
+    expect(resolved).toMatchObject({ ok: false, channel: undefined });
+    expect(resolveMessageChannelSelection).not.toHaveBeenCalled();
+  });
+
+  it("reads the remembered recipient from a job's named global conversation", async () => {
+    setSessionEntry("global", { channel: "alpha", to: "room-global" });
+    const resolved = await resolveTarget(
+      { channel: "last", sessionKey: "global" },
+      makeCfg({ session: { store: "/tmp/test-store.json", scope: "global" } }),
+      { boundConversationKey: "global" },
+    );
+    expect(resolved).toMatchObject({ ok: true, channel: "alpha", to: "room-global" });
+  });
+
+  const accountCases = [
+    { input: undefined, explicit: undefined },
+    { input: " \t ", explicit: undefined },
+    { input: " job-account ", explicit: "job-account" },
+  ].flatMap(({ input, explicit }) =>
+    [false, true].flatMap((remembered) =>
+      [false, true].flatMap((bound) =>
+        [
+          { mode: "callback", defaultAccount: "channel-default" },
+          { mode: "listed", defaultAccount: "listed-account" },
+          { mode: "implicit", defaultAccount: undefined },
+        ].map(({ mode, defaultAccount }) => ({
+          input,
+          explicit,
+          remembered,
+          bound,
+          mode,
+          defaultAccount,
+        })),
+      ),
+    ),
+  );
+
+  it.each(accountCases)(
+    "selects account $input, remembered=$remembered, bound=$bound, default=$mode",
+    async ({ input, explicit, remembered, bound, mode, defaultAccount }) => {
+      const resolveOutbound = vi.fn(createStubOutbound("Forum").resolveTarget!);
+      const resolveRoute = vi.fn(forumMessagingForTest.resolveOutboundSessionRoute!);
+      setPlugins(
+        plugin(
+          "forum",
+          {
+            outbound: { deliveryMode: "gateway", resolveTarget: resolveOutbound },
+            messaging: { ...forumMessagingForTest, resolveOutboundSessionRoute: resolveRoute },
+          },
+          {
+            config: {
+              listAccountIds: () => [
+                mode === "implicit" ? "default" : "listed-account",
+                "channel-default",
+                "job-account",
+                "session-account",
+                "bound-account",
+              ],
+              resolveAccount: () => ({}),
+              ...(mode === "callback" ? { defaultAccountId: () => "channel-default" } : {}),
+            },
+          },
+        ),
+      );
+      if (remembered) {
+        setLastSessionEntry({
+          channel: "forum",
+          to: "room:other-conversation",
+          accountId: "session-account",
+        });
+      }
+      const cfg = makeCfg({
+        bindings: bound
+          ? [{ agentId: AGENT_ID, match: { channel: "forum", accountId: "bound-account" } }]
+          : [],
+      });
+      const expected =
+        explicit ??
+        (remembered ? "session-account" : undefined) ??
+        (bound ? "bound-account" : undefined) ??
+        defaultAccount;
+      const result = await resolveTarget(
+        { channel: "forum", to: "room:ops", accountId: input },
+        cfg,
+      );
+
+      expect(result).toMatchObject({
+        ok: true,
+        mode: "explicit",
+        channel: "forum",
+        to: "room:ops",
+      });
+      expect(result.accountId).toBe(expected);
+      expect(resolveOutbound).toHaveBeenCalled();
+      expect(resolveRoute).toHaveBeenCalled();
+      for (const [params] of [...resolveOutbound.mock.calls, ...resolveRoute.mock.calls]) {
+        expect(params.accountId).toBe(expected);
+      }
+    },
+  );
 
   it.each(["directory", "normalizer"])(
     "surfaces %s errors without resolving raw names",

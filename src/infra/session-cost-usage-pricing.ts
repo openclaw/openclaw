@@ -2,17 +2,14 @@ import { calculateUsageCost, type ModelCostConfig } from "@openclaw/llm-core";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { isUnbilledStoredFailedTurn } from "../../packages/ai/src/utils/usage.js";
 import type { NormalizedUsage, UsageLike } from "../agents/usage.js";
 import { hasRecordedUsageCost, normalizeUsage } from "../agents/usage.js";
 import { isToolCallContentType } from "../chat/tool-content.js";
+import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activity.js";
 import type { CostBreakdown, ParsedTranscriptEntry } from "./session-cost-usage.types.js";
 
-const extractCostBreakdown = (usageRaw?: UsageLike | null): CostBreakdown | undefined => {
-  if (!usageRaw || usageRaw.usageReport?.state === "unavailable") {
-    return undefined;
-  }
-  const cost = usageRaw.cost;
+const extractCostBreakdown = (usageRaw?: UsageLike): CostBreakdown | undefined => {
+  const cost = usageRaw?.cost;
   if (!cost) {
     return undefined;
   }
@@ -30,6 +27,15 @@ const extractCostBreakdown = (usageRaw?: UsageLike | null): CostBreakdown | unde
     cacheWrite: asFiniteNumber(cost.cacheWrite),
     totalOrigin: cost.totalOrigin === "provider-billed" ? cost.totalOrigin : undefined,
   };
+};
+
+/** Code Mode control calls run other tools; each inner call is counted as itself instead. */
+const isCodeModeControlCall = (name: string, args: unknown): boolean => {
+  const record = asOptionalObjectRecord(args);
+  return (
+    (name === "exec" && typeof record?.code === "string") ||
+    (name === "wait" && typeof record?.runId === "string")
+  );
 };
 
 const parseTimestamp = (entry: Record<string, unknown>): Date | undefined => {
@@ -60,6 +66,16 @@ export const parseUsageCostTranscriptRecord = (
   }
 
   const roleRaw = message.role;
+  if (roleRaw === "custom" && message.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE) {
+    const toolName = normalizeOptionalString(asOptionalObjectRecord(message.details)?.toolName);
+    return toolName
+      ? {
+          timestamp: parseTimestamp(entry),
+          toolNames: [toolName],
+          toolResultCounts: { total: 0, errors: 0 },
+        }
+      : null;
+  }
   const role = roleRaw === "user" || roleRaw === "assistant" ? roleRaw : undefined;
   const isStandaloneToolResult = roleRaw === "tool" || roleRaw === "toolResult";
   if (!role && !isStandaloneToolResult) {
@@ -68,11 +84,10 @@ export const parseUsageCostTranscriptRecord = (
 
   const usageRaw =
     (message.usage as UsageLike | undefined) ?? (entry.usage as UsageLike | undefined);
-  // Transports record unbilled failures as zero usage; older transcripts still say unavailable.
-  const usage =
-    usageRaw && !isUnbilledStoredFailedTurn({ ...message, usage: usageRaw })
-      ? (normalizeUsage(usageRaw) ?? undefined)
-      : undefined;
+  // Usage reports count only measured turns. A turn whose provider usage is unknown (a failed or
+  // interrupted request) adds no tokens or cost; it still counts as a message.
+  const reported = usageRaw?.usageReport?.state === "unavailable" ? undefined : usageRaw;
+  const usage = reported ? (normalizeUsage(reported) ?? undefined) : undefined;
 
   const provider =
     (typeof message.provider === "string" ? message.provider : undefined) ??
@@ -81,7 +96,7 @@ export const parseUsageCostTranscriptRecord = (
     (typeof message.model === "string" ? message.model : undefined) ??
     (typeof entry.model === "string" ? entry.model : undefined);
 
-  const costBreakdown = extractCostBreakdown(usageRaw);
+  const costBreakdown = extractCostBreakdown(reported);
   const stopReason = typeof message.stopReason === "string" ? message.stopReason : undefined;
   const durationMs = asFiniteNumber(message.durationMs ?? entry.durationMs);
   const toolNames: string[] = [];
@@ -105,7 +120,7 @@ export const parseUsageCostTranscriptRecord = (
         // Suppress only the first legacy mirror; repeated calls still count.
         if (name && name === unmatchedTopLevelName) {
           unmatchedTopLevelName = undefined;
-        } else if (name) {
+        } else if (name && !isCodeModeControlCall(name, block.arguments)) {
           toolNames.push(name);
         }
       } else if (type === "tool_result" || type === "tool_result_error") {
@@ -160,7 +175,6 @@ export function needsUsageCostEstimate(
   // Recorded estimates include request-time service tiers the current catalog cannot recover.
   return (
     Boolean(entry?.usage) &&
-    entry?.usage?.usageReport?.state !== "unavailable" &&
     !((entry?.costTotal ?? 0) > 0 || hasRecordedUsageCost(entry?.costBreakdown))
   );
 }
@@ -179,6 +193,23 @@ function hasAmbiguousRequestTier(usage: NormalizedUsage, cost: ModelCostConfig):
   return promptTokens > context.promptTokens && promptTokens >= secondTier.range[0];
 }
 
+/** Prices one transcript row's counters, or returns undefined when their sum hides request tiers. */
+export function estimateTranscriptUsageCost(
+  usage: NormalizedUsage,
+  cost: ModelCostConfig,
+): ReturnType<typeof calculateUsageCost> | undefined {
+  if (hasAmbiguousRequestTier(usage, cost)) {
+    return undefined;
+  }
+  const estimated = calculateUsageCost(usage, cost);
+  return Number.isFinite(estimated.total) ? estimated : undefined;
+}
+
+/** Whether the catalog price can change this entry's estimate; read before applying it. */
+export function usageCostEstimateUsesPricing(entry: UsageCostEstimateEntry): boolean {
+  return entry.costTotal === undefined || computeUsageTokenTotals(entry.usage).totalTokens > 0;
+}
+
 export function applyUsageCostEstimate(
   entry: UsageCostEstimateEntry,
   resolveCost: UsageCostResolver,
@@ -189,11 +220,7 @@ export function applyUsageCostEstimate(
     entry.costTotal = undefined;
     entry.costBreakdown = undefined;
   } else if (entry.costTotal === undefined || totalTokens > 0) {
-    const estimated =
-      cost && !hasAmbiguousRequestTier(entry.usage, cost)
-        ? calculateUsageCost(entry.usage, cost)
-        : undefined;
-    entry.costBreakdown = estimated && Number.isFinite(estimated.total) ? estimated : undefined;
+    entry.costBreakdown = cost ? estimateTranscriptUsageCost(entry.usage, cost) : undefined;
     entry.costTotal = entry.costBreakdown?.total;
   }
   return entry;

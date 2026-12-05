@@ -20,6 +20,7 @@ import {
   foldUsageOverviewFamilies,
   type UsageOverviewLoad,
 } from "./session-cost-usage-overview-load.js";
+import type { UsageOverviewSqlPageOrder } from "./session-cost-usage-overview-sql.worker.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import {
   prepareUsageCostWorker,
@@ -35,7 +36,6 @@ import type {
   CostUsageSummary,
   SessionCostSummary,
   UsageCacheStatus,
-  UsageCostTranscriptFile,
   UsageDailyBucket,
 } from "./session-cost-usage.types.js";
 
@@ -75,7 +75,7 @@ type UsageCostRefreshRequest = Pick<UsageCostRefreshState, "agentId" | "config" 
   sessionActor?: SessionActorStorageBinding;
   sessionFiles?: string[];
   rebuildRows?: SessionCostUsageRollupRow[];
-  /** Defer transcript publications to an idle gap; on-demand reads flush them. */
+  /** Coalesce transcript publications until an idle gap or deadline; reads flush them. */
   coalesce?: boolean;
 };
 
@@ -252,7 +252,7 @@ async function loadAggregateCostUsageSummary(
  * transcript are refreshed by the refresh owner, then the report runs once more. A
  * refresh that outlasts the wait leaves the second answer partial; it is not retried.
  */
-async function runUsageReportAfterRefresh<
+export async function runUsageReportAfterRefresh<
   T extends { staleSessionFiles: string[]; invalidRows: SessionCostUsageRollupRow[] },
 >(
   prepared: PreparedUsageCostWorker,
@@ -290,7 +290,6 @@ type SessionCostReadParams = {
   sessions: Array<{
     sessionId?: string;
     sessionFile: string;
-    transcriptFile?: UsageCostTranscriptFile;
   }>;
   config?: OpenClawConfig;
   agentId: string;
@@ -324,7 +323,7 @@ function loadSessionCostResultFromCache(params: SessionCostReadParams) {
   return loadCapturedSessionCostSummariesFromCache(params, prepared);
 }
 
-async function loadCapturedSessionCostSummariesFromCache(
+export async function loadCapturedSessionCostSummariesFromCache(
   params: SessionCostReadParams,
   prepared: PreparedUsageCostWorker,
 ): Promise<Extract<UsageCostWorkerResult, { kind: "sessions" }>> {
@@ -384,8 +383,9 @@ async function loadCapturedSessionCostSummariesFromCache(
 
 /**
  * Read the Usage overview from committed quarter rows: one worker pass per agent,
- * folded per family. Unsummarized or stale instances are refreshed (or backfilled
- * after an upgrade) before a second pass; see `runUsageReportAfterRefresh`.
+ * folded per family. Refresh missing or stale instances in the background; waiting
+ * here makes report latency depend on transcript size and can exhaust its budget
+ * before a large transcript publishes any progress.
  */
 export async function loadSessionUsageOverviewFromCache(params: {
   families: UsageCostWorkerSession[][];
@@ -416,27 +416,69 @@ export async function loadSessionUsageOverviewFromCache(params: {
     prepared.agentDir,
   );
   const families = compactUsageOverviewFamilies(params.families);
-  const result = await runUsageReportAfterRefresh(prepared, params, async () => {
-    const pass = await runUsageCostWorker(prepared, {
-      kind: "overview",
-      pricingFingerprint,
-      ...families,
-      startMs: params.startMs,
-      endMs: params.endMs,
-      includeUntimestamped: params.includeUntimestamped,
-      dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
-    });
-    if (pass.kind !== "overview") {
-      throw new Error("Usage worker returned an invalid overview");
-    }
-    return pass;
+  const result = await runUsageCostWorker(prepared, {
+    kind: "overview",
+    pricingFingerprint,
+    ...families,
+    startMs: params.startMs,
+    endMs: params.endMs,
+    includeUntimestamped: params.includeUntimestamped,
+    dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
   });
+  if (result.kind !== "overview") {
+    throw new Error("Usage worker returned an invalid overview");
+  }
   const { batch, ...status } = result;
   const refreshing = status.staleSessionFiles.length > 0 || status.invalidRows.length > 0;
   if (refreshing) {
+    requestCostUsageCacheRefresh({
+      config: params.config,
+      agentId: params.agentId,
+      storePath: prepared.location.storePath,
+      databasePath: prepared.location.databasePath,
+      env: prepared.location.env,
+      sessionFiles: status.staleSessionFiles,
+      rebuildRows: status.invalidRows,
+    });
     status.cacheStatus.status = "refreshing";
   }
   return { ...status, usage: { kind: "packed", batch, refreshing } };
+}
+
+/**
+ * The unfiltered overview of one agent summed in SQL, or why its sessions need per-session
+ * rows: private stores, retained transcript files, pending refreshes, and the other
+ * refusals of `readUsageOverviewSqlInDatabase`.
+ */
+export async function loadUsageOverviewSqlFromCache(params: {
+  config?: OpenClawConfig;
+  agentId: string;
+  startMs: number;
+  endMs: number;
+  dayBucket?: UsageDailyBucket;
+  grouping: "instance" | "family";
+  page: UsageOverviewSqlPageOrder;
+}): Promise<Extract<UsageCostWorkerResult, { kind: "overview-sql" }>> {
+  const prepared = prepareUsageCostWorker(params);
+  if (prepared.memory) {
+    return { kind: "overview-sql", refusal: "private-sessions" };
+  }
+  const result = await runUsageCostWorker(prepared, {
+    kind: "overview-sql",
+    pricingFingerprint: await resolveUsageCostPricingFingerprint(
+      prepared.config,
+      prepared.agentDir,
+    ),
+    startMs: params.startMs,
+    endMs: params.endMs,
+    dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
+    grouping: params.grouping,
+    page: params.page,
+  });
+  if (result.kind !== "overview-sql") {
+    throw new Error("Usage worker returned an invalid overview");
+  }
+  return result;
 }
 
 export function requestCostUsageCacheRefresh(params: UsageCostRefreshRequest): void {
@@ -528,18 +570,16 @@ function usageCostRefreshDelay(state: UsageCostRefreshState, now: number, file?:
       : [[file, state.pendingSessionFiles.get(file)] as const];
   let delay = Infinity;
   for (const [pendingFile, pending] of delays) {
-    if (state.agentBusy && state.dirtySessionFiles.has(pendingFile)) {
-      continue;
-    }
     if (!pending) {
       return 0;
     }
+    const quietAt =
+      state.agentBusy && state.dirtySessionFiles.has(pendingFile)
+        ? Infinity
+        : Math.max(pending.lastAt, state.idleAt) + USAGE_COST_PUBLICATION_QUIET_MS;
     delay = Math.min(
       delay,
-      Math.min(
-        pending.firstAt + USAGE_COST_PUBLICATION_MAX_WAIT_MS,
-        Math.max(pending.lastAt, state.idleAt) + USAGE_COST_PUBLICATION_QUIET_MS,
-      ) - now,
+      Math.min(pending.firstAt + USAGE_COST_PUBLICATION_MAX_WAIT_MS, quietAt) - now,
     );
   }
   return Math.max(0, delay);
@@ -650,6 +690,7 @@ async function runQueuedUsageCostRefresh(
             databasePath: state.databasePath,
             storePath: state.storePath,
             sessionFiles: fullRefreshRequested ? undefined : sessionFiles,
+            background: true,
             maxFiles: USAGE_COST_REFRESH_BATCH_SIZE,
             onRemaining: (files) => {
               for (const { sessionFile, rollupId } of files) {
@@ -670,6 +711,10 @@ async function runQueuedUsageCostRefresh(
             if (fullRefreshRequested) {
               state.fullRefreshRequested = true;
             } else {
+              // Eligible retries reread latest data; newer publications cannot defer them again.
+              for (const file of sessionFiles) {
+                state.pendingSessionFiles.delete(file);
+              }
               state.pendingSessionFiles = new Map([
                 ...sessionFiles.map((file) => [file, null] as const),
                 ...state.pendingSessionFiles,

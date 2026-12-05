@@ -6,7 +6,6 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { normalizeUniqueSingleOrTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import {
   parseFrontmatterBlock,
   stripFrontmatterBlock,
@@ -16,12 +15,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { walkDirectorySync } from "../../infra/fs-safe.js";
-import { readRootJsonObjectSync } from "../../infra/json-files.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import {
-  CLAUDE_BUNDLE_MANIFEST_RELATIVE_PATH,
-  mergeBundlePathLists,
-} from "../../plugins/bundle-manifest.js";
+import { readBundleCommandPaths } from "../../plugins/bundle-manifest.js";
 import {
   hasExplicitPluginConfig,
   normalizePluginsConfig,
@@ -31,6 +26,7 @@ import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snaps
 import { loadPluginManifestRegistryForPluginRegistry } from "../../plugins/plugin-registry-contributions.js";
 import { isPathInsideWithRealpath } from "../../security/scan-paths.js";
 import { parseFrontmatterBool } from "../../shared/frontmatter.js";
+import { isSkillEntrySelected } from "../loading/config.js";
 import { resolveSkillTelemetrySource } from "../loading/source.js";
 import { filterSkillEntries } from "../loading/workspace-skill-filter.js";
 import { loadVisibleSkills, prepareWorkspaceSkills } from "../loading/workspace-skill-loader.js";
@@ -50,23 +46,6 @@ const skillsLogger = createSubsystemLogger("skills");
 const skillCommandDebugOnce = createDedupeCache({ ttlMs: 0, maxSize: 1024 });
 const BUNDLE_COMMAND_MAX_BYTES = 1 * 1024 * 1024;
 const bundleCommandsLogger = createSubsystemLogger("plugins/bundle-commands");
-
-function readClaudeBundleManifest(rootDir: string): Record<string, unknown> {
-  const result = readRootJsonObjectSync({
-    rootDir,
-    relativePath: CLAUDE_BUNDLE_MANIFEST_RELATIVE_PATH,
-    boundaryLabel: "plugin root",
-    rejectHardlinks: true,
-  });
-  return result.ok ? result.value : {};
-}
-
-function resolveClaudeCommandRootDirs(rootDir: string): string[] {
-  const raw = readClaudeBundleManifest(rootDir);
-  const declared = normalizeUniqueSingleOrTrimmedStringList(raw.commands);
-  const defaults = fs.existsSync(path.join(rootDir, "commands")) ? ["commands"] : [];
-  return mergeBundlePathLists(defaults, declared);
-}
 
 function listMarkdownFilesRecursive(rootDir: string): string[] {
   return walkDirectorySync(rootDir, {
@@ -129,11 +108,14 @@ type WorkspaceSkillCommandOptions = {
   librarySelections?: SkillSnapshot["librarySelections"];
   agentId?: string;
   skillFilter?: string[];
+  skillOverrides?: SkillSnapshot["skillOverrides"];
   includeAllowlistHidden?: boolean;
   eligibility?: SkillEligibilityContext;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   reservedNames?: Set<string>;
   gatewayOnly?: boolean;
+  executionWorkspaceDir?: string;
+  executionWorkspaceFileHost?: "gateway";
 };
 
 function resolveCommandSkillLoadOptions(opts?: WorkspaceSkillCommandOptions) {
@@ -151,6 +133,8 @@ function resolveCommandSkillLoadOptions(opts?: WorkspaceSkillCommandOptions) {
     eligibility: opts?.eligibility,
     pluginMetadataSnapshot: opts?.pluginMetadataSnapshot,
     gatewayOnly: opts?.gatewayOnly,
+    executionWorkspaceDir: opts?.executionWorkspaceDir,
+    executionWorkspaceFileHost: opts?.executionWorkspaceFileHost,
   };
 }
 
@@ -188,7 +172,6 @@ function assembleWorkspaceSkillCommandSpecs(
   eligible: SkillEntry[],
   opts?: WorkspaceSkillCommandOptions,
 ): SkillCommandSpec[] {
-  const userInvocable = eligible.filter(isSkillUserInvocable);
   const used = new Set<string>();
   for (const reserved of opts?.reservedNames ?? []) {
     used.add(normalizeLowercaseStringOrEmpty(reserved));
@@ -221,7 +204,14 @@ function assembleWorkspaceSkillCommandSpecs(
     used.add(unique);
     return unique;
   };
-  for (const entry of userInvocable) {
+  for (const entry of eligible) {
+    // A chat can hide an eligible command, not grant one excluded by its channel or agent.
+    if (
+      !isSkillUserInvocable(entry) ||
+      !isSkillEntrySelected(entry, undefined, opts?.skillOverrides)
+    ) {
+      continue;
+    }
     const rawName = entry.skill.name;
     const unique = claimName(rawName);
     const description = entry.skill.description?.trim() || rawName;
@@ -284,7 +274,7 @@ function assembleWorkspaceSkillCommandSpecs(
     for (const record of registry.plugins) {
       if (
         record.format !== "bundle" ||
-        record.bundleFormat !== "claude" ||
+        (record.bundleFormat !== "claude" && record.bundleFormat !== "cursor") ||
         !(record.bundleCapabilities ?? []).includes("commands")
       ) {
         continue;
@@ -299,7 +289,7 @@ function assembleWorkspaceSkillCommandSpecs(
       if (!activationState.activated) {
         continue;
       }
-      for (const relativeRoot of resolveClaudeCommandRootDirs(record.rootDir)) {
+      for (const relativeRoot of readBundleCommandPaths(record.rootDir, record.bundleFormat)) {
         const commandRoot = path.resolve(record.rootDir, relativeRoot);
         if (!fs.existsSync(commandRoot)) {
           continue;

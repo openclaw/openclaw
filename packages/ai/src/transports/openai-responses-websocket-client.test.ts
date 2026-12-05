@@ -12,11 +12,15 @@ import {
   makeRegistry,
 } from "../../../../src/config/plugin-auto-enable.test-helpers.js";
 import { isRetryableAssistantError } from "../../../../src/llm/utils/retry.js";
+import type { ProviderPlugin } from "../../../../src/plugins/provider-plugin.types.js";
 import { createEmptyPluginRegistry } from "../../../../src/plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../../../../src/plugins/runtime/generation-scope.js";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
+import { writerState } from "../provider-state.test-support.js";
+import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
+import { createOpenAIResponsesClient as createClient } from "../providers/openai-provider-client.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
-import { cleanupSessionResources } from "../session-resources.js";
+import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import {
   OpenAIResponsesWebSocketSafeRetryError,
   responsesPromptObserver,
@@ -110,10 +114,7 @@ vi.mock("openai/resources/responses/ws.js", () => ({
   },
 }));
 
-import {
-  createOpenAIResponsesClient as createClient,
-  createOpenAIResponsesTransportStreamFn as createStreamFn,
-} from "./openai-responses-client.js";
+import { createOpenAIResponsesTransportStreamFn as createStreamFn } from "./openai-responses-client.js";
 import { createOpenAIResponsesWebSocketStream as createSocketStream } from "./openai-responses-websocket.js";
 import { collectEventTypes } from "./openai-stream-cases.test-support.js";
 
@@ -259,6 +260,7 @@ async function run(
   const options = {
     apiKey: "test-key",
     sessionId: "session-1",
+    [PROVIDER_STATE_SCOPE]: claimConversationProviderState("session-1"),
     transport: "websocket-cached" as const,
     reasoningEffort: "low" as const,
     ...requestOptions,
@@ -395,6 +397,7 @@ describe("native OpenAI Responses WebSocket client integration", () => {
         apiKey: "synthetic-key",
         transport: "websocket-cached" as const,
         sessionId: "tier-recovery-session",
+        [PROVIDER_STATE_SCOPE]: claimConversationProviderState("tier-recovery-session"),
         ...(shape.endsWith("hook") ? { onActiveResponse } : {}),
         onPayload: (payload: unknown) => {
           if (!isRecord(payload)) {
@@ -519,6 +522,7 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     const responseStream = await createStreamFn()(model, history(user("hello", 1)), {
       apiKey: "test-key",
       sessionId: "session-1",
+      ...writerState("session-1"),
       transport: "auto",
       onResponse,
     });
@@ -788,7 +792,9 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     expect(sse).toMatchObject(terminalFacts);
     expect(websocket.usage.cost.total).toBeCloseTo(0.000401, 10);
     expect(sse.usage.cost.total).toBeCloseTo(0.000401, 10);
-    const classifyFailoverReason = vi.fn(() => undefined);
+    const classifyFailoverReason = vi.fn<NonNullable<ProviderPlugin["classifyFailoverReason"]>>(
+      () => undefined,
+    );
     const pluginRegistry = createEmptyPluginRegistry();
     pluginRegistry.providers.push({
       pluginId: "openai",
@@ -805,6 +811,15 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       () => {
         expect(isRetryableAssistantError(websocket)).toBe(true);
         expect(isRetryableAssistantError(sse)).toBe(true);
+        // An unmatched provider hook may inspect body details too. Verify the
+        // structured code can actually stop retries on either transport instead
+        // of pinning how many diagnostic candidates the shared classifier reads.
+        classifyFailoverReason.mockImplementation(({ code }) =>
+          code === "server_error" ? "route_unavailable" : undefined,
+        );
+        classifyFailoverReason.mockClear();
+        expect(isRetryableAssistantError(websocket)).toBe(false);
+        expect(isRetryableAssistantError(sse)).toBe(false);
       },
     );
     const expectedProviderSignal = {

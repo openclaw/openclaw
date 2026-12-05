@@ -54,6 +54,7 @@ import {
 import { createMSTeamsSsoTokenStoreFs } from "./sso-token-store.js";
 import { createMSTeamsWebhookHandler } from "./webhook-handler.js";
 import {
+  resolveMSTeamsLegacyMessagesOwner,
   resolveMSTeamsLegacyWebhook,
   resolveMSTeamsWebhookPathIssue,
   resolveMSTeamsWebhookCollisionIssue,
@@ -428,6 +429,11 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
   const processActivity = app.process.bind(app);
   app.process = async (event) => {
     const activity = event.body;
+    // The Bot Framework signature authenticates every configured bot channel.
+    // Only the Teams connector supplies identities in the Teams namespace.
+    if (activity.channelId !== "msteams") {
+      return { status: 403, body: {} };
+    }
     if (
       activity.type !== "invoke" ||
       !("name" in activity) ||
@@ -572,13 +578,16 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
         log: (message) => log.warn?.(message),
       }),
     );
-    if (accountId === DEFAULT_ACCOUNT_ID && configuredPath !== "/api/messages") {
+    // Only the Gateway alias yields; compatibility listeners retain their forwarder.
+    const legacyMessagesOwner = resolveMSTeamsLegacyMessagesOwner(accountPolicyCfg);
+    if (accountId === DEFAULT_ACCOUNT_ID && !legacyMessagesOwner) {
       unregisterRoutes.push(
         registerPluginHttpRoute({
           path: "/api/messages",
           auth: "plugin",
           pluginId: "msteams",
-          source: "msteams-webhook-alias",
+          // Same owner as primary routes, so reload handoffs pass between alias and primary.
+          source: "msteams-webhook",
           accountId,
           handler: webhook.handler,
           log: (message) => log.warn?.(message),

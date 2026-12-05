@@ -15,10 +15,13 @@ import type { CronRunReceiptHandle } from "../store/run-receipt.types.js";
 import { createCronScheduledRunId } from "../store/run-request-id.js";
 import type { CronJob } from "../types.js";
 import { start, stop } from "./ops-lifecycle.js";
+import { update, updateWithPrecondition } from "./ops-mutations.js";
+import { run } from "./ops-run.js";
 import { recoverCronRuns } from "./run-recovery.js";
 import { makeCronRecoveryState } from "./run-recovery.test-support.js";
 import { createCronServiceState } from "./state.js";
 import { ensureLoaded } from "./store.js";
+import { authorCronRunCompletion } from "./timer-job-runner.js";
 
 const { logger, makeStorePath } = setupCronServiceSuite({ prefix: "cron-run-recovery-" });
 const now = 1_800_000_000_000;
@@ -50,10 +53,10 @@ async function recoveryStore(jobs: CronJob[]) {
     storePath,
     storeKey,
     context,
-    recover: () =>
+    recover: (liveReceiptIds?: string[]) =>
       executeOpenClawStateWorker(context, {
         type: "cron.recoverRuns",
-        input: { storeKey, nowMs: now + 1_000 },
+        input: { storeKey, nowMs: now + 1_000, liveReceiptIds },
       }),
     request: (
       entry: CronJob,
@@ -87,6 +90,10 @@ async function recoveryStore(jobs: CronJob[]) {
         { storeKey },
       ).entries;
     },
+    receiptStatus: (receiptId: string) =>
+      openOpenClawStateDatabase()
+        .db.prepare("SELECT status FROM cron_run_receipts WHERE receipt_id = ?")
+        .get(receiptId),
   };
 }
 
@@ -159,10 +166,87 @@ async function record(
 }
 
 describe("worker-owned startup recovery", () => {
+  it("keeps the scheduled retry when an early manual one-shot run is interrupted", async () => {
+    const retryAtMs = now + 30_000;
+    const entry = job("pending-retry", {
+      schedule: { kind: "at", at: new Date(now - 1_000).toISOString() },
+      state: { lastRunAtMs: now - 1_000, lastRunStatus: "error", nextRunAtMs: retryAtMs },
+    });
+    const store = await recoveryStore([entry]);
+    const manual = await activateManual(store, entry);
+    await store.recover();
+
+    expect(store.receiptStatus(manual.receiptId)).toMatchObject({ status: "interrupted" });
+    expect((await loadCronStore(store.storePath)).jobs[0]).toMatchObject({
+      enabled: true,
+      state: { lastDeliveryStatus: "unknown", nextRunAtMs: retryAtMs },
+    });
+  });
+
+  it("keeps a paused retry non-runnable after an interrupted Run now", async () => {
+    const retryAtMs = now + 30_000;
+    const entry = job("paused-retry", {
+      schedule: { kind: "at", at: new Date(now - 1_000).toISOString() },
+      deleteAfterRun: false,
+      payload: { kind: "agentTurn", message: "check" },
+      state: { lastRunAtMs: now - 1_000, lastRunStatus: "error", nextRunAtMs: retryAtMs },
+    });
+    const store = await recoveryStore([entry]);
+    const paused = await update(makeCronRecoveryState(logger, store.storePath, now), entry.id, {
+      enabled: false,
+    });
+    const manual = await activateManual(store, paused);
+    await store.recover();
+    const [recovered] = (await loadCronStore(store.storePath)).jobs;
+    expect(store.receiptStatus(manual.receiptId)).toMatchObject({ status: "interrupted" });
+    expect(recovered).toMatchObject({
+      enabled: false,
+      state: { lastDeliveryStatus: "unknown", forcePreservedNextRunAtMs: retryAtMs },
+    });
+    expect(recovered?.state.nextRunAtMs).toBeUndefined();
+
+    const late = makeCronRecoveryState(logger, store.storePath, retryAtMs + 1);
+    await expect(run(late, entry.id, "force")).resolves.toMatchObject({ ran: true });
+    expect((await update(late, entry.id, { enabled: true })).state.nextRunAtMs).toBeUndefined();
+    await expect(run(late, entry.id, "due")).resolves.toMatchObject({ ran: false });
+    expect(late.deps.runIsolatedAgentJob).toHaveBeenCalledOnce();
+  });
+
+  it("can re-enable a transferred one-shot after startup recovery", async () => {
+    const entry = job("completed", {
+      ownerProfileId: "creator",
+      enabled: false,
+      schedule: { kind: "at", at: new Date(now - 1_000).toISOString() },
+      deleteAfterRun: false,
+      state: { lastRunAtMs: now - 1_000, lastRunStatus: "ok" },
+    });
+    const { storePath } = await recoveryStore([entry]);
+    const state = makeCronRecoveryState(logger, storePath, now);
+    await update(state, entry.id, { ownerProfileId: "recipient" });
+
+    try {
+      await start(state);
+      const schedule = { kind: "every", everyMs: 86_400_000 } as const;
+      await updateWithPrecondition(state, entry.id, { enabled: true, schedule }, (current) => {
+        expect(current.ownerProfileId).toBe("recipient");
+      });
+      expect((await loadCronStore(storePath)).jobs[0]).toMatchObject({
+        ownerProfileId: "recipient",
+        enabled: true,
+        schedule,
+      });
+    } finally {
+      stop(state);
+      await state.schedulerDrain;
+    }
+  });
+
   it("keeps recovered rows resident and observes a later in-process write", async () => {
     const entry = job("resident-recovery");
     const store = await recoveryStore([entry]);
-    await activateManual(store, entry);
+    const receipt = await activateManual(store, entry);
+    // A cron reload's replacement leaves a run its predecessor still holds alone.
+    expect((await store.recover([receipt.receiptId])).interruptedRuns).toEqual([]);
     const state = makeCronRecoveryState(logger, store.storePath, now + 1_000);
     await ensureLoaded(state);
     await recoverCronRuns(state);
@@ -307,11 +391,9 @@ describe("worker-owned startup recovery", () => {
           { jobId: entry.id, runId: "removed-manual-run" },
         ]);
       }
-      expect(
-        openOpenClawStateDatabase()
-          .db.prepare("SELECT status FROM cron_run_receipts WHERE receipt_id = ?")
-          .get(receipt.receiptId),
-      ).toMatchObject({ status: recorded ? "ok" : "interrupted" });
+      expect(store.receiptStatus(receipt.receiptId)).toMatchObject({
+        status: recorded ? "ok" : "interrupted",
+      });
       await store.recover();
       expect(await store.history()).toHaveLength(1);
     },
@@ -336,13 +418,50 @@ describe("worker-owned startup recovery", () => {
       expect(outcome.jobs[0]?.state.nextRunAtMs).toBe(now + 60_000);
       expect(outcome.notifications).toEqual([]);
       expect(await store.history()).toEqual(before);
-      expect(
-        openOpenClawStateDatabase()
-          .db.prepare("SELECT status FROM cron_run_receipts WHERE receipt_id = ?")
-          .get(receipt.receiptId),
-      ).toMatchObject({ status: "error" });
+      expect(store.receiptStatus(receipt.receiptId)).toMatchObject({ status: "error" });
     },
   );
+
+  it("settles a recorded timeout receipt after restart without recording the outcome twice", async () => {
+    const entry = job("recorded-pending-timeout");
+    const store = await recoveryStore([entry]);
+    const receipt = await activateManual(store, entry);
+    await executeOpenClawStateWorker(store.context, {
+      type: "cron.finalizeRuns",
+      input: {
+        storeKey: store.storeKey,
+        snapshot: {
+          nowMs: now + 500,
+          outcomes: [
+            authorCronRunCompletion(entry, {
+              jobId: entry.id,
+              job: entry,
+              runReceipt: receipt,
+              executionPending: true,
+              status: "error" as const,
+              error: "cron: job execution timed out",
+              errorReason: "timeout" as const,
+              startedAt: now,
+              endedAt: now + 500,
+            }),
+          ],
+        },
+      },
+    });
+    const beforeJob = (await loadCronStore(store.storePath)).jobs[0];
+    const beforeHistory = await store.history();
+    expect(beforeHistory).toHaveLength(1);
+    // The owner keeps the receipt until its timed-out execution settles.
+    await store.recover([receipt.receiptId]);
+    expect(store.receiptStatus(receipt.receiptId)).toMatchObject({ status: "running" });
+    const result = await store.recover();
+    expect(result.interruptedRuns).toEqual([]);
+    expect((await loadCronStore(store.storePath)).jobs[0]).toEqual(beforeJob);
+    expect(await store.history()).toEqual(beforeHistory);
+    expect(store.receiptStatus(receipt.receiptId)).toMatchObject({ status: "error" });
+    await store.recover();
+    expect(await store.history()).toEqual(beforeHistory);
+  });
 
   it("restores a recorded result and primary delivery before one-shot deletion", async () => {
     const entry = job("complete", {

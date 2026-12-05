@@ -93,7 +93,6 @@ export async function createHarness(
     afterMoveBegin?: () => Promise<void> | void;
     afterDestroy?: () => Promise<void> | void;
     afterReconcile?: () => Promise<void> | void;
-    afterStopTunnel?: () => Promise<void> | void;
     deviceRunnerAvailable?: boolean;
     isCurrentNodePlacement?: DispatchOptions["isCurrentNodePlacement"];
   } = {},
@@ -361,6 +360,7 @@ export async function createHarness(
     recordError: vi.fn((record) => record),
     supportsProviderExecutionMode: vi.fn(() => true),
     fenceWorkerTurnForRecovery: vi.fn(),
+    ensureRetainedRunning: vi.fn(async () => {}),
     assertPreparedIntentCurrent: vi.fn(),
     prepareProjectIntent: vi.fn(async (_profileId, request) => {
       const {
@@ -374,6 +374,14 @@ export async function createHarness(
       };
     }),
     getPreparedCandidates: vi.fn(() => []),
+    refreshPreparedEnvironment: vi.fn(async (request) => {
+      request.assertCurrent();
+      const environment = environments.get(request.environmentId);
+      if (!environment) {
+        throw new Error("Missing prepared test environment");
+      }
+      return environment;
+    }),
     bindPreparedWorkspace: vi.fn(async (request) => ({
       assertCurrent: request.assertCurrent,
       gatewayNamespace: "dispatch-fixture",
@@ -409,7 +417,6 @@ export async function createHarness(
     }),
     stopTunnel: vi.fn(async () => {
       log.push("teardown:stop");
-      await options.afterStopTunnel?.();
     }),
     destroy: vi.fn<WorkerDispatchEnvironmentService["destroy"]>(
       async (_environmentId, _abandonment, forceAbandon) => {

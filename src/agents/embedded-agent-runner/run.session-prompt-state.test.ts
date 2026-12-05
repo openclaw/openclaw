@@ -10,6 +10,11 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/transcript-write-context.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../../infra/agent-run-registry.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
@@ -47,7 +52,7 @@ import { createEmbeddedRunTerminalRetryState } from "./run/terminal-retry-state.
 const assertActive = () => {};
 
 const CONTINUE_FROM_TRANSCRIPT_PROMPT =
-  "Continue the current task from the existing transcript, preserving completed work. If an action was interrupted, inspect its state before deciding whether to retry it. Do not restart the task or repeat completed actions.";
+  "Continue the current task from the existing transcript, preserving completed work and the user's constraints. Use recorded tool results to determine what completed. Before retrying an action with an unknown outcome, inspect its state. If the recorded results already satisfy the remaining request, report them without additional tool calls. Do not restart the task or repeat completed actions.";
 const CONTINUE_AFTER_TOOL_FAILURE_PROMPT = `${CONTINUE_FROM_TRANSCRIPT_PROMPT} If a tool failed, say so; never claim completion or success.`;
 
 const BASE_RUN_PARAMS = {
@@ -446,7 +451,7 @@ describe("embedded run session prompt state", () => {
 
     const prompt = state.activePrompt.override ?? "";
     expect(prompt).toContain("Your turn ended without a final reply.");
-    expect(prompt).not.toContain("recorded reasoning");
+    expect(prompt).not.toContain("answer the user's request now");
     expect(prompt.match(/Continue from the compacted transcript/gu)).toHaveLength(1);
   });
 
@@ -537,16 +542,74 @@ describe("embedded run session prompt state", () => {
       }
       const messages = [makeUserMessage("attempt snapshot")];
 
-      state.continueFromCurrentTranscript({ messages, replayCurrentUserTurn: true });
+      state.continueFromCurrentTranscript({ messages });
 
       expect(state.continuation?.messages).toEqual(messages);
       expect(state.activePrompt).toEqual(
         replays
-          ? { override: undefined, persisted: true, internal: false }
+          ? {
+              override: undefined,
+              persisted: true,
+              internal: false,
+              replayCurrentTranscript: true,
+            }
           : { override: CONTINUE_FROM_TRANSCRIPT_PROMPT, persisted: true, internal: true },
       );
     },
   );
+
+  it.each([
+    ["replays a persisted keyed turn in place", "handoff:user", false, true],
+    ["continues an unkeyed turn by internal prompt", undefined, false, false],
+    ["continues a turn whose tail holds partial output", "handoff:user", true, false],
+  ] as const)(
+    "starts a fallback candidate in continuation mode after a settled handoff: %s",
+    async (_case, key, unsettledTail, replays) => {
+      const runId = `run-handoff-${randomUUID()}`;
+      registerAgentRunContext(runId, {});
+      // The handing-off candidate records the fact on the run's live context.
+      expectDefined(getAgentRunContext(runId), "run context").transcriptContinuation = {
+        unsettledTail,
+      };
+      try {
+        const message = { ...makeUserMessage(), ...(key ? { idempotencyKey: key } : {}) };
+        // The earlier candidate persisted the user turn, so this candidate suppresses it.
+        await using state = await createState({
+          runId,
+          suppressNextUserMessagePersistence: true,
+          userTurnTranscriptRecorder: createRecorder({ message, hasPersisted: vi.fn(() => true) }),
+        });
+        expect(state.activePrompt).toEqual(
+          replays
+            ? {
+                override: undefined,
+                persisted: true,
+                internal: false,
+                replayCurrentTranscript: true,
+              }
+            : { override: CONTINUE_FROM_TRANSCRIPT_PROMPT, persisted: true, internal: true },
+        );
+        expect(state.suppressNextUserMessagePersistence).toBe(true);
+      } finally {
+        clearAgentRunContext(runId);
+      }
+    },
+  );
+
+  it("submits the request normally when no earlier candidate handed off the turn", async () => {
+    const runId = `run-handoff-${randomUUID()}`;
+    registerAgentRunContext(runId, {});
+    try {
+      await using state = await createState({ runId });
+      expect(state.activePrompt).toEqual({
+        override: undefined,
+        persisted: false,
+        internal: false,
+      });
+    } finally {
+      clearAgentRunContext(runId);
+    }
+  });
 
   it("keeps the original prompt for a raw model run retry", async () => {
     await using state = await createState({ promptMode: "none" });

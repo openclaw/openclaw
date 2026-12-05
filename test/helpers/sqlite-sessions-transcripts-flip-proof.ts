@@ -13,7 +13,6 @@ import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { formatCliCommand } from "../../src/cli/command-format.js";
-import { readSessionArchiveContentSync } from "../../src/config/sessions/archive-compression.js";
 import { formatSqliteSessionFileMarker } from "../../src/config/sessions/legacy-sqlite-marker.js";
 import {
   appendTranscriptMessage,
@@ -22,11 +21,11 @@ import {
 import { importSqliteSessionRows } from "../../src/config/sessions/session-accessor.sqlite-import.test-support.js";
 import { SESSION_ARCHIVE_ZSTD_SUFFIX } from "../../src/config/sessions/transcript-file-names.js";
 import type { SessionEntry } from "../../src/config/sessions/types.js";
-import { isGatewayProtocolResponseError } from "../../src/gateway/client.js";
 import {
   connectGatewayClient,
   disconnectGatewayClient,
 } from "../../src/gateway/test-helpers.e2e.js";
+import { readLockPayload, resolveGatewayLockPaths } from "../../src/infra/gateway-lock.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../../src/secrets/provider-env-vars.js";
 import {
   closeOpenClawAgentDatabaseByPath,
@@ -41,6 +40,11 @@ import {
 } from "./openclaw-test-instance.js";
 import { withinTest } from "./promise.js";
 import { runQaGatewayFixture } from "./qa-gateway-cleanup.js";
+import { readSessionArchiveText } from "./session-archive.js";
+import {
+  acceptSupersededHistoryRead,
+  deleteAfterLifecycleRace,
+} from "./sqlite-flip-proof-races.js";
 import { stopChildProcess } from "./stop-child-process.js";
 
 type DoctorMode = "fix" | "import" | "inspect" | "validate" | "restore";
@@ -131,6 +135,10 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
     startTimeoutMs: 90_000,
     stopTimeoutMs: 3_000,
   });
+  // Only the spawned CLI leaves test mode: a serving Gateway must hold state custody
+  // so metadata readers cannot take an offline schema lease during a live request.
+  delete inst.env.VITEST;
+  delete inst.env.NODE_ENV;
   const context = buildProofContext(inst.stateDir, options.signal);
   const checkpoints: ProofCheckpoint[] = [];
   const failures: string[] = [];
@@ -229,6 +237,16 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
 
         let { client: restartedClient, disconnect: disconnectRestartedClient } =
           await connectProofClient(inst, context, "sqlite-sessions-transcripts-flip-proof");
+        const { pid: servingPid } = await restartedClient.request<{ pid: number }>("status", {
+          includeChannelSummary: false,
+        });
+        const { ownerLockPath } = resolveGatewayLockPaths(inst.env);
+        const owner = await readLockPayload(ownerLockPath, true);
+        if (owner?.role !== "gateway" || owner.pid !== servingPid) {
+          throw new Error(
+            `SQLite flip proof Gateway PID ${servingPid} does not own its state lock (owner: ${owner?.pid ?? "none"})`,
+          );
+        }
         await waitForHistoryContains(restartedClient, context.resetSessionKey, "legacy hello");
         const resetPreludeRunId = await sendGatewayUserMessage(
           restartedClient,
@@ -1634,7 +1652,16 @@ async function runConcurrentMultiClientLifecycle(
         .catch(acceptSupersededHistoryRead);
       const deleteRequests = [
         deleteHistoryPromise,
-        deleteSession(primaryClient, context.concurrentDeleteSessionKey),
+        deleteAfterLifecycleRace({
+          key: context.concurrentDeleteSessionKey,
+          remove: () =>
+            primaryClient.request("sessions.delete", {
+              key: context.concurrentDeleteSessionKey,
+              deleteTranscript: true,
+              expectedSessionId: "sqlite-concurrent-delete",
+            }),
+          settle: () => waitForAgentRunSettled(historyClient, deleteRunId),
+        }),
       ];
       const joinDeleteRequests = ownProofCleanup(context, async () => {
         await Promise.allSettled(deleteRequests);
@@ -1654,20 +1681,6 @@ async function runConcurrentMultiClientLifecycle(
       }
     }, disconnectLifecycleClient);
   }, disconnectHistoryClient);
-}
-
-function acceptSupersededHistoryRead(error: unknown): void {
-  if (
-    isGatewayProtocolResponseError(error) &&
-    error.code === "UNAVAILABLE" &&
-    error.retryable &&
-    error.message === "session changed while reading history; reload the conversation" &&
-    asRecord(error.details)?.method === "chat.history" &&
-    error.responsePayload === undefined
-  ) {
-    return;
-  }
-  throw error;
 }
 
 async function resetSession(client: GatewayClient, key: string): Promise<string> {
@@ -2051,7 +2064,7 @@ async function walkFiles(root: string, visit: (filePath: string) => Promise<void
 async function inventoryFile(filePath: string, relativeRoot: string) {
   const stat = await fs.stat(filePath);
   const text = await Promise.resolve()
-    .then(() => readSessionArchiveContentSync(filePath))
+    .then(() => readSessionArchiveText(filePath))
     .catch(() => undefined);
   const archive = parseArchiveArtifactName(path.basename(filePath));
   const jsonl = text !== undefined ? summarizeJsonl(text) : undefined;

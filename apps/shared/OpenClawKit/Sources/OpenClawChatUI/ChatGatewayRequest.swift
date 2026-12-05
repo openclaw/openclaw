@@ -126,6 +126,10 @@ public enum OpenClawChatGatewayRequests {
         OpenClawChatGatewayRequest(method: "config.get", timeoutMs: self.defaultTimeoutMs)
     }
 
+    public static func composerMcpAuthStatus() -> OpenClawChatGatewayRequest {
+        OpenClawChatGatewayRequest(method: "mcp.authStatus", timeoutMs: self.defaultTimeoutMs)
+    }
+
     public static func composerToolsEffective(
         sessionKey: String,
         agentID: String?) -> OpenClawChatGatewayRequest
@@ -139,10 +143,12 @@ public enum OpenClawChatGatewayRequests {
     public static func artifactDownload(
         sessionKey: String,
         agentID: String?,
-        artifactId: String) -> OpenClawChatGatewayRequest
+        artifactId: String,
+        previewWidth: Int? = nil) -> OpenClawChatGatewayRequest
     {
         var params = self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey")
         params["artifactId"] = AnyCodable(artifactId)
+        if let previewWidth { params["previewWidth"] = AnyCodable(previewWidth) }
         return OpenClawChatGatewayRequest(
             method: "artifacts.download",
             params: params,
@@ -277,9 +283,13 @@ public enum OpenClawChatGatewayRequests {
         label: String?,
         parentSessionKey: String?,
         worktree: Bool?,
-        worktreeBaseRef: String? = nil) -> OpenClawChatGatewayRequest
+        worktreeBaseRef: String? = nil,
+        category: String? = nil,
+        cwd: String? = nil) -> OpenClawChatGatewayRequest
     {
         var params = ["key": AnyCodable(key)]
+        self.add(cwd, to: &params, key: "cwd")
+        self.add(category, to: &params, key: "category")
         self.add(agentID, to: &params, key: "agentId")
         self.add(label, to: &params, key: "label", trim: false)
         self.add(parentSessionKey, to: &params, key: "parentSessionKey", trim: false)
@@ -578,17 +588,42 @@ public enum OpenClawChatGatewayRequests {
             timeoutMs: self.compactionTimeoutMs)
     }
 
+    public static func sessionPreview(sessionKey: String) -> OpenClawChatGatewayRequest {
+        OpenClawChatGatewayRequest(
+            method: "sessions.preview",
+            params: ["keys": AnyCodable([sessionKey]), "limit": AnyCodable(6), "maxChars": AnyCodable(1200)],
+            timeoutMs: 4000)
+    }
+
+    public static func fullMessage(
+        sessionKey: String,
+        agentID: String?,
+        messageID: String) -> OpenClawChatGatewayRequest
+    {
+        var params = self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey")
+        params["messageId"] = AnyCodable(messageID)
+        params["maxChars"] = AnyCodable(500_000)
+        return OpenClawChatGatewayRequest(
+            method: "chat.message.get",
+            params: params,
+            timeoutMs: self.defaultTimeoutMs)
+    }
+
     public static func history(
         sessionKey: String,
         agentID: String?,
         limit: Int? = nil,
         maxChars: Int? = nil,
         inputRunIDs: [String]? = nil,
+        cursor: String? = nil,
+        maxBytes: Int? = nil,
         timeoutMs: Int? = nil) -> OpenClawChatGatewayRequest
     {
         var params = self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey")
         params["limit"] = limit.map(AnyCodable.init)
         params["maxChars"] = maxChars.map(AnyCodable.init)
+        params["cursor"] = cursor.map(AnyCodable.init)
+        params["maxBytes"] = maxBytes.map(AnyCodable.init)
         if let inputRunIDs, !inputRunIDs.isEmpty {
             params["inputRunIds"] = AnyCodable(inputRunIDs)
         }
@@ -619,6 +654,14 @@ public enum OpenClawChatGatewayRequests {
         return OpenClawChatGatewayRequest(
             method: "session.reactions.set",
             params: params,
+            timeoutMs: self.defaultTimeoutMs)
+    }
+
+    /// Replaces the set of sessions whose PRs this connection watches (src/gateway/server-methods/control-ui.ts).
+    public static func sessionPullRequestsSubscribe(sessionKeys: [String]) -> OpenClawChatGatewayRequest {
+        OpenClawChatGatewayRequest(
+            method: "controlUi.sessionPullRequests.subscribe",
+            params: ["sessionKeys": AnyCodable(sessionKeys)],
             timeoutMs: self.defaultTimeoutMs)
     }
 
@@ -703,8 +746,11 @@ public enum OpenClawChatGatewayRequests {
         thinking: String?,
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload],
+        useTalkSettings: Bool = false,
         runTimeoutMs: Int? = nil,
-        requestTimeoutMs: Int? = nil) -> OpenClawChatGatewayRequest
+        requestTimeoutMs: Int? = nil,
+        replyToId: String? = nil,
+        mentions: [OpenClawChatHumanMention] = []) -> OpenClawChatGatewayRequest
     {
         var params: [String: AnyCodable] = [
             "sessionKey": AnyCodable(sessionKey),
@@ -717,6 +763,7 @@ public enum OpenClawChatGatewayRequests {
             to: &params,
             key: "expectedSessionRoutingContract")
         self.add(thinking, to: &params, key: "thinking")
+        if useTalkSettings { params["useTalkSettings"] = AnyCodable(true) }
         self.add(queueMode?.rawValue, to: &params, key: "queueMode")
         if supportsSessionSettingsCAS, let expectedSessionSettings {
             params["expectedPermissionMode"] = expectedSessionSettings.permissionMode
@@ -725,13 +772,20 @@ public enum OpenClawChatGatewayRequests {
                 .map(self.toolOverridesValue) ?? AnyCodable(NSNull())
         }
         params["timeoutMs"] = runTimeoutMs.map(AnyCodable.init)
+        self.add(replyToId, to: &params, key: "replyToId")
+        if !mentions.isEmpty {
+            params["mentions"] = AnyCodable(mentions.map {
+                ["profileId": AnyCodable($0.profileId), "start": AnyCodable($0.start), "end": AnyCodable($0.end)]
+            })
+        }
         if !attachments.isEmpty {
             let encoded = attachments.map { attachment in
                 [
                     "type": attachment.type,
                     "mimeType": attachment.mimeType,
                     "fileName": attachment.fileName,
-                    "content": attachment.content,
+                    attachment.videoUploadID == nil ? "content" : "videoUploadId": attachment
+                        .videoUploadID ?? attachment.content,
                 ]
             }
             params["attachments"] = AnyCodable(encoded)
@@ -739,10 +793,16 @@ public enum OpenClawChatGatewayRequests {
         return OpenClawChatGatewayRequest(
             method: "chat.send",
             params: params,
-            // Admission includes audio transcription; zero waits until the
-            // captured connection closes, the caller cancels, or the ACK arrives.
-            timeoutMs: Double(requestTimeoutMs ??
-                (attachments.contains { $0.mimeType.lowercased().hasPrefix("audio/") } ? 0 : 30000)))
+            timeoutMs: Double(requestTimeoutMs ?? self.sendTimeoutMs(attachments)))
+    }
+
+    private static func sendTimeoutMs(_ attachments: [OpenClawChatAttachmentPayload]) -> Int {
+        // Admission includes audio transcription; zero waits until the
+        // captured connection closes, the caller cancels, or the ACK arrives.
+        if attachments.contains(where: { $0.mimeType.lowercased().hasPrefix("audio/") }) { return 0 }
+        // URLSession completes a WebSocket send once the frame is buffered, so the
+        // deadline also covers the upload: allow 32 bytes/ms (256 kbit/s) for it.
+        return 30000 + attachments.reduce(0) { $0 + $1.content.utf8.count } / 32
     }
 
     public static func agentWait(
@@ -799,13 +859,15 @@ extension GatewayNodeSession {
     public func request(
         _ request: OpenClawChatGatewayRequest,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
-        distinguishPreDispatchRouteChange: Bool = false) async throws -> Data
+        distinguishPreDispatchRouteChange: Bool = false,
+        reportSocketLoss: Bool = false) async throws -> Data
     {
         try await self.request(
             method: request.method,
             params: request.params,
             timeoutMs: request.timeoutMs,
             ifCurrentRoute: expectedRoute,
-            distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
+            distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange,
+            reportSocketLoss: reportSocketLoss)
     }
 }

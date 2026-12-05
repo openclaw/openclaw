@@ -109,6 +109,7 @@ async function configureSelfHostedTestProvider(params: {
   providerId?: string;
   providerLabel?: string;
   envVar?: string;
+  reasoning?: boolean;
 }) {
   return await configureOpenAICompatibleSelfHostedProviderNonInteractive({
     ctx: params.ctx,
@@ -117,6 +118,7 @@ async function configureSelfHostedTestProvider(params: {
     defaultBaseUrl: "http://127.0.0.1:8000/v1",
     defaultApiKeyEnvVar: params.envVar ?? "VLLM_API_KEY",
     modelPlaceholder: "Qwen/Qwen3-32B",
+    reasoning: params.reasoning,
   });
 }
 
@@ -225,7 +227,7 @@ describe("discoverOpenAICompatibleLocalModels", () => {
       apiKey: "self-hosted-test-key",
     });
 
-    expect(models).toEqual([expectedModel("Qwen/Qwen3-32B")]);
+    expect(models).toEqual([expectedModel("Qwen/Qwen3-32B", { maxTokens: 32_768 })]);
     expectRequest(1, "http://127.0.0.1:8000/v1/models", {
       Authorization: "Bearer self-hosted-test-key",
     });
@@ -262,7 +264,11 @@ describe("discoverOpenAICompatibleLocalModels", () => {
     const models = await discoverModels("llama.cpp", "http://127.0.0.1:8080/v1");
 
     expect(models).toEqual([
-      expectedModel("qwen3.6-mxfp4-moe", { contextWindow: 262_144, contextTokens: 65_536 }),
+      expectedModel("qwen3.6-mxfp4-moe", {
+        contextWindow: 262_144,
+        contextTokens: 65_536,
+        maxTokens: 32_768,
+      }),
     ]);
     expectRequest(2, "http://127.0.0.1:8080/props");
     expectReleased(modelsRelease, propsRelease);
@@ -288,8 +294,17 @@ describe("discoverOpenAICompatibleLocalModels", () => {
     const models = await discoverModels("llama.cpp", "http://127.0.0.1:8080/v1");
 
     expect(models).toEqual([
-      expectedModel("qwen/router-a", { contextWindow: 262_144, contextTokens: 65_536 }),
-      expectedModel("qwen/router-b", { contextWindow: 131_072, contextTokens: 32_768 }),
+      expectedModel("qwen/router-a", {
+        contextWindow: 262_144,
+        contextTokens: 65_536,
+        maxTokens: 32_768,
+      }),
+      // The 32K served window keeps half for the prompt.
+      expectedModel("qwen/router-b", {
+        contextWindow: 131_072,
+        contextTokens: 32_768,
+        maxTokens: 16_384,
+      }),
     ]);
     expectRequest(2, "http://127.0.0.1:8080/props?model=qwen%2Frouter-a&autoload=false");
     expectRequest(3, "http://127.0.0.1:8080/props?model=qwen%2Frouter-b&autoload=false");
@@ -306,7 +321,9 @@ describe("discoverOpenAICompatibleLocalModels", () => {
       contextWindow: 65_536,
     });
 
-    expect(models).toEqual([expectedModel("qwen3.6-mxfp4-moe", { contextWindow: 65_536 })]);
+    expect(models).toEqual([
+      expectedModel("qwen3.6-mxfp4-moe", { contextWindow: 65_536, maxTokens: 32_768 }),
+    ]);
     expect(models[0]).not.toHaveProperty("contextTokens");
     expect(fetchWithSsrFGuardMock).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledOnce();
@@ -329,7 +346,9 @@ describe("discoverOpenAICompatibleLocalModels", () => {
         endpoint === "props" ? llamaUrl : vllmUrl,
       );
       // A model overflow rejects discovery; a props overflow preserves the catalog.
-      expect(models).toEqual(endpoint === "props" ? [expectedModel("qwen3.6-mxfp4-moe")] : []);
+      expect(models).toEqual(
+        endpoint === "props" ? [expectedModel("qwen3.6-mxfp4-moe", { maxTokens: 32_768 })] : [],
+      );
       expect(oversized.state.cancelCount).toBe(1);
       expect(oversized.state.bytesPulled).toBeLessThanOrEqual(
         SELF_HOSTED_DISCOVERY_JSON_MAX_BYTES + 2 * CHUNK_BYTES,
@@ -340,6 +359,77 @@ describe("discoverOpenAICompatibleLocalModels", () => {
 });
 
 describe("configureOpenAICompatibleSelfHostedProviderNonInteractive", () => {
+  it.each([vllm, { providerId: "sglang", providerLabel: "SGLang", envVar: "SGLANG_API_KEY" }])(
+    "keeps $providerLabel setup and discovery reasoning capabilities aligned",
+    async (provider) => {
+      const expected = [
+        { id: "deepseek-v4-flash", reasoning: true },
+        { id: "nemotron-3-super", reasoning: true },
+        { id: "Qwen/Qwen2.5-7B-Instruct", reasoning: false },
+        { id: "yk_nemotron-3-super", reasoning: true },
+        { id: "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", reasoning: true },
+        { id: "nemotron-3-ultra", reasoning: true },
+        { id: "nvidia/nemotron-3-8b-chat-4k-sft", reasoning: false },
+        { id: "yk_deepseek_v4", reasoning: true },
+        { id: "DeepSeek-V4-Flash", reasoning: true },
+        { id: "DeepSeek-R1", reasoning: true },
+        { id: "local-reasoner", reasoning: true },
+        { id: "local-thinking", reasoning: true },
+        { id: "deepseek-chat", reasoning: false },
+        { id: "plain-chat", reasoning: false },
+      ];
+      const configured = [];
+      for (const { id } of expected) {
+        const ctx = createContext({ providerId: provider.providerId, modelId: id });
+        const cfg = await configureSelfHostedTestProvider({ ctx, ...provider });
+        const model = cfg?.models?.providers?.[provider.providerId]?.models[0];
+        configured.push({ id: model?.id, reasoning: model?.reasoning });
+      }
+      expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+      queueCatalog(expected.map(({ id }) => ({ id })));
+      const discovered = await discoverModels(provider.providerLabel, vllmUrl, {
+        discoverRuntimeContext: false,
+      });
+      expect(discovered.map(({ id, reasoning }) => ({ id, reasoning }))).toEqual(expected);
+      expect(configured).toEqual(expected);
+    },
+  );
+
+  it.each([
+    { modelId: "deepseek-v4-flash", reasoning: false },
+    { modelId: "Qwen/Qwen2.5-7B-Instruct", reasoning: true },
+  ])("honors explicit reasoning=$reasoning for $modelId", async ({ modelId, reasoning }) => {
+    const cfg = await configureSelfHostedTestProvider({
+      ctx: createContext({ modelId }),
+      reasoning,
+    });
+    expect(cfg?.models?.providers?.vllm?.models[0]?.reasoning).toBe(reasoning);
+  });
+
+  it.each([
+    { modelId: "deepseek-v4-flash", saved: false, expected: false },
+    { modelId: "plain-chat", saved: true, expected: true },
+    { modelId: "deepseek-v4-flash", saved: false, override: true, expected: true },
+    { modelId: "deepseek-v4-flash", saved: false, otherServer: true, expected: true },
+  ])("reconfigures $modelId with saved reasoning=$saved: %j", async (row) => {
+    const ctx = createContext({ modelId: row.modelId });
+    ctx.config.models = {
+      providers: {
+        vllm: {
+          baseUrl: vllmUrl + "/",
+          models: [
+            expectedModel(row.modelId, {
+              reasoning: row.saved,
+              ...(row.otherServer ? { baseUrl: "http://127.0.0.1:9000/v1" } : {}),
+            }),
+          ],
+        },
+      },
+    };
+    const cfg = await configureSelfHostedTestProvider({ ctx, reasoning: row.override });
+    expect(cfg?.models?.providers?.vllm?.models[0]?.reasoning).toBe(row.expected);
+  });
+
   it("stops setup when the auth profile cannot be persisted", async () => {
     const ctx = createContext();
     const configBefore = structuredClone(ctx.config);
@@ -371,7 +461,7 @@ describe("configureOpenAICompatibleSelfHostedProviderNonInteractive", () => {
       baseUrl: params.baseUrl.replace(/\/+$/, ""),
       api: "openai-completions",
       apiKey: params.envVar,
-      models: [expectedModel(params.modelId)],
+      models: [expectedModel(params.modelId, { maxTokens: 32_768 })],
     });
     expect(readPrimaryModel(cfg)).toBe(`${params.providerId}/${params.modelId}`);
     expect(upsertAuthProfileWithLockOrThrow).toHaveBeenCalledWith({

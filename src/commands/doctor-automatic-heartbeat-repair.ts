@@ -62,7 +62,7 @@ export function normalizeHeartbeatRepairSource(snapshot: ConfigFileSnapshot) {
 }
 
 /** Admission may inspect Doctor's result, but cannot receive its writable repair plan. */
-export async function projectHeartbeatConfigForUpdateAdmission(
+export async function projectLegacyConfigForUpdateAdmission(
   snapshot: ConfigFileSnapshot,
   env: NodeJS.ProcessEnv,
   pluginContracts: boolean,
@@ -78,7 +78,7 @@ export async function projectHeartbeatConfigForUpdateAdmission(
   }
   if (
     resolveIsConfigReadOnly(env) ||
-    !canPlanAutomaticConfigRepair(snapshot, true) ||
+    !canPlanAutomaticConfigRepair(snapshot) ||
     resolveFutureConfigActionBlock({ action: "normalize legacy config", snapshot, env })
   ) {
     return undefined;
@@ -113,7 +113,7 @@ export async function prepareAutomaticHeartbeatRepair(
   }
   const snapshot = await createConfigIO({ env, observe: false }).readConfigFileSnapshot();
   if (
-    !canPlanAutomaticConfigRepair(snapshot, true) ||
+    !canPlanAutomaticConfigRepair(snapshot) ||
     resolveFutureConfigActionBlock({ action: "normalize legacy config", snapshot, env })
   ) {
     return undefined;
@@ -127,7 +127,7 @@ export async function prepareAutomaticHeartbeatRepair(
     const { hasPendingHeartbeatCadenceMigration } =
       await import("./doctor-heartbeat-cadence-migration.js");
     try {
-      if (!hasPendingHeartbeatCadenceMigration(snapshot.sourceConfig, env)) {
+      if (!(await hasPendingHeartbeatCadenceMigration(snapshot.sourceConfig, env))) {
         return undefined;
       }
     } catch (error) {
@@ -138,11 +138,15 @@ export async function prepareAutomaticHeartbeatRepair(
     }
   }
   if (
-    !(await planAutomaticConfigRepair(snapshot, {
-      config,
-      changes: migrated.changes,
-      pendingStateMigration: true,
-    }))
+    !(await planAutomaticConfigRepair(
+      snapshot,
+      {
+        config,
+        changes: migrated.changes,
+        pendingStateMigration: true,
+      },
+      env,
+    ))
   ) {
     return undefined;
   }

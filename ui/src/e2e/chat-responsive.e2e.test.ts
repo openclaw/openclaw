@@ -6,7 +6,10 @@ import {
   createPlaybackMediaFixture,
   type PlaybackMediaFixtureFormat,
 } from "../../../test/fixtures/media-playback.js";
-import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
+import {
+  expectNoHorizontalOverflow,
+  waitForLayoutSettled,
+} from "../pages/chat/chat-layout.browser.test-support.ts";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import { closeBrowserPage } from "../test-helpers/browser-page.ts";
 import {
@@ -230,16 +233,6 @@ async function createSharedAppPage(): Promise<Page> {
   }
 }
 
-async function expectNoHorizontalOverflow(page: Page) {
-  const metrics = await page.evaluate(() => ({
-    body: document.body.scrollWidth,
-    html: document.documentElement.scrollWidth,
-    viewport: window.innerWidth,
-  }));
-  expect(metrics.html).toBeLessThanOrEqual(metrics.viewport + 1);
-  expect(metrics.body).toBeLessThanOrEqual(metrics.viewport + 1);
-}
-
 suite.define(() => {
   afterAll(async () => {
     await sharedAppPage?.close();
@@ -257,10 +250,9 @@ suite.define(() => {
         await page.setViewportSize({ width: 900, height: 800 });
         const textarea = page.locator(COMPOSER);
         await textarea.waitFor({ timeout: APP_FIRST_RENDER_TIMEOUT_MS });
+        // Start below the mobile three-line cap so narrowing can grow the draft.
         await textarea.fill(
-          "Resize this populated draft across a narrow pane so its wrapped lines change height without waiting for another input event. ".repeat(
-            2,
-          ),
+          "Resize this populated draft across a narrow pane so its wrapped lines change height without waiting for another input event. ",
         );
         await waitForLayoutSettled(page, COMPOSER);
         const wideHeight = (await textarea.boundingBox())?.height ?? 0;

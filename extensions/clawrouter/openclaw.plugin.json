@@ -11,9 +11,13 @@
     ]
   },
   "enabledByDefault": true,
+  "managesOwnAvailability": true,
   "providers": [
     "clawrouter"
   ],
+  "providerNames": {
+    "clawrouter": "ClawRouter"
+  },
   "mediaUnderstandingProviderMetadata": {
     "clawrouter": {
       "capabilities": ["audio"],
@@ -21,6 +25,8 @@
     }
   },
   "contracts": {
+    "embeddingProviders": ["clawrouter"],
+    "webSearchProviders": ["clawrouter"],
     "mediaUnderstandingProviders": ["clawrouter"],
     "imageGenerationProviders": ["clawrouter"],
     "speechProviders": ["clawrouter"],
@@ -90,7 +96,7 @@
         "models": [
           {
             "id": "openai/gpt-6-luna",
-            "name": "GPT-6 Luna via ClawRouter",
+            "name": "GPT-6 Luna",
             "compat": {
               "codeMode": "capable"
             },

@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import type { Context } from "openclaw/plugin-sdk/llm";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
@@ -13,8 +13,10 @@ import {
 import { clearPluginMetadataLifecycleCaches } from "../../../plugins/plugin-metadata-lifecycle.js";
 import { createColdPluginFixture } from "../../../plugins/test-helpers/cold-plugin-fixtures.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
+import { createTestGatewayScheduler } from "../../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { setSessionMcpRuntimeScheduler } from "../../agent-bundle-mcp-manager-api.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../../prepared-model-runtime.test-support.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { completionModelDefinition } from "../../simple-completion.test-support.js";
@@ -28,7 +30,7 @@ const providerPluginId = "scripted-finalization-provider";
 const modelId = "fixture-model";
 const summary = "Both files are written: a.txt contains alpha and b.txt contains beta.";
 const cutoffNotice =
-  "The model was cut off at its output token limit, so the summary above was written afterwards without tools.";
+  "The model reached a length limit. The summary above was written afterwards without tools.";
 const prompt =
   "Create a.txt containing alpha, then b.txt containing beta. Tell me when both are written.";
 
@@ -57,18 +59,18 @@ function screenshotPng(): Buffer {
   ]);
 }
 
-// Adapted from @ablake4427's #178300 reproduction: real writes and finalization,
+// Adapted from @ablake4427's reproduction: real writes and finalization,
 // with only provider I/O scripted. A summary cannot finish interrupted work.
 it.each([
   {
     interrupted: true,
     screenshots: 0,
-    label: "preserves a length failure after recovering a summary",
+    label: "preserves a full-context length failure after recovering a summary",
   },
   {
     interrupted: false,
     screenshots: 0,
-    label: "keeps genuinely completed work successful after summary recovery",
+    label: "summarizes completed work when reasoning display is on",
   },
   // The summary reopens the session within contextWindow * 8 bytes; screenshots
   // fill those bytes long before the token budget, so the request must survive.
@@ -78,11 +80,11 @@ it.each([
     label: "keeps the user's request in view after a screenshot-heavy cut-off",
   },
 ])("$label", async ({ interrupted, screenshots }) => {
-  const sessionId = screenshots
-    ? "screenshot-finalization"
-    : interrupted
-      ? "interrupted-finalization"
-      : "completed-finalization";
+  const sessionId = `finalization-${interrupted}-${screenshots}`;
+  // A session lists its whole tool set, so the run starts the session MCP runtime.
+  const scheduler = createTestGatewayScheduler();
+  onTestFinished(() => scheduler.stop());
+  await setSessionMcpRuntimeScheduler(scheduler);
   await withOpenClawTestState({ label: sessionId }, async (state) => {
     const bundled = state.path("bundled");
     await fs.mkdir(bundled);
@@ -90,6 +92,7 @@ it.each([
     const requests: string[] = [];
     let summaryRequestHasPrompt: boolean | undefined;
     let summaryRequestBytes = 0;
+    let finalizationPrompt: string | undefined;
     const stream: StreamFn = (model, context: Context) => {
       const hasTools = Boolean(context.tools?.length);
       const toolResults = context.messages.filter(
@@ -98,6 +101,7 @@ it.each([
       if (!hasTools) {
         const view = JSON.stringify(context.messages);
         summaryRequestHasPrompt = view.includes(prompt);
+        finalizationPrompt = JSON.stringify(context.messages.at(-1));
         summaryRequestBytes = Buffer.byteLength(view);
       }
       if (hasTools && toolResults > 0 && toolResults <= screenshots) {
@@ -143,7 +147,16 @@ it.each([
           : hasTools
             ? {
                 stopReason: interrupted ? "length" : "stop",
-                usage: { ...ZERO_USAGE_FIXTURE, output: 1, totalTokens: 1 },
+                usage:
+                  interrupted && !screenshots
+                    ? {
+                        ...ZERO_USAGE_FIXTURE,
+                        input: 714,
+                        cacheRead: 31_758,
+                        output: 296,
+                        totalTokens: 32_768,
+                      }
+                    : { ...ZERO_USAGE_FIXTURE, input: 512, output: 1024, totalTokens: 1536 },
                 content: [
                   {
                     type: "thinking",
@@ -205,9 +218,10 @@ it.each([
               models: [
                 completionModelDefinition({
                   id: modelId,
+                  reasoning: true,
                   ...(screenshots
                     ? { contextWindow: 65_536, input: ["text", "image"] }
-                    : { contextWindow: 200_000 }),
+                    : { contextWindow: 32_768, maxTokens: 16_384 }),
                 }),
               ],
             },
@@ -246,6 +260,7 @@ it.each([
               },
               provider: "anthropic",
               model: modelId,
+              reasoningLevel: interrupted ? "off" : "on",
               prompt,
               toolsAllow: ["read", "write"],
               cleanupBundleMcpOnRunEnd: true,
@@ -277,6 +292,7 @@ it.each([
             const deliveredText = result.payloads?.map((payload) => payload.text ?? "").join("\n");
             expect(deliveredText).toContain(summary);
             if (interrupted) {
+              expect(finalizationPrompt).toContain("Your previous turn reached a length limit");
               expect(deliveredText).toContain(cutoffNotice);
               expect.soft(result.meta.error).toMatchObject({
                 kind: "incomplete_turn",

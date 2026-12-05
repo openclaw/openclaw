@@ -42,7 +42,9 @@ that supervise the Gateway as a child process, see
   for shared-NAT behavior and the environment override.
 - Pre-connect frames are capped at 64 KiB (`MAX_PREAUTH_PAYLOAD_BYTES`). After
   handshake, follow `hello-ok.policy.maxPayload` and
-  `hello-ok.policy.maxBufferedBytes`. With diagnostics enabled, oversized
+  `hello-ok.policy.maxBufferedBytes`. The reference SDK and Control UI reject
+  oversized requests locally with the serialized UTF-8 size and limit, keeping
+  the connection available for a smaller retry. With diagnostics enabled, oversized
   inbound frames and slow outbound buffers emit `payload.large` events before
   the gateway closes or drops the frame. These events carry `surface`, byte
   sizes, limits, and a safe reason code, never message bodies, attachment
@@ -114,7 +116,17 @@ A failed hello transport write closes with `1011` and reason
 
 Live text uses append deltas after an initial recipient snapshot. The
 `chat.history` field `inFlightRun.text` restores only the current run's unpersisted
-assistant tail. Silent-reply suppression uses the full available source; the tail keeps existing directive and media normalization without being classified as a silent reply again. If the cap evicts source context, retained tail text stays visible conservatively. Cumulative snapshots or replacements that restore text evicted by the live buffer cap may redisplay committed text when ownership is unknown, preserving unsaved output.
+assistant tail. After a transcript handoff, an optional snapshot field
+`textThroughEventSeq` gives the connection's WebSocket event sequence when
+the Gateway projects the complete tail. A pane can replace this run's live
+text from a frame at or before that sequence. The Gateway sends any queued
+frames for that run to the requesting connection before recording the
+sequence. Later frames keep their text
+even if an execution reuses the run ID, restarts its own sequence, and repeats
+the same words.
+If a pending send would exceed the connection's buffer budget, history omits
+the sequence and the queued text waits for its normal delivery.
+Silent-reply suppression uses the full available source; the tail keeps existing directive and media normalization without being classified as a silent reply again. If the cap evicts source context, retained tail text stays visible conservatively. Cumulative snapshots or replacements that restore text evicted by the live buffer cap may redisplay committed text when ownership is unknown, preserving unsaved output.
 When durable history or a keyed
 commentary item takes ownership of live text, the Gateway sends an existing
 `replace: true` frame before subsequent append deltas. Terminal result snapshots

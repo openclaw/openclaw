@@ -2,17 +2,16 @@ import { sleepWithAbort } from "@openclaw/retry";
 import type { AgentWaitResult } from "../../../../src/agents/run-wait.types.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import {
-  autoPromptNotificationsOnSend,
-  hasActiveNotificationPromptGesture,
-  shouldAutoPromptNotificationsOnSend,
-} from "../../app/notifications-auto-prompt.ts";
+import { promptComposerNotifications } from "../../app/notifications-auto-prompt.ts";
 import { t } from "../../i18n/index.ts";
+import { registerCommandPaletteEnglish } from "../../i18n/locales/en-command-palette.ts";
 import { normalizeAgentTargetLabel, resolveAgentTextAvatar } from "../../lib/agents/display.ts";
 import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
 import { parseSlashCommand } from "../../lib/chat/commands.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
+import type { SessionCreateOutcome } from "../../lib/sessions/create.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -22,6 +21,41 @@ import { showToast } from "../../lib/toast.ts";
 import { captureSessionNoticeOwner, openSessionNoticeTarget } from "./session-notice-owner.ts";
 
 const RETRY_DELAY_MS = 1_000;
+
+/** Both launchers use the same accepted-session notice and recovery destination. */
+export function showBackgroundSessionCreated(
+  readContext: () => ApplicationContext | undefined,
+  result: SessionCreateOutcome & { agentId: string },
+  onOpen?: () => void,
+) {
+  const context = readContext();
+  if (!context) {
+    return;
+  }
+  registerCommandPaletteEnglish();
+  const isCurrentOwner = captureSessionNoticeOwner(context);
+  const message =
+    result.initialRun.status === "rejected"
+      ? t("palette.sessionCreatedWithError", { error: formatUiError(result.initialRun.error) })
+      : t(
+          result.initialRun.status === "started"
+            ? "palette.sessionStarted"
+            : "palette.sessionCreated",
+        );
+  showToast({
+    message,
+    dedupeKey: `session-create:${result.agentId}:${result.key}`,
+    severity: result.initialRun.status === "rejected" ? "error" : "success",
+    actionLabel: t("sessionsView.openSession"),
+    onAction: () => {
+      if (readContext() !== context || !isCurrentOwner()) {
+        return;
+      }
+      openSessionNoticeTarget(context, result.key, result.agentId);
+      onOpen?.();
+    },
+  });
+}
 
 export function prepareBackgroundSessionCompletion(params: {
   enabled: boolean;
@@ -95,13 +129,14 @@ export function prepareBackgroundSessionCompletion(params: {
       const row = context.sessions.state.result?.sessions.find((session) =>
         areUiSessionKeysEquivalent(session.key, key),
       );
+      // A finished run needs no label; any other outcome names itself in one muted word.
       const status =
         result.status === "ok"
-          ? t("sessionsView.statusDone")
+          ? undefined
           : result.status === "timeout"
             ? t("sessionsView.statusTimeout")
             : result.stopReason === "rpc"
-              ? t("sessionsView.statusKilled")
+              ? t("chat.handoffSessionStatus.stopped")
               : t("sessionsView.statusFailed");
       const nativeTarget = sessionNavigationTarget({
         face: "chat",
@@ -119,14 +154,23 @@ export function prepareBackgroundSessionCompletion(params: {
       ) ?? { id: agentId };
       const identity = context.agentIdentity.get(agentId);
       showToast({
-        fifo: true,
+        severity:
+          result.status === "ok"
+            ? "success"
+            : result.status === "timeout"
+              ? "error"
+              : result.stopReason === "rpc"
+                ? undefined
+                : "error",
+        placement: "top-right",
         avatar: {
           id: agentId,
           name: normalizeAgentTargetLabel(agent, identity),
           avatar: resolveAgentAvatarUrl(agent, identity),
           textAvatar: resolveAgentTextAvatar(agent, identity),
         },
-        message: `${resolveSessionDisplayName(key, row)}: ${status}`,
+        message: resolveSessionDisplayName(key, row),
+        description: status,
         actionLabel: t("sessionsView.openSession"),
         actionHref: sessionNavigationTarget({ context, face: "chat", sessionKey: key, agentId })
           .href,
@@ -148,22 +192,34 @@ export function prepareBackgroundSessionCompletion(params: {
   };
 }
 
-/** Keep notification permission on the original input event, before startup awaits. */
+/** Browser and background prompts stay on the input event; the new foreground run is server-assigned. */
 export function promptNewSessionNotifications(
   context: ApplicationContext,
-  message: string,
-  hasAttachments: boolean,
+  input: {
+    message: string;
+    apiAttachments: readonly unknown[] | undefined;
+    pendingPlacement: boolean;
+  },
   direct: boolean,
+  background: boolean,
+  createRequest: Promise<SessionCreateOutcome | null>,
 ) {
-  if (
-    shouldAutoPromptNotificationsOnSend({
+  const bind = promptComposerNotifications(
+    context,
+    {
       connected: context.gateway.snapshot.phase === "connected",
-      directComposerSend: direct && hasActiveNotificationPromptGesture(),
-      message,
-      hasAttachments,
-      isCommand: parseSlashCommand(message) !== null,
-    })
-  ) {
-    autoPromptNotificationsOnSend(context);
-  }
+      directComposerSend: direct && !input.pendingPlacement,
+      message: input.message,
+      hasAttachments: Boolean(input.apiAttachments?.length),
+      isCommand: parseSlashCommand(input.message) !== null,
+    },
+    !background,
+  );
+  bind?.(
+    createRequest.then((result) =>
+      result?.initialRun.status === "started" && result.initialRun.runId
+        ? { sessionKey: result.key, runId: result.initialRun.runId }
+        : null,
+    ),
+  );
 }

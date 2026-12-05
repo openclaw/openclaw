@@ -50,7 +50,7 @@ suite.define(() => {
     });
   });
 
-  it("refreshes the page-carried original after reconnect and keeps source navigation working", async () => {
+  it.each([false, true])("opens a reply after reconnect (archived: %s)", async (archived) => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const source = entry("assistant", "The current original answer.", "reconnect-source", 1);
       const intervening = Array.from({ length: 60 }, (_, index) =>
@@ -65,13 +65,14 @@ suite.define(() => {
         messages: pageMessages,
         hasMore: true,
         nextOffset: messages.length,
+        olderCursor: "older-reply",
         totalMessages: messages.length + 1,
         sessionId: "reply-preview-history",
       });
       const historyPages = (pageMessages: unknown[]) => ({
         cases: [
           {
-            match: { offset: messages.length },
+            match: { cursor: "older-reply" },
             response: {
               messages: [source],
               hasMore: false,
@@ -86,7 +87,9 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         sessionKey,
         historyMessages: messages,
-        sessions: [{ key: sessionKey, sessionId: "reply-preview-history" }],
+        sessions: [
+          { key: sessionKey, sessionId: "reply-preview-history", archived, updatedAt: timestamp },
+        ],
         methodResponses: {
           "chat.history": historyPages(messages),
           "chat.startup": tailPage(messages),
@@ -96,6 +99,10 @@ suite.define(() => {
       const pane = page.locator(".chat-pane-cache__pane--active");
       const preview = pane.locator(".chat-reply-attribution--inline");
       await pane.locator('[data-entry-id="reconnect-reply"]').waitFor();
+      if (archived) {
+        await pane.getByRole("button", { name: "Unarchive", exact: true }).waitFor();
+      }
+      await preview.getByText("Original message unavailable", { exact: true }).waitFor();
       expect(await preview.getByRole("button").count()).toBe(0);
       const refreshed = conversation({ ok: true, message: source });
       await gateway.setMethodResponse("chat.history", historyPages(refreshed));
@@ -106,11 +113,16 @@ suite.define(() => {
       await expect.poll(() => preview.getByRole("button").count()).toBe(1);
       expect(await gateway.getRequests("chat.message.get")).toHaveLength(0);
       await preview.getByRole("button").click();
-      await waitForRequests(gateway, "chat.history", 1, { offset: messages.length });
-      await pane
-        .locator(".chat-text")
-        .getByText("The current original answer.", { exact: true })
-        .waitFor();
+      await waitForRequests(gateway, "chat.history", 1, { cursor: "older-reply" });
+      const original = pane.locator('.chat-bubble[data-entry-id="reconnect-source"]');
+      await original.getByText(source.content, { exact: true }).waitFor();
+      if (archived) {
+        expect(await pane.getByRole("button", { name: "Unarchive", exact: true }).isVisible()).toBe(
+          true,
+        );
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      }
     });
   });
 });

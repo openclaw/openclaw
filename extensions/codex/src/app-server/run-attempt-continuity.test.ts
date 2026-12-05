@@ -1,12 +1,18 @@
 import path from "node:path";
 import { expect, it } from "vitest";
 import { resolveCodexAppServerHomeDir } from "./auth-start-options.js";
-import { protectCodexAppServerLiveThread } from "./client-runtime.js";
+import {
+  isCodexAppServerLiveThreadProtected,
+  protectCodexAppServerLiveThread,
+} from "./client-runtime.js";
 import { createCodexTestHostCapabilities } from "./host-capability.test-support.js";
-import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
-import { getCodexInferenceThread, ownCodexInferenceClient } from "./inference-routing.js";
+import {
+  bindCodexInferenceThread,
+  getCodexInferenceThread,
+  ownCodexInferenceClient,
+} from "./inference-routing.js";
 import { isJsonObject } from "./protocol.js";
-import { retainSourceAuthority } from "./run-attempt-continuity.test-support.js";
+import * as continuity from "./run-attempt-continuity.test-support.js";
 import {
   createParams,
   createStartedThreadHarness,
@@ -25,6 +31,9 @@ it("retains a protected parent through private completion and owner reentry", as
   const codexHome = resolveCodexAppServerHomeDir(agentDir);
   const rolloutPath = path.join(codexHome, "sessions", "continuity-parent.jsonl");
   let creationPolicy = "";
+  let creationBase = "";
+  const policy = "Persistent synthetic operator policy.";
+  let recorded: unknown;
   const harness = createStartedThreadHarness(
     async (method, request) => {
       if (method === "account/read") {
@@ -34,6 +43,7 @@ it("retains a protected parent through private completion and owner reentry", as
         expect(request).toHaveProperty(["config", "hooks.PreToolUse", 0]);
         creationPolicy =
           typeof request.developerInstructions === "string" ? request.developerInstructions : "";
+        creationBase = typeof request.baseInstructions === "string" ? request.baseInstructions : "";
         await writeNativeCatalogFixture(rolloutPath, "thread-1", request.dynamicTools);
         const result = threadStartResult("thread-1");
         return { ...result, thread: { ...result.thread, path: rolloutPath } };
@@ -48,20 +58,28 @@ it("retains a protected parent through private completion and owner reentry", as
   try {
     for (const [index, text] of [
       "Owner conversation context.",
-      "Owner conversation context.",
+      undefined,
       "Private completion context.",
       "Owner conversation context.",
     ].entries()) {
       const params = createParams(sessionFile, tempDir, { runId: `continuity-${index}` });
       params.agentDir = agentDir;
       params.timeoutMs = 60_000;
-      params.extraSystemPrompt = `${text}\n\nPersistent synthetic operator policy.`;
-      params.extraSystemPromptTurnContext = { start: 0, text };
+      params.extraSystemPrompt = [text, policy].filter(Boolean).join("\n\n");
+      params.extraSystemPromptTurnContext = text ? { start: 0, text } : undefined;
       params.privateCompletion = index === 2 ? true : undefined;
       params.hostCapabilities = createCodexTestHostCapabilities({
         ...params.hostCapabilities,
+        trajectory: {
+          recordEvent: (type, data) => {
+            recorded = type === "context.compiled" ? data : recorded;
+          },
+          flush: async () => {},
+        },
         retainSourceAuthority:
-          index === 2 ? () => undefined : retainSourceAuthority(new AbortController().signal),
+          index === 2
+            ? () => undefined
+            : continuity.retainSourceAuthority(new AbortController().signal),
       });
       const run = runCodexAppServerAttempt(params);
       await run.waitForTurnAccepted();
@@ -69,42 +87,162 @@ it("retains a protected parent through private completion and owner reentry", as
         expect(harness.client.getRuntimeIdentity()?.codexHome).toBe(codexHome);
         release = protectCodexAppServerLiveThread(harness.client, "thread-1");
       }
-      await expect(readCodexAppServerBinding(sessionFile)).resolves.toMatchObject({
-        threadId: "thread-1",
-      });
+      expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe("thread-1");
       const request = harness.requests.findLast(({ method }) => method === "turn/start")?.params;
-      const route = getCodexInferenceThread(harness.client, "thread-1");
-      const metadata =
-        isJsonObject(request) && isJsonObject(request.responsesapiClientMetadata)
-          ? request.responsesapiClientMetadata
-          : undefined;
-      const generation = metadata?.[CODEX_INFERENCE_GENERATION_KEY];
-      if (!route || typeof generation !== "string") {
-        throw new Error("Missing admitted inference context");
-      }
-      const prepared = route.context.prepare(
-        { instructions: `Native model policy.\n${creationPolicy}`, input: [] },
-        { requestKind: "turn", threadId: "thread-1", generation },
-      );
-      prepared.assertCurrent();
-      expect(prepared.body.instructions).toContain(text);
-      expect(prepared.body.instructions).not.toContain(
+      const instructions = continuity.readManagedInstructions(harness.client, request);
+      const conversation = instructions.match(
+        /## OpenClaw conversation instructions\n\n[^\n]+\n\n<conversation_instructions>\n\n([\s\S]*?)\n\n### Tool Bindings\n\nCurrent OpenClaw tool bindings for this turn[^\n]*\n\n<\/conversation_instructions>$/,
+      )?.[1];
+      expect(conversation).toBe(text ?? "No additional conversation instructions for this turn.");
+      expect(instructions).not.toContain(
         index === 2 ? "Owner conversation context." : "Private completion context.",
       );
       await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
-      await run;
+      const result = await run;
+      // Reports count the OpenClaw base pinned at creation ahead of the developer carrier.
+      expect(creationBase).toContain("## Codex Runtime");
+      const expected = `${creationBase}\n\n${instructions.replace("Native model-owned policy", creationPolicy)}`;
+      expect(recorded).toHaveProperty("systemPrompt", expected);
+      expect(result.systemPromptReport?.systemPrompt.chars).toBe(expected.length);
     }
-    expect(
-      harness.requests
-        .filter(({ method }) => ["thread/start", "thread/resume"].includes(method))
-        .map(({ method }) => method),
-    ).toEqual(["thread/start"]);
     const changed = createParams(sessionFile, tempDir, { runId: "changed-policy" });
     changed.agentDir = agentDir;
     changed.extraSystemPrompt = "Changed persistent operator policy.";
-    await expect(runCodexAppServerAttempt(changed)).rejects.toThrow(/claimed by active work/);
+    await expect(runCodexAppServerAttempt(changed)).rejects.toMatchObject({
+      name: "AgentHarnessPreflightError",
+      message:
+        "Codex thread thread-1 still has background work after waiting for cleanup; stop its running work and retry.",
+    });
+    expect(isCodexAppServerLiveThreadProtected(harness.client, "thread-1")).toBe(true);
+    const methods = harness.requests.map(({ method }) => method);
+    expect(methods).not.toContain("thread/unsubscribe");
+    expect(methods.filter((method) => ["thread/start", "thread/resume"].includes(method))).toEqual([
+      "thread/start",
+    ]);
   } finally {
     release();
     harness.close();
   }
 });
+
+it.each(["absent at admission", "lost before dispatch"] as const)(
+  "preserves protected work when the context relay is %s",
+  async (scenario) => {
+    const agentDir = path.join(tempDir, "wire-agent");
+    const codexHome = resolveCodexAppServerHomeDir(agentDir);
+    const rolloutPath = path.join(codexHome, "sessions", "protected-parent.jsonl");
+    const harness = createStartedThreadHarness(
+      async (method, request) => {
+        if (method === "account/read") {
+          return { account: { type: "apiKey" } };
+        }
+        if (method === "thread/start" && isJsonObject(request)) {
+          await writeNativeCatalogFixture(rolloutPath, "thread-1", request.dynamicTools);
+        } else if (method !== "thread/resume") {
+          return undefined;
+        }
+        const result = threadStartResult("thread-1");
+        return { ...result, thread: { ...result.thread, path: rolloutPath } };
+      },
+      { persistedThreads: [], codexHome },
+    );
+    const wireWrites = "writes" in harness ? harness.writes : undefined;
+    if (!wireWrites) {
+      throw new Error("Expected a Codex wire harness");
+    }
+    const managed = scenario === "lost before dispatch";
+    if (managed) {
+      ownCodexInferenceClient(harness.client);
+    }
+    const sessionFile = path.join(tempDir, "protected-parent.jsonl");
+    const params = createParams(sessionFile, tempDir);
+    params.agentDir = agentDir;
+    const text = "Current conversation context.";
+    params.extraSystemPrompt = text + "\n\nPersistent policy.";
+    params.extraSystemPromptTurnContext = { start: 0, text };
+    let release = () => {};
+    try {
+      const first = runCodexAppServerAttempt(params);
+      await first.waitForTurnAccepted();
+      if (!managed) {
+        expect(continuity.requestParams(harness, "thread/start").developerInstructions).toContain(
+          text,
+        );
+      }
+      release = protectCodexAppServerLiveThread(harness.client, "thread-1");
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      await first;
+      const initialBinding = await readCodexAppServerBinding(sessionFile);
+      const wireWriteCount = wireWrites.length;
+      let withdrewRelay = false;
+      const continuation = runCodexAppServerAttempt({
+        ...params,
+        runId: "protected-continuation",
+        hostCapabilities: createCodexTestHostCapabilities({
+          ...params.hostCapabilities,
+          trajectory: {
+            recordEvent: (type) => {
+              if (managed && type === "context.compiled") {
+                expect(getCodexInferenceThread(harness.client, "thread-1")).toBeDefined();
+                bindCodexInferenceThread(harness.client, "thread-1", undefined);
+                withdrewRelay = true;
+              }
+            },
+            flush: async () => {},
+          },
+        }),
+      });
+      const accepted = continuation.waitForTurnAccepted();
+      const settled = Promise.allSettled([continuation, accepted]);
+      await expect(accepted).rejects.toThrow("requires a current parent-local inference relay");
+      expect((await settled)[0]).toMatchObject({
+        status: "rejected",
+        reason: {
+          userMessage: "Codex preserved your active work. Wait for it to finish, then try again.",
+        },
+      });
+      expect(withdrewRelay).toBe(managed);
+      const protectedMethods = new Set([
+        "thread/start",
+        "thread/resume",
+        "thread/unsubscribe",
+        "turn/start",
+        "turn/interrupt",
+      ]);
+      const sentProtectedMethods = wireWrites.slice(wireWriteCount).flatMap((line) => {
+        const message: unknown = JSON.parse(line);
+        return isJsonObject(message) &&
+          typeof message.method === "string" &&
+          protectedMethods.has(message.method)
+          ? [message.method]
+          : [];
+      });
+      expect(sentProtectedMethods).toEqual([]);
+      expect(await readCodexAppServerBinding(sessionFile)).toMatchObject({ threadId: "thread-1" });
+      if (!managed) {
+        expect(await readCodexAppServerBinding(sessionFile)).toEqual(initialBinding);
+      }
+      expect(isCodexAppServerLiveThreadProtected(harness.client, "thread-1")).toBe(true);
+      if (!managed) {
+        release();
+        const changed = "Updated conversation context.";
+        const successor = runCodexAppServerAttempt({
+          ...params,
+          runId: "idle-native-continuation",
+          extraSystemPrompt: changed + "\n\nPersistent policy.",
+          extraSystemPromptTurnContext: { start: 0, text: changed },
+        });
+        await successor.waitForTurnAccepted();
+        expect(continuity.requestParams(harness, "thread/resume")).toMatchObject({
+          threadId: "thread-1",
+          developerInstructions: expect.stringContaining(changed),
+        });
+        await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+        await successor;
+      }
+    } finally {
+      release();
+      harness.close();
+    }
+  },
+);

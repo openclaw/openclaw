@@ -46,7 +46,7 @@ export function projectModelSpecialTokens(
   let cursor = 0;
   for (const match of text.matchAll(MODEL_SPECIAL_TOKEN_RE)) {
     const matched = match[0];
-    const start = match.index ?? 0;
+    const start = match.index;
     const end = start + matched.length;
     out += text.slice(cursor, start);
     const code = codeRegions.find((region) => start < region.end && end > region.start);
@@ -81,8 +81,6 @@ export function projectModelSpecialTokens(
 /**
  * Strips leaked model control tokens like `<|assistant|>` or full-width pipe variants.
  * Code examples are preserved; remove this when providers stop emitting these tokens.
- *
- * @see https://github.com/openclaw/openclaw/issues/40020
  */
 export function stripModelSpecialTokens(text: string): string {
   return projectModelSpecialTokens(text).text;

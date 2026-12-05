@@ -18,14 +18,21 @@ export type CronAddOptions = {
   pluginCommandSourceDigest?: string;
   operatorSource?: NonNullable<CronStoredJob["operatorSource"]>["source"];
   operatorSourceExecutionRevision?: string;
-  inferenceBinding?: CronStoredJob["inferenceBinding"];
+  /** Null removes an inference account that an older release recorded; updates only. */
+  inferenceBinding?: null;
   sourceConversation?: CronStoredJob["sourceConversation"];
   /** Logical sandbox target captured from the admitted creator, never public input. */
   streamSandbox?: CronStoredJob["streamSandbox"];
+  /** Fresh native process grant captured only at an existing stream-exec authorization edge. */
+  streamOperatorSource?: CronStoredJob["streamOperatorSource"];
   /** Selected revisions captured from a validated caller session, never public input. */
   skillLibrarySelections?: CronStoredJob["skillLibrarySelections"];
   matchesExisting?: (job: CronJob) => boolean;
+  /** Internal create-only policy: an existing owned declaration is never rewritten. */
+  keepDeclarationFor?: { agentId: string; sessionKey: string; accountId: string };
   enabledExplicit?: boolean;
+  /** This add attempt failed during planning, before its write. */
+  onPlanRejected?: () => void;
   /** Reserved declaration namespaces require trusted ownership at creation. */
   systemOwned?: boolean;
   /** Trusted creator provenance persisted with new jobs; never accepted from public input. */

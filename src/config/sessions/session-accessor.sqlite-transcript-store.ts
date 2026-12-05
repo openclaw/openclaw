@@ -4,6 +4,9 @@ import type { AgentMessage } from "../../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../../agents/transcript-sanitize.js";
 import {
   projectSessionRowTranscriptFields,
+  sessionRowPreviewMessage,
+  SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES,
+  type SessionRowTranscriptProjection,
   readStoredSessionRowTranscriptProjection,
 } from "../../gateway/session-row-transcript-preview.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
@@ -13,12 +16,14 @@ import {
   withoutSqliteDatabaseWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
+import { readSessionTranscriptTerminalModel } from "../../sessions/transcript-terminal-model.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { advanceCliHistoryBoundaryInTransaction } from "./session-accessor.sqlite-cli-history-boundary.js";
+import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "./session-accessor.sqlite-active-events-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { preserveSessionEntryCacheAcrossWrite } from "./session-accessor.sqlite-entry-cache.js";
 import { readSessionEntryRow, writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { preparePriorWorkspaceRewriteInTransaction } from "./session-accessor.sqlite-prior-workspace.js";
+import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
 import {
   createTranscriptIdentityReader,
   readEventTimestamp,
@@ -69,11 +74,7 @@ import { hasTranscriptMessage } from "./session-transcript-projection-append.js"
 import { scheduleTranscriptProjectionReconcile } from "./session-transcript-reconcile.js";
 import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
 import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
-import {
-  createTranscriptEventInserter,
-  prepareTranscriptPayloadForReuse,
-  transcriptSerializedBytes,
-} from "./transcript-payload.js";
+import { createTranscriptEventInserter, transcriptSerializedBytes } from "./transcript-payload.js";
 
 export {
   rewriteSqliteTranscriptEventRowsInTransaction,
@@ -108,15 +109,42 @@ export function appendTranscriptEventInTransaction(
           : undefined;
       const window = initial?.roots[0];
       const isCompaction = isRecord(persistedEvent) && persistedEvent.type === "compaction";
-      const previousCompactionDisplay = isCompaction
-        ? (cursor.rowTranscript ??
-          readStoredSessionRowTranscriptProjection({
-            json: window?.row_transcript_json,
-            updatedAt: window?.row_transcript_updated_at,
-            transcriptUpdatedAt: window?.transcript_updated_at,
-            indexedSeq: initial?.projection?.indexedSeq,
-          }))
-        : undefined;
+      const previewMessage = sessionRowPreviewMessage(persistedEvent);
+      const isNotice =
+        isRecord(persistedEvent) &&
+        persistedEvent.type === "custom_message" &&
+        Boolean(previewMessage);
+      const previousDisplay =
+        isCompaction || isNotice
+          ? (cursor.rowTranscript ??
+            readStoredSessionRowTranscriptProjection({
+              json: window?.row_transcript_json,
+              updatedAt: window?.row_transcript_updated_at,
+              transcriptUpdatedAt: window?.transcript_updated_at,
+              indexedSeq: initial?.projection?.indexedSeq,
+            }))
+          : undefined;
+      let markerFacts:
+        | Pick<SessionRowTranscriptProjection, "hasMessages" | "terminalModel">
+        | undefined = isNotice ? previousDisplay : undefined;
+      if (isNotice && !markerFacts && !cursor.initialized) {
+        // A standalone notice has no message facts of its own. Recover just the last
+        // saved message if the previous row isn't cached (new window or resident actor).
+        const prior = readCurrentProjectionSnapshot(database, scope, (projection) => {
+          const tail = readSessionTranscriptBoundedMessageTailPageFromProjection(projection, {
+            maxMessages: 1,
+            maxBytes: SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES,
+            offset: 0,
+          });
+          return {
+            hasMessages: tail.totalMessages > 0,
+            terminalModel: readSessionTranscriptTerminalModel(tail.events[0]?.event),
+          };
+        });
+        if (prior.kind === "value") {
+          markerFacts = prior.value;
+        }
+      }
       const createdAt = readEventTimestamp(persistedEvent) ?? Date.now();
       let windowUpdatedAt = createdAt;
       const windowExists = Boolean(
@@ -151,6 +179,7 @@ export function appendTranscriptEventInTransaction(
             throw new SessionTranscriptColdError(scope.sessionId);
           }
           cursor.nextSeq = initial.nextSeq;
+          cursor.generation = initial.generation ?? undefined;
           cursor.appendToIndex = createTranscriptIndexAppenderInTransaction(
             database.db,
             scope.sessionId,
@@ -218,12 +247,8 @@ export function appendTranscriptEventInTransaction(
           parsedEvent: options.eventJson === undefined ? undefined : persistedEvent,
           preparedPayload: options.preparedPayload,
         };
+        row.preparedPayload = insertEvent.prepare(row);
         if (batch) {
-          row.preparedPayload ??= prepareTranscriptPayloadForReuse(
-            database.db,
-            eventJson,
-            persistedEvent,
-          );
           batch.events.push(row);
           batch.bytes += serializedBytes;
         } else {
@@ -258,6 +283,8 @@ export function appendTranscriptEventInTransaction(
           scope.sessionId,
         );
         projectionNeedsRebuild = cursor.appendToIndex.append({
+          preparedPayload: row.preparedPayload,
+          serializedBytes,
           seq,
           event: persistedEvent,
           eventId: identity?.eventId ?? null,
@@ -352,7 +379,6 @@ export function appendTranscriptEventInTransaction(
           });
         });
       }
-      advanceCliHistoryBoundaryInTransaction(database, scope, seq);
       if (isCompaction && parseCompactionDetails(persistedEvent.details)?.qualityDegraded) {
         const entry = readSessionEntryRow(database, scope.sessionKey)?.entry;
         if (entry?.sessionId === scope.sessionId && !entry.compactionQualityDegraded) {
@@ -369,12 +395,14 @@ export function appendTranscriptEventInTransaction(
         ? undefined
         : (projectSessionRowTranscriptFields(
             persistedEvent,
+            previewMessage,
             serializedBytes,
             seq,
             priorAssistant,
+            markerFacts,
           ) ??
           // Forward compaction changes model context, not the visible message tail.
-          (previousCompactionDisplay && { ...previousCompactionDisplay, indexedSeq: seq }));
+          (isCompaction && previousDisplay ? { ...previousDisplay, indexedSeq: seq } : undefined));
       if (windowExists || windowUpdatedAt !== createdAt) {
         cursor.windowUpdatedAt = windowUpdatedAt;
       }
@@ -554,7 +582,13 @@ export function replaceSqliteTranscriptEventsInTransaction(
           const eventJson = withoutSqliteDatabaseWriteScope(database.db, () =>
             JSON.stringify(persistedEvent),
           );
-          insertEvent({ seq, eventJson, createdAt });
+          const payload = insertEvent.prepare({
+            seq,
+            eventJson,
+            createdAt,
+            parsedEvent: persistedEvent,
+          });
+          insertEvent({ seq, eventJson, createdAt, preparedPayload: payload });
           if (priorWorkspace) {
             nextIdentities.push({
               id: identity?.eventId ?? null,
@@ -564,6 +598,8 @@ export function replaceSqliteTranscriptEventsInTransaction(
           }
           options.writtenRows?.push({ seq, eventJson });
           appendToIndex.append({
+            preparedPayload: payload,
+            serializedBytes: transcriptSerializedBytes(database.db, eventJson),
             seq,
             event: persistedEvent,
             eventId: identity?.eventId ?? null,

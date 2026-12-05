@@ -30,21 +30,7 @@ export async function ensureChromeMcpAvailable(
   profileOptions?: ChromeMcpProfileOptions,
   options: ChromeMcpCallOptions = {},
 ): Promise<void> {
-  await withChromeMcpLease(profileName, profileOptions, options, async (operation) => {
-    if (!options.pageProbe) {
-      return;
-    }
-    try {
-      const pages = await operation.listTargets({
-        ...options,
-        timeoutMs: options.pageProbe.timeoutMs?.() ?? options.timeoutMs,
-      });
-      options.pageProbe.onResult(pages.length);
-    } catch {
-      options.signal?.throwIfAborted();
-      options.pageProbe.onResult(null);
-    }
-  });
+  await withChromeMcpLease(profileName, profileOptions, options, async () => {});
 }
 
 /** List Chrome MCP pages converted to persistent BrowserTab handles. */
@@ -147,8 +133,8 @@ async function captureChromeMcpTabOwnership(params: {
 export async function openChromeMcpTab(
   profileName: string,
   url: string,
-  profileOptions?: ChromeMcpProfileOptions,
-  options: ChromeMcpOpenOptions = {},
+  profileOptions: ChromeMcpProfileOptions | undefined,
+  options: ChromeMcpOpenOptions,
 ): Promise<BrowserOpenResult> {
   const targetUrl = url.trim() || "about:blank";
   return await withChromeMcpLease(profileName, profileOptions, options, async (operation) => {

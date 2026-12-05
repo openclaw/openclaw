@@ -132,6 +132,12 @@ describe("acpx plugin", () => {
     });
   });
 
+  it("declares Kilo Code catalog identity before discovery", () => {
+    const { getHarness } = createHarnessApi();
+    expect(getHarness("kilocode").modelCatalogProviderIds).toEqual(["acp-kilocode"]);
+    expect(createServiceMock).not.toHaveBeenCalled();
+  });
+
   it("declares setup auto-enable reasons for ACPX-owned ACP config", () => {
     const registerAutoEnableProbe = vi.fn<OpenClawPluginApi["registerAutoEnableProbe"]>();
     setupPlugin.register(createTestPluginApi({ registerAutoEnableProbe }));
@@ -145,7 +151,17 @@ describe("acpx plugin", () => {
   });
 
   it("detects native programs and applies current enable settings without starting the runtime", async () => {
-    for (const command of ["npx", "opencode", "qwen", "pi-acp", "copilot"]) {
+    for (const command of [
+      "npx",
+      "opencode",
+      "qwen",
+      "pi-acp",
+      "copilot",
+      "grok",
+      "qodercli",
+      "agy_acp_server.par",
+      "agy_acp_server.exe",
+    ]) {
       nativePrograms.add(command);
     }
     let config: OpenClawPluginApi["config"] = { acp: { allowedAgents: ["codex"] } };
@@ -189,6 +205,32 @@ describe("acpx plugin", () => {
     });
     expect(detected).toHaveProperty("agents.1.installation", "installed");
     expect(detected).toHaveProperty("agents.2.installation", "missing");
+    expect(detected).toHaveProperty(
+      "agents",
+      expect.arrayContaining([
+        {
+          id: "grok-build",
+          name: "Grok Build",
+          runtimeId: "acp-grok-build",
+          installation: "installed",
+          enabled: true,
+        },
+        {
+          id: "qoder",
+          name: "Qoder",
+          runtimeId: "acp-qoder",
+          installation: "installed",
+          enabled: true,
+        },
+        {
+          id: "antigravity",
+          name: "Google Antigravity",
+          runtimeId: "acp-antigravity",
+          installation: "installed",
+          enabled: true,
+        },
+      ]),
+    );
     const opencode = getHarness("opencode");
     const selection = {
       provider: "acp-opencode",
@@ -196,6 +238,9 @@ describe("acpx plugin", () => {
       modelProvider: { endpointOverrides: "none" },
     } as const;
     expect(opencode.supports(selection).supported).toBe(true);
+    const defaultRuntime = { ...selection, requestedRuntime: "auto" } as const;
+    expect(opencode.supports(defaultRuntime).supported).toBe(true);
+    expect(opencode.supports({ ...defaultRuntime, provider: "other" }).supported).toBe(false);
     const missing = getHarness("kilocode");
     await expect(missing.loadModelCatalog(catalogInput(undefined, config))).resolves.toEqual({
       entries: [],
@@ -203,7 +248,16 @@ describe("acpx plugin", () => {
     expect(inspectAgentModels).not.toHaveBeenCalled();
     nativePrograms.add("pi");
     const pluginConfig = {
-      nativeAgents: { opencode: false, qwen: false, pi: false, kilocode: false, copilot: false },
+      nativeAgents: {
+        opencode: false,
+        qwen: false,
+        pi: false,
+        kilocode: false,
+        copilot: false,
+        "grok-build": false,
+        qoder: false,
+        antigravity: false,
+      },
       agents: { qwen: { command: "npx qwen" } },
     };
     config = {
@@ -218,13 +272,37 @@ describe("acpx plugin", () => {
     expect(disabled).toHaveProperty("agents.0.enabled", false);
     expect(disabled).toHaveProperty("agents.1.installation", "unverified");
     expect(disabled).toHaveProperty("agents.2.installation", "installed");
+    await expect(
+      getHarness("grok-build").loadModelCatalog(catalogInput(undefined, config)),
+    ).resolves.toEqual({ entries: [] });
+    expect(disabled).toHaveProperty(
+      "agents",
+      expect.arrayContaining([expect.objectContaining({ id: "qoder", enabled: false })]),
+    );
+    await expect(
+      getHarness("qoder").loadModelCatalog(catalogInput(undefined, config)),
+    ).resolves.toEqual({ entries: [] });
+    expect(disabled).toHaveProperty(
+      "agents",
+      expect.arrayContaining([expect.objectContaining({ id: "antigravity", enabled: false })]),
+    );
+    await expect(
+      getHarness("antigravity").loadModelCatalog(catalogInput(undefined, config)),
+    ).resolves.toEqual({ entries: [] });
+    expect(inspectAgentModels).not.toHaveBeenCalled();
     expect(config.acp?.allowedAgents).toEqual(["codex"]);
     expect(createServiceMock).not.toHaveBeenCalled();
   });
 
-  it.for(["enabled", "disposed"] as const)(
-    "inspects a real native catalog without runtime state when the harness becomes %s",
-    async (lifecycle, { signal }) => {
+  it.for([
+    { agent: "opencode", provider: "acp-opencode", lifecycle: "enabled" },
+    { agent: "opencode", provider: "acp-opencode", lifecycle: "disposed" },
+    { agent: "grok-build", provider: "acp-grok-build", lifecycle: "enabled" },
+    { agent: "qoder", provider: "acp-qoder", lifecycle: "enabled" },
+    { agent: "antigravity", provider: "acp-antigravity", lifecycle: "enabled" },
+  ] as const)(
+    "inspects $agent's real native catalog without runtime state when $lifecycle",
+    async ({ agent, provider, lifecycle }, { signal }) => {
       const directory = await fs.mkdtemp(path.join(os.tmpdir(), "acpx-native-catalog-"));
       const peerDirectory = path.join(directory, "peer");
       await fs.mkdir(peerDirectory);
@@ -240,7 +318,7 @@ export { sendReceipt };`,
           stateDir: runtimeDirectory,
           timeoutSeconds: 10,
           agents: {
-            opencode: {
+            [agent]: {
               command: process.execPath,
               args: [
                 fileURLToPath(new URL("../../test/fixtures/acp/owner-agent.mjs", import.meta.url)),
@@ -263,7 +341,7 @@ export { sendReceipt };`,
           },
         }),
       });
-      const harness = getHarness("opencode");
+      const harness = getHarness(agent);
       const catalog = harness.loadModelCatalog(catalogInput(directory)).then(
         (models) => ({ models, error: undefined }),
         (error: unknown) => ({ models: undefined, error }),
@@ -286,12 +364,12 @@ export { sendReceipt };`,
               ["initial", "Initial"],
               ["selected", "Selected"],
             ].map(([id, name]) => ({
-              provider: "acp-opencode",
+              provider,
               id,
               name,
-              nativeRuntime: "acp-opencode",
+              nativeRuntime: provider,
             })),
-            outcomes: [{ provider: "acp-opencode", status: "ready" }],
+            outcomes: [{ provider, status: "ready" }],
           });
         }
         const sessionId = await fs.readFile(entered, "utf8");

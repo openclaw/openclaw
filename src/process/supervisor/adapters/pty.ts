@@ -44,6 +44,8 @@ export async function createPtyAdapter(
   }
   const pty = await spawnTerminalPty(
     {
+      executionIntent: params.executionIntent,
+      executionScopeKey: params.executionScopeKey,
       file: preparedSpawn.command,
       args: preparedSpawn.args,
       cwd: params.cwd,
@@ -126,6 +128,7 @@ export async function createPtyAdapter(
     }) ?? null;
 
   const stdin: ManagedRunStdin = {
+    terminalName,
     get destroyed() {
       return stdinDestroyed;
     },

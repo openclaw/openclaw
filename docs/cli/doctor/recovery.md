@@ -33,8 +33,9 @@ Gateway stopped for maintenance. Doctor reports changed keys and backup paths;
 supported custom settings survive the rewrite. Automatic native-policy repair
 preserves unknown operator edits and uncertain definitions for operator review.
 Other command or credential changes still require interactive confirmation.
-After successful standalone `openclaw doctor --fix`, an already stopped managed
-Gateway starts and verifies readiness when its service targets the current
+When the profile uses a remote Gateway, `openclaw doctor --fix` leaves an already
+stopped local Gateway stopped. In local mode, standalone repair starts the managed
+Gateway and verifies readiness when its service targets the current
 installation and final inspection positively verifies its ownership and offline
 state. If that inspection fails, times out, or leaves ownership uncertain, Doctor
 records the reason and leaves the service stopped. Inspect it with
@@ -140,6 +141,16 @@ error also restores the managed service Doctor stopped, using the current saved
 configuration. Pending approval prompts cancel without interrupting admitted
 writes. Concrete data risks, lost service authority, and unverified child
 cleanup still prevent unsafe activation and report the recovery action.
+
+Doctor prints recovery instructions when it stops a managed Gateway, before
+starting repair work. On Windows, maintenance temporarily disables the Scheduled
+Task's autostart; a completing repair restores it before activating the Gateway.
+Forced termination cannot run that restoration. A blocked kernel I/O operation
+can also delay signal handling. Wait for Doctor and its repair children to exit,
+resolve the storage or cleanup failure, then rerun `openclaw doctor --fix` with
+the same profile to finish and verify repairs. After repair succeeds, inspect
+`openclaw gateway status --deep`; if still stopped, run `openclaw gateway start`.
+That command also re-enables a verified Windows Scheduled Task.
 
 For legacy services or conflicting systemd scopes, run `openclaw doctor`
 interactively to review the findings and confirm supported cleanup. Cleanup

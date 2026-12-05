@@ -1,8 +1,21 @@
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import packageManifest from "../../package.json" with { type: "json" };
 import { getAiTransportHost } from "../host.js";
-import { transformProviderMessages as transformMessages } from "../provider-transcript-transform.js";
-import type { Context, Model, ModelRequestHeaders } from "../types.js";
+import { transformProviderMessages } from "../provider-transcript-transform.js";
+import {
+  PROVIDER_MODEL_INPUT,
+  type ProviderContext,
+  type ProviderModel,
+  type ProviderStreamOptions,
+} from "../provider-types.js";
+import {
+  hasRuntimeContextMarker,
+  isRuntimeContextMessage,
+  runtimeContextContentToText,
+  type Model,
+  type ModelRequestHeaders,
+  type RuntimeContextMessage,
+} from "../types.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import { stripSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
 import {
@@ -10,12 +23,19 @@ import {
   type GoogleApiType,
   type GoogleProviderOptions,
 } from "./google-shared.js";
+import { googleToolParameters, mapGoogleToolArguments } from "./google-tool-parameters.js";
+import {
+  createGoogleVideoPlaceholder,
+  GOOGLE_VIDEO_SLOT_OMISSION,
+  type GoogleVideoSlots,
+} from "./google-video-slots.js";
 
 let packageVersionMemo: string | undefined;
 
 export function resolveGoogleApiClientHeaders(params: {
   baseUrl: string;
   model: Model;
+  perUserQuota?: boolean;
 }): ModelRequestHeaders {
   const hostHeaders = getAiTransportHost().resolveProviderRequestHeaders({
     provider: "google",
@@ -23,14 +43,12 @@ export function resolveGoogleApiClientHeaders(params: {
     baseUrl: params.baseUrl,
     model: params.model,
   });
-  if (hostHeaders?.["x-goog-api-client"]) {
-    return hostHeaders;
-  }
+  const version = (packageVersionMemo ||=
+    (typeof process !== "undefined" && process.env?.OPENCLAW_VERSION) || packageManifest.version);
   return {
     ...hostHeaders,
-    "x-goog-api-client": `openclaw/${(packageVersionMemo ||=
-      (typeof process !== "undefined" && process.env?.OPENCLAW_VERSION) ||
-      packageManifest.version)}`,
+    "x-goog-api-client": hostHeaders?.["x-goog-api-client"] ?? `openclaw/${version}`,
+    ...(params.perUserQuota ? { "User-Agent": `openclaw/${version}` } : {}),
   };
 }
 
@@ -38,8 +56,14 @@ type GoogleInteractionsStep =
   | {
       type: "user_input";
       content: Array<
-        { type: "text"; text: string } | { type: "image"; mime_type: string; data: string }
+        | { type: "text"; text: string }
+        | { type: "image"; mime_type: string; data: string }
+        | { type: "video"; mime_type: string; data: string; processing?: Record<string, unknown> }
       >;
+    }
+  | {
+      type: "system_input";
+      content: Array<{ type: "text"; text: string }>;
     }
   | {
       type: "thought";
@@ -78,35 +102,70 @@ export type GoogleInteractionsRequestBody = {
     temperature?: number;
     top_p?: number;
     top_k?: number;
+    seed?: number;
     max_output_tokens?: number;
     stop_sequences?: string[];
     thinking_level?: string;
     thinking_summaries?: "auto" | "none";
-    tool_choice?: "auto" | "none" | "any";
+    tool_choice?: GoogleInteractionsToolChoice;
   };
   store: boolean;
   stream: boolean;
+  service_tier?: "standard" | "flex" | "priority";
 };
 
 function convertMessages<T extends GoogleApiType>(
-  model: Model<T>,
-  context: Context,
+  model: ProviderModel<T>,
+  context: ProviderContext,
+  videoSlots?: GoogleVideoSlots,
+  systemInput = false,
 ): GoogleInteractionsStep[] {
   const steps: GoogleInteractionsStep[] = [];
-  const messages = transformMessages(context.messages, model);
+  const transformed = transformProviderMessages(context.messages, model);
+  // Canonical transcript types omit video, as on the GenerateContent projection.
+  // SAFETY: transformProviderMessages keeps only video blocks the provider input admits.
+  const messages = transformed as ProviderContext["messages"];
 
+  let pendingStart = 0;
+  let pendingContextIndex = 0;
+  let pendingContextCount = 0;
+  let pendingUserCount = 0;
+  let pendingContext: RuntimeContextMessage | undefined;
   for (const message of messages) {
     if (message.role === "user") {
+      if (systemInput) {
+        if (steps.at(-1)?.type !== "user_input") {
+          pendingStart = steps.length;
+          pendingContextCount = 0;
+          pendingUserCount = 0;
+          pendingContext = undefined;
+        }
+        if (hasRuntimeContextMarker(message)) {
+          pendingContextCount++;
+          pendingContextIndex = steps.length;
+          pendingContext = isRuntimeContextMessage(message) ? message : undefined;
+        } else {
+          pendingUserCount++;
+        }
+      }
       const sourceContent = message.content;
       const parts =
         typeof sourceContent === "string"
           ? [{ type: "text" as const, text: sourceContent }]
           : sourceContent;
       const content: Extract<GoogleInteractionsStep, { type: "user_input" }>["content"] = parts.map(
-        (item) =>
-          item.type === "text"
-            ? { type: "text", text: sanitizeSurrogates(item.text) || " " }
-            : { type: "image", mime_type: item.mimeType, data: item.data },
+        (item) => {
+          if (item.type === "text") {
+            return { type: "text", text: sanitizeSurrogates(item.text) || " " };
+          }
+          if (item.type === "video") {
+            return createGoogleVideoPlaceholder(item, videoSlots, {
+              type: "text" as const,
+              text: GOOGLE_VIDEO_SLOT_OMISSION,
+            });
+          }
+          return { type: "image", mime_type: item.mimeType, data: item.data };
+        },
       );
       steps.push({
         type: "user_input",
@@ -123,7 +182,7 @@ function convertMessages<T extends GoogleApiType>(
         result: message.content.map((item) =>
           item.type === "image"
             ? { type: "image", mime_type: item.mimeType, data: item.data }
-            : { type: "text", text: sanitizeSurrogates(item.text) },
+            : { type: "text", text: sanitizeSurrogates(item.text) || " " },
         ),
         is_error: message.isError,
       });
@@ -186,35 +245,78 @@ function convertMessages<T extends GoogleApiType>(
         type: "function_call",
         id: block.id,
         name: block.name,
-        arguments: block.arguments,
+        arguments: mapGoogleToolArguments(context.tools, block.name, block.arguments, "encode"),
       });
     }
     flushText();
   }
 
+  if (
+    systemInput &&
+    pendingContextCount === 1 &&
+    pendingUserCount === 1 &&
+    pendingContext &&
+    steps.at(-1)?.type === "user_input" &&
+    steps[pendingStart - 1]?.type === "model_output"
+  ) {
+    const user = steps[pendingContextIndex === pendingStart ? pendingStart + 1 : pendingStart];
+    const text = sanitizeSurrogates(runtimeContextContentToText(pendingContext.content));
+    if (user?.type === "user_input" && text.trim()) {
+      // Main's projection is unchanged except for this eligible pending singleton.
+      steps[pendingStart] = { type: "system_input", content: [{ type: "text", text }] };
+      steps[pendingStart + 1] = user;
+    }
+  }
+
   return steps;
 }
 
+/** Interactions tool choice; a named function becomes `allowed_tools` with mode `any`. */
+export type GoogleInteractionsToolChoice =
+  | "auto"
+  | "none"
+  | "any"
+  | { allowed_tools: { mode: "any"; tools: string[] } };
+
+/** Maps the shared tool-choice vocabulary (as GenerateContent does) to Interactions. */
+export function normalizeGoogleInteractionsToolChoice(
+  choice: unknown,
+): GoogleInteractionsToolChoice | undefined {
+  if (choice === "auto" || choice === "none" || choice === "any") {
+    return choice;
+  }
+  if (choice === "required") {
+    return "any";
+  }
+  const name = asRecord(asRecord(choice).function).name;
+  return asRecord(choice).type === "function" && typeof name === "string" && name
+    ? { allowed_tools: { mode: "any", tools: [name] } }
+    : undefined;
+}
+
+export type GoogleInteractionsOptions = Omit<GoogleProviderOptions, "toolChoice"> &
+  ProviderStreamOptions & {
+    perUserQuota?: boolean;
+    /** Provider-resolved capability; not a request-body field. */
+    supportsSystemInput?: boolean;
+    toolChoice?: GoogleInteractionsToolChoice;
+  };
+
 export function buildGoogleInteractionsParams<T extends GoogleApiType>(
   model: Model<T>,
-  context: Context,
-  options: GoogleProviderOptions = {},
+  context: ProviderContext,
+  options: GoogleInteractionsOptions = {},
+  videoSlots?: GoogleVideoSlots,
 ): GoogleInteractionsRequestBody {
-  const optionRecord = asRecord(options);
-  if (optionRecord.cachedContent || optionRecord.cached_content) {
-    throw new Error(
-      "Explicit prompt caching ('cachedContent') is not supported with the Gemini Interactions API. The Interactions API handles caching implicitly on the server.",
-    );
-  }
-  if (optionRecord.videoMetadata || optionRecord.video_metadata) {
-    throw new Error(
-      "video_metadata clipping offsets are not supported with the Gemini Interactions API.",
-    );
-  }
-
   const generationConfig: NonNullable<GoogleInteractionsRequestBody["generation_config"]> = {};
   if (options.temperature !== undefined) {
     generationConfig.temperature = options.temperature;
+  }
+  if (options.topP !== undefined) {
+    generationConfig.top_p = options.topP;
+  }
+  if (options.seed !== undefined) {
+    generationConfig.seed = options.seed;
   }
   if (options.maxTokens !== undefined) {
     generationConfig.max_output_tokens = options.maxTokens;
@@ -241,11 +343,18 @@ export function buildGoogleInteractionsParams<T extends GoogleApiType>(
     type: "function",
     name: tool.name,
     description: tool.description || "",
-    parameters: asRecord(tool.parameters),
+    parameters: googleToolParameters(tool.parameters),
   }));
   return {
     model: model.id,
-    input: convertMessages(model, context),
+    // Video admission follows the provider-normalized input (official AI Studio
+    // Flash models), not the canonical text/image model input.
+    input: convertMessages(
+      { ...model, input: options[PROVIDER_MODEL_INPUT] ?? model.input },
+      context,
+      videoSlots,
+      options.supportsSystemInput === true,
+    ),
     ...(context.systemPrompt
       ? {
           system_instruction: sanitizeSurrogates(

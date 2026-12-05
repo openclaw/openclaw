@@ -27,6 +27,7 @@ import {
   markReplyConfigRuntimeMode,
   usesFullReplyRuntime,
 } from "./reply-config-runtime-mode.js";
+import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import { createReplySessionEntryHandle } from "./session-entry-handle.js";
 import type { SessionInitResult } from "./session-init.types.js";
 import { resolveSessionResetCommand } from "./session-reset-command.js";
@@ -134,7 +135,6 @@ export async function initFastReplySessionState(params: {
   const resetPreservedSelection = resetTriggered
     ? resolveResetPreservedSelection({ entry: existingEntry })
     : {};
-  const channel = normalizeOptionalString(ctx.Provider);
   const subject = normalizeOptionalString(ctx.GroupSubject);
   const groupChannel = normalizeOptionalString(ctx.GroupChannel);
   const sessionEntry: SessionEntry = {
@@ -177,7 +177,6 @@ export async function initFastReplySessionState(params: {
     ttsAuto: existingEntry?.ttsAuto,
     responseUsage: existingEntry?.responseUsage,
     ...(normalizedChatType ? { chatType: normalizedChatType } : {}),
-    ...(channel ? { channel } : {}),
     ...(subject ? { subject } : {}),
     ...(groupChannel ? { groupChannel } : {}),
     topicName: normalizeOptionalString(ctx.TopicName) ?? existingEntry?.topicName,
@@ -205,6 +204,8 @@ export async function initFastReplySessionState(params: {
     sessionEntryHandle,
     sessionStore,
     sessionKey,
+    runtimePolicySessionKey:
+      resolveRuntimePolicySessionKey({ agentId, cfg, ctx, sessionKey }) ?? sessionKey,
     sessionId,
     isNewSession: resetTriggered || !existingEntry,
     resetTriggered,

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { MediaUnderstandingProvider } from "openclaw/plugin-sdk/media-understanding";
@@ -80,6 +81,28 @@ function managedProvider(args: string[] = []) {
   });
 }
 
+it("cleans interrupted media downloads before measuring the recommendation budget", async () => {
+  ctx.config.models = { providers: { "llama-cpp": managedProvider() } };
+  const provider = ctx.config.models.providers!["llama-cpp"]!;
+  provider.params = { ...provider.params, modelCacheDir: root };
+  const stale = path.join(
+    root,
+    `${LLAMA_CPP_MEDIA_RECIPES[0].projector.fileName}.partial-${randomUUID()}`,
+  );
+  await fs.writeFile(stale, "partial");
+  const old = new Date(Date.now() - 11 * 60_000);
+  await fs.utimes(stale, old, old);
+  const measured = await mocks.hardware();
+  mocks.hardware.mockImplementation(async () => {
+    await expect(fs.stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
+    return measured;
+  });
+
+  await setup(ctx);
+
+  await expect(fs.stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 function expectNotCalled(...functions: Array<ReturnType<typeof vi.fn>>) {
   for (const fn of functions) {
     expect(fn).not.toHaveBeenCalled();
@@ -146,7 +169,7 @@ beforeEach(async () => {
     config: {},
   });
   plugin.register(captured.api);
-  const provider = captured.providers.at(-1);
+  const provider = captured.providers.find(({ id }) => id === "llama-cpp");
   const media = captured.mediaUnderstandingProviders.at(-1);
   const method = provider?.auth.find((entry) => entry.id === "local-media");
   const ordinary = provider?.auth.find((entry) => entry.id === "local");

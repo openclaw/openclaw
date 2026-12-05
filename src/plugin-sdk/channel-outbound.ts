@@ -32,7 +32,7 @@ export type { OutboundMessageIdentity } from "../channels/message/outbound-echo.
 export {
   bindIngressLifecycleToReplyOptions,
   createChannelIngressDrain,
-  // Narrow drain seam by maintainer decision (#108924): factory, lifecycle binding,
+  // Narrow drain seam: factory, lifecycle binding,
   // tuning constants, and processPidFromOwnerId (telegram transport display). All other
   // claim/retry/adoption internals stay core-owned; test helpers live on the
   // private-local plugin-state-test-runtime subpath.
@@ -128,10 +128,11 @@ export { resolveOutboundSendDep } from "../infra/outbound/send-deps.js";
 export type { OutboundSendDeps } from "../infra/outbound/send-deps.js";
 export { sanitizeForPlainText } from "../infra/outbound/sanitize-text.js";
 export { logTypingFailure } from "../channels/logging.js";
+export { createChannelProgressDraftGate } from "../channels/progress-draft-gate.js";
+export { resolveChannelStreamingChunkMode } from "../channels/streaming-config-readers.js";
 export {
   buildChannelProgressDraftLine,
   buildChannelProgressDraftLineForEntry,
-  createChannelProgressDraftGate,
   formatChannelProgressDraftLine,
   formatChannelProgressDraftLineForEntry,
   formatChannelProgressDraftText,
@@ -150,7 +151,6 @@ export {
   resolveChannelProgressDraftMaxLines,
   resolveChannelStreamingBlockCoalesce,
   resolveChannelStreamingBlockEnabled,
-  resolveChannelStreamingChunkMode,
   resolveChannelStreamingNativeTransport,
   resolveChannelStreamingPreviewCommandText,
   resolveChannelStreamingPreviewToolProgress,
@@ -175,7 +175,7 @@ export {
 } from "../channels/progress-draft-compositor.js";
 export { formatChannelProgressDraftDiffStat } from "../channels/progress-draft-diffstat.js";
 
-/** @deprecated The streaming.progress.render key was retired (#122927). */
+/** @deprecated The streaming.progress.render key was retired. */
 export type ChannelProgressDraftRenderMode = "rich" | "text";
 
 /**

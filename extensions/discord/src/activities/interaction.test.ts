@@ -1,4 +1,6 @@
 import { InteractionResponseType } from "discord-api-types/v10";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as loggingCore from "openclaw/plugin-sdk/logging-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -48,6 +50,11 @@ function componentContext(cfg = createActivityTestConfig()): AgentComponentConte
     cfg,
     accountId: "default",
     discordConfig: cfg.channels?.discord,
+    channelRuntime: {
+      inbound: createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }).channel.inbound,
+    },
     allowFrom: ["42"],
     dmPolicy: "allowlist",
   };
@@ -172,7 +179,7 @@ const context: WidgetPresenterContext = {
   nativeChannelId: "987654321",
   accountId: "default",
 };
-const document = { kind: "html" as const, html: "<p>Canonical</p>" };
+const document = { kind: "html" as const, html: "<p>Canonical</p>", source: "<p>Canonical</p>" };
 const storedWidget = {
   html: document.html,
   title: "Existing",
@@ -195,7 +202,7 @@ describe("Discord Activity presenter", () => {
   let presenter: WidgetPresenter;
   const latestWidget = () => store.latestPostedWidgetForChannel("default", "987654321");
   const present = (route = context, title = "Status") =>
-    presenter.present({ context: route, document, title });
+    presenter.present({ context: route, document, title, name: "status" });
   beforeEach(() => {
     vi.stubEnv("DISCORD_CLIENT_SECRET", "");
     ({

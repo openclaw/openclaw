@@ -46,9 +46,10 @@ import {
 } from "../infra/gateway-supervision.js";
 import { formatWindowsGatewayFirewallGuidance } from "../infra/windows-gateway-firewall-diagnostics.js";
 import { ExitError, type RuntimeEnv } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { runTui } from "../tui/tui.js";
 import { resolveUserPath } from "../utils.js";
-import { listConfiguredWebSearchProviders } from "../web-search/runtime.js";
+import { listWebSearchProviders } from "../web-search/runtime.js";
 import { t } from "./i18n/index.js";
 import type { WizardPrompter } from "./prompts.js";
 import { setupWizardShellCompletion } from "./setup.completion.js";
@@ -637,10 +638,14 @@ export async function finalizeSetupWizard(
         const document = await waitForControlUiDocument({
           url: target.documentUrl,
           tlsConfig: target.tlsConfig,
+          signal: getAsyncWorkSignal(),
           onPending: () => {
             progress = prompter.progress(t("wizard.guided.controlUiPreparing"));
           },
         });
+        if (getAsyncWorkSignal()?.aborted) {
+          return { launchedTui: false };
+        }
         dashboardReady = document.ready;
         if (!document.ready) {
           runtime.error(document.reason);
@@ -790,7 +795,7 @@ export async function finalizeSetupWizard(
     const codexNativeSummary = describeCodexNativeWebSearch(nextConfig);
     const webSearchProvider = nextConfig.tools?.web?.search?.provider;
     const webSearchEnabled = nextConfig.tools?.web?.search?.enabled;
-    const configuredSearchProviders = listConfiguredWebSearchProviders({ config: nextConfig });
+    const configuredSearchProviders = listWebSearchProviders({ config: nextConfig });
     let webSearchLines: string[];
     if (webSearchProvider) {
       const entry = configuredSearchProviders.find((e) => e.id === webSearchProvider);
@@ -962,4 +967,3 @@ export async function finalizeSetupWizard(
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -15,7 +15,7 @@ test.skipIf(process.platform !== "linux").each([false, true])(
   "kills a memory-hog descendant and preserves the background diagnostic (PTY=%s)",
   async (usePty) => {
     // Scale the real host-derived default, never allocate the machine's actual budget.
-    vi.spyOn(os, "totalmem").mockReturnValue(1024 ** 3);
+    vi.spyOn(os, "totalmem").mockReturnValue(512 * 1024 ** 2);
     vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
     vi.spyOn(process.memoryUsage, "rss").mockReturnValue(64 * 1024 ** 2);
     const hog = `console.log('hog-started'); globalThis.held = Buffer.alloc(384 * 1024 * 1024, 1); setInterval(() => {}, 1000);`;
@@ -27,14 +27,17 @@ test.skipIf(process.platform !== "linux").each([false, true])(
         status: "failed",
         exitReason: "memory-limit",
         timedOut: false,
-        reason: expect.stringContaining("256 MiB limit"),
+        reason: expect.stringContaining("shared host exec memory budget was exceeded"),
       });
       expect(outcome.aggregated).toContain("hog-started");
       expect(outcome.aggregated).toContain(`terminal=${usePty}`);
       const result = await processTool.execute("memory-poll", { action: "poll", sessionId });
       expect(result.details).toMatchObject({ status: "failed", exitReason: "memory-limit" });
-      expect(JSON.stringify(result.content)).toContain("256 MiB limit");
-      expect(JSON.stringify(result.content)).toContain("Reduce concurrency");
+      expect(JSON.stringify(result.content)).toContain(
+        "shared host exec memory budget was exceeded",
+      );
+      expect(JSON.stringify(result.content)).toContain("Reduce concurrent work or input size");
+      expect(JSON.stringify(result.content)).toContain("commands are never automatically replayed");
     } finally {
       await stopProcess(run);
     }
@@ -111,9 +114,12 @@ test("exec supports pty output, OPENCLAW_SHELL, send-keys, and submit", async ()
   }
 });
 
-test.skipIf(process.platform === "win32")(
-  "process send-keys delivers Unicode, raw hex, and control bytes through a real PTY",
-  async () => {
+test.skipIf(process.platform === "win32").each([
+  { term: "xterm-256color", mode: "", cursorBytes: "1b5b411b5b481b5b46" },
+  { term: "screen-256color", mode: "\x1b[?1h", cursorBytes: "1b4f411b5b317e1b5b347e" },
+])(
+  "process send-keys delivers Unicode, raw hex, cursor keys, and control bytes through a $term PTY",
+  async ({ term, mode, cursorBytes }) => {
     const { processTool, sessionId, run } = await startPtySession(
       `
         process.stdin.setRawMode(true);
@@ -125,8 +131,9 @@ test.skipIf(process.platform === "win32")(
             process.exit(0);
           }
         });
-        console.log("READY");
+        console.log(${JSON.stringify(mode)} + "READY");
       `,
+      { env: { ...coerceEnv(process.env), TERM: term } },
     );
     try {
       await expect.poll(() => run.session.aggregated, { timeout: 5_000 }).toContain("READY");
@@ -135,14 +142,15 @@ test.skipIf(process.platform === "win32")(
         sessionId,
         literal: "你好😀",
         hex: ["c3", "a9", "00", "ff"],
-        keys: ["C-c", "Enter"],
+        keys: ["Up", "Home", "End", "C-c", "Enter"],
       });
       const outcome = await run.promise;
       expect(outcome).toMatchObject({ status: "completed", exitCode: 0 });
-      expect(outcome.aggregated).toContain("RECEIVED=e4bda0e5a5bdf09f9880c3a900ff030d");
+      const expectedHex = `e4bda0e5a5bdf09f9880c3a900ff${cursorBytes}030d`;
+      expect(outcome.aggregated).toContain(`RECEIVED=${expectedHex}`);
       expect(result.content).toContainEqual({
         type: "text",
-        text: `Sent 16 bytes to session ${sessionId}.`,
+        text: `Sent ${expectedHex.length / 2} bytes to session ${sessionId}.`,
       });
     } finally {
       await stopProcess(run);
@@ -159,6 +167,12 @@ test("PTY cursor queries and key modes survive output chunk boundaries", async (
     process.stdin.on('data', data => {
       if (phase === 'arrow') {
         console.log('ARROW=' + data.toString('hex'));
+        phase = 'reset';
+        process.stdout.write('\\x1bcRESET_READY\\n');
+        return;
+      }
+      if (phase === 'reset') {
+        console.log('RESET=' + data.toString('hex'));
         process.exit(0);
       }
       received[phase] += data.toString('hex');
@@ -191,12 +205,15 @@ test("PTY cursor queries and key modes survive output chunk boundaries", async (
       sessionId,
       keys: ["Up"],
     });
+    await expect.poll(() => run.session.aggregated, { timeout: 5_000 }).toContain("RESET_READY");
+    await processTool.execute("after-reset", { action: "send-keys", sessionId, keys: ["Home"] });
     const outcome = await run.promise;
     expect(warnings).toEqual([]);
     expect(outcome.exitCode).toBe(0);
     expect(outcome.aggregated).toContain("WHOLE=1b5b313b3152");
     expect(outcome.aggregated).toContain("SPLIT=1b5b313b3152");
     expect(outcome.aggregated).toContain("ARROW=1b4f41");
+    expect(outcome.aggregated).toContain("RESET=1b5b48");
   } finally {
     await stopProcess(run);
     deleteSession(run.session.id);

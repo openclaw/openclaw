@@ -47,11 +47,7 @@ type ManagerIndexFixtureConfig = {
   batchEnabled?: boolean;
   model?: string;
   outputDimensionality?: number;
-  multimodal?: {
-    enabled?: boolean;
-    modalities?: Array<"image" | "audio" | "all">;
-    maxFileBytes?: number;
-  };
+  multimodal?: NonNullable<NonNullable<ManagerConfig["memory"]>["search"]>["multimodal"];
   vectorEnabled?: boolean;
   ftsTokenizer?: "unicode61" | "trigram";
   cacheEnabled?: boolean;
@@ -89,6 +85,7 @@ const { providerState, resetProviderState } = vi.hoisted(() => {
       | null,
     providerRuntimeBatchErrors: [] as unknown[],
     providerRuntimeBatchFailuresRemaining: 0,
+    providerRuntimeBatchDeclines: false,
     providerRuntimeActiveBatchCalls: 0,
     providerRuntimeMaxActiveBatchCalls: 0,
     providerCloseCalls: 0,
@@ -187,6 +184,7 @@ vi.mock("./embeddings.js", async (importOriginal) => {
         };
       }
       const providerId =
+        options.provider === "local" ||
         options.provider === "gemini" ||
         options.provider === "fallback-provider" ||
         options.provider === "batch-test" ||
@@ -233,6 +231,9 @@ vi.mock("./embeddings.js", async (importOriginal) => {
                     if (providerState.providerRuntimeBatchFailuresRemaining > 0) {
                       providerState.providerRuntimeBatchFailuresRemaining -= 1;
                       throw new Error("provider runtime batch failed");
+                    }
+                    if (providerState.providerRuntimeBatchDeclines) {
+                      return null;
                     }
                     return texts.map(embedText);
                   } finally {

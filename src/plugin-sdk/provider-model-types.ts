@@ -3,6 +3,11 @@ import type { ModelInferenceCapabilities } from "@openclaw/model-catalog-core/mo
 import type { ModelApi } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
+export type {
+  ProviderModelProfileClassesContext,
+  ProviderModelProfileExtraParamsContext,
+} from "../agents/model-profile.types.js";
+
 /** Private selected-request facts; omission means the host cannot establish applicability. */
 export type ProviderFastModePolicyContext = {
   provider: string;
@@ -21,10 +26,10 @@ export type ProviderFastModePolicyContext = {
 
 export type {
   ModelApi,
-  ModelCompatConfig,
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "../config/types.models.js";
+export type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 
 export type ProviderModelRouteSource = {
   api?: ModelApi | null;
@@ -74,6 +79,8 @@ export type ProviderModelRouteResolution =
       routes: readonly [ProviderModelRouteCandidate, ...ProviderModelRouteCandidate[]];
       /** Preference for automatic selection only when both authentication classes are eligible. */
       preferredAuthRequirement?: ProviderModelRouteAuthRequirement;
+      /** Automatic selection stays on one authentication class; crossing classes requires an explicit auth order. */
+      keepAuthRequirement?: boolean;
       /** Advisory only; authored agentRuntime policy remains authoritative. */
       defaultRuntimeId?: string;
     }

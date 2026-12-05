@@ -58,9 +58,9 @@ describe("config form primitive union integrity", () => {
       });
       const renderValue = (token: unknown) =>
         renderNodeFixture(container, {
-          schema: analysis.schema!,
-          value: { credentials: { token } },
-          path: [],
+          schema: analysis.schema!.properties!.credentials!,
+          value: { token },
+          path: ["credentials"],
           hints: { "credentials.token": { sensitive: true } },
           unsupported: new Set(analysis.unsupportedPaths),
           disabled: false,
@@ -94,7 +94,7 @@ describe("config form primitive union integrity", () => {
         );
         expect(reference.value).toBe("");
         expect(reference.readOnly).toBe(true);
-        expect(reference.placeholder).toContain("edit the config file directly");
+        expect(reference.placeholder).toContain("Edit reference in config file.");
         reference.value = "replacement";
         reference.dispatchEvent(new Event("input", { bubbles: true }));
         reference.dispatchEvent(new Event("change", { bubbles: true }));

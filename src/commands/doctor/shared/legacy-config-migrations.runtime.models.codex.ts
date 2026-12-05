@@ -3,6 +3,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalAgentRuntimeId } from "../../../agents/agent-runtime-id.js";
 import { isLegacyCodexProviderId } from "../../../config/legacy-codex-provider.js";
 import { getRecord, type LegacyConfigRule } from "../../../config/legacy.shared.js";
+import { parseModelPolicyWildcardRef } from "../../../config/model-policy-ref.js";
 import type { ModelDefinitionConfig } from "../../../config/types.models.js";
 import {
   legacyCodexProviderIdentityKey,
@@ -121,10 +122,12 @@ function collectLegacyModelPolicyWildcardPaths(raw: unknown): Map<string, string
       return;
     }
     for (const [index, entry] of allow.entries()) {
-      if (typeof entry !== "string" || !entry.trim().endsWith("/*")) {
+      const wildcard = typeof entry === "string" ? parseModelPolicyWildcardRef(entry) : null;
+      // Only whole-provider wildcards name a legacy Codex provider.
+      if (!wildcard || wildcard.key !== `${wildcard.provider}/*`) {
         continue;
       }
-      const provider = normalizeProviderId(entry.trim().slice(0, -2));
+      const provider = wildcard.provider;
       if (!isLegacyCodexProviderId(provider)) {
         continue;
       }
@@ -440,7 +443,7 @@ export function migrateLegacyOpenAICodexProvider(
       // Canonical openai provider already exists. Merge non-conflicting model
       // entries from the legacy provider so disjoint models (e.g. a chat model
       // on the Codex OAuth path alongside an embeddings-only openai provider)
-      // are preserved instead of silently dropped. (#90047)
+      // are preserved instead of silently dropped.
       const canonicalEntry = getCanonicalOpenAIProviderEntry(providers);
       const canonicalKey = canonicalEntry?.key ?? OPENAI_PROVIDER_ID;
       const canonical = canonicalEntry?.value ?? {};

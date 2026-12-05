@@ -92,6 +92,9 @@ export function mergeCronDelivery(
             nextFd[field] = existingFd[field];
           }
         }
+        if (Object.hasOwn(existingFd, "threadId")) {
+          nextFd.threadId = existingFd.threadId;
+        }
         if (Object.hasOwn(existingFd, "mode")) {
           nextFd.mode = existingFd.mode;
         }
@@ -102,6 +105,9 @@ export function mergeCronDelivery(
             nextFd[field] = normalizeOptionalString(patchFd[field]);
           }
         }
+        if ("threadId" in patchFd) {
+          nextFd.threadId = normalizeOptionalThreadValue(patchFd.threadId);
+        }
         if ("mode" in patchFd) {
           const mode = normalizeOptionalString(patchFd.mode);
           nextFd.mode = mode === "announce" || mode === "webhook" ? mode : undefined;
@@ -110,6 +116,7 @@ export function mergeCronDelivery(
       const hasFailureDestination =
         Object.hasOwn(nextFd, "channel") ||
         Object.hasOwn(nextFd, "to") ||
+        Object.hasOwn(nextFd, "threadId") ||
         Object.hasOwn(nextFd, "accountId") ||
         Object.hasOwn(nextFd, "mode");
       next.failureDestination = hasFailureDestination ? nextFd : undefined;
@@ -149,7 +156,7 @@ export function mergeCronFailureAlert(
   if (patch === undefined) {
     return existing;
   }
-  const base = existing === false || existing === undefined ? {} : existing;
+  const base: CronFailureAlert = existing || {};
   const next: CronFailureAlert = { ...base };
 
   if ("after" in patch) {
@@ -161,6 +168,11 @@ export function mergeCronFailureAlert(
   }
   if ("to" in patch) {
     next.to = normalizeOptionalString(patch.to);
+  }
+  if ("threadId" in patch) {
+    next.threadId = normalizeOptionalThreadValue(patch.threadId);
+  } else if (next.to !== base.to) {
+    delete next.threadId;
   }
   if ("cooldownMs" in patch) {
     const cooldownMs =

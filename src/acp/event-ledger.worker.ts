@@ -23,6 +23,7 @@ import type {
   AcpReplayAppendInput,
   AcpReplayStartInput,
   AcpReplayReadInput,
+  AcpReplayWorkerOperations,
 } from "./event-ledger.worker-contract.js";
 
 const MAX_SESSIONS = 200;
@@ -540,4 +541,26 @@ export const acpReplayOperations = {
       { operationLabel: "acp.replay.incomplete" },
     ),
   "acpReplay.read": (input: AcpReplayReadInput, { open }) => readSqliteReplay(open().db, input),
+  "acpReplay.binding": (
+    lookup: AcpReplayWorkerOperations["acpReplay.binding"]["input"],
+    { open },
+  ) => {
+    const db = open().db;
+    const query = getNodeSqliteKysely<AcpLedgerDatabase>(db)
+      .selectFrom("acp_replay_sessions")
+      .select(["session_id as sessionId", "session_key as sessionKey"]);
+    // Prefer an exact ACP ID. Shared keys keep the complete ledger preference and tie-break order.
+    const selected =
+      "sessionId" in lookup
+        ? query.where("session_id", "=", lookup.sessionId)
+        : query
+            .where((eb) =>
+              eb.or([eb("session_id", "=", lookup.handle), eb("session_key", "=", lookup.handle)]),
+            )
+            .orderBy((eb) => eb("session_id", "=", lookup.handle), "desc")
+            .orderBy("complete", "desc")
+            .orderBy("updated_at", "desc")
+            .orderBy("session_id", "asc");
+    return executeSqliteQuerySync(db, selected.limit(1)).rows[0];
+  },
 } satisfies WorkerOperationHandlers<WorkerWriteOperationContext>;

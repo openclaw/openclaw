@@ -33,17 +33,18 @@ function pluginRecord(rootDir: string, overrides: Record<string, unknown> = {}) 
 }
 
 function migrationEntries(
-  options: Parameters<typeof harness.registry.listPluginDoctorStateMigrationEntries>[0] = {},
+  options: Omit<Parameters<typeof harness.registry.readPluginDoctorContracts>[0], "surface"> = {},
 ) {
-  return harness.registry.listPluginDoctorStateMigrationEntries({
+  return harness.registry.readPluginDoctorContracts({
+    surface: "stateMigrations",
     config: {},
     env: {},
     ...options,
   });
 }
 
-function migrationIds(options: Parameters<typeof migrationEntries>[0] = {}) {
-  return migrationEntries(options).map((entry) => entry.migration.id);
+async function migrationIds(options: Parameters<typeof migrationEntries>[0] = {}) {
+  return (await migrationEntries(options)).map((entry) => entry.migration.id);
 }
 
 const directDetector = `module.exports = {
@@ -153,7 +154,22 @@ function modernLegacyFixture(source = directDetector) {
 }
 
 describe("doctor-contract-registry state migrations", () => {
-  it("orders dynamic and declared owners while preserving each owner's action order", () => {
+  it("fails with the load cause when the caller cannot defer declared migrations", async () => {
+    const root = makeTempDir();
+    fs.writeFileSync(
+      path.join(root, "doctor-contract-api.cjs"),
+      'throw new Error("fixture load failure");\n',
+    );
+    mockDoctorPlugins(
+      pluginRecord(root, { doctorContract: { stateMigrations: [{ id: "alpha-state" }] } }),
+    );
+
+    await expect(migrationEntries()).rejects.toThrow(
+      /Could not load the Doctor migration contract for plugin "alpha": .*fixture load failure/u,
+    );
+  });
+
+  it("orders dynamic and declared owners while preserving each owner's action order", async () => {
     const acpxRoot = makeTempDir();
     const codexRoot = makeTempDir();
     const dynamicRoot = makeTempDir();
@@ -184,13 +200,17 @@ describe("doctor-contract-registry state migrations", () => {
       { pluginId: "dynamic-owner", id: "dynamic-action" },
     ];
     expect(
-      harness.registry.resolveLivePluginDoctorStateMigrationInventory({ config: {}, env: {} })
-        .descriptors,
+      (
+        await harness.preparation.prepareLivePluginDoctorStateMigrationInventory({
+          config: {},
+          env: {},
+        })
+      ).descriptors,
     ).toEqual(expected);
 
     discoveryOrder = [acpxRecord, codexRecord, dynamicRecord];
     expect(
-      migrationEntries().map(({ pluginId, migration }) => ({
+      (await migrationEntries()).map(({ pluginId, migration }) => ({
         pluginId,
         id: migration.id,
       })),
@@ -216,14 +236,14 @@ describe("doctor-contract-registry state migrations", () => {
     );
 
     expect(
-      migrationEntries({
+      await migrationEntries({
         config: { channels: { "legacy-channel": { enabled: false } } },
         pluginIds: ["legacy-channel"],
       }),
     ).toEqual([]);
     expect(events()).toEqual([]);
 
-    const entries = migrationEntries({ pluginIds: ["legacy-channel"] });
+    const entries = await migrationEntries({ pluginIds: ["legacy-channel"] });
 
     expect(entries).toMatchObject([{ pluginId: "legacy-channel" }]);
     await expect(
@@ -237,7 +257,7 @@ describe("doctor-contract-registry state migrations", () => {
 
   it.each(["stateless", "detector", "invalid-detector", "foreign-owner"] as const)(
     "inspects the public setup entry without dropping %s migration obligations",
-    (kind) => {
+    async (kind) => {
       legacyFixture(
         `module.exports = { plugin: {
           id: ${JSON.stringify(kind === "foreign-owner" ? "other-channel" : "legacy-channel")},
@@ -246,7 +266,7 @@ describe("doctor-contract-registry state migrations", () => {
         } };`,
       );
       const stateless = vi.fn();
-      const entries = migrationEntries({
+      const entries = await migrationEntries({
         pluginIds: ["legacy-channel"],
         onInspectedStatelessPlugin: stateless,
       });
@@ -269,7 +289,7 @@ describe("doctor-contract-registry state migrations", () => {
   },
 };`,
       );
-      const entries = migrationEntries({ pluginIds: ["legacy-channel"] });
+      const entries = await migrationEntries({ pluginIds: ["legacy-channel"] });
       expect(entries).toHaveLength(Number(entryFeature));
       if (entries[0]) {
         await expect(
@@ -288,7 +308,7 @@ describe("doctor-contract-registry state migrations", () => {
       kind: "bundled-channel-setup-entry",
       includeSetupLoader: false,
     },
-  ])("rejects a legacy setup entry with $name", ({ kind, includeSetupLoader }) => {
+  ])("rejects a legacy setup entry with $name", async ({ kind, includeSetupLoader }) => {
     const { events } = legacyFixture(
       `module.exports = {
   kind: ${JSON.stringify(kind)},
@@ -299,9 +319,44 @@ describe("doctor-contract-registry state migrations", () => {
       { packageManifest: { setupFeatures: { legacyStateMigrations: true } } },
     );
 
-    expect(migrationEntries()).toEqual([]);
+    expect(await migrationEntries()).toEqual([]);
     expect(events()).toEqual(["module"]);
     expect(doctorContractWarnMock).not.toHaveBeenCalled();
+  });
+
+  it("retains config inputs without withholding eligible state migrations", async () => {
+    // The harness reloads the registry, so use its matching config-facts module.
+    const { setDeferredPluginMigrationConfigFacts } =
+      await import("../config/deferred-plugin-migration-config.js");
+    const config = {
+      plugins: { entries: { alpha: { enabled: true, config: { legacy: "retained" } } } },
+    };
+    mockModernPlugin(
+      {
+        origin: "global",
+        doctorContract: { configRepair: true, stateMigrations: true },
+      },
+      true,
+    );
+    setDeferredPluginMigrationConfigFacts(config, [
+      {
+        pluginId: "alpha",
+        reason: "State migration still owns this config.",
+        command: "openclaw doctor --fix",
+        requiresStateMigration: true,
+        configPaths: [["plugins", "entries", "alpha", "config"]],
+      },
+    ]);
+    const readConfig = () =>
+      harness.registry.readPluginDoctorContracts({
+        config,
+        env: {},
+        surface: "configRepair",
+      });
+    expect((await readConfig()).legacyConfigRules()).toEqual([]);
+    expect(await migrationIds({ config })).toEqual(["alpha-state"]);
+    expect((await readConfig()).legacyConfigRules()).toEqual([]);
+    expect(config.plugins.entries.alpha.config.legacy).toBe("retained");
   });
 
   it.each([
@@ -310,7 +365,7 @@ describe("doctor-contract-registry state migrations", () => {
     { plugins: { deny: ["alpha"] } },
     { plugins: { enabled: false } },
     { channels: { alpha: { enabled: false }, "alpha-alias": { enabled: false } } },
-  ])("repairs disabled owner config without loading state migrations: %j", (config) => {
+  ])("repairs disabled owner config without loading state migrations: %j", async (config) => {
     const { detectLegacyState, migrateLegacyState } = mockModernPlugin(
       {
         origin: "global",
@@ -320,13 +375,19 @@ describe("doctor-contract-registry state migrations", () => {
       true,
     );
 
-    expect(migrationEntries({ config })).toEqual([]);
+    expect(await migrationEntries({ config })).toEqual([]);
     expect(mocks.createJiti).not.toHaveBeenCalled();
-    expect(harness.registry.listPluginDoctorLegacyConfigRules({ config, env: {} })).toEqual([
+    const contracts = await harness.registry.readPluginDoctorContracts({
+      config,
+      env: {},
+      pluginIds: ["alpha"],
+      surface: "configRepair",
+    });
+    expect(contracts.legacyConfigRules()).toEqual([
       { path: ["channels", "alpha", "legacy"], message: "repair disabled alpha" },
     ]);
     expect(mocks.createJiti).toHaveBeenCalledTimes(1);
-    expect(migrationIds({ config, includeDisabled: true })).toEqual(["alpha-state"]);
+    expect(await migrationIds({ config, includeDisabled: true })).toEqual(["alpha-state"]);
     expect(detectLegacyState).not.toHaveBeenCalled();
     expect(migrateLegacyState).not.toHaveBeenCalled();
   });
@@ -339,7 +400,7 @@ describe("doctor-contract-registry state migrations", () => {
       config: { plugins: { allow: ["other-plugin"] } },
       allowed: false,
     },
-  ])("honors effective activation before loading an $name", ({ origin, config, allowed }) => {
+  ])("honors effective activation before loading an $name", async ({ origin, config, allowed }) => {
     const { events } = legacyFixture(directDetector, {
       id: "alpha",
       origin,
@@ -347,7 +408,7 @@ describe("doctor-contract-registry state migrations", () => {
       packageManifest: { setupFeatures: { legacyStateMigrations: true } },
     });
 
-    expect(migrationIds({ config, pluginIds: ["alpha"] })).toEqual(
+    expect(await migrationIds({ config, pluginIds: ["alpha"] })).toEqual(
       allowed ? ["alpha-legacy-channel-state"] : [],
     );
     expect(events()).toEqual(allowed ? ["module", "detector"] : []);
@@ -356,21 +417,21 @@ describe("doctor-contract-registry state migrations", () => {
 
   it.each(workspaceActivation)(
     "gates a modern non-channel $name before loading",
-    ({ config, allowed }) => {
+    async ({ config, allowed }) => {
       mockModernPlugin({ origin: "workspace" });
 
-      expect(migrationIds({ config })).toEqual(allowed ? ["alpha-state"] : []);
+      expect(await migrationIds({ config })).toEqual(allowed ? ["alpha-state"] : []);
       expect(mocks.createJiti).toHaveBeenCalledTimes(allowed ? 1 : 0);
     },
   );
 
-  it("preserves an enabled channel alias and the existing restrictive-allowlist bypass", () => {
+  it("preserves an enabled channel alias and the existing restrictive-allowlist bypass", async () => {
     const pluginRoot = makeTempDir();
     writeMigrations(pluginRoot, "alpha-state");
     mockDoctorPlugins(pluginRecord(pluginRoot, { channels: ["alpha", "alpha-alias"] }));
 
     expect(
-      migrationIds({
+      await migrationIds({
         config: {
           channels: { alpha: { enabled: false }, "alpha-alias": { enabled: true } },
           plugins: { allow: ["unrelated"] },
@@ -381,20 +442,22 @@ describe("doctor-contract-registry state migrations", () => {
 
   it.each([{ ids: [] }, { ids: ["alpha-modern"] }])(
     "never falls back to legacy for an explicit modern declaration: $ids",
-    ({ ids }) => {
+    async ({ ids }) => {
       const { pluginRoot, events } = modernLegacyFixture();
       writeMigrations(pluginRoot, ...ids);
-      expect(migrationIds()).toEqual(ids);
+      expect(await migrationIds()).toEqual(ids);
       expect(events()).toEqual([]);
       expect(doctorContractWarnMock).not.toHaveBeenCalled();
     },
   );
 
-  it("keeps bundled non-channel state migrations available when plugins are globally disabled", () => {
+  it("keeps bundled non-channel state migrations available when plugins are globally disabled", async () => {
     const pluginRoot = makeTempDir();
     writeMigrations(pluginRoot, "memory-state");
     mockDoctorPlugins(pluginRecord(pluginRoot, { id: "memory-state" }));
 
-    expect(migrationIds({ config: { plugins: { enabled: false } } })).toEqual(["memory-state"]);
+    expect(await migrationIds({ config: { plugins: { enabled: false } } })).toEqual([
+      "memory-state",
+    ]);
   });
 });

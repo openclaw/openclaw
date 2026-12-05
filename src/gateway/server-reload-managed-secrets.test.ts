@@ -13,6 +13,7 @@ import { projectConfigOntoRuntimeSourceSnapshot } from "../config/runtime-source
 import {
   attachRuntimeConfigWriteApplication,
   createRuntimeConfigWriteApplication,
+  type RuntimeConfigWriteApplicationStatus,
 } from "../config/runtime-write-application.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -259,6 +260,46 @@ async function createReload(
 }
 
 describe("managed reload authored source", () => {
+  it("applies an empty approvals section before acknowledging the write", async () => {
+    const initial = { logging: { level: "info" } } satisfies OpenClawConfig;
+    const config = { ...initial, approvals: {} };
+    activateSecretsRuntimeSnapshotWithSource(await prepare(initial), initial);
+    const handlers = createSecretHandlers(createActivator(), prepare);
+    const { clock, scheduler } = createConfigReloadTestClock();
+    const readSnapshot = vi.fn(async () => makeSnapshot({ config: initial }));
+    const harness = createReloaderHarness(readSnapshot, {
+      scheduler,
+      initialConfig: initial,
+      onNoopConfigCommit: handlers.onHotReload,
+      onEffectiveConfigUnchanged: handlers.onEffectiveConfigUnchanged,
+    });
+    await harness.reloader.ready;
+    const application = createRuntimeConfigWriteApplication();
+    const write = makeWrite(config, "saved");
+    readSnapshot.mockResolvedValue(write.snapshot);
+    harness.emitWrite(attachRuntimeConfigWriteApplication(write, application));
+    await clock.advanceBy(0);
+    expect(getRuntimeConfigSnapshot()?.approvals).toEqual({});
+    await expect(application.result).resolves.toBe("applied");
+    harness.watcher.emit("change");
+    await clock.advanceBy(0);
+    expect(harness.onConfigCandidateCommitted).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ persistedHash: "saved", changedPaths: ["approvals"] }),
+    );
+
+    const mixed = makeWrite({ logging: { level: "debug" } }, "mixed");
+    readSnapshot.mockResolvedValue(mixed.snapshot);
+    harness.emitWrite(mixed);
+    await clock.advanceBy(0);
+    expect(harness.onConfigCandidateCommitted).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        persistedHash: "mixed",
+        changedPaths: expect.arrayContaining(["approvals", "logging.level"]),
+      }),
+    );
+    expect(harness.onHotReload).not.toHaveBeenCalled();
+  });
+
   it("acknowledges a delayed managed write already applied by the watcher with resolved secrets", async () => {
     const initial: OpenClawConfig = { gateway: { reload: {} } };
     const source: OpenClawConfig = {
@@ -300,7 +341,7 @@ describe("managed reload authored source", () => {
     );
 
     const application = createRuntimeConfigWriteApplication();
-    const settled: string[] = [];
+    const settled: RuntimeConfigWriteApplicationStatus[] = [];
     void application.result.then((status) => settled.push(status));
     harness.emitWrite(
       attachRuntimeConfigWriteApplication(
@@ -352,7 +393,7 @@ describe("managed reload authored source", () => {
     });
     await harness.reloader.ready;
     const application = createRuntimeConfigWriteApplication(undefined, { prepare: async () => {} });
-    const settled: string[] = [];
+    const settled: RuntimeConfigWriteApplicationStatus[] = [];
     void application.result.then((status) => settled.push(status));
     harness.emitWrite(
       attachRuntimeConfigWriteApplication(makeWrite(config, "restored"), application),

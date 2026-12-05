@@ -287,6 +287,12 @@ suite.define(() => {
         const expectVisibleLastActivity = async (placement: "details") => {
           const card = visiblePane.locator(`[data-progress-card-placement="${placement}"]`);
           const options = card.getByRole("button", { name: "Task progress options", exact: true });
+          const triggerWithinHeader = await options.evaluate((button) => {
+            const header = button.closest("summary")!.getBoundingClientRect();
+            const trigger = button.getBoundingClientRect();
+            return trigger.left >= header.left && trigger.right <= header.right;
+          });
+          expect(triggerWithinHeader).toBe(true);
           await options.click();
           const timestamp = card.locator(".session-progress-card__refresh time");
           await expect
@@ -762,7 +768,7 @@ suite.define(() => {
           expectedRevision: initialCard.revision,
         });
         await expect.poll(() => card.count()).toBe(0);
-        await progress.getByText("No saved progress", { exact: true }).waitFor();
+        await progress.getByText("No saved progress yet.", { exact: true }).waitFor();
         await gateway.setMethodResponse("progressCard.get", { card: null });
         await page.reload();
         await gateway.waitForRequest("progressCard.get");

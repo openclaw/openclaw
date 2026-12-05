@@ -155,11 +155,9 @@ jobs:
   authorize_actor:
     if: github.repository == 'openclaw/openclaw'
     name: Authorize workflow actor
-    runs-on: &linux_runner_medium >-
+    runs-on: &linux_runner_ubuntu >-
       ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
-      toJSON(inputs.runner_group), toJSON(vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' && 'ubuntu-24.04' ||
-      'blacksmith-8vcpu-ubuntu-2404'))) || (vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' && 'ubuntu-24.04'
-      || 'blacksmith-8vcpu-ubuntu-2404') }}
+      toJSON(inputs.runner_group), toJSON('ubuntu-24.04'))) || ('ubuntu-24.04') }}
     timeout-minutes: 10
     outputs:
       authorized: ${{ steps.permission.outputs.authorized }}
@@ -198,7 +196,7 @@ jobs:
     name: Validate selected ref
     needs: authorize_actor
     if: needs.authorize_actor.outputs.authorized == 'true'
-    runs-on: *linux_runner_medium
+    runs-on: *linux_runner_ubuntu
     timeout-minutes: 30
     outputs:
       selected_revision: ${{ steps.validate.outputs.selected_revision }}
@@ -292,9 +290,9 @@ jobs:
     if: (inputs.expected_sha == '' || inputs.run_mock_parity) && (github.event_name != 'workflow_dispatch' || (inputs.scenario == '' && inputs.matrix_scenario == ''))
     runs-on: &linux_runner_large >-
       ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
-      toJSON(inputs.runner_group), toJSON(vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' && 'ubuntu-24.04' ||
-      'blacksmith-16vcpu-ubuntu-2404'))) || (vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' && 'ubuntu-24.04'
-      || 'blacksmith-16vcpu-ubuntu-2404') }}
+      toJSON(inputs.runner_group), toJSON(contains(fromJSON('["github","boat"]'), vars.OPENCLAW_CI_RUNNER_BACKEND) && 'ubuntu-24.04' ||
+      'blacksmith-4vcpu-ubuntu-2404'))) || (contains(fromJSON('["github","boat"]'), vars.OPENCLAW_CI_RUNNER_BACKEND) && 'ubuntu-24.04'
+      || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 30
     env:
       QA_PARITY_CONCURRENCY: "1"
@@ -365,17 +363,34 @@ jobs:
           if-no-files-found: error
 
   run_live_runtime_token_efficiency:
-    name: Run live runtime token-efficiency lane
+    name: Run live runtime ${{ matrix.lane }} lane
     needs: [authorize_actor, validate_selected_ref]
     if: github.event_name == 'schedule'
     runs-on: *linux_runner_large
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [parity, token-efficiency]
     environment: qa-live-shared
     env:
-      QA_PARITY_CONCURRENCY: "1"
+      QA_RUNTIME_LANE: ${{ matrix.lane }}
+      TOKEN_EFFICIENCY_ARG: ${{ matrix.lane == 'token-efficiency' && '--token-efficiency' || '' }}
       OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS: "180000"
       OPENCLAW_QA_REDACT_PUBLIC_METADATA: "1"
     steps:
+      - name: Prepare the Codex Bubblewrap sandbox
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n apt-get update
+          sudo -n apt-get install -y --no-install-recommends bubblewrap apparmor-profiles apparmor-utils
+          profile=/etc/apparmor.d/bwrap-userns-restrict
+          sudo -n install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict "$profile"
+          sudo -n apparmor_parser -r "$profile"
+          bwrap --unshare-user --unshare-net --ro-bind / / /usr/bin/true
+
       - name: Checkout selected ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -405,7 +420,7 @@ jobs:
       - name: Build private QA runtime
         env:
           NODE_OPTIONS: --max-old-space-size=12288
-        run: pnpm build
+        run: pnpm build qaRuntime
 
       - name: Run live core runtime-pair lane
         id: run_lane
@@ -416,24 +431,28 @@ jobs:
         run: |
           set -euo pipefail
 
-          output_dir=".artifacts/qa-e2e/runtime-token-efficiency-live-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          output_dir=".artifacts/qa-e2e/runtime-${QA_RUNTIME_LANE}-live-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           echo "output_dir=${output_dir}" >> "$GITHUB_OUTPUT"
           mkdir -p "${output_dir}"
-          printf 'Runtime token-efficiency lane started.\n' > "${output_dir}/runtime-lane-started.txt"
+          printf 'Runtime %s lane started.\n' "${QA_RUNTIME_LANE}" > "${output_dir}/runtime-lane-started.txt"
 
+          # Start the natural cron waits first so other core pairs run alongside them.
           pnpm openclaw qa suite \
             --repo-root . \
             --provider-mode live-frontier \
+            --scenario cron-model-created-one-shot-recurring \
             --runtime-pair-lane core \
-            --concurrency "${QA_PARITY_CONCURRENCY}" \
+            --concurrency 3 \
             --model "${OPENCLAW_CI_OPENAI_MODEL}" \
             --alt-model "${OPENCLAW_CI_OPENAI_FALLBACK_MODEL}" \
             --runtime-pair openclaw,codex \
+            ${TOKEN_EFFICIENCY_ARG:+"${TOKEN_EFFICIENCY_ARG}"} \
             --fast \
             --allow-failures \
             --output-dir "${output_dir}/runtime-suite"
 
       - name: Run pinned GPT-5.4 gateway restart runtime pair
+        if: matrix.lane == 'parity'
         shell: bash
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -453,6 +472,7 @@ jobs:
             --output-dir "${{ steps.run_lane.outputs.output_dir }}/gateway-restart-gpt-5.4-runtime-pair"
 
       - name: Run full-access gateway restart recovery
+        if: ${{ !cancelled() && matrix.lane == 'parity' && steps.run_lane.outcome == 'success' }}
         shell: bash
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -470,8 +490,8 @@ jobs:
             --fast \
             --output-dir "${{ steps.run_lane.outputs.output_dir }}/gateway-restart-full-access"
 
-      - name: Generate live runtime token-efficiency report
-        if: steps.run_lane.outcome == 'success'
+      - name: Generate live runtime report
+        if: ${{ !cancelled() && steps.run_lane.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -479,15 +499,15 @@ jobs:
           pnpm openclaw qa parity-report \
             --repo-root . \
             --runtime-axis \
-            --token-efficiency \
+            ${TOKEN_EFFICIENCY_ARG:+"${TOKEN_EFFICIENCY_ARG}"} \
             --summary "${{ steps.run_lane.outputs.output_dir }}/runtime-suite/qa-suite-summary.json" \
             --output-dir "${{ steps.run_lane.outputs.output_dir }}/runtime-report"
 
-      - name: Upload live runtime token-efficiency artifacts
+      - name: Upload live runtime artifacts
         if: always() && steps.run_lane.outputs.output_dir != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: qa-live-runtime-token-efficiency-${{ github.run_id }}-${{ github.run_attempt }}
+          name: qa-live-runtime-${{ matrix.lane }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ steps.run_lane.outputs.output_dir }}
           retention-days: 14
           if-no-files-found: error

@@ -113,7 +113,7 @@ suite.define(() => {
           if (grouped) {
             await page.keyboard.press("ControlOrMeta+f");
             await page
-              .getByRole("textbox", { name: "Search messages", exact: true })
+              .getByRole("textbox", { name: "Search loaded messages", exact: true })
               .fill("workspace connection");
             await expect.poll(() => disclosure.count()).toBe(0);
             await expect
@@ -124,6 +124,52 @@ suite.define(() => {
       );
     },
   );
+
+  it("shows a continuing fallback once without collapsing the commands between receipts", async () => {
+    const commands = [
+      "git status --short",
+      "git diff --stat",
+      "git diff --check",
+      "git log -1 --oneline",
+    ];
+    const trail = commands.flatMap((command, i) => {
+      const id = "check-" + i;
+      return [
+        fallback("receipt-" + i),
+        {
+          ...message("assistant", "", "call-" + i),
+          content: [{ type: "toolCall", id, name: "exec", arguments: { command } }],
+        },
+        {
+          ...message("toolResult", "Check completed.", "result-" + i),
+          toolCallId: id,
+          toolName: "exec",
+          isError: false,
+        },
+      ];
+    });
+    await suite.withPage(pageOptions, async ({ page }) => {
+      await installMockGateway(page, {
+        historyMessages: [history[0]!, ...trail, fallback("last"), history.at(-1)!],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const thread = page.locator(".chat-thread");
+      const notice = thread.locator(".chat-divider").filter({
+        has: page.getByRole("separator", { name: "Model fallback: Primary → Backup", exact: true }),
+      });
+      for (const reload of [false, true]) {
+        if (reload) {
+          await page.reload();
+        }
+        await thread.getByText(answerText, { exact: true }).waitFor();
+        expect(await notice.count()).toBe(1);
+        expect(await notice.getByText("Reason: capacity", { exact: true }).isVisible()).toBe(true);
+        for (const command of commands) {
+          expect(await thread.getByText(command, { exact: true }).isVisible()).toBe(true);
+        }
+      }
+    });
+  });
 
   it("keeps operational history quiet, readable, keyboard accessible and responsive", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
@@ -164,12 +210,12 @@ suite.define(() => {
         .locator(".chat-system-events__body > [data-chat-row-key]")
         .allTextContents();
       expect(contents.map((text) => text.replace(/\s+/gu, " ").trim())).toEqual([
-        "System · gateway restartedGateway restarted. The conversation has been restored.",
+        "System · Gateway restartedGateway restarted. The conversation has been restored.",
         "Model fallback: Primary → BackupReason: capacity",
-        "System · gateway restarted" + warningText,
-        "System · gateway restartedThe workspace connection is available again.",
+        "System · Gateway restarted" + warningText,
+        "System · Gateway restartedThe workspace connection is available again.",
         "Returned to selected model: Backup → Primary",
-        "System · gateway restartedRecovery checks finished. Your conversation is ready.",
+        "System · Gateway restartedRecovery checks finished. Your conversation is ready.",
       ]);
       await summary.focus();
       await page.keyboard.press("Space");

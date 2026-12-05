@@ -1,5 +1,7 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { describe, expect, it, vi } from "vitest";
-import type { EmbeddingProvider } from "./embeddings.js";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
 import type { MemoryIndexManager } from "./manager.js";
 
@@ -11,20 +13,20 @@ describe("memory index", () => {
   const { createConfig: createCfg, getFreshManager, getPersistentManager } = fixture;
   const fieldsOf = (manager: Awaited<ReturnType<typeof getFreshManager>>) =>
     manager as unknown as {
-      provider: EmbeddingProvider | null;
+      provider: MemoryEmbeddingProvider | null;
       providerInitialized: boolean;
       providerRuntime: { id: string; cacheKeyData: Record<string, unknown> };
       providerKey: string;
       computeProviderKey: () => string;
     };
-  const makeProvider = (id: string, model: string): EmbeddingProvider => ({
+  const makeProvider = (id: string, model: string): MemoryEmbeddingProvider => ({
     id,
     model,
     embed: async () => [1, 0, 0, 0],
     embedBatch: async (texts) => texts.map(() => [1, 0, 0, 0]),
     close: async () => {},
   });
-  const failedProvider = (id: string, model: string): EmbeddingProvider => {
+  const failedProvider = (id: string, model: string): MemoryEmbeddingProvider => {
     const fail = async (): Promise<never> => {
       throw providerFixture.createLocalWorkerExitError();
     };
@@ -62,7 +64,7 @@ describe("memory index", () => {
     expect(manager.status().provider).toBe("fallback-provider");
 
     providerFixture.beforeEmbedQuery = null;
-    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    vi.spyOn(performance, "now").mockReturnValue(performance.now() + 60_000);
     try {
       const recovered = await Promise.all([
         manager.search("alpha recovered"),
@@ -136,6 +138,28 @@ describe("memory index", () => {
     expect(probe.ok).toBe(true);
     expect(status.provider).toBe("mock");
     expect(status.custom?.providerState).toMatchObject({ mode: "active" });
+  });
+
+  it("publishes a new file when incremental CLI indexing switches to fallback", async () => {
+    const params = { fallback: "fallback-provider" } as const;
+    await publish(params);
+    await fs.writeFile(path.join(fixture.paths.memory, "new.md"), "Beta memory line.");
+    const manager = await getFreshManager(createCfg(params), "cli", true);
+    providerFixture.beforeEmbedBatch = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(providerFixture.createLocalWorkerExitError())
+      .mockResolvedValue(undefined);
+
+    await manager.sync({ reason: "cli" });
+
+    expect(manager.status()).toMatchObject({
+      provider: "fallback-provider",
+      files: 2,
+      dirty: false,
+    });
+    await expect(manager.search("beta")).resolves.toEqual(
+      expect.arrayContaining([expect.objectContaining({ path: "memory/new.md" })]),
+    );
   });
 
   it("rebuilds with fallback provider during explicit identity repair", async () => {
@@ -255,11 +279,11 @@ describe("memory index", () => {
       offload: { supported: true, offloadedLayers: 24, totalLayers: 24 },
       context: { requestedSize: 4096 },
     }));
-    const provider: EmbeddingProvider = {
+    const provider: MemoryEmbeddingProvider = {
       id: "local",
       model: "test-model.gguf",
       embed: vi.fn(async () => [1, 0, 0, 0]),
-      embedBatch: vi.fn<EmbeddingProvider["embedBatch"]>(async (texts) =>
+      embedBatch: vi.fn<MemoryEmbeddingProvider["embedBatch"]>(async (texts) =>
         texts.map(() => [1, 0, 0, 0]),
       ),
     };

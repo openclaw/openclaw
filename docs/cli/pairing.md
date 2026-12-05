@@ -44,6 +44,9 @@ and `approve` uses the account belonging to the matching request. Explicitly emp
 or whitespace-only values, such as `--account ""`, are rejected with
 `--account must not be blank`.
 
+Input errors, such as a missing channel or unmatched code, print their reason and
+recovery guidance on stderr without debug mode. They still exit with status `1`.
+
 ## `pairing list`
 
 List pending pairing requests for one channel.
@@ -72,9 +75,12 @@ Usage:
 
 Options: `--channel <channel>`, `--account <accountId>`, `--notify` (send a confirmation back to the requester on the same channel).
 
+For WhatsApp, `--notify` sends the standard approval confirmation through the
+running Gateway, using the approved request's account.
+
 ### Owner bootstrap
 
-If `commands.ownerAllowFrom` is empty when you approve a pairing code, the CLI also records the approved sender as the command owner. It writes a channel-scoped entry such as `telegram:123456789`. This only bootstraps the first owner - later pairing approvals never replace or expand `commands.ownerAllowFrom`. The Control UI presents this elevation as a separate `operator.admin`-protected checkbox instead of applying it automatically.
+If `commands.ownerAllowFrom` is empty when you approve a pairing code, the CLI also records the approved sender as the command owner. It writes an account-qualified entry such as `account:telegram:work:123456789` for the selected channel account. Existing global entries such as `telegram:123456789` remain supported. This only bootstraps the first owner - later pairing approvals never replace or expand `commands.ownerAllowFrom`. The Control UI presents this elevation as a separate `operator.admin`-protected checkbox instead of applying it automatically.
 
 The CLI performs this config bootstrap and optional `--notify` only after an
 acknowledged approval. They retain their existing local config/reload and channel

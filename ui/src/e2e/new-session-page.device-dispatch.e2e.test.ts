@@ -1,8 +1,14 @@
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import type { Page } from "playwright";
+import { expect as expectBrowser } from "playwright/test";
 import { expect, it } from "vitest";
 import { CLOUD_PROFILE_RETRY_DELAYS_MS } from "../pages/new-session/cloud-profile-discovery.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
+import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
+import { deferRecoveryScopeHydration } from "./new-session-page.scenario.test-support.ts";
 import {
   pollAttribute,
   pollText,
@@ -15,6 +21,7 @@ import {
   createNewSessionPageE2eSuite,
   createdSessionListResult,
   installMockGateway,
+  openEnvironmentPicker,
   waitForGatewayRecoveryScope,
 } from "./new-session-page.test-support.ts";
 
@@ -107,7 +114,109 @@ async function rememberDestination(
   );
 }
 
+async function captureReadyDeviceProof(page: Page, state: string) {
+  const stage = process.env.OPENCLAW_READYNODES_PROOF;
+  if (stage !== "before" && stage !== "after") {
+    return;
+  }
+  const start = page.getByRole("button", { name: "Start session" });
+  const picker = page.locator(".new-session-page__where-popover");
+  const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [picker, start], {
+    animations: "disabled",
+    elements: [start],
+  });
+  const annotations = {
+    viewport: page.viewportSize()!,
+    scale: await page.evaluate(() => window.devicePixelRatio),
+    annotations: [
+      {
+        kind: "outline" as const,
+        rect: frame.elements[0]!.bounds,
+        text: stage === "before" ? "Cloud discovery holds Start" : "Ready device can start",
+        labelAt: { x: 850, y: 450 },
+        color: "#4a8bad",
+      },
+    ],
+  };
+  const prefix = path.join(suite.artifactDir, `${stage}-${state}`);
+  await writeFile(`${prefix}-clean.png`, frame.png);
+  await writeFile(`${prefix}-annotations.json`, JSON.stringify(annotations, null, 2));
+  await writeFile(
+    `${prefix}-annotated.png`,
+    await rasterizeProofAnnotations(suite.browser, {
+      ...annotations,
+      image: frame.png,
+    }),
+  );
+}
+
 suite.define(() => {
+  it.each(["pending", "failed"])(
+    "starts a remembered ready device while cloud discovery is %s",
+    async (state) => {
+      await suite.withPage(
+        { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+        async ({ page }) => {
+          await rememberDestination(page, { kind: "device", id: "paired-runner" });
+          const sessionKey = "agent:main:device-without-cloud-discovery";
+          const gateway = await openDevicePage(page, {
+            operatorScopes: ["operator.read", "operator.write", "operator.admin"],
+            heldRequests: [
+              { method: "environments.list", match: {}, exactParams: true },
+              { method: "environments.list", match: { runtimeId: "openclaw" }, exactParams: true },
+              { method: "environments.list", match: { projection: "profiles" }, exactParams: true },
+            ],
+            methodResponses: {
+              "worktrees.branches": gitRepository,
+              "sessions.create": { key: sessionKey },
+              "sessions.list": createdSessionListResult(sessionKey),
+              "sessions.dispatch": {
+                sessionId: `session:${sessionKey}`,
+                placement: { state: "active", generation: 1 },
+              },
+              "chat.send": { runId: "run-ready-device", status: "started" },
+            },
+          });
+          await page.locator(".new-session-page__message").fill("use my ready device");
+          await openEnvironmentPicker(page);
+          if (state === "failed") {
+            await page.clock.install();
+            await pauseVirtualClock(page);
+            await gateway.rejectDeferred("environments.list", {
+              message: "Cloud catalog unavailable",
+            });
+          }
+          if (process.env.OPENCLAW_READYNODES_PROOF === "before") {
+            await captureReadyDeviceProof(page, state);
+          }
+          const start = page.getByRole("button", { name: "Start session" });
+          await expectBrowser(start).toBeEnabled();
+          const device = page.locator('[data-value="device:paired-runner"]');
+          await expectBrowser(device).toBeEnabled();
+          await expectBrowser(device).toHaveAttribute("aria-pressed", "true");
+          if (process.env.OPENCLAW_READYNODES_PROOF === "after") {
+            await captureReadyDeviceProof(page, state);
+          }
+          await device.click();
+          if (state === "failed") {
+            await page.clock.resume();
+          }
+          await start.click();
+          const dispatch = await gateway.waitForRequest("sessions.dispatch");
+          expect(dispatch.params).toEqual({
+            key: sessionKey,
+            agentId: "main",
+            deviceId: "paired-runner",
+          });
+          expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+            sessionKey,
+            message: "use my ready device",
+          });
+        },
+      );
+    },
+  );
+
   it("groups environments and selects Auto before named devices", async () => {
     await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
       const trigger = page.locator("#new-session-where-trigger");
@@ -276,24 +385,33 @@ suite.define(() => {
           const clockTime = Date.now();
           await page.clock.install({ time: clockTime });
           await page.clock.pauseAt(clockTime + 1_000);
-          await gateway.deferNext("environments.list");
-          const requestsBeforeRefresh = (await gateway.getRequests("environments.list")).length;
+          const inventory = { includeProfiles: false };
+          await gateway.deferNext("environments.list", inventory);
+          const requestsBeforeRefresh = (await gateway.getRequests("environments.list", inventory))
+            .length;
           await gateway.emitGatewayEvent("node.runnerInventory.changed", {
             nodeId: "paired-runner",
           });
-          await gateway.waitForRequest("environments.list", { after: requestsBeforeRefresh });
+          await gateway.waitForRequest("environments.list", {
+            after: requestsBeforeRefresh,
+            match: inventory,
+          });
           await pollDisabled(start).toBe(true);
           expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
           await pollAttribute(
             where,
             value === "auto-device" ? "data-auto-device" : "data-device-id",
           ).toBe(value === "auto-device" ? "true" : "paired-runner");
-          await gateway.rejectDeferred("environments.list", {
-            code: "UNAVAILABLE",
-            message: "worker inventory is temporarily unavailable",
-          });
+          await gateway.rejectDeferred(
+            "environments.list",
+            {
+              code: "UNAVAILABLE",
+              message: "worker inventory is temporarily unavailable",
+            },
+            { match: inventory },
+          );
           await page.clock.runFor(CLOUD_PROFILE_RETRY_DELAYS_MS[0] - 1);
-          expect(await gateway.getRequests("environments.list")).toHaveLength(
+          expect(await gateway.getRequests("environments.list", inventory)).toHaveLength(
             requestsBeforeRefresh + 1,
           );
           await captureDeviceRuntimeUiProof(
@@ -310,23 +428,31 @@ suite.define(() => {
           expect(await automaticDevice.isDisabled()).toBe(value !== "auto-device");
           expect(await localDevice.isEnabled()).toBe(true);
           expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
-          await gateway.deferNext("environments.list");
+          await gateway.deferNext("environments.list", inventory);
           await page.clock.runFor(1);
-          await gateway.waitForRequest("environments.list", { after: requestsBeforeRefresh + 1 });
-          await gateway.resolveDeferred("environments.list", {
-            environments: [pairedRunner("available", 0), busyRunner()],
-            profiles: [],
+          await gateway.waitForRequest("environments.list", {
+            after: requestsBeforeRefresh + 1,
+            match: inventory,
           });
-          await pollDisabled(start).toBe(true);
-          await pollAttribute(start.locator("xpath=.."), "content").toContain(
-            "No worker slots are available",
+          await gateway.resolveDeferred(
+            "environments.list",
+            {
+              environments: [pairedRunner("available", 0), busyRunner()],
+              profiles: [],
+            },
+            { match: inventory },
           );
+          await pollDisabled(start).toBe(true);
+          await expectBrowser(start).toHaveAccessibleDescription(/No session slots are available/);
           expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
           await page.clock.resume();
           await gateway.emitGatewayEvent("node.runnerInventory.changed", {
             nodeId: "paired-runner",
           });
-          await gateway.waitForRequest("environments.list", { after: requestsBeforeRefresh + 2 });
+          await gateway.waitForRequest("environments.list", {
+            after: requestsBeforeRefresh + 2,
+            match: inventory,
+          });
           await pollEnabled(start).toBe(true);
           expect(await selectedDevice.isEnabled()).toBe(true);
           expect(await automaticDevice.isEnabled()).toBe(true);
@@ -345,20 +471,7 @@ suite.define(() => {
       await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
         if (preference.kind === "cloud") {
           // Recovery hydration must neither restart the catalog nor fall back to Local.
-          await page.addInitScript(() => {
-            const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
-            const delayed = new Promise<void>((resolve) => {
-              window.addEventListener("test-release-recovery-scope", () => resolve(), {
-                once: true,
-              });
-            });
-            crypto.subtle.digest = async (algorithm, data) => {
-              if (new TextDecoder().decode(data) === "e2e-device-token") {
-                await delayed;
-              }
-              return originalDigest(algorithm, data);
-            };
-          });
+          await page.addInitScript(deferRecoveryScopeHydration);
         }
 
         const sessionKey = "agent:main:restored-remote-destination";
@@ -390,14 +503,12 @@ suite.define(() => {
             window.dispatchEvent(new Event("test-release-recovery-scope"));
           });
           await waitForGatewayRecoveryScope(page);
-          expect(await gateway.getRequests("environments.list")).toHaveLength(1);
+          expect(await gateway.getRequests("environments.list")).toHaveLength(2);
         }
         await page.locator(".new-session-page__message").fill("keep my chosen remote destination");
         const start = page.getByRole("button", { name: "Start session" });
         await pollDisabled(start).toBe(true);
-        await pollAttribute(start.locator("xpath=.."), "content").toContain(
-          "Restoring your last session setup",
-        );
+        await expectBrowser(start).toHaveAccessibleDescription(/Restoring your last session setup/);
         expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
         await gateway.resolveDeferred("environments.list");
         const where = page.locator("#new-session-where-trigger");
@@ -420,14 +531,14 @@ suite.define(() => {
       ...rememberedTarget("device", "paired-runner"),
       status: "unavailable",
       availableSlots: 1,
-      reason: "Device unavailable",
+      reason: /Device unavailable/,
     },
     {
       name: "automatic device without worker capacity",
       ...rememberedTarget("auto-device"),
       status: "available",
       availableSlots: 0,
-      reason: "No worker slots are available",
+      reason: /No session slots are available/,
     },
   ])(
     "keeps a remembered $name blocked until the user explicitly switches to Local",
@@ -450,7 +561,7 @@ suite.define(() => {
         await page.locator(".new-session-page__message").fill("run only where I choose");
         const start = page.getByRole("button", { name: "Start session" });
         await pollDisabled(start).toBe(true);
-        await pollAttribute(start.locator("xpath=.."), "content").toContain(reason);
+        await expectBrowser(start).toHaveAccessibleDescription(reason);
         expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
         await where.click();
         const local = page.locator('[data-value="gateway"]');
@@ -494,10 +605,10 @@ suite.define(() => {
       await captureDeviceRuntimeUiProof(suite, page, "01-main-agent-paired-node-selected.png");
       const agentPicker = page.locator(".new-session-page__select--agent openclaw-agent-select");
       await agentPicker.locator(".agent-select__trigger").click();
-      await agentPicker.getByRole("menuitemradio", { name: "research", exact: true }).click();
+      await agentPicker.getByRole("option", { name: "research", exact: true }).click();
       await pollText(agentPicker.locator(".agent-select__label")).toBe("research");
       await pollAttribute(where, "data-device-id").toBeNull();
-      await pollText(where.locator(".new-session-page__trigger-label")).toBe("Local");
+      await pollText(where.locator(".new-session-page__trigger-label")).toBe("This computer");
       await captureDeviceRuntimeUiProof(
         suite,
         page,

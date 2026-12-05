@@ -27,6 +27,7 @@ import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { cleanupSolid as cleanup, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { createStorageMock } from "../../test-helpers/storage.ts";
 import { renderSidebar, renderSolid } from "./systems-route-view.tsx";
 import { createSystems, type Systems, type SystemsRouteData } from "./systems-state.ts";
 import "./systems-sidebar.tsx";
@@ -167,6 +168,82 @@ async function mount(controller: Systems, presented = () => true) {
 }
 
 describe("Systems workspace", () => {
+  it("remembers the collapsed health strip and keeps focus on its toggle", async () => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    const first = await mount(harness().controller);
+    const expanded = (page: HTMLElement) =>
+      page.querySelector<HTMLButtonElement>('.systems-strip__toggle[aria-expanded="true"]');
+    const collapsed = (page: HTMLElement) =>
+      page.querySelector<HTMLButtonElement>('.systems-strip-line[aria-expanded="false"]');
+    await waitForSolid(() => expect(expanded(first.page)).not.toBeNull());
+    expanded(first.page)!.focus();
+    expanded(first.page)!.click();
+    await waitForSolid(() => expect(collapsed(first.page)).toBe(document.activeElement));
+    first.unmount();
+
+    const reopened = await mount(harness().controller);
+    await waitForSolid(() => expect(collapsed(reopened.page)).not.toBeNull());
+    collapsed(reopened.page)!.focus();
+    collapsed(reopened.page)!.click();
+    await waitForSolid(() => expect(expanded(reopened.page)).toBe(document.activeElement));
+  });
+
+  it.each(["system.info", "node.list"])(
+    "shows the device inventory while %s is pending",
+    async (method) => {
+      const telemetry = createDeferred<unknown>();
+      const { controller, request } = harness();
+      const respond = request.getMockImplementation()!;
+      request.mockImplementation((called, params, options) => {
+        if (called === method) {
+          return telemetry.promise;
+        }
+        return respond(called, params, options);
+      });
+      const { page, sidebar } = await mount(controller);
+      expect(sidebar.textContent).toContain("Cloud worker");
+      const selectedId = method === "system.info" ? host.id : offline.id;
+      controller.select(selectedId);
+      await waitForSolid(() => expect(text(page, ".systems-no-telemetry")).toBe("Loading…"));
+      controller.select(worker.id);
+      controller.updatePresentation({ showDetails: true });
+      await waitForSolid(() => expect(text(page, ".systems-heading h1")).toBe("Cloud worker"));
+      expect(page.querySelector(".systems-details")).not.toBeNull();
+      const healthyMethod = method === "system.info" ? "node.list" : "system.info";
+      controller.select(healthyMethod === "system.info" ? host.id : offline.id);
+      const reads = calls(request, healthyMethod).length;
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 15_000);
+      await controller.refreshTelemetry();
+      expect(calls(request, healthyMethod)).toHaveLength(reads + 1);
+      controller.select(selectedId);
+      telemetry.reject(new Error("Telemetry unavailable"));
+      await waitForSolid(() =>
+        expect(text(page, ".systems-no-telemetry")).toBe("Telemetry unavailable"),
+      );
+      request.mockImplementation(respond);
+      await controller.refreshTelemetry();
+      await waitForSolid(() =>
+        expect(text(page, ".systems-no-telemetry")).not.toBe("Telemetry unavailable"),
+      );
+    },
+  );
+
+  it.each([
+    [[], "You need admin access to view a desktop.", "You need read access to view backups."],
+    [["operator.admin"], "Desktop access isn’t available on this device.", "No backups yet."],
+  ])(
+    "distinguishes desktop permissions from unavailable service %#",
+    async (scopes, hint, backup) => {
+      const { controller, gateway } = harness(async () => [{ ...host, desktop: true }]);
+      controller.select(host.id);
+      const { page } = await mount(controller);
+      gateway.publish({
+        hello: gatewayHelloForMethods(["environments.list", "node.list", "system.info"], scopes),
+      });
+      await waitForContent(page, ".systems-state", hint);
+      await waitForContent(page, ".systems-backups", backup);
+    },
+  );
   it("shows and refreshes backup health on the landing view without machines", async () => {
     vi.useFakeTimers();
     const pending = createDeferred<BackupStatusResult>();
@@ -180,13 +257,18 @@ describe("Systems workspace", () => {
       backups,
     );
     const { page } = await mount(controller);
-    expect(text(page, ".systems-heading h2")).toBe("Select a machine");
+    expect(text(page, ".systems-heading h1")).toBe("Select a device");
     expect(text(page, ".systems-backups")).toContain("Loading backups…");
     pending.reject(new Error("Backup history unavailable"));
     await waitForContent(page, '.systems-backups [role="alert"]', "Backup history unavailable");
     await controller.refreshBackups();
-    await waitForContent(page, ".systems-backups", "No backups recorded —");
-    expect(text(page, ".systems-backups code")).toBe("openclaw backup enable --to <location>");
+    await waitForContent(page, ".systems-backups", "No backups yet.");
+    page.querySelector<HTMLButtonElement>('[aria-label="Device details"]')!.click();
+    await waitForSolid(() =>
+      expect(text(page, ".systems-details .systems-backups code")).toBe(
+        "openclaw backup enable --to <location>",
+      ),
+    );
     const backupReads = () => calls(request, "backup.status");
     expect(backupReads()).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(15_000);
@@ -300,7 +382,10 @@ describe("Systems workspace", () => {
       ],
     }));
     const { page } = await mount(controller);
-    const section = page.querySelector(".systems-backups")!;
+    expect(text(page, ".systems-backups__summary")).toBe("Recorded: 4 · Failed: 3");
+    page.querySelector<HTMLButtonElement>(".systems-backups .systems-summary-link")!.click();
+    await waitForSolid(() => expect(page.querySelector(".systems-details")).not.toBeNull());
+    const section = page.querySelector(".systems-details .systems-backups")!;
     expect(section.textContent).toMatch(/Last success: .*ago/);
     expect(section.textContent).toContain("2 KB");
     expect(section.textContent).toContain("/Volumes/Archive/openclaw");
@@ -318,7 +403,7 @@ describe("Systems workspace", () => {
       expect(backup.textContent).toMatch(/Last local success: .*ago/);
       expect(text(backup, ".systems-backup__error")).toBe(
         target.latest.error ??
-          "Local backup succeeded, but pushing to the Git remote failed. Check the remote and retry.",
+          "The local backup succeeded, but couldn’t be pushed to the Git remote. Check the remote and try again.",
       );
     }
     expect(calls(request, "storage.locations.probe")).toHaveLength(0);
@@ -356,7 +441,8 @@ describe("Systems workspace", () => {
     await pending.promise;
     flush();
     expect(controller.state.backups).toBeNull();
-    expect(text(page, ".systems-backups")).not.toContain("old-host");
+    expect(page.querySelector(".systems-backups")).toBeNull();
+    expect(page.textContent).not.toContain("old-host");
   });
 
   it("retires a pending storage probe when the connection leaves", async () => {
@@ -366,6 +452,7 @@ describe("Systems workspace", () => {
       locations: [{ name: "offsite", provider: "filesystem", encrypted: false }],
     }));
     const { page } = await mount(controller);
+    page.querySelector<HTMLButtonElement>(".systems-backups .systems-summary-link")!.click();
     await waitForSolid(() =>
       expect(page.querySelector('[aria-label="Check offsite"]')).not.toBeNull(),
     );
@@ -379,7 +466,8 @@ describe("Systems workspace", () => {
     await pending.promise;
     flush();
     expect(controller.storageProbes.size).toBe(0);
-    expect(text(page, ".systems-backups")).not.toContain("1 GB free");
+    expect(page.querySelector(".systems-backups")).toBeNull();
+    expect(page.textContent).not.toContain("1 GB free");
   });
 
   it("defers hidden initial and event reads, preserving inventory until visible recovery", async () => {
@@ -403,8 +491,8 @@ describe("Systems workspace", () => {
     expect(statusReads()).toHaveLength(1);
     const inventory = controller.state.inventory;
     expect(inventory?.gatewaySystemInfo?.machineName).toBe(systemInfo.machineName);
-    controller.updatePresentation({ showStats: !controller.state.showStats });
-    expect(controller.state.showStats || controller.state.showDetails).toBe(false);
+    controller.updatePresentation({ showStats: !controller.statsVisible() });
+    expect(controller.statsVisible() || controller.state.showDetails).toBe(false);
 
     visibility = "hidden";
     document.dispatchEvent(new Event("visibilitychange"));
@@ -529,8 +617,8 @@ describe("Systems workspace", () => {
       { ...offline, id: "node:delta", label: "Delta laptop" },
       // Auxiliary node data says disconnected; the environment inventory owns availability.
       { ...offline, label: "Zulu laptop", status: "available" },
-      { ...offline, id: "node:alpha", label: "Alpha laptop" },
-      { ...offline, id: "node:beta", label: "Beta laptop", status: "available" },
+      { ...offline, id: "node:alpha", label: "Álpha" },
+      { ...offline, id: "node:beta", label: "Be\u0301ta", status: "available" },
       ...(
         [
           [worker.id, worker.label, "available"],
@@ -548,7 +636,6 @@ describe("Systems workspace", () => {
     const names = (selector = ".systems-machine__name") =>
       [...sidebar.querySelectorAll(selector)].map((entry) => entry.textContent?.trim());
     const nodeNames = () => names(".systems-group:first-of-type .systems-machine__name");
-    const counts = () => names(".systems-group__count");
     const choose = async (value: string) => {
       const menu = sidebar.querySelector(".systems-filter-menu");
       const trigger = menu?.querySelector<HTMLButtonElement>(".oc-menu-trigger");
@@ -571,8 +658,7 @@ describe("Systems workspace", () => {
       await sidebar.updateComplete;
     };
 
-    expect(nodeNames()).toEqual(["Beta laptop", "Zulu laptop", "Alpha laptop", "Delta laptop"]);
-    expect(counts()).toEqual(["4", "3"]);
+    expect(nodeNames()).toEqual(["Be\u0301ta", "Zulu laptop", "Álpha", "Delta laptop"]);
     const selected = [...sidebar.querySelectorAll<HTMLButtonElement>(".systems-machine")].find(
       (button) => button.querySelector(".systems-machine__name")?.textContent === "Zulu laptop",
     );
@@ -580,26 +666,23 @@ describe("Systems workspace", () => {
     flush();
 
     await choose("sort:name");
-    expect(nodeNames()).toEqual(["Alpha laptop", "Beta laptop", "Delta laptop", "Zulu laptop"]);
+    expect(nodeNames()).toEqual(["Álpha", "Be\u0301ta", "Delta laptop", "Zulu laptop"]);
     await choose("sort:offline-first");
-    expect(nodeNames()).toEqual(["Alpha laptop", "Delta laptop", "Beta laptop", "Zulu laptop"]);
+    expect(nodeNames()).toEqual(["Álpha", "Delta laptop", "Be\u0301ta", "Zulu laptop"]);
     await choose("status:offline");
-    expect(names()).toEqual(["Alpha laptop", "Delta laptop", "Retained worker"]);
-    expect(counts()).toEqual(["2", "1"]);
-    expect(text(page, ".systems-heading h2")).toBe("Zulu laptop");
+    expect(names()).toEqual(["Álpha", "Delta laptop", "Retained worker"]);
+    expect(text(page, ".systems-heading h1")).toBe("Zulu laptop");
     expect(page.querySelector<HTMLSelectElement>(".systems-mobile-picker")?.value).toBe(offline.id);
 
     await choose("status:online");
-    expect(names()).toEqual(["Test Gateway", "Beta laptop", "Zulu laptop", "Cloud worker"]);
-    await search("  ALPHA  ");
+    expect(names()).toEqual(["Test Gateway", "Be\u0301ta", "Zulu laptop", "Cloud worker"]);
+    await search("  A\u0301LPHA  ");
     expect(names()).toEqual([]);
-    expect(text(sidebar, ".systems-sidebar__empty")).toBe(
-      "No machines match your search or filters.",
-    );
+    expect(text(sidebar, ".systems-sidebar__empty")).toBe("No devices match your search.");
     await choose("status:all");
-    expect(names()).toEqual(["Alpha laptop"]);
+    expect(names()).toEqual(["Álpha"]);
     await choose("status:offline");
-    expect(names()).toEqual(["Alpha laptop"]);
+    expect(names()).toEqual(["Álpha"]);
     expect(controller.state.selectedId).toBe(offline.id);
     expect(calls(request, "environments.list")).toHaveLength(1);
 
@@ -607,12 +690,12 @@ describe("Systems workspace", () => {
     ({ sidebar } = await mount(controller));
     await waitForSolid(() => expect(controller.loading()).toBe(false));
     await sidebar.updateComplete;
-    expect(names()).toEqual(["Alpha laptop"]);
-    await search("");
-    expect(names()).toEqual(["Alpha laptop", "Delta laptop", "Retained worker"]);
+    expect(names()).toEqual(["Álpha"]);
+    await search("BÉTA");
+    expect(names()).toEqual([]);
     await choose("status:all");
-    expect(nodeNames()).toEqual(["Alpha laptop", "Delta laptop", "Beta laptop", "Zulu laptop"]);
-    expect(names()).toContain("Preparing worker");
+    expect(nodeNames()).toEqual(["Be\u0301ta"]);
+    expect(controller.state.inventory?.environments).toEqual(environments);
     expect(
       warnings.mock.calls
         .map(([message]) => String(message))
@@ -620,10 +703,56 @@ describe("Systems workspace", () => {
     ).toEqual([]);
   });
 
+  it.each([1, 4, 12])(
+    "summarizes %i disks without losing the full list in Details",
+    async (count) => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+      const { controller, request } = harness();
+      const { page } = await mount(controller);
+      clock.mockReturnValue(Date.now() + 15_000);
+      const disks = Array.from({ length: count }, (_, index) => ({
+        path: `/volume-${index}`,
+        totalBytes: 1024 ** 4,
+        availableBytes: (count - index) * 1024 ** 3,
+      }));
+      request.mockResolvedValueOnce({ ...systemInfo, disks });
+      await controller.refreshTelemetry();
+      await waitForSolid(() =>
+        expect(text(page, ".systems-volume-summary")).toContain(`/volume-${count - 1}`),
+      );
+      expect(page.querySelectorAll(".systems-volume-summary li")).toHaveLength(3);
+      expect(
+        [...page.querySelectorAll(".systems-volume-summary li span:first-child")].map(
+          (element) => element.textContent,
+        ),
+      ).toEqual(
+        disks
+          .toReversed()
+          .slice(0, 3)
+          .map((disk) => disk.path),
+      );
+      const more = page.querySelector<HTMLButtonElement>(".systems-volumes-link")!;
+      expect(more.textContent).toBe(
+        count > 3 ? `+${count - 3} more volumes in Details` : "All volumes in Details",
+      );
+      more.focus();
+      more.click();
+      await waitForSolid(() =>
+        expect(page.querySelectorAll(".systems-details .systems-vital--disk")).toHaveLength(count),
+      );
+      expect(document.activeElement).toBe(page.querySelector(".systems-details"));
+      page.querySelector<HTMLButtonElement>('[aria-label="Close details"]')!.click();
+      await waitForSolid(() => expect(page.querySelector(".systems-details")).toBeNull());
+      expect(document.activeElement).toBe(more);
+    },
+  );
+
   it("keeps disk histories attached to mount paths through reordering, removal, and return", async () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
     const { controller, request } = harness();
     const { page } = await mount(controller);
+    controller.updatePresentation({ showStats: false, showDetails: true });
+    flush();
     const root = { path: "/", totalBytes: 1024 ** 4, availableBytes: 100 * 1024 ** 3 };
     const archive = {
       path: "/Volumes/Archive",
@@ -712,6 +841,7 @@ describe("Systems workspace", () => {
     gateway.publishEvent("node.hostStats", { nodeId: "unrelated-node" });
     expect(request.mock.calls).toHaveLength(initialCalls);
     controller.select(node.id);
+    controller.updatePresentation({ showStats: false, showDetails: true });
     const readings = () =>
       [...page.querySelectorAll(".sparkline-tile__value")].map((tile) => tile.textContent?.trim());
     await waitForSolid(() => expect(readings()).toEqual(["2.00", "8.0 GB", "256 GB"]));
@@ -751,7 +881,7 @@ describe("Systems workspace", () => {
     node = { ...node, status: "unavailable" };
     await controller.refresh();
     flush();
-    expect(page.textContent).toContain("This machine is offline");
+    expect(page.textContent).toContain("This device is offline");
     expect(page.textContent).toContain("Last reported");
     expect(page.querySelector('.systems-metrics[data-stale="true"]')).not.toBeNull();
     expect(connect).not.toHaveBeenCalled();
@@ -846,7 +976,7 @@ describe("Systems workspace", () => {
     });
     const viewer = page.querySelector("openclaw-desktop-panel");
     expect(viewer?.embedded).toBe(true);
-    controller.updatePresentation({ showStats: !controller.state.showStats });
+    controller.updatePresentation({ showStats: !controller.statsVisible() });
     controller.updatePresentation({ showDetails: !controller.state.showDetails });
     await controller.refresh();
     flush();
@@ -857,14 +987,14 @@ describe("Systems workspace", () => {
     await controller.refresh();
     flush();
     expect(controller.state.selectedId).toBe(worker.id);
-    expect(page.textContent).toContain("This machine is no longer listed");
+    expect(page.textContent).toContain("This device is no longer listed");
     expect(page.querySelector<HTMLSelectElement>(".systems-mobile-picker")?.value).toBe("");
     expect(page.querySelector("openclaw-desktop-panel")).toBeNull();
     await waitForSolid(() => expect(handle.disconnect).toHaveBeenCalled());
     openDesktop("worker-no-longer-known");
     flush();
     expect(controller.state.selectedId).toBe("worker-no-longer-known");
-    expect(page.textContent).toContain("This machine is no longer listed");
+    expect(page.textContent).toContain("This device is no longer listed");
     expect(connect).toHaveBeenCalledOnce();
     unmount();
   });

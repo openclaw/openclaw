@@ -17,6 +17,25 @@ it("keeps only the trailing completed month eligible across the year boundary", 
   );
 });
 
+it("keeps the newly retired line eligible for two weeks after main advances", () => {
+  const december = (day: number) => Date.UTC(2026, 11, day);
+  expect(() =>
+    validateActiveExtendedStableLine("2026.10.35", "2026.12.1", undefined, december(1)),
+  ).not.toThrow();
+  expect(() =>
+    validateActiveExtendedStableLine("2026.10.35", "2026.12.1", undefined, december(14) + 1),
+  ).not.toThrow();
+  expect(() =>
+    validateActiveExtendedStableLine("2026.10.35", "2026.12.1", undefined, december(15)),
+  ).toThrow("only the trailing completed month");
+  expect(() =>
+    validateActiveExtendedStableLine("2026.9.40", "2026.12.1", undefined, december(1)),
+  ).toThrow("only the trailing completed month");
+  expect(() =>
+    validateActiveExtendedStableLine("2026.10.35", "2026.12.1", undefined, Date.UTC(2026, 10, 30)),
+  ).toThrow("only the trailing completed month");
+});
+
 it.skipIf(process.platform === "win32").each([
   ["2026.8.1", 42, ""],
   ["2026.9.1", 1, "only the trailing completed month"],
@@ -85,7 +104,7 @@ process.stdout.write(${JSON.stringify(Buffer.from(JSON.stringify({ version: main
         TARGET_SHA: "a".repeat(40),
         RELEASE_NPM_DIST_TAG: "extended-stable",
         PUBLISH_OPENCLAW_NPM: "true",
-        WAIT_FOR_CLAWHUB: "false",
+        CLAWHUB_ONLY: "false",
         RUNNER_TEMP: root,
         BYPASS_EXTENDED_STABLE_GUARD: "true",
       },
@@ -98,3 +117,18 @@ process.stdout.write(${JSON.stringify(Buffer.from(JSON.stringify({ version: main
     expect(calls).toEqual(expectedStatus === 42 ? ["main-read", "admitted"] : ["main-read"]);
   },
 );
+
+it("requires a scoped reason only for genuinely retired extended-stable lines", () => {
+  expect(() =>
+    validateActiveExtendedStableLine("2026.9.37", "2026.11.2", "Named retirement decision"),
+  ).not.toThrow();
+  for (const [release, main, reason] of [
+    ["2026.10.37", "2026.11.2", "Not retired"],
+    ["2026.12.37", "2026.11.2", "Future"],
+    ["2026.9.37", "invalid", "Missing live main"],
+    ["2026.9.37", "2026.11.2", ""],
+    ["2026.9.37", "2026.11.2", "line\nbreak"],
+  ]) {
+    expect(() => validateActiveExtendedStableLine(release, main, reason)).toThrow();
+  }
+});

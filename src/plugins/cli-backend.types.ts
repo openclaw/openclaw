@@ -210,27 +210,45 @@ export type CliBackendLiveSessionCapability = {
 export type CliBackendMessageInjection = {
   isAvailable(): boolean;
   /**
+   * True when `queueMessage` delivers `options.images` to the model;
+   * otherwise, input with images waits for the next turn.
+   */
+  acceptsImages?: boolean;
+  /**
    * Ask the host to prepare current authority and invoke the synchronous native write.
    * Resolve only after the runtime acknowledges consumption, not after the write.
+   * A native transcript owner can return the accepted input and session IDs.
    */
   queueMessage(
     text: string,
     withCurrent: (submit: () => void) => Promise<void>,
     /** Per-input attribution and private context; never inherit the initial turn's. */
-    options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext">,
-  ): Promise<void>;
+    options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext"> & {
+      /** Prepared base64 images, in order; passed only when `acceptsImages` is true. */
+      images?: readonly CliBackendInputImage[];
+    },
+  ): Promise<void | { cliSessionId: string; externalId: string }>;
+};
+
+/** One prepared image for same-turn input. */
+export type CliBackendInputImage = {
+  /** Base64-encoded image data. */
+  data: string;
+  mimeType: string;
 };
 
 /** Graceful end of the admitted turn without retiring its reusable native session. */
 export type CliBackendTurnInterrupt = {
   /** Request the turn end; its execution stream must then finish normally. */
-  interrupt(reason: "yield"): Promise<void>;
+  interrupt(reason: "yield" | "source_reply"): Promise<void>;
 };
 
 /** Turn-only context that must not become an operator-authored native transcript row. */
 export type CliBackendPromptContext = {
   prependContext?: string;
   appendContext?: string;
+  /** Native image blocks for the opening fork input; never render them as hook text. */
+  forkInputImages?: readonly CliBackendInputImage[];
 };
 
 /** Exact prepared local process facts consumed by a plugin-owned execution transport. */
@@ -345,9 +363,16 @@ export type CliBackendParseJsonlEvent = (
   ctx: CliBackendParseJsonlEventContext,
 ) => CliBackendParsedJsonlEvent | readonly CliBackendParsedJsonlEvent[] | null | undefined;
 
+/** Sizes and trigger the CLI reports with a completed native compaction. */
+export type CliCompactionMeasurement = {
+  trigger?: "auto" | "manual";
+  tokensBefore?: number;
+  tokensAfter?: number;
+};
+
 export type CliBackendParsedJsonlLifecycleEvent =
   | { kind: "compaction"; phase: "start" }
-  | { kind: "compaction"; phase: "end"; completed: boolean };
+  | ({ kind: "compaction"; phase: "end"; completed: boolean } & CliCompactionMeasurement);
 
 export type CliBackendParseJsonlLifecycleEvent = (
   line: string,
@@ -393,14 +418,28 @@ export type CliBackendRuntimeArtifactPolicy = Readonly<{
   nativeExecutableNames?: readonly string[];
 }>;
 
+type CliCompactionValidation =
+  | { ok: true; compacted?: boolean; resumeCheckpointId?: string | null; reason?: string }
+  | { ok: false; reason: string };
+
 /** Complete backend-owned contract for in-place native session compaction. */
 type CliBackendManualCompaction = Readonly<{
   /** Builds the exact backend command for the resumed native session. */
   buildPrompt: (customInstructions?: string) => string;
   /** Prompt transport required by the backend control command. */
   input: "arg" | "stdin";
-  /** Positively confirms that a successful process exit performed compaction. */
-  validateOutput: (rawOutput: string) => { ok: true } | { ok: false; reason: string };
+  /**
+   * System-prompt file flag for the control process when the backend's live turns send
+   * the prompt through another transport, so the control request keeps the turns' prefix.
+   */
+  systemPromptFileArg?: string;
+  /** Confirm compaction. Omitting the checkpoint preserves it. Returning null invalidates it. */
+  validateOutput: (rawOutput: string) => CliCompactionValidation;
+  /** Observe complete JSONL records when the raw stdout capture can truncate the summary. */
+  createJsonlValidator?: () => {
+    observeLine: (line: string) => void;
+    finish: () => CliCompactionValidation;
+  };
 }>;
 
 /** Plugin-owned CLI backend defaults used by the text-only CLI runner. */
@@ -545,11 +584,14 @@ type CliBackendPluginBase = {
   /** Native tool that only discovers schemas from the authorized MCP catalog. */
   nativeToolSearch?: string;
   /**
-   * Operator-selected native tools kept on OpenClaw-mediated agent turns, which
-   * otherwise expose no native tools. Core applies the same list to ordinary and
-   * verified completion turns, so return only tools that confer no capability
-   * through `projectNativeToolAuthority`; caller caps, restricted senders,
-   * delegated execution, and workspace-only runs still receive none.
+   * Native tools kept on OpenClaw-mediated agent turns (the backend's default or
+   * the operator's selection), which otherwise expose no native tools. Core applies
+   * the same list to ordinary and verified completion turns. A tool that confers a
+   * capability through `projectNativeToolAuthority` is kept only while the turn's
+   * tool policy allows that capability and OpenClaw's own catalog does not already
+   * serve it, and its calls are refused on completion turns; caller caps,
+   * restricted senders, delegated execution, and workspace-only runs still receive
+   * none.
    */
   resolveManagedNativeTools?: (ctx: {
     config?: OpenClawConfig;

@@ -34,26 +34,34 @@ import {
   TOOLS,
   TOTAL_FIELDS,
   TOTALS_WIDTH,
-  UNAVAILABLE,
   type UsageCostQuarterBlock,
   type UsageQuarterRange,
 } from "./session-cost-usage-quarters.js";
 import type { SessionUsageRollupData } from "./session-cost-usage-rollup.js";
+import {
+  MESSAGE_COLUMNS,
+  TOTAL_COLUMNS,
+  UNTIMESTAMPED_USAGE_QUARTER,
+  type SessionUsageModelRow as UsageModelRow,
+  type SessionUsageQuarterRow as UsageQuarterRow,
+  type SessionUsageToolRow as UsageToolRow,
+} from "./session-cost-usage-rows.js";
 
 /**
  * Folds quarter rows into packed overview rows: matrices indexed by report day,
  * call-wide model id and call-wide tool id, reset per family.
  */
 
-// Per-day vector: totals (12), messages (6), latency count/sum/min/max/p95.
+// The per-day vector matches the packed day row after its date id.
 const DAY_MESSAGES = TOTALS_WIDTH;
 const DAY_LATENCY = DAY_MESSAGES + MESSAGE_FIELDS.length;
-const DAY_WIDTH = DAY_LATENCY + 5;
-// Per-model vector: totals (12) and call count.
+const DAY_WIDTH = ROW.DAY_WIDTH - 1;
+const LATENCY_SUM_FIELDS = [0, 1, 5, 6, 7] as const;
+// Per-model vector: totals and call count.
 const MODEL_COUNT = TOTALS_WIDTH;
 const MODEL_WIDTH = TOTALS_WIDTH + 1;
-// Per day and model: tokens, cost, count, unavailable.
-const DM_WIDTH = 4;
+// Per day and model: tokens, cost, count.
+const DM_WIDTH = 3;
 // Offsets into the hour facet values.
 const HOUR_TOKENS = 0;
 const WEEKDAY_TOKENS = 24;
@@ -255,7 +263,6 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
     for (const [target, field] of [
       [0, TOKENS],
       [1, COST],
-      [3, UNAVAILABLE],
     ] as const) {
       addColumn(dayModels, DM_WIDTH, target, ownedDaySlot, ownedCount, block, ownedTotals + field);
       if (shared) {
@@ -373,6 +380,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         const [count, min, max, p95] = [0, 2, 3, 4].map((field, index) =>
           readColumn(block, quarterColumn(Q_LATENCY + field), rows, scratch.columns[index]!),
         );
+        const { timedUsage } = block;
         for (let row = first; row <= last; row += 1) {
           const day = dayOfRow[row]!;
           if (day >= 0 && count![row]! > 0) {
@@ -380,6 +388,12 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
             days[base + 2] = Math.min(days[base + 2]!, min![row]!);
             days[base + 3] = Math.max(days[base + 3]!, max![row]!);
             days[base + 4] = Math.max(days[base + 4]!, p95![row]!);
+            if (timedUsage) {
+              for (let field = 0; field < 3; field += 1) {
+                const index = base + 5 + field;
+                days[index] = days[index]! + timedUsage[row * 3 + field]!;
+              }
+            }
           }
         }
       }
@@ -419,12 +433,145 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
       addTools(block, rows);
       addBlockMissing(block, first, last);
     },
+    /**
+     * Fold one source's report table rows. `quarters` holds the source's timed quarters inside
+     * the report calendar with their slot; split or outside quarters are left out by the caller.
+     * Models and tools follow their quarter; the untimestamped row adds to row totals only.
+     */
+    addSourceRows(source: {
+      quarters: ReadonlyArray<{ row: UsageQuarterRow; slot: number }>;
+      untimestamped?: UsageQuarterRow;
+      models: readonly UsageModelRow[];
+      tools: readonly UsageToolRow[];
+    }): void {
+      const dayOfQuarter = new Map<number, number>();
+      const missingOfQuarter = new Map<number, number>();
+      for (const { row, slot } of source.quarters) {
+        const day = slot >> 8;
+        dayOfQuarter.set(row.quarter_time, day);
+        missingOfQuarter.set(row.quarter_time, row.missing_cost_entries);
+      }
+      reserve();
+      for (const { row, slot } of source.quarters) {
+        const day = slot >> 8;
+        if (touchedDays.add(day)) {
+          reserve();
+          days[day * DAY_WIDTH + DAY_LATENCY + 2] = Number.POSITIVE_INFINITY;
+        }
+        const base = day * DAY_WIDTH;
+        for (const [field, column] of TOTAL_COLUMNS.entries()) {
+          days[base + field] = days[base + field]! + row[column];
+        }
+        for (const [field, column] of MESSAGE_COLUMNS.entries()) {
+          days[base + DAY_MESSAGES + field] = days[base + DAY_MESSAGES + field]! + row[column];
+        }
+        const latency = base + DAY_LATENCY;
+        days[latency] = days[latency]! + row.latency_count;
+        days[latency + 1] = days[latency + 1]! + row.latency_sum;
+        if (row.latency_count > 0) {
+          days[latency + 2] = Math.min(days[latency + 2]!, row.latency_min);
+          days[latency + 3] = Math.max(days[latency + 3]!, row.latency_max);
+          days[latency + 4] = Math.max(days[latency + 4]!, row.latency_p95);
+          days[latency + 5] = days[latency + 5]! + row.timed_ms;
+          days[latency + 6] = days[latency + 6]! + row.timed_tokens;
+          days[latency + 7] = days[latency + 7]! + row.timed_cost;
+        }
+        quarters += 1;
+        const hour = slotHour(slot);
+        if (row.total_tokens > 0) {
+          precise = true;
+          hours[HOUR_TOKENS + hour] = hours[HOUR_TOKENS + hour]! + row.total_tokens;
+          const weekday = WEEKDAY_TOKENS + slotWeekday(slot);
+          hours[weekday] = hours[weekday]! + row.total_tokens;
+        }
+        hours[HOUR_MESSAGES + hour] = hours[HOUR_MESSAGES + hour]! + row.messages_total;
+        hours[HOUR_ERRORS + hour] = hours[HOUR_ERRORS + hour]! + row.errors;
+        const firstAt = row.quarter_time + row.first_offset_ms;
+        const lastAt = row.quarter_time + row.last_offset_ms;
+        if (Number.isNaN(firstActivity) || firstAt < firstActivity) {
+          firstActivity = firstAt;
+        }
+        if (Number.isNaN(lastActivity) || lastAt > lastActivity) {
+          lastActivity = lastAt;
+        }
+      }
+      const untimed = source.untimestamped;
+      if (untimed) {
+        for (const [field, column] of TOTAL_COLUMNS.entries()) {
+          extraTotals[field] = extraTotals[field]! + untimed[column];
+        }
+        for (const [field, column] of MESSAGE_COLUMNS.entries()) {
+          extraMessages[field] = extraMessages[field]! + untimed[column];
+        }
+        missingOfQuarter.set(UNTIMESTAMPED_USAGE_QUARTER, untimed.missing_cost_entries);
+      }
+      // Missing prices: per model, and usage without provider and model as unknown/unknown.
+      const quarterMissing = new Map<number, Array<readonly [string, number]>>();
+      for (const model of source.models) {
+        const day = dayOfQuarter.get(model.quarter_time);
+        const untimedModel = model.quarter_time === UNTIMESTAMPED_USAGE_QUARTER;
+        if (day === undefined && !(untimedModel && untimed)) {
+          continue;
+        }
+        const id = ids.model(model.provider || null, model.model || null);
+        reserve();
+        touchedModels.add(id);
+        const modelBase = id * MODEL_WIDTH;
+        models[modelBase + MODEL_COUNT] = models[modelBase + MODEL_COUNT]! + model.calls;
+        for (const [field, column] of TOTAL_COLUMNS.entries()) {
+          models[modelBase + field] = models[modelBase + field]! + model[column];
+        }
+        if (day !== undefined) {
+          const key = day * modelCapacity + id;
+          touchedDayModels.add(key);
+          const dayModel = key * DM_WIDTH;
+          dayModels[dayModel] = dayModels[dayModel]! + model.total_tokens;
+          dayModels[dayModel + 1] = dayModels[dayModel + 1]! + model.total_cost;
+          dayModels[dayModel + 2] = dayModels[dayModel + 2]! + model.calls;
+        }
+        if (model.missing_cost_entries > 0) {
+          const entry = [
+            `${model.provider || "unknown"}/${model.model || "unknown"}`,
+            model.missing_cost_entries,
+          ] as const;
+          addMissingTo(missingState().models, id, [entry]);
+          const list = quarterMissing.get(model.quarter_time) ?? [];
+          list.push(entry);
+          quarterMissing.set(model.quarter_time, list);
+        }
+      }
+      for (const [quarterTime, total] of missingOfQuarter) {
+        const entries = quarterMissing.get(quarterTime) ?? [];
+        const attributed = entries.reduce((sum, [, count]) => sum + count, 0);
+        const all =
+          total > attributed
+            ? [...entries, ["unknown/unknown", total - attributed] as const]
+            : entries;
+        if (all.length === 0) {
+          continue;
+        }
+        addMissing((missingState().row ??= {}), all);
+        const day = dayOfQuarter.get(quarterTime);
+        if (day !== undefined) {
+          addMissingTo(missingState().days, day, all);
+        }
+      }
+      for (const tool of source.tools) {
+        if (
+          !dayOfQuarter.has(tool.quarter_time) &&
+          !(tool.quarter_time === UNTIMESTAMPED_USAGE_QUARTER && untimed)
+        ) {
+          continue;
+        }
+        const id = ids.tool(tool.tool);
+        reserve();
+        touchedTools.add(id);
+        tools[id] = tools[id]! + tool.calls;
+      }
+    },
     addUntimestamped(rollup: SessionUsageRollupData["untimestamped"]): void {
       for (const [index, field] of TOTAL_FIELDS.entries()) {
         extraTotals[index] = extraTotals[index]! + rollup.totals[field];
-      }
-      if (rollup.totals.usageReport?.state === "unavailable") {
-        extraTotals[UNAVAILABLE] = 1;
       }
       if (rollup.totals.missingCostByModel) {
         addMissing((missingState().row ??= {}), Object.entries(rollup.totals.missingCostByModel));
@@ -446,9 +593,6 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         models[base + MODEL_COUNT] = models[base + MODEL_COUNT]! + entry.count;
         for (const [index, field] of TOTAL_FIELDS.entries()) {
           models[base + index] = models[base + index]! + entry.totals[field];
-        }
-        if (entry.totals.usageReport?.state === "unavailable") {
-          models[base + UNAVAILABLE] = 1;
         }
         if (entry.totals.missingCostByModel) {
           addMissingTo(missingState().models, id, Object.entries(entry.totals.missingCostByModel));
@@ -523,8 +667,10 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
             values[base + ROW.MESSAGES + field]! + days[offset + DAY_MESSAGES + field]!;
         }
         if (days[offset + DAY_LATENCY]! > 0) {
-          values[latency] = values[latency]! + days[offset + DAY_LATENCY]!;
-          values[latency + 1] = values[latency + 1]! + days[offset + DAY_LATENCY + 1]!;
+          for (const field of LATENCY_SUM_FIELDS) {
+            values[latency + field] =
+              values[latency + field]! + days[offset + DAY_LATENCY + field]!;
+          }
           values[latency + 2] = Math.min(values[latency + 2]!, days[offset + DAY_LATENCY + 2]!);
           values[latency + 3] = Math.max(values[latency + 3]!, days[offset + DAY_LATENCY + 3]!);
           values[latency + 4] = Math.max(values[latency + 4]!, days[offset + DAY_LATENCY + 4]!);
@@ -566,7 +712,6 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         values[cursor + 3] = dayModels[offset]!;
         values[cursor + 4] = dayModels[offset + 1]!;
         values[cursor + 5] = dayModels[offset + 2]!;
-        values[cursor + 6] = dayModels[offset + 3]! > 0 ? 1 : 0;
         cursor += ROW.DAY_MODEL_WIDTH;
       }
       if (quarters > 0) {

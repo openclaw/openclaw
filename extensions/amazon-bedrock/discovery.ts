@@ -1,4 +1,8 @@
-import type { BedrockClient, ListInferenceProfilesCommandOutput } from "@aws-sdk/client-bedrock";
+import type {
+  BedrockClient,
+  FoundationModelSummary,
+  ListInferenceProfilesCommandOutput,
+} from "@aws-sdk/client-bedrock";
 import { resolveAwsSdkEnvVarName } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { LiveModelCatalogHttpError } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import type {
@@ -22,7 +26,11 @@ import {
   runBedrockControlPlaneRequest,
   type BedrockControlPlaneSdk,
 } from "./control-plane.js";
-import { isClaude5BedrockModel, resolveBedrockNativeThinkingLevelMap } from "./thinking-policy.js";
+import {
+  AMAZON_ERGO_ID,
+  isClaude5BedrockModel,
+  resolveBedrockNativeThinkingLevelMap,
+} from "./thinking-policy.js";
 
 const DEFAULT_REFRESH_INTERVAL_SECONDS = 3600;
 const DEFAULT_CONTEXT_WINDOW = 32_000;
@@ -56,6 +64,7 @@ const KNOWN_CONTEXT_WINDOWS: Record<string, number> = {
   "anthropic.claude-haiku-4-5-20251001-v1:0": 200_000,
   "anthropic.claude-3-5-haiku-20241022-v1:0": 200_000,
   "anthropic.claude-3-haiku-20240307-v1:0": 200_000,
+  [AMAZON_ERGO_ID]: 1_048_568,
   "amazon.nova-premier-v1:0": 1_000_000,
   "amazon.nova-pro-v1:0": 300_000,
   "amazon.nova-lite-v1:0": 300_000,
@@ -97,6 +106,8 @@ const KNOWN_CONTEXT_WINDOWS: Record<string, number> = {
   "qwen.qwen3-coder-30b-a3b-v1:0": 256_000,
   "qwen.qwen3-32b-v1:0": 128_000,
   "qwen.qwen3-vl-235b-a22b": 128_000,
+  // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html
+  "xai.grok-4.6": 500_000,
 };
 
 function resolveKnownContextWindow(modelId: string): number | undefined {
@@ -137,6 +148,12 @@ const DEFAULT_COST = {
   cacheWrite: 0,
 };
 
+// AWS Bedrock standard on-demand USD per million tokens (including 30-minute cache writes).
+const ERGO_PROFILE_COSTS = new Map<string, ModelDefinitionConfig["cost"]>([
+  ["global.amazon.ergo-1.0", { input: 1, output: 3, cacheRead: 0.03, cacheWrite: 1.25 }],
+  ["us.amazon.ergo-1.0", { input: 1.1, output: 3.3, cacheRead: 0.033, cacheWrite: 1.375 }],
+]);
+
 type InferenceProfileSummary = NonNullable<
   ListInferenceProfilesCommandOutput["inferenceProfileSummaries"]
 >[number];
@@ -147,6 +164,16 @@ type BedrockDiscoveryCacheEntry = {
 };
 
 const discoveryCache = new Map<string, BedrockDiscoveryCacheEntry>();
+
+/**
+ * Bare foundation-model IDs only work through Converse when Bedrock reports
+ * ON_DEMAND. Profile-only and provisioned-only IDs fail at request time, so
+ * discovery lists their inference profiles instead. Missing metadata stays
+ * selectable because unknown does not mean non-invocable.
+ */
+function supportsOnDemandInference(inferenceTypes: readonly string[] | undefined): boolean {
+  return !inferenceTypes?.length || inferenceTypes.includes("ON_DEMAND");
+}
 
 /**
  * All pages must succeed before discovery can cache a complete catalog.
@@ -188,6 +215,37 @@ export async function discoverBedrockModels(params: {
   const maxTokens = Math.floor(params.config?.defaultMaxTokens ?? DEFAULT_MAX_TOKENS);
   const defaultContextWindow = contextWindow > 0 ? contextWindow : DEFAULT_CONTEXT_WINDOW;
   const defaultMaxTokens = maxTokens > 0 ? maxTokens : DEFAULT_MAX_TOKENS;
+  function foundationDefinition(
+    id: string,
+    summary?: FoundationModelSummary,
+  ): ModelDefinitionConfig {
+    const input = (summary?.inputModalities ?? [])
+      .map(normalizeOptionalLowercaseString)
+      .filter((modality) => modality === "text" || modality === "image");
+    const hint = summary ? normalizeLowercaseStringOrEmpty(`${id} ${summary.modelName ?? ""}`) : "";
+    const thinkingLevelMap = resolveBedrockNativeThinkingLevelMap(id);
+    const claude5 = isClaude5BedrockModel({ id });
+    const ergo = id === AMAZON_ERGO_ID;
+    return {
+      id,
+      name: summary?.modelName?.trim() || id,
+      reasoning:
+        ergo ||
+        supportsClaudeAdaptiveThinking({ id }) ||
+        hint.includes("reasoning") ||
+        hint.includes("thinking"),
+      input: input.length
+        ? [...new Set(input)]
+        : !summary && claude5
+          ? ["text", "image"]
+          : ["text"],
+      cost: DEFAULT_COST,
+      contextWindow: resolveKnownContextWindow(id) ?? defaultContextWindow,
+      maxTokens: ergo ? 131_072 : claude5 ? 128_000 : defaultMaxTokens,
+      ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+    };
+  }
+
   const cacheKey = JSON.stringify({
     region: params.region,
     discoveryMode: params.discoveryMode,
@@ -254,31 +312,16 @@ export async function discoverBedrockModels(params: {
         ) {
           continue;
         }
-        const input = (summary.inputModalities ?? [])
-          .map(normalizeOptionalLowercaseString)
-          .filter((modality) => modality === "text" || modality === "image");
-        const reasoningHint = normalizeLowercaseStringOrEmpty(
-          `${summary.modelId ?? ""} ${summary.modelName ?? ""}`,
-        );
-        const id = summary.modelId?.trim() ?? "";
-        const thinkingLevelMap = resolveBedrockNativeThinkingLevelMap(id);
-        const def: ModelDefinitionConfig = {
-          id,
-          name: summary.modelName?.trim() || id,
-          reasoning:
-            supportsClaudeAdaptiveThinking({ id: summary.modelId }) ||
-            reasoningHint.includes("reasoning") ||
-            reasoningHint.includes("thinking"),
-          input: input.length > 0 ? [...new Set(input)] : ["text"],
-          cost: DEFAULT_COST,
-          contextWindow: resolveKnownContextWindow(id) ?? defaultContextWindow,
-          maxTokens: isClaude5BedrockModel({ id }) ? 128_000 : defaultMaxTokens,
-          ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-        };
-        discovered.push(def);
+        const def = foundationDefinition(summary.modelId.trim(), summary);
         const normalizedId = normalizeLowercaseStringOrEmpty(def.id);
-        seenIds.add(normalizedId);
+        // Profiles inherit capabilities from every backing model, including
+        // ones that only Bedrock profiles or provisioned throughput can invoke.
         foundationModels.set(normalizedId, def);
+        if (!supportsOnDemandInference(summary.inferenceTypesSupported)) {
+          continue;
+        }
+        discovered.push(def);
+        seenIds.add(normalizedId);
       }
 
       for (const profile of profileSummaries) {
@@ -312,34 +355,20 @@ export async function discoverBedrockModels(params: {
         if (isKnownClaudeMythosPreviewModelId(baseModelId ?? profile.inferenceProfileId)) {
           continue;
         }
-        const baseModel = baseModelId
-          ? foundationModels.get(normalizeLowercaseStringOrEmpty(baseModelId))
-          : undefined;
-        const knownThinkingLevelMap = resolveBedrockNativeThinkingLevelMap(
-          baseModelId ?? profile.inferenceProfileId,
-        );
-        const contractModelId = baseModelId ?? profile.inferenceProfileId;
-        const claude5 = isClaude5BedrockModel({ id: contractModelId });
-        const canonicalClaudeId = resolveClaudeModelIdentity({ id: baseModelId });
-
+        const baseModel =
+          foundationModels.get(normalizeLowercaseStringOrEmpty(baseModelId)) ??
+          foundationDefinition(baseModelId ?? profile.inferenceProfileId);
+        const canonicalModelId =
+          baseModelId === AMAZON_ERGO_ID
+            ? baseModelId
+            : resolveClaudeModelIdentity({ id: baseModelId });
         const definition: ModelDefinitionConfig = {
+          ...baseModel,
           id: profile.inferenceProfileId,
           name: profile.inferenceProfileName?.trim() || profile.inferenceProfileId,
-          reasoning:
-            baseModel?.reasoning ??
-            supportsClaudeAdaptiveThinking({ id: baseModelId ?? profile.inferenceProfileId }),
-          input: baseModel?.input ?? (claude5 ? ["text", "image"] : ["text"]),
-          cost: baseModel?.cost ?? DEFAULT_COST,
-          contextWindow:
-            baseModel?.contextWindow ??
-            resolveKnownContextWindow(contractModelId) ??
-            defaultContextWindow,
-          maxTokens: baseModel?.maxTokens ?? (claude5 ? 128_000 : defaultMaxTokens),
-          ...(baseModel?.thinkingLevelMap || knownThinkingLevelMap
-            ? { thinkingLevelMap: baseModel?.thinkingLevelMap ?? knownThinkingLevelMap }
-            : {}),
-          ...(canonicalClaudeId.startsWith("claude-")
-            ? { params: { canonicalModelId: canonicalClaudeId } }
+          cost: ERGO_PROFILE_COSTS.get(profile.inferenceProfileId) ?? baseModel.cost,
+          ...(canonicalModelId === AMAZON_ERGO_ID || canonicalModelId.startsWith("claude-")
+            ? { params: { canonicalModelId } }
             : {}),
         };
         const normalizedId = normalizeLowercaseStringOrEmpty(definition.id);

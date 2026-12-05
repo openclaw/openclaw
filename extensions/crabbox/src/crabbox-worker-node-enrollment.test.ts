@@ -27,11 +27,20 @@ import {
 import {
   createNodeBootstrapFixture,
   createNodePackageFixture,
+  createNodeResumeFixture,
+  expectAbsent,
+  expectFailure,
+  expectPrivate,
   expectSetupPhases,
+  expectResumePublicationFailures,
   readLaunch,
+  runtimeManifestSha256,
   type DesktopFixture,
 } from "./crabbox-worker-node-enrollment.test-support.js";
-import { resolveCrabboxProvisionProfile } from "./crabbox-worker-profile.js";
+import {
+  resolveCrabboxProvisionProfile,
+  type CrabboxOperatingSystem,
+} from "./crabbox-worker-profile.js";
 import { commandResult } from "./crabbox-worker-provider.test-support.js";
 import { SCRUB_WORKER_STATE } from "./crabbox-worker-warm-image-scrub.js";
 import { openCrabboxWarmImageStore } from "./crabbox-worker-warm-image-store.js";
@@ -74,27 +83,6 @@ const desktopEnvironment = (runtimeDir = "/run/fixture") => ({
   DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/fixture/bus",
   ...(runtimeDir ? { XDG_RUNTIME_DIR: runtimeDir } : {}),
 });
-function expectFailure(
-  result: { code: number | null; output: string },
-  diagnosis: string | RegExp,
-) {
-  expect(result).toMatchObject({
-    code: 1,
-    output:
-      typeof diagnosis === "string"
-        ? expect.stringContaining(diagnosis)
-        : expect.stringMatching(diagnosis),
-  });
-}
-function expectAbsent(...files: string[]) {
-  for (const file of files) {
-    expect(fs.existsSync(file), file).toBe(false);
-  }
-}
-function expectPrivate(launch: object) {
-  expect(launch).not.toHaveProperty("token");
-  expect(launch).not.toHaveProperty("setupCode");
-}
 
 const packageFixture = (build: string, postinstall = "") =>
   createNodePackageFixture((prefix) => tempDirs.make(prefix), build, receipts, postinstall);
@@ -219,10 +207,28 @@ async function enroll(
   desktop?: DesktopFixture,
   runtimeOnly = false,
   workerBundle?: CrabboxWorkerNodeEnrollment["nodeBootstrap"] & { packageRelativePath: string },
-  options?: { credentials?: string; timeoutMs?: number; signal?: AbortSignal },
+  options?: {
+    credentials?: string;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    trustBin?: string;
+    retainedRuntimeDigests?: string[];
+    disk?: { now: number; availableBlocks: number };
+    target?: CrabboxOperatingSystem;
+  },
 ) {
   const bin = path.join(home, "bin");
   const proc = path.join(home, "proc");
+  fs.mkdirSync(bin, { recursive: true });
+  // Never update the test host\'s certificate store from a generated guest command.
+  fs.writeFileSync(path.join(bin, "update-ca-certificates"), "#!/bin/sh\nexit 0\n", {
+    mode: 0o700,
+  });
+  fs.writeFileSync(
+    path.join(bin, "sudo"),
+    '#!/bin/sh\nset -eu\ntest "$1" = -n && test "$2" = --\nshift 2\nexec "$@"\n',
+    { mode: 0o700 },
+  );
   if (desktop) {
     fs.mkdirSync(bin, { recursive: true });
     fs.mkdirSync(path.join(proc, "123"), { recursive: true });
@@ -250,9 +256,16 @@ echo 123
     );
   }
   const setup = runtimeOnly
-    ? createCrabboxNodeRuntimeSetup({ leaseId, nodeBootstrap, workerBundle: workerBundle! })
+    ? createCrabboxNodeRuntimeSetup({
+        leaseId,
+        nodeBootstrap,
+        workerBundle: workerBundle!,
+        target: options?.target,
+        retainedRuntimeDigests: options?.retainedRuntimeDigests,
+      })
     : createCrabboxNodeEnrollmentSetup({
         leaseId,
+        target: options?.target,
         desktop: desktop?.enabled,
         desktopSetup: desktop?.setup,
         enrollment: {
@@ -272,7 +285,21 @@ echo 123
   fs.writeFileSync(
     hooks,
     `require("node:timers/promises").setTimeout = async () => {};
+${
+  options?.disk
+    ? `Date.now = () => ${options.disk.now};
+require("node:fs").statfsSync = () => ({ bavail: ${options.disk.availableBlocks}, bsize: 4096 });`
+    : ""
+}
 const childProcess = require("node:child_process");
+const spawnSync = childProcess.spawnSync;
+// The desktop OS fixture must precede even a system-wide Node directory (such as /usr/bin).
+childProcess.spawnSync = (command, args, options) => {
+  if (${JSON.stringify(Boolean(desktop))} && command === "bash" && args[0] === "-c") {
+    options = { ...options, env: { ...options.env, PATH: ${JSON.stringify(bin)} + require("node:path").delimiter + options.env.PATH } };
+  }
+  return spawnSync(command, args, options);
+};
 const spawn = childProcess.spawn;
 childProcess.spawn = (command, args, options) => {
   if (command === "npm") require("node:fs").appendFileSync(${JSON.stringify(path.join(home, "npm-calls"))}, args[0] + "\\n");
@@ -284,7 +311,7 @@ childProcess.spawn = (command, args, options) => {
     env: {
       HOME: home,
       NODE_OPTIONS: `--require ${JSON.stringify(hooks)}`,
-      PATH: `${bin}:${process.env.PATH}`,
+      PATH: `${options?.trustBin ?? bin}:${process.env.PATH}`,
       ...(desktop ? loginEnvironment : {}),
       ...setup.forwardedEnv,
       ...(options?.credentials ? { CRABBOX_WORKER_BOOTSTRAP_TOKEN: options.credentials } : {}),
@@ -307,6 +334,10 @@ childProcess.spawn = (command, args, options) => {
   // Replace only OS fixture roots; the generated bootstrap and credential flow execute unchanged.
   child.stdin.end(
     setup.command
+      .replaceAll(
+        "/usr/sbin/update-ca-certificates",
+        path.join(options?.trustBin ?? bin, "update-ca-certificates"),
+      )
       .replaceAll("/var/lib/crabbox/desktop.env", path.join(home, "desktop.env"))
       .replaceAll("/proc/$process_pid/environ", `${proc}/$process_pid/environ`),
   );
@@ -326,6 +357,263 @@ childProcess.spawn = (command, args, options) => {
 }
 
 describe.skipIf(process.platform === "win32")("source node bootstrap", () => {
+  it.skipIf(process.platform !== "linux")(
+    "resumes only a dead enrolled process without changing its runtime or workspace",
+    async ({ signal }) => {
+      const { home, stateDir, stop } = testHome();
+      const { nodeBootstrap, authorizations } = await servePackage("same-node-resume");
+      await expectSetupPhases(enroll(home, nodeBootstrap));
+      await readLaunch(stateDir, receipts, signal);
+      const { invoke, resume } = createNodeResumeFixture({ home, leaseId, nodeBootstrap, signal });
+      const pidFile = path.join(stateDir, "node.pid");
+      const initialPid = readText(pidFile);
+      const activation = readText(stateDir, "activation.jsonl");
+      const installed = readText(runtimePackage(home, nodeBootstrap.sha256), "installed.json");
+      const requests = authorizations.length;
+      fs.writeFileSync(path.join(stateDir, "workspace-sentinel"), "private work stays here");
+      expect(resume().status).toBe(0);
+      expect(readText(pidFile)).toBe(initialPid);
+      await stop();
+      await expectResumePublicationFailures({
+        home,
+        stateDir,
+        initialPid,
+        receipts,
+        signal,
+        resume: (env) => resume({}, env),
+        invoke,
+      });
+      expect(resume().status).toBe(0);
+      const launch = await readLaunch(stateDir, receipts, signal);
+      expect(readText(pidFile)).not.toBe(initialPid);
+      expect(launch.args).toEqual([
+        "node",
+        "run",
+        "--resume-device",
+        "device-test",
+        "--ephemeral",
+        "--display-name",
+        "Cloud worker",
+      ]);
+      expectPrivate(launch);
+      expect(readText(stateDir, "workspace-sentinel")).toBe("private work stays here");
+      expect(readText(stateDir, "activation.jsonl")).toBe(activation);
+      expect(readText(runtimePackage(home, nodeBootstrap.sha256), "installed.json")).toBe(
+        installed,
+      );
+      expect(authorizations).toHaveLength(requests);
+      expect(resume({ deviceId: "other-device" }).status).toBe(1);
+      expect(resume({ nodeBootstrapSha256: "0".repeat(64) }).status).toBe(1);
+      await stop();
+      const deadPid = readText(pidFile);
+      try {
+        fs.writeFileSync(pidFile, String(process.pid));
+        expect(resume().stderr).toContain("different bootstrap artifact or invocation");
+      } finally {
+        fs.writeFileSync(pidFile, deadPid);
+      }
+      fs.unlinkSync(pidFile);
+      expect(resume().stderr).toContain("launch is incomplete");
+      expectAbsent(pidFile);
+    },
+  );
+
+  it.for([
+    { cached: false, uid: 0, status: 0, target: "linux" as const },
+    { cached: true, uid: 1000, status: 0, target: "linux" as const },
+    { cached: false, uid: 1000, status: 17, target: "linux" as const },
+    { cached: false, uid: 1000, status: 0, target: "macos" as const },
+  ])("registers platform trust before node enrollment with %j", async (testCase, { signal }) => {
+    const { home, stateDir } = testHome();
+    const bin = path.join(home, "trust-bin");
+    fs.mkdirSync(bin);
+    const events = path.join(home, "trust-events");
+    for (const [name, body] of Object.entries({
+      id: `printf '%s\\n' ${testCase.uid}`,
+      sudo: 'test "$1" = -n && test "$2" = --\nshift 2\nexec "$@"',
+      "update-ca-certificates": `test "$#" = 0
+[ -z "\${CRABBOX_WORKER_SETUP_CODE-}" ]
+[ -z "\${CRABBOX_WORKER_BOOTSTRAP_TOKEN-}" ]
+[ -z "\${CRABBOX_WORKER_CODEX_CONFIG-}" ]
+[ ! -e "$HOME/.openclaw/cloud-workers/${leaseId}/node.pid" ]
+printf 'registered\\n' >> "$HOME/trust-events"
+exit ${testCase.status}`,
+    })) {
+      fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o700 });
+    }
+    const { nodeBootstrap, authorizations } = await serveArtifact(await packageFixture("trust"));
+    const options = { signal, trustBin: bin, target: testCase.target };
+    if (testCase.cached) {
+      await expectSetupPhases(enroll(home, nodeBootstrap, undefined, true, undefined, options));
+      expect(fs.existsSync(events)).toBe(false);
+    }
+    const result = await enroll(home, nodeBootstrap, undefined, false, undefined, options);
+    expect(result.code, result.output).toBe(testCase.status === 0 ? 0 : 1);
+    if (testCase.target === "linux") {
+      expect(fs.readFileSync(events, "utf8")).toBe("registered\n");
+    } else {
+      expect(fs.existsSync(events)).toBe(false);
+    }
+    if (testCase.status !== 0) {
+      expect(result.output).toContain("platform trust registration failed");
+      expect(authorizations).toHaveLength(0);
+      expect(fs.existsSync(path.join(stateDir, "node.pid"))).toBe(false);
+    } else {
+      expect(await readLaunch(stateDir, receipts, signal)).toMatchObject({ build: "trust" });
+      expect(authorizations).toHaveLength(1);
+    }
+  });
+
+  it("reports why tar rejected a downloaded bundle", async () => {
+    const { nodeBootstrap } = await serveArtifact(Buffer.from("not a compressed archive"));
+    const result = await enroll(testHome().home, { ...nodeBootstrap, install: "bundle" });
+    expectFailure(result, /not in gzip format|unrecognized archive format/i);
+  });
+
+  it("installs and reuses a bundle beside a retained npm runtime without rerunning npm", async () => {
+    const bytes = await createNodePackageFixture(
+      (prefix) => tempDirs.make(prefix),
+      "offline",
+      receipts,
+      "process.exit(98)",
+      "bundle",
+    );
+    const served = await serveArtifact(bytes);
+    const worker = await serveArtifact(Buffer.from("verified-worker-archive"));
+    const manifestSha256 = await runtimeManifestSha256(bytes);
+    if (!manifestSha256) {
+      throw new Error("Fixture runtime manifest is missing");
+    }
+    const bootstrap = {
+      ...served.nodeBootstrap,
+      install: "bundle" as const,
+      buildId: "fixture-runtime-build",
+      manifestSha256,
+    };
+    const { url: _nodeUrl, token: _nodeToken, install: _install, ...nodeIdentity } = bootstrap;
+    const {
+      sha256,
+      bytes: workerSize,
+      packageRelativePath,
+    } = workerBundleFor(worker.nodeBootstrap);
+    const identity = {
+      nodeBootstrap: nodeIdentity,
+      workerBundle: { sha256, bytes: workerSize, packageRelativePath },
+    };
+    const { home, stateDir } = testHome();
+    const retained = await servePackage("retained-npm-runtime");
+    await expectSetupPhases(
+      enroll(home, retained.nodeBootstrap, undefined, true, workerBundleFor(worker.nodeBootstrap)),
+    );
+    const npmCalls = readText(home, "npm-calls");
+    const retainedInstallation = readText(
+      runtimePackage(home, retained.nodeBootstrap.sha256),
+      "installed.json",
+    );
+    const prepare = () =>
+      enroll(home, bootstrap, undefined, true, workerBundleFor(worker.nodeBootstrap));
+    await expectSetupPhases(prepare(), identity);
+    expect(readText(home, "npm-calls")).toBe(npmCalls);
+    expectAbsent(path.join(runtimePackage(home, bootstrap.sha256), "installed.json"), stateDir);
+    expect(
+      readText(runtimePackage(home, bootstrap.sha256), "node_modules/runtime-fixture/index.js"),
+    ).toContain("2026.8.1");
+    await expectSetupPhases(prepare(), identity);
+    expect(served.authorizations).toHaveLength(1);
+    expect(worker.authorizations).toHaveLength(2);
+    const failed = await enroll(
+      home,
+      { ...bootstrap, manifestSha256: "0".repeat(64) },
+      undefined,
+      true,
+      workerBundleFor(worker.nodeBootstrap),
+    );
+    expectFailure(failed, "inventory does not match");
+    expect(readText(home, "npm-calls")).toBe(npmCalls);
+    expect(readText(runtimePackage(home, retained.nodeBootstrap.sha256), "installed.json")).toBe(
+      retainedInstallation,
+    );
+    expectAbsent(stateDir);
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "reclaims an old bundle before download only under pressure, leaving recent and rollback installs usable",
+    async () => {
+      const { home } = testHome();
+      const worker = await serveArtifact(Buffer.from("worker archive"));
+      const bundle = workerBundleFor(worker.nodeBootstrap);
+      const prepare = async (label: string) => {
+        const bytes = await createNodePackageFixture(
+          (prefix) => tempDirs.make(prefix),
+          label,
+          receipts,
+          "",
+          "bundle",
+        );
+        const artifact = await serveArtifact(bytes);
+        const bootstrap = {
+          ...artifact.nodeBootstrap,
+          install: "bundle" as const,
+          buildId: "fixture-runtime-build",
+          manifestSha256: await runtimeManifestSha256(bytes),
+        };
+        const prepared = await enroll(home, bootstrap, undefined, true, bundle);
+        expect(prepared.code, prepared.output).toBe(0);
+        return bootstrap.sha256;
+      };
+      const [old, young, rollback] = [
+        await prepare("old"),
+        await prepare("young"),
+        await prepare("rollback"),
+      ];
+      const root = runtimeRoot(home);
+      const day = 86_400_000;
+      const now = Date.now() + 31 * day;
+      const recent = new Date(now - 29 * day);
+      fs.utimesSync(path.join(root, young), recent, recent);
+      fs.writeFileSync(
+        path.join(root, ".prefetch"),
+        [path.join(root, rollback), path.dirname(process.execPath), ""].join("\n"),
+      );
+      const foreign = path.join(root, "9".repeat(64), "notes");
+      fs.mkdirSync(path.dirname(foreign));
+      fs.writeFileSync(foreign, "keep");
+      for (const pressure of [false, true]) {
+        const hold = Promise.withResolvers<void>();
+        const incoming = await serveArtifact(Buffer.from("invalid archive"), {
+          hold: hold.promise,
+        });
+        const setup = enroll(
+          home,
+          { ...incoming.nodeBootstrap, install: "bundle" },
+          undefined,
+          true,
+          bundle,
+          {
+            retainedRuntimeDigests: [rollback],
+            disk: { now, availableBlocks: pressure ? 1 : 1000000 },
+          },
+        );
+        try {
+          await incoming.requested;
+          expect(fs.existsSync(path.join(root, old))).toBe(!pressure);
+          expect(fs.existsSync(path.join(root, young))).toBe(true);
+          expect(readText(foreign)).toBe("keep");
+        } finally {
+          hold.resolve();
+          expectFailure(await setup, /archive extraction failed/);
+        }
+      }
+      expect(
+        execFileSync(
+          process.execPath,
+          [path.join(runtimePackage(home, rollback), "openclaw.mjs"), "--version"],
+          { encoding: "utf8" },
+        ).trim(),
+      ).toBe("OpenClaw 2026.8.1");
+    },
+  );
+
   it.each(["present", "absent", "rejected", "download failure"])(
     "installs a prepared runtime with a %s project lock and keeps fallback available",
     async (mode) => {

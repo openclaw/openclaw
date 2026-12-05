@@ -12,6 +12,7 @@ import {
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type ToolProgressDetailMode,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { getInternalToolResultContentSource } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import {
   asNonArrayRecord,
   readStringField as readString,
@@ -80,7 +81,7 @@ export type ToolTranscriptResultInput = {
   outcomeUnknown?: true;
   captureTruncated?: true;
   details?: unknown;
-  resultContentSource?: "network";
+  resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
 };
 
 type ToolProgressRawSignature = { length: number; prefix: string };
@@ -109,7 +110,12 @@ export class CodexToolProgressProjection {
   readonly approvalTimeoutKinds = new Map<string, CodexApprovalKind>();
   private lastNativeToolError: EmbeddedRunAttemptResult["lastToolError"];
 
-  constructor(private readonly params: EmbeddedRunAttemptParams) {}
+  constructor(
+    private readonly params: EmbeddedRunAttemptParams,
+    private readonly emitAgentEvent: (
+      event: Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0],
+    ) => void,
+  ) {}
 
   get outputTextByItem(): ReadonlyMap<string, string> {
     return this.output.textByItem;
@@ -179,6 +185,8 @@ export class CodexToolProgressProjection {
     terminalType?: "blocked" | "completed" | "error";
     sideEffectEvidence?: boolean;
     contentItems: CodexDynamicToolCallOutputContentItem[];
+    details?: unknown;
+    resultContentSource?: ToolTranscriptResultInput["resultContentSource"];
   }): void {
     const resultText = collectDynamicToolContentText(params.contentItems);
     const existing = this.metas.get(params.callId);
@@ -217,6 +225,27 @@ export class CodexToolProgressProjection {
       rawLength: storedOutput.normalizedLength,
       rawPrefix: storedOutput.rawPrefix,
       streamedDisplay: true,
+    });
+    // The WebUI consumes cumulative snapshots; channel verbosity only governs
+    // the separate formatted progress messages below.
+    this.emitAgentEvent({
+      stream: "tool",
+      data: {
+        phase: "update",
+        outputOnly: true,
+        name: toolName,
+        itemId,
+        toolCallId: itemId,
+        // Each notification publishes a new immutable fact; observers cannot
+        // change output retained for another observer or reconnect recovery.
+        partialResult: Object.freeze({
+          text: storedOutput.text,
+          ...(storedOutput.liveOutput
+            ? { liveOutput: Object.freeze(storedOutput.liveOutput) }
+            : {}),
+        }),
+        hideFromChannelProgress: true,
+      },
     });
     if (!this.shouldEmitToolOutput()) {
       return;
