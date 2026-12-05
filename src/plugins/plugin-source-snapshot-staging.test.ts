@@ -43,7 +43,8 @@ it("reclaims an interrupted snapshot publisher only after its token releases", a
       ...resolveRuntimeWorkerArgv(artifact).slice(0, -1),
       "--input-type=module",
       "-e",
-      `import { capturePluginSourceSnapshot } from ${JSON.stringify(capture.href)};
+      `import { once } from "node:events";
+     import { capturePluginSourceSnapshot } from ${JSON.stringify(capture.href)};
      import { stagePluginSourceSnapshot, pluginSourceSnapshotClosureDigest } from ${JSON.stringify(artifact.href)};
      process.stdin.resume();
      process.env.OPENCLAW_STATE_DIR = process.argv[1];
@@ -52,7 +53,15 @@ it("reclaims an interrupted snapshot publisher only after its token releases", a
      await stagePluginSourceSnapshot({stateDir: process.argv[1], capture,
        binding: {installRecordHash:"record", contentDigest:capture.sourceDigest,
          dependencyClosureDigest:pluginSourceSnapshotClosureDigest(capture), buildResolutionDigest:"options"},
-       assertCurrent: async () => { if (++checks === 2) { process.stdout.write("staged\\n"); await new Promise(() => {}); } }
+       assertCurrent: async () => {
+         if (++checks === 2) {
+           // A bare pending promise can be collected even while stdin keeps the process alive.
+           const parentClosed = once(process.stdin, "end");
+           process.stdout.write("staged\\n");
+           await parentClosed;
+           throw new Error("Snapshot publisher fixture stdin closed before interruption");
+         }
+       }
      }).then((staged) => staged.publish());`,
       stateDir,
       source,
