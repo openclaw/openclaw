@@ -303,6 +303,41 @@ describe("diagnostic support redaction", () => {
     expect(sanitizeSupportConfigValue(18789, redaction, "port")).toBe(18789);
   });
 
+  it("retains config value sanitization around credential argument pairs", () => {
+    const redaction = { env: { HOME: tempDir }, stateDir: tempDir };
+    const opaque = "Zx81SyntheticOpaqueCredential4f9a0c2e77b1";
+    expect(
+      sanitizeSupportConfigValue(
+        {
+          args: ["--token", "--dash-prefixed-value", "--port", "8080"],
+          extraArgs: [`--password-file=${opaque}\n${opaque}`, "__OPENCLAW_REDACTED__"],
+          mcpArgs: ["--url", `https://user:${opaque}@mcp.example/sse`, `${tempDir}/config.json`],
+          values: [
+            "--token",
+            { args: ["--api-key", opaque] },
+            "harmless",
+            ["--github-pat", opaque],
+          ],
+        },
+        redaction,
+      ),
+    ).toEqual({
+      args: ["--token", "<redacted>", "--port", "8080"],
+      extraArgs: ["--password-file=<redacted>", "<redacted>"],
+      mcpArgs: [
+        "--url",
+        "https://<redacted>:<redacted>@mcp.example/sse",
+        "$OPENCLAW_STATE_DIR/config.json",
+      ],
+      values: [
+        "--token",
+        { args: ["--api-key", "<redacted>"] },
+        "harmless",
+        ["--github-pat", "<redacted>"],
+      ],
+    });
+  });
+
   it("blocks prototype keys and caps support sanitizer width", () => {
     const redaction = {
       env: {
