@@ -180,7 +180,7 @@ it("keeps an unknown history when its checkpoint and the boundary return to the 
     await (await session.open()).appendMessageAsync(makeUserMessage("y".repeat(4_000), turn));
   }
   const runs = [];
-  for (const maxBytes of [8_192, 16_384, 8_192]) {
+  for (const maxBytes of [8_192, 32_768, 8_192]) {
     const { prepared, manager } = await session.run("P1", maxBytes);
     runs.push({ prepared, compaction: hasCompaction(manager) });
   }
