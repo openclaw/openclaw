@@ -248,7 +248,7 @@ const enNewSessionSetup = {
     connectMachineGenerating: "Creating a secure connection link…",
     connectMachineFailed: "Couldn’t create the device connection link. Try again.",
     connectMachineMissingUrl:
-      "The Gateway didn’t return a connection link. Update it and try again.",
+      "The Gateway didn’t return a connection link. Select Create new code to try again.",
     connectMachineUnavailable: "Reconnect to create a connection link.",
     connectMachineTeamHint:
       "Installs a background service that connects this device to your team and can run agent sessions.",
