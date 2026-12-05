@@ -39,6 +39,7 @@ export type EmbeddedAgentMeta = {
   runtimeModelSelection?: ProviderModelRef;
   /** Redacted credential source selected for the terminal physical model attempt. */
   credentialSource?: AgentRuntimeCredentialSource;
+  authProfileIdHash?: string;
   fallbackAttempts?: FallbackAttempt[];
   cliSessionBinding?: CliSessionBinding;
   clearCliSessionBinding?: boolean;
@@ -98,6 +99,7 @@ export type EmbeddedAgentMeta = {
 export type TraceAttempt = {
   provider: string;
   model: string;
+  authProfileIdHash?: string;
   result:
     | "success"
     | "timeout"

@@ -205,7 +205,15 @@ export async function dispatchSqliteWorkerJob(
           retained.admission.bindDatabaseAuthority({
             databasePath,
             databaseIdentity: job.request.databaseIdentity,
-            ...(coldOpenPath ? { coldOpenPath } : {}),
+            coldOpenPath,
+            created:
+              coldOpenPath && slot.carrierClass === "shared-state" && actor
+                ? (identity) => {
+                    if (identity.canonicalPath === actor.identity.canonicalPath) {
+                      actor.createdIdentity ??= identity;
+                    }
+                  }
+                : undefined,
             assertRequest: assertDispatchable,
             assertAccess,
             ...(job.request.type === "close" ? {} : creation),
