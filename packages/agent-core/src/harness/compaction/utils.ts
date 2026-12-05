@@ -195,7 +195,8 @@ function formatPersistedSenderSuffix(message: PersistedSenderCarrier): string {
   return sender.id ? ` sender=${JSON.stringify(sender)}` : "";
 }
 
-function compactionUserRole(message: PersistedSenderCarrier): string {
+/** Origin label of a user-role message; compaction indexes and labels share it. */
+export function compactionUserRole(message: PersistedSenderCarrier): string {
   if (hasRuntimeContextMarker(message)) {
     return "Runtime context";
   }

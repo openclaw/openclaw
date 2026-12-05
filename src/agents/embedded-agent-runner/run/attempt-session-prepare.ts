@@ -129,15 +129,11 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     compactionForbidden,
   });
 
-  // These factories carry compaction/pruning runtime state into the resource loader.
   const resourceLoader = new DefaultResourceLoader({
     cwd: input.effectiveCwd,
     agentDir: input.agentDir,
     extensionFactories: buildEmbeddedExtensionFactories({
-      cfg: attempt.config,
       sessionManager: input.sessionManager,
-      workspaceDir: input.effectiveWorkspace,
-      model: attempt.model,
       agentId: input.sessionAgentId,
       sessionId: attempt.sessionId,
       sessionKey: attempt.sessionKey ?? attempt.sandboxSessionKey,

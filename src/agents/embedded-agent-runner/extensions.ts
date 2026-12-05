@@ -3,10 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { normalizeAcceptedSessionSpawnResult } from "../accepted-session-spawn.js";
-import { setCompactionSafeguardRuntime } from "../agent-hooks/compaction-safeguard-runtime.js";
-import compactionSafeguardExtension, {
-  runCompactionSafeguard,
-} from "../agent-hooks/compaction-safeguard.js";
+import { runCompactionSafeguard } from "../agent-hooks/compaction-safeguard.js";
 import { resolveEffectiveCompactionMode } from "../agent-settings.js";
 import {
   finalizeToolTerminalPresentation,
@@ -19,7 +16,7 @@ import type { ExtensionFactory, SessionManager } from "../sessions/index.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { recordEmbeddedToolReceipt } from "./tool-send-receipts.js";
 
-/** The private loader knows the builtin it installs; generic extension paths do not. */
+/** Settings of the prepared (worker) compaction route's summarizer. */
 export function resolveEmbeddedCompactionSafeguard(params: {
   cfg: OpenClawConfig | undefined;
   workspaceDir: string;
@@ -31,7 +28,6 @@ export function resolveEmbeddedCompactionSafeguard(params: {
   const compactionCfg = params.cfg?.agents?.defaults?.compaction;
   const qualityGuardCfg = compactionCfg?.qualityGuard;
   return {
-    factory: compactionSafeguardExtension,
     execute: runCompactionSafeguard,
     runtime: {
       identifierPolicy: compactionCfg?.identifierPolicy,
@@ -46,22 +42,15 @@ export function resolveEmbeddedCompactionSafeguard(params: {
   };
 }
 
+/** Tool-result bookkeeping; session compaction itself is owned by the session, not an extension. */
 export function buildEmbeddedExtensionFactories(params: {
-  cfg: OpenClawConfig | undefined;
   sessionManager: SessionManager;
-  workspaceDir: string;
-  model: ProviderRuntimeModel | undefined;
   agentId?: string;
   sessionId?: string;
   sessionKey?: string;
   runId?: string;
 }): ExtensionFactory[] {
   const factories: ExtensionFactory[] = [];
-  const safeguard = resolveEmbeddedCompactionSafeguard(params);
-  if (safeguard) {
-    setCompactionSafeguardRuntime(params.sessionManager, safeguard.runtime);
-    factories.push(safeguard.factory);
-  }
   const { agentId, sessionKey, runId, sessionManager } = params;
   // Snapshot the prepared session once; tool results must never rediscover
   // mutable session identity after a later turn has started.

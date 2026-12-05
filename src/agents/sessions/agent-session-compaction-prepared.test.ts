@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { commitCompactionSummary } from "../../../packages/agent-core/src/harness/compaction/compaction-floor.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
-import { setCompactionSafeguardCancellation } from "../agent-hooks/compaction-safeguard-runtime.js";
 import {
   agentSessionAutomaticCompaction,
   agentSessionSetContextReplacementHook,
@@ -79,25 +78,14 @@ async function fixture() {
 }
 
 describe("public SDK compaction adapter", () => {
-  it.each(["summary", "deterministic", "required-cancellation"] as const)(
+  it.each(["summary", "deterministic"] as const)(
     "settles %s with complete public preparation and existing durable executor",
     async (mode) => {
       const f = await fixture();
-      if (mode === "required-cancellation") {
-        f.execute.mockImplementation(async (_event, ctx) => {
-          setCompactionSafeguardCancellation(
-            ctx.sessionManager,
-            "synthetic summary failure",
-            new Error("synthetic"),
-          );
-          return { cancel: true };
-        });
-      }
       const outcome = await f.session[agentSessionAutomaticCompaction](
         undefined,
         undefined,
         mode === "deterministic" ? "deterministic" : "none",
-        mode === "required-cancellation" ? { requestRequiresCompaction: true } : {},
       );
       expect(outcome.status).toBe("completed");
       if (outcome.status !== "completed") {
@@ -123,7 +111,7 @@ describe("public SDK compaction adapter", () => {
         expect(f.execute).toHaveBeenCalledOnce();
       } else {
         expect(outcome.result.summary).toContain("removed without a summary");
-        expect(f.execute).toHaveBeenCalledTimes(mode === "deterministic" ? 0 : 1);
+        expect(f.execute).not.toHaveBeenCalled();
       }
     },
   );

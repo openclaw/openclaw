@@ -10,6 +10,7 @@ import {
   testModel,
 } from "./agent-session-loop-correctness.test-support.js";
 import type { AgentSessionEvent } from "./agent-session-types.js";
+import { checkpointText } from "./compaction/checkpoint.test-support.js";
 import { SessionManager } from "./session-manager.js";
 import { SettingsManager } from "./settings-manager.js";
 
@@ -51,7 +52,12 @@ it.each([
     streamMocks.streamSimple.mockImplementation((activeModel, _context, options) => {
       reasoning.push(options?.reasoning);
       const first = reasoning.length === 1;
-      return textStream(activeModel, first ? "reply" : "summary", "stop", first ? 3_900 : 30);
+      return textStream(
+        activeModel,
+        first ? "reply" : checkpointText(),
+        "stop",
+        first ? 3_900 : 30,
+      );
     });
     const { session } = await createTestSession({
       model,
@@ -73,7 +79,7 @@ it.each([
     await session.prompt("trigger threshold");
 
     expect(ends).toMatchObject([{ reason: "threshold", outcome: { status: "completed" } }]);
-    expect(reasoning).toEqual(["high", expected, expected]);
+    expect(reasoning).toEqual(["high", expected]);
   },
 );
 

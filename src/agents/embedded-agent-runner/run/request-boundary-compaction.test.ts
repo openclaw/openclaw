@@ -19,6 +19,10 @@ import {
   agentSessionRunWarmCompaction,
   type AgentSessionEvent,
 } from "../../sessions/agent-session-types.js";
+import {
+  CHECKPOINT_INSTRUCTION_MARKER,
+  checkpointText,
+} from "../../sessions/compaction/checkpoint.test-support.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
@@ -69,7 +73,9 @@ let replies: Reply[];
 const anthropicEvents = (reply: Exclude<Reply, "tool-unless-none">) => {
   const toolBlock = { type: "tool_use", id: "toolu_fixture", name: "lookup", input: {} };
   const text =
-    reply === "summary" || reply === "summary+tool" ? "## Goal\nKeep the codeword copper." : "done";
+    reply === "summary" || reply === "summary+tool"
+      ? checkpointText({ Goal: "Keep the codeword copper." })
+      : "done";
   const textBlocks = [
     { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
     { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
@@ -134,7 +140,7 @@ afterEach(() => {
 const textOf = (message: Payload["messages"][number]) =>
   typeof message.content === "string" ? message.content : JSON.stringify(message.content);
 const isSummaryRequest = (payload: Payload) =>
-  textOf(payload.messages.at(-1)!).includes("context checkpoint summary");
+  textOf(payload.messages.at(-1)!).includes(CHECKPOINT_INSTRUCTION_MARKER);
 
 async function fixture(
   options: {
@@ -257,7 +263,7 @@ const completedCompactions = (events: AgentSessionEvent[]) =>
   events.filter((event) => event.type === "compaction_end" && event.outcome.status === "completed");
 
 describe("warm text compaction at the request boundary", () => {
-  it("does not turn fresh-request maintenance headroom into hard overflow", async () => {
+  it("continues a fitting request with nothing to compact and fails clearly over the window", async () => {
     const f = await fixture({ history: SessionManager.inMemory() });
     const boundary = createRequestBoundaryCompaction({
       variant: "text",
@@ -288,23 +294,13 @@ describe("warm text compaction at the request boundary", () => {
       boundary(f.session.agent.streamFn, { ...model, contextWindow: 110_000 }, context, {
         sessionId: f.session.sessionId,
       });
-    await expect(send()).rejects.toBeInstanceOf(MidTurnPrecheckSignal);
-    expect(f.onPrecheck).toHaveBeenCalledWith(expect.objectContaining({ pressure: "maintenance" }));
-    expect(f.onPrecheck.mock.calls[0]?.[0].estimatedPromptTokens).toBeLessThan(110_000);
+    // An empty session has nothing to compact; the fitting request continues unchanged.
+    await expect(send()).resolves.toBeUndefined();
     expect(requests).toHaveLength(0);
-    declineBoundaryMaintenance("fresh-knowledge");
-    try {
-      await expect(send()).resolves.toBeUndefined();
-      expect(f.onPrecheck).toHaveBeenCalledOnce();
-      context.messages[0]!.content = "中".repeat(110_000);
-      await expect(send()).rejects.toBeInstanceOf(MidTurnPrecheckSignal);
-      expect(f.onPrecheck).toHaveBeenLastCalledWith(
-        expect.objectContaining({ pressure: "overflow" }),
-      );
-      expect(requests).toHaveLength(0);
-    } finally {
-      clearBoundaryMaintenance("fresh-knowledge");
-    }
+    context.messages[0]!.content = "中".repeat(110_000);
+    await expect(send()).rejects.toThrow("no longer fits the model's context window");
+    expect(requests).toHaveLength(0);
+    expect(f.onPrecheck).not.toHaveBeenCalled();
   });
 
   it("replays a text checkpoint without charging the system prompt twice", async () => {
@@ -366,29 +362,6 @@ describe("warm text compaction at the request boundary", () => {
     const f = await fixture();
     await f.submit();
     expect(requests).toHaveLength(1);
-    expect(completedCompactions(f.events)).toHaveLength(1);
-  });
-
-  it("uses summary text that arrives beside a tool call", async () => {
-    replies = ["summary+tool"];
-    const f = await fixture();
-    await f.submit();
-    expect(requests).toHaveLength(1);
-    expect(completedCompactions(f.events)).toHaveLength(1);
-    expect(
-      f.sessionManager.getEntries().findLast((entry) => entry.type === "compaction"),
-    ).toMatchObject({
-      summary: expect.stringContaining("Keep the codeword copper"),
-    });
-  });
-
-  it("keeps warm compaction for later boundaries after a tool-only summary reply", async () => {
-    replies = ["tool", "summary"];
-    const f = await fixture();
-    await f.submit();
-    expect(completedCompactions(f.events)).toHaveLength(0);
-    await f.submit("next request");
-    expect(requests.map(isSummaryRequest)).toEqual([true, true]);
     expect(completedCompactions(f.events)).toHaveLength(1);
   });
 
@@ -525,7 +498,8 @@ describe("warm text compaction at the request boundary", () => {
       };
       await expect(send()).resolves.toBeUndefined();
       expect(compact).not.toHaveBeenCalled();
-      await expect(send()).rejects.toBeInstanceOf(MidTurnPrecheckSignal);
+      // A compaction that commits nothing continues the fitting request.
+      await expect(send()).resolves.toBeUndefined();
       expect(compact).toHaveBeenCalledOnce();
     },
   );
@@ -546,24 +520,33 @@ describe("warm text compaction at the request boundary", () => {
   });
 
   it.each(["tool", "length"] as const)(
-    "falls back to the client compactor once when the summary reply is a %s stop",
+    "summarizes cold once when the warm reply is a %s stop",
     async (reply) => {
-      replies = [reply];
+      replies = [reply, "summary"];
       const f = await fixture();
-      const before = f.sessionManager.getEntries().length;
       await f.submit();
-      expect(requests).toHaveLength(1);
-      // Nothing but the pending user request and the attempt's local stop signal is written.
+      expect(requests.slice(0, 2).map(isSummaryRequest)).toEqual([true, true]);
+      expect(completedCompactions(f.events)).toHaveLength(1);
       expect(
-        f.sessionManager
-          .getEntries()
-          .slice(before)
-          .map((entry) => (entry.type === "message" ? entry.message.role : entry.type)),
-      ).toEqual(["user", "assistant"]);
-      expect(f.onPrecheck).toHaveBeenCalledOnce();
-      expect(f.onPrecheck.mock.calls[0]?.[0]).toMatchObject({ route: "compact_only" });
-      expect(completedCompactions(f.events)).toEqual([]);
-      expect(hookCalls).toEqual(["hooks:before"]);
+        f.sessionManager.getEntries().findLast((entry) => entry.type === "compaction"),
+      ).toMatchObject({ summary: expect.stringContaining("Keep the codeword copper") });
     },
   );
+
+  it("continues without compacting when warm and cold both fail", async () => {
+    replies = ["length", "done", "done"];
+    const f = await fixture();
+    const before = f.sessionManager.getEntries().length;
+    await f.submit();
+    expect(requests.map(isSummaryRequest)).toEqual([true, true, true, false]);
+    expect(f.sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+    expect(
+      f.sessionManager
+        .getEntries()
+        .slice(before)
+        .map((entry) => (entry.type === "message" ? entry.message.role : entry.type)),
+    ).toEqual(["user", "assistant"]);
+    expect(f.onPrecheck).not.toHaveBeenCalled();
+    expect(hookCalls).toEqual(["hooks:before"]);
+  });
 });

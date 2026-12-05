@@ -42,6 +42,7 @@ import {
   testModel,
 } from "../sessions/agent-session-loop-correctness.test-support.js";
 import { createResourceLoader } from "../sessions/agent-session-loop-resource-loader.test-support.js";
+import { checkpointText } from "../sessions/compaction/checkpoint.test-support.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { SettingsManager } from "../sessions/settings-manager.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
@@ -1082,7 +1083,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
           }
           clearInterval(timer);
           if (end === "done") {
-            const text = "Kept the checklist, options and notes.";
+            const text = checkpointText({ Done: "Kept the checklist, options and notes." });
             const message = createAssistant(activeModel, [{ type: "text", text }]);
             events.push({ type: "done", reason: "stop", message });
             events.end();
