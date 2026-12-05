@@ -289,7 +289,6 @@ export async function initializeDurableProcesses(
       .wait()
       .then(async (exit) => {
         session.finalizing = true;
-        await prepareNotification();
         const outcome = buildExecExitOutcome({
           exit,
           aggregated: session.aggregated,
@@ -301,7 +300,10 @@ export async function initializeDurableProcesses(
           session,
           // What the command left running becomes ordinary background sessions, named here.
           outcome: await settleHostExecDescendants(session, run, outcome, []),
-          notifyOnExit: (target, status) => maybeNotifyOnExit(target, status, false),
+          notifyOnExit: async (target, status) => {
+            await prepareNotification();
+            await maybeNotifyOnExit(target, status, false);
+          },
           failureOutcome: (error) =>
             buildExecRuntimeErrorOutcome({
               error,
@@ -409,6 +411,7 @@ function bind(
 ): ManagedRun {
   const broker = getSpawnBroker();
   const exit = createDeferredCore<RunExit>();
+  let evictedBeforeNotification = false;
   let removal: Promise<void> | undefined;
   let pending = Promise.resolve(),
     offset = 0,
@@ -546,6 +549,8 @@ function bind(
       onDiagnostic: (text) => appendOutput(session, "stderr", text),
     }),
   );
+  const removeRecord = () =>
+    (removal ??= exit.promise.then(() => enqueue(() => removeDurableRecord(record, persistence))));
   session.durable = {
     observe: () => enqueue(observeUnit),
     cancel: (assertSource) => {
@@ -553,16 +558,20 @@ function bind(
     },
     remove: () => {
       delete session.logPath;
-      // Keep supervising a removed command until it stops; never re-save it at settlement.
-      removal ??= exit.promise.then(() => enqueue(() => removeDurableRecord(record, persistence)));
-      void removal.catch(warn);
+      // Removing running work waits for its exit. Evicting a finished result must also
+      // keep the restart record until the notification is stored or suppressed.
+      if (session.exited && !record.notificationSettled) {
+        evictedBeforeNotification = true;
+      } else {
+        void removeRecord().catch(warn);
+      }
     },
     finalize: () =>
       removal ??
       enqueue(async () => {
         record.notificationSettled = true;
         await persistence.upsert(record);
-      }),
+      }).then(() => (evictedBeforeNotification ? removeRecord() : undefined)),
     drain: () => {
       stopMemoryWatch();
       return pending;
