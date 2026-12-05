@@ -507,10 +507,22 @@ it("reads one matching typed mirror, never arbitrary nested result data", async 
     messages: [
       { role: "assistant", content: [call("mirrored", "exec", { command: "pwd" })] },
       { ...result("mirrored", ""), content: [mirror], details: { text: "not output" } },
+      {
+        role: "assistant",
+        __openclaw: { runId: "call-run" },
+        content: [call("mirrored", "exec", { command: "date" })],
+      },
+      {
+        ...result("mirrored", ""),
+        runId: "call-run",
+        __openclaw: { id: "joined-result", runId: "fallback-run" },
+        content: [{ ...mirror, runId: "fallback-run" }],
+      },
     ],
   });
   expect((await readHistory(tool, { view: "exec", includeTools: true })).messages).toEqual([
     { toolCallId: "mirrored", command: "pwd", output: "visible" },
+    { toolCallId: "mirrored", command: "date", resultMessageId: "joined-result" },
   ]);
 });
 

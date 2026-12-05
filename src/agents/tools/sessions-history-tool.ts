@@ -375,26 +375,34 @@ async function readMatchingActivityPages(options: {
     olderCursor?: string,
     incomplete = false,
     unresolved?: Set<string>,
-  ) => ({
-    sessionKey: options.displayKey,
-    view: projection.view,
-    messages: rows,
-    hasMore,
-    ...(olderCursor ? { olderCursor } : {}),
-    ...(options.sessionLinkRule ? { sessionLinkRule: options.sessionLinkRule } : {}),
-    truncated: incomplete,
-    contentTruncated: incomplete,
-    droppedMessages: false,
-    contentRedacted: false,
-    bytes: 0,
-    scan: {
-      // Reserve the longest final receipt, including a discarded read on overflow.
-      stopReason: "noCursor" as ScanStopReason,
+  ) => {
+    // Reserve the longest final receipt, including a discarded read on overflow.
+    const scan: {
+      stopReason: ScanStopReason;
+      pages: number;
+      requested: number;
+      resultAnchors?: string[];
+    } = {
+      stopReason: "noCursor",
       pages: MAX_SCAN_PAGES,
       requested: MAX_SCAN_SOURCE_LIMIT,
       ...(unresolved?.size ? { resultAnchors: [...unresolved] } : {}),
-    },
-  });
+    };
+    return {
+      sessionKey: options.displayKey,
+      view: projection.view,
+      messages: rows,
+      hasMore,
+      ...(olderCursor ? { olderCursor } : {}),
+      ...(options.sessionLinkRule ? { sessionLinkRule: options.sessionLinkRule } : {}),
+      truncated: incomplete,
+      contentTruncated: incomplete,
+      droppedMessages: false,
+      contentRedacted: false,
+      bytes: 0,
+      scan,
+    };
+  };
   type ScanPage = ReturnType<typeof payload> & { windowReset?: boolean };
   const finish = (page: ScanPage, reason: ScanStopReason) => {
     page.scan.stopReason = reason;

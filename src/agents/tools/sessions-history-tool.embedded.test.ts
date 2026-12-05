@@ -1,5 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   replaceSessionEntry,
@@ -54,20 +54,20 @@ it("keeps recorded command outcomes and rejects a differently named shell result
         })),
       }),
     );
+    assert.isDefined(messageId);
     const resultIds = new Map<string, string>();
     for (const { id, resultName, details } of cases) {
-      resultIds.set(
-        id,
-        await manager.appendMessageAsync({
-          role: "toolResult",
-          toolName: resultName ?? "exec",
-          toolCallId: id,
-          isError: false,
-          details: { status: "completed", ...details },
-          timestamp: 2,
-          content: [{ type: "text", text: "output: " + id }],
-        }),
-      );
+      const resultId = await manager.appendMessageAsync({
+        role: "toolResult",
+        toolName: resultName ?? "exec",
+        toolCallId: id,
+        isError: false,
+        details: { status: "completed", ...details },
+        timestamp: 2,
+        content: [{ type: "text", text: "output: " + id }],
+      });
+      assert.isDefined(resultId, `Missing result message ID for ${id}`);
+      resultIds.set(id, resultId);
     }
     const tool = createSessionsHistoryTool({
       config,

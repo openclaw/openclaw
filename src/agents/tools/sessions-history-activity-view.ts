@@ -67,6 +67,10 @@ function isFileTool(name: string) {
   return name === "read" || name === "edit" || name === "write" || name === "apply_patch";
 }
 
+function toolCallKey(runId: string | undefined, toolCallId: string) {
+  return JSON.stringify([runId, toolCallId]);
+}
+
 // undefined means path evidence was omitted or unusable: do not report a partial group.
 function fileTargets(name: string, args: Block, maxBytes: number): FileTarget[] | undefined {
   if (name === "read" || name === "edit" || name === "write") {
@@ -255,14 +259,13 @@ export function projectActivityHistory(
       normalizeOptionalString(block.runId) ??
       readSessionTranscriptRunId(source) ??
       normalizeOptionalString(source.runId);
-    const key = (id: string) => JSON.stringify([runId, id]);
     if (kind === "result") {
       for (const id of ids) {
         results.push({
           source,
           block,
           toolCallId: id,
-          key: key(id),
+          key: toolCallKey(runId, id),
           name,
           uniqueId: ids.length === 1,
         });
@@ -329,7 +332,7 @@ export function projectActivityHistory(
     const group: Group | null =
       name && ids.length === 1 && first < rows.length ? { name, rows: rows.slice(first) } : null;
     for (const id of ids) {
-      const callKey = key(id);
+      const callKey = toolCallKey(runId, id);
       calls.set(callKey, calls.has(callKey) ? null : group);
     }
   }
@@ -490,9 +493,9 @@ export function projectActivityHistory(
         isToolResultContentType(mirror.type) &&
         mirror.toolCallId === toolCallId &&
         readToolCallName(mirror) === readToolCallName(block) &&
-        (!mirror.runId ||
-          mirror.runId === block.runId ||
-          mirror.runId === readSessionTranscriptRunId(source))
+        (mirror.runId === undefined ||
+          (typeof mirror.runId === "string" &&
+            toolCallKey(mirror.runId, toolCallId) === result.key))
       ) {
         content = mirror.content;
       }
