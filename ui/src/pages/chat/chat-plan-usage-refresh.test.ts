@@ -9,7 +9,7 @@ import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-suppor
 import { refreshChatModelAuthStatus } from "./chat-state-refresh.ts";
 import { createSessionEventState } from "./chat-state.test-support.ts";
 
-it("updates the open popover after the Gateway deadline without per-run requests", async () => {
+it("keeps the open popover without rereading auth status after a run", async () => {
   const startedAt = Date.now();
   let now = startedAt;
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -98,9 +98,9 @@ it("updates the open popover after the Gateway deadline without per-run requests
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   for (const [index, [elapsed, nextUsage, expectedUsage, calls]] of (
     [
-      [10_000, 18, 18, 2],
-      [20_000, 22, 18, 2],
-      [130_000, 25, 25, 3],
+      [10_000, 18, 1, 1],
+      [20_000, 22, 1, 1],
+      [130_000, 25, 1, 1],
     ] as const
   ).entries()) {
     now = startedAt + elapsed;
@@ -116,7 +116,7 @@ it("updates the open popover after the Gateway deadline without per-run requests
     await waitForSolid(() =>
       expect(
         pane.element.querySelector(".context-usage__limit")?.textContent,
-        "refreshed usage",
+        "retained usage",
       ).toContain(String(expectedUsage) + "%"),
     );
     expect(auth).toHaveBeenCalledTimes(calls);
@@ -125,12 +125,8 @@ it("updates the open popover after the Gateway deadline without per-run requests
     );
   }
   await vi.advanceTimersByTimeAsync(120_000);
-  expect(auth).toHaveBeenCalledTimes(3);
-  expect(auth.mock.calls.map(([, params]) => params)).toEqual([
-    { agentId: "main" },
-    { agentId: "main", refreshUsage: true },
-    { agentId: "main", refreshUsage: true },
-  ]);
+  expect(auth).toHaveBeenCalledTimes(1);
+  expect(auth.mock.calls.map(([, params]) => params)).toEqual([{ agentId: "main" }]);
 });
 
 it.each(["failure", "session", "connection"] as const)(
