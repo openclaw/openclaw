@@ -10,7 +10,7 @@ import type { ManagedRunStdin } from "../process/supervisor/types.js";
 import { cancelBackgroundExecSession, isConfirmedRequestedStop } from "./bash-process-control.js";
 import { missingProcessMessage } from "./bash-process-id.js";
 import {
-  acknowledgeNotifyOnExit,
+  acknowledgeNotifyOnExitFrom,
   type ProcessSession,
   compareProcessSessionStartOrder,
   deleteSession,
@@ -240,7 +240,7 @@ function finishedPollResult(
       }),
       () => {
         delivery.acknowledge();
-        acknowledgeNotifyOnExit(finished, reader);
+        acknowledgeNotifyOnExitFrom(finished, reader);
       },
     ),
     finished,
@@ -551,7 +551,7 @@ export function createProcessTool(
           });
           return ended
             ? attachInternalToolResultAcknowledgement(result, () =>
-                acknowledgeNotifyOnExit(record, defaults),
+                acknowledgeNotifyOnExitFrom(record, defaults),
               )
             : result;
         }

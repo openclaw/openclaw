@@ -176,8 +176,12 @@ it("keeps a finished completion through child reads until its own chat reads the
     updatedAt: Date.now(),
     parentSessionKey: QUEUE_KEY,
   });
-  const child = createProcessTool({ agentId: "main", scopeKey: sessionKey, sessionKey });
-  for (const action of ["log", "poll"] as const) {
+  // The child can read via ancestry or an explicitly shared process scope. Neither is delivery to the parent.
+  for (const [action, scopeKey] of [
+    ["log", sessionKey],
+    ["poll", QUEUE_KEY],
+  ] as const) {
+    const child = createProcessTool({ agentId: "main", scopeKey, sessionKey });
     const result = await child.execute(action, { action, sessionId: id });
     expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
     acknowledgeInternalToolResult(result);

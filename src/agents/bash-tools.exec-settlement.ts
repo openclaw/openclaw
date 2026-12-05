@@ -72,7 +72,9 @@ export async function settleExecProcessExit({
         markProcessExited();
       }
     } finally {
-      // Keep the launching chat's identity for result acknowledgment, not its delivery route.
+      // Notifications need start-time routing, but completed logs must not
+      // retain it, including when a task callback or notification throws.
+      delete session.sessionKey;
       delete session.eventRouting;
       delete session.notifyDeliveryContext;
       delete session.notifySessionTarget;
