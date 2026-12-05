@@ -822,20 +822,24 @@ export async function* executeClaudeCli(
       });
     })().catch((error: unknown) => session.handle.close("abort", error));
     for await (const record of turn.events) {
-      // Replace, never trust, a similarly named field from native stdout.
-      yield record.type === "result"
-        ? {
-            ...record,
-            openclaw_child_runs:
-              !record.openclaw_interim_result && turn.childRuns.length
-                ? turn.childRuns.map((r) =>
-                    r.completed && r.promptId && record.session_id === session.nativeSessionId
-                      ? [r.agentId, r.promptId]
-                      : null,
-                  )
-                : undefined,
-          }
-        : record;
+      if (record.type !== "result") {
+        yield record;
+        continue;
+      }
+      // Replace a similarly named native field. An approved launch without a matching start
+      // cannot silently turn the other children's subtotal into an exact price.
+      const runs = turn.childRuns.map((r) =>
+        r.completed && r.promptId && record.session_id === session.nativeSessionId
+          ? [r.agentId, r.promptId]
+          : null,
+      );
+      if (turn.childLaunches.size) {
+        runs.push(null);
+      }
+      yield {
+        ...record,
+        openclaw_child_runs: !record.openclaw_interim_result && runs.length ? runs : undefined,
+      };
     }
     await startup;
     if (turn.error) {

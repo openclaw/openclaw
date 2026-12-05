@@ -17,6 +17,7 @@ import {
 } from "./accepted-session-spawn.js";
 import { bindOperatorModelExecution, readRunOperatorAuthority } from "./admitted-run-context.js";
 import type { CliOutput } from "./cli-output-contracts.js";
+import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-identity.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
@@ -608,6 +609,13 @@ async function runPreparedCliAgentOwned(
             homeDir: env.HOME,
             configDir: env.CLAUDE_CONFIG_DIR,
           });
+        } else if (
+          context.backendResolved.id === "claude-cli" &&
+          output.toolSummary?.tools.some(isClaudeForegroundAgentToolName)
+        ) {
+          // A raw/node receipt cannot authorize a local read. A reported Agent call still
+          // means the parent-only amount need not be the whole turn.
+          childUsage = { calls: [], incomplete: true };
         }
         const pricedUsage = await buildCliAssistantTranscriptUsage({
           childUsage,
