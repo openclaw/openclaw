@@ -14,11 +14,13 @@ import {
 import path from "node:path";
 import { isManagedGitHubProfileId } from "../config/github-identity-profile-id.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import { readFileDescriptorBoundedSync } from "../infra/boundary-file-read.js";
 import { createDedupeCache } from "../infra/dedupe.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { applyPrivateModeSync, applyPrivateModeToFdSync } from "../infra/private-mode.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { loadBundledPluginPublicSurfaceModuleSyncCore } from "../plugin-sdk/facade-loader.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 
 const OPENCLAW_STATE_DIR_MODE = 0o700;
@@ -155,12 +157,7 @@ function describesSamePathSync(fd: number, target: string): boolean {
  * Returns true when the object is admitted as this installation's own, so the
  * caller may go on to inspect what it contains.
  */
-function restoreAdmittedModeSync(
-  fd: number,
-  target: string,
-  mode: number,
-  kind: "directory" | "file",
-): boolean {
+function restoreAdmittedModeSync(fd: number, target: string, kind: "directory" | "file"): boolean {
   const opened = fstatSync(fd, { bigint: true });
   if (kind === "directory" ? !opened.isDirectory() : !opened.isFile()) {
     stateDbLog.warn(`skipped permission restore for ${target}: not a regular ${kind}`);
@@ -184,55 +181,48 @@ function restoreAdmittedModeSync(
   if ((bits & 0o7070n) === 0n) {
     return true;
   }
-  bestEffortFchmodSync(fd, target, mode);
+  bestEffortFchmodSync(fd, target, Number(bits & 0o700n));
   return true;
 }
 
-/**
- * Restores a store directory, then the files it is admitted to hold.
- *
- * Admitting the directory decides whether its children may be touched at all:
- * a refused directory may be an alias, and a pathname below it would resolve
- * through that alias to an object this installation does not own.
- */
-function restoreStoreSync(
-  directory: string,
-  candidates: (directory: string) => readonly string[],
-): void {
+type StoreFile =
+  | string
+  | { name: string; sibling: (fd: number, directory: string) => string | undefined };
+
+/** Restore only named files while their admitted directory still occupies this path. */
+function restoreStoreSync(directory: string, files: readonly StoreFile[]): void {
   const directoryFd = openStorePathSync(directory, true);
   if (directoryFd === undefined) {
     return;
   }
   try {
-    if (!restoreAdmittedModeSync(directoryFd, directory, OPENCLAW_STATE_DIR_MODE, "directory")) {
+    if (!restoreAdmittedModeSync(directoryFd, directory, "directory")) {
       return;
     }
-    for (const candidate of candidates(directory)) {
-      // A pathname below the admitted directory is only safe while that
-      // directory still occupies the path it was admitted at.
+    const candidates = [...files];
+    for (const file of candidates) {
       if (!describesSamePathSync(directoryFd, directory)) {
         return;
       }
-      const fileFd = openStorePathSync(candidate, false);
-      if (fileFd === undefined) {
+      const target = path.join(directory, typeof file === "string" ? file : file.name);
+      const fd = openStorePathSync(target, false);
+      if (fd === undefined) {
         continue;
       }
       try {
-        restoreAdmittedModeSync(fileFd, candidate, OPENCLAW_STATE_FILE_MODE, "file");
+        if (restoreAdmittedModeSync(fd, target, "file") && typeof file !== "string") {
+          const sibling = file.sibling(fd, directory);
+          if (sibling) {
+            candidates.push(sibling);
+          }
+        }
       } finally {
-        closeSync(fileFd);
+        closeSync(fd);
       }
     }
   } finally {
     closeSync(directoryFd);
   }
-}
-
-/** Restores a store directory and the SQLite database files it is admitted to hold. */
-function restoreStoreDirectorySync(directory: string, files: readonly string[]): void {
-  restoreStoreSync(directory, (storeDir) =>
-    files.flatMap((file) => resolveSqliteDatabaseFilePaths(path.join(storeDir, file))),
-  );
 }
 
 /** Entries of a directory this repair may read, or none when it is absent or unreadable. */
@@ -284,20 +274,22 @@ function listMintedStoreDirectoriesSync(
   }
 }
 
-/**
- * Restores a store whose owner mints its directory and file names at runtime.
- *
- * The admitted directory is the whole store, so every regular file directly
- * inside it belongs to that store and its owner reads each back at a private
- * mode. Subdirectories are not entered: this stays a repair of the stores this
- * installation names, not a walk of the state tree.
- */
-function restoreMintedStoreSync(directory: string): void {
-  restoreStoreSync(directory, (storeDir) =>
-    readDirectorySync(storeDir)
-      .filter((entry) => entry.isFile())
-      .map((entry) => path.join(storeDir, entry.name)),
-  );
+/** Let the enrollment owner identify its helper, without executing it or reopening config.toml. */
+function resolveEnrolledHelperName(configFd: number, directory: string): string | undefined {
+  if ((fstatSync(configFd).mode & 0o477) !== 0o400) {
+    return undefined;
+  }
+  try {
+    const bytes = readFileDescriptorBoundedSync(configFd, 16 * 1024);
+    const config = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const { resolveCodexWorkerAuthHelper } = loadBundledPluginPublicSurfaceModuleSyncCore<{
+      resolveCodexWorkerAuthHelper: (config: string, directory: string) => string;
+    }>({ dirName: "codex", artifactBasename: "worker-provisioning-api.js", env: {} });
+    return path.basename(resolveCodexWorkerAuthHelper(config, directory));
+  } catch {
+    // No usable config or bundled resolver: no evidence that another file belongs to this store.
+    return undefined;
+  }
 }
 
 /**
@@ -357,7 +349,7 @@ function restoreMintedGitHubStoresSync(stateDir: string): void {
       scopeDirectory,
       isManagedGitHubProfileId,
     )) {
-      restoreMintedStoreSync(path.join(scopeDirectory, profileId));
+      restoreStoreSync(path.join(scopeDirectory, profileId), ["config.yml", "hosts.yml"]);
     }
   }
 }
@@ -375,7 +367,10 @@ function restoreMintedPrivateStoresSync(stateDir: string): void {
   restoreMintedGitHubStoresSync(stateDir);
   // The runtime bundle is a direct child of the state root, so its own open
   // already refuses an alias and needs no ancestor walk of its own.
-  restoreMintedStoreSync(path.join(stateDir, "codex-runtime"));
+  restoreStoreSync(path.join(stateDir, "codex-runtime"), [
+    "version",
+    { name: "config.toml", sibling: resolveEnrolledHelperName },
+  ]);
 }
 
 /**
@@ -405,9 +400,9 @@ export function restorePrivateStateStoreModes(env: NodeJS.ProcessEnv): void {
   // (src/config/io.write-config.test.ts). Only the private stores under and
   // beside it must be private.
   const stateDir = path.resolve(resolveStateDir(env));
-  restoreStoreDirectorySync(`${stateDir}${UPDATE_CAPTURE_ROOT_SUFFIX}`, []);
+  restoreStoreSync(`${stateDir}${UPDATE_CAPTURE_ROOT_SUFFIX}`, []);
   for (const [directory, file] of PRIVATE_STATE_STORES) {
-    restoreStoreDirectorySync(path.join(stateDir, directory), [file]);
+    restoreStoreSync(path.join(stateDir, directory), resolveSqliteDatabaseFilePaths(file));
   }
   restoreMintedPrivateStoresSync(stateDir);
 }

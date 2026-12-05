@@ -2,4 +2,5 @@
 export {
   readCodexWorkerProvisioningBundle,
   resolveCodexWorkerAppServerCommand,
+  resolveCodexWorkerAuthHelper,
 } from "./src/node-app-server-command.js";

@@ -82,9 +82,14 @@ function installation() {
   }
   const codexRuntime = path.join(stateDir, "codex-runtime");
   fs.mkdirSync(codexRuntime, { recursive: true, mode: 0o700 });
-  for (const name of ["config.toml", "openclaw-auth.mjs", "version"]) {
-    fs.writeFileSync(path.join(codexRuntime, name), `retained ${name}`, { mode: 0o600 });
-  }
+  const helper = path.join(codexRuntime, "worker-token.mjs");
+  fs.writeFileSync(helper, "throw new Error('must not execute')", { mode: 0o600 });
+  fs.writeFileSync(path.join(codexRuntime, "version"), "retained version", { mode: 0o600 });
+  fs.writeFileSync(
+    path.join(codexRuntime, "config.toml"),
+    `model_provider = "worker"\n[model_providers.worker]\nwire_api = "responses"\nauth = { command = "node", args = [${JSON.stringify(helper)}] }\n`,
+    { mode: 0o600 },
+  );
   return {
     env,
     root,
@@ -162,56 +167,48 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
     }
   });
 
-  // A state directory need not hold every store: each admits itself.
-  it.each(["capture root", "minted stores"] as const)(
-    "restores a state directory that holds only a %s",
-    (layout) => {
-      const root = dirs.make("state-store-modes-only-");
-      const stateDir = path.join(root, ".openclaw");
-      fs.mkdirSync(stateDir, { mode: 0o700 });
-      const env = { OPENCLAW_STATE_DIR: stateDir };
-      const captures = resolveUpdateCaptureRoot(stateDir);
-      const minted =
-        layout === "capture root"
-          ? []
-          : [
-              resolveManagedGitHubProfileDir({
-                agentId: "main",
-                env,
-                scope: "system",
-                profileId: `ghp_${"0123456789abcdef".repeat(2)}`,
-              }),
-              path.join(stateDir, "codex-runtime"),
-            ];
-      if (layout === "capture root") {
-        fs.mkdirSync(captures, { mode: 0o700 });
-        fs.writeFileSync(path.join(captures, "retained"), "retained", { mode: 0o600 });
-      }
-      for (const store of minted) {
-        fs.mkdirSync(store, { recursive: true, mode: 0o700 });
-        fs.writeFileSync(path.join(store, "retained"), "retained", { mode: 0o600 });
-      }
-      // No SQLite store exists here: the repair must not wait for one.
-      expect(fs.existsSync(path.join(stateDir, "client"))).toBe(false);
+  it("repairs the capture root without other stores", () => {
+    const stateDir = path.join(dirs.make("capture-only-"), ".openclaw");
+    const captures = resolveUpdateCaptureRoot(stateDir);
+    fs.mkdirSync(captures);
+    const retained = path.join(captures, "retained");
+    fs.writeFileSync(retained, "retained");
+    remountBroaden(captures);
 
-      remountBroaden(stateDir);
-      // The capture root is a sibling of the state directory, outside that walk.
-      if (layout === "capture root") {
-        remountBroaden(captures);
-      }
+    restorePrivateStateStoreModes({ OPENCLAW_STATE_DIR: stateDir });
 
-      restorePrivateStateStoreModes(env);
+    expect(mode(captures)).toBe(0o700);
+    expect(mode(retained)).toBe(0o660);
+    expect(fs.readFileSync(retained, "utf8")).toBe("retained");
+  });
 
-      if (layout === "capture root") {
-        // Only the root directory is repaired; its writer admits the files.
-        expect(mode(captures)).toBe(0o700);
-        expect(fs.readFileSync(path.join(captures, "retained"), "utf8")).toBe("retained");
-      }
-      for (const store of minted) {
-        expectPrivateStore(store);
-      }
-    },
-  );
+  it("narrows only enrolled files without granting owner permissions or requiring SQLite", () => {
+    const { env, credentials, runtimePins, profile, codexRuntime } = installation();
+    for (const store of [credentials, runtimePins]) {
+      fs.rmSync(path.dirname(store), { recursive: true });
+    }
+    const note = path.join(profile, "operator-note");
+    const otherScript = path.join(codexRuntime, "other.mjs");
+    fs.writeFileSync(note, "operator note");
+    fs.writeFileSync(otherScript, "// not the enrolled helper");
+    remountBroaden(profile);
+    remountBroaden(codexRuntime);
+    fs.chmodSync(note, 0o440);
+    const hosts = path.join(profile, "hosts.yml");
+    const config = path.join(profile, "config.yml");
+    fs.chmodSync(hosts, 0o460);
+    fs.chmodSync(config, 0o400);
+
+    restorePrivateStateStoreModes(env);
+
+    expect(mode(profile)).toBe(0o700);
+    expect(mode(hosts)).toBe(0o400);
+    expect(mode(config)).toBe(0o400);
+    expect(mode(note)).toBe(0o440);
+    expect(mode(codexRuntime)).toBe(0o700);
+    expect(mode(path.join(codexRuntime, "worker-token.mjs"))).toBe(0o600);
+    expect(mode(otherScript)).toBe(0o660);
+  });
 
   it("restores the sqlite sidecars a remount broadened alongside their database", () => {
     const { env, credentials } = installation();
@@ -349,10 +346,13 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
   });
 
   it("refuses a store file that has another name outside the installation", () => {
-    const { env, credentials } = installation();
-    const alias = path.join(dirs.make("state-store-linked-"), "alias.sqlite");
+    const { env, credentials, codexRuntime } = installation();
+    const outside = dirs.make("state-store-linked-");
+    const alias = path.join(outside, "alias.sqlite");
     fs.chmodSync(credentials, 0o660);
     fs.linkSync(credentials, alias);
+    remountBroaden(codexRuntime);
+    fs.linkSync(path.join(codexRuntime, "config.toml"), path.join(outside, "alias.toml"));
 
     restorePrivateStateStoreModes(env);
 
@@ -360,6 +360,8 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
     // repair has no authority over, so a multiply linked store stays refused.
     expect(mode(credentials)).toBe(0o660);
     expect(mode(alias)).toBe(0o660);
+    expect(mode(path.join(outside, "alias.toml"))).toBe(0o660);
+    expect(mode(path.join(codexRuntime, "worker-token.mjs"))).toBe(0o660);
   });
 
   it("skips a store directory it cannot open instead of failing the start", () => {
