@@ -21,7 +21,7 @@ import {
   normalizeExtraMemoryPaths,
   remapChunkLines,
   runWithConcurrency,
-  shouldSkipConfiguredMemorySearchPath,
+  shouldSkipMemorySearchPath,
   stripMemoryAnnotationCarriers,
 } from "./internal.js";
 import { normalizeMemoryMultimodalSettings, type MemoryMultimodalSettings } from "./multimodal.js";
@@ -272,45 +272,52 @@ describe("memory host SDK package internals", () => {
     await fs.mkdir(dreamingDir, { recursive: true });
     await fs.writeFile(path.join(memoryDir, "current.md"), "Current truth");
     await fs.writeFile(path.join(dreamingDir, "report.md"), "Generated report");
-    await fs.writeFile(path.join(dreamingDir, "pinned.keep.md"), "Kept report");
-    expect(
-      (await listMemoryFiles(workspaceDir)).map((file) => path.relative(workspaceDir, file)),
-    ).toContain(path.join("memory", "dreaming", "light", "report.md"));
-    const files = await listMemoryFiles(workspaceDir, [memoryDir], undefined, undefined, [
-      "memory/dreaming/**",
-    ]);
-    expect(files.map((file) => path.relative(workspaceDir, file))).toEqual([
-      path.join("memory", "current.md"),
-    ]);
-    // Same glob semantics on Node and Bun; Bun's path.matchesGlob has no extglobs.
+    for (const extraPaths of [undefined, [memoryDir], [dreamingDir]]) {
+      const files = await listMemoryFiles(workspaceDir, extraPaths);
+      expect(files.map((file) => path.relative(workspaceDir, file))).toEqual([
+        path.join("memory", "current.md"),
+      ]);
+    }
+  });
+
+  it("applies configured exclusion globs with the same semantics on Node and Bun", async () => {
+    const workspaceDir = getTmpDir();
+    const archiveDir = path.join(workspaceDir, "memory", "archive", "2025");
+    await fs.mkdir(archiveDir, { recursive: true });
+    await fs.writeFile(path.join(workspaceDir, "memory", "current.md"), "Current truth");
+    await fs.writeFile(path.join(archiveDir, "old.md"), "Old note");
+    await fs.writeFile(path.join(archiveDir, "pinned.keep.md"), "Kept note");
+    // Bun's path.matchesGlob has no extglobs.
     const kept = await listMemoryFiles(workspaceDir, undefined, undefined, undefined, [
-      "memory/dreaming/**/!(*.keep).md",
+      "memory/archive/**/!(*.keep).md",
     ]);
     expect(kept.map((file) => path.relative(workspaceDir, file)).toSorted()).toEqual([
+      path.join("memory", "archive", "2025", "pinned.keep.md"),
       path.join("memory", "current.md"),
-      path.join("memory", "dreaming", "light", "pinned.keep.md"),
     ]);
   });
 
   it("matches exclusion globs against workspace-relative paths only", () => {
     const workspaceDir = path.resolve("/test/workspace");
-    const skipped = (
-      relative: string,
-      excludePaths = ["memory/dreaming/**", "memory/.dreams/**"],
-    ) =>
-      shouldSkipConfiguredMemorySearchPath({
+    const skipped = (relative: string, excludePaths = ["memory/archive/**", "memory/.notes/**"]) =>
+      shouldSkipMemorySearchPath({
         workspaceDir,
         absPath: path.resolve(workspaceDir, relative),
         excludePaths,
       });
-    expect(skipped("memory/dreaming")).toBe(true);
-    expect(skipped("memory/dreaming/light/report.md")).toBe(true);
-    expect(skipped("memory/.dreams/report.md")).toBe(true);
-    expect(skipped("memory/dreaming-notes.md")).toBe(false);
+    expect(skipped("memory/archive")).toBe(true);
+    expect(skipped("memory/archive/2025/old.md")).toBe(true);
+    expect(skipped("memory/.notes/report.md")).toBe(true);
+    expect(skipped("memory/archive-notes.md")).toBe(false);
     expect(skipped("memory/current.md")).toBe(false);
-    expect(skipped("../other/memory/dreaming/report.md")).toBe(false);
+    expect(skipped("../other/memory/archive/old.md")).toBe(false);
     expect(skipped("..notes/report.md", ["..notes/**"])).toBe(true);
-    expect(skipped("memory/dreaming/light/report.md", [])).toBe(false);
+    expect(skipped("memory/archive/2025/old.md", [])).toBe(false);
+    // Dreaming's generated reports are skipped without configuration.
+    expect(skipped("memory/dreaming", [])).toBe(true);
+    expect(skipped("memory/dreaming/light/report.md", [])).toBe(true);
+    expect(skipped("memory/dreaming-notes.md", [])).toBe(false);
+    expect(skipped("../other/memory/dreaming/report.md", [])).toBe(false);
   });
 
   it.each([
