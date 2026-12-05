@@ -84,7 +84,7 @@ const catalog = {
         },
         offlineBlocked: "Reconnect to change tools for this session.",
         adminBlocked: "You need admin access to manage MCP servers.",
-        savingBlocked: "Saving… Try again in a moment.",
+        savingBlocked: "OpenClaw is still saving a tool change. Wait for it to finish.",
       },
       contextUsage: {
         title: "Context usage details",

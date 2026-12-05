@@ -145,6 +145,7 @@ function createAddServerHarness(options: {
   sessionError?: string;
   refreshError?: string;
   navigateAfterSave?: boolean;
+  pendingToolChange?: Promise<void>;
 }) {
   const context = createContext({ runtimeConfig: {} });
   const state = createState();
@@ -170,6 +171,10 @@ function createAddServerHarness(options: {
         throw new Error(result.error);
       }
       globalWrites.push(result.options.raw);
+      if (options.pendingToolChange) {
+        // Hold a separate session patch when the add reaches its enable step.
+        host.props(context, state, session, "main").onPatchToolOverrides?.({ webSearch: false });
+      }
       if (options.navigateAfterSave) {
         state.sessionKey = "other";
       }
@@ -185,6 +190,9 @@ function createAddServerHarness(options: {
   });
   const patch = vi.fn(async () => {
     events.push("session");
+    if (patch.mock.calls.length === 1 && options.pendingToolChange) {
+      await options.pendingToolChange;
+    }
     if (options.sessionError) {
       throw new Error(options.sessionError);
     }
@@ -369,6 +377,22 @@ describe("ChatComposerCapabilityHost", () => {
       ).toBeTruthy();
     },
   );
+
+  it("reports the pending tool change after saving the server without enabling it", async () => {
+    const pending = deferred();
+    const harness = createAddServerHarness({ pendingToolChange: pending.promise });
+    try {
+      await harness.submit();
+      expect(harness.globalWrites).toEqual([disabledServer]);
+      expect(harness.events).toEqual(["global", "session", "load"]);
+      expect(harness.alert()).toBe(
+        "The server was saved but is still disabled. Couldn’t enable it for this session. " +
+          "OpenClaw is still saving a tool change. Wait for it to finish.",
+      );
+    } finally {
+      pending.resolve();
+    }
+  });
 
   it("blocks tool override patches without exact sessions.patch access", async () => {
     const request = vi.fn();
