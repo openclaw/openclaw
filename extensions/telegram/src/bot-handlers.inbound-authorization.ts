@@ -32,6 +32,8 @@ import {
   evaluateTelegramGroupBaseAccess,
   evaluateTelegramGroupPolicyAccess,
   resolveTelegramEffectiveGroupPolicy,
+  type TelegramGroupBaseBlockReason,
+  type TelegramGroupPolicyBlockReason,
 } from "./group-access.js";
 import {
   createTelegramAdmittedSenderIngress,
@@ -319,22 +321,21 @@ export function createTelegramHandlerAuthorization({
 
     if (params.requireConfiguredGroup && (!groupConfig || groupConfig.enabled === false)) {
       logVerbose(`Blocked telegram channel ${params.chatId} (channel disabled)`);
-      return { allowed: false };
+      return { allowed: false, reason: "channel-disabled" };
     }
 
-    if (
-      shouldSkipGroupMessage(
-        {
-          isGroup: params.isGroup,
-          chatId: params.chatId,
-          chatTitle: params.msg.chat.title,
-          senderId: params.senderId,
-          commandAuthorized: context.commandAuthorizedByConfig,
-        },
-        context,
-      )
-    ) {
-      return { allowed: false };
+    const groupBlockReason = shouldSkipGroupMessage(
+      {
+        isGroup: params.isGroup,
+        chatId: params.chatId,
+        chatTitle: params.msg.chat.title,
+        senderId: params.senderId,
+        commandAuthorized: context.commandAuthorizedByConfig,
+      },
+      context,
+    );
+    if (groupBlockReason) {
+      return { allowed: false, reason: groupBlockReason };
     }
 
     if (!params.isGroup) {
@@ -342,7 +343,7 @@ export function createTelegramHandlerAuthorization({
         groupConfig && "requireTopic" in groupConfig ? groupConfig.requireTopic : undefined;
       if (requireTopic === true && dmThreadId == null) {
         logVerbose(`Blocked telegram DM ${params.chatId}: requireTopic=true but no topic present`);
-        return { allowed: false };
+        return { allowed: false, reason: "dm-topic-required" };
       }
       const dmAuthorized =
         context.commandAuthorizedByConfig ||
@@ -366,7 +367,7 @@ export function createTelegramHandlerAuthorization({
               accountId,
             }));
       if (!dmAuthorized) {
-        return { allowed: false };
+        return { allowed: false, reason: `dm-policy-${dmPolicy}` };
       }
     }
 
@@ -430,8 +431,16 @@ type TelegramEventAuthorizationContext = Awaited<
   dmPolicy: DmPolicy;
 };
 
+/** Bounded, identifier-free reason a message was refused, safe for default-level logs. */
+export type TelegramInboundBlockReason =
+  | TelegramGroupBaseBlockReason
+  | TelegramGroupPolicyBlockReason
+  | "channel-disabled"
+  | "dm-topic-required"
+  | `dm-policy-${DmPolicy}`;
+
 type TelegramInboundGate =
-  | { allowed: false }
+  | { allowed: false; reason: TelegramInboundBlockReason }
   | {
       allowed: true;
       context: TelegramEventAuthorizationContext;
@@ -441,6 +450,7 @@ type TelegramInboundGate =
       ) => ReturnType<ReturnType<typeof createTelegramIngressResolver>["message"]>;
     };
 
+/** Returns the reason the group gate refuses the message, or undefined to admit it. */
 function shouldSkipTelegramGroupMessage(
   params: {
     isGroup: boolean;
@@ -451,7 +461,7 @@ function shouldSkipTelegramGroupMessage(
   },
   context: TelegramEventAuthorizationContext,
   runtime: Pick<RegisterTelegramHandlerParams, "logger" | "resolveGroupPolicy">,
-): boolean {
+): TelegramGroupBaseBlockReason | TelegramGroupPolicyBlockReason | undefined {
   const {
     resolvedThreadId,
     effectiveGroupAllow,
@@ -479,10 +489,10 @@ function shouldSkipTelegramGroupMessage(
         "group-override-unauthorized": `Blocked telegram group sender ${senderId || "unknown"} (group allowFrom override)`,
       }[baseAccess.reason],
     );
-    return true;
+    return baseAccess.reason;
   }
   if (!isGroup) {
-    return false;
+    return undefined;
   }
   const policyAccess = evaluateTelegramGroupPolicyAccess({
     isGroup,
@@ -498,7 +508,7 @@ function shouldSkipTelegramGroupMessage(
     allowEmptyAllowlistEntries: false,
   });
   if (policyAccess.allowed) {
-    return false;
+    return undefined;
   }
   const reasonMessage = {
     "group-policy-disabled": "Blocked telegram group message (groupPolicy: disabled)",
@@ -517,5 +527,5 @@ function shouldSkipTelegramGroupMessage(
       "skipping group message",
     );
   }
-  return true;
+  return policyAccess.reason;
 }
