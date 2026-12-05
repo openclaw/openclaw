@@ -7,6 +7,7 @@ import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { SelectPicker } from "../../components/select-picker.ts";
 import { t } from "../../i18n/index.ts";
+import * as toasts from "../../lib/toast.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import {
   createIosNativeDeviceSettingsSnapshot,
@@ -286,6 +287,7 @@ describe("Talk device and voice wake settings", () => {
   });
 
   it.each(["retry", "replacement"])("isolates trigger reads on %s", async (mode) => {
+    const notify = vi.spyOn(toasts, "showToast").mockReturnValue(true);
     const pending = createDeferred<{ triggers: string[] }>();
     const request = vi
       .fn()
@@ -312,6 +314,8 @@ describe("Talk device and voice wake settings", () => {
     await waitForSolid(() => expect(triggerInput(page)?.value).toBe("new trigger"));
     expect(triggerInput(page).disabled).toBe(false);
     expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls.every(([method]) => method === "voicewake.get")).toBe(true);
+    expect(notify).not.toHaveBeenCalled();
     expect(triggerAlert(page)).toBeNull();
   });
 
@@ -331,6 +335,7 @@ describe("Talk device and voice wake settings", () => {
   });
 
   it("redacts the Gateway's reason when trigger words fail to save", async () => {
+    const notify = vi.spyOn(toasts, "showToast").mockReturnValue(true);
     const { page, input } = await voiceWakeFixture(() => {
       throw new GatewayRequestError({
         code: "INVALID_REQUEST",
@@ -339,30 +344,32 @@ describe("Talk device and voice wake settings", () => {
     });
     editTrigger(input, "hello");
     await tick(400);
-    expect(triggerAlert(page)?.textContent).toBe(
-      `Couldn’t save trigger words. Try again. Access denied. Authorization: [redacted]${t("common.retry")}`,
-    );
+    expect(notify).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message: "Couldn’t save trigger words. Try again. Access denied. Authorization: [redacted]",
+    });
+    expect(triggerAlert(page)).toBeNull();
   });
 
-  it("retains rejected trigger edits and recovers through retry or typing", async () => {
+  it("retains an unconfirmed trigger edit and recovers through ordinary typing", async () => {
+    const notify = vi.spyOn(toasts, "showToast").mockReturnValue(true);
     const { page, input, voiceWakeRequest } = await voiceWakeFixture((index) => {
-      if (index <= 2) {
-        throw new Error("Permission denied");
+      if (index === 1) {
+        throw new Error("gateway request timed out");
       }
       return { triggers: ["new phrase"] };
     });
     input.focus();
     editTrigger(input, "hello");
     await tick(400);
-    expect(triggerAlert(page)?.textContent).toBe(
-      `${t("configPage.deviceTalk.triggerWordsSaveFailed")}${t("common.retry")}`,
-    );
-    expect(page.querySelector(".settings-group [role='alert']")).toBeNull();
+    expect(notify).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message: "gateway request timed out",
+    });
+    expect(triggerAlert(page)).toBeNull();
     expect(input.value).toBe("hello");
     expect(input.disabled).toBe(false);
-    retryTrigger(page);
-    expect(voiceWakeRequest).toHaveBeenCalledTimes(3);
-    await vi.advanceTimersByTimeAsync(0);
+    expect(voiceWakeRequest).toHaveBeenCalledTimes(2);
     editTrigger(input, "new phrase");
     await tick();
     expect(triggerAlert(page)).toBeNull();
@@ -492,17 +499,15 @@ describe("Talk device and voice wake settings", () => {
       setGatewayConnection(false);
       await tick();
       expect(triggerInput(page)?.value).toBe("hello computer");
-      await waitForSolid(() => expect(triggerAlert(page)?.textContent).toContain("Reconnect"));
+      expect(triggerAlert(page)).toBeNull();
       await vi.advanceTimersByTimeAsync(400);
-      const priorCalls = voiceWakeRequest.mock.calls.length;
-      retryTrigger(page);
-      expect(voiceWakeRequest).toHaveBeenCalledTimes(priorCalls);
+      expect(voiceWakeRequest).toHaveBeenCalledTimes(timing === "in-flight" ? 2 : 1);
       setGatewayConnection(true);
       flush();
       expect(triggerInput(page)?.value).toBe("hello computer");
-      retryTrigger(page);
-      await tick();
-      expectTriggerWrite(voiceWakeRequest, "hello computer");
+      editTrigger(triggerInput(page), "hello computer again");
+      await tick(400);
+      expectTriggerWrite(voiceWakeRequest, "hello computer again");
       expect(triggerAlert(page)).toBeNull();
       expect(triggerInput(page)?.value).toBe("hello computer");
       if (timing === "in-flight") {
@@ -538,10 +543,10 @@ describe("Talk device and voice wake settings", () => {
         expect(triggerAlert(reopened)).toBeNull();
         expect(voiceWakeRequest).toHaveBeenCalledTimes(2);
       } else {
-        expect(triggerAlert(reopened)?.textContent).toContain("not been saved");
-        retryTrigger(reopened);
-        await tick();
-        expectTriggerWrite(voiceWakeRequest, "retained phrase");
+        expect(triggerAlert(reopened)).toBeNull();
+        editTrigger(triggerInput(reopened), "retained phrase again");
+        await tick(400);
+        expectTriggerWrite(voiceWakeRequest, "retained phrase again");
         expect(triggerAlert(reopened)).toBeNull();
       }
     },
@@ -552,6 +557,9 @@ describe("Talk device and voice wake settings", () => {
     snapshot.voice.supported = false;
     snapshot.voice.locale.additional = ["de-DE"];
     const { settings: nativeDeviceSettings, publish: publishSnapshot } = nativeVoice(snapshot);
+    nativeDeviceSettings.set.mockImplementation(async (_key, _value, settle) => {
+      settle?.();
+    });
     const { page, request } = createTalkMutationHarness({ nativeDeviceSettings });
     await waitForSolid(() => expect(request).toHaveBeenCalled());
     flush();
@@ -564,6 +572,8 @@ describe("Talk device and voice wake settings", () => {
     expect(page.textContent).toContain("This Mac");
     expectWakeDisabled(true);
     expect(row("Voice wake").textContent).toContain("macOS 26");
+    row("Voice wake").click();
+    expect(nativeDeviceSettings.set).not.toHaveBeenCalled();
     row("Hold Right Option to talk").click();
     expect(nativeDeviceSettings.set).toHaveBeenCalledWith(
       "voice.pushToTalkEnabled",
@@ -607,10 +617,10 @@ describe("Talk device and voice wake settings", () => {
     );
     snapshot.voice.wakeEnabled = false;
     publishSnapshot();
-    expectWakeDisabled(true);
+    await waitForSolid(() => expectWakeDisabled(true));
     snapshot.voice.supported = true;
     publishSnapshot();
-    expectWakeDisabled(false);
+    await waitForSolid(() => expectWakeDisabled(false));
   });
 });
 

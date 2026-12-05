@@ -4,11 +4,10 @@
 import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
 import type { JSX } from "@solidjs/web";
 import { action, createMemo, createOptimistic, createSignal, onSettled } from "solid-js";
-import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
-import { UserFacingError } from "../../lib/format-error.ts";
+import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
 import { canonicalModelAuthProviderId, loadModelAuthStatus } from "../../lib/model-auth.ts";
 import { projectNativeDeviceSettings } from "../../lib/reactive/application-native.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -16,6 +15,7 @@ import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts"
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { projectMutableSource, projectOwner } from "../../lib/reactive/projection.ts";
+import { showToast } from "../../lib/toast.ts";
 import { TalkAgentSettings, TalkLiveTuning, TalkSplitVoice } from "./talk-curated-fields.tsx";
 import type { VoiceWakeEditorState } from "./talk-device.tsx";
 import {
@@ -90,7 +90,11 @@ class VoiceWakeSettingsOwner {
   private voiceWakeTimer: ReturnType<typeof setTimeout> | undefined;
   private voiceWakeWrite: VoiceWakeWrite | null = null;
   private voiceWakeRead: { promise: Promise<void>; pending: boolean } | null = null;
-  private voiceWakeCompletion: (Deferred & { pending: boolean }) | null = null;
+  private voiceWakeCompletion: {
+    promise: Promise<void>;
+    resolve: () => void;
+    pending: boolean;
+  } | null = null;
   private render?: () => void;
 
   constructor(private readonly gateway: ApplicationContext["gateway"]) {
@@ -112,24 +116,18 @@ class VoiceWakeSettingsOwner {
 
   private beginWrite() {
     if (!this.voiceWakeCompletion?.pending) {
-      this.voiceWakeCompletion = { ...createDeferredCore(), pending: true };
-      // Navigation can leave the owner draining writes without a mounted presenter.
-      void this.voiceWakeCompletion.promise.catch(() => {});
+      this.voiceWakeCompletion = { ...Promise.withResolvers<void>(), pending: true };
     }
     return this.voiceWakeCompletion.promise;
   }
 
-  private settleWrite(error?: Error) {
+  private settleWrite() {
     const completion = this.voiceWakeCompletion;
     if (!completion?.pending) {
       return;
     }
     completion.pending = false;
-    if (error) {
-      completion.reject(error);
-    } else {
-      completion.resolve();
-    }
+    completion.resolve();
   }
 
   private update(nextState: VoiceWakeEditorState) {
@@ -161,15 +159,10 @@ class VoiceWakeSettingsOwner {
     }
   }
 
-  retry() {
-    if (this.state.kind === "ready") {
-      const completion = this.beginWrite();
-      void this.saveVoiceWake();
-      return completion;
-    } else if (this.connection) {
+  refresh() {
+    if (this.state.kind === "unavailable" && this.connection) {
       this.loadVoiceWake(this.connection);
     }
-    return undefined;
   }
 
   private sync() {
@@ -198,9 +191,7 @@ class VoiceWakeSettingsOwner {
         : null;
     this.connection = connection;
     this.voiceWakeRead = null;
-    this.settleWrite(
-      draft ? new Error(t("configPage.deviceTalk.triggerWordsDisconnected")) : undefined,
-    );
+    this.settleWrite();
     if (!draft) {
       this.voiceWakeCompletion = null;
     }
@@ -281,7 +272,7 @@ class VoiceWakeSettingsOwner {
       return;
     }
     if (!connection?.client || !connection.connected) {
-      this.settleWrite(new Error(t("configPage.deviceTalk.triggerWordsDisconnected")));
+      this.settleWrite();
       this.update({ ...currentState, phase: "pending" });
       return;
     }
@@ -292,7 +283,7 @@ class VoiceWakeSettingsOwner {
     }
     const write: VoiceWakeWrite = { connection, text: currentState.text, next: currentState.text };
     this.voiceWakeWrite = write;
-    let writeError: Error | undefined;
+    let writeError: string | undefined;
     // The editor remains writable. Coalesce elapsed debounces into one queued
     // write, and drain a navigation flush against the same captured Gateway.
     while (write.next !== null) {
@@ -322,12 +313,13 @@ class VoiceWakeSettingsOwner {
         }
       } catch (error) {
         const reason = gatewayFailureReason(error);
-        writeError = new UserFacingError(
-          reason
-            ? t("configPage.deviceTalk.triggerWordsError", { error: reason })
-            : t("configPage.deviceTalk.triggerWordsSaveFailed"),
-          { cause: error },
-        );
+        // Only a Gateway error reply supplies a rejection reason. A transport
+        // failure may leave the write unconfirmed; do not describe it as rejected.
+        writeError = reason
+          ? formatUiError(
+              new UserFacingError(t("configPage.deviceTalk.triggerWordsError", { error: reason })),
+            )
+          : formatUiError(error);
         if (this.connection === connection && this.state.kind === "ready") {
           this.update({ ...this.state, phase: "pending" });
         }
@@ -340,7 +332,10 @@ class VoiceWakeSettingsOwner {
         this.state.kind === "ready" &&
         (this.state.phase === "saved" || this.state.text === write.text)
       ) {
-        this.settleWrite(writeError);
+        this.settleWrite();
+        if (writeError && this.render) {
+          showToast({ severity: "error", message: writeError });
+        }
       }
     }
   }
@@ -711,13 +706,10 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
   // Only a new read receipt starts async work; draft and write updates stay synchronous.
   const voiceWakeRequest = createMemo(() => voiceWakeState.read().readReceipt);
   const voiceWakeRead = createMemo(async () => voiceWakeRequest()?.promise);
-  const voiceWakeReceipt = createMemo(() => voiceWakeState.read().writeReceipt);
-  const voiceWakeResult = createMemo(async () => voiceWakeReceipt()?.promise);
   const [voiceWakeSaving, setVoiceWakeSaving] = createOptimistic(false);
   const presentVoiceWakeWrite = action(function* (completion: Promise<void>) {
     setVoiceWakeSaving(true);
-    // The receipt's async read owns errors; this action owns only the saving affordance.
-    yield completion.catch(() => {});
+    yield completion;
   });
   let presentedVoiceWakeWrite: Promise<void> | undefined;
   const presentWrite = (start: () => Promise<void> | undefined) => {
@@ -752,9 +744,8 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
             return voiceWakeRequest();
           },
           saving: voiceWakeSaving(),
-          readWriteResult: () => voiceWakeResult(),
           onInput: (text) => presentWrite(() => voiceWake.edit(text)),
-          onRetry: () => presentWrite(() => voiceWake.retry()),
+          onRefresh: () => voiceWake.refresh(),
         }}
         selection={resolveTalkRealtimeSelection(props.configObject ?? {})}
         catalog={settings.catalog()}

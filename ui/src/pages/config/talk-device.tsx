@@ -1,14 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import {
-  action,
-  createMemo,
-  createOptimistic,
-  Errored,
-  For,
-  Loading,
-  refresh,
-  Show,
-} from "solid-js";
+import { action, createMemo, createOptimistic, Errored, For, Loading, refresh } from "solid-js";
 import { deviceSettingsGroupLabelKey } from "../../app-navigation.ts";
 import type {
   NativeDeviceSettingsCapability,
@@ -19,15 +10,14 @@ import { SettingsRow, SettingsSection } from "../../components/solid/settings-ui
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import { SettingsSelectRow } from "./settings-select-row.tsx";
-import { NativeVoiceControls, voiceControlErrorFallback } from "./talk-device-controls.tsx";
+import { NativeVoiceControls } from "./talk-device-controls.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
 type DeviceLocaleSelection = { primary: string; additional: string[] };
-type PendingDeviceLocales = Partial<DeviceLocaleSelection> & {
-  errors: Partial<Record<keyof DeviceLocaleSelection, string>>;
-};
+type PendingDeviceLocales = Partial<DeviceLocaleSelection>;
 const pendingDeviceLocales = new WeakMap<NativeDeviceSettingsCapability, PendingDeviceLocales>();
 
 function deviceLocaleSelection(capability: NativeDeviceSettingsCapability) {
@@ -43,35 +33,38 @@ function deviceLocaleSelection(capability: NativeDeviceSettingsCapability) {
     additional: [...new Set(pending?.additional ?? locale.additional)].filter(
       (id) => id !== primary,
     ),
-    error: pending?.errors.primary ?? pending?.errors.additional ?? null,
   };
 }
 
 function changeDeviceLocales(
   capability: NativeDeviceSettingsCapability,
   change: Partial<DeviceLocaleSelection>,
+  reportFailure: (error: Error) => void,
 ) {
   const desired: PendingDeviceLocales = Object.assign(
-    pendingDeviceLocales.get(capability) ?? { errors: {} },
+    pendingDeviceLocales.get(capability) ?? {},
     change,
   );
   pendingDeviceLocales.set(capability, desired);
   const writes: Promise<void>[] = [];
+  let reportedFailure = false;
   for (const key of ["additional", "primary"] as const) {
     const value = change[key];
     if (value === undefined) {
       continue;
     }
-    delete desired.errors[key];
     writes.push(
       capability.set(`voice.locale.${key}`, value, (error) => {
         // Native settles before publishing its snapshot. Do not retire a newer edit.
         if (desired[key] === value) {
           if (error) {
-            desired.errors[key] = formatUiError(error);
+            // Promoting an additional language sends two native writes for one edit.
+            if (!reportedFailure) {
+              reportedFailure = true;
+              reportFailure(error);
+            }
           } else {
             delete desired[key];
-            delete desired.errors[key];
           }
         }
         if (
@@ -116,34 +109,17 @@ function VoiceWakeSection(props: {
   );
 }
 
-function VoiceWakeWriteFailure(props: { readWriteResult: () => void; onRetry: () => void }) {
-  const outcome = () => {
-    props.readWriteResult();
-    return null;
-  };
-  return (
-    <Errored fallback={voiceControlErrorFallback(() => props.onRetry())}>
-      <Loading>{outcome()}</Loading>
-    </Errored>
-  );
-}
-
 function VoiceWakeReady(props: {
   state: VoiceWakeEditorState;
   saving: boolean;
-  readWriteResult: () => void;
   onInput: (text: string) => void;
-  onRetry: () => void;
 }) {
   const ready = () => props.state.kind === "ready";
   const text = createMemo(() => (props.state.kind === "ready" ? props.state.text : ""));
-  // An empty draft still resets only the failure boundary, preserving the editor.
-  const statusDraft = createMemo(() => ({ text: text() }));
   const status = () => {
     if (props.saving) {
       return t("common.saving");
     }
-    // A failed write stays pending; its notice replaces this label.
     return props.state.kind === "ready" && props.state.phase === "saved"
       ? t("configPage.deviceTalk.saved")
       : null;
@@ -151,18 +127,6 @@ function VoiceWakeReady(props: {
   return (
     <VoiceWakeSection
       status={ready() ? status() : null}
-      notice={
-        ready() && (
-          <Show when={statusDraft()} keyed>
-            {(_draft) => (
-              <VoiceWakeWriteFailure
-                readWriteResult={props.readWriteResult}
-                onRetry={props.onRetry}
-              />
-            )}
-          </Show>
-        )
-      }
       control={
         ready() ? (
           <textarea
@@ -184,15 +148,37 @@ export function VoiceWakeEditor(props: {
   readState: () => VoiceWakeEditorState;
   scope?: object | null;
   saving: boolean;
-  readWriteResult: () => void;
   onInput: (text: string) => void;
-  onRetry: () => void;
+  onRefresh: () => void;
 }) {
   // Only an admitted read re-arms loading; reconnecting a retained draft keeps the editor.
   const scope = createMemo(() => props.scope);
-  const failure = voiceControlErrorFallback(() => props.onRetry());
   return (
-    <Errored fallback={(error, reset) => <VoiceWakeSection notice={failure(error, reset)} />}>
+    <Errored
+      fallback={(error, reset) => (
+        <VoiceWakeSection
+          notice={
+            <InlineAlert
+              tone="danger"
+              action={
+                <button
+                  class="btn btn--sm"
+                  type="button"
+                  onClick={() => {
+                    props.onRefresh();
+                    reset();
+                  }}
+                >
+                  {t("common.retry")}
+                </button>
+              }
+            >
+              {formatUiError(error())}
+            </InlineAlert>
+          }
+        />
+      )}
+    >
       <Loading
         on={scope()}
         fallback={
@@ -209,13 +195,7 @@ export function VoiceWakeEditor(props: {
           />
         }
       >
-        <VoiceWakeReady
-          state={props.readState()}
-          saving={props.saving}
-          readWriteResult={props.readWriteResult}
-          onInput={props.onInput}
-          onRetry={props.onRetry}
-        />
+        <VoiceWakeReady state={props.readState()} saving={props.saving} onInput={props.onInput} />
       </Loading>
     </Errored>
   );
@@ -243,6 +223,16 @@ function DeviceVoiceSettings(props: {
     setLocale(deviceLocaleSelection(props.capability));
     void refresh(locale);
   });
+  function submitLocales(change: Partial<DeviceLocaleSelection>) {
+    const capability = props.capability;
+    const presentation = props.presentationRetired();
+    const completion = changeDeviceLocales(capability, change, (error) => {
+      if (capability === props.capability && presentation === props.presentationRetired()) {
+        showToast({ severity: "error", message: formatUiError(error) });
+      }
+    });
+    void changeLocales(completion);
+  }
   return (
     <>
       <NativeVoiceControls
@@ -259,14 +249,12 @@ function DeviceVoiceSettings(props: {
           onChange={(value) => {
             const current = deviceLocaleSelection(props.capability);
             if (current) {
-              void changeLocales(
-                changeDeviceLocales(props.capability, {
-                  primary: value,
-                  ...(current.additional.includes(value)
-                    ? { additional: current.additional.filter((id) => id !== value) }
-                    : {}),
-                }),
-              );
+              submitLocales({
+                primary: value,
+                ...(current.additional.includes(value)
+                  ? { additional: current.additional.filter((id) => id !== value) }
+                  : {}),
+              });
             }
           }}
         />
@@ -292,11 +280,9 @@ function DeviceVoiceSettings(props: {
                         onClick={() => {
                           const current = deviceLocaleSelection(props.capability);
                           if (current) {
-                            void changeLocales(
-                              changeDeviceLocales(props.capability, {
-                                additional: current.additional.filter((value) => value !== id()),
-                              }),
-                            );
+                            submitLocales({
+                              additional: current.additional.filter((value) => value !== id()),
+                            });
                           }
                         }}
                       >
@@ -318,11 +304,7 @@ function DeviceVoiceSettings(props: {
                     select.value !== current.primary &&
                     !current.additional.includes(select.value)
                   ) {
-                    void changeLocales(
-                      changeDeviceLocales(props.capability, {
-                        additional: [...current.additional, select.value],
-                      }),
-                    );
+                    submitLocales({ additional: [...current.additional, select.value] });
                     select.value = "";
                   }
                 }}
@@ -340,28 +322,6 @@ function DeviceVoiceSettings(props: {
             </>
           }
         />
-      )}
-      {locale()?.error && (
-        <InlineAlert tone="danger" role="alert">
-          {locale()!.error}
-          <button
-            class="btn btn--sm"
-            type="button"
-            onClick={() => {
-              const pending = pendingDeviceLocales.get(props.capability);
-              if (pending) {
-                void changeLocales(
-                  changeDeviceLocales(props.capability, {
-                    ...(pending.errors.primary ? { primary: pending.primary } : {}),
-                    ...(pending.errors.additional ? { additional: pending.additional } : {}),
-                  }),
-                );
-              }
-            }}
-          >
-            {t("common.retry")}
-          </button>
-        </InlineAlert>
       )}
       {microphone() && (
         <SettingsRow
