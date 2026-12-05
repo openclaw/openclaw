@@ -97,7 +97,7 @@ const enGitHubConnections = {
     githubCodeReady: "Code ready",
     githubWaiting: "Waiting for approval…",
     githubSlowDown: "Waiting for GitHub…",
-    githubNetworkRetry: "Disconnected; retrying…",
+    githubNetworkRetry: "Couldn’t check GitHub sign-in. Retrying automatically.",
     githubAuthorizationHint: "Open GitHub, then enter this one-time code.",
     githubDeviceCode: "One-time code",
     githubDeviceCodeHint: "This code connects only the selected GitHub account.",
