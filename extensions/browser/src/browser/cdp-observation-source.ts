@@ -1,8 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { asOptionalRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { MAX_NETWORK_REQUESTS } from "./pw-session-contracts.js";
+import { MAX_NETWORK_REQUESTS, type BrowserObservationSource } from "./pw-session-contracts.js";
 
-export type BrowserObservationSource = readonly string[];
 type ObservationKind = "console" | "error" | "dialog" | "request";
 type ObservationContext = { kind: ObservationKind; source?: BrowserObservationSource };
 const observationContext = new AsyncLocalStorage<ObservationContext | undefined>();

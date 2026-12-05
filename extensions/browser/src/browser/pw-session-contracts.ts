@@ -1,5 +1,4 @@
 import type { Browser, BrowserContext, CDPSession, Dialog, Frame, Page } from "playwright-core";
-import type { BrowserObservationSource } from "./cdp-observation-source.js";
 import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";
 import type { BrowserEngineId } from "./engines/types.js";
 
@@ -29,6 +28,8 @@ export type BrowserNetworkRequest = {
 };
 
 /** Internal document provenance; stripped when observations leave the browser owner. */
+export type BrowserObservationSource = readonly string[];
+
 export type ObservedEntry<T> = T & { observationSource?: BrowserObservationSource };
 
 export type BrowserObservedDialogRecord = {

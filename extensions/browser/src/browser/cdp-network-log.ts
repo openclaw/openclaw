@@ -1,10 +1,10 @@
 import { asOptionalRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Browser } from "playwright-core";
-import type { BrowserObservationSource } from "./cdp-observation-source.js";
 import {
   MAX_NETWORK_REQUESTS,
   type BrowserNetworkRequest,
+  type BrowserObservationSource,
   type ObservedEntry,
 } from "./pw-session-contracts.js";
 

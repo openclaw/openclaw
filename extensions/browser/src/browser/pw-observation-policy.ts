@@ -1,9 +1,12 @@
-import type { BrowserObservationSource } from "./cdp-observation-source.js";
 import {
   assertBrowserNavigationAllowed,
   type BrowserNavigationPolicyOptions,
 } from "./navigation-guard.js";
-import type { BrowserObservedState, RetainedBrowserObservedState } from "./pw-session-contracts.js";
+import type {
+  BrowserObservationSource,
+  BrowserObservedState,
+  RetainedBrowserObservedState,
+} from "./pw-session-contracts.js";
 
 type Observation = { observationSource?: BrowserObservationSource };
 export type BrowserObservationPolicy = Pick<
