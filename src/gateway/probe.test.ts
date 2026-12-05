@@ -93,6 +93,7 @@ class MockGatewayClient {
         }
         await this.emit("onHelloOk", {
           type: "hello-ok",
+          snapshot: { appliedConfigHash: "active-revision" },
           server: { version: "2026.4.24", buildId: "build-test", connId: "conn-test" },
           auth: gatewayClientState.helloAuth,
         });
@@ -195,6 +196,16 @@ function expectDeviceRequiredClose(
 }
 
 describe("probeGateway", () => {
+  it("does not accept a healthy listener until it serves the saved revision", async () => {
+    const probe = (expectedAppliedConfigHash: string) =>
+      runProbe({ detailLevel: "none", expectedAppliedConfigHash });
+    await expect(probe("newer-revision")).resolves.toMatchObject({
+      ok: false,
+      gatewayReached: true,
+      error: expect.stringContaining("pending"),
+    });
+    await expect(probe("active-revision")).resolves.toMatchObject({ ok: true });
+  });
   beforeEach(() => {
     Object.assign(deviceIdentityState, createDeviceIdentityState());
     Object.assign(gatewayClientState, createGatewayClientState());

@@ -233,6 +233,7 @@ export async function probeGateway(opts: {
   preauthHandshakeTimeoutMs?: number;
   includeDetails?: boolean;
   detailLevel?: GatewayProbeDetailLevel;
+  expectedAppliedConfigHash?: string | null;
   tlsFingerprint?: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
@@ -496,6 +497,18 @@ export async function probeGateway(opts: {
             scopes: filterStringEntries(hello?.auth?.scopes),
             authMetadataPresent,
           });
+          if (
+            opts.expectedAppliedConfigHash !== undefined &&
+            (!opts.expectedAppliedConfigHash ||
+              hello.snapshot?.appliedConfigHash !== opts.expectedAppliedConfigHash)
+          ) {
+            settleProbe({
+              ok: false,
+              error:
+                "Gateway has not confirmed application of the saved configuration; reload or restart may still be pending.",
+            });
+            return;
+          }
           if (detailLevel === "none") {
             settleProbe({
               ok: true,

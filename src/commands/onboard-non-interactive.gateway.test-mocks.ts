@@ -195,6 +195,7 @@ export {
   gatewayServiceMock,
   healthCommandMock,
   installGatewayDaemonNonInteractiveMock,
+  pluginLifecycleLeaseState,
   readLastGatewayErrorLineMock,
   waitForGatewayReachableMock,
 };
