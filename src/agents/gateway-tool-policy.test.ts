@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { validatePresenceQueryParams } from "../../packages/gateway-protocol/src/schema/presence.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -29,6 +30,7 @@ import {
   registerHeadlessToolSearchCatalog,
   resolveToolSearchConfig,
 } from "./tool-search.js";
+import { createPresenceTool } from "./tools/presence-tool.js";
 
 const config: OpenClawConfig = {
   tools: { gatewayPolicy: { allow: ["sessions"], actions: { sessions: ["list"] } } },
@@ -62,6 +64,19 @@ describe("required Gateway tool policy", () => {
     expect(Value.Check(parameters, { action: "patch", target: "main" })).toBe(false);
     expect(Value.Check(parameters, { target: "main" })).toBe(false);
     expect(Value.Check(parameters, { action: "list" })).toBe(false);
+  });
+
+  it("lets Gateway policy narrow presence while preserving the RPC's optional action", () => {
+    const [presence] = applyGatewayToolPolicy([createPresenceTool()], {
+      tools: { gatewayPolicy: { allow: ["presence"], actions: { presence: ["list"] } } },
+    });
+    const parameters = expectDefined(presence, "allowed presence tool").parameters;
+    expect(Value.Check(parameters, { action: "list", limit: 1 })).toBe(true);
+    expect(Value.Check(parameters, { action: "person", person: "me" })).toBe(false);
+    expect(Value.Check(parameters, {})).toBe(false);
+    expect(validatePresenceQueryParams({})).toBe(true);
+    expect(validatePresenceQueryParams({ action: "person", person: "me" })).toBe(true);
+    expect(validatePresenceQueryParams({ action: "unknown" })).toBe(false);
   });
 
   it("rejects incomplete or unsupported action declarations instead of granting all actions", () => {
