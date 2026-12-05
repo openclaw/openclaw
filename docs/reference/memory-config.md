@@ -28,7 +28,7 @@ This page lists every configuration knob for OpenClaw memory search. For concept
   </Card>
 </CardGroup>
 
-All shared memory settings live under top-level `memory` in `openclaw.json`. Search defaults use `memory.search`; per-agent search overrides use `agents.entries.*.memory.search`.
+In `openclaw.json`, `memory` holds shared settings. `agents.entries.*.memory.search` overrides `memory.search`; switching providers uses the new provider's model defaults.
 
 <Note>
 For the recommended personal-agent workflow, use
