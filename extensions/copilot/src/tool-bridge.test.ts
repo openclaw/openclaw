@@ -11,6 +11,7 @@ import {
 import {
   createContractToolTerminalObserver,
   createOwnerBackedContractTool,
+  gateAgentToolExecution,
   textToolResult,
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -518,6 +519,22 @@ describe("createCopilotToolBridge tool conversion", () => {
       expect(terminal.lastError()).toBeUndefined();
     },
   );
+
+  it("marks a call this turn refused so no tool-call hook observes it", async () => {
+    const onToolCompleted = vi.fn();
+    const refused = gateAgentToolExecution(
+      makeTool() as unknown as AnyAgentTool,
+      "tool-a is outside the tools this run allows. Do not retry tool-a.",
+    );
+    const sdkTool = await toSdk(refused, { onToolCompleted });
+
+    await invoke(sdkTool, {});
+    await flushAsync();
+
+    expect(onToolCompleted).toHaveBeenCalledWith(
+      expect.objectContaining({ toolName: "tool-a", pureGate: true }),
+    );
+  });
 
   it("reports returned OpenClaw error results to both tool observers", async () => {
     const onAgentToolResult = vi.fn();

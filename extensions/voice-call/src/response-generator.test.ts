@@ -557,6 +557,41 @@ describe("generateVoiceResponse", () => {
     expect(args.sessionKey).toBe("agent:voice:work");
   });
 
+  it("stamps a required call's new session with its placer and required sandbox", async () => {
+    const sessionCreation = {
+      actor: { type: "human", source: "profile", id: "guest" },
+      sandbox: "required",
+    } as const;
+
+    const { sessionStore } = await generated({ sessionCreation });
+
+    expect(sessionStore[defaultSessionKey]).toMatchObject({
+      createdActor: sessionCreation.actor,
+      sandbox: "required",
+    });
+    expect((await generated()).sessionStore[defaultSessionKey]).not.toHaveProperty("sandbox");
+  });
+
+  it.each([
+    { session: "an existing session without the requirement", sessionKey: defaultSessionKey },
+    { session: "the shared global session", sessionKey: "global" },
+  ])("refuses a required call's turn in $session", async ({ sessionKey }) => {
+    const { runtime, runEmbeddedAgent, sessionStore } = createAgentRuntime([spoken("unsafe")]);
+    const bare = { sessionId: "existing-session", updatedAt: 100 };
+    sessionStore[defaultSessionKey] = { ...bare };
+
+    const { result } = await runGenerateVoiceResponse([], {
+      runtime,
+      sessionKey,
+      sessionCreation: { sandbox: "required" },
+    });
+
+    expect(result.text).toBeNull();
+    expect(result.error).toContain("requires a sandboxed session");
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    expect(sessionStore).toEqual({ [defaultSessionKey]: bare });
+  });
+
   it("rejects an empty recorded owner before session work", async () => {
     const { runtime, runEmbeddedAgent, runWithWorkAdmission, sessionStore } = createAgentRuntime(
       [],

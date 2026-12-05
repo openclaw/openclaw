@@ -1,3 +1,4 @@
+import type { SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { z } from "zod";
 import type { CallBrief } from "./call-brief-schema.js";
 import type { CallMode, VoiceCallConfig } from "./config.js";
@@ -227,4 +228,12 @@ export type OutboundCallOptions = {
   requesterSessionKey?: string;
   /** Agent selected for this call instead of the plugin default. */
   agentId?: string;
+  /** Required sandbox of whoever placed the call; its turns' session must carry it. */
+  sessionCreation?: CallSessionCreation;
+};
+
+/** Creator and required sandbox a call's agent session owes whoever placed the call. */
+export type CallSessionCreation = {
+  actor?: SessionEntry["createdActor"];
+  sandbox: "required";
 };

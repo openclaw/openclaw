@@ -624,6 +624,11 @@
   letter-spacing: -0.02em;
 }
 
+/* Fade the consent dialog without moving an actionable button under a held pointer. */
+openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
+  scale: none;
+}
+
 /* Art beside the name, with version and meta aligned under it; close keeps the shell's spot. */
 .oc-dialog__header.plugins-consent__header {
   grid-template-columns: auto minmax(0, 1fr) var(--overlay-modal-close-size);
