@@ -15,7 +15,10 @@ import { buildDashboardSessionTitleSource } from "../../gateway/dashboard-sessio
 import { ADMIN_SCOPE } from "../../gateway/method-scopes.js";
 import { resolveWorkspacePathContainment } from "../../gateway/server-methods/workspace-path-containment.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
-import { resolveWorkerPlacementDestination } from "../../gateway/worker-environments/placement-destination.js";
+import {
+  isPairedDeviceDestination,
+  resolveWorkerPlacementDestination,
+} from "../../gateway/worker-environments/placement-destination.js";
 import { readExecRequestOwners, withExecRequestOwners } from "../../infra/exec-request-context.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { getCanonicalGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
@@ -284,9 +287,8 @@ export async function maybeSpawnVisibleSession(
     preparedSessionEntry: requesterEntry ?? null,
   });
   // Gateway creation inherits the exact parent's requirement before admitting a child run.
-  // A paired device runs the child's tools on that machine, outside any sandbox.
   const childRuntimeSandboxed =
-    placement?.kind !== "device" &&
+    !isPairedDeviceDestination(cfg, placement) &&
     (requesterRuntime.sandboxRequired ||
       resolveSandboxRuntimeStatus({
         cfg,
