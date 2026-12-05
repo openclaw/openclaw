@@ -564,8 +564,7 @@ describe("conversation position rail", () => {
     expect(historyIntent).toHaveBeenCalledTimes(2);
     expect(preview()).toBeUndefined();
     markers()[4]!.focus();
-    flush();
-    expect(preview()).toContain("Checkpoint 4");
+    await waitForSolid(() => expect(preview()).toContain("Checkpoint 4"));
     markers()[2]!.dispatchEvent(new Event("pointerenter"));
     flush();
     expect(preview()).toContain("Checkpoint 2");
@@ -623,9 +622,15 @@ describe("conversation position rail", () => {
     { role: "assistant", senderName: "Alice Example", label: "Molty" },
   ])(
     "renders safe Markdown and attribution in $role previews ($label)",
-    ({ role, senderName, label }) => {
+    async ({ role, senderName, label }) => {
       const messages = [
-        message("formatted", role, "**Important**\n<script>alert(1)</script>", 1),
+        message(
+          "formatted",
+          role,
+          "**Important** #178969\n<script>alert(1)</script>".padEnd(140) +
+            (role === "user" ? "\n\n#aabbcc" : "\n\n`#aabbcc`"),
+          1,
+        ),
         message("next", role === "user" ? "assistant" : "user", "Next turn", 2),
       ];
       Object.assign(messages[0]!["__openclaw"], { senderName });
@@ -638,9 +643,8 @@ describe("conversation position rail", () => {
       rerender();
       transcript.start();
       markers()[0]!.focus();
-      flush();
+      await waitForSolid(() => expect(part(container, "preview-label")?.textContent).toBe(label));
       const preview = part(container, "preview-copy")!;
-      expect(part(container, "preview-label")?.textContent).toBe(label);
       const avatar = () => query(".chat-position-rail__preview .chat-author-avatar");
       expect(avatar()?.getAttribute("aria-label") ?? null).toBe(
         role === "user" ? (senderName ?? null) : "Molty",
@@ -656,6 +660,10 @@ describe("conversation position rail", () => {
         expect(avatar()?.getAttribute("aria-label")).toBe("Roboclaw");
       }
       expect(preview.querySelector("strong")?.textContent).toBe("Important");
+      expect(preview.querySelector(".markdown-hex-color")?.textContent).toBe(
+        role === "user" ? "#178969" : undefined,
+      );
+      expect(preview.textContent).not.toContain("#aabbcc");
       expect(preview.querySelector("script")).toBeNull();
       expect(preview.closest("[inert]")).not.toBeNull();
     },
@@ -682,8 +690,7 @@ describe("conversation position rail", () => {
     rerender();
     const provisional = marker();
     provisional.focus();
-    flush();
-    expect(preview()).toContain("Draft response");
+    await waitForSolid(() => expect(preview()).toContain("Draft response"));
     const root = query(".chat-thread")!;
     const marks = part(container, "marks")!;
     measure(marks, { clientHeight: 600 });

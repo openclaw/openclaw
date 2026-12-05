@@ -635,6 +635,7 @@ export async function processGatewayAllowlist(
         resolvedPath: autoReviewResolvedPath,
         cwd: params.workdir,
         envKeys: Object.keys(params.requestedEnv ?? {}).toSorted(),
+        hostAddedEnvKeys: params.hostAddedEnvKeys,
         host: "gateway" as const,
         reason: requiresInlineEvalApproval
           ? "strict-inline-eval"

@@ -6,11 +6,13 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { draftReplySession } from "../draft-message-boundaries.js";
 import type { SlackMessageEvent } from "../types.js";
 import * as dedupe from "./message-dispatch-dedupe.js";
 import { buildSlackDebounceKey } from "./message-handler/debounce-key.js";
 import { createInboundSlackTestContext } from "./message-handler/prepare.test-helpers.js";
 import type { PreparedSlackMessage } from "./message-handler/types.js";
+import * as sessionRuns from "./session-run-targets.js";
 
 type HandlerParams = Parameters<typeof createSlackMessageHandler>[0];
 type DispatchReplayGuard = ReturnType<typeof dedupe.createSlackMessageDispatchReplayGuard>;
@@ -262,6 +264,28 @@ describe("createSlackMessageHandler", () => {
     );
 
     expect(flushKeyMock).toHaveBeenCalledWith("slack:default:C111:1.100:U111");
+  });
+
+  it("separates replies received before and after a group DM task finishes", async () => {
+    useRealDebouncer = true;
+    const handler = testHandler({ cfg: debouncedConfig });
+    const thread = { channel_type: "mpim", thread_ts: "77.001" } as const;
+    const sessionKey = "agent:main:slack:group:c111";
+    vi.spyOn(sessionRuns, "getSlackThreadReplySessionKey").mockReturnValueOnce(sessionKey);
+    vi.useFakeTimers();
+    try {
+      await handler(makeMessage("77.002", "while running", thread));
+      await handler(makeMessage("77.003", "after completion", thread));
+      await vi.advanceTimersByTimeAsync(10);
+      await vi.waitFor(() =>
+        expect(prepareMock.mock.calls).toMatchObject([
+          [{ message: { text: "while running", [draftReplySession]: sessionKey } }],
+          [{ message: { text: "after completion", [draftReplySession]: undefined } }],
+        ]),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("retires a buffered key when replay filtering drops every entry", async () => {

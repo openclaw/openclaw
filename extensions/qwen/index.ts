@@ -279,10 +279,9 @@ export default defineSingleProviderPluginEntry({
     classifyFailoverReason: classifyQwenFailoverReason,
     resolveThinkingProfile: (ctx) => {
       const profile = resolveQwenThinkingProfile(ctx.modelId);
-      const requestedDefaultLevel =
-        normalizeLowercaseStringOrEmpty(ctx.modelId) === "qwen3.8-flash"
-          ? ctx.modelProfileDefaultThinkingLevel
-          : undefined;
+      const requestedDefaultLevel = isQwen38ModelId(ctx.modelId)
+        ? ctx.modelProfileDefaultThinkingLevel
+        : undefined;
       return profile && requestedDefaultLevel !== undefined
         ? { ...profile, requestedDefaultLevel }
         : profile;

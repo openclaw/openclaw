@@ -65,6 +65,7 @@ import { hasInboundAudio } from "./inbound-media.js";
 import { normalizeMessageTimestampMs } from "./message-timestamp.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
+import { readReplySourceInput } from "./reply-source-binding.js";
 import { resolveReplySteeringIntent } from "./reply-steering-intent.js";
 import { resolveReplyToMode } from "./reply-threading.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority-inbound.js";
@@ -389,7 +390,10 @@ export async function executePreparedReplyRun(
         })
       : undefined);
   if (userTurnTranscriptRecorder) {
-    await opts?.internalEventExecution?.prepareInput?.(userTurnTranscriptRecorder);
+    await opts?.internalEventExecution?.prepareInput?.(
+      userTurnTranscriptRecorder,
+      readReplySourceInput(opts)?.abortSignal,
+    );
   }
   const replyPolicyChannel =
     (replyRoute.channel as OriginatingChannelType | undefined) ??

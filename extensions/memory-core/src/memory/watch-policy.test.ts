@@ -34,7 +34,7 @@ it("does not observe generated dreaming reports but still selects adjacent memor
   const memoryDir = path.join(state.workspaceDir, "memory");
   await fs.mkdir(path.join(memoryDir, "dreaming", "light"), { recursive: true });
   await fs.writeFile(path.join(memoryDir, "current.md"), "Current truth");
-  const owner = policy([], false, state.workspaceDir, ["memory/dreaming/**"]);
+  const owner = policy();
   const group = (await observe(owner)).find((entry) =>
     entry.selections.some((selection) => selection.lexical === memoryDir),
   )!;
