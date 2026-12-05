@@ -159,7 +159,9 @@ async function legacyAgentFixture(postCore: boolean, version = "2026.9.2") {
     db.exec(`
       DROP TABLE session_transcript_cold_archives;
       PRAGMA user_version = 19;
-      UPDATE schema_meta SET schema_version = 19 WHERE meta_key = 'primary';
+    `);
+    persistAgentSchemaMetadata(db, "main", 19);
+    db.exec(`
       INSERT INTO cache_entries(scope,key,value_json,expires_at,updated_at)
         VALUES ('upgrade-proof','retained','{"keep":true}',NULL,7);
     `);
