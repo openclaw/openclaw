@@ -255,12 +255,26 @@ describe("resolveDriveCommentEventTurn", () => {
     );
   });
 
-  it("caps a long comment card around the current reply while retaining its root and latest reply", async () => {
-    const replies = Array.from({ length: 30 }, (_, index) =>
-      timedReply(`reply-${index}`, `message ${index}`, index, USER_ID),
-    );
+  it("caps a long comment card and resolves only the Wiki links it uses", async () => {
+    const replies = Array.from({ length: 30 }, (_, index) => {
+      const elements: unknown[] = [textElement(`message ${index}`)];
+      if (index === 0 || index === 15) {
+        elements.push({ type: "docs_link", docs_link: { url: wikiUrl } });
+      } else if (index === 1) {
+        elements.push({
+          type: "docs_link",
+          docs_link: { url: "https://www.larksuite.com/wiki/UnusedWikiNodeTokenFixture" },
+        });
+      }
+      return reply(`reply-${index}`, elements, { create_time: index, user_id: USER_ID });
+    });
+    const client = makeOpenApiClient({ batchReplies: replies });
+    client.wiki.space.getNode.mockResolvedValue({
+      code: 0,
+      data: { node: { obj_type: "docx", obj_token: "doc_ref_1" } },
+    });
     const turn = await resolveCommentTurn({
-      client: makeOpenApiClient({ batchReplies: replies }),
+      client,
       event: makeDriveCommentEvent({ reply_id: "reply-15" }),
     });
     const lines = timeline(turn, "reply");
@@ -271,6 +285,13 @@ describe("resolveDriveCommentEventTurn", () => {
     );
     expect(lines?.filter((line) => line.includes("current_event=yes"))).toEqual([
       expect.stringContaining("reply_id=reply-15 current_event=yes"),
+    ]);
+    expect(lines?.filter((line) => line.endsWith("referenced_docs=docx:doc_ref_1"))).toEqual([
+      expect.stringContaining("reply_id=reply-0"),
+      expect.stringContaining("reply_id=reply-15"),
+    ]);
+    expect(client.wiki.space.getNode.mock.calls).toEqual([
+      [{ params: { token: TEST_WIKI_TOKEN } }],
     ]);
   });
 

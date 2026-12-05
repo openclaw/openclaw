@@ -347,25 +347,6 @@ function selectNearbyEntries<T>(
     .filter((entry): entry is T => Boolean(entry));
 }
 
-function findNearestBotTimelineEntry(params: {
-  entries: ResolvedWholeCommentTimelineEntry[];
-  currentIndex: number;
-  direction: "before" | "after";
-}): ResolvedWholeCommentTimelineEntry | undefined {
-  const step = params.direction === "after" ? 1 : -1;
-  for (
-    let index = params.currentIndex + step;
-    index >= 0 && index < params.entries.length;
-    index += step
-  ) {
-    const candidate = params.entries[index];
-    if (candidate?.isBotAuthored) {
-      return candidate;
-    }
-  }
-  return undefined;
-}
-
 export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEventParams) {
   const { cfg, accountId, event, botOpenId, logger, abortSignal } = params;
   const eventId = event.event_id?.trim();
@@ -520,102 +501,151 @@ export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEv
       accountId,
     };
     const normalizedBotOpenIds = new Set(normalizeTrimmedStringList(botOpenIds));
-    const resolvedReplies = await Promise.all(
-      replies.map(async (reply) => {
-        const userId = normalizeString(reply.user_id);
-        return {
-          replyId: normalizeString(reply.reply_id),
-          userId,
-          createTime: typeof reply.create_time === "number" ? reply.create_time : undefined,
-          isBotAuthored: userId !== undefined && normalizedBotOpenIds.has(userId),
-          content: await resolveParsedCommentContent({
-            ...contentContext,
-            elements: isRecord(reply.content) ? reply.content.elements : undefined,
-          }),
-        };
-      }),
-    );
-    resolvedReplies.sort((left, right) =>
+    // Choose the visible timeline from metadata before parsing or looking up Wiki links.
+    const replyEntries = replies.map((reply) => {
+      const userId = normalizeString(reply.user_id);
+      return {
+        replyId: normalizeString(reply.reply_id),
+        userId,
+        createTime: typeof reply.create_time === "number" ? reply.create_time : undefined,
+        isBotAuthored: userId !== undefined && normalizedBotOpenIds.has(userId),
+        reply,
+      };
+    });
+    replyEntries.sort((left, right) =>
       compareCommentTimelineEntries(left, right, (reply) => reply.replyId),
     );
     const rootReplyContext =
-      resolvedReplies.find((reply) => reply.replyId === normalizeString(rootReply?.reply_id)) ??
-      resolvedReplies[0];
+      replyEntries.find((reply) => reply.replyId === normalizeString(rootReply?.reply_id)) ??
+      replyEntries[0];
     const targetReplyContext =
-      resolvedReplies.find((reply) => reply.replyId === normalizeString(targetReply?.reply_id)) ??
-      (replyId ? undefined : (resolvedReplies.at(-1) ?? rootReplyContext));
+      replyEntries.find((reply) => reply.replyId === normalizeString(targetReply?.reply_id)) ??
+      (replyId ? undefined : (replyEntries.at(-1) ?? rootReplyContext));
+
+    let promptReplies = commentCard?.is_whole ? [] : replyEntries;
+    if (promptReplies.length > FEISHU_COMMENT_THREAD_PROMPT_LIMIT) {
+      const targetIndex = promptReplies.findIndex((reply) => reply.replyId === replyId);
+      const currentIndex = targetIndex >= 0 ? targetIndex : promptReplies.length - 1;
+      const selected = new Set<number>([0, currentIndex, promptReplies.length - 1]);
+      promptReplies = selectNearbyEntries(
+        promptReplies,
+        currentIndex,
+        selected,
+        FEISHU_COMMENT_THREAD_PROMPT_LIMIT,
+      );
+    }
+    const hydrateReply = (reply?: FeishuDriveCommentReply) =>
+      resolveParsedCommentContent({
+        ...contentContext,
+        elements: isRecord(reply?.content) ? reply.content.elements : undefined,
+      });
+    const timelineLength = promptReplies.length;
+    const retainReply = (entry: (typeof replyEntries)[number] | undefined) => {
+      if (!entry) {
+        return -1;
+      }
+      const index = promptReplies.indexOf(entry);
+      return index >= 0 ? index : promptReplies.push(entry) - 1;
+    };
+    const rootIndex = retainReply(rootReplyContext);
+    const targetIndex = retainReply(targetReplyContext);
+    const hydratedReplies = await Promise.all(
+      promptReplies.map(async ({ reply, replyId: entryReplyId, userId, isBotAuthored }) => ({
+        replyId: entryReplyId,
+        userId,
+        isBotAuthored,
+        content: await hydrateReply(reply),
+      })),
+    );
+    const rootReplyContent = hydratedReplies[rootIndex]?.content;
+    const targetReplyContent = hydratedReplies[targetIndex]?.content;
 
     let wholeCommentTimeline: ResolvedWholeCommentTimelineEntry[] = [];
+    let nearestBotWholeCommentAfter: ResolvedWholeCommentTimelineEntry | undefined;
+    let nearestBotWholeCommentBefore: ResolvedWholeCommentTimelineEntry | undefined;
     if (commentCard?.is_whole === true) {
       const allComments = await fetchDriveCommentPages({
         ...pageRequest,
         kind: "whole-comments",
       });
-      const wholeComments = allComments.filter((comment) => comment.is_whole === true);
-      wholeCommentTimeline = await Promise.all(
-        wholeComments.map(async (comment) => {
-          const rootWholeReply = comment.reply_list?.replies?.[0];
-          const content = await resolveParsedCommentContent({
-            ...contentContext,
-            elements: isRecord(rootWholeReply?.content)
-              ? rootWholeReply.content.elements
-              : undefined,
-          });
-          const commentUserId =
-            normalizeString(rootWholeReply?.user_id) || normalizeString(comment.user_id);
+      const entries = allComments
+        .filter((comment) => comment.is_whole === true)
+        .map((comment) => {
+          const reply = comment.reply_list?.replies?.[0];
+          const userId = normalizeString(reply?.user_id) || normalizeString(comment.user_id);
           return {
             commentId: normalizeString(comment.comment_id) ?? "",
-            userId: commentUserId,
+            userId,
             createTime:
               typeof comment.create_time === "number"
                 ? comment.create_time
-                : typeof rootWholeReply?.create_time === "number"
-                  ? rootWholeReply.create_time
+                : typeof reply?.create_time === "number"
+                  ? reply.create_time
                   : undefined,
-            isBotAuthored: commentUserId !== undefined && normalizedBotOpenIds.has(commentUserId),
-            content,
+            isBotAuthored: userId !== undefined && normalizedBotOpenIds.has(userId),
+            reply,
           };
-        }),
+        })
+        .filter((entry) => Boolean(entry.commentId));
+      entries.sort((left, right) =>
+        compareCommentTimelineEntries(left, right, (entry) => entry.commentId),
       );
-      wholeCommentTimeline = wholeCommentTimeline
-        .filter((entry) => Boolean(entry.commentId))
-        .toSorted((left, right) =>
-          compareCommentTimelineEntries(left, right, (entry) => entry.commentId),
-        );
+      const currentIndex = entries.findIndex((entry) => entry.commentId === commentId);
+      const nearestBotAfter =
+        currentIndex < 0
+          ? -1
+          : entries.findIndex((entry, index) => index > currentIndex && entry.isBotAuthored);
+      const nearestBotBefore =
+        currentIndex < 0
+          ? -1
+          : entries.findLastIndex((entry, index) => index < currentIndex && entry.isBotAuthored);
+      let promptEntries = entries;
+      if (entries.length > FEISHU_WHOLE_COMMENT_PROMPT_LIMIT) {
+        if (currentIndex < 0) {
+          promptEntries = entries.slice(-FEISHU_WHOLE_COMMENT_PROMPT_LIMIT);
+        } else {
+          const selected = new Set<number>([currentIndex]);
+          if (nearestBotAfter >= 0) {
+            selected.add(nearestBotAfter);
+          }
+          if (nearestBotBefore >= 0) {
+            selected.add(nearestBotBefore);
+          }
+          promptEntries = selectNearbyEntries(
+            entries,
+            currentIndex,
+            selected,
+            FEISHU_WHOLE_COMMENT_PROMPT_LIMIT,
+          );
+        }
+      }
+      wholeCommentTimeline = await Promise.all(
+        promptEntries.map(async ({ reply, ...entry }) => ({
+          ...entry,
+          content: await hydrateReply(reply),
+        })),
+      );
+      const after = entries[nearestBotAfter];
+      const before = entries[nearestBotBefore];
+      nearestBotWholeCommentAfter = after && wholeCommentTimeline[promptEntries.indexOf(after)];
+      nearestBotWholeCommentBefore = before && wholeCommentTimeline[promptEntries.indexOf(before)];
     }
-
-    const currentWholeCommentIndex = wholeCommentTimeline.findIndex(
-      (entry) => entry.commentId === commentId,
-    );
 
     return {
       documentTitle: normalizeString(meta?.title),
       documentUrl: normalizeString(meta?.url),
       isWholeComment: commentCard?.is_whole,
       quoteText: normalizeString(commentCard?.quote),
-      rootCommentText:
-        rootReplyContext?.content.semanticText ?? rootReplyContext?.content.plainText,
-      targetReplyText:
-        targetReplyContext?.content.semanticText ?? targetReplyContext?.content.plainText,
-      targetReplyContent: targetReplyContext?.content,
-      currentCommentThreadReplies: resolvedReplies,
+      rootCommentText: rootReplyContent?.semanticText ?? rootReplyContent?.plainText,
+      targetReplyText: targetReplyContent?.semanticText ?? targetReplyContent?.plainText,
+      targetReplyContent,
+      currentCommentThreadReplies:
+        timelineLength === hydratedReplies.length
+          ? hydratedReplies
+          : hydratedReplies.slice(0, timelineLength),
       wholeCommentTimeline,
-      nearestBotWholeCommentAfter:
-        currentWholeCommentIndex >= 0
-          ? findNearestBotTimelineEntry({
-              entries: wholeCommentTimeline,
-              currentIndex: currentWholeCommentIndex,
-              direction: "after",
-            })
-          : undefined,
-      nearestBotWholeCommentBefore:
-        currentWholeCommentIndex >= 0
-          ? findNearestBotTimelineEntry({
-              entries: wholeCommentTimeline,
-              currentIndex: currentWholeCommentIndex,
-              direction: "before",
-            })
-          : undefined,
+      nearestBotWholeCommentAfter,
+      nearestBotWholeCommentBefore,
     };
   };
   const context = await fetchDriveCommentContext();
@@ -699,22 +729,9 @@ export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEv
     );
   }
   if (!context.isWholeComment && context.currentCommentThreadReplies.length > 0) {
-    const replies = context.currentCommentThreadReplies;
-    let promptReplies = replies;
-    if (replies.length > FEISHU_COMMENT_THREAD_PROMPT_LIMIT) {
-      const targetIndex = replies.findIndex((reply) => reply.replyId === replyId);
-      const currentIndex = targetIndex >= 0 ? targetIndex : replies.length - 1;
-      const selected = new Set<number>([0, currentIndex, replies.length - 1]);
-      promptReplies = selectNearbyEntries(
-        replies,
-        currentIndex,
-        selected,
-        FEISHU_COMMENT_THREAD_PROMPT_LIMIT,
-      );
-    }
     lines.push(
       "Current comment card timeline (primary context for follow-ups on this comment card):",
-      ...promptReplies.map((reply, index) => {
+      ...context.currentCommentThreadReplies.map((reply, index) => {
         const text = reply.content.semanticText ?? reply.content.plainText;
         return (
           `- [${index + 1}] author=${reply.isBotAuthored ? "assistant" : "user"} ` +
@@ -730,37 +747,9 @@ export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEv
     );
   }
   if (context.isWholeComment && context.wholeCommentTimeline.length > 0) {
-    const entries = context.wholeCommentTimeline;
-    let promptEntries = entries;
-    if (entries.length > FEISHU_WHOLE_COMMENT_PROMPT_LIMIT) {
-      const currentIndex = entries.findIndex((entry) => entry.commentId === commentId);
-      if (currentIndex < 0) {
-        promptEntries = entries.slice(-FEISHU_WHOLE_COMMENT_PROMPT_LIMIT);
-      } else {
-        const selected = new Set<number>([currentIndex]);
-        const nearestBotAfter = entries.findIndex(
-          (entry, index) => index > currentIndex && entry.isBotAuthored,
-        );
-        if (nearestBotAfter >= 0) {
-          selected.add(nearestBotAfter);
-        }
-        for (let index = currentIndex - 1; index >= 0; index -= 1) {
-          if (entries[index]?.isBotAuthored) {
-            selected.add(index);
-            break;
-          }
-        }
-        promptEntries = selectNearbyEntries(
-          entries,
-          currentIndex,
-          selected,
-          FEISHU_WHOLE_COMMENT_PROMPT_LIMIT,
-        );
-      }
-    }
     lines.push(
       "Whole-document comment timeline (primary context for whole-comment follow-ups):",
-      ...promptEntries.map((entry, index) => {
+      ...context.wholeCommentTimeline.map((entry, index) => {
         const text = entry.content.semanticText ?? entry.content.plainText;
         return (
           `- [${index + 1}] create_time=${entry.createTime ?? "UNKNOWN"} ` +
