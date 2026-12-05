@@ -409,7 +409,7 @@ export function formatUserFacingAssistantError(
   }
   if (facts.status === 402 && facts.reason === "format" && !facts.storageFailure) {
     return {
-      text: "This request exceeds your usage allowance. You don’t need to sign in again.",
+      text: "This request exceeds your usage allowance. Check how much you have left before trying again. You don’t need to sign in again.",
       preserveUserMessage: true,
     };
   }
