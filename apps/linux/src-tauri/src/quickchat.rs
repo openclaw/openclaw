@@ -385,10 +385,12 @@ impl QuickChatState {
             match reply_recovery_candidate(&messages, run_id)? {
                 Some(HistoryRecovery::Complete(recovered)) => return Ok(recovered),
                 Some(HistoryRecovery::CheckSilentReceipt) => {
-                    if retry.is_some()
-                        && gateway
-                            .confirm_silent_reply(run_id.to_owned(), result.gateway_generation)
-                            .await?
+                    if tokio::time::timeout_at(
+                        deadline.into(),
+                        gateway.confirm_silent_reply(run_id.to_owned(), result.gateway_generation),
+                    )
+                    .await
+                    .map_err(|_| "Reply recovery timed out.")??
                     {
                         return Ok(Vec::new());
                     }
