@@ -269,7 +269,7 @@ suite.define(() => {
       const tableViewport = pane.locator(".markdown-table__viewport");
       await tableViewport.hover();
       await page.mouse.wheel(125, 0);
-      const originalColumn = () => tableViewport.evaluate((table) => table.scrollLeft);
+      const originalColumn = () => tableViewport.evaluate((viewport) => viewport.scrollLeft);
       await expect.poll(originalColumn).toBeGreaterThan(0);
       const beforeFind = await originalColumn();
       await browserExpect(match).not.toBeInViewport();
