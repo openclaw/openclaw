@@ -2538,7 +2538,7 @@ const enSettings = {
         title: "Dreaming settings",
         rowTitle: "Not available for this engine",
         description:
-          "The {plugin} plugin owns the memory slot and its config schema has no dreaming section, so these settings cannot be stored. Switch the engine above to edit them.",
+          "The {plugin} plugin can’t save Dreaming settings. If you can change the memory engine, choose one that supports Dreaming.",
       },
     },
   },
