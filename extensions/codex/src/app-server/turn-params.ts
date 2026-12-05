@@ -117,7 +117,7 @@ export async function buildTurnStartParams(
   const useThreadPermissionProfile = options.appServer.networkProxy && !options.sandboxPolicy;
   const currentSender = params.trigger === "user" ? readCodexCurrentSender(params) : undefined;
   // Codex emits only changed values and cannot retract omitted fragments from model history.
-  // Always send configured-or-host context so warm threads see rollover and removed overrides.
+  // Always send the current calendar so warm threads see sender changes, rollover and removed overrides.
   const additionalContext: NonNullable<CodexTurnStartParams["additionalContext"]> = {
     ...buildCodexTemporalAdditionalContext(params, {
       sessionStatusAvailable: options.sessionStatusAvailable === true,
@@ -216,13 +216,14 @@ export async function buildTurnStartParams(
 }
 
 export function buildCodexTemporalAdditionalContext(
-  params: Pick<CodexRunAttemptParams, "config">,
+  params: Pick<CodexRunAttemptParams, "config" | "userTurnTranscriptRecorder">,
   options: { sessionStatusAvailable: boolean },
 ): NonNullable<CodexTurnStartParams["additionalContext"]> {
   return {
     openclaw_temporal_context: {
       kind: "application",
       value: buildTemporalContextText({
+        userMessage: params.userTurnTranscriptRecorder?.message,
         configuredTimezone: params.config?.agents?.defaults?.userTimezone,
         sessionStatusAvailable: options.sessionStatusAvailable,
       }),

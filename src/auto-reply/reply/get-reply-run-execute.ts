@@ -26,6 +26,7 @@ import type { OpenClawConfig } from "../../config/config.js";
 import { conversationIdentityFromMsgContext } from "../../config/sessions/conversation-identity-inbound.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
+import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
   isSessionPersonalBootstrapTurn,
@@ -311,7 +312,14 @@ export async function executePreparedReplyRun(
     sourceTurnId ?? (opts?.internalEventExecution ? sourceMessageId : undefined);
   // Retrying an occurrence changes dispatch identity, not its durable input bytes.
   const transportMessageId = opts?.internalEventExecution ? inputIdempotencyKey : sourceMessageId;
+  const senderTimeZone =
+    !opts?.internalEventExecution &&
+    !ctx.SenderIsBot &&
+    (!inputProvenance || inputProvenance.kind === "external_user")
+      ? resolveReportedTimeZone(ctx.SenderTimeZone)
+      : undefined;
   const transport = {
+    ...(senderTimeZone ? { senderTimeZone } : {}),
     ...(transportChannel ? { channel: transportChannel } : {}),
     ...(conversationRef ? { conversationRef } : {}),
     ...(transportMessageId ? { messageId: transportMessageId } : {}),
