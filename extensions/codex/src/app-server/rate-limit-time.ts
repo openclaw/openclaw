@@ -38,7 +38,7 @@ export function formatRelativeDuration(durationMs: number): string {
       : safeMs < ONE_DAY_MS
         ? ([ONE_HOUR_MS, "hour"] as const)
         : ([ONE_DAY_MS, "day"] as const);
-  const count = Math.ceil(safeMs / unitMs);
+  const count = Math.round(safeMs / unitMs);
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 

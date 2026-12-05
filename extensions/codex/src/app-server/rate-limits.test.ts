@@ -90,6 +90,29 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     expect(message).toMatch(expected);
     expect(message).not.toMatch(rejected);
   });
+
+  it.each([
+    { seconds: 3_605, expected: "Next reset in 1 hour" },
+    { seconds: 86_401, expected: "Next reset in 1 day" },
+  ])("rounds a $seconds second reset wait to the nearest unit", ({ seconds, expected }) => {
+    const message = usageError({
+      rateLimits: { rateLimits: bucket({ primary: window(100, nowSeconds + seconds) }) },
+      nowMs,
+    });
+
+    expect(message).toContain(expected);
+  });
+
+  it("rounds the account-summary reset wait to the nearest unit", () => {
+    const payload = {
+      rateLimits: namedBucket({ primary: window(100, nowSeconds + 86_401) }),
+    };
+
+    expect(summarizeCodexAccountUsage(payload, nowMs)).toMatchObject({
+      blocked: true,
+      blockedResetRelative: "in 1 day",
+    });
+  });
 });
 
 describe("buildCodexAppServerUsageSnapshot", () => {
