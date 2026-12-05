@@ -80,7 +80,8 @@ const enGitHub = {
       codeChanges: "Code changes",
       status: "Status",
       rateLimitedShort: "GitHub is limiting updates. PR info may be outdated.",
-      unavailableShort: "Couldn’t update PR info. It may be outdated.",
+      unavailableShort:
+        "Couldn’t refresh pull request status. Choose Open on GitHub for the latest.",
       openGitHub: "Open on GitHub",
       viewChecks: "View checks",
       copyLink: "Copy PR link",
