@@ -554,6 +554,7 @@ export class SubagentLifecycleController {
     assertCurrent?: () => void;
     stateContext?: OpenClawStateWorkerContext;
     preparedAuthority?: PreparedRequesterCronAuthority | null;
+    beforeClaim?: () => Promise<void>;
   }) => {
     const ownsPreparation = args.preparedAuthority === undefined;
     const preparedAuthority =
