@@ -176,7 +176,7 @@ it("keeps database-opening workers outside update migration attribution", async 
   }
 });
 
-it("keeps the standalone launcher bootstrap within its measured metadata-only boundary", async () => {
+it("keeps the standalone launcher bootstrap free of CLI command tables and runtime code", async () => {
   const selected = configs.find((config) =>
     hasWorkerEntry(config, "node-host-launcher-bootstrap", "src/node-host/launcher-bootstrap.ts"),
   );
@@ -211,15 +211,16 @@ it("keeps the standalone launcher bootstrap within its measured metadata-only bo
     ],
   });
   try {
+    expect(modules).toContain("src/node-host/launcher-bootstrap.ts");
     expect(
       modules.filter(
         (id) =>
           /^src\/(?:agents|gateway|tui|cron)\//u.test(id) ||
+          id === "src/cli/program/core-command-descriptors.ts" ||
+          id === "src/cli/program/subcli-command-metadata.ts" ||
           id === "src/cli/program/subcli-descriptors.ts",
       ),
     ).toEqual([]);
-    expect(modules).toContain("src/cli/program/subcli-command-metadata.ts");
-    // Corrected canonical output measured 60,979 bytes; allow a small metadata margin.
     expect(
       fs.statSync(path.join(root, "node-host-launcher-bootstrap.js")).size,
     ).toBeLessThanOrEqual(64 * 1024);
