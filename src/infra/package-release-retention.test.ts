@@ -127,7 +127,6 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     ] as const) {
       fs.renameSync(releasePrefix(id), hidden);
     }
-    git("worktree", "remove", "--", root("retired"));
     git("worktree", "add", "--quiet", "--force", "--detach", root("interrupted"), "HEAD");
     const replacementAdmin = git(
       "-C",
@@ -141,6 +140,8 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     const partial = path.join(prefix, "releases", ".collecting-partial-deadbeef");
     fs.renameSync(releasePrefix("partial"), partial);
     fs.unlinkSync(path.join(partialAdmin, "commondir"));
+    // Retire after the other adds so this recovery case still names absent administration.
+    git("worktree", "remove", "--", root("retired"));
     const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
     for (const id of ["old", "selected", "locked", "alias", "broken-alias", "forged"]) {
       fs.utimesSync(releasePrefix(id), past, past);
