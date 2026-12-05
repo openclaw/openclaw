@@ -764,7 +764,7 @@ const startupEnglish = {
     placementWorkspaceConflicts: "{placement} · {count} workspace conflicts",
     cloudWorkerDiskWarning: "Cloud session disk space is low",
     cloudWorkerDiskCritical: "Cloud session disk space is critically low",
-    cloudWorkerDescendantConflict: "Cloud worker child: 1 workspace conflict",
+    cloudWorkerDescendantConflict: "1 workspace conflict in a nested session",
     cloudWorkerDescendantConflicts: "Cloud worker children: {count} workspace conflicts",
     sessionColor: "Session color: {color}",
     colors: {
