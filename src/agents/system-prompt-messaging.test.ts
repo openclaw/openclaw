@@ -10,11 +10,12 @@ describe("system prompt messaging routing", () => {
         sourceReplyDeliveryMode: "automatic",
         runtimeInfo: { channel },
       });
-    expect(prompt("webchat", ["message"])).toContain(
-      "Publish a finished local HTML report here with `message(action=send, media=<path>)`",
-    );
-    expect(prompt("webchat", ["read"])).not.toContain("Local HTML reports:");
-    expect(prompt("telegram", ["message"])).not.toContain("Local HTML reports:");
+    const htmlAttachment = /local HTML report[^\n]*`message\(action=send, media=<path>\)`/i;
+    const webchat = prompt("webchat", ["message"]);
+    expect(webchat).toMatch(htmlAttachment);
+    expect(webchat).not.toMatch(/reply [^\n]*not through `message`/);
+    expect(prompt("webchat", ["read"])).not.toMatch(htmlAttachment);
+    expect(prompt("telegram", ["message"])).not.toMatch(htmlAttachment);
   });
 
   it.each(["full", "minimal"] as const)(
