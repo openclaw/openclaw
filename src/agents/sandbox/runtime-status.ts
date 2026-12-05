@@ -10,23 +10,18 @@ import {
   resolveAgentMainSessionKey,
 } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { loadSessionEntryReadOnlyResultInScope } from "../../config/sessions/session-accessor.sqlite-exact-read.js";
 import { resolveSqliteSessionKey } from "../../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
 } from "../../config/sessions/session-actor-storage-binding.js";
 import { assertSessionEntryCohortScope } from "../../config/sessions/session-entry-cohort-scope.js";
-import { captureNativeSessionEntryCurrentRead } from "../../config/sessions/session-entry-current-runtime.js";
 import {
   sessionIsolationProfileId,
   type SessionCreatedActor,
 } from "../../config/sessions/session-entry-provenance.js";
 import { SessionEntryChangedDuringReadError } from "../../config/sessions/session-entry-read-errors.js";
-import {
-  captureSessionEntryReadScope,
-  isNativeSessionEntryRead,
-} from "../../config/sessions/session-entry-read-request.js";
+import { isNativeSessionEntryRead } from "../../config/sessions/session-entry-read-request.js";
 import {
   readSessionEntriesFromStoreInWorker,
   withSessionEntryReadOnlyInWorker,
@@ -393,7 +388,8 @@ export async function resolveSandboxRuntimeStatusesInWorker(
         if (!row?.classification.classificationSessionKey) {
           return () => undefined;
         }
-        // Memory and native rows are read in the consumer: a memory owner among the inputs turns ordering off.
+        // Memory rows are read in the consumer: a memory owner among the inputs turns ordering off.
+        // With an authority, every native-read row (incognito key or path) captures an owner here.
         const memory = captureSessionActorStorageOwner(row.scope, {
           assertCurrent: source.assertCurrent,
           authorize() {},
@@ -401,30 +397,11 @@ export async function resolveSandboxRuntimeStatusesInWorker(
         if (memory) {
           return () => readCapturedSessionActorEntry(memory, row.sessionKey);
         }
-        const { scope } = captureSessionEntryReadScope(row.scope);
-        if (isNativeSessionEntryRead(scope, scope.agentId)) {
-          const native = captureNativeSessionEntryCurrentRead(scope);
-          return () => {
-            native.assertSourceCurrent();
-            const result = loadSessionEntryReadOnlyResultInScope(scope);
-            if (!result.ok) {
-              throw result.error;
-            }
-            native.assertSourceCurrent();
-            return result.value;
-          };
-        }
-        const { agentId, storePath } = row.scope;
+        const { agentId, storePath, env } = row.scope;
         let index = inputs.findIndex((i) => i.agentId === agentId && i.storePath === storePath);
         if (index < 0) {
           index =
-            inputs.push({
-              agentId,
-              storePath,
-              env: scope.env,
-              sessionKeys: [],
-              projection: "exact",
-            }) - 1;
+            inputs.push({ agentId, storePath, env, sessionKeys: [], projection: "exact" }) - 1;
         }
         inputs[index]!.sessionKeys.push(...row.lookupKeys);
         return (reads) => row.select(reads[index]!.result.entries);

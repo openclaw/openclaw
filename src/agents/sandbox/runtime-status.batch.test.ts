@@ -55,6 +55,32 @@ it("applies the run session's own-row grant in the batch read as in the singular
   });
 });
 
+it("classifies native-read rows in the batch read as in the singular read", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = { agents: { defaults: { sandbox: { mode: "all" } } } };
+    setRuntimeConfigSnapshot(cfg);
+    const storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env: state.env });
+    const present = "agent:main:dashboard:incognito-present";
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: present, storePath, env: state.env },
+      { sessionId: "present", updatedAt: 1, incognito: true, sandboxMode: "off" },
+    );
+    const requests = [
+      // Incognito store path with a memory owner.
+      { cfg: { ...cfg, session: { store: storePath } }, agentId: "main", sessionKey: present },
+      // Incognito key whose memory owner was never created.
+      { cfg, agentId: "main", sessionKey: "agent:main:dashboard:incognito-absent" },
+    ];
+    const source = { env: state.env, cwd: state.workspaceDir, assertCurrent() {} };
+    const single = await Promise.all(
+      requests.map((request) => withSandboxRuntimeStatusInWorker(request, source, async (s) => s)),
+    );
+    const batch = await resolveSandboxRuntimeStatusesInWorker(requests, source);
+    expect(single).toMatchObject([{ sandboxed: false }, { sandboxed: true }]);
+    expect(batch).toEqual(single);
+  });
+});
+
 it("reads every durable row after every store is admitted, next to an incognito row", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const config = (store: string): OpenClawConfig => ({
