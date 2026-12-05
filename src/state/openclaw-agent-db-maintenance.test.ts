@@ -36,7 +36,10 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   openOpenClawAgentDatabase as openAgentDb,
 } from "./openclaw-agent-db.js";
-import { seedLegacyAgentFixture } from "./openclaw-agent-db.test-support.js";
+import {
+  seedLegacyAgentFixture,
+  stampAgentSchemaForTest,
+} from "./openclaw-agent-db.test-support.js";
 import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { runExistingOpenClawStateWriteTransaction as writeExistingState } from "./openclaw-state-db-existing-write.js";
 import * as stateReads from "./openclaw-state-db-readonly.js";
@@ -302,7 +305,7 @@ describe("asynchronous agent database maintenance admission", () => {
                 "other-agent",
               );
             } else {
-              db.exec(`PRAGMA user_version=${OPENCLAW_AGENT_SCHEMA_VERSION + 1};`);
+              stampAgentSchemaForTest(db, f.options.agentId, OPENCLAW_AGENT_SCHEMA_VERSION + 1);
             }
           });
         } else if (loss === "abort") {
