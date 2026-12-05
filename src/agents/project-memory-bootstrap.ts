@@ -36,7 +36,7 @@ function isCuratedProjectContextPath(value: unknown): boolean {
 }
 
 export function filterProjectScopedCuratedContextFiles(params: {
-  contextFiles?: EmbeddedContextFile[];
+  contextFiles?: readonly EmbeddedContextFile[];
   activeProjectKeys?: readonly string[];
 }): EmbeddedContextFile[] {
   const active = new Set(
@@ -106,10 +106,14 @@ function buildProjectMemoryBootstrap(params: {
     );
   // An entry the prompt already carries through its injected source file (root MEMORY.md
   // in private sessions) is not repeated; sessions without that file keep the recall.
+  // Compare with the project-filtered text the prompt renders, not foreign-project entries.
   // Both sides must normalize alike: annotations are stripped from recalled excerpts.
   const flatten = (text: string) =>
     stripMemoryAnnotationCarriers(text).replace(/\s+/gu, " ").trim();
-  const injectedText = (params.contextFiles ?? []).map((file) => flatten(file.content));
+  const injectedText = filterProjectScopedCuratedContextFiles({
+    contextFiles: params.contextFiles,
+    activeProjectKeys: params.activeProjectKeys,
+  }).map((file) => flatten(file.content));
   const recalled = candidates.filter(
     (entry) => !injectedText.some((text) => text.includes(flatten(entry.excerpt))),
   );

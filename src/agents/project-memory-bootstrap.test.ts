@@ -315,6 +315,18 @@ describe("project memory bootstrap", () => {
     ).join("\n");
     expect(truncated).toContain("Run the second check. (Source: MEMORY.md#L3)");
     expect(truncated).not.toContain("Use the release helper.");
+    // The prompt renderer drops a foreign-project entry with the same text; recall keeps its copy.
+    const foreign = (
+      await bootstrap({
+        contextFiles: [
+          {
+            path: "/w/MEMORY.md",
+            content: `- Run the second check. <!-- project: github.com/example/other -->`,
+          },
+        ],
+      })
+    ).join("\n");
+    expect(foreign).toContain("Run the second check. (Source: MEMORY.md#L3)");
     // Subagent, cron, group and channel sessions omit root memory and keep the recall.
     const shared = (
       await bootstrap({ contextFiles: [{ path: "/w/AGENTS.md", content: "Agents" }] })
