@@ -288,7 +288,9 @@ checkpoint only for that child, parent attempt, candidate, and package. It still
 verifies the original qualified artifact and checks registry integrity and
 selectors if that version is already public. Otherwise the plugin stays
 unpublished and needs separate, selected-package recovery using the original
-qualified bytes after the npm trusted-publisher binding is repaired. This is
+qualified bytes after the npm trusted-publisher binding is repaired. The
+`report_auth_deferred_plugin_npm` job then fails, so the publish run finishes
+red while the plugin is missing; it gates nothing else. This is
 separate from the explicit beta deferrals above and never applies to extended-stable.
 
 Core starts once every other plugin publish was accepted and at least 90% of

@@ -628,6 +628,7 @@ it("consumes the original qualified package in another run without a source inst
     requirePublished: boolean,
     corePluginDeferrals: (typeof deferral)[] = [],
     childPublication?: Awaited<ReturnType<typeof createNpmPublicationReadbackFixture>>["options"],
+    authDeferred?: string[],
   ) =>
     selectUnpublishedPreparedNpmPackages({
       ...consumeParams,
@@ -636,6 +637,7 @@ it("consumes the original qualified package in another run without a source inst
       packages: [consumeParams.package],
       requirePublished,
       corePluginDeferrals,
+      authDeferred,
       childPublication: childPublication && { ...childPublication, npmDistTag: "beta" },
       fetchImpl: async (url: string) => {
         if (childPublication && /\/artifacts\/(43|44)(?:\/zip)?$/u.test(url)) {
@@ -672,9 +674,14 @@ it("consumes the original qualified package in another run without a source inst
     `Plugin npm child completed; final roster readback: 0/1 readable, core start needs 1; ` +
       `pending @openclaw/demo@${version}. Retry readback, not publication.`,
   );
-  expect(await verify(true, [deferral])).toEqual([]);
+  const operatorDeferred: string[] = [];
+  expect(await verify(true, [deferral], undefined, operatorDeferred)).toEqual([]);
+  // Operator-approved deferrals are recorded in the receipt; only child checkpoints report red.
+  expect(operatorDeferred).toEqual([]);
   const child = await createNpmPublicationReadbackFixture(join(root, "child"), "deferred-auth");
-  expect(await verify(true, [], child.options)).toEqual([]);
+  const authDeferred: string[] = [];
+  expect(await verify(true, [], child.options, authDeferred)).toEqual([]);
+  expect(authDeferred).toEqual([entry.packageName]);
   const childWithoutCheckpoint = await createNpmPublicationReadbackFixture(
     join(root, "no-checkpoint"),
   );
