@@ -555,6 +555,7 @@ describe("model chat and native model ownership", () => {
         auth: "native",
         ...(identity === "materialized" ? { modelRef: nativeModelRef } : {}),
       }));
+      const runAttempt = vi.spyOn(fixture.harness, "runAttempt");
       await fixture.withRuntime(
         {
           provider: "anthropic",
@@ -582,7 +583,7 @@ describe("model chat and native model ownership", () => {
         },
       );
       expect(fixture.generation.resolveDynamicModel).not.toHaveBeenCalled();
-      expect(fixture.harness.runAttempt).not.toHaveBeenCalled();
+      expect(runAttempt).not.toHaveBeenCalled();
     },
   );
 
@@ -605,6 +606,7 @@ describe("model chat and native model ownership", () => {
         auth: "host",
         modelRef: { provider: "openai", model: "gpt-5.4" },
       }));
+      const runAttempt = vi.spyOn(fixture.harness, "runAttempt");
       await fixture.state.writeAuthProfiles({
         version: 1,
         profiles: { "openai:fixture": { type: "api_key", provider: "openai", key: "fixture-key" } },
@@ -646,7 +648,7 @@ describe("model chat and native model ownership", () => {
         expect(use).not.toHaveBeenCalled();
       }
       expect(fixture.generation.resolveDynamicModel).not.toHaveBeenCalled();
-      expect(fixture.harness.runAttempt).not.toHaveBeenCalled();
+      expect(runAttempt).not.toHaveBeenCalled();
     },
   );
 
