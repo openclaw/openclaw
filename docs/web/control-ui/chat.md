@@ -643,7 +643,7 @@ model configuration, provider credentials, and session access rules still apply.
 Select **+** beside the chat composer to open attachments and session capabilities in one menu. Available attachment choices appear first, above the session capability controls:
 
 - **Skills** enables or disables individual skills for this session.
-- **Plugins** enables or disables configured MCP servers for this session.
+- **Plugins** enables or disables configured MCP servers for this session. For a server marked **Needs attention**, select its name, then **Show details** to read the error.
 - **Web search** enables or disables managed web search plus native OpenAI and Codex search for this session.
 - **Plugins → Manage plugins** opens the Plugins page.
 
