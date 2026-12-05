@@ -175,7 +175,7 @@ describe("ChatPullRequests", () => {
       );
       expect(history?.closest("article")).toBeNull();
       expect(history?.querySelector("summary")?.textContent?.trim()).toBe(
-        "Couldn’t publish. Try again.",
+        "Review failed publication",
       );
       expect(history?.open).toBe(false);
       expect(history?.textContent).toContain("Check repository read access before retrying");
