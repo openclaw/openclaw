@@ -449,8 +449,9 @@ export async function appendNavigatedPageState(params: {
       ],
     };
   }
-  return {
+  // The action result and the snapshot are both browser frames; the snapshot carries the warning.
+  return markExternalContentFramed({
     content: [...params.result.content, ...snapshot.content],
     details: { ...asRecord(params.result.details), pageState: snapshot.details },
-  };
+  });
 }
