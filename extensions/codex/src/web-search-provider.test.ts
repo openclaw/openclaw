@@ -12,6 +12,7 @@ import {
 import type { CodexAppServerStartOptions } from "./app-server/config.js";
 import { isJsonObject, type JsonValue } from "./app-server/protocol.js";
 import * as shared from "./app-server/shared-client.js";
+import { useCodexInvocationScope } from "./config-reader.test-support.js";
 import { createCodexWebSearchProvider } from "./web-search-provider.js";
 // Loads the provider's lazy runtime at collection, outside the first test's deadline.
 import "./web-search-provider.runtime.js";
@@ -134,6 +135,29 @@ function searchFixture(options?: Parameters<typeof createFakeClient>[0], pluginC
 }
 
 describe("codex web search provider", () => {
+  useCodexInvocationScope();
+
+  it("does not restore a stale search context when the live reader loses its entry", async () => {
+    const { client } = createFakeClient();
+    vi.spyOn(shared, "createIsolatedCodexAppServerClient").mockResolvedValue(client);
+    const provider = createCodexWebSearchProvider({ resolvePluginConfig: () => undefined });
+    const tool = provider.createTool({
+      config: {
+        ...config,
+        plugins: {
+          entries: {
+            codex: {
+              config: {
+                appServer: { transport: "websocket", url: "ws://127.0.0.1:4501" },
+              },
+            },
+          },
+        },
+      },
+      searchConfig: config.tools?.web?.search,
+    });
+    await expect(tool?.execute({ query })).resolves.toMatchObject({ kind: "answer" });
+  });
   it("uses the selected model and exact profile instead of the native default", async () => {
     const { client, requests } = createFakeClient({
       models: [baseModel("gpt-5.5"), baseModel("gpt-5.4")],

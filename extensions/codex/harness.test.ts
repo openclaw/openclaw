@@ -290,6 +290,21 @@ describe("Codex agent harness supports()", () => {
     );
   });
 
+  it("does not restore older settings when a registered reader loses its entry", () => {
+    const stale = { appServer: { enableUltrafast: false } };
+    const registered = makeHarness({ pluginConfig: stale, resolvePluginConfig: () => stale });
+    const serviceTiers = ["priority", "ultrafast"];
+    expect(
+      registered.filterModelServiceTiers?.({
+        config: { plugins: { deny: ["codex"] } },
+        agentId: "main",
+        provider: "openai",
+        modelId: "synthetic-tier-model",
+        serviceTiers,
+      }),
+    ).toEqual(serviceTiers);
+  });
+
   it("lets explicitly selected Codex discover a new model with harness-owned auth", () => {
     expect(
       supports({

@@ -327,7 +327,6 @@ export default definePluginEntry({
     api.registerNodeInvokePolicy(createCodexNodeExecServerInvokePolicy());
     api.registerCommand(
       createCodexCommand({
-        pluginConfig: api.pluginConfig,
         resolvePluginConfig: resolveCurrentPluginConfig,
         deps: {
           bindingStore,
