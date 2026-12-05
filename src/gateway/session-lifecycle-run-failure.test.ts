@@ -14,11 +14,13 @@ import {
   buildRunEntryTerminal,
   resolveRunEntryTerminalOutcome,
 } from "../agents/embedded-agent-runner/run-entry-terminal.js";
+import { buildEmbeddedRunBlockedResult } from "../agents/embedded-agent-runner/run/blocked-run-result.js";
 import { resolveEmbeddedRunTerminal } from "../agents/embedded-agent-runner/run/terminal-resolution.js";
 import { makeTerminalInput } from "../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
 import type { EmbeddedAgentRunResult } from "../agents/embedded-agent-runner/types.js";
 import { FailoverError } from "../agents/failover-error.js";
 import { renderAssistantRequestFailureCopy } from "../agents/failover/assistant-request-failure-copy.js";
+import { runBeforeAgentRunGate } from "../agents/harness/before-agent-run.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { buildEmbeddedRunnerAssistant } from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import {
@@ -72,6 +74,7 @@ import {
   target,
 } from "./session-lifecycle-run-failure.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import { projectSessionMessagePayload } from "./session-transcript-message.js";
 import { readSessionMessagesAsync } from "./session-transcript-readers.js";
 import { claimRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
@@ -353,6 +356,92 @@ describe("durable pre-reply run failure", () => {
       });
     });
   });
+
+  it.each(["embedded", "command-rpc"] as const)(
+    "keeps a plugin's refusal sentence in the receipt other clients read through %s",
+    async (route) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed();
+        const internalReason = "synthetic-plugin-internal-reason";
+        const block = await runBeforeAgentRunGate(
+          {
+            hasHooks: () => true,
+            runBeforeAgentRun: async () => ({
+              pluginId: "access-rules",
+              decision: {
+                outcome: "block",
+                reason: internalReason,
+                message: "The request that started this task no longer has access. Ask again.",
+              },
+            }),
+          },
+          { prompt: "Report the task result.", messages: [] },
+          {},
+        );
+        assert(block);
+        const sentence = block.message;
+        expect(sentence).toBe(
+          "Your message could not be sent: The request that started this task no longer has access. Ask again. (blocked by access-rules)",
+        );
+        const result = buildEmbeddedRunBlockedResult({
+          text: sentence,
+          errorKind: "hook_block",
+          errorMessage: sentence,
+          durationMs: 1,
+          agentMeta: { sessionId: target.sessionId, provider: "test-provider", model: "test" },
+          replayInvalid: false,
+        });
+        const { h, deliver, persisted } = terminalHarness(runId);
+        if (route === "command-rpc") {
+          emitCommandResult(result, runId, deliver);
+        } else {
+          createAgentLifecycleTerminalBackstop({
+            runId,
+            sessionKey: target.sessionKey,
+            startedAt: 1_000,
+            getLifecycleGeneration: getAgentEventLifecycleGeneration,
+            resolveTerminationFields: () => ({}),
+            onTerminalEvent: deliver,
+          }).emit(
+            "error",
+            new Error(result.meta.error?.message),
+            resolveAgentLifecycleTerminalMetadata(result.meta),
+          );
+        }
+        await persisted();
+
+        // The run's own caller already sees the sentence on its live error frame.
+        expect(h.chat().map(([, payload]) => payload)).toEqual([
+          expect.objectContaining({ runId, state: "error", errorMessage: sentence }),
+        ]);
+        expect(await reports()).toMatchObject([
+          { content: sentence, display: true, details: { runId, error: sentence } },
+        ]);
+        // chat.history and the session.message frame drop report details, so the
+        // sentence must be the receipt's visible content.
+        const messages = await readSessionMessagesAsync(target, {
+          mode: "full",
+          reason: "plugin refusal notice",
+        });
+        const history = projectChatDisplayMessages(messages);
+        expect(history.at(-1)).toMatchObject({
+          content: sentence,
+          openclawRunError: { runId, summary: sentence },
+        });
+        expect(history.at(-1)).not.toHaveProperty("details");
+        const frame = projectSessionMessagePayload({
+          sessionKey: target.sessionKey,
+          message: messages.at(-1),
+        }).payload;
+        expect(frame?.message).toMatchObject({
+          content: sentence,
+          openclawRunError: { runId, summary: sentence },
+        });
+        expect(JSON.stringify([history, frame])).not.toContain(internalReason);
+      });
+    },
+  );
 
   it.each(["timeout", "rpc", "auth-revoked", undefined])(
     "preserves the active turn when a queued follow-up ends with %s",
