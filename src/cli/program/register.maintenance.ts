@@ -11,6 +11,7 @@ import { exitCliAfterOutput, requestOneShotSettledExitWatchdog } from "../one-sh
 import { hasCliProcessScope } from "../runtime-cleanup-scope.js";
 import { installCliDoctorSignalExitHandlers } from "../signal-exit-barrier.js";
 import type { ProgramContext } from "./context.js";
+import { DASHBOARD_COMMAND_DESCRIPTION } from "./core-command-descriptors.js";
 import { collectOption } from "./helpers.js";
 import { setCommandJsonMode } from "./json-mode.js";
 
@@ -368,7 +369,7 @@ export function registerMaintenanceCommands(
 
   program
     .command("dashboard")
-    .description("Open the Control UI with your current token")
+    .description(DASHBOARD_COMMAND_DESCRIPTION)
     .addHelpText("after", () => formatDocsHelp("/cli/dashboard"))
     .option("--no-open", "Print URL but do not launch a browser")
     .option("--json", "Output dashboard connection details as JSON", false)
