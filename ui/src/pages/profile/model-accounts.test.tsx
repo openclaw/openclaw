@@ -580,23 +580,33 @@ it("polls one authorization at a time and uses its recorded outcome", async () =
   expect(polls).toBe(2);
 });
 
-it.each(["failed", "deadline"] as const)(
-  "stops polling on %s without inventing expiry",
-  async (outcome) => {
-    const deadline = outcome === "deadline";
-    const h = await mount(
-      async () => (deadline ? { status: "pending" } : { status: "failed", reason: "identity" }),
-      { expiresInMs: deadline ? 2_500 : 60_000 },
-    );
-    await h.start();
-    await advance(deadline ? 5_000 : 2_000);
-    expect(h.text()).toContain(copy(deadline ? "statusTimedOut" : "connectErrors.identity"));
-    expect(h.query(ui.flow) === null).toBe(!deadline);
-    expect(h.button(deadline ? auth("connect-cancel") : auth("add-account")).disabled).toBe(false);
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(h.calls("users.authConnect.status")).toHaveLength(deadline ? 3 : 2);
+it.each([
+  {
+    outcome: "exchange",
+    alert: "OpenClaw couldn’t finish the provider sign-in. Use Add account to start a new attempt.",
   },
-);
+  {
+    outcome: "identity",
+    alert:
+      "OpenClaw couldn’t verify the account for this provider. Use Add account to start a new sign-in.",
+  },
+  { outcome: "deadline", alert: null },
+] as const)("stops polling on $outcome without inventing expiry", async ({ outcome, alert }) => {
+  const deadline = outcome === "deadline";
+  const h = await mount(
+    async () =>
+      outcome === "deadline" ? { status: "pending" } : { status: "failed", reason: outcome },
+    { expiresInMs: deadline ? 2_500 : 60_000 },
+  );
+  await h.start();
+  await advance(deadline ? 5_000 : 2_000);
+  expect(h.query(ui.alert)?.textContent).toBe(alert ?? copy("statusTimedOut"));
+  expect(h.query(ui.notice)).toBeNull();
+  expect(h.query(ui.flow) === null).toBe(!deadline);
+  expect(h.button(deadline ? auth("connect-cancel") : auth("add-account")).disabled).toBe(false);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(h.calls("users.authConnect.status")).toHaveLength(deadline ? 3 : 2);
+});
 
 it("offers a new account chooser when the Gateway reports the attempt unavailable", async () => {
   const h = await mount(async () => ({ status: "expired" }));
