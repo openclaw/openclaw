@@ -11,13 +11,17 @@ const hmacRef = `hmac-sha256:v1:${"a".repeat(32)}:${"b".repeat(64)}`;
 const missingEvidence = ["identity.context"];
 const presentResult = inspectionFixture("run-1", "execution-1");
 
-const unavailableResult = (reasonCode: string): RunInspectorResult => ({
-  schemaVersion: 1,
-  run: { runId: "run-1", status: "known" },
-  identity: { state: "unsupported", reasonCode, missingEvidence, remediation: [] },
-  decisionDisplays: [],
-  coverage: { state: "unsupported", missingEvidence },
-});
+const unavailableResult = (
+  reasonCode: string,
+  remediation: { code: string; text: string }[] = [],
+) =>
+  ({
+    schemaVersion: 1,
+    run: { runId: "run-1", status: "known" },
+    identity: { state: "unsupported", reasonCode, missingEvidence, remediation },
+    decisionDisplays: [],
+    coverage: { state: "unsupported", missingEvidence },
+  }) satisfies RunInspectorResult;
 
 const ready = (result: RunInspectorResult): RunInspectorState => ({
   status: "ready",
@@ -82,4 +86,34 @@ it("renders unsupported identity evidence without inferring expiry", () => {
   expect(
     renderState(ready(unavailableResult("identity_context_unavailable"))).textContent,
   ).toContain("Identity evidence unsupported");
+});
+
+it.each([
+  ["run_not_found", { runId: "run-1", status: "unknown" }],
+  ["execution_not_found", { executionId: "execution-1", status: "unknown" }],
+] as const)("does not infer that a run never happened from %s", (reasonCode, run) => {
+  const result: RunInspectorResult = {
+    ...unavailableResult(reasonCode),
+    run,
+    identity: { state: "unknown", reasonCode, missingEvidence, remediation: [] },
+    coverage: { state: "unknown", missingEvidence },
+  };
+
+  const notice = renderState(ready(result)).querySelector(".run-inspector__result-state");
+  expect(notice?.querySelector("h3")?.textContent).toBe("No matching record found");
+  expect(notice?.querySelector("p")?.textContent).toBe(
+    "The Gateway couldn’t find a saved record for this run or execution. That doesn’t mean it didn’t happen.",
+  );
+});
+
+it("describes 30-day expiry as a limit on identity evidence, not the run", () => {
+  const result = unavailableResult("identity_context_unavailable", [
+    { code: "run_again_after_expiry", text: "Fixture next step" },
+  ]);
+
+  const notice = renderState(ready(result)).querySelector(".run-inspector__result-state");
+  expect(notice?.querySelector("h3")?.textContent).toBe("Identity evidence expired");
+  expect(notice?.querySelector("p")?.textContent).toBe(
+    "The Gateway found the run, but its identity evidence is past the 30-day retention limit.",
+  );
 });

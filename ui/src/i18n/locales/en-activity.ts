@@ -180,14 +180,14 @@ const enActivity = {
       diagnosticReason: "Diagnostic reason:",
       diagnostic: {
         notFound: {
-          title: "Run not found",
+          title: "No matching record found",
           description:
-            "No retained run or identity record matched this reference. Missing best-effort evidence does not prove that the run never occurred.",
+            "The Gateway couldn’t find a saved record for this run or execution. That doesn’t mean it didn’t happen.",
         },
         expired: {
           title: "Identity evidence expired",
           description:
-            "The Gateway found the run, but its identity context is outside the 30-day retention window.",
+            "The Gateway found the run, but its identity evidence is past the 30-day retention limit.",
         },
         corrupt: {
           title: "Identity evidence is corrupt",
