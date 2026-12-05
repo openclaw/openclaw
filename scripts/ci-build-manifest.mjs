@@ -1559,12 +1559,13 @@ const nodeTestShards = targetNodeTestShards
       // Isolate them before projection so each row gets its own setup and serial budget.
       // Preserve the Bun row and every group's selection, environment, and timing key.
       const otherRuntimes = runtimes.filter((runtime) => runtime !== "node");
-      return [
-        ...[
-          { suffix: "", groups: tail },
-          { suffix: "-gateway", groups: [gateway] },
-          { suffix: "-storage", groups: [storage] },
-        ].map(({ suffix, groups }) => ({
+      const rows = [];
+      for (const { suffix, groups } of [
+        { suffix: "", groups: tail },
+        { suffix: "-gateway", groups: [gateway] },
+        { suffix: "-storage", groups: [storage] },
+      ]) {
+        rows.push({
           shard: {
             ...shard,
             checkName: shard.checkName + suffix,
@@ -1574,9 +1575,12 @@ const nodeTestShards = targetNodeTestShards
             predictedTestSeconds: undefined,
           },
           runtimes: ["node"],
-        })),
-        ...(otherRuntimes.length > 0 ? [{ shard, runtimes: otherRuntimes }] : []),
-      ];
+        });
+      }
+      if (otherRuntimes.length > 0) {
+        rows.push({ shard, runtimes: otherRuntimes });
+      }
+      return rows;
     }
     return [{ shard, runtimes }];
   })

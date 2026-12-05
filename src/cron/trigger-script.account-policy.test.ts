@@ -168,7 +168,11 @@ it.each(["trigger", "payload"] as const)(
       } finally {
         configSnapshot.clearRuntimeConfigSnapshot();
         plugins.restoreActivePluginRegistrySnapshot(registrySnapshot);
-        await host.close().finally(() => scheduler.stop());
+        try {
+          await host.close();
+        } finally {
+          await scheduler.stop();
+        }
       }
     });
   },
