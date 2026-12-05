@@ -45,9 +45,13 @@ function run(options: {
   previousSummary?: string;
   messages?: CheckpointMessage[];
   tools?: string[];
+  summaryTokenBudget?: number;
 }) {
   return runCheckpointCompaction({
-    preparation,
+    preparation:
+      options.summaryTokenBudget === undefined
+        ? preparation
+        : { ...preparation, summaryTokenBudget: options.summaryTokenBudget },
     source: { messages: options.messages ?? region, previousSummary: options.previousSummary },
     toolNames: new Set(options.tools ?? []),
     ...(options.warm ? { warm: options.warm } : {}),
@@ -183,6 +187,26 @@ describe("checkpoint compaction", () => {
     expect(summary.length).toBeLessThan(80_000);
   });
 
+  it("quotes only what the compacted request has room for", async () => {
+    // Three ~1k-token messages under a 2.5k summary budget: the checkpoint and two quotes fit.
+    const asks = [1, 2, 3].map((ref) => `Ask ${ref}: `.padEnd(4_000, "y"));
+    const { summary } = await run({
+      warm: async () =>
+        reply(checkpointText({ "Pending asks": "- first [m:1]\n- second [m:2]\n- third [m:3]" })),
+      messages: asks.map((text, index) => ({
+        ref: index + 1,
+        origin: "User",
+        text,
+        entryId: `e${index + 1}`,
+      })),
+      summaryTokenBudget: 2_500,
+    });
+
+    expect(summary).toContain(`  > [m:2 User] ${asks[1]}\n`);
+    expect(summary).toContain(`  > [m:3 User] ${asks[2]!.slice(0, 300)}…\n`);
+    expect(summary).not.toContain(asks[2]!.slice(0, 301));
+  });
+
   it("asks to update the previous checkpoint in place and keeps its references citable", async () => {
     const previous = checkpointText({ Constraints: "- no prod [m:1]" });
     const first = await run({ warm: async () => reply(previous) });
@@ -201,6 +225,26 @@ describe("checkpoint compaction", () => {
     expect(instruction).toContain("[m:1 User] Deploy to staging-eu-2 only. Never touch prod.");
     expect(instruction).toContain("[m:8 User] Ship it.");
     expect(instruction).not.toContain("older layout");
+  });
+
+  it("keeps earlier citations when a reopened bounded view restarts branch positions", async () => {
+    const previous = checkpointText({ Constraints: "- no prod [m:1]" });
+    const first = await run({ warm: async () => reply(previous) });
+    const warm = vi.fn<CheckpointRequest>(async () => reply(previous));
+
+    // The reopened view starts at the checkpoint, so the new message sits at position 1 again.
+    const { summary } = await run({
+      warm,
+      previousSummary: first.summary,
+      messages: [{ ref: 1, origin: "User", text: "Ship it." }],
+    });
+
+    const instruction = warm.mock.calls[0]![0];
+    expect(instruction).toContain("[m:1 User] Deploy to staging-eu-2 only. Never touch prod.");
+    // The previous entry cited up to m:5, so the new message moves past it.
+    expect(instruction).toContain("[m:6 User] Ship it.");
+    expect(summary).toContain("- no prod [m:1]\n  > [m:1 User] Deploy to staging-eu-2 only.\n");
+    expect(summary).toContain("[m:6 User] Ship it.");
   });
 
   it("asks to rewrite a legacy summary once into the fixed layout", async () => {
