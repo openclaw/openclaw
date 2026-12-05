@@ -647,3 +647,47 @@ describe("cron store", () => {
     );
   });
 });
+
+describe("cron declaration key persistence", () => {
+  it("preserves a stored declarationKey when a rewrite omits it", async () => {
+    const { storePath } = await makeStorePath();
+    const keyed = makeStore("job-declkey", true);
+    const job = expectDefined(keyed.jobs[0], "keyed.jobs[0] test invariant");
+    job.declarationKey = "social:nadya:instagram:publisher:v1";
+    await saveCronStore(storePath, keyed);
+
+    const { declarationKey: _dropped, ...withoutKey } = job;
+    await saveCronStore(storePath, { version: 1, jobs: [withoutKey] });
+
+    const loaded = await loadCronStore(storePath);
+    expect(loaded.jobs[0]?.declarationKey).toBe("social:nadya:instagram:publisher:v1");
+    const row = openOpenClawStateDatabase()
+      .db.prepare("SELECT declaration_key, job_json FROM cron_jobs WHERE job_id = ?")
+      .get(job.id) as { declaration_key: string | null; job_json: string };
+    expect(row.declaration_key).toBe("social:nadya:instagram:publisher:v1");
+    expect(JSON.parse(row.job_json).declarationKey).toBe("social:nadya:instagram:publisher:v1");
+  });
+
+  it("clears a stored declarationKey only when clearDeclarationKey is set", async () => {
+    const { storePath } = await makeStorePath();
+    const keyed = makeStore("job-declkey-clear", true);
+    const job = expectDefined(keyed.jobs[0], "keyed.jobs[0] test invariant");
+    job.declarationKey = "social:nadya:instagram:verifier:v1";
+    await saveCronStore(storePath, keyed);
+
+    const { declarationKey: _dropped, ...withoutKey } = job;
+    await saveCronStore(storePath, {
+      version: 1,
+      jobs: [{ ...withoutKey, clearDeclarationKey: true }],
+    });
+
+    const loaded = await loadCronStore(storePath);
+    expect(loaded.jobs[0]?.declarationKey).toBeUndefined();
+    const row = openOpenClawStateDatabase()
+      .db.prepare("SELECT declaration_key, job_json FROM cron_jobs WHERE job_id = ?")
+      .get(job.id) as { declaration_key: string | null; job_json: string };
+    expect(row.declaration_key).toBeNull();
+    expect(JSON.parse(row.job_json).declarationKey).toBeUndefined();
+    expect(JSON.parse(row.job_json).clearDeclarationKey).toBeUndefined();
+  });
+});
