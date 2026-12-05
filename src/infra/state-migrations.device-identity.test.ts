@@ -5,8 +5,9 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { Compilable, Kysely } from "kysely";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { hasLegacyStateSources } from "../state/state-upgrade-databases.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import {
   readClientCredentialReceipt,
@@ -22,8 +23,16 @@ import {
 import { readStoredDeviceIdentity } from "./device-identity-store.js";
 import { deriveDeviceIdFromPublicKey } from "./device-identity.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
+import * as nodeSqlite from "./node-sqlite.js";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "./node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
+import { hasLegacyDeviceIdentityPath } from "./state-migrations.device-identity-repair.js";
+
+// Pass-through: counts credential-store opens so the boot read's cost stays observable.
+vi.mock("./node-sqlite.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./node-sqlite.js")>();
+  return { ...actual, openNodeSqliteDatabase: vi.fn(actual.openNodeSqliteDatabase) };
+});
 import {
   detectLegacyDeviceIdentity,
   migrateLegacyDeviceIdentity,
@@ -476,6 +485,189 @@ describe("legacy device identity Doctor migration", () => {
     expect(identityRow()).toBeUndefined();
     expect(receipt()).toBeUndefined();
   });
+  const CONSUMED_NOTICE =
+    "Retained legacy identity JSON is already consumed; local credentials remain authoritative.";
+
+  function snapshotFiles(dir: string): Record<string, string> {
+    if (!fs.existsSync(dir)) {
+      return {};
+    }
+    return Object.fromEntries(
+      fs.readdirSync(dir).map((name) => {
+        const stat = fs.statSync(path.join(dir, name));
+        return [name, `${stat.size}:${stat.mtimeMs}:${stat.ino}`];
+      }),
+    );
+  }
+
+  /** Coarse boot gate (`hasLegacyStateSources`) asks this predicate on an unauthorized detection. */
+  function bootGateSeesWork(): boolean {
+    return detect(false).sources.some(hasLegacyDeviceIdentityPath);
+  }
+
+  it.each([
+    ["primary", "device.json"],
+    ["node", "node-device.json"],
+    ["shareExtension", "share-device.json"],
+  ] as const)(
+    "treats retained %s JSON whose import is recorded as settled, not pending",
+    async (identityKey, filename) => {
+      const sourcePath = await writeLegacy({ filename });
+      const bytes = await fsp.readFile(sourcePath);
+      expect(detect().hasLegacy).toBe(true);
+      expect(bootGateSeesWork()).toBe(true);
+      expect((await migrate()).warnings).toEqual([]);
+      expect(receipt(identityKey)?.sha256).toMatch(/^[a-f0-9]{64}$/);
+      const before = {
+        client: snapshotFiles(path.dirname(resolveClientCredentialStorePath(env))),
+        state: snapshotFiles(path.join(stateDir, "state")),
+      };
+
+      expect(detect().hasLegacy).toBe(false);
+      expect(bootGateSeesWork()).toBe(false);
+      // Detection opens nothing for writing and leaves no journal or sidecar behind.
+      expect({
+        client: snapshotFiles(path.dirname(resolveClientCredentialStorePath(env))),
+        state: snapshotFiles(path.join(stateDir, "state")),
+      }).toEqual(before);
+      // Explicit Doctor still reports the retained file and does not reimport it.
+      expect(await migrate()).toEqual({ changes: [], warnings: [], notices: [CONSUMED_NOTICE] });
+      await expect(fsp.readFile(sourcePath)).resolves.toEqual(bytes);
+    },
+  );
+
+  it("settles every retained identity with one credential-store open per detection", async () => {
+    for (const filename of ["device.json", "node-device.json", "share-device.json"]) {
+      await writeLegacy({ filename });
+    }
+    expect((await migrate()).warnings).toEqual([]);
+    const opened = vi.mocked(nodeSqlite.openNodeSqliteDatabase);
+    opened.mockClear();
+    expect(bootGateSeesWork()).toBe(false);
+    const storePath = resolveClientCredentialStorePath(env);
+    const credentialOpens = opened.mock.calls.filter(([target]) =>
+      String(target).includes(storePath),
+    );
+    expect(credentialOpens).toHaveLength(1);
+  });
+
+  it.each([
+    ["Doctor claim", ".doctor-importing"],
+    ["native claim", ".native-importing"],
+  ])("keeps a recorded import pending while a %s file remains", async (_name, suffix) => {
+    const sourcePath = await writeLegacy();
+    expect((await migrate()).warnings).toEqual([]);
+    await fsp.copyFile(sourcePath, `${sourcePath}${suffix}`);
+    expect(detect().hasLegacy).toBe(true);
+    expect(bootGateSeesWork()).toBe(true);
+  });
+
+  it("keeps retained JSON pending when the credential store cannot be read", async () => {
+    const sourcePath = await writeLegacy();
+    expect((await migrate()).warnings).toEqual([]);
+    await fsp.writeFile(resolveClientCredentialStorePath(env), "not a database");
+    expect(() => detect()).not.toThrow();
+    expect(detect()).toMatchObject({ hasLegacy: true, hasInvalidCanonical: false });
+    expect(bootGateSeesWork()).toBe(true);
+    expect(fs.existsSync(sourcePath)).toBe(true);
+  });
+
+  it("keeps retained JSON pending, without recovering it, while the credential store has a rollback journal", async () => {
+    const sourcePath = await writeLegacy();
+    expect((await migrate()).warnings).toEqual([]);
+    const journalPath = `${resolveClientCredentialStorePath(env)}-journal`;
+    await fsp.writeFile(journalPath, "");
+    const before = snapshotFiles(path.dirname(journalPath));
+    expect(detect().hasLegacy).toBe(true);
+    expect(bootGateSeesWork()).toBe(true);
+    expect(snapshotFiles(path.dirname(journalPath))).toEqual(before);
+    expect(fs.existsSync(sourcePath)).toBe(true);
+  });
+
+  it("keeps a recorded node JSON pending while another canonical identity row is invalid", async () => {
+    await writeLegacy({ filename: "node-device.json" });
+    expect((await migrate()).warnings).toEqual([]);
+    expect(bootGateSeesWork()).toBe(false);
+    seedInvalidCanonical();
+    // On main the retained file made boot take the pass, whose full detection repairs the row.
+    expect(bootGateSeesWork()).toBe(true);
+    expect(detect()).toMatchObject({ hasLegacy: true, hasInvalidCanonical: true });
+  });
+
+  it("never settles a source the importer would still act on", async () => {
+    // Each state: detection's answer, then the importer forced to run on the same state.
+    const cases: Array<[string, () => Promise<void>]> = [
+      ["unrecorded JSON", async () => void (await writeLegacy())],
+      [
+        "recorded JSON",
+        async () => {
+          await writeLegacy();
+          await migrate();
+        },
+      ],
+      [
+        "recorded JSON with an invalid canonical row",
+        async () => {
+          await writeLegacy();
+          await migrate();
+          updateCanonical({ public_key_pem: "invalid-public-key" });
+        },
+      ],
+      [
+        "recorded JSON with a canonical row matching other keys",
+        async () => {
+          await writeLegacy();
+          seedCanonical(anotherIdentity());
+        },
+      ],
+    ];
+    for (const [name, arrange] of cases) {
+      stateDir = tempDirs.make("openclaw-device-identity-parity-");
+      env = { ...process.env, HOME: stateDir, OPENCLAW_STATE_DIR: stateDir };
+      await arrange();
+      const settled = !detect().hasLegacy && !bootGateSeesWork();
+      const forced = detect();
+      forced.hasLegacy = true;
+      for (const source of forced.sources) {
+        if (source.identityKey === "primary") {
+          source.consumed = false;
+          source.hasLegacy = true;
+        }
+      }
+      const before = identityRow();
+      const result = await migrate({ detected: forced });
+      const importerNoOp =
+        result.changes.length === 0 &&
+        result.warnings.length === 0 &&
+        (result.notices ?? []).includes(CONSUMED_NOTICE) &&
+        JSON.stringify(identityRow()) === JSON.stringify(before);
+      expect({ name, settled: settled && !importerNoOp }).toEqual({ name, settled: false });
+      if (name === "recorded JSON") {
+        expect({ name, settled, importerNoOp }).toEqual({
+          name,
+          settled: true,
+          importerNoOp: true,
+        });
+      }
+    }
+  });
+
+  // Known gap, owned by the boot scan (openclaw/openclaw#204775 comment 7260554711): once the
+  // consumed JSON no longer short-circuits `hasLegacyStateSources`, its legacy `agent/` scan runs
+  // and throws on an orphan WAL in a scoped state directory. This pins today's behavior.
+  it("lets the boot scan reach an orphan legacy agent WAL once the JSON is settled", async () => {
+    await writeLegacy();
+    expect((await migrate()).warnings).toEqual([]);
+    const agentDir = path.join(stateDir, "agent");
+    await fsp.mkdir(agentDir, { recursive: true });
+    await fsp.writeFile(path.join(agentDir, "openclaw-agent.sqlite-wal"), "");
+    await expect(hasLegacyStateSources(stateDir, {}, env, [])).rejects.toThrow(
+      "main database is missing",
+    );
+    await fsp.rm(path.join(agentDir, "openclaw-agent.sqlite-wal"));
+    await expect(hasLegacyStateSources(stateDir, {}, env, [])).resolves.toBe(false);
+  });
+
   it("requires exclusive state ownership", async () => {
     const sourcePath = await writeLegacy();
     const result = await withGatewayLockHeld(env, 18_790, () => migrate());
