@@ -48,22 +48,11 @@ persisted assistant text can retain generated-attachment Markdown that delivery
 consumes. The private `qa-runtime` facade exposes the production media owner for
 this comparison; transcript collection preserves the stored text.
 
-## Sharing restart QA failures
-
-The live runtime parity artifact includes `restart-evidence.json`. To produce the same
-content-free report from a downloaded lane, run:
-
-```bash
-node scripts/qa/restart-evidence.mjs "$lane/gateway-restart-gpt-5.4-runtime-pair" "$lane/gateway-restart-full-access"
-```
-
-Each row identifies its runtime and selected observation. Step and nested action positions
-are one-based; match them to the scenario YAML at the tested revision. A turn requires
-model output, a model tool call, or a verified pending checkpoint. A failure before the
-scenario sends its inbound is distinct from an unobserved turn. Restart counts cover
-completed Gateway restarts during the scenario, including in-process restarts, not
-restart requests or OS PID changes. Missing evidence is `null`, not zero. Share this
-projection rather than the raw suite summary or Gateway output.
+The two live Gateway restart scenarios record a content-free `restartTrace` in
+`qa-suite-summary.json`: read `.scenarios[].restartTrace` for an unpaired run or
+`.scenarios[].runtimeParity.cells[].restartTrace` for paired runs. It names the first failed step and its one-based YAML action path. The restart count uses distinct boots
+observed by the connected Gateway client; an unavailable count is null, not zero.
+Share the trace, not the surrounding transcript or error details.
 
 ## Confined repository checkpoint commands
 

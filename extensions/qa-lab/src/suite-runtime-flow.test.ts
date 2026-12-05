@@ -177,6 +177,8 @@ describe("qa suite runtime flow", () => {
       runScenarioFlow.mockImplementationOnce(actual.runScenarioFlow);
       const result = await runDefinition(createQaSuiteRuntimeFlowTestEnv(), scenario);
       expect(result.restartTrace).toEqual({
+        gatewayRestarts: null,
+        failedStep: "restart",
         failedAction: { id: beforeInbound ? "1.1" : "1.4.1", kind: "assertion" },
         turn: beforeInbound ? "before-inbound" : "pending-checkpoint",
       });

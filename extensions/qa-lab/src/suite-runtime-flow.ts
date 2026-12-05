@@ -413,6 +413,7 @@ export async function runQaSuiteScenarioDefinition(params: {
     };
     // DSL finally actions share the suite owner without the expired acquisition signal.
     const cleanupApi = { ...api, webOpenPage: createWebPageOpener() };
+    const initialBoot = env.gateway.evidenceIdentity?.bootSequence;
     const result = await runScenarioFlow({
       api,
       cleanupApi,
@@ -420,6 +421,15 @@ export async function runQaSuiteScenarioDefinition(params: {
       scenarioTitle: params.scenario.title,
       vars,
     });
+    const finalBoot = env.gateway.evidenceIdentity?.bootSequence;
+    if (
+      result.restartTrace &&
+      initialBoot !== undefined &&
+      finalBoot !== undefined &&
+      finalBoot >= initialBoot
+    ) {
+      result.restartTrace.gatewayRestarts = finalBoot - initialBoot;
+    }
     if (result.restartTrace?.turn === "unknown" && typeof vars.sessionKey === "string") {
       // A failed assistant row can be synthesized before inference. Look for provider output
       // or an actual model tool call in this scenario's session, not usage or inbound delivery.

@@ -5,6 +5,7 @@ import {
 import { isRecord as isPlainObject } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { QaEvidenceRttMeasurement } from "./evidence-summary.js";
 import type { QaTransportState } from "./qa-transport.js";
+import { readQaRestartCheckpoint } from "./report.js";
 import type { QaScenarioFlow, QaSeedScenarioWithSource } from "./scenario-catalog.js";
 import type { QaSuiteScenarioResult, QaSuiteStep, QaSuiteStepOutcome } from "./suite-types.js";
 
@@ -484,7 +485,18 @@ export async function runScenarioFlow(params: {
   const result = await params.api.runScenario(params.scenarioTitle, steps);
   if (restart) {
     const checkpoint = vars.checkpointTranscript ?? vars.checkpoint;
+    const failedStep = result.steps.findIndex((step) => step.status === "fail");
+    const diagnostic = readQaRestartCheckpoint(result.details);
     result.restartTrace = {
+      gatewayRestarts: null,
+      ...(failedStep >= 0
+        ? {
+            failedStep:
+              params.flow.steps.find((step) => step.name === result.steps[failedStep]?.name)
+                ?.name ?? `step ${failedStep + 1}`,
+          }
+        : {}),
+      ...(diagnostic ? { checkpoint: diagnostic } : {}),
       ...(result.status === "fail" && restart.action
         ? { failedAction: { ...restart.action } }
         : {}),
