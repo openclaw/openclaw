@@ -413,11 +413,12 @@ export default definePluginEntry({
         assertOwnerCurrent?.();
 
         if (action === "status" || action === "pending") {
-          const [{ listDevicePairing }, { formatPendingRequests }] = await Promise.all([
-            loadDevicePairApiModule(),
-            loadNotifyModule(),
-          ]);
-          const list = await listDevicePairing();
+          const pairing = ctx.runtimeContext?.devicePairingV1;
+          if (!pairing) {
+            return { text: "Device pairing is unavailable for this command." };
+          }
+          const { formatPendingRequests } = await loadNotifyModule();
+          const list = await pairing.list();
           assertOwnerCurrent?.();
           return { text: formatPendingRequests(list.pending) };
         }
@@ -433,11 +434,13 @@ export default definePluginEntry({
         }
 
         if (action === "approve") {
-          const [
-            { listDevicePairing },
-            { approvePendingPairingRequest, selectPendingApprovalRequest },
-          ] = await Promise.all([loadDevicePairApiModule(), loadPairCommandApproveModule()]);
-          const list = await listDevicePairing();
+          const pairing = ctx.runtimeContext?.devicePairingV1;
+          if (!pairing) {
+            return { text: "Device pairing is unavailable for this command." };
+          }
+          const { approvePendingPairingRequest, selectPendingApprovalRequest } =
+            await loadPairCommandApproveModule();
+          const list = await pairing.list();
           const selected = selectPendingApprovalRequest({
             pending: list.pending,
             requested: normalizeOptionalString(tokens[1]),
@@ -451,8 +454,7 @@ export default definePluginEntry({
           }
           return await approvePendingPairingRequest({
             requestId: pending.requestId,
-            callerScopes: authState.approvalCallerScopes,
-            assertCurrent: assertOwnerCurrent,
+            pairing,
           });
         }
 

@@ -10,7 +10,11 @@ import {
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { installWorkboardPage } from "./workboard-page.test-support.ts";
+import {
+  installEmptyBoard,
+  installWorkboardPage,
+  makeWorkingDoneColumns,
+} from "./workboard-page.test-support.ts";
 const suite = createControlUiE2eSuite({
   name: "Mobile sessions board editor",
   startServerBeforeBrowser: true,
@@ -86,20 +90,10 @@ suite.define(() => {
           await writeFile(path.join(refDir, "details.png"), frame.png);
         }
         await reference.close();
-        const columns = [
-          {
-            id: "working",
-            label: "Working",
-            description: "Sessions with work in progress",
-            match: { run: ["active"] },
-          },
-          {
-            id: "done",
-            label: "Done",
-            description: "Completed sessions and unmatched work",
-            fallback: true,
-          },
-        ];
+        const columns = makeWorkingDoneColumns(
+          "Sessions with work in progress",
+          "Completed sessions and unmatched work",
+        );
         const board = {
           id: "ops",
           name: "Operations",
@@ -112,10 +106,7 @@ suite.define(() => {
           byStatus: {},
           sessions: { columns },
         };
-        const gateway = await installWorkboardPage(page, suite.server.baseUrl, "ops", {
-          "workboard.boards.list": { boards: [board] },
-          "workboard.cards.list": { boards: [board], cards: [] },
-          "workboard.sessionsBoard.read": { board, columns, sessions: [], people: [] },
+        const gateway = await installEmptyBoard(page, suite.server.baseUrl, board, columns, {
           "workboard.boards.upsert": { board },
           "workboard.sessionsBoard.update": { board },
         });
