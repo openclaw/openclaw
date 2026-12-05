@@ -235,7 +235,7 @@ export async function executeCliProcess(params: {
             ? params.events.emitCliCommentaryText
             : undefined,
         onSessionId: params.observeForkSuccessor,
-        onNativeTools: context.preparedBackend.mcpClientGrantCapture?.captureNativeTools,
+        onNativeTools: params.toolTracking.onNativeTools,
         onAssistantMessage: (message) => {
           params.toolTracking.onAssistantRecord();
           params.diagnostics?.observeAssistantMessage(message);

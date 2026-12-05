@@ -328,6 +328,8 @@ it("clears the provisional label after a remembered lookup error and retries on 
     await sendTo(fixture, signal, marker, "main");
     expect(markerSends(await readFixtureLog(fixture.logPath), marker)).toHaveLength(1);
     await fixture.output(`PTY_RESPONSE: ${marker}`);
+    await fixture.write("/btw picker focus proof\r");
+    await fixture.containing("PTY_SIDE_OK");
     // Another TUI can replace the scoped pointer after fallback. A transient
     // validation error must leave the next connection eligible to restore it.
     await seedRememberedSession(stateDir);
@@ -340,6 +342,7 @@ it("clears the provisional label after a remembered lookup error and retries on 
     const restored = await fixture.containing("local ready", "session picker-target");
     await fixture.write("\r");
     expect(restored.join("\n")).not.toContain(draft);
+    expect(restored.join("\n")).not.toContain("PTY_SIDE_OK");
     const retryMarker = "restore lookup retry proof";
     await fixture.write(retryMarker);
     await fixture.containing(retryMarker);

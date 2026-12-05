@@ -334,8 +334,9 @@ function convertResponsesMessagesWithStyle(
   }
   const transformMessages = (source: Context["messages"]) =>
     providerStyle
-      ? transformProviderMessages(source, model, normalizeToolCallId)
+      ? transformProviderMessages(source, model, normalizeToolCallId, undefined, "raw")
       : getAiTransportHost().transformTransportMessages(source, model, normalizeToolCallId, {
+          toolArgumentReplay: "raw",
           normalizeSameModelToolCallIds: shouldNormalizeSameModelToolCallIds,
           preserveUnframedToolResults:
             replayPlan.preserveUnframedToolResults || preparedRequestSuffix.has(context),
@@ -560,17 +561,19 @@ function convertResponsesMessagesWithStyle(
             (!itemIdRaw?.startsWith("fc_") || (seenReplayableReasoning && !isDifferentModel))
               ? itemIdRaw
               : undefined;
+          const args = replayOpenAIResponsesToolArguments(
+            block,
+            providerStyle,
+            msg.model === model.id && msg.provider === model.provider && msg.api === model.api,
+          );
           output.push({
             type: "function_call",
-            ...(itemId ? { id: itemId } : {}),
+            // A saved provider item is immutable, including its argument bytes.
+            ...(itemId && !args.rewritten ? { id: itemId } : {}),
             call_id: replayCallId(callId),
             name: block.name,
             ...(block.async ? { async: true } : {}),
-            arguments: replayOpenAIResponsesToolArguments(
-              block,
-              providerStyle,
-              msg.model === model.id && msg.provider === model.provider && msg.api === model.api,
-            ),
+            arguments: args.value,
           });
           previousReasoningHasId = false;
         }

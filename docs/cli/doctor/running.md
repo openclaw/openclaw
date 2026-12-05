@@ -226,8 +226,10 @@ verification, recovery, and compaction keep their existing checks. See
 [migration integrity checks](/install/updating/implementation-background#migration-integrity-checks) for
 the coverage and installed-updater boundary.
 
-Native release updates settle at Gateway readiness without running a post-activation
-Doctor subprocess. Run `openclaw doctor --lint` to inspect the running install.
+Native release updates settle at Gateway readiness. If you accepted the Git update
+inside interactive Doctor, the active CLI resumes Doctor in the same terminal and
+profile without asking to update again. A standalone update does not start interactive
+Doctor; run `openclaw doctor --lint` to inspect the running install.
 
 Legacy update-time Doctor runs startup-required repairs before optional inspections.
 When the installed legacy updater supports post-restart inspections, Doctor moves

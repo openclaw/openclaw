@@ -232,6 +232,37 @@ function replayMessages(
 }
 
 it.each([
+  ["openai", 0],
+  ["openai", 1],
+  ["opencode", 1],
+] as const)(
+  "bounds %s Responses replay at the Unicode character limit (+%s)",
+  (provider, extra) => {
+    const args = { text: "🦞" + "x".repeat(1_048_576 - '{"text":""}'.length - 1 + extra) };
+    const raw = JSON.stringify(args);
+    const model = { ...nativeOpenAIModel, provider };
+    const message = assistant(
+      [thinking("", wireReasoning("rs_limit")), toolCall("limit", "record", args)],
+      { provider, stopReason: "toolUse" },
+    );
+    const input = replayMessages(
+      [message, makeTextToolResult("call_limit|fc_limit", "record", "recorded", false, 2)],
+      { replayResponsesItemIds: true },
+      model,
+    );
+    const item = input.find((entry) => entry.type === "function_call");
+    expect(item).toBeDefined();
+    if (extra === 0) {
+      expect(item?.arguments === raw).toBe(true);
+      expect(item?.id).toBe("fc_limit");
+    } else {
+      expect(item?.arguments).toContain("[Saved tool arguments omitted");
+      expect(item?.id).toBeUndefined();
+    }
+  },
+);
+
+it.each([
   [null, null],
   [undefined, "auto"],
 ] as const)("sends common Responses summary %s as %s", (reasoningSummary, expected) => {

@@ -398,11 +398,17 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
     return;
   }
   const { applyFinalGatewayRunConfigEnv } = await import("./pre-bootstrap.js");
+  let pruneRecoveryImages:
+    | import("../../state/state-upgrade-restore.js").StateUpgradeRecoveryCleanup
+    | undefined;
   if (
     !(await applyFinalGatewayRunConfigEnv({
       lowerPrecedenceEnv,
       runtime: defaultRuntime,
       snapshot,
+      acceptRecoveryCleanup: (cleanup) => {
+        pruneRecoveryImages = cleanup;
+      },
     }))
   ) {
     return;
@@ -793,6 +799,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
             ...startupOptions,
             ...(requestHotReloadRecovery ? { hotReloadRecovery: requestHotReloadRecovery } : {}),
             startupConfigSnapshotRead: startupConfigSnapshotReadForThisStart,
+            pruneRecoveryImages,
             ...(envSidecarStartupMode !== "start" ? { sidecarStartup: envSidecarStartupMode } : {}),
             ...(channelAutostartSuppression ? { channelAutostartSuppression } : {}),
             ...(channelAutostartSuppression ? { tryRecoverChannelAutostartSuppression } : {}),
