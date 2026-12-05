@@ -41,9 +41,13 @@ describe("Browser English loading", () => {
       expect(manager.t("common.health")).toBe("Gesundheit");
       expect(manager.t("browser.downloading")).toBe("Downloading…");
       expect(manager.t("browser.downloadFile")).toBe("Download file");
-      expect(manager.t("browser.navigationBlocked")).toBe(
-        "The current browser navigation rules block this address. Select another tab or enter an allowed address.",
-      );
+      expect({
+        blocked: manager.t("browser.navigationBlocked"),
+        unverified: manager.t("browser.navigationCheckFailed"),
+      }).toEqual({
+        blocked: "Browser rules block this address.",
+        unverified: "Couldn’t verify this tab’s address.",
+      });
       expect(manager.t("browser.errors.downloadEmpty")).toBe(
         "Couldn’t download this file. No file was returned. Try again.",
       );

@@ -87,9 +87,8 @@ const enBrowser = {
     newBrowserTab: "New browser tab",
     unavailable:
       "Browser control is unavailable for this connection. Reconnect with browser access.",
-    navigationBlocked:
-      "The current browser navigation rules block this address. Select another tab or enter an allowed address.",
-    navigationCheckFailed: "Couldn’t verify this tab’s address. Refresh to try again.",
+    navigationBlocked: "Browser rules block this address.",
+    navigationCheckFailed: "Couldn’t verify this tab’s address.",
     tabUnavailable: "This tab is no longer available. Select another tab.",
     noChatTarget: "Open a chat session first so the annotation has somewhere to go.",
     annotationLimitReached:

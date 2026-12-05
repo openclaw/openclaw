@@ -547,13 +547,15 @@ it.each(["navigation_blocked", "navigation_check_failed"] as const)(
       const beforeBlocked = gateway.request.mock.calls.length;
       panel.selectHostedTab("t1");
       await panel.updateComplete;
-      expect(status()?.textContent).toContain("Select another tab");
+      expect(status()?.textContent).toContain("Browser rules block this address.");
       expect(gateway.request).toHaveBeenCalledTimes(beforeBlocked);
       await panel.closeHostedTab("t1");
       await waitForTitle(panel, "Allowed");
       expect(panel.hostedTabs.map((tab) => tab.id)).toEqual(["t2"]);
     } else {
-      await waitForSolid(() => expect(status()?.textContent).toContain("Refresh to try again."));
+      await waitForSolid(() =>
+        expect(status()?.textContent).toContain("Couldn’t verify this tab’s address."),
+      );
       expect(panel.textContent).toContain("Kept title");
       expect(panel.querySelector(".bp-shot")).toBeNull();
       expect(
@@ -590,7 +592,7 @@ it.each(["/screenshot", "/act"])(
     );
     expect(panel.querySelector(".bp-shot")).toBeNull();
     expect(panel.querySelector('.bp-viewport [role="status"]')?.textContent).toContain(
-      "Select another tab",
+      "Browser rules block this address.",
     );
     expect(panel.querySelector<HTMLInputElement>(".bp-url")?.value).toBe("");
     expect(panel.hostedTabs[0]?.url).toBe("");
