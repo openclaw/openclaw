@@ -173,8 +173,7 @@ const enChatSession = {
       failed: "Answer not sent",
       awaitingConfirmation: "Awaiting delivery confirmation",
       retry: "Retry answer",
-      draftStorageFailed:
-        "This answer is not saved on this device. Keep this page open or copy your answer.",
+      draftStorageFailed: "OpenClaw couldn’t use this browser’s draft storage.",
       draftConflict: "The saved draft changed. Your latest changes weren’t saved.",
     },
     youtube: {

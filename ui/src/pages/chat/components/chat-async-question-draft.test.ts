@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
+import { t } from "../../../i18n/index.ts";
 import type { DurableQuestionDraft } from "../../../lib/chat/composer-draft-store.runtime.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { AsyncQuestionSummary } from "./chat-async-question-summary.tsx";
@@ -179,7 +180,7 @@ it("keeps a draft usable and explains unavailable persistence without claiming i
   edit(present(current), "Keep my answer");
   await settled(current);
   const presentation = present(current);
-  expect(presentation.storageError).toContain("not saved");
+  expect(presentation.storageError).toBe(t("chat.asyncQuestions.draftStorageFailed"));
   expect(presentation.drafts.get(question.itemId)?.answers.get("0")?.freeText).toBe(
     "Keep my answer",
   );
@@ -289,7 +290,7 @@ it("persists a new dismissal after undoing a failed dismissal save", async () =>
   const presentation = present(current);
   await presentation.dismiss(question.itemId);
   const toast = storage.toast.mock.calls.at(-1)?.[0];
-  expect(toast.message).toContain("not saved");
+  expect(toast.message).toBe(t("chat.asyncQuestions.draftStorageFailed"));
   expect(toast.actionLabel).toBe("Undo");
   toast.onAction();
   await settled(current);
@@ -554,7 +555,7 @@ it("keeps answering available with an unsaved warning when restoring a dismissal
   await present(current).reopen(question.itemId);
   const reopened = present(current);
   expect(reopened.pending).toHaveLength(1);
-  expect(reopened.storageError).toContain("not saved");
+  expect(reopened.storageError).toBe(t("chat.asyncQuestions.draftStorageFailed"));
   expect(reopened.drafts.get(question.itemId)?.answers.get("0")?.freeText).toBe("Saved answer");
 });
 
