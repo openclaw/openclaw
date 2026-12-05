@@ -46,7 +46,7 @@ const enModelControls = {
       decisionDisabled: "Disabled",
       decisionInherit: "Use global default · {model}",
       decisionUnavailable:
-        "This decision model is unavailable. Enable its plugin or choose another model.",
+        "This decision model isn’t available. If you can edit this setting, choose another decision model or select Disabled.",
       decisionHelp:
         "Handles structured choices and scores. Select a decision model to enable it; chat models are not used as fallback.",
       decisionAgentHelp:
