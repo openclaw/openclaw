@@ -252,10 +252,14 @@ extension OpenClawChatViewModel {
     }
 
     func currentModelPatchTarget() -> ModelPatchTarget {
+        self.currentModelPatchTarget(entry: self.currentSessionEntry())
+    }
+
+    func currentModelPatchTarget(entry: OpenClawChatSessionEntry?) -> ModelPatchTarget {
         let session = self.currentSessionSnapshot()
         return self.modelPatchTarget(
             sessionKey: session.key,
-            canonicalSessionKey: self.currentSessionEntry()?.key,
+            canonicalSessionKey: entry?.key,
             agentID: session.deliveryAgentID,
             sessionRoutingContract: session.sessionRoutingContract)
     }

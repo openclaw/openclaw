@@ -79,6 +79,28 @@ public struct OpenClawChatSessionToolOverrides: Codable, Hashable, Sendable {
     }
 }
 
+struct ChatComposerCapabilitySwitches {
+    let overrides: OpenClawChatSessionToolOverrides
+    let confirmed: OpenClawChatViewModel.ToolOverridesState?
+
+    func skillEnabled(_ skill: OpenClawChatComposerSkill) -> Bool {
+        guard skill.baseEnabled, !skill.missingDependencies, !skill.blocked else { return false }
+        return self.overrides.skills[skill.key] ?? !skill.agentFiltered
+    }
+
+    func connectorEnabled(_ connector: OpenClawChatComposerConnector) -> Bool {
+        self.overrides.mcpServers[connector.name] ?? connector.baseEnabled
+    }
+
+    func toolEnabled(_ tool: OpenClawChatComposerTool, server: String) -> Bool {
+        guard tool.baseEnabled else { return false }
+        if let confirmed = self.confirmed {
+            return confirmed.overrides?.mcpToolsDeny[server]?.contains(tool.name) != true
+        }
+        return !tool.sessionDenied
+    }
+}
+
 public struct OpenClawChatComposerSkill: Identifiable, Equatable, Sendable {
     public let key: String
     public let name: String

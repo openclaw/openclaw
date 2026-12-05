@@ -1104,14 +1104,16 @@ struct ChatComposerCapabilityFacts {
     @MainActor
     init(_ viewModel: OpenClawChatViewModel) {
         self.catalog = viewModel.composerAddCatalog
+        // The session lookup is independent of the number of skills, connectors and tools.
+        let switches = viewModel.composerCapabilitySwitches
         for skill in self.catalog.skills {
-            self.on[Self.skill(skill.key)] = viewModel.composerSkillEnabled(skill)
+            self.on[Self.skill(skill.key)] = switches.skillEnabled(skill)
         }
         for connector in self.catalog.connectors {
-            self.on[Self.connector(connector.name)] = viewModel.composerConnectorEnabled(connector)
+            self.on[Self.connector(connector.name)] = switches.connectorEnabled(connector)
             for tool in connector.tools {
                 self.on[Self.tool(server: connector.name, tool: tool.name)] =
-                    viewModel.composerToolEnabled(server: connector.name, tool: tool.name)
+                    switches.toolEnabled(tool, server: connector.name)
             }
         }
     }

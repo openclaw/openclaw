@@ -252,8 +252,15 @@ extension OpenClawChatViewModel {
     }
 
     var composerToolOverrides: OpenClawChatSessionToolOverrides {
-        self.confirmedCapabilityToolOverridesByTarget[self.currentModelPatchTarget()]?.overrides ??
-            self.currentSessionEntry()?.toolOverrides ?? OpenClawChatSessionToolOverrides()
+        self.composerCapabilitySwitches.overrides
+    }
+
+    var composerCapabilitySwitches: ChatComposerCapabilitySwitches {
+        let entry = self.currentSessionEntry()
+        let confirmed = self.confirmedCapabilityToolOverridesByTarget[self.currentModelPatchTarget(entry: entry)]
+        return ChatComposerCapabilitySwitches(
+            overrides: confirmed?.overrides ?? entry?.toolOverrides ?? .init(),
+            confirmed: confirmed)
     }
 
     var composerWebSearchEnabled: Bool {
@@ -262,23 +269,19 @@ extension OpenClawChatViewModel {
     }
 
     func composerSkillEnabled(_ skill: OpenClawChatComposerSkill) -> Bool {
-        guard skill.baseEnabled, !skill.missingDependencies, !skill.blocked else { return false }
-        return self.composerToolOverrides.skills[skill.key] ?? !skill.agentFiltered
+        self.composerCapabilitySwitches.skillEnabled(skill)
     }
 
     func composerConnectorEnabled(_ connector: OpenClawChatComposerConnector) -> Bool {
-        self.composerToolOverrides.mcpServers[connector.name] ?? connector.baseEnabled
+        self.composerCapabilitySwitches.connectorEnabled(connector)
     }
 
     func composerToolEnabled(server: String, tool: String) -> Bool {
         let catalogTool = self.composerAddCatalog.connectors
             .first(where: { $0.name == server })?.tools
             .first(where: { $0.name == tool })
-        guard let catalogTool, catalogTool.baseEnabled else { return false }
-        if let confirmed = self.confirmedCapabilityToolOverridesByTarget[self.currentModelPatchTarget()] {
-            return confirmed.overrides?.mcpToolsDeny[server]?.contains(tool) != true
-        }
-        return !catalogTool.sessionDenied
+        guard let catalogTool else { return false }
+        return self.composerCapabilitySwitches.toolEnabled(catalogTool, server: server)
     }
 
     func loadComposerCapabilities(force: Bool = false) async {
