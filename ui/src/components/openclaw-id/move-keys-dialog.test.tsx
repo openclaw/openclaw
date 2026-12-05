@@ -7,6 +7,8 @@ import * as toast from "../../lib/toast.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { showMoveKeysDialog } from "./move-keys-dialog.tsx";
 
+const invalidRecoveryCode = "NOT A RECOVERY CODE";
+
 // Kit signing is covered by rebind.test.ts; hold commit settlement to exercise dismissal.
 const commit = vi.hoisted(() => ({
   reject: (_error: Error) => {},
@@ -15,18 +17,23 @@ const commit = vi.hoisted(() => ({
 }));
 vi.mock("../../lib/openclaw-id/rebind.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/openclaw-id/rebind.ts")>()),
-  prepareRebind: async () => ({
-    ok: true,
-    plan: {
-      hostname: "studio.example.test",
-      code: "c",
-      binding: {},
-      root: "ROOT",
-      bindingSeq: { from: 1, to: 2 },
-      endpoint: { from: "A", to: "B" },
-      gateway: { from: "C", to: "D" },
-    },
-  }),
+  prepareRebind: async ({ kitText }: { kitText: string }) => {
+    if (kitText === invalidRecoveryCode) {
+      return { ok: false, code: "bad_kit" };
+    }
+    return {
+      ok: true,
+      plan: {
+        hostname: "studio.example.test",
+        code: "c",
+        binding: {},
+        root: "ROOT",
+        bindingSeq: { from: 1, to: 2 },
+        endpoint: { from: "A", to: "B" },
+        gateway: { from: "C", to: "D" },
+      },
+    };
+  },
   commitRebind: () =>
     new Promise<RebindCommitResult>((resolve, reject) => {
       commit.reject = reject;
@@ -60,6 +67,30 @@ async function click(label: string) {
     button!.click();
   });
 }
+
+it("explains an unreadable recovery code without advancing to confirmation", async () => {
+  const result = showMoveKeysDialog({
+    client: {} as GatewayBrowserClient,
+    signedIn,
+    hostname: "studio.example.test",
+  });
+  await vi.waitFor(() => expect(document.querySelector("input[type=password]")).not.toBeNull());
+  const input = document.querySelector<HTMLInputElement>("input[type=password]")!;
+  input.value = invalidRecoveryCode;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await click("Check");
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+      "OpenClaw couldn’t read that recovery code. Paste the full code from your recovery kit and select Check.",
+    ),
+  );
+  expect(input.disabled).toBe(false);
+  expect(input.value).toBe(invalidRecoveryCode);
+  expect(document.body.textContent).not.toContain("Confirm the new keys");
+  await click("Cancel");
+  expect(await result).toBe(false);
+  expect(commit.calls).toEqual([]);
+});
 
 it.each(["success", "follow-up-failed", "retired-follow-up-failed"])(
   "stays open through commit and reports %s without inviting another move",

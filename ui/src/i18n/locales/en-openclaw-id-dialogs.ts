@@ -142,7 +142,8 @@ const enOpenClawIdDialogs = {
       "The keys OpenClaw ID lists for this claw don't match your recovery kit, so nothing was signed. Ask OpenClaw ID support for help.",
     moveKeysUnavailable:
       "Could not check the keys OpenClaw ID lists for this claw. Try again shortly.",
-    moveKeysBadKit: "That isn't a recovery code. Check it and try again.",
+    moveKeysBadKit:
+      "OpenClaw couldn’t read that recovery code. Paste the full code from your recovery kit and select Check.",
     moveKeysDone: "This claw now uses new keys.",
     moveKeysFollowUpFailed:
       "Follow-up setup failed. Run {command} to check remote access. Do not move to new keys again.",
