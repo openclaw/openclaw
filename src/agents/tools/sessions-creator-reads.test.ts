@@ -14,6 +14,7 @@ import {
   initializeSessionReadContext,
   requestContext,
 } from "../../gateway/server-methods/sessions-read-cache.test-support.js";
+import type { GatewayClient } from "../../gateway/server-methods/types.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -240,6 +241,114 @@ test("registered sandbox read tools recall the requesting human's independent se
           /restricted|disabled|visible/,
         );
       }
+    } finally {
+      await disposeSessionReadContexts();
+    }
+  });
+});
+
+test("the creator fact follows the run's requester even when the Gateway connection carries no identity", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const human = ensureProfileForEmail("run-requester@example.test");
+    const foreign = ensureProfileForEmail("someone-else@example.test");
+    // No named roles: a Gateway client without a sharing identity is owner-equivalent on every row.
+    const config: OpenClawConfig = {
+      agents: { defaults: { sandbox: { sessionToolsVisibility: "spawned" } } },
+    };
+    setRuntimeConfigSnapshot(config);
+    const requester = "agent:main:dashboard:draft-requester";
+    const own = "agent:main:dashboard:own-earlier";
+    const other = "agent:main:dashboard:other-person";
+    for (const [key, creator] of [
+      [requester, human.id],
+      [own, human.id],
+      [other, foreign.id],
+    ] as const) {
+      const sessionId = expectDefined(key.split(":").at(-1), "fixture session id");
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: key },
+        {
+          sessionId,
+          updatedAt: Date.now(),
+          visibility: key === requester ? "draft" : "shared",
+          createdActor: { type: "human", source: "profile", id: creator },
+        },
+      );
+      await persistSessionTranscriptTurn(
+        { agentId: "main", sessionKey: key, sessionId },
+        {
+          cwd: "/fixture",
+          updateMode: "none",
+          messages: [
+            {
+              eventId: sessionId + "-message",
+              message: { role: "user", content: "quartz " + sessionId },
+              now: Date.now(),
+            },
+          ],
+        },
+      );
+    }
+    const context = requestContext(config);
+    context.trackExecution = async (operation) => await operation();
+    await initializeSessionReadContext(context);
+    // A shared-secret connection: scopes, no signed-in profile.
+    const connection: GatewayClient = { connect: identifiedClient(foreign.id).connect };
+    const authority = createTestOperatorAuthority({
+      profileId: human.id,
+      scopes: ["operator.read"],
+    });
+    const tools = await createOpenClawToolsAsync({
+      agentSessionKey: requester,
+      config,
+      sandboxed: true,
+      disablePluginTools: true,
+      disableMessageTool: true,
+      wrapBeforeToolCallHook: false,
+      pluginExecutionAuthority: authority,
+    });
+    const invoke = (name: string, args: Record<string, unknown>) =>
+      withPluginRuntimeGatewayRequestScope(
+        { context, client: connection, isWebchatConnect: () => false },
+        () =>
+          withGatewayToolCallerIdentity(
+            {
+              agentId: "main",
+              sessionKey: requester,
+              operatorAuthority: authority,
+              gatewayContextResolver: () => context,
+            },
+            () =>
+              expectDefined(
+                tools.find((tool) => tool.name === name),
+                name,
+              ).execute(name, args),
+          ),
+      );
+    try {
+      const listed = (await invoke("sessions_list", {})).details;
+      expect(listed).toMatchObject({
+        sessions: expect.arrayContaining([expect.objectContaining({ key: own })]),
+      });
+      expect(listed).toMatchObject({
+        sessions: expect.not.arrayContaining([expect.objectContaining({ key: other })]),
+      });
+      expect((await invoke("sessions_history", { sessionKey: other })).details).toMatchObject({
+        status: "forbidden",
+      });
+      const recall = (await invoke("sessions_search", { query: "quartz" })).details;
+      expect(recall).toMatchObject({
+        results: expect.arrayContaining([expect.objectContaining({ sessionKey: own })]),
+      });
+      expect(recall).toMatchObject({
+        results: expect.not.arrayContaining([expect.objectContaining({ sessionKey: other })]),
+      });
+      expect(
+        (await invoke("sessions_search", { query: "quartz", sessionKey: other })).details,
+      ).toMatchObject({ status: "forbidden" });
+      await expect(invoke("session_status", { sessionKey: other })).rejects.toThrow(
+        /restricted|visible/,
+      );
     } finally {
       await disposeSessionReadContexts();
     }
