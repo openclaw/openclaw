@@ -157,7 +157,7 @@ struct RootSidebarRowIndicators: View {
                 Image(systemName: "hand.raised.fill")
                     .font(.system(.footnote, weight: .semibold))
                     .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                    .foregroundStyle(OpenClawBrand.warn)
+                    .foregroundStyle(OpenClawBrand.sidebarApproval)
                     .accessibilityLabel("Needs approval")
             }
             if !self.needsApproval || self.mark != .none {
