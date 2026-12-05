@@ -227,8 +227,8 @@ Bun executable recorded in an unpinned service without a wrapper. Update refresh
 does the same without creating a pin. Doctor also defaults to the recorded runtime
 when no runtime migration is needed, including an existing but unloaded service.
 On macOS, if the recorded Node was removed while the Gateway was stopped,
-`gateway start` uses a supported replacement. Explicit runtime pins and custom
-launchers are not replaced.
+`gateway start` and `gateway restart` use a supported replacement. Explicit runtime
+pins and custom launchers are not replaced.
 A missing, non-executable, or unsupported recorded Bun falls back to automatic
 Node selection. An explicit `--runtime node` or `--runtime bun` requests automatic
 selection of that runtime.
