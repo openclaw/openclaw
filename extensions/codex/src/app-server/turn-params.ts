@@ -105,11 +105,14 @@ export async function buildTurnStartParams(
         agentDir: params.agentDir,
         config: params.config,
       });
-  const collaborationMode = modelSelection
-    ? buildTurnCollaborationMode(params, {
-        model: modelSelection.model,
-      })
-    : undefined;
+  // Collaboration settings override native effort too. With no requested level,
+  // omit the whole override so the thread keeps its current effort.
+  const collaborationMode =
+    modelSelection && params.thinkLevel !== undefined
+      ? buildTurnCollaborationMode(params, {
+          model: modelSelection.model,
+        })
+      : undefined;
   if (collaborationMode && options.parentLocalEgress) {
     // Catalog collaboration stays native; parent-local context exists only at inference egress.
     collaborationMode.settings.developer_instructions = null;
@@ -244,11 +247,12 @@ export function buildTurnCollaborationMode(
     mode: "default",
     settings: {
       model,
-      reasoning_effort: resolveCodexAppServerReasoningEffort({
-        thinkLevel: params.thinkLevel,
-        modelId: model,
-        supportedReasoningEfforts: readCodexSupportedReasoningEfforts(params.model?.compat),
-      }),
+      reasoning_effort:
+        resolveCodexAppServerReasoningEffort({
+          thinkLevel: params.thinkLevel,
+          modelId: model,
+          supportedReasoningEfforts: readCodexSupportedReasoningEfforts(params.model?.compat),
+        }) ?? null,
       developer_instructions: params.trigger === "cron" ? CRON_COLLABORATION_INSTRUCTIONS : null,
     },
   };
