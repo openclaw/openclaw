@@ -82,6 +82,24 @@ it("recovers the same authenticated reader after the profile catalog becomes rea
     { retainProfileCatalog: false },
   ));
 
+it.each(["writer", "visibility"] as const)(
+  "records a prepared mention across a %s change only if sharing is unchanged",
+  (change) =>
+    withInbox(async (f) => {
+      const commit = mentionWorker.commitMentionChanges;
+      vi.spyOn(mentionWorker, "commitMentionChanges").mockImplementationOnce(async (...args) => {
+        await f.setSession(
+          change === "writer" ? { activeWriterRunId: "seed" } : { visibility: "draft" },
+        );
+        return commit(...args);
+      });
+      await f.post("followup");
+      expect(storedSnapshot()?.sources.map((source) => source.message?.content.messageId)).toEqual(
+        change === "writer" ? ["message-followup"] : [],
+      );
+    }),
+);
+
 it("dismisses an absent mention while an unrelated session is published", () =>
   withInbox(async (f) => {
     await f.post("retained");
