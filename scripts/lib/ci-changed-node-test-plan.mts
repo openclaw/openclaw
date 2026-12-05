@@ -108,6 +108,7 @@ type ChangedTargetValidation = {
   baseRef?: string;
   onFallback?: PlanDiagnostic;
   selectionMode?: "full" | "aggressive";
+  preferNamedTestFamilies?: boolean;
   adaptiveMarkdown?: boolean;
   onSelection?: (selection: { rule: string; input: string; targets: string[] }) => void;
 };
@@ -138,18 +139,17 @@ const CHANGED_FILE_SECONDS_HINTS = new Map<string, number>([
 const BROWSER_EXTENSION_E2E_TEST_FILE =
   "extensions/browser/chrome-extension/bootstrap.chromium.test.ts";
 
-/** Only unshared E2E entries can omit the unrelated whole-UI unit owner. */
-export function hasOnlyUnsharedUiE2eTestChanges(changedPaths: string[], options: CwdOptions = {}) {
+function hasOnlyUnsharedUiTestChanges(
+  changedPaths: string[],
+  isEntry: (file: string) => boolean,
+  { cwd = process.cwd() }: CwdOptions,
+) {
   if (
     changedPaths.length === 0 ||
-    changedPaths.some(
-      (file) =>
-        !/^ui\/src\/.+\.e2e\.test\.tsx?$/u.test(file) || path.posix.normalize(file) !== file,
-    )
+    changedPaths.some((file) => !isEntry(file) || path.posix.normalize(file) !== file)
   ) {
     return false;
   }
-  const cwd = options.cwd ?? process.cwd();
   try {
     const root = realpathSync(cwd);
     if (
@@ -164,6 +164,28 @@ export function hasOnlyUnsharedUiE2eTestChanges(changedPaths: string[], options:
     return false;
   }
   return !hasImportGraphConsumers(changedPaths, cwd, { tooling: true, resolveAliases: true });
+}
+
+/** Only unshared E2E entries can omit the unrelated whole-UI unit owner. */
+export function hasOnlyUnsharedUiE2eTestChanges(changedPaths: string[], options: CwdOptions = {}) {
+  return hasOnlyUnsharedUiTestChanges(
+    changedPaths,
+    (file) => /^ui\/src\/.+\.e2e\.test\.tsx?$/u.test(file),
+    options,
+  );
+}
+
+/** Exact unit edits need their tests, not the whole UI inventory. */
+export function hasOnlyUnsharedUiUnitTestChanges(changedPaths: string[], options: CwdOptions = {}) {
+  return hasOnlyUnsharedUiTestChanges(
+    changedPaths,
+    (file) =>
+      file.startsWith("ui/src/") &&
+      isUiTestTarget(file) &&
+      !/\.(?:browser|node)\.test\.tsx?$/u.test(file) &&
+      !/(?:^|\/)(?:e2e|test-helpers|test-fixtures|fixtures|__fixtures__)(?:\/|$)/u.test(file),
+    options,
+  );
 }
 
 /** Ordinary UI unit entries retain their unit owner; fixtures and their consumers retain E2E. */
@@ -556,6 +578,7 @@ export function resolveChangedNodeTestTargets(
       ? {
           maxDirectImporters: 20,
           maxDirectoryTests: 30,
+          preferNamedTestFamilies: options.preferNamedTestFamilies,
           transitiveOwners: TRANSITIVE_IMPORTER_OWNERS,
         }
       : undefined,
