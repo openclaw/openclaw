@@ -232,7 +232,7 @@ function Stat(props: { label: string; children: JSX.Element; hint: JSX.Element }
   );
 }
 
-function UpdateStats(props: { attempts: TimedRun[]; quiet: number }) {
+function UpdateStats(props: { attempts: TimedRun[] }) {
   const last = () => props.attempts.find((entry) => entry.run.status !== "running");
   const downtimes = () =>
     props.attempts
@@ -243,8 +243,6 @@ function UpdateStats(props: { attempts: TimedRun[]; quiet: number }) {
     const middle = Math.floor(values.length / 2);
     return values.length % 2 ? values[middle]! : (values[middle - 1]! + values[middle]!) / 2;
   };
-  const releases = () =>
-    props.attempts.filter((entry) => entry.timing.updater === "release").length;
   return (
     <dl class="settings-summary">
       <Show when={last()}>
@@ -287,22 +285,6 @@ function UpdateStats(props: { attempts: TimedRun[]; quiet: number }) {
           {formatUpdateRunDuration(median())}
         </Stat>
       </Show>
-      <Stat
-        label={t("updates.history.stats.count")}
-        hint={[
-          releases() && releases() < props.attempts.length
-            ? t("updates.history.stats.kinds", {
-                release: String(releases()),
-                legacy: String(props.attempts.length - releases()),
-              })
-            : "",
-          props.quiet ? t("updates.history.stats.quiet", { count: String(props.quiet) }) : "",
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-      >
-        {props.attempts.length}
-      </Stat>
     </dl>
   );
 }
@@ -1098,7 +1080,7 @@ function HistoryContent(props: UpdatesHistoryProps & { client: GatewayBrowserCli
         }
       </p>
       <Show when={attempts().length}>
-        <UpdateStats attempts={attempts()} quiet={quiet().length} />
+        <UpdateStats attempts={attempts()} />
       </Show>
       <Show when={attempts().length >= 2 || quiet().length}>
         <HistoryList
