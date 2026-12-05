@@ -342,6 +342,26 @@ function* adaptRecipeForBaseline(
     if (index <= batchedThrough) {
       continue;
     }
+    if (
+      scenario === "base" &&
+      step.id === "validate" &&
+      (compareReleaseVersions(pinnedVersion ?? "", "2026.9.1") ?? -1) >= 0
+    ) {
+      yield {
+        id: "retired-openai-image-models",
+        intent: "retired-openai-image-models",
+        argv: [
+          "config",
+          "set",
+          "agents.defaults.mediaModels.image",
+          JSON.stringify({
+            primary: "openai/gpt-image-1",
+            fallbacks: ["other/image", "openai/gpt-image-1-mini@openai:work"],
+          }),
+          "--strict-json",
+        ],
+      };
+    }
     if (scenario === "base" && pinnedVersion === "2026.9.7" && step.id === "validate") {
       yield {
         id: "silent-reply-internal-retirement",
