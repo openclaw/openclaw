@@ -17,9 +17,9 @@ import type { PluginInstanceResource, PluginModuleLoaderOwner } from "./plugin-i
 
 export type PluginRootCacheRecord = PluginRootArtifactCache & {
   rootDir: string;
-  files: Map<string, PluginFileCacheEntry>;
-  checkedEntries: Map<string, PluginEntryCheck>;
-  paths: Map<string, PluginPathCacheEntry>;
+  files?: Map<string, PluginFileCacheEntry>;
+  checkedEntries?: Map<string, PluginEntryCheck>;
+  paths?: Map<string, PluginPathCacheEntry>;
   directory?: PluginDirectoryCacheEntry;
 };
 

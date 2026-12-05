@@ -574,7 +574,7 @@ export function createStandaloneMetadataAdapter({
             edits.push([
               cachedReturn.end,
               cachedReturn.end,
-              `\nconst __imageFile = globalThis.__openclawStandaloneImageRead(${parameter});\nif (__imageFile !== undefined) {\n${cacheRoot.name} = ${slice(bind)}(${slice(root.init.arguments[0])}, __imageFile.rootRealPath);\n${cacheRoot.name}.files.set(${slice(cacheRead.arguments[0])}, __imageFile);\nreturn ${slice(returned.argument.callee)}(__imageFile, ${slice(returned.argument.arguments[1])});\n}\n`,
+              `\nconst __imageFile = globalThis.__openclawStandaloneImageRead(${parameter});\nif (__imageFile !== undefined) {\n${cacheRoot.name} = ${slice(bind)}(${slice(root.init.arguments[0])}, __imageFile.rootRealPath);\n(${cacheRoot.name}.files ??= new Map()).set(${slice(cacheRead.arguments[0])}, __imageFile);\nreturn ${slice(returned.argument.callee)}(__imageFile, ${slice(returned.argument.arguments[1])});\n}\n`,
             ]);
             adaptedOwners.add(node);
           }

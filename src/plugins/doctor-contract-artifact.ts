@@ -37,7 +37,7 @@ type DoctorArtifactSelection = {
 export function resolvePluginDoctorContractArtifact(
   params: DoctorArtifactSelection,
 ): { modulePath: string; boundaryRoot: string } | null {
-  const artifacts = getPluginCacheRoot(params.rootDir).artifacts;
+  const artifacts = (getPluginCacheRoot(params.rootDir).artifacts ??= new Map());
   const key = JSON.stringify([
     "doctor-contract",
     RUNNING_FROM_BUILT_ARTIFACT,

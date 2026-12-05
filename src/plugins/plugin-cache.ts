@@ -172,14 +172,14 @@ export function invalidatePluginCacheMetadata(cache: PluginCache): void {
   cache.metadata = createPluginMetadataCache();
   cache.sdk.native.parents.clear();
   for (const root of cache.roots.values()) {
-    root.files.clear();
-    root.checkedEntries.clear();
-    root.paths.clear();
+    root.files?.clear();
+    root.checkedEntries?.clear();
+    root.paths?.clear();
     root.directory = undefined;
-    root.artifacts.clear();
-    root.runtimeArtifacts.clear();
-    root.entryBoundaries.clear();
-    root.entryPaths.clear();
+    root.artifacts?.clear();
+    root.runtimeArtifacts?.clear();
+    root.entryBoundaries?.clear();
+    root.entryPaths?.clear();
   }
   cache.rootAliases.clear();
   cache.installRecords.clear();
@@ -478,27 +478,22 @@ export function getPluginCacheRoot(rootDir: string): PluginRootCacheRecord {
   const key = cache.rootAliases.get(lexical) ?? lexical;
   let root = cache.roots.get(key);
   if (!root) {
-    root = {
-      rootDir: key,
-      files: new Map(),
-      checkedEntries: new Map(),
-      paths: new Map(),
-      artifacts: new Map(),
-      runtimeArtifacts: new Map(),
-      entryBoundaries: new Map(),
-      entryPaths: new Map(),
-    };
+    root = { rootDir: key };
     cache.roots.set(key, root);
   }
   return root;
 }
 
-function mergeRootFacts<T>(target: Map<string, T>, source: Map<string, T>): void {
+function mergeRootFacts<T>(target?: Map<string, T>, source?: Map<string, T>): Map<string, T> {
+  if (!target || !source) {
+    return target ?? source ?? new Map();
+  }
   for (const [key, value] of source) {
     if (!target.has(key)) {
       target.set(key, value);
     }
   }
+  return target;
 }
 
 /** Bind aliases only after a checked file establishes their shared package boundary. */
@@ -513,14 +508,15 @@ export function bindPluginCacheRoot(rootDir: string, canonicalRoot: string): Plu
   root.rootDir = canonical;
   const existing = cache.roots.get(canonical);
   if (existing && existing !== root) {
-    // Preserve the first checked facts while sharing maps with retained root references.
-    mergeRootFacts(root.files, existing.files);
-    mergeRootFacts(root.checkedEntries, existing.checkedEntries);
-    mergeRootFacts(root.paths, existing.paths);
-    mergeRootFacts(root.artifacts, existing.artifacts);
-    mergeRootFacts(root.runtimeArtifacts, existing.runtimeArtifacts);
-    mergeRootFacts(root.entryBoundaries, existing.entryBoundaries);
-    mergeRootFacts(root.entryPaths, existing.entryPaths);
+    // Materialize even unused maps on collision: retained aliases must share future writes.
+    // Preserve the first checked facts and keep the same maps through invalidation.
+    root.files = mergeRootFacts(root.files, existing.files);
+    root.checkedEntries = mergeRootFacts(root.checkedEntries, existing.checkedEntries);
+    root.paths = mergeRootFacts(root.paths, existing.paths);
+    root.artifacts = mergeRootFacts(root.artifacts, existing.artifacts);
+    root.runtimeArtifacts = mergeRootFacts(root.runtimeArtifacts, existing.runtimeArtifacts);
+    root.entryBoundaries = mergeRootFacts(root.entryBoundaries, existing.entryBoundaries);
+    root.entryPaths = mergeRootFacts(root.entryPaths, existing.entryPaths);
     root.directory ??= existing.directory;
     root.publicSurfaceBoundary ??= existing.publicSurfaceBoundary;
     Object.assign(existing, root);

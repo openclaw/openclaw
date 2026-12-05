@@ -52,7 +52,7 @@ export function resolveBundledPublicSurfaceLocation(
   }
   const bundledPluginsDir = resolveBundledPluginsDir(params.env ?? process.env);
   const key = `facade:${params.preferSource ?? "auto"}:${createFacadeResolutionKey({ ...params, bundledPluginsDir })}`;
-  const artifacts = getPluginCacheRoot(getOpenClawPackageRoot()).artifacts;
+  const artifacts = (getPluginCacheRoot(getOpenClawPackageRoot()).artifacts ??= new Map());
   const cached = artifacts.get(key);
   if (cached !== undefined) {
     return cached;

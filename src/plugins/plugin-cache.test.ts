@@ -23,7 +23,9 @@ import {
   readPluginCacheJsonFile,
 } from "./plugin-cache-files.js";
 import {
+  bindPluginCacheRoot,
   createPluginCache,
+  getPluginCacheRoot,
   getPluginCacheSource,
   getProcessPluginCache,
   invalidatePluginCacheMetadata,
@@ -270,6 +272,28 @@ it.skipIf(process.platform === "win32")(
     expect(pluginCacheRealpathSync(firstSource)).toBe(path.join(outside, "0.svg"));
   },
 );
+
+it("shares later metadata writes with retained aliases through invalidation", () => {
+  const { file } = fixture({ "package/catalog.json": "first" }, { alias: "package" });
+  const cache = createPluginCache();
+  withPluginCache(cache, () => {
+    const canonical = getPluginCacheRoot(file("package"));
+    const alias = bindPluginCacheRoot(file("alias"), file("package"));
+    const first = readFile(file("alias"), "catalog.json");
+    expect(first.ok && first.contents.toString()).toBe("first");
+    expect(canonical.files).toBe(alias.files);
+    expect([...canonical.files!.values()]).toContain(first);
+    fs.writeFileSync(file("package/catalog.json"), "second");
+    expect(readFile(file("package"), "catalog.json")).toBe(first);
+
+    invalidatePluginCacheMetadata(cache);
+    expect(canonical.files?.size).toBe(0);
+    const second = readFile(file("package"), "catalog.json");
+    expect(second.ok && second.contents.toString()).toBe("second");
+    expect([...canonical.files!.values()]).toContain(second);
+    expect(canonical.files).toBe(alias.files);
+  });
+});
 
 it("preserves JavaScript realpath identities for canonical paths, aliases, and traversal", () => {
   const { file } = fixture(

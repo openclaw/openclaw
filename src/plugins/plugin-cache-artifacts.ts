@@ -32,9 +32,9 @@ export type PluginSourceCacheRecord = {
 export type PluginRootArtifactCache = {
   publicSurfaceBoundary?: { boundaryLabel: string; rejectHardlinks: boolean };
   /** Immutable artifact facts acquired by one plugin cache generation. */
-  artifacts: Map<string, { modulePath: string; boundaryRoot: string } | null>;
-  runtimeArtifacts: Map<string, { source: string; rootDir: string }>;
-  entryBoundaries: Map<
+  artifacts?: Map<string, { modulePath: string; boundaryRoot: string } | null>;
+  runtimeArtifacts?: Map<string, { source: string; rootDir: string }>;
+  entryBoundaries?: Map<
     string,
     {
       importerPath: string;
@@ -43,7 +43,7 @@ export type PluginRootArtifactCache = {
       packageRoot: string | null;
     }
   >;
-  entryPaths: Map<string, { path: string } | { error: Error }>;
+  entryPaths?: Map<string, { path: string } | { error: Error }>;
 };
 
 export type PluginCacheArtifacts = {

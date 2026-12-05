@@ -49,7 +49,7 @@ function orderedContractApiExtensions(): readonly string[] {
 }
 
 function resolvePluginContractApiPath(rootDir: string): string | null {
-  const artifacts = getPluginCacheRoot(rootDir).artifacts;
+  const artifacts = (getPluginCacheRoot(rootDir).artifacts ??= new Map());
   const key = "channel-secret-contract";
   const cached = artifacts.get(key);
   if (cached !== undefined) {
@@ -86,7 +86,7 @@ function loadExternalChannelSecretContractFromRecord(
   if (!contractPath) {
     return undefined;
   }
-  const artifacts = getPluginCacheRoot(record.rootDir).artifacts;
+  const artifacts = (getPluginCacheRoot(record.rootDir).artifacts ??= new Map());
   const rejectHardlinks = shouldRejectHardlinkedPluginFiles({
     origin: record.origin,
     rootDir: record.rootDir,
