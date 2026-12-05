@@ -48,6 +48,7 @@ import {
   transcriptLineAt,
   validateSessionTranscriptSearchQuery,
 } from "./session-transcript-search-policy.js";
+import { transcriptLiteralPattern } from "./session-transcript-search-tokens.js";
 import type {
   SessionTranscriptSearchParams,
   SessionTranscriptSearchReadResult,
@@ -265,11 +266,13 @@ function* readSessionTranscriptSearch(
     const ranking = fullText.rank(textIndex, literalQuery);
     const expression = expressionBuilder<DB, "session_transcript_fts">();
     const foldedText = expression.fn<string>("lower", ["text"]);
-    // SQLite's built-in lower() folds ASCII, not all of Unicode. Keep the
-    // literal and source in the same alphabet, including mixed-script terms.
-    const needles = substringTerms.map((term) =>
-      indexedSubstring ? term.replace(/[A-Z]/g, (ch) => ch.toLowerCase()) : term.toLowerCase(),
-    );
+    // SQLite lower() cannot compare Unicode case variants. Stream only posting candidates
+    // for cased literals; verify the original spelling before counting a hit toward the limit.
+    const patterns =
+      indexedSubstring && substringTerms.some((term) => /\p{Cased}/u.test(term))
+        ? substringTerms.map(transcriptLiteralPattern)
+        : undefined;
+    const needles = patterns ? [] : substringTerms.map((term) => term.toLowerCase());
     const substringPosition = (needle: string) =>
       engineStringPosition(database.db, foldedText, expression.val(needle));
     // A single scalar or adjacent pair is proven by its posting. Other terms
@@ -458,12 +461,14 @@ function* readSessionTranscriptSearch(
         ? substringPosition(needles[0]!).as("substring_focus")
         : sql.lit(null).as("substring_focus"),
       substringTerms.length ? text.as("substring_text") : sql.lit(null).as("substring_text"),
-      substringTerms.length && params.includeMatchLines
+      needles.length && params.includeMatchLines
         ? foldedText.as("folded_text")
         : sql.lit(null).as("folded_text"),
     ] as const;
     const stream =
-      filtered && !postgres && ((useFts && substringTerms.length === 0) || indexedSubstring)
+      (filtered || patterns) &&
+      !postgres &&
+      ((useFts && substringTerms.length === 0) || indexedSubstring)
         ? db
             // OFFSET prevents flattening: SQLite sorts metadata in a coroutine,
             // then computes snippets only as the visibility cursor consumes hits.
@@ -489,7 +494,8 @@ function* readSessionTranscriptSearch(
         typeof row.session_id !== "string" ||
         typeof row.message_id !== "string" ||
         (row.role !== "user" && row.role !== "assistant") ||
-        typeof row.snippet !== "string"
+        typeof row.snippet !== "string" ||
+        (patterns && typeof row.substring_text !== "string")
       ) {
         return undefined;
       }
@@ -514,20 +520,37 @@ function* readSessionTranscriptSearch(
           preview.matchLines = lines.map((line) => first + line);
         }
       }
-      if (typeof row.substring_text === "string" && typeof row.substring_focus === "number") {
+      if (
+        typeof row.substring_text === "string" &&
+        (patterns || typeof row.substring_focus === "number")
+      ) {
+        const source = row.substring_text;
+        const first = patterns?.[0]?.exec(source);
+        if (
+          patterns &&
+          (!first || !patterns.every((pattern, i) => i === 0 || pattern.test(source)))
+        ) {
+          return undefined;
+        }
         // The first literal still centers the visible preview. It must not replace the
         // locations that satisfied the native phrase or any of the other substrings.
-        const literal = boundSessionTranscriptSearchSnippet(row.substring_text, {
-          scalarPosition: row.substring_focus,
-          term: substringTerms[0]!,
-        });
+        const literal = boundSessionTranscriptSearchSnippet(
+          source,
+          first
+            ? { literalRange: { start: first.index, end: first.index + first[0].length } }
+            : { scalarPosition: row.substring_focus!, term: substringTerms[0]! },
+        );
         const lines = new Set(preview.matchLines);
-        if (typeof row.folded_text === "string") {
-          const folded = row.folded_text;
+        const folded = patterns && params.includeMatchLines ? source : row.folded_text;
+        if (typeof folded === "string") {
           for (let start = 0, line = 0; start < folded.length; line++) {
             const end = folded.indexOf("\n", start);
             const body = folded.slice(start, end < 0 ? undefined : end);
-            if (needles.some((needle) => body.includes(needle))) {
+            if (
+              patterns
+                ? patterns.some((pattern) => pattern.test(body))
+                : needles.some((needle) => body.includes(needle))
+            ) {
               lines.add(line);
             }
             if (lines.size >= SESSION_SEARCH_SNIPPET_TOKENS) {
@@ -561,7 +584,7 @@ function* readSessionTranscriptSearch(
         },
       };
     };
-    if (filtered) {
+    if (filtered || patterns) {
       hits = [];
       let batch: Candidate[] = [];
       function* retainBatch(pending: Candidate[]): Generator<string[], void, boolean[]> {
@@ -586,6 +609,13 @@ function* readSessionTranscriptSearch(
       for (const row of iterateRows(stream)) {
         const candidate = decode(row);
         if (!candidate) {
+          continue;
+        }
+        if (!filtered) {
+          hits.push(candidate);
+          if (hits.length > limit) {
+            break;
+          }
           continue;
         }
         const last = hits[limit];
