@@ -954,6 +954,12 @@ export default {
     ]) {
       fs.copyFileSync(path.join(repoRoot, "scripts", script), at("scripts", script));
     }
+    for (const file of [
+      "src/shared/worker-bundle-hash.ts",
+      "src/infra/runtime-process-manifest.ts",
+    ]) {
+      write(file, fs.readFileSync(path.join(repoRoot, file), "utf8"));
+    }
     const manifest = (file: string, value: object) => write(file, JSON.stringify(value));
     manifest("package.json", {
       name: "ui-budget-proof",
@@ -1049,7 +1055,7 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
     for (const directory of ["node_modules", "ui/node_modules"]) {
       fs.rmSync(at(directory), { recursive: true, force: true });
     }
-    for (const name of ["tsx", "@openclaw/fs-safe", "pako"]) {
+    for (const name of ["tsx", "@openclaw/fs-safe", "pako", "tar", "yaml"]) {
       fs.mkdirSync(path.dirname(at("node_modules", name)), { recursive: true });
       fs.symlinkSync(
         fs.realpathSync(path.join(repoRoot, "node_modules", name)),
@@ -1203,6 +1209,80 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
     }
     expect(fs.existsSync(repo.at("dist/control-ui/index.html"))).toBe(true);
   });
+
+  test(
+    "seeds pinned native archives after candidate preparation and before historical preparation",
+    {},
+    async (repo) => {
+      const nativeManifest = JSON.parse(
+        fs.readFileSync(repo.at("node_modules/@openclaw/fs-safe/package.json"), "utf8"),
+      ) as { optionalDependencies: Record<string, string> };
+      const bytes = Buffer.from("pinned native archive fixture");
+      const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+      const digest = createHash("sha256").update(integrity).digest("hex");
+      const pins = ["darwin-arm64", "darwin-x64"].map((target) => {
+        const name = `@openclaw/fs-safe-${target}`;
+        const version = nativeManifest.optionalDependencies[name];
+        return { name, version, file: `${target}-${version}-${digest}.tgz` };
+      });
+      repo.write(
+        "pnpm-lock.yaml",
+        JSON.stringify({
+          packages: Object.fromEntries(
+            pins.map(({ name, version }) => [`${name}@${version}`, { resolution: { integrity } }]),
+          ),
+        }),
+      );
+      repo.write(".gitignore", "node_modules\ndist/\n.artifacts/\n");
+      const preparation = fs.readFileSync(repo.at("scripts/build-all.mts"), "utf8");
+      repo.write(
+        "scripts/build-all.mts",
+        preparation.replace(
+          'const root = path.resolve(import.meta.dirname, "..");',
+          `const root = path.resolve(import.meta.dirname, "..");
+const cache = path.join(root, ".artifacts/worker-native-assets");
+const pins = ${JSON.stringify(pins)};
+const expected = Buffer.from(${JSON.stringify(bytes.toString("base64"))}, "base64");
+if (JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version === "1.0.2") {
+  fs.mkdirSync(cache, { recursive: true });
+  for (const pin of pins) fs.writeFileSync(path.join(cache, pin.file), expected);
+} else {
+  for (const pin of pins) {
+    if (!fs.readFileSync(path.join(cache, pin.file)).equals(expected)) throw new Error("native archive changed");
+  }
+}`,
+        ),
+      );
+      const base = await repo.commit("historical preparation needs pinned native archives");
+      repo.write("package.json", '{"name":"ui-budget-proof","version":"1.0.2","type":"module"}');
+      await repo.commit("candidate prepares pinned native archives");
+      expect(fs.existsSync(repo.at(".artifacts"))).toBe(false);
+      const { output } = await repo.runComparison(base, 0);
+      expect(output).not.toContain("absolute budgets without a differential comparison");
+      expect(repo.readIdentityEvents()).toMatchObject([
+        { phase: "prepare", packageVersion: "1.0.2" },
+        { phase: "prepare", packageVersion: "1.0.1" },
+        { phase: "vite", packageVersion: "1.0.2" },
+        { phase: "vite", packageVersion: "1.0.1" },
+      ]);
+    },
+  );
+
+  test(
+    "prepares historical source without an optional native package manifest",
+    {},
+    async (repo) => {
+      fs.unlinkSync(repo.at("node_modules/@openclaw/fs-safe"));
+      const { output } = await repo.runComparison(repo.base, 0);
+      expect(output).not.toContain("absolute budgets without a differential comparison");
+      expect(repo.readIdentityEvents()).toMatchObject([
+        { phase: "prepare", packageVersion: "1.0.1" },
+        { phase: "prepare", packageVersion: "1.0.0" },
+        { phase: "vite", packageVersion: "1.0.1" },
+        { phase: "vite", packageVersion: "1.0.0" },
+      ]);
+    },
+  );
 
   test(
     "prepares both native distributions from their own workspace before Vite",
