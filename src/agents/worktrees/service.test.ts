@@ -1041,13 +1041,17 @@ describe("ManagedWorktreeService", () => {
       expect(await fs.readFile(path.join(repo, "module", "README.md"), "utf8")).toBe("base\n");
 
       await fs.writeFile(path.join(created.path, "draft.txt"), "preserve this task\n");
-      await expect(service.remove({ id: created.id, reason: "archive" })).rejects.toThrow(
-        "nested git repositories cannot be snapshotted losslessly",
+      const removed = await service.remove({ id: created.id, reason: "archive" });
+      expect(await git(repo, "ls-tree", removed.snapshotRef!, "module")).toMatch(
+        /^160000 commit /u,
       );
-      expect(await fs.readFile(path.join(created.path, "draft.txt"), "utf8")).toBe(
+      const restored = await service.restore({ id: created.id });
+      expect(await fs.readFile(path.join(restored.path, "draft.txt"), "utf8")).toBe(
         "preserve this task\n",
       );
-      expect(getRegistryWorktree(env, created.id)?.path).toBe(created.path);
+      expect(await git(restored.path, "submodule", "status", "--", "module")).toBe(
+        `-${moduleHead} module`,
+      );
     });
   });
 });
