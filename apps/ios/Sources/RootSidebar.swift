@@ -369,13 +369,14 @@ struct RootSidebar: View {
                 self.appModel.openChat(sessionKey: mainKey)
                 self.selectSidebarDestination(.chat)
             } label: {
-                HStack(spacing: 10) {
+                HStack(alignment: .sidebarTitleCenter, spacing: 10) {
                     // One bubble for the one main chat; Sessions, the plural, has two.
                     RootSidebarIcon(systemName: "bubble.left", pointSize: 16)
                         .foregroundStyle(OpenClawSidebarPalette.text.opacity(0.82))
                     Text(String(localized: "Main chat"))
                         .font(OpenClawType.subheadMedium)
                         .lineLimit(1)
+                        .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
                         .modifier(RootSidebarApprovalLabel(isVisible: needsApproval))
                     SessionRowActivityIndicator(mark: mark)
                 }
