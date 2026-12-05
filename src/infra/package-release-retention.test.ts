@@ -112,11 +112,30 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     fs.copyFileSync(path.join(outside, ".git"), path.join(root("forged"), ".git"));
     const interrupted = path.join(prefix, "releases", ".collecting-interrupted-deadbeef");
     const retired = path.join(prefix, "releases", ".collecting-retired-deadbeef");
-    for (const [id, hidden] of [["interrupted", interrupted], ["retired", retired]] as const) {
+    for (const id of ["interrupted", "retired"]) {
       git("worktree", "add", "--quiet", "--detach", root(id), "HEAD");
+    }
+    const interruptedAdmin = git(
+      "-C",
+      root("interrupted"),
+      "rev-parse",
+      "--absolute-git-dir",
+    ).trim();
+    for (const [id, hidden] of [
+      ["interrupted", interrupted],
+      ["retired", retired],
+    ] as const) {
       fs.renameSync(releasePrefix(id), hidden);
     }
     git("worktree", "remove", "--", root("retired"));
+    git("worktree", "add", "--quiet", "--force", "--detach", root("interrupted"), "HEAD");
+    const replacementAdmin = git(
+      "-C",
+      root("interrupted"),
+      "rev-parse",
+      "--absolute-git-dir",
+    ).trim();
+    fs.writeFileSync(path.join(root("interrupted"), "replacement"), "must survive collection");
     git("worktree", "add", "--quiet", "--detach", root("partial"), "HEAD");
     const partialAdmin = git("-C", root("partial"), "rev-parse", "--absolute-git-dir").trim();
     const partial = path.join(prefix, "releases", ".collecting-partial-deadbeef");
@@ -141,7 +160,12 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
       .filter((field) => field.startsWith("worktree "))
       .map((field) => field.slice("worktree ".length));
     expect(registrations).not.toContain(root("old"));
-    expect(registrations).not.toContain(root("interrupted"));
+    expect(registrations.filter((rootPath) => rootPath === root("interrupted"))).toHaveLength(1);
+    expect(fs.existsSync(interruptedAdmin)).toBe(false);
+    expect(fs.existsSync(replacementAdmin)).toBe(true);
+    expect(fs.readFileSync(path.join(root("interrupted"), "replacement"), "utf8")).toBe(
+      "must survive collection",
+    );
     expect(registrations).not.toContain(root("retired"));
     expect(fs.existsSync(interrupted)).toBe(false);
     expect(fs.existsSync(retired)).toBe(false);

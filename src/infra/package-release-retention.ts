@@ -1,12 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { constants } from "node:fs";
+import fsSync, { constants, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
-import { runCommandWithTimeout } from "../process/exec.js";
 import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
-import { gitCommandArgv } from "./git-exec.js";
 import {
   readGitDirectoryPointerTarget,
   readGitMetadataDirectories,
@@ -49,6 +46,29 @@ function packageRootsIn(releasePrefix: string, selected: PackageReleaseSlot): st
   ];
 }
 
+type GitReleaseAdministration = {
+  gitDir: string;
+  directory: BigIntStats;
+};
+
+type GitReleaseLock = GitReleaseAdministration & {
+  fd: number;
+  marker: BigIntStats;
+};
+
+function assertGitReleaseLockCurrent(lock: GitReleaseLock): void {
+  const directory = fsSync.lstatSync(lock.gitDir, { bigint: true });
+  const marker = fsSync.lstatSync(path.join(lock.gitDir, "locked"), { bigint: true });
+  if (
+    directory.dev !== lock.directory.dev ||
+    directory.ino !== lock.directory.ino ||
+    marker.dev !== lock.marker.dev ||
+    marker.ino !== lock.marker.ino
+  ) {
+    throw new Error(`Git release administration or collection lock changed: ${lock.gitDir}.`);
+  }
+}
+
 /** Quarantine keeps interrupted deletion out of the release inventory. */
 async function removeReleaseContainer(
   releasePrefix: string,
@@ -58,7 +78,7 @@ async function removeReleaseContainer(
 ): Promise<void> {
   const physicalPrefix = await fs.realpath(releasePrefix);
   const owner = (await fs.stat(selected.prefix)).uid;
-  const worktrees = new Map<string, { originalRoot: string; commonDir: string }>();
+  const worktrees = new Map<string, GitReleaseAdministration>();
   for (const root of packageRootsIn(releasePrefix, selected)) {
     const physicalRoot = await fs.realpath(root).catch(ignoreMissingPath);
     // Package aliases only own their link, never an outside checkout.
@@ -96,42 +116,80 @@ async function removeReleaseContainer(
     ) {
       throw new Error(`Git registration does not name release ${originalRoot}.`);
     }
-    for (const owned of [physicalPrefix, physicalRoot, marker, metadata.gitDir, metadata.commonDir]) {
+    for (const owned of [
+      physicalPrefix,
+      physicalRoot,
+      marker,
+      metadata.gitDir,
+      metadata.commonDir,
+    ]) {
       if ((await fs.lstat(owned)).uid !== owner) {
         throw new Error(`Git release ownership differs from its prefix: ${root}.`);
       }
     }
     if (await fs.lstat(path.join(metadata.gitDir, "locked")).catch(ignoreMissingPath)) {
-      throw new Error(`Git release worktree is locked: ${originalRoot}.`);
+      throw new Error(
+        `Git release worktree is locked: ${originalRoot}; inspect ${metadata.gitDir} before unlocking.`,
+      );
     }
-    worktrees.set(metadata.gitDir, { originalRoot, commonDir: metadata.commonDir });
+    worktrees.set(metadata.gitDir, {
+      gitDir: metadata.gitDir,
+      directory: await fs.lstat(metadata.gitDir, { bigint: true }),
+    });
   }
-  if (releasePrefix !== doomed) {
-    await fs.rename(releasePrefix, doomed);
-  }
-  for (const { originalRoot, commonDir } of worktrees.values()) {
-    // Git must retire administration only; a replacement checkout is never ours to delete.
-    if (await fs.lstat(originalRoot).catch(ignoreMissingPath)) {
-      throw new Error(`Git release path was recreated during collection: ${originalRoot}.`);
+  const locks = new Map<number, GitReleaseLock>();
+  try {
+    // Git's existing marker protects cooperating remove/move/prune operations.
+    // Never adopt a surviving marker: interrupted retirement requires manual inspection.
+    for (const administration of worktrees.values()) {
+      const fd = fsSync.openSync(path.join(administration.gitDir, "locked"), "wx", 0o600);
+      try {
+        const lock = { ...administration, fd, marker: fsSync.fstatSync(fd, { bigint: true }) };
+        locks.set(fd, lock);
+        assertGitReleaseLockCurrent(lock);
+      } catch (error) {
+        if (!locks.has(fd)) {
+          fsSync.closeSync(fd);
+        }
+        throw error;
+      }
     }
-    const removal = await runCommandWithTimeout(
-      gitCommandArgv(
-        commonDir,
-        ["--git-dir", commonDir, "worktree", "remove", "--", originalRoot],
-        ["core.fsmonitor=false", `core.hooksPath=${os.devNull}`],
-      ),
-      {
-        cwd: selected.prefix,
-        // Ambient Git selectors must not redirect cleanup to the caller's repository.
-        baseEnv: Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)),
-        ),
-        timeoutMs: 30_000,
-        killProcessTree: true,
-      },
-    );
-    if (removal.code !== 0 || removal.killed || removal.signal) {
-      throw new Error(removal.stderr || `Git could not retire release worktree ${originalRoot}.`);
+    if (releasePrefix !== doomed) {
+      await fs.rename(releasePrefix, doomed);
+    }
+    for (const lock of locks.values()) {
+      assertGitReleaseLockCurrent(lock);
+      // Only this registration is disposable. Never give Git a checkout pathname to delete.
+      for (const child of await fs.readdir(lock.gitDir)) {
+        if (child !== "locked") {
+          assertGitReleaseLockCurrent(lock);
+          await fs.rm(path.join(lock.gitDir, child), { recursive: true, force: true });
+        }
+      }
+      assertGitReleaseLockCurrent(lock);
+      fsSync.unlinkSync(path.join(lock.gitDir, "locked"));
+      fsSync.closeSync(lock.fd);
+      locks.delete(lock.fd);
+      // Once protection is gone, a recursive operation could delete a new registration.
+      fsSync.rmdirSync(lock.gitDir);
+    }
+  } finally {
+    const failures: unknown[] = [];
+    for (const lock of locks.values()) {
+      try {
+        assertGitReleaseLockCurrent(lock);
+        fsSync.unlinkSync(path.join(lock.gitDir, "locked"));
+      } catch (error) {
+        failures.push(error);
+      } finally {
+        fsSync.closeSync(lock.fd);
+      }
+    }
+    if (failures.length > 0) {
+      throw new AggregateError(
+        failures,
+        "Git release collection locks changed; inspect the retained administration.",
+      );
     }
   }
   await fs.rm(doomed, { recursive: true, force: true });
@@ -224,7 +282,12 @@ export async function collectPackageReleases(params: {
       if (!id || id.startsWith(".")) {
         throw new Error("Unrecognized interrupted release collection directory.");
       }
-      await removeReleaseContainer(releasePrefix, path.join(releasesDir, id), releasePrefix, selected);
+      await removeReleaseContainer(
+        releasePrefix,
+        path.join(releasesDir, id),
+        releasePrefix,
+        selected,
+      );
     } catch (error) {
       warnings.push(`Could not remove release ${releasePrefix}: ${formatErrorMessage(error)}`);
     }
@@ -254,7 +317,9 @@ export async function collectPackageReleases(params: {
       await fs.rm(packageReleaseLeaseDir(releasesDir, id), { recursive: true, force: true });
       removed.push(releasePrefix);
     } catch (error) {
-      warnings.push(`Could not remove release ${releasePrefix}: ${formatErrorMessage(error)}`);
+      warnings.push(
+        `Could not remove release ${releasePrefix} (collection path ${doomed}): ${formatErrorMessage(error)}`,
+      );
     }
   }
   return { removed, warnings };
