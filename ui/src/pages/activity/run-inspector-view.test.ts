@@ -29,13 +29,13 @@ const ready = (result: RunInspectorResult): Extract<RunInspectorState, { status:
   receiptPageCursors: new Map(),
 });
 
-function renderState(state: RunInspectorState) {
+function renderState(state: RunInspectorState, selectorId: string | null = null) {
   const { container } = mountSolid(() =>
     renderRunInspector({
       basePath: "/operator",
       state,
       selector: { kind: "run" as const, id: "run-1" },
-      selectorId: null,
+      selectorId,
       onLoadMoreDecisions: vi.fn(),
       onLoadMoreExecutions: vi.fn(),
       onRestart: vi.fn(),
@@ -60,6 +60,18 @@ it("renders recorded identity, admission evidence, and the mounted parent link",
   expect(
     container.querySelector<HTMLAnchorElement>('a[href*="view=run"]')?.getAttribute("href"),
   ).toBe("/operator/activity?view=run&run=parent-safe-ref");
+});
+
+it("names the first-page link when the selected receipt is missing from the displayed page", () => {
+  const container = renderState(ready(presentResult), "receipt-on-another-page");
+  const notice = container.querySelector(".run-inspector__result-state");
+  expect(notice?.querySelector("p")?.textContent).toBe(
+    "This page doesn’t show the selected receipt. Select Decision receipts to return to the first page, or open a current receipt link.",
+  );
+  const link = notice?.querySelector("a");
+  expect(link?.textContent).toBe("Decision receipts");
+  expect(link?.getAttribute("href")).toBe("/operator/activity?view=run&run=run-1");
+  expect(container.querySelector("[data-receipt-selector-id]")).toBeNull();
 });
 
 it("labels a generic receipt's selected authority without claiming human intent or verification", () => {

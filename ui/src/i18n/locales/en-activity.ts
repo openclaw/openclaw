@@ -160,7 +160,7 @@ const enActivity = {
         grantCountLabel: "Grant references used",
         notFoundTitle: "Receipt not found on this page",
         notFoundDescription:
-          "The selected receipt is not present in this retained page. Return to the first page or use a current receipt link.",
+          "This page doesn’t show the selected receipt. Select Decision receipts to return to the first page, or open a current receipt link.",
         readOnly:
           "Decision receipts are read-only. This view cannot approve, edit, or repeat an action.",
         more: "Additional decision receipts are available.",
