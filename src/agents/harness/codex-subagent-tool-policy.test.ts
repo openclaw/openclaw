@@ -22,7 +22,11 @@ const codex = await loadBundledPluginFacade<{
       pluginHarnessToolPolicySafeDeniedTools?: readonly string[];
     },
     config: Record<string, unknown> | undefined,
-    options: { nativeCodeModeEnabled: boolean; hostSystemAgentActive: boolean },
+    options: {
+      nativeCodeModeEnabled: boolean;
+      hostSystemAgentActive: boolean;
+      webSearchAllowed?: boolean;
+    },
   ) => Record<string, unknown>;
 }>({ pluginId: "codex", artifactBasename: "test-api.js" });
 const tempDirs = useSessionStoreTempDirs(afterAll, "codex-child-policy-");
@@ -35,18 +39,22 @@ const prepare = (
     safeDenyToolNames,
     codex.CODEX_NATIVE_TOOL_REQUIREMENTS,
   );
-const threadConfig = (policy: {
-  toolPolicyRestricted: boolean;
-  safeDeniedToolNames?: readonly string[];
-}) =>
+const threadConfig = (
+  policy: {
+    toolPolicyRestricted: boolean;
+    safeDeniedToolNames?: readonly string[];
+  },
+  config: Record<string, unknown> = { "features.apps": true },
+  options: { webSearchAllowed?: boolean } = {},
+) =>
   codex.buildCodexRuntimeThreadConfigForRun(
     {
       modelId: "test-model",
       pluginHarnessToolPolicyRestricted: policy.toolPolicyRestricted,
       pluginHarnessToolPolicySafeDeniedTools: policy.safeDeniedToolNames,
     },
-    { "features.apps": true },
-    { nativeCodeModeEnabled: true, hostSystemAgentActive: false },
+    config,
+    { nativeCodeModeEnabled: true, hostSystemAgentActive: false, ...options },
   );
 
 describe("Codex subagent native tool policy", () => {
@@ -199,6 +207,45 @@ describe("Codex subagent native tool policy", () => {
     expect(config["features.tool_suggest"]).toBe(false);
     expect(config["features.recommended_plugins"]).toBe(false);
     expect(config).not.toHaveProperty(["agents.enabled"]);
+  });
+
+  it("enforces web_search and ask_user denies natively without disabling native coding tools", async () => {
+    const deny = ["ask_user", "web_search"];
+    const policy = await prepare({
+      sessionKey: "agent:main:main",
+      sessionId: "policy-search-and-ask",
+      config: { agents: { entries: { main: { tools: { profile: "coding", deny } } } } },
+    });
+    expect(policy.toolPolicyRestricted).toBe(false);
+    expect(policy.safeDeniedToolNames).toEqual(deny);
+    for (const tool of deny) {
+      expect(isToolAllowedByPolicies(tool, policy.runtimePolicies), tool).toBe(false);
+    }
+    const config = threadConfig(
+      policy,
+      {
+        "features.apps": true,
+        "features.default_mode_request_user_input": true,
+        "tools.experimental_request_user_input.enabled": true,
+        "features.standalone_web_search": true,
+        "features.web_search_cached": true,
+        "features.web_search_request": true,
+        web_search: "live",
+      },
+      { webSearchAllowed: true },
+    );
+    expect(config).toMatchObject({
+      "features.code_mode": true,
+      "features.shell_tool": true,
+      "features.default_mode_request_user_input": false,
+      "tools.experimental_request_user_input.enabled": false,
+      "features.standalone_web_search": false,
+      "features.web_search_cached": false,
+      "features.web_search_request": false,
+      web_search: "disabled",
+    });
+    expect(config["features.unified_exec"]).not.toBe(false);
+    expect(config["features.view_image"]).not.toBe(false);
   });
 
   it.each(["browser", "view_image", "exec", "sessions_*"])(
