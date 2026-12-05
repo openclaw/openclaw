@@ -512,14 +512,12 @@ Thread-scoped chat sessions, such as keys ending in `:thread:<id>`, are not vali
 
 Messages and delayed replies are marked as inter-session data in the receiving prompt (`[Inter-session message ... isUser=false]`) and in transcript provenance. The receiving agent should treat them as tool-routed data, not as a direct end-user-authored instruction.
 
-Agent shell commands must not substitute operator CLI message RPCs for this
-path. With the inherited `OPENCLAW_SHELL=exec` marker, the CLI rejects
-`sessions.send`, `sessions.steer`, `chat.send`, `agent`, and `sessions.create`
-requests containing an initial message, task, or attachment. Use the session tool
-when available; a subagent without it should return its result through normal
-completion. A delivery failure does not authorize switching to the operator CLI.
-This check prevents accidental loss of attribution; the environment marker is
-not authentication or isolation from other processes running as the same OS user.
+Top-level agent scripts can use the operator CLI to start a session with a task
+or send a message. Unlike the session tool, this path does not identify the
+originating agent: the receiver can mistake the message for human input.
+Use the session tool when sender attribution matters. Subagent shells cannot
+use the operator CLI for `sessions.send`, `sessions.steer`, or `chat.send`;
+they should return their result through normal completion.
 
 Peers and Control UI requesters receive the settled reply once. The requester response is not fed back into the target, and no target announcement turn is generated. Delivery to the target's own channel does not suppress a distinct requester's reply.
 

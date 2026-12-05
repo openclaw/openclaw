@@ -82,10 +82,14 @@ extension OpenClawChatViewModel {
         self.replyTarget = nil
     }
 
-    func setReplyTarget(_ message: OpenClawChatMessage, text: String, fallbackLabel: String) {
+    func setReplyTarget(_ message: OpenClawChatMessage, assistantName: String?) {
+        let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let name = assistantName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fallbackLabel = role != "assistant" ? String(localized: "You")
+            : name.isEmpty ? String(localized: "Assistant") : name
         self.setReplyTarget(
             messageID: message.id,
-            text: text,
+            text: ChatMessageVisibleText.visibleText(in: message),
             senderLabel: message.chatSender?.name ?? fallbackLabel,
             sourceMessageID: message.transcriptMessageID)
     }

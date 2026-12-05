@@ -49,7 +49,7 @@ import {
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
-import { preflight } from "./preflight.js";
+import { checkNodeNpm, preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import {
@@ -237,6 +237,16 @@ export async function prepareUpdate(params: {
         }
         throw error;
       }
+      const nodeNpm =
+        isBunRuntime(node) || (node === process.execPath && process.versions.bun)
+          ? undefined
+          : npmBesideNode(node);
+      if (install.kind === "package" && nodeNpm) {
+        const refusal = await checkNodeNpm(nodeNpm, env, Math.min(10_000, remainingMs()));
+        if (refusal) {
+          return await fail("missing-tool", refusal.message, refusal.detail);
+        }
+      }
       staging = await allocateStaging({ kind: install.kind }, prefix);
       gitCheckout = install.kind === "git" ? install.checkout : undefined;
       let target;
@@ -341,10 +351,7 @@ export async function prepareUpdate(params: {
               spec: target.spec,
               archivePath: target.archivePath,
               staging: staging.path,
-              npm:
-                isBunRuntime(node) || (node === process.execPath && process.versions.bun)
-                  ? resolveNpmCommand([])
-                  : [npmBesideNode(node)],
+              npm: nodeNpm ? [nodeNpm] : resolveNpmCommand([]),
               node,
               timeoutMs: remainingMs(),
               env,

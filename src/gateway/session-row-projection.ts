@@ -416,6 +416,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       context: metadata.current,
       subagentInputs: metadata.subagentInputs,
       gatewayContext: params.context,
+      physicalPaths: scope.physicalPaths,
       placementFactsReader: placementFacts,
       links,
       readSourceEntry: (key) => readSourceEntry(row, key, databaseFacts !== undefined),
@@ -612,6 +613,8 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     });
   const projection = {
     readRestoredCompletion: restoredRuns.restore(rows.values()),
+    readLinkedWorkParents: (row: records.EntryRow) =>
+      Array.from(row.parents, referenced).filter(records.hasEntry),
     ...childRows.readers,
     ...rowReads.createSessionRowLookup({
       assertCurrent: assertActive,
