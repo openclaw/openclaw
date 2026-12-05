@@ -64,6 +64,7 @@ import {
   respondChatHistoryReadError,
   captureHistoryRunCut,
   applyHistoryActiveRun,
+  resumeHistoryToolEvents,
   type ChatHistoryMethod,
 } from "./chat-history-recovery.js";
 import {
@@ -623,6 +624,15 @@ export async function handleChatHistoryRequest({
             sharing: currentSharing,
             publish: () => respond(true, presentHistory(payload)),
           });
+      }
+      // Hand the authorized live snapshot directly to the replacement socket's event stream.
+      if (
+        method === "chat.history" &&
+        isCurrentSession &&
+        params.resumeToolEventsForRun &&
+        inFlightRun?.runId === params.resumeToolEventsForRun
+      ) {
+        resumeHistoryToolEvents(context, client, inFlightRun.runId, sessionId);
       }
       respond(true, presentHistory(payload));
       return undefined;

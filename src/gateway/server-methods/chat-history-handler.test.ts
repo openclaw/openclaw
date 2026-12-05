@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
+import {
+  GATEWAY_CLIENT_CAPS,
+  GATEWAY_CLIENT_IDS,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { seedCanonicalAcpSessionMeta } from "../../acp/runtime/session-meta-fixture.test-support.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -33,7 +37,11 @@ import {
   createDirectChatContext,
   createHistoryEventHandler,
 } from "../server-chat.agent-events.test-helpers.js";
-import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
+import {
+  dispatchProfile,
+  gatewayConnect,
+  gatewayProfile,
+} from "../server/client-fixtures.test-support.js";
 import { readSessionMessageByIdAsync } from "../session-transcript-readers.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import * as historyDelta from "./chat-history-delta.js";
@@ -512,6 +520,84 @@ it.each(["", "First words."])(
       expect(read).toHaveBeenCalledTimes(1);
     }),
 );
+
+it("hands live tool events only to the replacement that resumes its own chat-send run", () =>
+  withHistoryState(async () => {
+    const scope = await seedSession("tool-recovery");
+    const runId = "active-chat-send";
+    const owner = ensureProfileForEmail("tool-owner@example.test").id;
+    const other = ensureProfileForEmail("other-reader@example.test").id;
+    const device = "acp-device";
+    const readers = [
+      ["ordinary", owner, device, true, undefined],
+      ["wrong-run", owner, device, true, runId + "-other"],
+      ["wrong-device", owner, "other-device", true, runId],
+      ["wrong-profile", other, device, true, runId],
+      ["no-cap", owner, device, false, runId],
+      ["replacement", owner, device, true, runId],
+    ] as const;
+    const peers = readers.map(([connId, profileId, id, toolCap, resumeToolEventsForRun]) => {
+      const peer = createBroadcastPeer(connId, true, {
+        ...gatewayConnect(["operator.admin"], { id: GATEWAY_CLIENT_IDS.CLI, mode: "cli" }),
+        device: { id, publicKey: "key", signature: "signature", signedAt: 1, nonce: "nonce" },
+        caps: toolCap ? [GATEWAY_CLIENT_CAPS.TOOL_EVENTS] : [],
+      });
+      peer.client.authenticatedUserProfile = dispatchProfile(profileId);
+      peer.client.internal = { authenticatedOperator: true };
+      return Object.assign(peer, { resumeToolEventsForRun });
+    });
+    const { broadcastToConnIds } = broadcastFor(peers);
+    const context = await createHistoryReadContext({ broadcastToConnIds });
+    context.registerToolEventRecipient = context.chatRunState.toolEventRecipients.add;
+    await registerActiveRpcSourceForTest(
+      runId,
+      {
+        kind: "chat-send",
+        requester: { connectionId: "disconnected", deviceId: device },
+        initiatingPersonalOperator: createTestOperatorAuthority({ profileId: owner, scopes: [] }),
+      },
+      { ...scope, storeScope: captureRpcTargetForTest(scope).storeScope },
+    );
+    context.chatRunState.registry.add(runId, { sessionKey: scope.sessionKey, clientRunId: runId });
+    const handler = await createHistoryEventHandler(context);
+    try {
+      const responses = [];
+      for (const { client, resumeToolEventsForRun } of peers) {
+        responses.push(
+          await requestHistory(
+            "chat.history",
+            {
+              sessionKey: scope.sessionKey,
+              ...(resumeToolEventsForRun ? { resumeToolEventsForRun } : {}),
+            },
+            context,
+            client,
+          ),
+        );
+      }
+      await handler({
+        runId,
+        seq: 1,
+        ts: 1,
+        stream: "tool",
+        data: { phase: "start", name: "read", toolCallId: "after-snapshot" },
+      });
+      const deliveries = peers.flatMap(({ client, frames }) =>
+        frames
+          .filter((frame) => frame.event === "agent")
+          .map(({ payload }) => [client.connId, payload]),
+      );
+      expect(deliveries).toMatchObject([
+        ["replacement", { runId, stream: "tool", data: { toolCallId: "after-snapshot" } }],
+      ]);
+      for (const response of responses) {
+        expect(expectSuccess(response).inFlightRun).toMatchObject({ runId });
+      }
+    } finally {
+      await handler.dispose();
+      context.chatRunState.clear();
+    }
+  }));
 
 it.each(["delta", "tail"] as const)(
   "%s pairs committed history with only the remaining live occurrences when a read crosses a commit",
