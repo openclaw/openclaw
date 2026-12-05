@@ -79,6 +79,11 @@ export function bindPostgresSearch(
   const config = `${pgSearchName(getPostgresPhysicalFacts(db)!.namespace)}.${pgSearchName(searchConfig)}`;
   const extension = pgSearchName(schema.extensionSchema ?? "public");
   const textSearchVersion = getAdmittedPostgresSchema(db)?.postgresTextSearchVersion;
+  // The public excerpt is scalar SQL. Keep its source range for a caller that also wants lines.
+  const nativeLocations = new WeakMap<
+    RawBuilder<string>,
+    { index: TextIndex; located: RawBuilder<unknown> }
+  >();
   const store = {};
   const text = Object.fromEntries(
     Object.entries(schema.text ?? {}).map(([name, index]) => [name, { ...index, store }]),
@@ -235,28 +240,58 @@ export function bindPostgresSearch(
               throw new Error(`Text index has no field ${field}`);
             }
             const words = Math.max(1, Math.min(48, Math.trunc(maxTokens)));
-            const options = `StartSel='${textSearchVersion === 2 ? "@" : ""}', StopSel='', MaxWords=${words}, MinWords=1, MaxFragments=1, FragmentDelimiter=' … '`;
+            const mark = textSearchVersion === 2 ? "@" : "";
+            const options = `StartSel='${mark}', StopSel='${mark}', MaxWords=${words}, MinWords=1, MaxFragments=1, FragmentDelimiter=' … '`;
             const chars = Math.max(1, Math.min(500, Math.trunc(maxChars)));
             const column = relation(index, field);
             if (textSearchVersion !== 2) {
               return /* kysely-allow-raw: The native headline is bounded text from the admitted field. */ sql<string>`left(ts_headline(${sql.lit(config)}::regconfig, ${column}, ${requireQuery(index, query)}, ${options}), ${chars})`;
             }
-            const coverOptions = `StartSel='@', StopSel='', MinWords=1, MaxWords=${words}, MaxFragments=0`;
-            // Replacing punctuation with spaces preserves offsets and reserves @ for marks.
-            // For an oversized fragment, find the native query cover and crop around
-            // its first marked word before restoring the original punctuation.
+            const lead = Math.min(32, Math.floor(chars / 4));
+            const coverOptions = `StartSel='@', StopSel='@', MinWords=1, MaxWords=${words}, MaxFragments=0`;
+            // One space per punctuation character keeps source offsets and reserves @ for marks.
             const split = sql`regexp_replace(${column}, '[[:punct:]]', ' ', 'g')`;
-            return /* kysely-allow-raw: The native headline locates bounded text inside the admitted field. */ sql<string>`(
+            const located = sql`(
               WITH input AS MATERIALIZED (SELECT ${split} AS normalized, ${requireQuery(index, query)} AS q),
               headline AS MATERIALIZED (SELECT normalized, q, ts_headline(${sql.lit(config)}::regconfig,
                 normalized, q, ${options}) AS marked FROM input),
-              passage AS (SELECT normalized, q, marked, replace(marked, '@', '') AS fragment FROM headline)
-              SELECT substr(substr(${column}, strpos(normalized, fragment), length(fragment)),
-                CASE WHEN length(fragment) > ${chars} THEN greatest(1, 1 + length(replace(split_part(marked,
-                  ts_headline(${sql.lit(config)}::regconfig, fragment, q, ${coverOptions}), 1), '@', ''))
-                  - ${Math.min(32, Math.floor(chars / 4))}) ELSE 1 END,
-                ${chars}) FROM passage
+              passage AS (SELECT *, replace(marked, '@', '') AS fragment FROM headline),
+              located AS MATERIALIZED (
+                -- Only trust a literal passage between separators or source edges: the same text
+                -- inside a longer word is not the native token occurrence. Otherwise use its marks.
+                SELECT passage.*, CASE WHEN (substr(normalized, candidate.pos - 1, 1) ||
+                  substr(normalized, candidate.pos + length(fragment), 1)) COLLATE "C" !~ '[^[:space:]]'
+                  THEN candidate.pos ELSE 0 END AS pos FROM passage
+                CROSS JOIN LATERAL (SELECT strpos(normalized, fragment) AS pos OFFSET 0) AS candidate
+              ),
+              focus AS MATERIALIZED (SELECT *, CASE WHEN pos = 0 OR length(fragment) > ${chars}
+                THEN ts_headline(${sql.lit(config)}::regconfig, CASE WHEN pos = 0 THEN normalized ELSE fragment END,
+                  q, ${coverOptions}) END AS cover FROM located),
+              bounds AS MATERIALIZED (SELECT CASE WHEN pos > 0 THEN ARRAY[pos + greatest(0,
+                length(replace(split_part(marked, cover, 1), '@', '')) - ${lead}), pos + length(fragment)]
+              ELSE (
+                -- A dropped token can join its neighbors in the headline. Align whole marked words,
+                -- including the native cover, before restoring positions in the original field.
+                WITH tokens AS MATERIALIZED (
+                  SELECT n, length(token) AS width, ts_headline(${sql.lit(config)}::regconfig,
+                    token, q, ${"HighlightAll=true, StartSel='@', StopSel='@'"}) AS kept
+                  FROM ts_parse('pg_catalog.default', normalized) WITH ORDINALITY AS t(kind, token, n)
+                ), selected AS (SELECT CASE WHEN strpos(marked, cover) > 0 THEN marked ELSE cover END AS section),
+                span AS (SELECT section, strpos((SELECT string_agg(kept, '' ORDER BY n) FROM tokens), section) AS first FROM selected),
+                offsets AS (SELECT sum(width) OVER w AS source_end, width, sum(length(kept)) OVER w AS kept_end
+                  FROM tokens WINDOW w AS (ORDER BY n ROWS UNBOUNDED PRECEDING))
+                SELECT ARRAY[greatest(min(source_end - width + 1) FILTER (WHERE kept_end >= first),
+                    min(source_end - width + 1) FILTER (WHERE kept_end >= first + strpos(section, cover) - 1) - ${lead})::int,
+                  (min(source_end) FILTER (WHERE kept_end >= first + length(section) - 1) + 1)::int]
+                FROM span, offsets
+              ) END AS span FROM focus)
+              SELECT span[1] AS pos, substr(${column}, span[1], least(${chars}, span[2] - span[1])) AS snippet FROM bounds
             )`;
+            const excerpt = /* kysely-allow-raw: The native range selects bounded text from the admitted field. */ sql<string>`(SELECT snippet FROM ${located} AS native_excerpt)`;
+            if (field === index.fields[0]) {
+              nativeLocations.set(excerpt, { index, located });
+            }
+            return excerpt;
           },
           postgresLocatedSnippet(index, excerpt, lineQuery, maxLines) {
             // ts_headline can mark lexemes outside a matching phrase. Test the complete
@@ -265,11 +300,15 @@ export function bindPostgresSearch(
             const column = relation(index, index.fields[0]);
             const searchText = searchTextFor(textSearchVersion, index);
             const lineVector = sql`to_tsvector(${sql.lit(config)}::regconfig, ${searchText(sql`line.body`)})`;
+            const native = nativeLocations.get(excerpt);
+            const located =
+              native?.index === index
+                ? native.located
+                : sql`(
+              WITH e AS MATERIALIZED (SELECT ${excerpt} AS snippet)
+              SELECT snippet, nullif(strpos(${column}, nullif(snippet, '')), 0) AS pos FROM e)`;
             return /* kysely-allow-raw: One bounded native excerpt per selected hit; only its matching line ordinals leave the database. */ sql<string>`(
-              WITH excerpt AS MATERIALIZED (SELECT ${excerpt} AS snippet),
-              located AS MATERIALIZED (
-                SELECT snippet, nullif(strpos(${column}, nullif(snippet, '')), 0) AS pos FROM excerpt
-              ), passage AS MATERIALIZED (
+              WITH located AS MATERIALIZED ${located}, passage AS MATERIALIZED (
                 SELECT snippet, left(${column}, pos - 1) AS preceding,
                        split_part(substr(${column}, pos + length(snippet)), chr(10), 1) AS tail
                 FROM located
