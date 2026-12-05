@@ -233,6 +233,51 @@ export const CORE_WORKER_LAUNCH_TOOL_NAMES = Object.freeze(
   CORE_TOOL_DEFINITIONS.filter((tool) => tool.executionLocation).map((tool) => tool.id),
 );
 
+/** Canonical core tool names constructed directly by `openclaw-tools.ts` (non-plugin, non-coding). */
+export const OPENCLAW_CORE_TOOL_NAMES: readonly string[] = Object.freeze([
+  ...CORE_TOOL_DEFINITIONS.filter(
+    (tool) =>
+      !tool.pluginBuilt && tool.factoryFamily !== "base-coding" && tool.factoryFamily !== "shell",
+  ).map((tool) => tool.id),
+  "structured_output",
+]);
+
+/**
+ * Core tools whose presence in the resolved surface alters another core tool's
+ * runtime availability binding or cross-tool description guidance during
+ * `applyToolAvailabilityDescriptions` / `finalizeAgentToolAvailability`.
+ */
+export const CORE_TOOL_AVAILABILITY_COMPANIONS: Readonly<Record<string, readonly string[]>> =
+  Object.freeze({
+    agents_list: ["sessions_spawn"],
+    agents_wait: ["sessions_spawn"],
+    conversations_send: ["conversations_list"],
+    exec: [AUTOMATIONS_TOOL_NAME, "process", "sessions_yield"],
+    github_identity_status: ["screen"],
+    nodes: ["exec"],
+    process: [AUTOMATIONS_TOOL_NAME],
+    sessions_search: ["sessions_history"],
+    sessions_send: ["conversations_list", "conversations_send", "conversations_turn"],
+    sessions_spawn: ["agents_list", "agents_wait", "sessions_history", "subagents"],
+    skills_read: ["read"],
+    skills_search: ["skills_read"],
+  });
+
+export function collectCoreToolAvailabilityCompanions(
+  allowsTool: (toolName: string) => boolean,
+): Set<string> {
+  const companions = new Set<string>();
+  for (const [toolName, companionNames] of Object.entries(CORE_TOOL_AVAILABILITY_COMPANIONS)) {
+    if (!allowsTool(toolName)) {
+      continue;
+    }
+    for (const companionName of companionNames) {
+      companions.add(companionName);
+    }
+  }
+  return companions;
+}
+
 export function resolveCoreToolExecutionLocation(toolId: string): "placement" | "gateway" {
   return CORE_TOOL_BY_ID.get(toolId)?.executionLocation ?? "gateway";
 }

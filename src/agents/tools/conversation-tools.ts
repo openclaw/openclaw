@@ -122,14 +122,16 @@ export function createHostedConversationTools(
   options: OpenClawToolsOptions | undefined,
   sessionAgentId: string,
   sessionConfig: OpenClawConfig | undefined,
+  shouldIncludeCoreTool: (toolName: string) => boolean = () => true,
 ): AnyAgentTool[] {
   const conversationOptions = {
     ...options,
     agentId: sessionAgentId,
     agentSessionId: options?.sessionId,
   };
-  return [
-    {
+  const tools: AnyAgentTool[] = [];
+  if (shouldIncludeCoreTool("conversations_list")) {
+    tools.push({
       label: "Conversations",
       name: "conversations_list",
       displaySummary: "List exact external conversation addresses.",
@@ -154,8 +156,10 @@ export function createHostedConversationTools(
         });
         return jsonResult(result);
       },
-    },
-    {
+    });
+  }
+  if (shouldIncludeCoreTool("conversations_send")) {
+    tools.push({
       label: "Conversation Send",
       name: "conversations_send",
       displaySummary: "Send to an exact external conversation.",
@@ -164,8 +168,10 @@ export function createHostedConversationTools(
       parameters: ConversationsSendSchema,
       outputSchema: ConversationSendResultSchema,
       execute: conversationMessageExecutor("send", conversationOptions),
-    },
-    {
+    });
+  }
+  if (shouldIncludeCoreTool("conversations_turn")) {
+    tools.push({
       label: "Conversation Turn",
       name: "conversations_turn",
       displaySummary: "Send and wait for the correlated peer reply.",
@@ -174,23 +180,28 @@ export function createHostedConversationTools(
       parameters: ConversationsTurnSchema,
       outputSchema: ConversationTurnResultSchema,
       execute: conversationMessageExecutor("turn", conversationOptions),
-    },
+    });
+  }
+  if (shouldIncludeCoreTool("sessions_send")) {
     // Keep the in-process caller so materialized agent roots retain their creation stamp.
-    createSessionsSendTool({
-      ...options,
-      requesterTurnRunId: options?.runId,
-      agentId: sessionAgentId,
-      // Match sessions_spawn: spawned children record the durable run
-      // session as spawnedBy, so the parent check must use the same key.
-      agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-      agentSessionId: options?.sessionId,
-      requesterOrigin: {
-        channel: options?.agentChannel,
-        accountId: options?.agentAccountId,
-        to: options?.currentMessagingTarget ?? options?.currentChannelId ?? options?.agentTo,
-        threadId: options ? resolveRequesterDeliveryThreadId(options) : undefined,
-      },
-      config: sessionConfig,
-    }),
-  ];
+    tools.push(
+      createSessionsSendTool({
+        ...options,
+        requesterTurnRunId: options?.runId,
+        agentId: sessionAgentId,
+        // Match sessions_spawn: spawned children record the durable run
+        // session as spawnedBy, so the parent check must use the same key.
+        agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
+        agentSessionId: options?.sessionId,
+        requesterOrigin: {
+          channel: options?.agentChannel,
+          accountId: options?.agentAccountId,
+          to: options?.currentMessagingTarget ?? options?.currentChannelId ?? options?.agentTo,
+          threadId: options ? resolveRequesterDeliveryThreadId(options) : undefined,
+        },
+        config: sessionConfig,
+      }),
+    );
+  }
+  return tools;
 }

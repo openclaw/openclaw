@@ -8,7 +8,6 @@ import {
   resolveMessageActionTurnCapability,
   selectMessageActionRequesterIdentity,
 } from "../gateway/message-action-turn-capability.js";
-import { listConnectedNodePluginTools } from "../gateway/node-plugin-tool-snapshot.js";
 import {
   NODE_MCP_TOOL_CALL_GATEWAY_TIMEOUT_MS,
   NODE_MCP_TOOL_CALL_TIMEOUT_MS,
@@ -25,7 +24,13 @@ import {
   withPluginRuntimeRegistryScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
-import { createPluginToolAllowlist } from "../plugins/tool-grant-allowlist.js";
+import {
+  createPluginToolAllowlist,
+  createPluginToolConstructionCap,
+  isPolicyGroupWitnessPluginId,
+  type PluginToolConstructionCap,
+} from "../plugins/tool-grant-allowlist.js";
+import { resolvePluginToolLoadState } from "../plugins/tool-load-state.js";
 import {
   copyPluginToolMeta,
   getPluginToolMeta,
@@ -38,7 +43,7 @@ import type {
 import { resolvePluginTools, resolvePluginToolsSteps } from "../plugins/tools.js";
 import type { OpenClawPluginToolContext } from "../plugins/types.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
-import { sanitizeNodeIdFragment, sanitizeServerName } from "./agent-bundle-mcp-names.js";
+import { sanitizeServerName } from "./agent-bundle-mcp-names.js";
 import { bindAgentToolExecutionLocation } from "./agent-tool-metadata.js";
 import { resolveApiKeyForProfile, resolveAuthProfileOrder } from "./auth-profiles.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
@@ -57,6 +62,15 @@ import {
   resolveApiKeyForProviderCore as resolveProviderAuth,
 } from "./model-auth.js";
 import {
+  collectConnectedNodePluginTools,
+  computeNodeCollisionWatchPlan,
+  formatNodePrefixedToolCandidate,
+  NODE_MCP_PLUGIN_ID,
+  NODE_PLUGIN_TOOL_NAME_RE,
+  resolveJointNodeCollisionPlan,
+  type ConnectedNodePluginToolSnapshot,
+} from "./openclaw-plugin-tools.collision-plan.js";
+import {
   resolveOpenClawPluginToolInputs,
   type OpenClawPluginToolOptions,
 } from "./openclaw-tools.plugin-context.js";
@@ -69,15 +83,6 @@ import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js"
 import { callGatewayTool } from "./tools/gateway.js";
 import { hasProviderAuthForTool } from "./tools/model-config.helpers.js";
 import { captureAgentWorkspaceReadiness } from "./workspace-readiness.js";
-
-const NODE_PLUGIN_TOOL_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
-const NODE_PLUGIN_TOOL_NAME_MAX_LENGTH = 64;
-const NODE_MCP_PLUGIN_ID = "node-mcp";
-
-type MaterializedNodeToolEntry = ReturnType<typeof listConnectedNodePluginTools>[number] & {
-  command: string;
-  normalizedName: string;
-};
 
 function registerNodeToolElicitation(
   nodeId: string,
@@ -116,6 +121,7 @@ type ResolveOpenClawPluginToolsOptions = OpenClawPluginToolOptions & {
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   pluginToolAllowlist?: string[];
   pluginToolDenylist?: string[];
+  pluginToolConstructionCap?: PluginToolConstructionCap;
   clientCaps?: string[];
   authProfileStore?: AuthProfileStore;
 };
@@ -307,6 +313,7 @@ type PluginToolOptions = {
   options?: ResolveOpenClawPluginToolsOptions;
   resolvedConfig?: OpenClawConfig;
   existingToolNames?: Set<string>;
+  connectedNodeTools?: ConnectedNodePluginToolSnapshot;
 };
 
 export async function resolveOpenClawPluginToolsForOptionsAsync(
@@ -485,6 +492,51 @@ function* resolveOpenClawPluginToolSteps(
     ? () => caller.approvalSignals?.forEach((signal) => signal.throwIfAborted())
     : undefined;
   const assertRequestCurrent = params.options?.assertInvocationCurrent;
+  const allowlist = createPluginToolAllowlist(params.options?.pluginToolAllowlist);
+  const denylist = compileGlobPatterns({
+    raw: params.options?.pluginToolDenylist,
+    normalize: normalizeToolPolicyName,
+  });
+  const rawConstructionCap = params.options?.pluginToolConstructionCap
+    ? createPluginToolConstructionCap(params.options.pluginToolConstructionCap)
+    : undefined;
+  const constructionCap = rawConstructionCap?.isNarrowing ? rawConstructionCap : undefined;
+  const { entries, nameCounts } = params.connectedNodeTools ?? collectConnectedNodePluginTools();
+  const preparedRuntime = metadataSnapshot
+    ? {
+        loadContext,
+        metadataSnapshot,
+        registry: preparedRegistry,
+      }
+    : undefined;
+  const nodeCollisionPlan =
+    constructionCap && !constructionCap.isEmpty && entries.length > 0
+      ? resolveJointNodeCollisionPlan({
+          entries,
+          nameCounts,
+          allowlist,
+          denylist,
+          constructionCap,
+          resolveLocalLoadState: ({ collisionWatchMatcher, extraActiveToolNames }) =>
+            resolvePluginToolLoadState({
+              ...pluginToolInputs,
+              toolAllowlist: params.options?.pluginToolAllowlist,
+              toolDenylist: params.options?.pluginToolDenylist,
+              toolConstructionCap: params.options?.pluginToolConstructionCap,
+              collisionWatchMatcher,
+              extraActiveToolNames,
+              allowGatewaySubagentBinding: params.options?.allowGatewaySubagentBinding,
+              ...(hasAuthForProvider ? { hasAuthForProvider } : {}),
+              ...(preparedRuntime ? { preparedRuntime } : {}),
+            }),
+        }).nodePlan
+      : computeNodeCollisionWatchPlan({
+          entries,
+          nameCounts,
+          allowlist,
+          denylist,
+          constructionCap,
+        });
   const resolution = {
     ...pluginToolInputs,
     bindExecutionCapabilities: preparePluginToolExecutionCapabilities({
@@ -515,18 +567,16 @@ function* resolveOpenClawPluginToolSteps(
     clientCaps: params.options?.clientCaps,
     toolAllowlist: params.options?.pluginToolAllowlist,
     toolDenylist: params.options?.pluginToolDenylist,
+    toolConstructionCap: constructionCap ? params.options?.pluginToolConstructionCap : undefined,
+    collisionWatchMatcher: nodeCollisionPlan.collisionWatchMatcher,
+    extraActiveToolNames:
+      nodeCollisionPlan.activeNodeToolNames.size > 0
+        ? nodeCollisionPlan.activeNodeToolNames
+        : undefined,
     allowGatewaySubagentBinding: params.options?.allowGatewaySubagentBinding,
     ...(hasAuthForProvider ? { hasAuthForProvider } : {}),
     ...(runtimeRegistry ? { runtimeRegistry } : {}),
-    ...(metadataSnapshot
-      ? {
-          preparedRuntime: {
-            loadContext,
-            metadataSnapshot,
-            registry: preparedRegistry,
-          },
-        }
-      : {}),
+    ...(preparedRuntime ? { preparedRuntime } : {}),
   };
   const pluginTools = applySkillLibraryGrant(
     captureAgentWorkspaceReadiness(pluginToolInputs.context.sessionKey)
@@ -538,24 +588,17 @@ function* resolveOpenClawPluginToolSteps(
   for (const tool of pluginTools) {
     existingToolNames.add(tool.name);
   }
+  if (constructionCap?.isEmpty) {
+    return pluginTools;
+  }
   const nodeAgentSessionKey = pluginToolInputs.context.sessionKey;
   const existingNormalized = new Set([...existingToolNames].map(normalizeToolPolicyName));
-  const allowlist = createPluginToolAllowlist(params.options?.pluginToolAllowlist);
-  const denylist = compileGlobPatterns({
-    raw: params.options?.pluginToolDenylist,
-    normalize: normalizeToolPolicyName,
-  });
-  const entries: MaterializedNodeToolEntry[] = [];
-  const nameCounts = new Map<string, number>();
-  for (const entry of listConnectedNodePluginTools()) {
-    const descriptor = entry.descriptor;
-    const command = descriptor.command?.trim();
-    const normalizedName = normalizeToolPolicyName(descriptor.name);
-    if (!command || !normalizedName) {
-      continue;
+  const activeToolNames = new Set(nodeCollisionPlan.activeNodeToolNames);
+  for (const tool of pluginTools) {
+    const normalized = normalizeToolPolicyName(tool.name);
+    if (normalized) {
+      activeToolNames.add(normalized);
     }
-    entries.push({ ...entry, command, normalizedName });
-    nameCounts.set(normalizedName, (nameCounts.get(normalizedName) ?? 0) + 1);
   }
 
   for (const entry of entries) {
@@ -566,14 +609,8 @@ function* resolveOpenClawPluginToolSteps(
       existingNormalized.has(entry.normalizedName)
     ) {
       toolName = undefined;
-      const prefix = `${sanitizeNodeIdFragment(entry.nodeId)}_`;
       for (let index = 0; index < 100; index += 1) {
-        const suffix = index === 0 ? "" : `_${index + 1}`;
-        const maxBaseLength = Math.max(
-          1,
-          NODE_PLUGIN_TOOL_NAME_MAX_LENGTH - prefix.length - suffix.length,
-        );
-        const candidate = `${prefix}${descriptor.name.slice(0, maxBaseLength)}${suffix}`;
+        const candidate = formatNodePrefixedToolCandidate(entry.nodeId, descriptor.name, index);
         const normalized = normalizeToolPolicyName(candidate);
         if (
           NODE_PLUGIN_TOOL_NAME_RE.test(candidate) &&
@@ -613,7 +650,21 @@ function* resolveOpenClawPluginToolSteps(
     ) {
       continue;
     }
+    // Reserve the exposed name before enforcing the construction cap so earlier
+    // paired-node entries still preserve suffix numbering for later entries.
     existingNormalized.add(exposedToolName);
+    if (
+      constructionCap &&
+      !constructionCap.allowsTool(pluginId, exposedToolName, { pluginIdTrusted }) &&
+      !isPolicyGroupWitnessPluginId({
+        rawPluginId: descriptor.pluginId,
+        constructionCap,
+        activeToolNames,
+      })
+    ) {
+      continue;
+    }
+    activeToolNames.add(exposedToolName);
     const tool: AnyAgentTool = {
       name: toolName,
       label: toolName,

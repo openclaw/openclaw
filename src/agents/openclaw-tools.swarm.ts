@@ -103,10 +103,14 @@ export function createOpenClawSwarmToolGroups(params: {
   swarmOutputSchema?: Record<string, unknown>;
   /** Re-checked immediately before the result reaches the registry. */
   assertCollectorWriteAuthority?: () => void;
+  includeStructuredOutput?: boolean;
+  includeAgentsWait?: boolean;
 }): { structuredOutput: AnyAgentTool[]; agentsWait: AnyAgentTool[] } {
+  const includeStructuredOutput = params.includeStructuredOutput !== false;
+  const includeAgentsWait = params.includeAgentsWait !== false;
   const childSessionKey = params.runSessionKey ?? params.agentSessionKey;
   const collectorEntry =
-    params.swarmCollector && params.swarmOutputSchema
+    includeStructuredOutput && params.swarmCollector && params.swarmOutputSchema
       ? ((params.runId ? subagentRuns.get(params.runId) : undefined) ??
         findSwarmCollectorSession(childSessionKey, params.effectiveRequesterAgentId))
       : undefined;
@@ -115,7 +119,10 @@ export function createOpenClawSwarmToolGroups(params: {
   // surface, and possibly a stale launch id after a queued relaunch).
   const structuredOutputRunId = collectorEntry?.runId ?? params.runId;
   const structuredOutput =
-    params.swarmCollector && structuredOutputRunId && params.swarmOutputSchema
+    includeStructuredOutput &&
+    params.swarmCollector &&
+    structuredOutputRunId &&
+    params.swarmOutputSchema
       ? [
           createStructuredOutputTool({
             runId: structuredOutputRunId,
@@ -135,15 +142,16 @@ export function createOpenClawSwarmToolGroups(params: {
           }),
         ]
       : [];
-  const agentsWait = resolveSwarmConfig(params.config, params.effectiveRequesterAgentId).enabled
-    ? [
-        createAgentsWaitTool({
-          agentSessionKey: params.agentSessionKey,
-          runSessionKey: params.runSessionKey,
-          agentId: params.effectiveRequesterAgentId,
-          config: params.config,
-        }),
-      ]
-    : [];
+  const agentsWait =
+    includeAgentsWait && resolveSwarmConfig(params.config, params.effectiveRequesterAgentId).enabled
+      ? [
+          createAgentsWaitTool({
+            agentSessionKey: params.agentSessionKey,
+            runSessionKey: params.runSessionKey,
+            agentId: params.effectiveRequesterAgentId,
+            config: params.config,
+          }),
+        ]
+      : [];
   return { structuredOutput, agentsWait };
 }

@@ -13,25 +13,38 @@ export function createHostedGatewayTools(
   options?: OpenClawToolsOptions,
   preparedDelegateTools?: AnyAgentTool[],
   personalInstructionsEnabled = false,
+  shouldIncludeCoreTool: (toolName: string) => boolean = () => true,
 ): AnyAgentTool[] {
   if (embedded) {
     return [];
   }
   return [
-    createPresenceTool({ runId: options?.runId }),
-    createGatewayTool({
-      allowManagementActions: options?.gatewayManagementActionsAllowed === true,
-      senderIsOwner: options?.senderIsOwner,
-      operatorAuthority: options?.pluginExecutionAuthority,
-      requesterSenderId: options?.requesterSenderId,
-    }),
-    createPluginsTool({
-      sessionId: options?.sessionId,
-      runId: options?.runId,
-      onYield: options?.onYield,
-      senderIsOwner: options?.senderIsOwner,
-    }),
-    ...(preparedDelegateTools ?? createOpenClawDelegateToolsForRun({ ...options, sessionAgentId })),
-    ...(personalInstructionsEnabled ? [createPersonalInstructionsTool(sessionAgentId)] : []),
+    ...(shouldIncludeCoreTool("presence") ? [createPresenceTool({ runId: options?.runId })] : []),
+    ...(shouldIncludeCoreTool("gateway")
+      ? [
+          createGatewayTool({
+            allowManagementActions: options?.gatewayManagementActionsAllowed === true,
+            senderIsOwner: options?.senderIsOwner,
+            operatorAuthority: options?.pluginExecutionAuthority,
+            requesterSenderId: options?.requesterSenderId,
+          }),
+        ]
+      : []),
+    ...(shouldIncludeCoreTool("plugins")
+      ? [
+          createPluginsTool({
+            sessionId: options?.sessionId,
+            runId: options?.runId,
+            onYield: options?.onYield,
+            senderIsOwner: options?.senderIsOwner,
+          }),
+        ]
+      : []),
+    ...(shouldIncludeCoreTool("openclaw")
+      ? (preparedDelegateTools ?? createOpenClawDelegateToolsForRun({ ...options, sessionAgentId }))
+      : []),
+    ...(personalInstructionsEnabled && shouldIncludeCoreTool("personal_instructions")
+      ? [createPersonalInstructionsTool(sessionAgentId)]
+      : []),
   ];
 }
