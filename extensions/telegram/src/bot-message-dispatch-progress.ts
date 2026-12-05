@@ -334,7 +334,13 @@ export function keepProgressPlanMessage(
     retire: () => {
       retired = true;
       compositor.cancel();
-      enqueue(() => deleteMessageTelegram(turn.context.chatId, messageId, target));
+      enqueue(async () => {
+        const deleted = await deleteMessageTelegram(turn.context.chatId, messageId, target);
+        if (!deleted.ok) {
+          // Telegram refuses to delete messages older than 48 hours; don't leave open steps showing.
+          await editMessageTelegram(turn.context.chatId, messageId, "Step list closed.", target);
+        }
+      });
     },
   };
 }

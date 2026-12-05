@@ -564,9 +564,17 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     expect(String(keptEdit?.text)).toContain("\n");
     expect(String(keptEdit?.text)).not.toContain("br&gt;");
 
+    // Telegram refuses to delete messages older than 48 hours; the list must not stay open.
+    http.respondToCall = (call) =>
+      call.method === "deleteMessage"
+        ? reject("Bad Request: message can't be deleted for everyone")
+        : undefined;
     kept.retire();
-    await eventually(deletedIds).toEqual([progressId]);
-    expect(texts()).toEqual(["Collected; more steps later."]);
+    await eventually(() => visibleMessages.get(progressId!)).toBe("Step list closed.");
+
+    http.respondToCall = undefined;
+    kept.retire();
+    await eventually(texts).toEqual(["Collected; more steps later."]);
   });
 
   it("still sends the final when the card with open plan steps fails to flush", async () => {
