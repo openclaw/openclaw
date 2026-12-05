@@ -482,6 +482,18 @@ internal interface ChatOutboxDao {
     ownerAgentId: String,
   ): List<String>
 
+  // A retry refreshes createdAtMs, but does not reinsert the command. Only move later admissions.
+  @Query(
+    "SELECT id FROM outbox_commands WHERE gatewayId = :gatewayId AND sessionKey = :sessionKey AND status = 'queued' " +
+      "AND rowid > (SELECT rowid FROM outbox_commands WHERE id = :id) AND createdAtMs > :createdAtMs ORDER BY createdAtMs, id",
+  )
+  suspend fun queuedSuccessorIds(
+    gatewayId: String,
+    sessionKey: String,
+    id: String,
+    createdAtMs: Long,
+  ): List<String>
+
   @Query("SELECT id FROM outbox_commands WHERE gatewayId = :gatewayId")
   suspend fun commandIdsForGateway(gatewayId: String): List<String>
 
@@ -906,9 +918,9 @@ class RoomChatCommandOutbox internal constructor(
     val gateway = scopedGatewayId(gatewayId) ?: return 0
     val dao = database.outboxDao()
     return database.withOutboxTransaction {
-      val rows = dao.commands(gateway)
-      val target = rows.firstOrNull { it.id == id } ?: return@withOutboxTransaction 0
+      val target = dao.command(id) ?: return@withOutboxTransaction 0
       if (
+        target.gatewayId != gateway ||
         ChatOutboxStatus.fromDb(target.status) != ChatOutboxStatus.Failed ||
         target.retryCount != expectedRetryCount ||
         target.lastError != expectedLastError
@@ -953,16 +965,9 @@ class RoomChatCommandOutbox internal constructor(
             hadUnacknowledgedSend = false,
           ),
       )
-      for (successor in rows) {
-        val follows =
-          successor.id != id &&
-            successor.sessionKey == target.sessionKey &&
-            successor.createdAtMs > target.createdAtMs &&
-            ChatOutboxStatus.fromDb(successor.status) == ChatOutboxStatus.Queued
-        if (follows) {
-          createdAt += 1
-          dao.updateCreatedAt(id = successor.id, createdAtMs = createdAt)
-        }
+      for (successorId in dao.queuedSuccessorIds(gateway, target.sessionKey, nextId, target.createdAtMs)) {
+        createdAt += 1
+        dao.updateCreatedAt(id = successorId, createdAtMs = createdAt)
       }
       1
     }
