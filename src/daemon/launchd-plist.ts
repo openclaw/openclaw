@@ -28,7 +28,10 @@ export const LAUNCH_AGENT_POLICY = {
 } as const;
 export const LAUNCH_AGENT_ENV_WRAPPER_SHELL = "/bin/sh";
 
-type LaunchAgentCommand = GatewayServiceCommandConfig & { program?: string };
+type LaunchAgentCommand = GatewayServiceCommandConfig & {
+  program?: string;
+  preservePolicy?: string[];
+};
 
 type ReadLaunchAgentProgramArgumentsOptions = GatewayServiceReadOptions & {
   forRewrite?: boolean;
@@ -370,7 +373,11 @@ export async function resolveLaunchAgentProgramArguments(
       options?.onEffectiveExecutable?.(executable);
     }
   }
+  const preservePolicy = options?.forRewrite
+    ? ["RunAtLoad", "KeepAlive"].filter((key) => plist?.[key] !== undefined && plist[key] !== true)
+    : [];
   return {
+    ...(preservePolicy.length ? { preservePolicy } : {}),
     ...(override ? { program: override } : {}),
     programArguments: effectiveProgramArguments,
     ...(workingDirectory ? { workingDirectory } : {}),
