@@ -271,7 +271,9 @@ describe("custom theme import helpers", () => {
           start(controller) {
             controller.enqueue(theme.subarray(0, 100_000));
             controller.enqueue(theme.subarray(100_000));
-            if (overflow) controller.enqueue(Uint8Array.of(32));
+            if (overflow) {
+              controller.enqueue(Uint8Array.of(32));
+            }
             controller.close();
           },
         }),
