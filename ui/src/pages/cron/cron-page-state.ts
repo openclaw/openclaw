@@ -715,7 +715,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       return refreshCron({ refresh: true });
     },
     onSubmit: submitForm,
-    onAcceptTransfer: (job: CronJob) => {
+    onAcceptTransfer: (job: CronJob): void => {
       const identity = context().gateway.snapshot.selfUser?.identity;
       if (
         identity?.type !== "profile" ||
@@ -725,7 +725,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
         return;
       }
       const view = presentation.capture();
-      return presentation
+      void presentation
         .runTask((c) => acceptCronHandoff(c, job, identity.id))
         .catch((err: unknown) => presentation.reportError(view, err));
     },
