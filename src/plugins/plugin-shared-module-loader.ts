@@ -10,7 +10,7 @@ import type {
 import {
   captureBundledPluginRuntimeIdentity,
   type BundledPluginRuntimeIdentity,
-} from "./plugin-runtime-artifact-identity.js";
+} from "./plugin-runtime-artifact-fingerprint.js";
 
 const state = resolveGlobalSingleton(Symbol.for("openclaw.sharedPluginModuleIdentity"), () => ({
   sources: new WeakMap<object, Map<string, string | undefined>>(),

@@ -155,7 +155,7 @@ if (parentPort) {
         case "bundled-plugin-identity":
           return await control.runNativeSection(async () => {
             const { captureBundledPluginRuntimeIdentity } =
-              await import("../plugins/plugin-runtime-artifact-identity.js");
+              await import("../plugins/plugin-runtime-artifact-fingerprint.js");
             return {
               type: "bundled-plugin-identity",
               identity: await withWorkerFsSafeNativeMode(command.nativeMode, () =>

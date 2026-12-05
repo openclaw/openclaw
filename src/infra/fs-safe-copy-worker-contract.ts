@@ -10,7 +10,7 @@ import type {
   WorkspaceFilesystemReply,
 } from "../agents/workspace-filesystem.types.js";
 import type { WorktreeWorkerAuthority } from "../agents/worktrees/types.js";
-import type { BundledPluginRuntimeIdentity } from "../plugins/plugin-runtime-artifact-identity.js";
+import type { BundledPluginRuntimeIdentity } from "../plugins/plugin-runtime-artifact-fingerprint.js";
 import type { ScratchTreeResult } from "./scratch-cleanup-tree.js";
 import type { NativeWorkerFailure } from "./worker-native-error.js";
 export type { CloneFileMetadata } from "@openclaw/fs-safe/copy";

@@ -11,7 +11,7 @@ import type {
 } from "./plugin-instance.types.js";
 import type { PluginNativeRecovery } from "./plugin-native-admission.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
-import type { BundledPluginRuntimeIdentity } from "./plugin-runtime-artifact-identity.js";
+import type { BundledPluginRuntimeIdentity } from "./plugin-runtime-artifact-fingerprint.js";
 import type { PluginSdkResolutionPreference } from "./sdk-alias.js";
 
 export type PluginInstanceModuleLoaderParams = {
