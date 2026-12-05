@@ -167,6 +167,7 @@ extension ChatMathPlatformView {
 struct ChatMarkdownTableView: View {
     let table: ChatMarkdownTable
     let typography: ChatMarkdownRenderer.Typography
+    let alwaysScrolls: Bool
 
     /// Padding the card adds on both sides of the grid.
     static let cardPadding: CGFloat = 10
@@ -199,7 +200,12 @@ struct ChatMarkdownTableView: View {
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)))
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { self.cardWidth = $0 }
+            .onGeometryChange(for: CGFloat.self) { [alwaysScrolls = self.alwaysScrolls] in
+                alwaysScrolls ? 0 : $0.size.width
+            } action: {
+                guard !self.alwaysScrolls else { return }
+                self.cardWidth = $0
+            }
     }
 
     /// Width one of `columns` columns gets when they share the reply's content width equally.
@@ -222,14 +228,14 @@ struct ChatMarkdownTableView: View {
     }
 
     private var scrollsHorizontally: Bool {
-        Self.overflowsReplyWidth(cardWidth: self.cardWidth, columns: self.table.header.count)
+        self.alwaysScrolls || Self.overflowsReplyWidth(cardWidth: self.cardWidth, columns: self.table.header.count)
     }
 
-    /// Width every cell is laid out at, or nil before the reply's width is known, where cells keep
-    /// their ideal width for that first layout pass.
+    /// Width every cell is laid out at. Only tables whose fit still depends on the actual reply
+    /// width keep their ideal width during the first layout pass.
     private var columnWidth: CGFloat? {
-        guard self.cardWidth > 0 else { return nil }
         if self.scrollsHorizontally { return Self.minimumColumnWidth }
+        guard self.cardWidth > 0 else { return nil }
         return Self.sharedColumnWidth(cardWidth: self.cardWidth, columns: self.table.header.count)
     }
 

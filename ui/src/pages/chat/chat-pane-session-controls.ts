@@ -4,6 +4,7 @@ import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import {
   readSessionMethodAccess,
   readSessionMethodScopeAccess,
@@ -16,6 +17,7 @@ import {
   scopedAgentParamsForSession,
 } from "../../lib/sessions/navigation.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { getAcceptedChatHistorySession, isChatSessionProvenAbsent } from "./chat-history-state.ts";
@@ -370,11 +372,13 @@ export function renderChatPaneComposerControls(params: {
             targetSessionKey,
           );
           if (confirmed && ownsRoute()) {
-            await state.accessPreferences?.persistPreference(
-              preferenceAgentId ?? "main",
-              undefined,
-              { cyberAccessProgram: next },
-            );
+            try {
+              await state.rememberAccessProgram?.(preferenceAgentId ?? "main", next, ownsRoute);
+            } catch (error) {
+              if (ownsRoute()) {
+                showToast({ severity: "error", message: formatUiError(error) });
+              }
+            }
           }
           return confirmed;
         },
@@ -436,6 +440,11 @@ export function renderChatPaneComposerControls(params: {
             ? selectedSession.invitedPermission
             : selectedSession?.permissionMode,
       pending: permissionPending,
+      // Only the native OpenClaw runtime applies a mode to its running turn; others keep theirs.
+      appliesNextTurn:
+        selectedSession?.hasActiveRun === true &&
+        selectedSession.agentRuntime !== undefined &&
+        selectedSession.agentRuntime.id !== "openclaw",
       onSelect: async (permissionMode) => {
         const activeChange = selection.pending;
         if (
@@ -525,7 +534,6 @@ export function createChatPaneSessionActionCallbacks(params: {
   const agentId = scopedAgentParamsForSession(state, sessionKey).agentId;
   const runId = state.chatRunId ?? null;
   const activeRunIds = runId ? undefined : selectedSession?.activeRunIds?.slice();
-  const sessionAbortable = state.chatRunSessionAbortable === true;
   const ownsActionTarget = () => {
     const currentSession = selectedChatSessionRow(state);
     const snapshot = params.getSnapshot();
@@ -541,7 +549,6 @@ export function createChatPaneSessionActionCallbacks(params: {
       state.sessionKey === sessionKey &&
       scopedAgentParamsForSession(state, sessionKey).agentId === agentId &&
       (state.chatRunId ?? null) === runId &&
-      (state.chatRunSessionAbortable === true) === sessionAbortable &&
       (!sessionId || !currentSession?.sessionId || currentSession.sessionId === sessionId) &&
       (!activeRunIds ||
         (currentSession?.activeRunIds?.length === activeRunIds.length &&
@@ -553,7 +560,6 @@ export function createChatPaneSessionActionCallbacks(params: {
     const hasLocalRun = Boolean(state.chatRunId);
     const access = readChatSessionActionAccess(snapshot, hasLocalRun, {
       session: selectedChatSessionRow(state),
-      sessionAbortable: state.chatRunSessionAbortable === true,
       runId: state.chatRunId,
     });
     // Offline Stop captures intent only. The pane retires runs on client

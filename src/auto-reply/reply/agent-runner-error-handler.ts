@@ -105,12 +105,16 @@ export async function handleAgentExecutionError(params: {
         : {
             errorNotice: payload.text,
             ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
+            ...(summaryAsTitle && isFailoverError(err) && err.providerAuthoredUserMessage
+              ? { providerAuthoredErrorNotice: true }
+              : {}),
           },
     );
     turn.replyOperation?.fail("run_failed", err);
     await params.modelPatch.fail(err);
     const replyExpectation = resolveReplyExpectation({
       ...turn.followupRun.run,
+      replyOperation: turn.replyOperation,
       scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
     });
     payload.text = resolveAgentRunFailureText({
@@ -178,6 +182,7 @@ export async function handleAgentExecutionError(params: {
       runState.replyCompletion = resolveReplyCompletion(
         resolveReplyExpectation({
           ...turn.followupRun.run,
+          replyOperation: turn.replyOperation,
           scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
         }),
         "pending",

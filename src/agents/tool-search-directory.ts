@@ -16,6 +16,7 @@ import {
   TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES,
   TOOL_SEARCH_RAW_TOOL_NAME,
   type CatalogVisibilityOptions,
+  type ToolSearchConfig,
   type ToolSearchMode,
 } from "./tool-search-protocol.js";
 import type {
@@ -54,11 +55,12 @@ const MCP_TOOL_DIRECTORY_GUIDED = `For a name marked ${MCP_INSTRUCTIONS_ROW_MARK
 export function applyToolSchemaDirectoryCatalog(params: {
   tools: AnyAgentTool[];
   config?: Parameters<typeof resolveToolSearchConfig>[0];
+  toolSearchConfig?: ToolSearchConfig;
   catalogRef?: ToolSearchCatalogRef;
   toolHookContext?: Parameters<typeof applyToolCatalogCompaction>[0]["toolHookContext"];
   directToolNames?: Iterable<string>;
 }) {
-  const config = resolveToolSearchConfig(params.config);
+  const config = params.toolSearchConfig ?? resolveToolSearchConfig(params.config);
   if (!config.enabled || !params.tools.some((tool) => tool.name === TOOL_SEARCH_RAW_TOOL_NAME)) {
     return applyToolCatalogCompaction({
       ...params,
@@ -87,7 +89,7 @@ export function buildToolSchemaDirectoryPrompt(
     usageRanking?: ToolUsageRankingSnapshot;
   },
 ): string {
-  const config = resolveToolSearchConfig(ctx.runtimeConfig ?? ctx.config);
+  const config = ctx.toolSearchConfig ?? resolveToolSearchConfig(ctx.runtimeConfig ?? ctx.config);
   const catalog = resolveCatalog(ctx);
   const contextTokens = options?.contextTokenBudget;
   // At four characters per token, the listing gets 2.5% of the active window.
@@ -133,16 +135,21 @@ export function buildToolSchemaDirectoryPrompt(
 /**
  * A run-granted core tool exists only on turns whose requester granted it, so a
  * system-started wake of the same session lacks it. The cached directory omits
- * these rows; the granting turn lists them beside its own input instead.
+ * these rows; the turn's runtime context lists them instead, sent only when the
+ * list differs from the copy the conversation already carries.
  */
 function isRunGrantedDirectoryEntry(entry: ToolSearchCatalogEntry): boolean {
   return entry.source === "openclaw" && isRunGrantedCoreToolId(entry.name);
 }
 
-/** Deferred run-granted tools for this turn's runtime context, or undefined when none. */
-export function buildRunGrantedToolDirectory(
-  catalogRef: ToolSearchCatalogRef | undefined,
-): string | undefined {
+/** First line of the run-granted listing; the runtime-context diff keys on it. */
+export const RUN_GRANTED_TOOLS_HEADING =
+  "Granted deferred tools, current until a later list replaces this one (use them like the deferred tools in the system prompt):";
+/** The listing for a turn without grants; sent only to end an earlier grant. */
+export const NO_RUN_GRANTED_TOOLS = `${RUN_GRANTED_TOOLS_HEADING}\nnone (earlier grants have ended; other deferred tools are unaffected)`;
+
+/** Deferred run-granted tools for this turn's runtime context; `none` when the turn holds no grant. */
+export function buildRunGrantedToolDirectory(catalogRef: ToolSearchCatalogRef | undefined): string {
   const entries = catalogRef?.current?.entries ?? [];
   const nameCounts = new Map<string, number>();
   for (const entry of entries) {
@@ -166,12 +173,11 @@ export function buildRunGrantedToolDirectory(
     .filter((row): row is NativeToolDirectoryRow => row !== undefined)
     .toSorted((left, right) => (left.label < right.label ? -1 : 1));
   if (rows.length === 0) {
-    return undefined;
+    return NO_RUN_GRANTED_TOOLS;
   }
-  return [
-    "Deferred tools granted for this turn (use them like the deferred tools in the system prompt):",
-    ...rows.map((row) => formatToolDirectoryRow(row, 180)),
-  ].join("\n");
+  return [RUN_GRANTED_TOOLS_HEADING, ...rows.map((row) => formatToolDirectoryRow(row, 180))].join(
+    "\n",
+  );
 }
 
 export function resolveToolSearchCatalogTool(

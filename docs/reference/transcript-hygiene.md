@@ -64,8 +64,12 @@ Canonical `openclaw` / `automation-result` rows stay assistant rows in the
 transcript and in chat history. Model context gets each one as a labelled user
 message instead: an `[OpenClaw background result]` line says the agent sent the
 text to the user from a separate background run, the user saw it, and it is a
-record, not a new request. The original text follows the label. The label is
-constant, so the projection is the same for a row on every request.
+record, not a new request. The original text follows the label. When the row
+records its source, the label names it as quoted data: the scheduled job id, a
+subagent, or the session whose turn sent the message (for example a `message`
+tool send from an isolated session). Rows without a recorded source keep the
+generic label. The label uses only facts stored on the row, so the projection is
+the same for a row on every request.
 
 The model never produced these rows in this conversation, and nothing in the
 conversation prompted them. Replayed as assistant turns, a run of consecutive
@@ -233,6 +237,15 @@ next to their originating call before removing the source model's async metadata
 Call and result IDs are trimmed before matching, so surrounding whitespace does
 not turn a real result into a synthetic missing-result error. This projection
 runs in `packages/ai/src/transcript-transform.ts` and leaves stored history intact.
+
+Chat Completions replay represents unavailable historical calls as assistant text
+without adding those tools to the current catalog. Non-native results are sent
+as a separate user-role data message, explicitly labeled as tool output rather
+than human instructions or approvals. Results use JSON lines to retain call IDs,
+names, and output boundaries, including outputs containing newlines or quotes.
+Native results stay contiguous before that message, and result images share its
+input carrier when present. This preserves the results without ending a tool
+continuation on assistant prefill. Stored history is not changed.
 
 ---
 

@@ -103,6 +103,10 @@ struct RootSidebarSessionButton: View, Equatable {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var sessionActivityRingsVisible = true
+}
+
 /// All states reserve the same space, with the unread dot and running ring centered in it.
 struct SessionRowActivityIndicator: View {
     let mark: SessionRowActivityMark
@@ -113,9 +117,7 @@ struct SessionRowActivityIndicator: View {
             .overlay {
                 switch self.mark {
                 case .working:
-                    OpenClawRingSpinner(lineWidth: 1.5)
-                        .foregroundStyle(OpenClawSidebarPalette.muted)
-                        .frame(width: 12, height: 12)
+                    SessionRowWorkingRing()
                 case .unread:
                     Circle()
                         .fill(OpenClawSidebarPalette.accent)
@@ -125,6 +127,24 @@ struct SessionRowActivityIndicator: View {
                 }
             }
             .accessibilityHidden(true)
+    }
+}
+
+/// Session lists retain offscreen rows, and the drawer stays mounted behind the chat.
+private struct SessionRowWorkingRing: View {
+    @Environment(\.sessionActivityRingsVisible) private var ringsVisible
+    @State private var inViewport = false
+
+    var body: some View {
+        Color.clear
+            .frame(width: 12, height: 12)
+            .overlay {
+                if self.ringsVisible, self.inViewport {
+                    OpenClawRingSpinner(lineWidth: 1.5)
+                        .foregroundStyle(OpenClawSidebarPalette.muted)
+                }
+            }
+            .onScrollVisibilityChange(threshold: 0.01) { self.inViewport = $0 }
     }
 }
 

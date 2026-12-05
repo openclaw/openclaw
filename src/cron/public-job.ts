@@ -3,8 +3,9 @@ import type { CronJob, CronStoredJob } from "./types.js";
 /** Remove scheduler-only state before a cron job crosses a public API boundary. */
 export function toPublicCronJob(job: CronStoredJob): CronJob {
   const {
+    requiresOperatorSource,
     pluginCommand: _pluginCommand,
-    operatorSource: _operatorSource,
+    operatorSource,
     inferenceBinding: _inferenceBinding,
     systemEventAccount: _systemEventAccount,
     ownerTransferPending: _ownerTransferPending,
@@ -50,6 +51,13 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
             command: job.pluginCommand.command,
           },
         }
-      : {}),
+      : requiresOperatorSource
+        ? {
+            payloadSource: {
+              kind: "scriptCopy" as const,
+              runAsProfileId: operatorSource?.source.snapshot.profileId,
+            },
+          }
+        : {}),
   };
 }

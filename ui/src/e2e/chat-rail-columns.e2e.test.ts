@@ -494,7 +494,7 @@ async function exerciseTabbedPanel(page: Page) {
   const divider = page.locator(".sidebar-column__divider");
   await dragDivider(page, divider, "x", -90);
   await expect.poll(() => panelSize(page, "width")).toBeGreaterThan(panelWidth + 70);
-  // Both sides of the centered line must grab without covering panel content.
+  // The full gutter must grab without covering panel content.
   const widenedWidth = await panelSize(page, "width");
   const gutterWidth = (await divider.boundingBox())!.width;
   await dragDivider(page, divider, "x", 40, gutterWidth / 2 + 2);

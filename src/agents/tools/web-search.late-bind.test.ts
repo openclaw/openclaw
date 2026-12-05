@@ -71,7 +71,6 @@ it.each(["active", "captured", "configured"] as const)(
     expect(mocks.runWebSearch.mock.calls[0]?.[0]).toMatchObject({
       config: source === "active" ? activeConfig : config,
       sandboxed: true,
-      preferRuntimeProviders: true,
       runtimeWebSearch: source === "active" ? metadata("perplexity") : captured,
     });
   },

@@ -1,25 +1,12 @@
-import { createMemo, createSignal } from "solid-js";
+import { createMemo, onSettled, useContext } from "solid-js";
 import { t } from "../lib/reactive/i18n.ts";
-import { createIntersectionObserver } from "../lib/reactive/observers.ts";
 import type {
   RenderableSessionSection,
   SidebarSessionListHost,
 } from "./app-sidebar-session-render-types.ts";
 import { SIDEBAR_SESSION_PAGE_SIZE } from "./app-sidebar-session-types.ts";
+import { SidebarScrollContext } from "./sidebar-context-controller.ts";
 
-/** Whether a container holding the element has been scrolled. */
-function scrolled(element: Element): boolean {
-  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
-    if (parent.scrollTop > 0) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** Section paging only reveals rows the roster already holds. Fetching the next
- *  roster page is a list-level action because it feeds every section at once --
- *  bolting it to one section left the others unable to recover missing rows. */
 export default function SessionPagination(params: {
   host: SidebarSessionListHost;
   section: RenderableSessionSection;
@@ -30,38 +17,52 @@ export default function SessionPagination(params: {
   const canShowLess = createMemo(
     () => section().visibleRowCount > section().collapsedVisibleRowCount,
   );
-  const showMore = () =>
-    host().setVisibleSessionLimit(section().id, section().visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
-  const [end, setEnd] = createSignal<HTMLDivElement>();
-  // One page per entry into view: the end has to leave and come back before the
-  // next page, so rows that land off-screen never loop. Only a scrolled list
-  // continues: an end that shows on mount or as the drawer opens keeps the first
-  // page. Show more stays as the manual and keyboard path.
-  createIntersectionObserver(
-    () => {
-      const target = end();
-      return target && section().continuesOnScroll ? [target] : [];
-    },
-    (entries) => {
-      if (
-        section().continuesOnScroll &&
-        entries.some((entry) => entry.isIntersecting && scrolled(entry.target)) &&
-        canShowMore()
-      ) {
-        showMore();
-      }
-    },
-  );
+  const busy = () => !canShowMore() && (section().reading ?? host().sessionData.sessionsLoading);
+  const moreLabel = () => t(busy() ? "common.loading" : "chat.selectors.loadMoreSessions");
+  const showMore = () => {
+    const group = section();
+    if (host().sidebarAgentsMode === "chip" && host().effectiveSessionsGrouping() !== "none") {
+      void host().loadMoreSidebarSessions(group);
+    } else {
+      host().setVisibleSessionLimit(group.id, group.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+    }
+  };
+  const scroll = useContext(SidebarScrollContext);
+  let end: HTMLDivElement;
+  const onScroll = (delta: number) => {
+    if (delta <= 0 || !section().continuesOnScroll || !canShowMore()) {
+      return;
+    }
+    const scroller = scroll?.element();
+    if (!scroller) {
+      return;
+    }
+    // The viewport must scroll down across the list's end. A layout change
+    // (like Collapse) can move the end into view without crossing it by scroll.
+    const viewportTop = scroller.getBoundingClientRect().top;
+    const viewportBottom = viewportTop + scroller.clientHeight;
+    const bounds = end.getBoundingClientRect();
+    if (
+      bounds.bottom > viewportTop &&
+      bounds.top < viewportBottom &&
+      bounds.top + delta >= viewportBottom
+    ) {
+      showMore();
+    }
+  };
+  onSettled(() => scroll?.subscribeScroll(onScroll));
   return (
-    <div ref={setEnd} class="sidebar-session-pagination">
-      {canShowMore() ? (
+    <div ref={(element) => (end = element)} class="sidebar-session-pagination">
+      {canShowMore() || section().canReadRoster ? (
         <button
           type="button"
           class="sidebar-session-pagination__button"
-          aria-label={t("chat.selectors.loadMoreSessions")}
+          aria-label={moreLabel()}
+          disabled={busy()}
+          aria-busy={busy() ? "true" : "false"}
           onClick={showMore}
         >
-          {t("chat.selectors.loadMoreSessions")}
+          {moreLabel()}
         </button>
       ) : undefined}
       {canShowLess() ? (

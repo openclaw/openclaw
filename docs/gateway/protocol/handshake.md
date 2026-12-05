@@ -327,6 +327,13 @@ unsupported capability declarations.
 | `chat-only-assistant-text` | Renders assistant text from `chat`, omitting redundant assistant-text `agent` events. See [event families](/gateway/protocol/rpc-bootstrap-and-events#common-event-families).   |
 | `chat-queue-status`        | Displays authoritative pending-input receipts instead of transient successful queue acknowledgments. Refusals, drops, and errors remain visible.                                |
 
+For one-shot `agent` requests with `modelRun: true`, a client can declare
+`model-run-output` in `connect.params.caps`. If `hello-ok.features.events`
+lists `model-run-output`, the ordinary `accepted` response starts the idle
+window. Each subsequent `model-run-output` event carries only the original
+`{ requestId }` and renews that request’s wait. With an older Gateway, the
+original caller deadline applies.
+
 Advertise `chat-history-queue-observation` to receive the queue-wide
 [pending-input observation](/gateway/protocol/rpc-session-control#chat-input-reconciliation)
 with chat history and startup.
@@ -336,12 +343,19 @@ presence. The Control UI advertises `hello-health-on-demand` and
 `hello-presence-self`; the presence stream avoids caching a roster across
 connections. Keep the `ultrafast` legacy projection while released decoders need it.
 
+Clients that negotiate `model-catalog-snapshot` and send `modelCatalog` receive an
+initial `models.snapshot` event after hello. This works for native apps and other
+operator clients as well as the browser Control UI; the Gateway uses the same
+`models.list` scope and session-access checks for each client. Clients that do not
+request a snapshot continue to load the catalog through `models.list`.
+
 Capabilities do not grant authorization. For tools that require client capabilities:
 
-- The session records the operator declaration on each operator turn. Empty
-  declarations or channel turns clear it; internal wakes and restart resumes
-  retain it. Existing sessions acquire it on their next operator turn; reset or
-  deletion removes it.
+- The session records the operator declaration on each operator turn; an empty
+  declaration replaces it with none. Channel turns, outbound sends, internal wakes
+  and restart resumes carry no declaration and retain it, so the session's tool
+  definitions stay the same when it alternates sources. Existing sessions acquire
+  it on their next operator turn; reset or deletion removes it.
 - Tool listing uses that session fact. Execution still checks current client
   capabilities and, for attached-client tools, the bound recipient's connection.
   For example, `screen` requires its requesting Control UI to remain connected.

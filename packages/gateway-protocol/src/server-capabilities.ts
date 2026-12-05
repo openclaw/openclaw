@@ -42,6 +42,7 @@ export const GATEWAY_SERVER_CAPS = {
   NODE_WORKER_NATIVE_INFERENCE: "node-worker-native-inference-v1",
   NODE_WORKER_PORTAL_STREAM: "node-worker-portal-stream-v1",
   NODE_WORKER_PROMPT_CONTEXT: "node-worker-prompt-context-v1",
+  NODE_WORKER_REQUESTER_PROCESS_STOP: "node-worker-requester-process-stop-v1",
   NODE_WORKER_STATUS_WAIT: "node-worker-status-wait-v1",
   PUBLISHED_MODEL_CATALOG: "published-model-catalog",
   PROFILE_BINDING: "profile-binding-v1",
@@ -59,6 +60,7 @@ export const GATEWAY_SERVER_CAPS = {
   SYSTEM_AGENT_WIZARD_CANCEL,
   SYSTEM_AGENT_SETUP_MODEL_REF: "openclaw-setup-model-ref",
   TASK_SUGGESTIONS_ACCEPT_MODES: "taskSuggestions.acceptModes",
+  TALK_CHAT_SETTINGS: "talk-chat-settings",
   TALK_SESSION_CLOSE_DISPOSITION: "talk-session-close-disposition",
   UPDATE_RUN_CONSENT_IDENTITY: "update-run-consent-identity-v1",
 } as const;

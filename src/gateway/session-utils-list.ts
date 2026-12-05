@@ -30,7 +30,6 @@ import { getSessionListBaseMiss, retainSessionListBaseMiss } from "./session-lis
 import type { SessionListDiagnostics } from "./session-list-diagnostics.types.js";
 import {
   filterSessionEntries,
-  projectSessionOwnerRunningCounts,
   type SessionEntrySelection,
   type SessionListFilterParams,
   type SessionListFilteredEntries,
@@ -46,6 +45,7 @@ import {
   mergeSessionListOwnerCounts,
   retainCurrentSessionListPartitions,
 } from "./session-list-view-cache.js";
+import { projectSessionOwnerRunningCounts } from "./session-owner-running-counts.js";
 import type { SessionRowGeneration } from "./session-row-identity.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import {
@@ -343,18 +343,6 @@ export function prepareSessionRowSelection(
     partitions: retained ? selected.partitions : undefined,
     configuredAgentIds: selected.configuredAgentIds,
     involvementKeys: selected.involvementKeys,
-    candidateKeys(identities: ReadonlySet<string>) {
-      return new Set(
-        projection
-          .selectEntries(
-            { agentId: selectedScope.agentId, candidateSessionIdsOrKeys: identities, sortBy: null },
-            prepared?.metadataPrepared === true,
-          )
-          .map((row) =>
-            sentinel(row.key) && activeOnly ? JSON.stringify([row.key, row.agentId]) : row.key,
-          ),
-      );
-    },
     storePath: selectedScope.path,
     userProfileIdentityById: rowContext.userProfileIdentityById,
     getRowContext: () => rowContext,
@@ -417,6 +405,7 @@ export function prepareProjectedSessionList(params: {
   projection: SessionRowProjection;
   opts: SessionsListParams;
   key?: string;
+  candidateKeys?: ReadonlySet<string>;
   context?: GatewayRequestContext;
   client?: GatewayClient | null;
   now: number;
@@ -430,20 +419,22 @@ export function prepareProjectedSessionList(params: {
   if (params.searchIdentities && params.searchIdentities.cfg !== projection.state.cfg) {
     throw new Error("Session identity configuration changed while reading; retry the request");
   }
-  const projectRun = context
-    ? createVisibleActiveSessionRunProjector(
-        projection.state.rowContext.projectedAgentRuns,
-        undefined,
-        context.resolveGatewayContext,
-        projection.physicalPaths,
-      )
-    : undefined;
+  const projectRun =
+    context || opts.includeOwnerSessionCounts
+      ? createVisibleActiveSessionRunProjector(
+          projection.state.rowContext.projectedAgentRuns,
+          undefined,
+          context?.resolveGatewayContext,
+          projection.physicalPaths,
+        )
+      : undefined;
   const presentation = prepareSessionRowPublication(projection, now)(
     client,
     projectRun,
   ).getPresentation();
   const prepared = prepareSessionRowSelection(projection, opts, {
     key: exactKey,
+    candidateKeys: params.candidateKeys,
     now,
     rowContext: presentation.rowContext,
     metadataPrepared: params.metadataPrepared,
@@ -467,7 +458,9 @@ export function prepareProjectedSessionList(params: {
     ownerFirstActorId: opts.ownerFirst ? identity : undefined,
     restrictProfileReferences: client !== undefined,
     viewerProfileId: identity,
-    projectActiveRun: context ? (key) => presentation.active(prepared.getTarget(key)!)! : undefined,
+    projectActiveRun: projectRun
+      ? (key) => presentation.active(prepared.getTarget(key)!)!
+      : undefined,
     entryFilter:
       (client === undefined || !presentation.sharing.entryFilter) &&
       opts.hasBoard === undefined &&
@@ -506,10 +499,20 @@ export function prepareProjectedSessionList(params: {
     prepared,
     presentation,
     filters,
-    activeRunCandidateKeys: () => {
-      const identities = projectRun?.candidateSessionIdsOrKeys();
-      return identities?.size ? prepared.candidateKeys(identities) : undefined;
-    },
+    ownerRunningCounts: (selection: SessionEntrySelection) =>
+      projectSessionOwnerRunningCounts(
+        selection,
+        projection,
+        {
+          rowContext: presentation.rowContext,
+          executionCandidates: projectRun?.candidateSessionIdsOrKeys,
+          active: presentation.active,
+          canReadLinkedEntry: presentation.canReadLinkedEntry,
+        },
+        prepared.getTarget,
+        now,
+        opts.activeOnly,
+      ),
   };
 }
 
@@ -557,8 +560,8 @@ export async function listProjectedSessions(params: {
       try {
         diagnostics?.mark("storeLoad");
         const now = Date.now();
-        const { presentation, prepared, filters, activeRunCandidateKeys } =
-          prepareProjectedSessionList({
+        const { presentation, prepared, filters, ownerRunningCounts } = prepareProjectedSessionList(
+          {
             projection,
             opts,
             key: exactKey,
@@ -568,7 +571,8 @@ export async function listProjectedSessions(params: {
             searchIdentities,
             personalPins: params.personalPins,
             metadataPrepared: true,
-          });
+          },
+        );
         diagnostics?.mark("filterSetup");
         const select = (retained?: Map<object, SessionListFilteredEntries>, invited?: boolean) =>
           withAgentRosterFactsBatch(prepared.cfg, () =>
@@ -588,7 +592,7 @@ export async function listProjectedSessions(params: {
           now,
           presentation,
           prepared,
-          selection: projectSessionOwnerRunningCounts(filters, selection, activeRunCandidateKeys),
+          selection: ownerRunningCounts(selection),
         };
       } finally {
         diagnostics?.finishSyncCpu("prepareThreadCpuMs", syncCpu);
@@ -686,6 +690,9 @@ export async function listProjectedSessions(params: {
           if (!params.acceptsSerializedJson) {
             // Object readers own response containers and person counts, not the frozen selection.
             result.owners = result.owners?.slice();
+            if (result.ownerSessionCounts) {
+              result.ownerSessionCounts = result.ownerSessionCounts.map((count) => ({ ...count }));
+            }
             if (result.people) {
               result.people = result.people.map((person) => ({ ...person }));
             }

@@ -92,7 +92,7 @@ struct AgentWorkspaceDirectoryList: View {
     @State private var errorText: String?
 
     var body: some View {
-        List {
+        OpenClawPageList {
             if let errorText {
                 Section {
                     Text(errorText)
@@ -115,8 +115,6 @@ struct AgentWorkspaceDirectoryList: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
         .font(OpenClawType.body)
         .overlay {
             if self.loading, self.entries.isEmpty {

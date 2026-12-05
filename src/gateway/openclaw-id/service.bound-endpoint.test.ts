@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { createOpenClawIdAuthority } from "./authority.js";
-import type { StoredClaw } from "./claw-store.js";
 import { linkedClaw, memoryStore, serviceFor, TEST_K_SRV } from "./openclaw-id.test-support.js";
 
 // The K_srv getter each tunnel child (re)start reads, as the service passes it.
@@ -34,8 +33,11 @@ describe("tunnel child restarts for a linked claw", () => {
         }
         return claw.store.read();
       },
-      write: async (next: StoredClaw) => {
-        await claw.store.write(next);
+      write: async (
+        ...[next, assertCurrent, roles, onCommitted]: Parameters<typeof claw.store.write>
+      ) => {
+        // Lose the native receipt along with the acknowledgement while the fault is armed.
+        await claw.store.write(next, assertCurrent, roles, uncertain ? undefined : onCommitted);
         if (uncertain) {
           throw new Error("acknowledgement lost");
         }
@@ -94,8 +96,10 @@ describe("tunnel child restarts for a linked claw", () => {
           }
           return store.read();
         },
-        write: async (next: StoredClaw) => {
-          await store.write(next);
+        write: async (
+          ...[next, assertCurrent, roles, onCommitted]: Parameters<typeof store.write>
+        ) => {
+          await store.write(next, assertCurrent, roles, uncertain ? undefined : onCommitted);
           if (uncertain) {
             // Persistence completed, but the caller still sees the pre-write cached record.
             pinBeforeAcknowledgement = runtime.boundEndpointKey?.();

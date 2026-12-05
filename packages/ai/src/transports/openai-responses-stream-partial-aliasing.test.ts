@@ -13,7 +13,7 @@ import {
   type TextOrDelta,
 } from "./openai-stream-cases.test-support.js";
 
-// #172653: live partials doubled the next delta in replace/append consumers;
+// Live partials doubled the next delta in replace/append consumers;
 // final snapshots healed it, so intermediate prefixes must be checked too.
 const model = makeProviderModel("openai-responses", "openai", "gpt-5.5", {
   baseUrl: "https://api.openai.com/v1",
@@ -79,7 +79,7 @@ it("consumer replace/append state stays byte-exact with the wire text", async ()
       .map((block) => block.text)
       .join("");
     expect(transportText).toBe(WIRE_TEXT);
-    // Text detaches; thinking retains WeakMap append facts (#123120).
+    // Text detaches; thinking retains WeakMap append facts.
     const liveBlocks = new Set(output.content);
     const partialBlocks = emitted.flatMap((event) => (event as TextOrDelta).partial?.content ?? []);
     for (const type of ["text", "thinking"]) {

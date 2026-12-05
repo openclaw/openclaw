@@ -245,6 +245,8 @@ export type SessionWriterDeliveryAuthority = {
 };
 
 export type ReplyPayloadMetadata = {
+  /** The notice owner has replaced raw classified failure text with its presentation. */
+  providerNoticeRendered?: true;
   /** Raw parsing classified the text as silent before removing its control token. */
   silentReply?: true;
   /** The model failed after a committed recovery compaction in the same turn. */
@@ -363,6 +365,10 @@ export type ReplyPayloadMetadata = {
   beforeAgentRunBlocked?: boolean;
   /** Payload preparation generated this provider error; it is not an authored answer. */
   terminalProviderError?: true;
+  /** Host-owned failure final, distinct from a tool warning or other error-shaped reply. */
+  runFailureReply?: true;
+  /** Exact dispatch whose reply hook changed this failure final's normalized text. */
+  rewrittenFailure?: { runId: string; originalText?: string };
   /** Model fallback uses observed failure facts, never the displayed wording. */
   providerFailure?: {
     reason: FailoverReason | null;
@@ -398,6 +404,21 @@ export function setReplyPayloadMetadata<T extends object>(
 
 export function getReplyPayloadMetadata(payload: object): ReplyPayloadMetadata | undefined {
   return replyPayloadMetadata.get(payload);
+}
+
+/** Let the channel's native reply plan supply the automatic target, preserving explicit replies. */
+export function stripImplicitReplyToId(payload: ReplyPayload): ReplyPayload {
+  return payload.replyToId && getReplyPayloadMetadata(payload)?.replyToIdExplicit === false
+    ? copyReplyPayloadMetadata(payload, { ...payload, replyToId: undefined })
+    : payload;
+}
+
+export function hasExplicitReplyTarget(payload: ReplyPayload): boolean {
+  return Boolean(
+    getReplyPayloadMetadata(payload)?.replyToIdExplicit ||
+    payload.replyToTag ||
+    payload.replyToCurrent,
+  );
 }
 
 /** Remove only recorded normalization decoration when appending a preview chunk. */

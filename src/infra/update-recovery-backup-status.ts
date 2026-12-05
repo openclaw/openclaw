@@ -1,7 +1,7 @@
 import { collectUpdateCaptureInventory } from "../commands/update-capture-cleanup.js";
 import { resolveStateDir } from "../config/paths.js";
 import { withOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
-import { formatErrorMessage } from "./errors.js";
+import { StateDatabaseOfflineMaintenanceError } from "./gateway-state-owner-errors.js";
 import {
   hasUpdateRecoveryForwardResolution,
   readUpdateRecoveryBackups,
@@ -9,6 +9,7 @@ import {
 import { isNeverActivatedFailedUpdate } from "./update-run-activation.js";
 import { getUpdateRunAsync } from "./update-run-reader.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
+import { formatUpdateStatusInspectionError } from "./update-run-status.js";
 
 function resolveUpdateRecoveryTerminalOutcome(
   run: UpdateRunRecord | undefined,
@@ -27,17 +28,22 @@ function resolveUpdateRecoveryTerminalOutcome(
   return undefined;
 }
 
-function unreadableCapture(directory: string, error: string, isCapture = true) {
+function unreadableCapture(directory: string, error: unknown, isCapture = true) {
   const subject = isCapture ? "Update capture" : "Update capture root";
+  const maintenance = error instanceof StateDatabaseOfflineMaintenanceError;
+  const detail = formatUpdateStatusInspectionError(error);
   const retained = isCapture
     ? "Retained files are unverified evidence for manual inspection."
     : "Captures inside it are retained but cannot be listed.";
   return {
     directory,
     status: "unreadable" as const,
-    nextAction:
-      "Preserve this capture and current state; inspect with openclaw update status --json before manual recovery.",
-    message: `${subject} at ${directory} is unreadable: ${error}. ${retained}`,
+    nextAction: maintenance
+      ? detail
+      : "Preserve this capture and current state; inspect with openclaw update status --json before manual recovery.",
+    message: maintenance
+      ? `${subject} at ${directory}: update history is temporarily unavailable. ${retained}`
+      : `${subject} at ${directory} is unreadable: ${detail}. ${retained}`,
   };
 }
 
@@ -122,7 +128,7 @@ export async function inspectUpdateRecoveryBackups(readRun = getUpdateRunAsync) 
       try {
         forwardResolved = await hasUpdateRecoveryForwardResolution(ref, run);
       } catch (error) {
-        return unreadableCapture(ref.directory, formatErrorMessage(error));
+        return unreadableCapture(ref.directory, error);
       }
       if (forwardResolved) {
         return {

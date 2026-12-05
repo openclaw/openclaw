@@ -17,15 +17,24 @@ type SlackSessionRunTarget = {
 
 export async function captureSlackSessionTargetGuard(
   ctx: SlackMonitorContext,
-  route: ResolvedAgentRoute,
-  isActive?: () => boolean,
+  target: ReturnType<typeof getSlackSessionRuns>[number],
 ) {
-  return captureSessionEntryCurrentCheckAsync({
+  const { route } = target;
+  let stopped = false;
+  const guard = await captureSessionEntryCurrentCheckAsync({
     agentId: route.agentId,
     sessionKey: route.sessionKey,
     storePath: resolveStorePath(ctx.cfg.session?.store, { agentId: route.agentId }),
-    isActive,
+    isActive: () => target.isActive() || (stopped && target.isUnreplaced()),
   });
+  return {
+    ...guard,
+    isCurrent: Object.assign(guard.isCurrent, {
+      onTargetStopped: () => {
+        stopped = true;
+      },
+    }),
+  };
 }
 
 // Reloaded turn contexts inherit the same Bolt app; each new monitor owns a new app.
@@ -60,14 +69,14 @@ export function registerSlackSessionRun(
   };
 }
 
-export function getSlackSessionRuns(
-  ctx: SlackMonitorContext,
-  address: SlackSessionAddress,
-): SlackSessionRunTarget[] {
-  const targets = [...(runs.get(ctx.app)?.get(addressKey(address)) ?? [])];
+export function getSlackSessionRuns(ctx: SlackMonitorContext, address: SlackSessionAddress) {
+  const key = addressKey(address);
+  const current = () => runs.get(ctx.app)?.get(key);
+  const targets = [...(current() ?? [])];
   return [...new Map(targets.map((target) => [target.route.sessionKey, target])).values()].map(
     (target) => ({
       route: target.route,
+      isUnreplaced: () => [...(current() ?? [])].every((candidate) => targets.includes(candidate)),
       isActive: () =>
         targets.some(
           (candidate) =>

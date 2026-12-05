@@ -532,7 +532,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   handleSessionRowClick(event: MouseEvent, session: SidebarRecentSession) {
-    handleSidebarSessionRowClick(event, session, this.sessionSelection, this.selectSession);
+    handleSidebarSessionRowClick(event, session, this.sessionSelection, (key) =>
+      this.selectSession(key, undefined, session),
+    );
   }
 
   /** Chip switching selects the agent for the application. */
@@ -580,7 +582,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     // Skills uses the shared agent selection in place; opening chat would
     // discard the discovery page instead of updating its workspace scope.
     if (this.activeRouteId !== "skills") {
-      if (this.connected) {
+      // The last hello still supplies routing defaults for this Gateway during reconnect.
+      // Chat owns loading and send readiness; switching here only changes navigation.
+      if (this.connected || this.context.gateway.snapshot.hello) {
         this.selectSession(
           resolveKey({
             agentId,
@@ -682,13 +686,14 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
             navigationState,
           ).filter((row) => this.gatewayTimeForSavedPin(row) === undefined),
         );
-        if (roster) {
-          return rows;
-        }
-        const adopted = adoptedCatalogSessionKeys(this.visibleSessionCatalogs());
-        return rows.filter((row) => !adopted.has(row.key));
+        const adopted = this.catalogOnlySessionKeys(roster);
+        return adopted ? rows.filter((row) => !adopted.has(row.key)) : rows;
       },
     );
+  }
+
+  protected catalogOnlySessionKeys(roster = this.rosterSessionSource) {
+    return roster ? null : adoptedCatalogSessionKeys(this.visibleSessionCatalogs());
   }
 
   private selectedAgentSessionResult(agentId = this.expandedAgentId()): SessionsListResult | null {

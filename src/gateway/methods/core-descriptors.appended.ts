@@ -1,12 +1,12 @@
 import {
   CONTROL_PLANE_WRITE,
+  OBSERVATION,
   OWN_SESSION_WRITE,
   PROFILE_DEPENDENT,
 } from "./core-descriptor-options.js";
 import type { CoreGatewayMethodSpecRow } from "./core-descriptor-types.js";
 
-// New core method rows go here: core-descriptors.ts reached its line cap. Its table
-// spreads these at the end, so the combined table stays append-only.
+// Append new rows here to preserve the order of existing core method descriptors.
 export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
   ["openclawId.status", "openclaw-id", "operator.read", "2026.11"],
   ["openclawId.people", "openclaw-id", "operator.admin", "2026.11"],
@@ -41,4 +41,7 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
     "2026.11",
     CONTROL_PLANE_WRITE,
   ],
+  ["templates.add.status", "templates-add", "operator.admin", "2026.11", OBSERVATION],
+  ["mcp.authStatus", "mcp-auth-status", "operator.read", "2026.11"],
+  ["worktrees.sessionOwners", "worktrees", "operator.write", "2026.12"],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

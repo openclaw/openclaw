@@ -565,7 +565,7 @@ async function runOpenClawToolPolicyForApprovalRequest(params: {
       hook_event_name: "PreToolUse",
       session_id: readString(params.requestParams, "threadId") ?? "",
       openclaw_approval_mode: "report",
-      tool_name: "exec_command",
+      tool_name: "Bash",
       ...(params.context.approvalId ? { tool_use_id: params.context.approvalId } : {}),
       ...(cwd ? { cwd } : {}),
       ...(turnId ? { turn_id: turnId } : {}),
@@ -1072,5 +1072,3 @@ function joinDescriptionLinesWithinLimit(lines: string[], maxLength: number): st
   }
   return description;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

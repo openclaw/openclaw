@@ -298,6 +298,9 @@ async function updateLoadedJob(params: {
       toolsAllowProvenance: opts?.toolsAllowProvenance,
       toolsAllowExecTarget: opts?.toolsAllowExecTarget,
       bindSourceConversation: opts?.bindSourceConversation,
+      watchedCommandExited: opts?.watchedCommandExited,
+      requireOwnerReauthorization: opts?.requireOwnerReauthorization,
+      adoptPersonalOwner: opts?.adoptPersonalOwner,
       captured: false,
     },
   };

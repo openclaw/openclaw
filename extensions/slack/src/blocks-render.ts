@@ -31,6 +31,7 @@ import {
   SLACK_DATA_VISUALIZATION_BLOCKS_MAX,
 } from "./data-visualization.js";
 import { chunkSlackMrkdwnText } from "./format.js";
+import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
 import { renderSlackMessagePresentationChartFallbackText } from "./presentation-fallback.js";
 import {
   SLACK_ACTION_BLOCK_ELEMENTS_MAX,
@@ -192,6 +193,11 @@ export function buildSlackPresentationBlocksIfComplete(
   return compileSlackPresentationBlocks(presentation, options, true);
 }
 
+/** Percent-encodes the characters that end or split a Slack `<url|label>` link. */
+function encodeSlackLinkUrl(url: string): string {
+  return url.replace(/[<>|]/g, (character) => encodeURIComponent(character));
+}
+
 function compileSlackPresentationBlocks(
   presentation: MessagePresentation | undefined,
   options: SlackBlockRenderOptions,
@@ -200,10 +206,16 @@ function compileSlackPresentationBlocks(
   if (!presentation) {
     return [];
   }
+  const linkedTitle =
+    presentation.title && presentation.titleUrl
+      ? `*<${encodeSlackLinkUrl(presentation.titleUrl)}|${escapeSlackMrkdwn(presentation.title.trim())}>*`
+      : undefined;
   if (
     requireComplete &&
     presentation.title &&
-    presentation.title.trim().length > SLACK_HEADER_TEXT_MAX
+    (linkedTitle === undefined
+      ? presentation.title.trim().length > SLACK_HEADER_TEXT_MAX
+      : linkedTitle.length > SLACK_SECTION_TEXT_MAX)
   ) {
     return undefined;
   }
@@ -228,11 +240,20 @@ function compileSlackPresentationBlocks(
     return undefined;
   }
   const blocks: SlackBlock[] = [];
-  if (presentation.title) {
+  if (linkedTitle !== undefined && linkedTitle.length <= SLACK_SECTION_TEXT_MAX) {
+    // Header blocks cannot hold links, so a linked title is a bold mrkdwn link instead.
+    blocks.push({ type: "section", text: { type: "mrkdwn", text: linkedTitle } });
+  } else if (presentation.title) {
     blocks.push({
       type: "header",
       text: buildSlackPlainText(presentation.title, SLACK_HEADER_TEXT_MAX),
     });
+    // A link too long for one section follows as plain text chunks.
+    for (const chunk of presentation.titleUrl
+      ? chunkSlackMrkdwnText(escapeSlackMrkdwn(presentation.titleUrl), SLACK_SECTION_TEXT_MAX)
+      : []) {
+      blocks.push({ type: "section", text: { type: "mrkdwn", text: chunk } });
+    }
   }
   const controlIndices = {
     buttons: options.buttonIndexOffset ?? 0,

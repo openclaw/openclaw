@@ -265,6 +265,7 @@ export function resolveLoginFailureFeedback(
   const pairing = resolvePairingHint(rawError, lastErrorCode);
   if (pairing) {
     const copy = resolvePairingCopy(pairing.kind, params.lastErrorPairing);
+    const approve = `devices approve ${pairing.requestId ?? "--latest"}`;
     return buildFeedback(rawError, "login.failure.pairing", {
       kind: "pairing-required",
       tone: "pending",
@@ -273,15 +274,14 @@ export function resolveLoginFailureFeedback(
       summaryKey: copy.summaryKey,
       // `approve --latest` only previews the newest pending request and prints the
       // exact approve command; without a request id the steps say to run that too.
-      primaryCommand: pairing.requestId
-        ? `openclaw devices approve ${pairing.requestId}`
-        : "openclaw devices approve --latest",
+      primaryCommand: `openclaw ${approve}`,
       stepKeys: [
         ...(pairing.requestId ? [] : ["stepLatest"]),
+        "stepProfile",
         { key: "stepDashboard", commands: ["openclaw dashboard"] },
         ...(params.reconnectPending ? [] : ["stepReconnect"]),
       ],
-      stepParams: { host, ...copy.params },
+      stepParams: { host, approve, ...copy.params },
     });
   }
 
@@ -381,6 +381,7 @@ export function resolveLoginFailureFeedback(
                 key: "failure.authRequired.stepPaste",
                 commands: ["openclaw gateway auth-token --show"],
               },
+              "failure.authRequired.stepProfile",
               {
                 key: "failure.authRequired.stepGenerate",
                 commands: ["openclaw doctor --generate-gateway-token"],
@@ -392,6 +393,7 @@ export function resolveLoginFailureFeedback(
                 key: "failure.authFailed.stepDashboard",
                 commands: ["openclaw dashboard --no-open", "openclaw gateway auth-token --show"],
               },
+              "failure.authRequired.stepProfile",
               "failure.authFailed.stepReplace",
             ],
       stepParams: { host },

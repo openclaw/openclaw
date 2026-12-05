@@ -276,7 +276,7 @@ export async function pruneRegisteredAgentToolUsage(input: {
       continue;
     }
     // Retention only maintains existing stores: an operator may have removed a retired
-    // agent's directory while its registration stays (#205927), so never create one here.
+    // agent's directory while its registration stays, so never create one here.
     await runUsageOperation(
       { agentId: entry.agentId, path: entry.path, env },
       input.assertCurrent,

@@ -25,7 +25,6 @@ import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.SessionDiffSnapshot
 import ai.openclaw.app.chat.SessionForkResult
 import ai.openclaw.app.chat.SessionGroupCatalogSnapshot
-import ai.openclaw.app.chat.SessionRewindResult
 import ai.openclaw.app.chat.SessionWakeDeadline
 import ai.openclaw.app.chat.defaultChatThinkingLevelSelection
 import ai.openclaw.app.chat.resolveChatComposerOwner
@@ -99,10 +98,6 @@ internal data class ChatDraft(
   val text: String,
   val placement: ChatDraftPlacement,
   val owner: ChatComposerOwner? = null,
-  val expectedExistingText: String? = null,
-  val acceptsEmptyText: Boolean = false,
-  // Attachment payloads stay in ViewModel heap state; saved drafts persist text only.
-  val attachments: List<PendingAttachment>? = null,
 )
 
 internal fun claimChatDraftForOwner(
@@ -988,6 +983,10 @@ class MainViewModel internal constructor(
 
   fun setNotificationForwardingPackages(packages: List<String>): Unit = ensureRuntime().setNotificationForwardingPackages(packages)
 
+  fun notificationForwardingSessionKey(): String? = ensureRuntime().notificationForwardingSessionKey()
+
+  fun setNotificationForwardingSessionKey(value: String?): Unit = ensureRuntime().setNotificationForwardingSessionKey(value)
+
   fun setNotificationForwardingQuietHours(
     enabled: Boolean,
     start: String,
@@ -1254,6 +1253,10 @@ class MainViewModel internal constructor(
     return runCatchingCancellable {
       requester.requestIfMissing(listOf(Manifest.permission.RECORD_AUDIO))[Manifest.permission.RECORD_AUDIO] == true
     }.getOrDefault(false)
+  }
+
+  internal suspend fun showSettingsForPermanentDenials(grants: Map<String, Boolean>) {
+    permissionRequester?.showSettingsForPermanentDenials(grants)
   }
 
   internal fun tryAcquireVoiceNoteMic(): Boolean = runtimeRef.value?.tryAcquireVoiceNoteMic() == true
@@ -1655,7 +1658,16 @@ class MainViewModel internal constructor(
     fromLastCompleted: Boolean = false,
   ): String? = ensureRuntime().chat.forkSession(parentKey, ownerAgentId, fromLastCompleted)
 
-  suspend fun rewindChatAtEntry(entryId: String): SessionRewindResult? = ensureRuntime().rewindChatAtEntry(entryId)
+  internal fun rewindChatAtEntry(
+    entryId: String,
+    owner: ChatComposerOwner,
+  ) {
+    val guard = chatComposerState.textDrafts.captureForRestore(owner)
+    viewModelScope.launch {
+      val result = ensureRuntime().rewindChatAtEntry(entryId) ?: return@launch
+      chatComposerState.restoreSessionEditor(guard, result.editorText, result.editorAttachments)
+    }
+  }
 
   suspend fun forkChatAtEntry(entryId: String): SessionForkResult? = ensureRuntime().forkChatAtEntry(entryId)
 

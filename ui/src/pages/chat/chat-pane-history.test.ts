@@ -463,6 +463,12 @@ function scrollTo(pane: { handleTranscriptScroll: (event: Event) => void }, thre
   };
 }
 
+it("loads earlier messages with Shift+Space when already at the top", async () => {
+  const { pane, state } = historyPane();
+  pane.handleTranscriptHistoryIntent(new KeyboardEvent("keydown", { key: " ", shiftKey: true }));
+  await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
+});
+
 it("starts exactly one load per upward reader intent on a short page", () => {
   const { pane, state } = historyPane();
   state.handleChatScroll = vi.fn();

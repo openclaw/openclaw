@@ -128,6 +128,7 @@ export function projectChatTranscript(
     queue: props.queue,
     initialTurnId: props.initialTurnId,
     pendingInputs: props.pendingInputs,
+    canResend: props.canResend,
     workerSetupPending: ["requested", "provisioning", "syncing", "starting"].includes(
       activeSession?.placement?.state ?? "",
     ),
@@ -139,6 +140,7 @@ export function projectChatTranscript(
         : undefined,
     showToolCalls: props.showToolCalls,
     persistCommentary: props.persistCommentary,
+    revealedMessageKeys: props.replyMessageAccess?.revealedMessageKeys,
     runWorking: Boolean(props.runWorking),
     runFinalizing: props.runFinalizing,
     runActive: Boolean(props.runActive),
@@ -148,7 +150,8 @@ export function projectChatTranscript(
     replyPeople,
     replyLocalPerson: localParticipantIdentityKey(props.userId),
     searchOpen: search.open,
-    searchQuery: search.query,
+    searchQuery: search,
+    skillCommands: searchFiltering ? props.skillCommands : undefined,
     messageRecovery: searchFiltering
       ? {
           messages: expandedAssistantMessages,
@@ -159,7 +162,7 @@ export function projectChatTranscript(
         }
       : undefined,
   } satisfies Parameters<typeof buildCachedChatItems>[0];
-  const { snapshot, live, resolveLiveStream } = createTranscriptStreamSource(
+  const { snapshot, live, resolveLiveStream, liveReplyMissesSearch } = createTranscriptStreamSource(
     chatItemsInput,
     searchFiltering,
   );
@@ -228,7 +231,12 @@ export function projectChatTranscript(
   );
   const replyNavigationId = props.replyMessageAccess?.navigationId;
   if (replyNavigationId) {
-    expandReplyTargetWork(transcriptItems, expandedToolCards, replyNavigationId);
+    expandReplyTargetWork(
+      transcriptItems,
+      expandedToolCards,
+      replyNavigationId,
+      props.replyMessageAccess?.revealedMessageKeys,
+    );
   }
   const readerExpandedWork = state.readerExpandedWork?.keys;
   const isWorkExpanded = (key: string) =>
@@ -248,6 +256,10 @@ export function projectChatTranscript(
     expandedToolCards.get(id);
   const toggleToolCardExpanded = (id: string, expanded?: boolean) =>
     toggleExpansionState(expandedToolCards, id, expanded);
+  const showingSearchResults = searchFiltering && !props.loading;
+  // A retained stream can be highlighted, but it isn't a saved history row to return to.
+  const noSearchHistoryRows =
+    showingSearchResults && transcriptItems.every((item) => item.kind === "stream-run");
   const hasTypingActors = (props.typingActors?.length ?? 0) > 0;
   // An empty page is not an empty conversation. Keep the transcript mounted
   // while older history exists so the reader can request the next page.
@@ -503,7 +515,7 @@ export function projectChatTranscript(
   transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys, {
     messages: props.messages,
     showToolCalls: props.showToolCalls,
-    search: search.open ? { query: search.query.trim(), empty: searchFiltering && isEmpty } : null,
+    search: search.open ? { query: search.query.trim(), empty: noSearchHistoryRows } : null,
   });
   const contentRows: PlacedContentRow[] = [];
   const appendContent = (key: string, content: NativeTranscriptView, after?: string | null) =>
@@ -644,7 +656,7 @@ export function projectChatTranscript(
       ? projectTranscriptChain(
           // Navigation expands the stabilized row keys of the visible cache;
           // the gallery cache owns membership, not mounted disclosure identity.
-          buildCachedChatItems({ ...chatItemsInput, searchOpen: false, searchQuery: "" }),
+          buildCachedChatItems({ ...chatItemsInput, searchOpen: false, searchQuery: undefined }),
           {
             ...transcriptChainOptions,
             searchActive: false,
@@ -694,6 +706,8 @@ export function projectChatTranscript(
               : message,
         },
     isEmpty,
+    noSearchMatches: () =>
+      noSearchHistoryRows && (transcriptItems.length === 0 || liveReplyMissesSearch()),
     isLoading,
     showLoadingSkeleton,
     searchOpen: search.open,

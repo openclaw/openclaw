@@ -1,5 +1,5 @@
 import { readCronJobNotFoundError } from "@openclaw/gateway-protocol/gateway-error-details";
-import type { CronJob } from "../../api/types.ts";
+import type { CronJob, CronRunResult } from "../../api/types.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { formatUiError } from "../format-error.ts";
 import { canCallGatewayMethod } from "../gateway-methods.ts";
@@ -10,12 +10,13 @@ import { patchCronJobDefinition } from "./job-definition.ts";
 type CardJob = Pick<
   CronJob,
   "id" | "name" | "enabled" | "ownerProfileId" | "configRevision" | "displayName"
-> & { schedule?: CronJob["schedule"] };
+> & { schedule?: CronJob["schedule"]; payloadSource?: CronJob["payloadSource"] };
 export type CronJobObservation = {
   job?: CardJob;
   loading: boolean;
   writable: boolean;
   saving?: boolean;
+  running?: boolean;
   error?: string;
   readFailure?: "not-found" | "retryable";
 };
@@ -150,6 +151,30 @@ export function watchCronJobDefinition(
         (error: unknown) => reconcile({ error: formatUiError(error) }),
       );
       return true;
+    },
+    /** Starts one forced run; the caller presents the Gateway's answer. */
+    run(): Promise<CronRunResult> | undefined {
+      const source = client;
+      if (
+        !active ||
+        !state.job ||
+        !source ||
+        source !== clientForRead() ||
+        !state.writable ||
+        state.running
+      ) {
+        return undefined;
+      }
+      const scope = generation;
+      update({ ...state, running: true });
+      const settle = () => {
+        if (active && generation === scope) {
+          update({ ...state, running: undefined });
+        }
+      };
+      const request = source.request<CronRunResult>("cron.run", { id, mode: "force" });
+      void request.then(settle, settle);
+      return request;
     },
     dispose() {
       active = false;

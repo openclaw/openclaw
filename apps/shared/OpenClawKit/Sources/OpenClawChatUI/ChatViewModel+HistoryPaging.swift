@@ -67,7 +67,11 @@ extension OpenClawChatViewModel {
             let older = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
             self.historyOlderCursor = next
-            return self.prependOlderHistory(older) ? .prepended : (next == nil ? .stopped : .empty)
+            let prepended = self.prependOlderHistory(older)
+            await self.confirmOutboxCommandsNow(
+                in: older,
+                cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys))
+            return prepended ? .prepended : (next == nil ? .stopped : .empty)
         } catch {
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
             chatUILogger.error("older history failed \(error.localizedDescription, privacy: .public)")
@@ -88,9 +92,14 @@ extension OpenClawChatViewModel {
             Self.historySourceIdentity(for: message).map { !loaded.contains($0) } ?? true
         }
         guard !unique.isEmpty else { return false }
-        self.olderHistoryMessageIDs.formUnion(unique.map(\.id))
+        // A local send has no transcript ID until its canonical page arrives. Move that same
+        // bubble into transcript order; equal text from another send is not a match.
+        let localSends = self.messages.filter { $0.role == "user" && $0.idempotencyKey != nil }
+        let canonical = Self.reconcileMessageIDs(previous: localSends, incoming: unique)
+        let prependedIDs = Set(canonical.map(\.id))
+        self.olderHistoryMessageIDs.formUnion(prependedIDs)
         self.olderHistoryWillPrepend?()
-        self.replaceMessages(unique + self.messages)
+        self.replaceMessages(canonical + self.messages.filter { !prependedIDs.contains($0.id) })
         return true
     }
 

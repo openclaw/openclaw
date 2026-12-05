@@ -32,6 +32,7 @@ import {
   observeSubagentExecution,
   resolveYieldedLeafPausedForMs,
 } from "../subagents/registry/subagent-execution-observation.js";
+import { subagentWorkerOutcomeStatus } from "../subagents/registry/subagent-lifecycle-events.js";
 import {
   buildSubagentList,
   readSubagentListSessionEntries,
@@ -88,21 +89,27 @@ function mapRun(
     observeSubagentExecution(run, isSubagentPausedByYield(run) ? snapshot.values() : []),
     now,
   );
+  const ended = subagentWorkerOutcomeStatus(run.endedReason, run.execution.outcome);
   return {
     runId: run.runId,
     sessionKey: run.childSessionKey,
     label: sanitizeRunStatusText(run.label, { maxChars: 80 }) || undefined,
     status: isSubagentPausedByYield(run) ? "waiting" : run.execution.status,
-    outcome: run.execution.outcome
-      ? {
-          status: run.execution.outcome.status,
-          error:
-            sanitizeRunStatusText(run.execution.outcome.error, {
-              errorContext: true,
-              maxChars: 120,
-            }) || undefined,
-        }
-      : undefined,
+    // An ended reason alone (a stop without a recorded outcome) still reports how the run ended.
+    // A stop is not an error, so its recorded termination text is not repeated.
+    outcome:
+      run.execution.outcome || run.endedReason
+        ? {
+            status: ended,
+            error:
+              ended === "killed"
+                ? undefined
+                : sanitizeRunStatusText(run.execution.outcome?.error, {
+                    errorContext: true,
+                    maxChars: 120,
+                  }) || undefined,
+          }
+        : undefined,
     deliveryStatus: run.delivery?.status,
     requesterDelivery: run.delivery?.requesterDelivery,
     startedAt: run.execution.startedAt,
@@ -474,7 +481,17 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
               },
             },
           );
-          return jsonResult({ ...result, action, runId });
+          return jsonResult({
+            ...result,
+            action,
+            runId,
+            ...(result.found && result.reason === "no_controller_record"
+              ? {
+                  warning:
+                    "The worker may still be running. Check its status and effects before retrying.",
+                }
+              : {}),
+          });
         }
         throw new ToolInputError("Unsupported subagents action");
       } finally {

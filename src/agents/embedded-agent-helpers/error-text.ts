@@ -1,3 +1,8 @@
+import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
+import {
+  formatReasoningDisabledError,
+  REASONING_DISABLED_ERROR_CODE,
+} from "@openclaw/llm-core/diagnostics";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "../../../packages/agent-core/src/errors.js";
@@ -14,11 +19,13 @@ import {
   extractLeadingHttpStatus,
   formatProviderRefusalText,
   formatRawAssistantErrorForUi,
+  formatRoleOrderingError,
   formatTransportErrorCopy,
   isGenericProviderInternalError,
   isKnownTransportErrorCode,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import bundledProviderNames from "../../shared/provider-names.generated.js";
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderAssistantFormatFailureCopy,
@@ -26,7 +33,10 @@ import {
   renderFormatErrorCopy,
   renderModelLoadFailureCopy,
 } from "../failover/assistant-request-failure-copy.js";
-import { failoverReasonFromClassification } from "../failover/classification-rules.js";
+import {
+  failoverReasonFromClassification,
+  isRefusedProviderRoute,
+} from "../failover/classification-rules.js";
 import {
   classifyFailoverSignal,
   isProviderCompletedErrorFinishReasonMessage,
@@ -95,7 +105,7 @@ type AssistantErrorTextOptions = {
   provider?: string;
   providerOwner?: PreparedProviderFailoverOwner;
   model?: string;
-  /** Credential auth mode; OAuth/token billing copy omits API-key language (#80877). */
+  /** Credential auth mode; OAuth/token billing copy omits API-key language. */
   authMode?: string;
   sandboxRuntime?: ReturnType<typeof resolveSandboxRuntimeStatus>;
 };
@@ -182,7 +192,12 @@ export function formatAssistantErrorText(
     return runtimeCopy;
   }
   if (failoverReason === "billing") {
-    return formatBillingErrorMessage(opts?.provider, opts?.model ?? msg.model, opts?.authMode);
+    return formatBillingErrorMessage(
+      opts?.provider,
+      opts?.model ?? msg.model,
+      opts?.authMode,
+      msg.errorBody ?? raw,
+    );
   }
   const transientCopy =
     failoverReason === "rate_limit" || failoverReason === "overloaded"
@@ -219,16 +234,9 @@ export function formatAssistantErrorText(
     return "LLM request failed: provider returned an invalid streaming response. Please try again.";
   }
 
-  // Catch role ordering errors - including JSON-wrapped and "400" prefix variants
-  if (
-    /incorrect role information|roles must alternate|400.*role|"message".*role.*information/i.test(
-      raw,
-    )
-  ) {
-    return (
-      "Message ordering conflict - please try again. " +
-      "If this persists, use /new to start a fresh session."
-    );
+  const roleOrderingError = formatRoleOrderingError(raw);
+  if (roleOrderingError) {
+    return roleOrderingError;
   }
 
   if (raw && (TOOL_CALL_INPUT_MISSING_RE.test(raw) || TOOL_CALL_INPUT_PATH_RE.test(raw))) {
@@ -267,7 +275,7 @@ export function formatAssistantErrorText(
   }
 
   // Provider finished the stream with finish_reason/stop-reason `error` — not a hang.
-  // Keep the raw reason in the message so operators still see the provider signal (#109218).
+  // Keep the raw reason in the message so operators still see the provider signal.
   if (isProviderCompletedErrorFinishReasonMessage(raw)) {
     return formatRawAssistantErrorForUi(raw);
   }
@@ -328,7 +336,15 @@ function isRawAssistantErrorPassthrough(params: {
 export function formatUserFacingAssistantError(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
-): { text: string; providerAuthored?: true } {
+): { text: string; providerAuthored?: true; modelLoadFailure?: true } {
+  const localFailure = msg.diagnostics?.find((entry) => entry.type === LOCAL_SERVICE_ERROR_CODE);
+  if (localFailure?.error?.message) {
+    // Display the bounded host diagnostic, never provider prose under a lookalike code.
+    return { text: localFailure.error.message };
+  }
+  if (msg.errorCode === REASONING_DISABLED_ERROR_CODE) {
+    return { text: formatReasoningDisabledError(msg) };
+  }
   if (msg.errorCode === REPETITIVE_OUTPUT_ERROR_CODE) {
     return { text: REPETITIVE_OUTPUT_ERROR_MESSAGE };
   }
@@ -344,16 +360,28 @@ export function formatUserFacingAssistantError(
           : TOOL_REPEAT_LIMIT_FALLBACK,
     };
   }
-  const modelLoadCopy = renderModelLoadFailureCopy(msg);
+  const facts = classifyAssistantErrorFacts(msg, opts);
+  const modelLoadCopy = renderModelLoadFailureCopy(
+    msg,
+    facts.storageFailure ? undefined : facts.reason,
+  );
   if (modelLoadCopy) {
-    return { text: modelLoadCopy };
+    return { text: modelLoadCopy, modelLoadFailure: true };
   }
   const rawError = msg.errorMessage?.trim();
   const approvalMessage = resolveExecutionApprovalFailureMessage(rawError);
   if (approvalMessage) {
     return { text: `⚠️ ${approvalMessage}` };
   }
-  const facts = classifyAssistantErrorFacts(msg, opts);
+  // Name the daemon, not the operator's display alias or raw transport error.
+  const names: Readonly<Record<string, string>> = bundledProviderNames;
+  if (
+    !facts.storageFailure &&
+    isRefusedProviderRoute(facts.reason, facts.signal) &&
+    Object.hasOwn(names, msg.provider)
+  ) {
+    return { text: `${names[msg.provider]} isn’t responding. Check that it’s running.` };
+  }
   if (!facts.storageFailure && rawError === MODEL_REQUEST_POLICY_DENIED_TEXT) {
     return { text: MODEL_REQUEST_POLICY_DENIED_TEXT };
   }
@@ -391,10 +419,14 @@ export function formatUserFacingAssistantError(
         ? PROVIDER_SCHEMA_REJECTION_USER_TEXT
         : undefined
       : friendlyError);
+  const text = safeFriendlyError
+    ? safeFriendlyError.trim()
+    : (renderAssistantRequestFailureCopy(facts) ?? GENERIC_ASSISTANT_ERROR_TEXT);
+  // The provider rejected an item from earlier history: the same history fails every turn.
   return {
-    text: safeFriendlyError
-      ? safeFriendlyError.trim()
-      : (renderAssistantRequestFailureCopy(facts) ?? GENERIC_ASSISTANT_ERROR_TEXT),
+    text: msg.rejectedEarlierItem
+      ? `${text}\n\nThe provider rejected an earlier message in this conversation. Run /compact to summarize it, or /reset to start fresh.`
+      : text,
   };
 }
 

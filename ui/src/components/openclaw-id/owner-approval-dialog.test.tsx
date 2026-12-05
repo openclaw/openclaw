@@ -18,6 +18,7 @@ afterEach(() => endFeature());
 const fixture = vi.hoisted(() => ({
   code: undefined as string | undefined,
   expired: false,
+  mailboxError: null as string | null,
   uncertain: false,
   tools: undefined as OwnerApprovalRequest["tools"],
   member: undefined as OwnerApprovalRequest["member"],
@@ -29,7 +30,7 @@ vi.mock("../../lib/openclaw-id/owner-approval-lifetime.ts", () => ({
   ownerApprovalFor: () => ({
     read: () => ({
       ready: true,
-      error: null,
+      error: fixture.mailboxError,
       requests: [
         {
           id: "request",
@@ -40,11 +41,15 @@ vi.mock("../../lib/openclaw-id/owner-approval-lifetime.ts", () => ({
           busy: fixture.uncertain,
           expired: fixture.expired,
           error: fixture.uncertain
-            ? "Request timed out. Check Your devices before starting a new request."
+            ? "Request timed out. Check Signed-in devices before starting a new request."
             : fixture.expired
               ? "This device request expired or was cancelled."
               : undefined,
           uncertain: fixture.uncertain,
+          memberDevice:
+            fixture.uncertain && fixture.member
+              ? { accountId: "member+example", peerKey: "iroh:example" }
+              : undefined,
         },
       ],
     }),
@@ -63,6 +68,7 @@ afterEach(async () => {
   fixture.listeners.clear();
   fixture.code = undefined;
   fixture.expired = false;
+  fixture.mailboxError = null;
   fixture.uncertain = false;
   fixture.tools = undefined;
   fixture.member = undefined;
@@ -117,7 +123,7 @@ describe("local owner matching-number dialog", () => {
     await done;
   });
   it.each(["", "/settings"])(
-    "links an uncertain member approval inside mount %s to Access",
+    "links an uncertain member approval inside mount %s to the requested browser in Access",
     async (basePath) => {
       document.documentElement.setAttribute(CONTROL_UI_BASE_PATH_ATTRIBUTE, basePath);
       window.history.replaceState(null, "", `${basePath}/new`);
@@ -132,15 +138,17 @@ describe("local owner matching-number dialog", () => {
       );
       const link = document.querySelector<HTMLAnchorElement>("a.btn.primary")!;
       expect(link.getAttribute("href")).toBe(
-        `${basePath}/plugin?plugin=openclaw-id-access&id=access`,
+        `${basePath}/access?member=member%2Bexample&device=iroh%3Aexample`,
       );
       expect(link.textContent).toBe("Member devices in Access");
+      link.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+      expect(link.isConnected).toBe(true);
       expect(onDevices).not.toHaveBeenCalled();
       document.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
       await done;
     },
   );
-  it("removes confirmation for expired or uncertain requests and opens Your devices", async () => {
+  it("removes confirmation for expired or uncertain requests and opens Signed-in devices", async () => {
     fixture.code = "482917";
     const request = vi.fn(async (method: string) =>
       method === "openclawId.people"
@@ -154,6 +162,14 @@ describe("local owner matching-number dialog", () => {
       onDevices: () => void showOwnerDevicesDialog({ client }),
     });
     await vi.waitFor(() => expect(document.body.textContent).toContain("482 917"));
+    fixture.mailboxError = "Owner-device mail failed (HTTP 504).";
+    fixture.listeners.forEach((listener) => listener());
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+        "Could not reach OpenClaw ID. Try again shortly.",
+      ),
+    );
+    fixture.mailboxError = null;
     fixture.expired = true;
     fixture.listeners.forEach((listener) => listener());
     await vi.waitFor(() => expect(document.body.textContent).not.toContain("The numbers match"));
@@ -170,15 +186,17 @@ describe("local owner matching-number dialog", () => {
     fixture.code = "482917";
     fixture.uncertain = true;
     fixture.listeners.forEach((listener) => listener());
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Your devices"));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Signed-in devices"));
     expect(
       [...document.querySelectorAll("button")].some((button) => button.textContent === "Retry"),
     ).toBe(false);
     [...document.querySelectorAll("button")]
-      .find((button) => button.textContent === "Your devices")!
+      .find((button) => button.textContent === "Signed-in devices")!
       .click();
     await done;
-    await vi.waitFor(() => expect(document.querySelector("h2")?.textContent).toBe("Your devices"));
+    await vi.waitFor(() =>
+      expect(document.querySelector("h2")?.textContent).toBe("Signed-in devices"),
+    );
     document.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
   });
 });

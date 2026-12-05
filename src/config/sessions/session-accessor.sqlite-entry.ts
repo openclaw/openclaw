@@ -97,8 +97,6 @@ export {
   loadSessionEntry,
 } from "./session-accessor.sqlite-entry-admitted-read.js";
 
-export { loadSessionEntryReadOnlyResultInScope } from "./session-accessor.sqlite-exact-read.js";
-
 /** Lists session entries from the additive SQLite session store. */
 export function listSessionEntryRows(scope: SessionEntryListScope = {}): SessionEntrySummary[] {
   const memory = getSessionActorStorageBinding(scope);
@@ -706,7 +704,7 @@ export async function updateSessionLastRouteInScope(
       creation: buildInboundSessionCreationStamp(params.ctx),
     },
     {
-      // Route updates must not refresh activity timestamps (#49515).
+      // Route updates must not refresh activity timestamps.
       preserveActivity: true,
       ...commitGuard,
       workerGuard: { ...routeGuard, ...commitGuard.workerGuard },

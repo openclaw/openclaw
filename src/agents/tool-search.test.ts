@@ -799,8 +799,7 @@ describe("Tool Search", () => {
       terminate: true,
     };
     target.execute = vi.fn(async () => targetResult);
-    const { catalogRef, dispatch } = headlessFixture([target]);
-    const entry = expectDefined(catalogRef.current?.entries[0], "registered target");
+    const { dispatch } = headlessFixture([target]);
 
     const result = await dispatch(target.name, { value: "option_0" });
 
@@ -809,18 +808,8 @@ describe("Tool Search", () => {
     });
     expect(resultDetails(result).result).toEqual(targetResult);
     expect(result.terminate).toBe(true);
-    const content = expectDefined(result.content[0], "model-facing content");
-    if (content.type !== "text") {
-      throw new Error("Expected model-facing text");
-    }
-    expect(content.text.length).toBeLessThan(1_000);
-    expect(JSON.parse(content.text)).toEqual({
-      tool: { id: entry.id, name: target.name, source: entry.source },
-      result: { content: targetResult.content, terminate: true },
-    });
-    expect(content.text.match(/preserved/g)).toHaveLength(1);
-    expect(content.text).not.toContain("Long tool instructions");
-    expect(content.text).not.toContain("option_99");
+    // The model sees the target's own blocks, as a direct call would.
+    expect(result.content).toEqual(targetResult.content);
   });
 
   it("isolates concurrent network and local structured dispatch_action output", async () => {
@@ -1040,7 +1029,6 @@ describe("Tool Search", () => {
       unavailable,
     );
     await expect(runtime.callValue(target.name)).rejects.toThrow(unavailable);
-    expect(runtime.isReplaySafeExactId("openclaw:fake-catalog:diagnostic_target")).toBe(false);
     expect(target.execute).toHaveBeenCalledOnce();
     expect(runtime.telemetry()).toEqual(expected);
   });
@@ -1426,7 +1414,6 @@ describe("Tool Search", () => {
     expect(second.catalogReused).toBe(false);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 function createCatalog(count: number) {
   const config = { tools: { toolSearch: { enabled: true, mode: "tools" as const } } };

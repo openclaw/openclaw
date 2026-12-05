@@ -1,5 +1,7 @@
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
+import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import {
@@ -28,7 +30,7 @@ import {
   recordModelFallbackStop,
   resolveFailoverStatus,
 } from "../../failover-error.js";
-import { inferSignalStatus } from "../../failover/classification-rules.js";
+import { inferSignalStatus, isRefusedProviderRoute } from "../../failover/classification-rules.js";
 import { MODEL_CHAT_REJECTED_CODE, MODEL_CHAT_REJECTED_TEXT } from "../../failover/error.js";
 import { isTimeoutErrorMessage } from "../../failover/message-patterns.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
@@ -116,6 +118,8 @@ export async function handleEmbeddedAssistantFailure(input: {
   traceAttempts: TraceAttempt[];
   suspensionSessionId: string;
   rateLimitRetriesExhausted?: number;
+  /** Recovery proved this replay-unsafe rate limit may continue on the next model fallback. */
+  transcriptContinuationFallback?: { unsettledTail: boolean };
 }): Promise<EmbeddedRunAssistantFailureOutcome> {
   const { runInput, preparedRuntime, normalizedAttempt, runtime } = input;
   const { attempt, terminalState, activeErrorContext } = normalizedAttempt;
@@ -176,17 +180,22 @@ export async function handleEmbeddedAssistantFailure(input: {
     },
   );
   const terminalAssistantError = isTerminalAssistantError(attemptAssistant);
+  // Same-run retries and profile rotation would resend the request, so the handoff
+  // goes straight to model fallback; that candidate continues the transcript.
+  const continuationFallback = input.transcriptContinuationFallback;
   if (
-    terminalAssistantError ||
-    isEmbeddedRunTimeoutFinal(attempt) ||
-    !isCurrentAttemptReplaySafe(attempt)
+    !continuationFallback &&
+    (terminalAssistantError ||
+      isEmbeddedRunTimeoutFinal(attempt) ||
+      !isCurrentAttemptReplaySafe(attempt) ||
+      (assistantFailoverReason === "rate_limit" && !attempt.replayMetadata.replaySafe))
   ) {
     return buildOutcome(input, {
       action: "proceed",
       assistantProfileFailureReason: terminalAssistantError ? null : assistantProfileFailureReason,
     });
   }
-  if (fallbackThinking && !terminalInterrupted) {
+  if (fallbackThinking && !terminalInterrupted && !continuationFallback) {
     log.warn(
       `unsupported thinking level for ${provider}/${modelId}; retrying with ${fallbackThinking}`,
     );
@@ -226,6 +235,7 @@ export async function handleEmbeddedAssistantFailure(input: {
     !isRetryableProviderHttpStatus(assistantStatus) &&
     !shouldRetryFailoverSignal({ classification: null, signal: assistantSignal });
   const replaySafeSilentErrorFailure =
+    !continuationFallback &&
     !authFailure &&
     !rateLimitFailure &&
     !billingFailure &&
@@ -290,6 +300,7 @@ export async function handleEmbeddedAssistantFailure(input: {
     attemptCount: input.traceAttempts.length + 1,
   });
   if (
+    !continuationFallback &&
     !signalOwnedInterruption &&
     authFailure &&
     !listedModelRejection &&
@@ -337,9 +348,11 @@ export async function handleEmbeddedAssistantFailure(input: {
       listedModelRejected: listedModelRejection,
       profileRotated,
     });
-  const initialDecision = exhaustedUnclassifiedSilentError
-    ? ({ action: "fallback_model", reason: "unknown" } as const)
-    : resolveDecision(false);
+  const initialDecision = continuationFallback
+    ? ({ action: "fallback_model", reason: "rate_limit" } as const)
+    : exhaustedUnclassifiedSilentError
+      ? ({ action: "fallback_model", reason: "unknown" } as const)
+      : resolveDecision(false);
   const authMode = runtime.lastProfileId
     ? preparedRuntime.attemptAuthProfileStore.profiles?.[runtime.lastProfileId]?.type
     : undefined;
@@ -361,6 +374,9 @@ export async function handleEmbeddedAssistantFailure(input: {
       provider: activeErrorContext.provider,
       model: activeErrorContext.model,
       result: effectiveFailoverReason === "timeout" ? "timeout" : result,
+      ...(runInput.runParams.modelRun && runtime.lastProfileId
+        ? { authProfileIdHash: redactIdentifier(runtime.lastProfileId) }
+        : {}),
       ...(effectiveFailoverReason ? { reason: effectiveFailoverReason } : {}),
       stage: "assistant",
       ...(status !== undefined ? { status } : {}),
@@ -384,7 +400,15 @@ export async function handleEmbeddedAssistantFailure(input: {
   ): never => {
     const error = new FailoverError(message, {
       ...details,
-      userMessage: errorCopy?.providerAuthored ? errorCopy.text : undefined,
+      ...(errorCopy?.providerAuthored
+        ? { userMessage: errorCopy.text, providerAuthoredUserMessage: true }
+        : // Keep curated model-load and local-daemon copy through fallback aggregation;
+          // neither should be replaced by the generic route_unavailable notice.
+          errorCopy &&
+            (errorCopy.modelLoadFailure ||
+              isRefusedProviderRoute(assistantFailoverReason, assistantSignal))
+          ? { userMessage: errorCopy.text }
+          : {}),
     });
     if (decision.action === "surface_error" && error.reason === "format") {
       // A different model cannot repair a rejected request. Context overflow
@@ -411,24 +435,23 @@ export async function handleEmbeddedAssistantFailure(input: {
     );
   };
 
+  const failedProfileId = runtime.lastProfileId;
+  const markFailedProfile = async () => {
+    if (!assistantProfileFailureReason) {
+      return;
+    }
+    try {
+      await input.failover.maybeMarkAuthProfileFailure({
+        ...assistantSignal,
+        profileId: failedProfileId,
+        reason: assistantProfileFailureReason,
+        modelId,
+      });
+    } catch (err) {
+      log.warn(`profile failure mark failed: ${String(err)}`);
+    }
+  };
   if (decision.action === "rotate_profile") {
-    const failedProfileId = runtime.lastProfileId;
-    const markFailedProfile = async () => {
-      if (!assistantProfileFailureReason) {
-        return;
-      }
-      try {
-        await input.failover.maybeMarkAuthProfileFailure({
-          profileId: failedProfileId,
-          reason: assistantProfileFailureReason,
-          modelId,
-          retryAfterMs: assistantSignal?.retryAfterMs,
-        });
-      } catch (err) {
-        log.warn(`profile failure mark failed: ${String(err)}`);
-      }
-    };
-
     if (assistantFailoverReason === "overloaded") {
       overloadProfileRotations += 1;
       if (
@@ -542,6 +565,14 @@ export async function handleEmbeddedAssistantFailure(input: {
       assistantStatus ??
       resolveFailoverStatus(reason) ??
       (isTimeoutErrorMessage(message) ? 408 : undefined);
+    if (continuationFallback) {
+      await markFailedProfile();
+      const runContext = getAgentRunContext(runInput.runParams.runId);
+      if (!runContext) {
+        return buildOutcome(input, { action: "proceed", assistantProfileFailureReason });
+      }
+      runContext.transcriptContinuation = continuationFallback;
+    }
     if (decision.action === "fallback_model") {
       logDecision("fallback_model", { status });
     }

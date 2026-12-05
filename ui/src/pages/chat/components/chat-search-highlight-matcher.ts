@@ -1,0 +1,187 @@
+type BlockText = { text: string; nodes: Text[]; starts: number[] };
+export type HighlightViewport = Pick<DOMRect, "top" | "right" | "bottom" | "left">;
+type Match = { from: number; to: number; range?: Range };
+type NodeMatches = { node: Text; matches: Match[]; clip: Element | null };
+
+export type HighlightBlockMatches = { content: BlockText; nodes: NodeMatches[] };
+
+// Adjacent block elements need the same phrase separator as the Markdown projection.
+const BLOCK_SELECTOR =
+  "address, blockquote, dd, details, div, dl, dt, h1, h2, h3, h4, h5, h6, li, ol, p, pre, summary, table, td, th, tr, ul";
+const IMAGE_SELECTOR = "img.markdown-inline-image, .markdown-inline-image-button";
+const IMAGE_BARRIER = "￼";
+
+function readableNode(node: Node): number {
+  if (!(node instanceof Element)) {
+    return NodeFilter.FILTER_ACCEPT;
+  }
+  if (node.matches(IMAGE_SELECTOR)) {
+    return NodeFilter.FILTER_ACCEPT;
+  }
+  if (
+    node.matches(".code-block-header, button:not(.markdown-person-reference), [aria-hidden='true']")
+  ) {
+    return NodeFilter.FILTER_REJECT;
+  }
+  return node.localName === "br" ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+}
+
+function readBlock(container: HTMLElement): BlockText {
+  const walker = container.ownerDocument.createTreeWalker(
+    container,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    { acceptNode: readableNode },
+  );
+  const nodes: Text[] = [];
+  const starts: number[] = [];
+  const parts: string[] = [];
+  let length = 0;
+  let block: Element | null | undefined;
+  const append = (text: string) => {
+    parts.push(text);
+    length += text.length;
+  };
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (!(node instanceof Text)) {
+      append(node instanceof Element && node.localName === "br" ? "\n" : IMAGE_BARRIER);
+      continue;
+    }
+    const nodeBlock = node.parentElement?.closest(BLOCK_SELECTOR);
+    if (block !== undefined && nodeBlock !== block) {
+      append("\n");
+    }
+    block = nodeBlock;
+    nodes.push(node);
+    starts.push(length);
+    append(node.data);
+  }
+  return { text: parts.join(""), nodes, starts };
+}
+
+function textViewportBounds(
+  node: Text,
+  probe: Range,
+  viewport: HighlightViewport,
+): [number, number] | null {
+  if (viewport.right <= viewport.left || viewport.bottom <= viewport.top) {
+    return null;
+  }
+  const intersects = (rect: DOMRect) =>
+    rect.width > 0 &&
+    rect.height > 0 &&
+    rect.bottom > viewport.top &&
+    rect.top < viewport.bottom &&
+    rect.right > viewport.left &&
+    rect.left < viewport.right;
+  probe.selectNodeContents(node);
+  const rect = probe.getBoundingClientRect();
+  if (!intersects(rect)) {
+    return null;
+  }
+  if (
+    rect.top >= viewport.top &&
+    rect.bottom <= viewport.bottom &&
+    rect.left >= viewport.left &&
+    rect.right <= viewport.right
+  ) {
+    return [0, node.length];
+  }
+  let lo = 1;
+  let hi = node.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    probe.setEnd(node, mid);
+    if (intersects(probe.getBoundingClientRect())) {
+      hi = mid;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  const from = lo - 1;
+  probe.setEnd(node, node.length);
+  lo = 0;
+  hi = node.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    probe.setStart(node, mid);
+    if (intersects(probe.getBoundingClientRect())) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return [from, lo];
+}
+
+function matchesFor(content: BlockText, pattern: RegExp): NodeMatches[] {
+  const { text, nodes, starts } = content;
+  const normalized = text.normalize("NFC");
+  // Normalize across inline nodes, then translate only matched boundaries back
+  // to their original graphemes. Scrolling reuses the resulting node offsets.
+  const segments =
+    normalized === text
+      ? null
+      : new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)[Symbol.iterator]();
+  let segment = segments?.next().value;
+  let normalizedStart = 0;
+  let normalizedPart = segment?.segment.normalize("NFC") ?? "";
+  const sourceOffset = (position: number, end: boolean): number => {
+    if (!segments) {
+      return position;
+    }
+    while (segment && position > normalizedStart + normalizedPart.length) {
+      normalizedStart += normalizedPart.length;
+      segment = segments.next().value;
+      normalizedPart = segment?.segment.normalize("NFC") ?? "";
+    }
+    if (!segment) {
+      return text.length;
+    }
+    const offset = position - normalizedStart;
+    if (offset === 0 || normalizedPart === segment.segment) {
+      return segment.index + offset;
+    }
+    return segment.index + (offset === normalizedPart.length || end ? segment.segment.length : 0);
+  };
+  const matched = new Map<Text, NodeMatches>();
+  let first = 0;
+  for (const match of normalized.matchAll(pattern)) {
+    const start = sourceOffset(match.index, false);
+    const end = sourceOffset(match.index + match[0].length, true);
+    while (first < nodes.length && starts[first]! + nodes[first]!.length <= start) {
+      first++;
+    }
+    for (let index = first; index < nodes.length && starts[index]! < end; index++) {
+      const node = nodes[index]!;
+      const from = Math.max(start - starts[index]!, 0);
+      const to = Math.min(end - starts[index]!, node.length);
+      if (from >= to) {
+        continue;
+      }
+      let entry = matched.get(node);
+      if (!entry) {
+        entry = {
+          node,
+          matches: [],
+          clip: node.parentElement?.closest(".code-block-viewport") ?? null,
+        };
+        matched.set(node, entry);
+      }
+      entry.matches.push({ from, to });
+    }
+  }
+  return [...matched.values()];
+}
+
+export type SearchHighlightMatcher = ReturnType<typeof createSearchHighlightMatcher>;
+
+export function createSearchHighlightMatcher(pattern: RegExp) {
+  return {
+    matchBlock(element: HTMLElement, previous?: HighlightBlockMatches): HighlightBlockMatches {
+      const content = previous?.content ?? readBlock(element);
+      return { content, nodes: matchesFor(content, pattern) };
+    },
+    visibleBounds: textViewportBounds,
+  };
+}

@@ -3,21 +3,30 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
+import { toolingMtsEntrypoints } from "../../test/scripts/tooling-mts-runtime.test-support.mts";
 import * as openclawRoot from "../infra/openclaw-root.js";
+import {
+  resolveRuntimeWorkerUrl,
+  runtimeNeedsTypeScriptLoader,
+} from "../infra/runtime-worker-url.js";
 import { closeDefaultRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import type { OpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import type { CheckReleaseResult } from "./check-release.js";
+import { prepareGit } from "./prepare-git.js";
+import { resolveTarget } from "./target.js";
 
 const exec = promisify(execFile);
+const nodeExecPath = requireNodeTool("node");
 export let root: string;
 export let bin: string;
 export let node: string;
 const originalPath = process.env.PATH;
 
-export async function executable(name: string, source: string) {
+export async function executable(name: string, source: string, runtime = process.execPath) {
   const file = path.join(bin, name);
-  await fs.writeFile(file, `#!${process.execPath}\n${source}\n`, { mode: 0o755 });
+  await fs.writeFile(file, `#!${runtime}\n${source}\n`, { mode: 0o755 });
   return file;
 }
 
@@ -59,7 +68,7 @@ export async function repository(
   engine = ">=1",
   releaseAware: boolean | CheckReleaseResult = false,
   schemaVersions?: OpenClawSchemaVersions,
-  pluginCommand = "console.log(JSON.stringify({status:'ok',changed:false,warnings:[],sync:{warnings:[],errors:[]},npm:{outcomes:[]}}));",
+  pluginCommand = "console.log(JSON.stringify({status:'ok',changed:false,warnings:[],sync:{changed:false,switchedToBundled:[],switchedToNpm:[],warnings:[],errors:[]},npm:{outcomes:[]}}));",
   version = "2026.11.21",
 ) {
   const source = path.join(root, "source");
@@ -81,6 +90,7 @@ export async function repository(
     }),
   );
   await fs.writeFile(path.join(source, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+  await fs.writeFile(path.join(source, "pnpm-workspace.yaml"), "packages: [.]\n");
   if (releaseAware) {
     await fs.mkdir(path.join(source, "src", "update"), { recursive: true });
     await fs.writeFile(path.join(source, "src", "update", "check-release.ts"), "");
@@ -90,7 +100,7 @@ export async function repository(
     path.join(source, "openclaw.mjs"),
     `import { spawnSync } from 'node:child_process';
     import fs from 'node:fs';
-    if (process.argv[3] === 'check-release') {
+    if (process.argv.includes('check-release')) {
       ${releaseAware ? `console.log(JSON.stringify(${JSON.stringify(check)})); process.exitCode = ${check.ok ? 0 : 1};` : "throw new Error('unsupported command');"}
     } else { ${pluginCommand} }`,
   );
@@ -116,6 +126,7 @@ const fs = require('node:fs');
 const cp = require('node:child_process');
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('10.0.0'); process.exit(0); }
+if (args[0] === 'config' && args[1] === 'get') { console.log('undefined'); process.exit(0); }
 fs.appendFileSync('steps.txt', args.join(' ') + '\\n');
 if (args[0] === 'install') {
   if (args.join(' ') !== 'install --frozen-lockfile') process.exit(9);
@@ -127,4 +138,192 @@ process.exit(result.status ?? 1);
 `,
   );
   return { checkout, runningRoot: checkout, sha, source };
+}
+
+export function registerGitBuildContextTests() {
+  it.each([
+    {
+      inheritedUpdateContext: undefined,
+      inheritedRestartCommand: undefined,
+      retainedArtifacts: true,
+    },
+    {
+      inheritedUpdateContext: "0",
+      inheritedRestartCommand: "custom-restart",
+      retainedArtifacts: false,
+    },
+  ])(
+    "builds the pinned revision over update context $inheritedUpdateContext with retained artifacts $retainedArtifacts",
+    async ({ inheritedUpdateContext, inheritedRestartCommand, retainedArtifacts }) => {
+      vi.stubEnv("CI", "1");
+      vi.stubEnv("GITHUB_ACTIONS", undefined);
+      vi.stubEnv("GITHUB_STEP_SUMMARY", undefined);
+      vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", inheritedUpdateContext);
+      vi.stubEnv("sourceRuntimePrepared", undefined);
+      vi.stubEnv("OPENCLAW_UPDATE_RESTART_CMD", inheritedRestartCommand);
+      const target = await repository();
+      const foreign = path.join(root, "foreign-checkout");
+      const ownership = path.join(foreign, ".artifacts", "dist-artifacts.lock");
+      const owner = JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() });
+      await fs.mkdir(path.join(foreign, ".git"), { recursive: true });
+      await fs.mkdir(path.join(foreign, "scripts"));
+      await fs.writeFile(
+        path.join(foreign, "scripts", "stage-bundled-plugin-runtime.mts"),
+        "throw new Error('foreign runtime stager imported');\n",
+      );
+      if (retainedArtifacts) {
+        await fs.mkdir(ownership, { recursive: true });
+        await fs.writeFile(path.join(ownership, "owner.json"), owner);
+      }
+      const cacheRoot = path.join(foreign, ".artifacts", "build-all-cache");
+      vi.stubEnv("BUILD_ALL_CACHE_ROOT", cacheRoot);
+      const artifactPreflight = resolveRuntimeWorkerUrl(
+        toolingMtsEntrypoints.sourceUpdateArtifactPreflight,
+      ).href;
+      const sourceUpdateBuildUrl = resolveRuntimeWorkerUrl(toolingMtsEntrypoints.sourceUpdateBuild);
+      const sourceUpdateBuild = sourceUpdateBuildUrl.href;
+      const sourceUpdateBuildArgs = runtimeNeedsTypeScriptLoader(
+        sourceUpdateBuildUrl.pathname,
+        nodeExecPath,
+      )
+        ? ["--import", path.resolve("scripts/tsx.mjs")]
+        : [];
+      const serviceProbes = path.join(root, "service-probes.txt");
+      const servicePlan = new URL(
+        "../../src/cli/update-cli/update-command-service-plan.js",
+        sourceUpdateBuild,
+      ).href;
+      const cleanupError = new URL("../../src/process/exec-result.js", sourceUpdateBuild).href;
+      const serviceReader = `
+import fs from 'node:fs';
+import { CommandProcessCleanupError } from ${JSON.stringify(cleanupError)};
+export class GatewayServiceUpdateOwnershipError extends Error {}
+export const observedSystemdManagerUid = () => undefined;
+export const assertGatewayServiceAdmissionUnchanged = () => {};
+export async function readManagedGatewayServiceForUpdate() {
+  fs.appendFileSync(${JSON.stringify(serviceProbes)}, 'probe\\n');
+  throw new CommandProcessCleanupError();
+}
+`;
+      const commandContext = path.join(root, "update-command-context.jsonl");
+      const pnpmSource = (await fs.readFile(path.join(bin, "pnpm"), "utf8")).replace(
+        /^#![^\n]*\n/u,
+        "",
+      );
+      await executable(
+        "pnpm",
+        `
+(async () => {
+const preloadArgs = ${JSON.stringify(sourceUpdateBuildArgs)};
+if (!preloadArgs.every((arg) => process.execArgv.includes(arg))) {
+  const result = require('node:child_process').spawnSync(process.execPath,
+    [...preloadArgs, ...process.argv.slice(1)], { stdio: 'inherit' });
+  process.exit(result.status ?? 1);
+}
+require('node:fs').appendFileSync(${JSON.stringify(commandContext)}, JSON.stringify({
+  command: process.argv[2], updateContext: process.env.OPENCLAW_UPDATE_IN_PROGRESS,
+  sourceRuntimePrepared: process.env.sourceRuntimePrepared, restartCommand: process.env.OPENCLAW_UPDATE_RESTART_CMD,
+  cacheRoot: process.env.BUILD_ALL_CACHE_ROOT
+}) + '\\n');
+if (process.argv[2] === 'build') {
+  require('node:module').registerHooks({ resolve(specifier, context, next) {
+    const resolved = specifier.startsWith('.') && context.parentURL ? new URL(specifier, context.parentURL).href : specifier;
+    return resolved === ${JSON.stringify(servicePlan)}
+      ? { url: 'data:text/javascript,' + encodeURIComponent(${JSON.stringify(serviceReader)}), shortCircuit: true }
+      : next(specifier, context);
+  }});
+  const { runLegacySourceUpdateBuild } = await import(${JSON.stringify(sourceUpdateBuild)});
+  const legacyExit = await runLegacySourceUpdateBuild('full', async () => {
+    throw new Error('detached build entered the legacy lifecycle');
+  });
+  require('node:assert/strict').equal(legacyExit, undefined);
+  const { preflightInstalledSourceArtifacts } = await import(${JSON.stringify(artifactPreflight)});
+  await preflightInstalledSourceArtifacts(process.env);
+  const { reportLimitViolations } = await import(${JSON.stringify(new URL("../../scripts/lib/check-limits.mts", import.meta.url).href)});
+  if (reportLimitViolations([{
+    file: 'fixture.ts', title: 'Declaration budget',
+    message: 'fixture declaration graph exceeds the maintainer size limit'
+  }])) process.exit(42);
+}
+${pnpmSource}
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+`,
+        nodeExecPath,
+      );
+      const staging = path.join(root, "staging");
+      const result = await prepareGit({ ...target, staging, node, timeoutMs: 30_000 });
+      expect(result, result.ok ? undefined : result.stderrTail).toMatchObject({
+        ok: true,
+        version: "2026.11.21",
+        buildId: "fixture-build",
+      });
+      expect(await fs.readFile(path.join(staging, "openclaw", "dist", "ui-built"), "utf8")).toBe(
+        "ready",
+      );
+      expect(await fs.readFile(path.join(staging, "openclaw", "ui-builds.txt"), "utf8")).toBe(
+        "ui\n",
+      );
+      expect(await fs.readFile(path.join(staging, "openclaw", "steps.txt"), "utf8")).toBe(
+        "install --frozen-lockfile\nbuild\n",
+      );
+      expect((await exec("git", ["-C", target.checkout, "status", "--porcelain"])).stdout).toBe("");
+      expect(
+        await resolveTarget({ kind: "git", channel: "dev", checkout: target.checkout }),
+      ).toMatchObject({
+        kind: "git",
+        sha: target.sha,
+        version: "2026.11.21",
+      });
+      const commandContexts: unknown[] = (await fs.readFile(commandContext, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(commandContexts).toEqual(
+        expect.arrayContaining(
+          ["--version", "install", "build"].map((command) => ({
+            command,
+            updateContext: "1",
+            sourceRuntimePrepared: "false",
+            restartCommand: "",
+            cacheRoot,
+          })),
+        ),
+      );
+      expect(process.env.OPENCLAW_UPDATE_IN_PROGRESS).toBe(inheritedUpdateContext);
+      expect(process.env.sourceRuntimePrepared).toBeUndefined();
+      expect(process.env.OPENCLAW_UPDATE_RESTART_CMD).toBe(inheritedRestartCommand);
+      await expect(fs.access(serviceProbes)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(
+        exec(nodeExecPath, [...sourceUpdateBuildArgs, path.join(bin, "pnpm"), "build"], {
+          cwd: target.checkout,
+          env: {
+            ...process.env,
+            OPENCLAW_UPDATE_IN_PROGRESS: "1",
+            OPENCLAW_UPDATE_RESTART_CMD: undefined,
+          },
+        }),
+      ).rejects.toThrow("Native source-update cleanup is unverified");
+      expect(await fs.readFile(serviceProbes, "utf8")).toBe("probe\n");
+      expect(process.env.BUILD_ALL_CACHE_ROOT).toBe(cacheRoot);
+      if (retainedArtifacts) {
+        expect(await fs.readFile(path.join(ownership, "owner.json"), "utf8")).toBe(owner);
+      } else {
+        await expect(fs.access(ownership)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+      // Published drivers without an explicit decision must still inspect the installed checkout.
+      await expect(
+        exec(
+          node,
+          [
+            "--eval",
+            `import(${JSON.stringify(artifactPreflight)}).then(({ preflightInstalledSourceArtifacts }) => preflightInstalledSourceArtifacts(process.env))`,
+          ],
+          {
+            cwd: target.checkout,
+            env: { ...process.env, OPENCLAW_UPDATE_IN_PROGRESS: "1" },
+          },
+        ),
+      ).rejects.toThrow(retainedArtifacts ? "retained by PID" : "foreign runtime stager imported");
+    },
+  );
 }

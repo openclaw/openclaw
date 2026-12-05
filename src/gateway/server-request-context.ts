@@ -54,6 +54,7 @@ type GatewayRequestContextRuntime = Pick<
   | "forwardSystemAgentApprovalResolved"
   | "execApprovalIosPushDelivery"
   | "approvalWebPushDelivery"
+  | "approvalChannelDelivery"
   | "pluginApprovalIosPushDelivery"
   | "pluginApprovalManager"
   | "placementStandingGrants"
@@ -66,6 +67,7 @@ type GatewayRequestContextRuntime = Pick<
   | "broadcast"
   | "publishPresence"
   | "broadcastToConnIds"
+  | "captureChatHistoryEventSeq"
   | "nodeSendToSession"
   | "nodeSendToAllSubscribed"
   | "nodeSubscribe"
@@ -339,6 +341,7 @@ export function createGatewayRequestContext(
     forwardSystemAgentApprovalResolved: runtime.forwardSystemAgentApprovalResolved,
     execApprovalIosPushDelivery: runtime.execApprovalIosPushDelivery,
     approvalWebPushDelivery: runtime.approvalWebPushDelivery,
+    approvalChannelDelivery: runtime.approvalChannelDelivery,
     pluginApprovalIosPushDelivery: runtime.pluginApprovalIosPushDelivery,
     pluginApprovalManager: runtime.pluginApprovalManager,
     placementStandingGrants: runtime.placementStandingGrants,
@@ -364,6 +367,7 @@ export function createGatewayRequestContext(
     logGateway: params.log,
     broadcast,
     publishPresence: runtime.publishPresence,
+    captureChatHistoryEventSeq: runtime.captureChatHistoryEventSeq,
     getPresenceSnapshot: () => snapshotClientPresence(clients),
     broadcastToConnIds: (event, payload, connIds, opts) => {
       const id =

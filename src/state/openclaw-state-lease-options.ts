@@ -2,6 +2,7 @@ import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coerci
 import type {
   OpenClawStateAsyncLeaseContext,
   OpenClawStateLeaseContext,
+  OpenClawStateLeasePreparedCommand,
 } from "./openclaw-state-lease-context.js";
 import { OpenClawStateLeaseError } from "./openclaw-state-lease-error.js";
 import type { OpenClawStateLeaseDatabase } from "./openclaw-state-lease-storage.js";
@@ -21,6 +22,7 @@ export type OpenClawStateLeaseOptions = {
   heartbeat?: "worker";
   /** Opt in only when no write-capable work can outlive the owning process. */
   processBound?: boolean;
+  prepareCommand?: OpenClawStateLeasePreparedCommand;
   /** Stable diagnostic noun used in errors. */
   leaseLabel?: string;
   /** Stable transaction label used by SQLite diagnostics. */
@@ -89,5 +91,7 @@ export function validateOpenClawStateLeaseOptions(options: OpenClawStateLeaseOpt
     processBound: options.processBound === true,
     leaseLabel,
     operationLabel,
+    // Existing-schema recovery uses the native writer and cannot submit worker writes.
+    prepareCommand: database.schemaPolicy === "existing" ? undefined : options.prepareCommand,
   };
 }
