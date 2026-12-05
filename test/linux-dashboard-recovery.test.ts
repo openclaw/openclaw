@@ -115,6 +115,15 @@ test("automatic setup failure returns to Gateway choices with the native error",
   assert.equal(h.called("connect_remote_gateway"), false);
 });
 
+test("startup explains that the first launch can take a few minutes", async () => {
+  const h = await mountDashboard("");
+  assert.equal(h.text("#activity-label"), "Preparing OpenClaw…");
+  assert.equal(
+    h.text("#description"),
+    "Finding your gateway and preparing OpenClaw. The first launch can take a few minutes while the local runtime is set up.",
+  );
+});
+
 test("missing CLI mode offers installation without retrying bootstrap", async () => {
   const h = await mountDashboard("?mode=missingCli");
 
