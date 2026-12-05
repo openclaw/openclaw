@@ -47,12 +47,14 @@ describe("confirmed outbound logical payloads", () => {
       const payload = { text: "one logical message" };
       const preparedBatch = createUnmodifiedPreparedOutboundBatch([payload]);
       preparedBatch.entries[0]!.sourceIndex = 3;
+      const onBatchExternalDeliveryConfirmed = vi.fn();
       const params = {
         cfg: {},
         channel: "matrix",
         to: "!destination:example",
         payloads: [payload],
         preparedBatch,
+        onBatchExternalDeliveryConfirmed,
         deliveryQueueId: "durable-queue-id",
         session: { key: "agent:main:source", agentId: "main" },
         assertDirectAdapterHandoff: vi.fn(),
@@ -69,6 +71,7 @@ describe("confirmed outbound logical payloads", () => {
       };
       await deliverOutboundPayloadsCore(params);
       if (confirmed) {
+        expect(onBatchExternalDeliveryConfirmed).toHaveBeenCalledOnce();
         expect(mocks.commit).toHaveBeenCalledOnce();
         expect(mocks.commit.mock.calls[0]?.[0]).toMatchObject({
           deliveryId: "durable-queue-id",
@@ -83,8 +86,86 @@ describe("confirmed outbound logical payloads", () => {
         expect(mocks.commit.mock.calls[0]?.[0].route).toBeUndefined();
         expect(mocks.commit.mock.calls[0]?.[0].expectedGeneration).toBeUndefined();
       } else {
+        expect(onBatchExternalDeliveryConfirmed).not.toHaveBeenCalled();
         expect(mocks.commit).not.toHaveBeenCalled();
       }
     },
   );
+
+  it("confirms batch external delivery before transcript commit settles", async () => {
+    const events: string[] = [];
+    let releaseCommit = () => {};
+    const commitEntered = new Promise<void>((resolve) => {
+      mocks.commit.mockImplementationOnce(async () => {
+        events.push("commit-start");
+        resolve();
+        await new Promise<void>((done) => {
+          releaseCommit = done;
+        });
+        events.push("commit-end");
+        return { ok: true };
+      });
+    });
+    const plugin = createOutboundTestPlugin({
+      id: "matrix",
+      outbound: {
+        deliveryMode: "direct",
+        sendText: async () => ({ channel: "matrix", messageId: "part-1" }),
+      },
+    });
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "matrix", source: "test", plugin }]));
+    const payload = { text: "alert delivered" };
+    const onBatchExternalDeliveryConfirmed = vi.fn(() => {
+      events.push("batch-confirmed");
+    });
+
+    const delivery = deliverOutboundPayloadsCore({
+      cfg: {},
+      channel: "matrix",
+      to: "!destination:example",
+      payloads: [payload],
+      preparedBatch: createUnmodifiedPreparedOutboundBatch([payload]),
+      deliveryQueueId: "durable-queue-id",
+      session: { key: "agent:main:source", agentId: "main" },
+      onBatchExternalDeliveryConfirmed,
+    });
+
+    await commitEntered;
+    expect(onBatchExternalDeliveryConfirmed).toHaveBeenCalledOnce();
+    expect(events).toEqual(["batch-confirmed", "commit-start"]);
+
+    releaseCommit();
+    await delivery;
+    expect(onBatchExternalDeliveryConfirmed).toHaveBeenCalledOnce();
+    expect(events).toEqual(["batch-confirmed", "commit-start", "commit-end"]);
+  });
+
+  it("does not confirm batch delivery when a trailing payload returns no delivery identity", async () => {
+    let callCount = 0;
+    const plugin = createOutboundTestPlugin({
+      id: "matrix",
+      outbound: {
+        deliveryMode: "direct",
+        sendText: async () => ({ channel: "matrix", messageId: "unused" }),
+        sendFormattedText: async () => {
+          callCount += 1;
+          return callCount === 1 ? [{ channel: "matrix", messageId: "part-1" }] : [];
+        },
+      },
+    });
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "matrix", source: "test", plugin }]));
+    const payloads = [{ text: "first" }, { text: "second-missing-identity" }];
+    const onBatchExternalDeliveryConfirmed = vi.fn();
+
+    await deliverOutboundPayloadsCore({
+      cfg: {},
+      channel: "matrix",
+      to: "!destination:example",
+      payloads,
+      preparedBatch: createUnmodifiedPreparedOutboundBatch(payloads),
+      onBatchExternalDeliveryConfirmed,
+    });
+
+    expect(onBatchExternalDeliveryConfirmed).not.toHaveBeenCalled();
+  });
 });

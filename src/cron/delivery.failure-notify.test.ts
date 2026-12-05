@@ -272,4 +272,87 @@ describe("sendCronAnnouncePayloadStrict", () => {
       expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
     },
   );
+
+  it("reports unknown at platform dispatch, resets on proven-not-sent retries, and latches on ambiguous post-dispatch failure", async () => {
+    vi.useFakeTimers();
+    const retryStates: string[] = [];
+    let attempt = 0;
+    mocks.deliverOutboundPayloads.mockImplementation(
+      async (params: DeliverOutboundPayloadsParams) => {
+        attempt += 1;
+        await params.onPlatformSendDispatch?.();
+        if (attempt === 1) {
+          throw new PlatformMessageNotDispatchedError("connect failed", {
+            cause: Object.assign(new Error("connect ECONNREFUSED"), {
+              code: "ECONNREFUSED",
+              syscall: "connect",
+            }),
+          });
+        }
+        params.onBatchExternalDeliveryConfirmed?.();
+        return [{ channel: "telegram", messageId: "msg-2" }];
+      },
+    );
+
+    const retryDelivery = send({
+      onDeliveryState: (state) => retryStates.push(state),
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(retryDelivery).resolves.toMatchObject({ status: "sent" });
+    expect(attempt).toBe(2);
+    expect(retryStates).toEqual(["unknown", "not-delivered", "unknown", "delivered"]);
+
+    const ambiguousStates: string[] = [];
+    const onDeliveryAttempt = vi.fn();
+    mocks.deliverOutboundPayloads
+      .mockReset()
+      .mockImplementationOnce(async (params: DeliverOutboundPayloadsParams) => {
+        await params.onPlatformSendDispatch?.();
+        throw new Error("socket hang up after request sent");
+      });
+
+    await expect(
+      send({
+        onDeliveryAttempt,
+        onDeliveryState: (state) => ambiguousStates.push(state),
+      }),
+    ).rejects.toThrow("socket hang up after request sent");
+    expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
+    expect(onDeliveryAttempt).toHaveBeenCalledExactlyOnceWith(true);
+    expect(ambiguousStates).toEqual(["unknown"]);
+  });
+
+  it("reports delivered on batch external confirmation before post-send work settles", async () => {
+    let releasePostSend = () => {};
+    const postSendPending = new Promise<void>((resolve) => {
+      releasePostSend = resolve;
+    });
+    let confirmEntered = () => {};
+    const confirmed = new Promise<void>((resolve) => {
+      confirmEntered = resolve;
+    });
+    const states: string[] = [];
+    mocks.deliverOutboundPayloads.mockImplementationOnce(
+      async (params: DeliverOutboundPayloadsParams) => {
+        await params.onPlatformSendDispatch?.();
+        params.onBatchExternalDeliveryConfirmed?.();
+        confirmEntered();
+        await postSendPending;
+        return [{ channel: "telegram", messageId: "msg-confirmed" }];
+      },
+    );
+
+    const delivery = send({
+      onDeliveryState: (state) => states.push(state),
+    });
+
+    await confirmed;
+    try {
+      expect(states).toEqual(["unknown", "delivered"]);
+    } finally {
+      releasePostSend();
+      await delivery;
+    }
+    expect(states).toEqual(["unknown", "delivered"]);
+  });
 });

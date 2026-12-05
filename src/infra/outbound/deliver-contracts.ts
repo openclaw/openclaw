@@ -200,6 +200,8 @@ export type DeliverOutboundPayloadsCoreParams = OutboundChannelContext & {
   onPayload?: (payload: NormalizedOutboundPayload) => void;
   /** @internal Reports the effective payload only after an identified platform send. */
   onDeliveredPayload?: (payload: NormalizedOutboundPayload) => void;
+  /** @internal Reports once after all accepted payloads in this batch have complete provider acknowledgments, before post-send transcript bookkeeping. */
+  onBatchExternalDeliveryConfirmed?: () => void;
   onPayloadDeliveryOutcome?: (outcome: OutboundPayloadDeliveryOutcome) => void;
   /** @internal Reports a settled native payload for post-terminal message_sent observation. */
   onMessageSentEvent?: (event: MessageSentEvent, sourceIndex: number) => void;

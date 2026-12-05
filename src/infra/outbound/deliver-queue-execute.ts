@@ -244,6 +244,8 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     },
     onDirectAdapterHandoff: async () => {
       assertPlatformSendAuthorized();
+      generation?.assertCurrent();
+      params.assertDirectAdapterHandoff?.();
       await params.onPlatformSendDispatch?.();
       throwIfAborted(params.abortSignal);
       generation?.assertCurrent();
