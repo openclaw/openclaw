@@ -490,15 +490,13 @@ function renderCliPreservedTurns(
   const binding = params.nativeSessionId ? params.cliSessionBinding : undefined;
   const cursor = binding?.transcriptCursor;
   const currentUserEntryId = params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId;
-  const freshImages =
-    copiedThrough !== undefined ? params.liveForkRequester?.freshImages : undefined;
   const eligible = new Set(Array.from(iterateSessionContextEntries(entries), ({ entry }) => entry));
   const background = new Set(
     replies.filter((reply) => reply.kind === "background").map((reply) => entries[reply.index]),
   );
   const renderTurn = (
     entry: SessionEntry,
-    requesterInput: (entry: SessionMessageEntry) => boolean,
+    requesterInput: (entry: SessionMessageEntry, slot?: number, url?: string) => boolean,
   ) => {
     if (
       entry.type !== "message" ||
@@ -537,12 +535,7 @@ function renderCliPreservedTurns(
         isImageMediaFact(fact) &&
         !fact.hydrationSuppressed &&
         fact.url?.startsWith("media://inbound/") &&
-        (!freshImages ||
-          entry.id === params.forkRequesterUserEntryId ||
-          freshImages.some(
-            (source) =>
-              source.entryId === entry.id && source.slot === slot && source.url === fact.url,
-          ))
+        requesterInput(entry, slot, fact.url)
         ? [{ kind: "image" as const, url: fact.url, entryId: entry.id, slot }]
         : [];
     });
@@ -553,7 +546,7 @@ function renderCliPreservedTurns(
     return content ? { entry, images, message: { role: message.role, content } } : undefined;
   };
   const opener =
-    params.liveForkRequester && (params.nativeSessionId || freshImages?.length)
+    params.liveForkRequester && (params.nativeSessionId || params.liveForkRequester.freshImages)
       ? entries.find((entry) => entry.id === params.forkRequesterUserEntryId)
       : undefined;
   const requester =
@@ -561,13 +554,17 @@ function renderCliPreservedTurns(
       ? params.liveForkRequester
       : undefined;
   const inherited = resolveInheritedCliForkReplay(binding, requester?.opening);
-  const isRequesterInput = (entry: SessionMessageEntry) =>
+  const freshImages = copiedThrough !== undefined ? requester?.freshImages : undefined;
+  const isRequesterInput = (entry: SessionMessageEntry, slot?: number, url?: string) =>
     entry.message.role === "user" &&
     (entry.id === params.forkRequesterUserEntryId ||
       inherited?.userEntryIds.has(entry.id) === true ||
-      (params.nativeSessionId
-        ? matchCliTranscriptRun(entry.message, requester?.runId) === "steer"
-        : requester?.freshImages?.some((source) => source.entryId === entry.id) === true));
+      matchCliTranscriptRun(entry.message, requester?.runId) === "steer" ||
+      freshImages?.some(
+        (source) =>
+          source.entryId === entry.id &&
+          (slot === undefined || (source.slot === slot && source.url === url)),
+      ) === true);
   const candidates = selectCliResumeEntries(
     entries,
     inherited && binding ? { ...binding, sessionId: inherited.checkpointSessionId } : binding,

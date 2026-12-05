@@ -205,7 +205,11 @@ export async function executePreparedCliRun(
   const imageTurnEntryId = isClaudeCliBackendId(context.backendResolved.id)
     ? params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
     : undefined;
-  let freshImages: LiveCliForkRequester["freshImages"];
+  // A text-only opener can still receive an image steer before its first checkpoint.
+  let freshImages: LiveCliForkRequester["freshImages"] =
+    preparedFresh && usePluginOwnedExecution && isClaudeCliBackendId(context.backendResolved.id)
+      ? []
+      : undefined;
   if (sentForkHandoff && options?.forkImages) {
     const current = options.promptImages ?? [];
     const inherited = selectCliForkImages(prompt, current, options.forkImages);
@@ -677,7 +681,7 @@ export async function executePreparedCliRun(
               };
               openingCliForks.set(run, { opening: openingFork });
             }
-          } else if (freshImages?.length) {
+          } else if (freshImages) {
             openingCliForks.set(run, { freshImages });
           }
           return await executeAttempt();
@@ -711,7 +715,7 @@ export async function executePreparedCliRun(
     }
     throw failure;
   } finally {
-    if (openingFork || freshImages?.length) {
+    if (openingFork || freshImages) {
       openingCliForks.delete(run);
     }
     try {
