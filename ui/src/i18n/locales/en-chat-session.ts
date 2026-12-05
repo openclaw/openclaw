@@ -35,7 +35,7 @@ const enChatSession = {
       settings: "Task progress settings",
       progressHidden: "Task progress hidden in this browser.",
       automationError: en.chat.sessionDetails.automationError,
-      automationUpdateError: "Couldn’t update automations. Try again.",
+      automationUpdateError: "Couldn’t load the latest automation list.",
       automationShowMore: "Show more",
       automationUnavailable: en.chat.sessionDetails.automationUnavailable,
       automationOffline:
