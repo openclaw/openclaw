@@ -629,7 +629,8 @@ jobs:
           set -euo pipefail
           [[ "$TARGET_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
           [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
-          curl --fail --location --silent --show-error \
+          # Codeload can cancel HTTP/2 streams for this large exact-SHA archive.
+          curl --http1.1 --fail --location --silent --show-error \
             --connect-timeout 15 \
             --max-time 300 \
             --retry 3 \
