@@ -1412,6 +1412,7 @@ export const databaseWorkerCoreTestFiles = [
   "test/matrix-channel-read-authority.integration.test.ts",
   "test/channel-verified-owner.integration.test.ts",
   "test/telegram-history-read.integration.test.ts",
+  "test/plugins/claude-terminal-webhook-route.test.ts",
   "test/plugins/beam-http-identity.test.ts",
   "test/plugins/codex-session-catalog-naming.test.ts",
   "test/gateway-rpc-exporters.test.ts",
