@@ -247,9 +247,9 @@ const enActivity = {
             "This Gateway does not offer audit.run.inspect. Upgrade the Gateway, enable execution identity collection, and record a new run.",
         },
         error: {
-          title: "Run inspection failed",
+          title: "Couldn’t inspect this run",
           description:
-            "The Gateway could not return this diagnostic projection. No identity facts were inferred from Live activity.",
+            "The Gateway didn’t return the requested identity details. The Run inspector doesn’t infer identity from Activity.",
         },
       },
       restart: "Restart inspection",

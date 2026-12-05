@@ -503,8 +503,10 @@ describe("ActivityPage gateway lifecycle", () => {
     const retry = () =>
       page.container.querySelector<HTMLButtonElement>(".run-inspector__panel button");
     await waitForSolid(() => expect(retry()?.textContent?.trim()).toBe("Retry inspection"));
-    expect(page.container.querySelector('[role="alert"]')?.textContent).toContain(
-      "Run inspection failed",
+    const alert = page.container.querySelector('[role="alert"]');
+    expect(alert?.querySelector("h3")?.textContent).toBe("Couldn’t inspect this run");
+    expect(alert?.querySelector("p")?.textContent).toBe(
+      "The Gateway didn’t return the requested identity details. The Run inspector doesn’t infer identity from Activity.",
     );
     expect(receipts()).toHaveLength(2);
     const refresh = createDeferred<AuditRunInspectResult>();
@@ -799,7 +801,9 @@ describe("ActivityPage gateway lifecycle", () => {
         hash: "",
       });
       expect(request).toHaveBeenCalledOnce();
-      expect(page.container.querySelector('[role="alert"] button')?.textContent).toBe(
+      const alert = page.container.querySelector('[role="alert"]');
+      expect(alert?.querySelector("h3")?.textContent).toBe("Couldn’t inspect this run");
+      expect(alert?.querySelector("button")?.textContent).toBe(
         recovery === "restart" ? "Restart inspection" : "Retry inspection",
       );
     },
