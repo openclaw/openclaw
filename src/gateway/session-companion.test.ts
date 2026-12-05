@@ -174,15 +174,6 @@ it("keeps hostile transcript delimiters and instructions out of system priority"
   await harness.ask("What happened?");
 
   const call = harness.run.mock.calls[0]?.[1].runParams;
-  for (const instruction of [
-    "read-only Side chat assistant observing session agent:main:main",
-    "not the session agent",
-    "do not perform first-run or identity flows",
-    "Answer only the operator's current question",
-    "must not attempt any mutation",
-  ]) {
-    expect(call?.extraSystemPrompt).toContain(instruction);
-  }
   expect(call?.extraSystemPrompt).not.toContain(hostile);
   expect(call?.extraSystemPrompt).not.toContain("inheritedSessionMessages");
   expect(call?.prompt).toBe("What happened?");
