@@ -74,14 +74,16 @@ function assertReleasePathCurrent(target: string, expected: BigIntStats): void {
 
 function assertGitReleaseLockCurrent(lock: GitReleaseLock): void {
   const directory = fsSync.lstatSync(lock.gitDir, { bigint: true });
+  if (directory.dev !== lock.directory.dev || directory.ino !== lock.directory.ino) {
+    throw new Error(`Git release administration changed: ${lock.gitDir}.`);
+  }
+  assertGitReleaseMarkerCurrent(lock);
+}
+
+function assertGitReleaseMarkerCurrent(lock: GitReleaseLock): void {
   const marker = fsSync.lstatSync(path.join(lock.gitDir, "locked"), { bigint: true });
-  if (
-    directory.dev !== lock.directory.dev ||
-    directory.ino !== lock.directory.ino ||
-    marker.dev !== lock.marker.dev ||
-    marker.ino !== lock.marker.ino
-  ) {
-    throw new Error(`Git release administration or collection lock changed: ${lock.gitDir}.`);
+  if (marker.dev !== lock.marker.dev || marker.ino !== lock.marker.ino) {
+    throw new Error(`Git release collection lock changed: ${lock.gitDir}.`);
   }
 }
 
@@ -92,7 +94,8 @@ async function removeReleaseContainer(
   doomed: string,
   selected: PackageReleaseSlot,
   container: BigIntStats,
-): Promise<void> {
+): Promise<string[]> {
+  const warnings: string[] = [];
   if (!container.isDirectory()) {
     throw new Error(`Release collection path is not a directory: ${releasePrefix}.`);
   }
@@ -115,9 +118,13 @@ async function removeReleaseContainer(
     const metadata = readGitMetadataDirectories(physicalRoot);
     if (!metadata) {
       // A completed registration removal may precede an interrupted container deletion.
-      if (releasePrefix !== originalPrefix && markerStat.isFile()) {
+      if (markerStat.isFile()) {
         const admin = readGitDirectoryPointerTarget(marker, "gitdir: ", constants.O_NOFOLLOW ?? 0);
-        if (!(await fs.lstat(admin).catch(ignoreMissingPath))) {
+        if (
+          (releasePrefix !== originalPrefix ||
+            path.basename(path.dirname(admin)) === "worktrees") &&
+          !(await fs.lstat(admin).catch(ignoreMissingPath))
+        ) {
           continue;
         }
       }
@@ -134,9 +141,22 @@ async function removeReleaseContainer(
     const registeredRoot = readGitWorktreeBacklink(metadata.gitDir);
     if (
       path.dirname(metadata.gitDir) !== path.join(metadata.commonDir, "worktrees") ||
-      !registeredRoot ||
-      path.relative(registeredRoot, originalRoot) !== ""
+      !registeredRoot
     ) {
+      throw new Error(`Git registration does not name release ${originalRoot}.`);
+    }
+    if (await fs.lstat(path.join(metadata.gitDir, "locked")).catch(ignoreMissingPath)) {
+      throw new Error(
+        `Git release worktree is locked: ${originalRoot}; inspect ${metadata.gitDir} before unlocking.`,
+      );
+    }
+    if (path.relative(registeredRoot, originalRoot) !== "") {
+      if (!(await fs.lstat(registeredRoot).catch(ignoreMissingPath))) {
+        warnings.push(
+          `Retained Git registration ${metadata.gitDir} pointing to missing checkout ${registeredRoot}; inspect it before removing it.`,
+        );
+        continue;
+      }
       throw new Error(`Git registration does not name release ${originalRoot}.`);
     }
     for (const owned of [
@@ -150,19 +170,16 @@ async function removeReleaseContainer(
         throw new Error(`Git release ownership differs from its prefix: ${root}.`);
       }
     }
-    if (await fs.lstat(path.join(metadata.gitDir, "locked")).catch(ignoreMissingPath)) {
-      throw new Error(
-        `Git release worktree is locked: ${originalRoot}; inspect ${metadata.gitDir} before unlocking.`,
-      );
+    if (!worktrees.has(metadata.gitDir)) {
+      worktrees.set(metadata.gitDir, {
+        gitDir: metadata.gitDir,
+        originalRoot,
+        root: physicalRoot,
+        checkout,
+        gitfile: markerStat,
+        directory,
+      });
     }
-    worktrees.set(metadata.gitDir, {
-      gitDir: metadata.gitDir,
-      originalRoot,
-      root: physicalRoot,
-      checkout,
-      gitfile: markerStat,
-      directory,
-    });
   }
   const locks = new Map<number, GitReleaseLock>();
   const failures: unknown[] = [];
@@ -223,7 +240,8 @@ async function removeReleaseContainer(
   }
   for (const lock of locks.values()) {
     try {
-      assertGitReleaseLockCurrent(lock);
+      // This open descriptor proves which marker we created even if admission rejected the directory.
+      assertGitReleaseMarkerCurrent(lock);
       fsSync.unlinkSync(path.join(lock.gitDir, "locked"));
     } catch (error) {
       failures.push(error);
@@ -241,6 +259,7 @@ async function removeReleaseContainer(
     );
   }
   await fs.rm(doomed, { recursive: true, force: true });
+  return warnings;
 }
 
 /** Releases under the prefix, newest first, with what keeps each one. */
@@ -330,12 +349,14 @@ export async function collectPackageReleases(params: {
       if (!id || id.startsWith(".")) {
         throw new Error("Unrecognized interrupted release collection directory.");
       }
-      await removeReleaseContainer(
-        releasePrefix,
-        path.join(releasesDir, id),
-        releasePrefix,
-        selected,
-        await fs.lstat(releasePrefix, { bigint: true }),
+      warnings.push(
+        ...(await removeReleaseContainer(
+          releasePrefix,
+          path.join(releasesDir, id),
+          releasePrefix,
+          selected,
+          await fs.lstat(releasePrefix, { bigint: true }),
+        )),
       );
     } catch (error) {
       warnings.push(`Could not remove release ${releasePrefix}: ${formatErrorMessage(error)}`);
@@ -359,7 +380,9 @@ export async function collectPackageReleases(params: {
     // Move the remaining container out of the release namespace before deleting it.
     const doomed = path.join(releasesDir, `.collecting-${id}-${randomBytes(4).toString("hex")}`);
     try {
-      await removeReleaseContainer(releasePrefix, releasePrefix, doomed, selected, stat);
+      warnings.push(
+        ...(await removeReleaseContainer(releasePrefix, releasePrefix, doomed, selected, stat)),
+      );
       for (const lease of leases.stale) {
         await fs.rm(lease, { force: true });
       }
