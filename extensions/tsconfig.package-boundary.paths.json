@@ -1018,6 +1018,9 @@
       ],
       "openclaw/plugin-sdk/status-page": [
         "../packages/plugin-sdk/dist/src/plugin-sdk/status-page.d.ts"
+      ],
+      "openclaw/plugin-sdk/gateway-session-creation": [
+        "../packages/plugin-sdk/dist/src/plugin-sdk/gateway-session-creation.d.ts"
       ]
     }
   }

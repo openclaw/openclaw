@@ -514,7 +514,8 @@
     "!dist/plugin-sdk/skill-workshop-host-cli.d.ts",
     "!dist/plugin-sdk/meeting-plugin-entry.d.ts",
     "!dist/plugin-sdk/agent-control-runtime.d.ts",
-    "!dist/plugin-sdk/status-page.d.ts"
+    "!dist/plugin-sdk/status-page.d.ts",
+    "!dist/plugin-sdk/gateway-session-creation.d.ts"
   ],
   "type": "module",
   "main": "dist/index.js",
@@ -978,6 +979,9 @@
     "./plugin-sdk/gateway-runtime": {
       "types": "./dist/plugin-sdk/gateway-runtime.d.ts",
       "default": "./dist/plugin-sdk/gateway-runtime.js"
+    },
+    "./plugin-sdk/gateway-session-creation": {
+      "default": "./dist/plugin-sdk/gateway-session-creation.js"
     },
     "./plugin-sdk/websocket-runtime": {
       "types": "./dist/plugin-sdk/websocket-runtime.d.ts",

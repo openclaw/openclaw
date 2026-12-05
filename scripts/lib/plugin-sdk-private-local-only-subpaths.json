@@ -63,6 +63,7 @@
   "file-access-runtime",
   "file-lock",
   "gateway-config-runtime",
+  "gateway-session-creation",
   "global-singleton",
   "group-activation",
   "host-runtime",

@@ -129,6 +129,7 @@
   "gateway-method-runtime",
   "gateway-request-authority",
   "gateway-runtime",
+  "gateway-session-creation",
   "websocket-runtime",
   "cli-argv",
   "cli-runtime",

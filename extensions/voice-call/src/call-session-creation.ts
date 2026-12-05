@@ -1,9 +1,8 @@
 import crypto from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveSandboxedSessionCreation } from "openclaw/plugin-sdk/gateway-config-runtime";
 import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { OpenClawPluginApi } from "../api.js";
+import type { GatewayRequestHandlerOptions, OpenClawPluginApi } from "../api.js";
 import type { CallRecord, CallSessionCreation } from "./types.js";
 
 type AgentRuntime = OpenClawPluginApi["runtime"]["agent"];
@@ -16,14 +15,16 @@ export async function resolveCallSessionCreation(params: {
   cfg: OpenClawConfig;
   agentRuntime: AgentRuntime;
   agentId: string;
-  client?: Parameters<typeof resolveSandboxedSessionCreation>[0];
+  client?: GatewayRequestHandlerOptions["client"];
   requesterSessionKey?: string;
 }): Promise<CallSessionCreation | undefined> {
-  const operator = params.client
-    ? await resolveSandboxedSessionCreation(params.client, params.cfg)
-    : undefined;
-  if (operator?.sandbox === "required") {
-    return { actor: operator.actor, sandbox: "required" };
+  if (params.client) {
+    const { resolveSandboxedSessionCreation } =
+      await import("openclaw/plugin-sdk/gateway-session-creation");
+    const operator = resolveSandboxedSessionCreation(params.client, params.cfg);
+    if (operator?.sandbox === "required") {
+      return { actor: operator.actor, sandbox: "required" };
+    }
   }
   const sessionKey = params.requesterSessionKey;
   if (!sessionKey) {

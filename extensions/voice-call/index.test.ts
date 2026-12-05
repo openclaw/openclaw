@@ -22,10 +22,9 @@ vi.mock("openclaw/plugin-sdk/gateway-runtime", async (importOriginal) => ({
 }));
 
 const resolveSandboxedSessionCreationMock = vi.hoisted(() =>
-  vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
+  vi.fn<(...args: unknown[]) => unknown>(() => undefined),
 );
-vi.mock("openclaw/plugin-sdk/gateway-config-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/gateway-config-runtime")>()),
+vi.mock("openclaw/plugin-sdk/gateway-session-creation", () => ({
   resolveSandboxedSessionCreation: resolveSandboxedSessionCreationMock,
 }));
 
@@ -441,7 +440,7 @@ const requiredSession = { sessionId: "guest-session", createdActor: guest, sandb
 it.each(["voicecall.initiate", "voicecall.start"])(
   "keeps a sandbox-required caller's requirement on a call placed by %s",
   async (method) => {
-    resolveSandboxedSessionCreationMock.mockResolvedValueOnce({
+    resolveSandboxedSessionCreationMock.mockReturnValueOnce({
       via: "operator",
       actor: guest,
       sandbox: "required",
