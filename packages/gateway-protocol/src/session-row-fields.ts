@@ -96,6 +96,7 @@ export const SESSION_SIDEBAR_ROW_FIELDS: ReadonlySet<string> = new Set([
   "hasActiveRun",
   "backgroundProcessCount",
   "hasActiveSubagentRun",
+  "hasActiveSubagentDescendantRun",
   "activeRunIds",
   "subagentRunState",
   "modelSelectionLocked",

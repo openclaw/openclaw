@@ -123,6 +123,7 @@ type GatewaySessionRunState = {
     | "suppressErrorNotice"
     | "subagentRunState"
     | "hasActiveSubagentRun"
+    | "hasActiveSubagentDescendantRun"
     | "startedAt"
     | "endedAt"
     | "runtimeMs"
@@ -133,6 +134,7 @@ export type GatewaySessionRunStateCache = {
   current?: {
     entry: SessionEntry | undefined;
     active: boolean;
+    descendants: boolean;
     value: GatewaySessionRunState;
   };
 };
@@ -155,9 +157,11 @@ export function projectGatewaySessionRunState(params: {
   const subagent = subagentRuns.getSessionDisplayFacts(key, now);
   const liveSubagentRunActive = subagent?.active === true;
   // Follow-up turns retain the child session while owning a different run from its original spawn.
+  const activeSubagentDescendantCount = subagentRuns.countActiveDescendantRuns(key);
+  const hasActiveSubagentDescendantRun = activeSubagentDescendantCount > 0;
   const hasActiveSubagentRun =
     liveSubagentRunActive ||
-    subagentRuns.countActiveDescendantRuns(key) > 0 ||
+    hasActiveSubagentDescendantRun ||
     ((subagent !== null || entry?.spawnedBy !== undefined) &&
       rowContext?.projectedAgentRuns !== undefined &&
       (params.projectRunProgress
@@ -180,6 +184,8 @@ export function projectGatewaySessionRunState(params: {
     previous.value.subagent?.identity === subagent?.identity &&
     previous.value.subagent?.active === subagent?.active &&
     previous.active === hasActiveSubagentRun &&
+    // A follow-up keeps the combined flag true while descendants start or drain.
+    previous.descendants === hasActiveSubagentDescendantRun &&
     previous.value.subagent?.clock === subagent?.clock
   ) {
     return previous.value;
@@ -190,6 +196,8 @@ export function projectGatewaySessionRunState(params: {
     suppressErrorNotice: entry?.suppressErrorNotice,
     subagentRunState: undefined,
     hasActiveSubagentRun: subagent || hasActiveSubagentRun ? hasActiveSubagentRun : undefined,
+    // Explicit false distinguishes the current Gateway from an older wire contract.
+    hasActiveSubagentDescendantRun,
     startedAt: entry?.startedAt,
     endedAt: entry?.endedAt,
     runtimeMs: entry?.runtimeMs,
@@ -230,6 +238,7 @@ export function projectGatewaySessionRunState(params: {
     params.cache.current = {
       entry,
       active: hasActiveSubagentRun,
+      descendants: hasActiveSubagentDescendantRun,
       value,
     };
   }

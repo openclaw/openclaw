@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { buildSubagentSessionListReadIndex } from "../agents/subagents/registry/subagent-registry-read.js";
 import {
   persistRegistryFixture,
   saveSubagentRegistryToSqlite,
@@ -24,6 +25,7 @@ import { withStateDirEnv as withRawStateDirEnv } from "../test-helpers/state-dir
 import { withEnvAsync } from "../test-utils/env.js";
 import { listSessionFixture } from "./session-list.test-support.js";
 import { createResidentSessionRowReader } from "./session-row-projection.test-support.js";
+import { projectGatewaySessionRunState } from "./session-utils-display.js";
 import { registerSubagentSessionStatusTests } from "./session-utils.subagent-status.test-harness.js";
 import { useSessionStoreFixture } from "./session-utils.test-support.js";
 const rowReader = createResidentSessionRowReader();
@@ -150,6 +152,8 @@ describe("session list subagent metadata", () => {
       expect((await read(root)).childSessions).toBeUndefined();
       expect((await read(navigation)).childSessions).toEqual([child]);
       expect((await read(child)).hasActiveSubagentRun).toBe(true);
+      expect((await read(child)).hasActiveSubagentDescendantRun).toBe(true);
+      expect((await read(grandchild)).hasActiveSubagentDescendantRun).toBe(false);
       expect((await read(root)).swarm?.groups).toMatchObject([{ groupId: "group", done: 1 }]);
 
       const childRun = expectDefined(runs.get("child"), "child run");
@@ -168,6 +172,7 @@ describe("session list subagent metadata", () => {
       };
       persistRegistryFixture(new Map([[replacement.runId, replacement]]), [replacement.runId]);
       expect((await read(child)).hasActiveSubagentRun).toBe(false);
+      expect((await read(child)).hasActiveSubagentDescendantRun).toBe(false);
       expect((await read(movedRoot)).childSessions).toBeUndefined();
       expect((await read(navigation)).childSessions).toEqual([child]);
 
@@ -257,6 +262,34 @@ describe("session list subagent metadata", () => {
   );
 
   registerSubagentSessionStatusTests(listSubagentSessions);
+
+  test("re-projects a cached run state when only descendant liveness changes", () => {
+    const key = "agent:main:subagent:follow-up";
+    let descendants = 0;
+    const cache = {};
+    const read = () =>
+      projectGatewaySessionRunState({
+        key,
+        now: 1,
+        cache,
+        rowContext: {
+          subagentRuns: {
+            ...buildSubagentSessionListReadIndex(1),
+            countActiveDescendantRuns: () => descendants,
+          },
+          // The follow-up turn keeps the combined flag true on both sides of the change.
+          projectedSubagentActivity: new Set([key]),
+        },
+      }).fields;
+    expect(read()).toMatchObject({
+      hasActiveSubagentRun: true,
+      hasActiveSubagentDescendantRun: false,
+    });
+    descendants = 1;
+    expect(read().hasActiveSubagentDescendantRun).toBe(true);
+    descendants = 0;
+    expect(read().hasActiveSubagentDescendantRun).toBe(false);
+  });
 
   test("uses the newest child-session row for stale/current replacement pairs", async () => {
     const now = Date.now();
