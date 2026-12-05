@@ -106,7 +106,9 @@ it.each(["force", "due"] as const)(
             deliveryStatus: mode === "force" ? "delivered" : "not-delivered",
           });
           if (mode === "force") {
-            expect(sendText).toHaveBeenCalledWith(expect.objectContaining({ text }));
+            expect(sendText).toHaveBeenCalledWith(
+              expect.objectContaining({ text: expect.stringContaining(`]\n${text}`) }),
+            );
             expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(scheduledAt);
             expect(cron.getJob(job.id)?.state.lastDeliveryError).toBeUndefined();
           }

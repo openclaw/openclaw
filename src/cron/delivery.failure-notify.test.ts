@@ -82,7 +82,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
     expect(result).toEqual({
       status: "sent",
       payloads: [
-        { text: "Readiness 65 today", mediaUrls: [] },
+        { text: "[job-1]\nReadiness 65 today", mediaUrls: [] },
         { text: "", mediaUrls: ["https://example.test/chart.png"] },
       ],
     });
@@ -92,7 +92,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
         to: "123",
         accountId: "bot-a",
         threadId: 42,
-        payloads,
+        payloads: [{ text: "[job-1]\nReadiness 65 today" }, payloads[1]],
         bestEffort: false,
         deliveryIntentId: "cron-direct-delivery:v1:cron:job-1:1000:telegram:bot-a:123:42",
       }),
@@ -113,7 +113,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
       expect(mocks.deliverOutboundPayloads).toHaveBeenCalledWith(
         expect.objectContaining({
           payloads: [
-            { text: "First update" },
+            { text: "[job-1]\nFirst update" },
             {
               text: `Automation finished\n${channel === "signal" ? `Inspect: ${inspectionUrl}` : `[Inspect run](${inspectionUrl})`}`,
             },
@@ -139,7 +139,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
     await vi.runAllTimersAsync();
     await expect(result).resolves.toEqual({
       status: "sent",
-      payloads: [{ text: "Automation failed", mediaUrls: [] }],
+      payloads: [{ text: "[job-1]\nAutomation failed", mediaUrls: [] }],
     });
     expect(mocks.deliverOutboundPayloads).toHaveBeenCalledTimes(2);
     for (const [request] of mocks.deliverOutboundPayloads.mock.calls) {
