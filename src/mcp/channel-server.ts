@@ -8,6 +8,7 @@ import { OpenClawChannelBridge } from "./channel-bridge.js";
 import {
   ClaudePermissionRequestSchema,
   type ClaudeChannelMode,
+  describeApprovalFailure,
   extractAttachmentsFromMessage,
   summarizeResult,
   summarizeStructuredResult,
@@ -248,11 +249,25 @@ export async function serveOpenClawChannelMcp(opts: OpenClawMcpServeOptions = {}
       }),
     },
     async ({ kind, id, decision }) => {
-      const result = await bridge.respondToApproval({ kind, id, decision });
-      return {
-        content: [{ type: "text", text: "approval resolved" }],
-        structuredContent: { result },
-      };
+      try {
+        const result = await bridge.respondToApproval({ kind, id, decision });
+        return {
+          content: [{ type: "text", text: "approval resolved" }],
+          structuredContent: { result },
+        };
+      } catch (error) {
+        // The Gateway already knows why this failed; flattening it to one sentence
+        // forced clients to guess between "never existed" and "already decided".
+        const failure = describeApprovalFailure(error);
+        if (!failure) {
+          throw error;
+        }
+        return {
+          content: [{ type: "text", text: failure.message }],
+          structuredContent: { error: failure },
+          isError: true,
+        };
+      }
     },
   );
   const transport = new StdioServerTransport();

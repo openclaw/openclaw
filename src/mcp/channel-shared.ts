@@ -173,6 +173,68 @@ export function summarizeStructuredResult<T extends Record<string, unknown>>(
   };
 }
 
+/**
+ * Terminal reason why an approval could not be resolved.
+ *
+ * The Gateway distinguishes "this id was never pending" from "this id was
+ * already decided" and ships a remediation hint with both. Collapsing them into
+ * one sentence leaves the MCP client unable to tell a stale prompt from a typo,
+ * so the codes are carried through as data instead of being flattened to text.
+ */
+export type ApprovalFailureReason = "APPROVAL_NOT_FOUND" | "APPROVAL_ALREADY_RESOLVED";
+
+export type ApprovalFailure = {
+  /** Gateway error code, e.g. INVALID_REQUEST. */
+  code?: string;
+  /** Terminal approval reason, when the Gateway named one. */
+  reason?: ApprovalFailureReason;
+  /** Gateway remediation hint for the caller. */
+  remediation?: string;
+  /** Human-readable message, distinguishable per reason. */
+  message: string;
+};
+
+const APPROVAL_FAILURE_TEXT: Record<ApprovalFailureReason, string> = {
+  APPROVAL_NOT_FOUND:
+    "approval not found: no pending request has this id — it was never pending, or it expired and was cleared",
+  APPROVAL_ALREADY_RESOLVED:
+    "approval already resolved: this request was decided earlier; the earlier decision stands",
+};
+
+function readStringField(value: unknown, key: string): string | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  return toText((value as Record<string, unknown>)[key]);
+}
+
+/**
+ * Read the approval taxonomy out of a Gateway error.
+ * Returns null for errors that are not about approval lifecycle, so callers can
+ * rethrow unrelated failures unchanged.
+ */
+export function describeApprovalFailure(error: unknown): ApprovalFailure | null {
+  if (!(error instanceof Error)) {
+    return null;
+  }
+  const gatewayCode = toText((error as { gatewayCode?: unknown }).gatewayCode);
+  const details = (error as { details?: unknown }).details;
+  const reasonCode = toText(readStringField(details, "reason"));
+  const reason =
+    reasonCode === "APPROVAL_NOT_FOUND" || reasonCode === "APPROVAL_ALREADY_RESOLVED"
+      ? (reasonCode as ApprovalFailureReason)
+      : undefined;
+  if (!reason) {
+    return null;
+  }
+  return {
+    code: gatewayCode,
+    reason,
+    remediation: readStringField(details, "remediation"),
+    message: APPROVAL_FAILURE_TEXT[reason],
+  };
+}
+
 /** Convert a Gateway session row into a reply-capable conversation descriptor. */
 export function toConversation(row: SessionRow): ConversationDescriptor | null {
   const channel = normalizeOptionalLowercaseString(

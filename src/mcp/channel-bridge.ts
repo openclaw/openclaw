@@ -281,6 +281,9 @@ export class OpenClawChannelBridge {
     id: string;
     decision: ApprovalDecision;
   }): Promise<Record<string, unknown>> {
+    // Every sibling tool waits for the Gateway handshake; this one used to race it
+    // and fail with "Gateway client is not ready" instead of a useful answer.
+    await this.waitUntilReady();
     return await this.requestGateway(
       params.kind === "exec" ? "exec.approval.resolve" : "plugin.approval.resolve",
       {

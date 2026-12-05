@@ -333,6 +333,80 @@ describe("openclaw channel mcp server", () => {
     },
   );
 
+  test("keeps approval failure reasons distinguishable at the MCP boundary", async () => {
+    const mcp = await connectMcpWithoutGateway();
+    const notFound = Object.assign(new Error("unknown or expired approval id"), {
+      gatewayCode: "INVALID_REQUEST",
+      details: {
+        reason: "APPROVAL_NOT_FOUND",
+        remediation: "Re-request the action; pending approvals are cleared after expiry or restart.",
+      },
+    });
+    const alreadyResolved = Object.assign(new Error("unknown or expired approval id"), {
+      gatewayCode: "INVALID_REQUEST",
+      details: { reason: "APPROVAL_ALREADY_RESOLVED" },
+    });
+    const gatewayRequest = vi.fn(async () => {
+      throw notFound;
+    });
+    attachReadyGateway(mcp.bridge, gatewayRequest);
+
+    const missing = (await mcp.call("permissions_respond", {
+      kind: "exec",
+      id: "c8d09512-910f-42aa-93d9-efa2bd0f6dec",
+      decision: "allow-once",
+    })) as {
+      isError?: boolean;
+      content?: Array<{ type: string; text?: string }>;
+      structuredContent?: { error?: { reason?: string; remediation?: string } };
+    };
+
+    expect(missing.isError).toBe(true);
+    expect(missing.structuredContent?.error?.reason).toBe("APPROVAL_NOT_FOUND");
+    expect(missing.structuredContent?.error?.remediation).toContain("Re-request the action");
+    expect(missing.content?.[0]?.text).toContain("never pending");
+
+    gatewayRequest.mockImplementation(async () => {
+      throw alreadyResolved;
+    });
+    const stale = (await mcp.call("permissions_respond", {
+      kind: "exec",
+      id: "4b9cdf7d-e93f-49bf-b7ca-3d8cc343c63f",
+      decision: "deny",
+    })) as {
+      isError?: boolean;
+      content?: Array<{ type: string; text?: string }>;
+      structuredContent?: { error?: { reason?: string } };
+    };
+
+    expect(stale.isError).toBe(true);
+    expect(stale.structuredContent?.error?.reason).toBe("APPROVAL_ALREADY_RESOLVED");
+    // The two outcomes must not read the same, or clients cannot tell them apart.
+    expect(stale.content?.[0]?.text).not.toBe(missing.content?.[0]?.text);
+    expect(stale.content?.[0]?.text).toContain("already resolved");
+  });
+
+  test("waits for Gateway readiness before resolving an approval", async () => {
+    const mcp = await connectMcpWithoutGateway();
+    const gatewayRequest = vi.fn(async () => ({ resolved: true }));
+    attachReadyGateway(mcp.bridge, gatewayRequest);
+    const waitUntilReady = vi.spyOn(mcp.bridge, "waitUntilReady");
+    waitUntilReady.mockClear();
+
+    const result = (await mcp.call("permissions_respond", {
+      kind: "plugin",
+      id: "0a1f1c57-2a91-490f-aba8-4d596f244563",
+      decision: "allow-always",
+    })) as { structuredContent?: { result?: unknown } };
+
+    expect(waitUntilReady).toHaveBeenCalled();
+    expect(result.structuredContent?.result).toEqual({ resolved: true });
+    expect(gatewayRequest).toHaveBeenCalledWith("plugin.approval.resolve", {
+      id: "0a1f1c57-2a91-490f-aba8-4d596f244563",
+      decision: "allow-always",
+    });
+  });
+
   test("rejects oversized limits and timeouts at the MCP input boundary", async () => {
     const mcp = await connectMcpWithoutGateway();
     attachReadyGateway(
