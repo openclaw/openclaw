@@ -140,6 +140,21 @@ describe("worktree default-base preparation", () => {
     }
   });
 
+  it("keeps an explicit default branch after origin renames its default", async () => {
+    const remote = await createRemote();
+    await git(repo, "fetch", "origin");
+    await git(repo, "remote", "set-head", "origin", "main");
+    const main = await git(repo, "rev-parse", "origin/main");
+    // Origin's default moves to `next` while the clone still records `main`.
+    const next = await createChildCommit(undefined, "next");
+    await git(repo, "push", "-q", "origin", `${next}:refs/heads/next`);
+    await git(remote, "symbolic-ref", "HEAD", "refs/heads/next");
+    await expect(resolveWorktreeBase(repo, "origin/main")).resolves.toMatchObject({
+      commit: main,
+      recordRef: "origin/main",
+    });
+  });
+
   it("confirms an unchanged default from origin's advertisement without fetching", async () => {
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);

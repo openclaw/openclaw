@@ -94,37 +94,40 @@ export async function resolveWorktreeCreationBase(
   }
   // An explicit ref naming origin's default branch takes the default path, which fetches
   // its current tip; other explicit refs and pinned commits resolve locally.
-  const baseRef =
+  const defaultRef =
     params.baseRef &&
-    !(await namesRemoteDefaultBranch(repoRoot, params.baseRef, params.signal, params.commitGuard))
-      ? params.baseRef
-      : undefined;
-  if (!baseRef) {
+    (await remoteDefaultNamedBy(repoRoot, params.baseRef, params.signal, params.commitGuard));
+  if (!params.baseRef || defaultRef) {
     params.onProgress?.("base");
   }
-  return params.prepareBase && !baseRef
-    ? await params.prepareBase({
-        signal: params.signal,
-        assertCurrent: params.commitGuard,
-        localDefault: "fast-forward",
-        waitBudget: params.waitBudget,
-      })
-    : await resolveWorktreeBase(
-        repoRoot,
-        baseRef,
-        params.signal,
-        params.commitGuard,
-        "fast-forward",
-      );
+  if (params.prepareBase && (!params.baseRef || defaultRef)) {
+    const base = await params.prepareBase({
+      signal: params.signal,
+      assertCurrent: params.commitGuard,
+      localDefault: "fast-forward",
+      waitBudget: params.waitBudget,
+    });
+    // A renamed remote default no longer matches the requested branch, which then resolves as named.
+    if (!defaultRef || base.recordRef === defaultRef) {
+      return base;
+    }
+  }
+  return await resolveWorktreeBase(
+    repoRoot,
+    params.baseRef,
+    params.signal,
+    params.commitGuard,
+    "fast-forward",
+  );
 }
 
-/** Whether a ref spells origin's default branch, as recorded by `refs/remotes/origin/HEAD`. */
-export async function namesRemoteDefaultBranch(
+/** The default-path record ref (`origin/<default>`) when a ref spells origin's recorded default branch. */
+export async function remoteDefaultNamedBy(
   repoRoot: string,
   baseRef: string,
   signal?: AbortSignal,
   assertCurrent?: () => void,
-): Promise<boolean> {
+): Promise<string | undefined> {
   const head = await runGit(repoRoot, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], {
     signal,
     beforeRun: assertCurrent,
@@ -137,12 +140,12 @@ export async function namesRemoteDefaultBranch(
       : requireGitCommandOutput("git symbolic-ref", head)
           .trim()
           .replace(/^refs\/remotes\/origin\//u, "");
-  return Boolean(
-    branch &&
+  return branch &&
     [branch, `origin/${branch}`, `refs/heads/${branch}`, `refs/remotes/origin/${branch}`].includes(
       baseRef,
-    ),
-  );
+    )
+    ? `origin/${branch}`
+    : undefined;
 }
 
 export async function resolveWorktreeBase(
@@ -153,39 +156,10 @@ export async function resolveWorktreeBase(
   localDefault: "preserve" | "fast-forward" = "preserve",
   idleIoPriority?: boolean,
 ): Promise<ResolvedWorktreeBase> {
-  if (baseRef && !(await namesRemoteDefaultBranch(repoRoot, baseRef, signal, assertCurrent))) {
-    const verified = await runGit(
-      repoRoot,
-      [
-        "-c",
-        "core.warnAmbiguousRefs=true",
-        "rev-parse",
-        "--verify",
-        "--end-of-options",
-        `${baseRef === "-" ? "@{-1}" : baseRef}^{commit}`,
-      ],
-      { signal, beforeRun: assertCurrent },
-    );
-    signal?.throwIfAborted();
-    if (
-      verified.termination === "exit" &&
-      typeof verified.code === "number" &&
-      verified.code !== 0
-    ) {
-      throw new InvalidWorktreeBaseRefError({
-        cause: commandError("git rev-parse --verify", verified),
-      });
-    }
-    const commit = requireGitCommandOutput("git rev-parse --verify", verified).trim();
-    if (!commit || commit.includes("\n") || verified.stderr.trim()) {
-      throw new InvalidWorktreeBaseRefError({
-        cause: commandError("git rev-parse --verify", verified),
-      });
-    }
-    // `worktree add -b` forwards its start point to `git branch`, which parses
-    // options again without another `--`; pass the verified commit for dashed refs.
-    const gitOperand = baseRef !== "-" && baseRef.startsWith("-") ? commit : baseRef;
-    return { commit, gitOperand, recordRef: baseRef };
+  const defaultRef =
+    baseRef && (await remoteDefaultNamedBy(repoRoot, baseRef, signal, assertCurrent));
+  if (baseRef && !defaultRef) {
+    return await resolveNamedBase(repoRoot, baseRef, signal, assertCurrent);
   }
   const options = {
     idleIoPriority,
@@ -206,9 +180,49 @@ export async function resolveWorktreeBase(
     ),
   );
   const checkout = await fs.realpath(repoRoot);
-  return await withWorktreeBasePreparation({ repoRoot: checkout, commonDir }, (resolve) =>
+  const base = await withWorktreeBasePreparation({ repoRoot: checkout, commonDir }, (resolve) =>
     resolve({ signal, assertCurrent, localDefault, idleIoPriority }),
   );
+  // A renamed remote default no longer matches the requested branch, which then resolves as named.
+  return !baseRef || base.recordRef === defaultRef
+    ? base
+    : await resolveNamedBase(repoRoot, baseRef, signal, assertCurrent);
+}
+
+async function resolveNamedBase(
+  repoRoot: string,
+  baseRef: string,
+  signal?: AbortSignal,
+  assertCurrent?: () => void,
+): Promise<ResolvedWorktreeBase> {
+  const verified = await runGit(
+    repoRoot,
+    [
+      "-c",
+      "core.warnAmbiguousRefs=true",
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      `${baseRef === "-" ? "@{-1}" : baseRef}^{commit}`,
+    ],
+    { signal, beforeRun: assertCurrent },
+  );
+  signal?.throwIfAborted();
+  if (verified.termination === "exit" && typeof verified.code === "number" && verified.code !== 0) {
+    throw new InvalidWorktreeBaseRefError({
+      cause: commandError("git rev-parse --verify", verified),
+    });
+  }
+  const commit = requireGitCommandOutput("git rev-parse --verify", verified).trim();
+  if (!commit || commit.includes("\n") || verified.stderr.trim()) {
+    throw new InvalidWorktreeBaseRefError({
+      cause: commandError("git rev-parse --verify", verified),
+    });
+  }
+  // `worktree add -b` forwards its start point to `git branch`, which parses
+  // options again without another `--`; pass the verified commit for dashed refs.
+  const gitOperand = baseRef !== "-" && baseRef.startsWith("-") ? commit : baseRef;
+  return { commit, gitOperand, recordRef: baseRef };
 }
 
 /** Capture a creation cohort before capacity waits, without fetching until a source owner consumes it. */
