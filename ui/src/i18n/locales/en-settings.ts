@@ -2396,7 +2396,7 @@ const enSettings = {
       runningProgress: "{archived} chats archived · {externalized} archives moved to files",
       externalized: "{count} compressed archives moved from the database to files.",
       idle: "Idle",
-      failed: "Needs attention",
+      failed: "Maintenance failed",
       adminRequired: "You need admin access to inspect session storage.",
       disconnected: "Reconnect to inspect session storage.",
       automatic: "Automatic archival",
