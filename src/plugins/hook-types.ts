@@ -326,6 +326,21 @@ type PluginHookBeforeResetEvent = {
   reason?: string;
 };
 
+/** Who wrote one message that a compaction folded into its summary; never its content. */
+export type PluginHookCompactedMessage = {
+  /** Transcript role, such as `user`, `assistant`, `toolResult`, or `compactionSummary`. */
+  role: string;
+  /**
+   * Recorded input provenance of a user message, such as `external_user`,
+   * `inter_session`, or `internal_system`. Absent on unmarked user turns.
+   */
+  provenanceKind?: string;
+  /** Channel sender id recorded on the user turn. */
+  senderId?: string;
+  /** Whether the host recorded the sender as the session owner. */
+  senderIsOwner?: boolean;
+};
+
 type PluginHookAfterCompactionEvent = {
   messageCount: number;
   tokenCount?: number;
@@ -333,6 +348,17 @@ type PluginHookAfterCompactionEvent = {
   sessionFile?: string;
   /** Physical session generation replaced by this compaction, when it rotated. */
   previousSessionId?: string;
+  /**
+   * Summary that now stands in for the compacted history. Transcript-derived:
+   * delivered only to handlers with conversation access.
+   */
+  summary?: string;
+  /**
+   * Authorship of each message folded into `summary`, in transcript order.
+   * Delivered only to handlers with conversation access, and only when the
+   * host knows the folded range.
+   */
+  compactedMessages?: PluginHookCompactedMessage[];
 };
 
 export type PluginHookInboundClaimResult = {

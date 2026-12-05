@@ -1,5 +1,11 @@
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
-import type { PluginHookAgentContext, PluginHookAgentEndEvent } from "./hook-types.js";
+import { cloneHookIsolationValue } from "./hook-isolation.js";
+import type { HookEvent } from "./hook-runner-types.js";
+import type {
+  PluginHookAgentContext,
+  PluginHookAgentEndEvent,
+  PluginHookRegistration,
+} from "./hook-types.js";
 
 export function withAgentRunId<TEvent extends { runId?: string }>(
   event: TEvent,
@@ -30,5 +36,28 @@ export function withoutIncognitoLlmContent<TEvent>(
     if (!isIncognitoSessionKey(ctx.sessionKey)) {
       await run(event, ctx);
     }
+  };
+}
+
+/**
+ * Builds each handler's own copy from the untouched host event, so one handler's
+ * mutation never reaches another. Summary and authorship are transcript-derived:
+ * only conversation-access handlers outside incognito sessions receive them.
+ */
+export function projectAfterCompactionEvent(
+  event: HookEvent<"after_compaction">,
+  ctx: PluginHookAgentContext,
+  hook: Pick<PluginHookRegistration, "conversationAccessAllowed">,
+): HookEvent<"after_compaction"> {
+  const { summary, compactedMessages, ...metadata } = event;
+  if (hook.conversationAccessAllowed !== true || isIncognitoSessionKey(ctx.sessionKey)) {
+    return metadata;
+  }
+  return {
+    ...metadata,
+    ...(summary !== undefined ? { summary } : {}),
+    ...(compactedMessages
+      ? { compactedMessages: cloneHookIsolationValue("after_compaction", compactedMessages) }
+      : {}),
   };
 }

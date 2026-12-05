@@ -6,9 +6,11 @@ import { prepareCompactionSummaryRequest } from "../../../packages/agent-core/sr
 import { InvalidSummaryOutputError, ok } from "../../../packages/agent-core/src/harness/types.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { AssistantHistoryMessage, ModelRequestHeaders } from "../../llm/types.js";
+import type { PluginHookCompactedMessage } from "../../plugins/hook-types.js";
 import { MAX_OVERFLOW_COMPACTION_ATTEMPTS } from "../agent-compaction-constants.js";
 import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instructions.js";
 import { setCompactionSafeguardCancellation } from "../agent-hooks/compaction-safeguard-runtime.js";
+import { collectCompactedMessageProvenance } from "../compaction-message-provenance.js";
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
 import {
   compactWithoutNewSummary,
@@ -60,8 +62,14 @@ type AutomaticCompactionOptions = CompactionRequestConstraints & {
   /** Keep only the newest turn, as `/compact` does when nothing else can be summarized. */
   minimumTail?: true;
 };
+/** A committed compaction; `compactedMessages` is absent when the folded range is unknown. */
+type CompletedCompactionWork = {
+  result: CompactionResult;
+  tokensAfter: number;
+  compactedMessages?: PluginHookCompactedMessage[];
+};
 type CompactionWorkOutcome =
-  | { status: "completed"; result: CompactionResult; tokensAfter: number }
+  | ({ status: "completed" } & CompletedCompactionWork)
   | { status: "aborted" }
   | { status: "skipped"; reason: string };
 type SettledCompactionWorkOutcome = Exclude<CompactionWorkOutcome, { status: "aborted" }>;
@@ -150,7 +158,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
   async [agentSessionRunWarmCompaction](
     summary: WarmCompactionSummary,
     hooksHandled = false,
-  ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
+  ): Promise<CompletedCompactionWork | undefined> {
     return await this.completeAutoCompaction("threshold", false, undefined, {
       summary,
       hooksHandled,
@@ -536,7 +544,20 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       });
     }
 
-    return { status: "completed", result: completedCompaction, tokensAfter };
+    return {
+      status: "completed",
+      result: completedCompaction,
+      tokensAfter,
+      // A hook may retain a different boundary; then the prepared range is not what folded.
+      ...(firstKeptEntryId === preparation.firstKeptEntryId
+        ? {
+            compactedMessages: [
+              ...preparation.messagesToSummarize,
+              ...preparation.turnPrefixMessages,
+            ].map(collectCompactedMessageProvenance),
+          }
+        : {}),
+    };
   }
 
   protected async checkCompaction(
@@ -665,7 +686,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     willRetry: boolean,
     requestBudget?: CompactionRequestBudget,
     warm?: { summary: WarmCompactionSummary; hooksHandled: boolean },
-  ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
+  ): Promise<CompletedCompactionWork | undefined> {
     const settings = this.settingsManager.getCompactionSettings();
     const contextWindow = this.model?.contextWindow;
     const hooksHandled: { hooksHandled?: true } = warm?.hooksHandled ? { hooksHandled: true } : {};

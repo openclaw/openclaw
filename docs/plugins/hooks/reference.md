@@ -204,6 +204,15 @@ Native skips include heartbeat-only transcripts and automatic retention-policy
 no-ops. Completion means the attempt finished; it does not guarantee a history
 rewrite. Failed or aborted attempts do not emit that completion hook.
 
+When OpenClaw wrote the summary itself, `after_compaction` also carries
+`summary` and `compactedMessages` to handlers with conversation access, outside
+incognito sessions. `compactedMessages` lists each folded message in transcript
+order as `{ role, provenanceKind?, senderId?, senderIsOwner? }`, so a plugin can
+tell whose words the summary now stands for. It never carries message content.
+Engine-owned, provider-side, and native harness compaction omit both fields;
+`compactedMessages` is also omitted when a compaction hook chose a different
+retained boundary. Each handler receives its own copy of the event.
+
 Queued compaction emits one pair of plugin callbacks even when an owning context
 engine delegates to the native runtime. The host owns that plugin lifecycle and
 post-compaction refresh; native internal compaction events still run.

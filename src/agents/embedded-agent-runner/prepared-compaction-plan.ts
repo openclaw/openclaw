@@ -49,6 +49,7 @@ import {
   collectToolFailuresFromFacts,
   formatToolFailuresSection,
 } from "../agent-hooks/compaction-safeguard-tool-failures.js";
+import { collectCompactedMessageProvenance } from "../compaction-message-provenance.js";
 import {
   isUnsummarizedCompactionMessage,
   sanitizeCompactionMessages,
@@ -110,6 +111,7 @@ export function collectPreparedCompactionEntryFact(
     conversation: convertToLlm(sanitizeCompactionMessages([value])).map((projected) =>
       collectConversationMessageFact(projected, source),
     ),
+    provenance: collectCompactedMessageProvenance(value),
   });
   const summary = message ? collect(message) : undefined;
   const project = (context: "current" | "retained" | "reset-retained") =>
@@ -440,6 +442,7 @@ export function prepareCompactionPlan(
         ),
       },
       retainedSequences: retainedSequences(preparation.firstKeptEntryId),
+      compactedMessages: [...rawHistory, ...rawPrefix].map((message) => message.provenance),
       summaryReplayTokenBudget,
     },
   };
