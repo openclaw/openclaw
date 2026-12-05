@@ -109,8 +109,8 @@ export default {
       boardLabel: "Workboard board",
       loading: "Loading Workboard…",
       disconnected: "Connect to the Gateway to load Workboard.",
-      cardIdRequired: "This widget needs a cardId prop.",
-      cardMissing: "This Workboard card is no longer available.",
+      cardIdRequired: "No Workboard card is linked to this widget.",
+      cardMissing: "The linked Workboard card isn’t available here.",
       cardNotLoaded: "This card isn’t loaded yet. Load more cards to find it.",
       partialCards: "{count} cards loaded. Counts and results include loaded cards only.",
       unassigned: "Unassigned",
@@ -147,8 +147,9 @@ export default {
       involvingMe: "Involving me",
       agent: "Board agent",
       agentLabel: "Sessions board · {name}",
-      agentUnavailable: "Couldn’t open the board session because its agent is unavailable.",
-      agentCreateFailed: "Couldn’t open a session for this board.",
+      agentUnavailable:
+        "The board session didn’t open because OpenClaw couldn’t identify which agent to use.",
+      agentCreateFailed: "Couldn’t confirm that a session was created for this board.",
       writeUnavailable:
         "Board appearance was saved. Reconnect with write access to save session filters and columns.",
       loading: "Loading sessions…",
