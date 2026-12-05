@@ -20,10 +20,10 @@ export async function prepareDoctorCliStartup(
     !options.json &&
     (argv.includes("--fix") || argv.includes("--repair"))
   ) {
-    const { tryRunDoctorWithGatewayCli } = await import("./run-main-doctor-gateway-cli.js");
-    if (await tryRunDoctorWithGatewayCli(argv)) {
-      return { handled: true };
-    }
+    // Lazy: launchd readers load only for macOS repair runs, not on every CLI start.
+    const { refuseNewerDoctorDatabaseWithGatewayCli } =
+      await import("./run-main-doctor-gateway-cli.js");
+    await refuseNewerDoctorDatabaseWithGatewayCli(argv);
   }
   // Debug capture can migrate shared state before Commander reaches Doctor.
   // Resolve the update guard after selectors settle, before any bootstrap writer.
