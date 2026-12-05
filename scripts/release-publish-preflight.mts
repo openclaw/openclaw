@@ -3,11 +3,18 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { checkFinalReleaseNotes } from "./check-release-notes-range.mts";
 import { normalizePublicationIntent } from "./full-release-publication-contract.mjs";
 import {
   fetchNpmRegistryPackumentWithRetry,
   resolveNpmPublishPlan,
 } from "./lib/npm-publish-plan.mjs";
+import {
+  fastTrackRequestDigest,
+  parseFastTrackRequest,
+  serializeFastTrackRequest,
+} from "./lib/release-fast-track-contract.mts";
 import {
   inspectPublishReleasePage,
   inspectStableCloseoutPreflight,
@@ -43,9 +50,11 @@ import {
   observeReleaseNpmState,
   readReleasePublicationPackages,
 } from "./lib/release-publish-state.mts";
+import { validateRetiredLineReason } from "./lib/release-version.mjs";
 import { verifyReleasePreflightToolingIdentity } from "./npm-preflight-tooling-identity.mjs";
 import { validateNpmPublishBoundary } from "./openclaw-npm-extended-stable-release.mjs";
 import { verifyOpenClawNpmResumeRun } from "./openclaw-npm-resume-run.mts";
+import { findPickFollowUps, formatPickFollowUps } from "./release-backport-companions.mjs";
 import { authenticateFullReleaseValidationEvidence } from "./validate-full-release-validation-evidence.mjs";
 
 type PreflightContext = {
@@ -130,10 +139,11 @@ export async function runReleasePublishPreflight(
       ) {
         throw new Error("Core npm publication requires plugin_publish_scope=all-publishable.");
       }
-      if (options.publishOpenclawNpm !== false && options.npmDistTag === "extended-stable") {
-        throw new Error(
-          "Extended-stable core npm publication uses its canonical extended-stable workflow.",
-        );
+      if (options.retiredLinePublicationReason !== undefined) {
+        validateRetiredLineReason(options.retiredLinePublicationReason);
+        if (options.npmDistTag !== "extended-stable") {
+          throw new Error("A retired-line decision requires the extended-stable npm dist-tag.");
+        }
       }
       if (
         options.pluginPublishScope === "selected"
@@ -197,6 +207,10 @@ export async function runReleasePublishPreflight(
     );
   }
   const sourceSha = releaseSha ?? context.targetSha;
+  const includeStableCloseout =
+    !options.tag.includes("-beta.") &&
+    options.npmDistTag !== "extended-stable" &&
+    options.publishOpenclawNpm !== false;
   let workflowRef = options.workflowRef.replace(/^refs\/(?:heads|tags)\//u, "");
   let toolingSha = context.toolingSha ?? "";
   await check(
@@ -258,7 +272,54 @@ export async function runReleasePublishPreflight(
       }),
     );
   }
+  const notesToolingRoot = fileURLToPath(new URL("../", import.meta.url));
+  const pinnedNotesRoot =
+    toolingSha &&
+    execFileSync("git", ["-C", notesToolingRoot, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim() === toolingSha
+      ? notesToolingRoot
+      : undefined;
   if (sourceSha) {
+    try {
+      const main = requirePreflightRecord(api("git/ref/heads/main"), "main");
+      const tip = requirePreflightRecord(main.object, "main commit").sha;
+      if (typeof tip !== "string" || !SHA.test(tip)) {
+        throw new Error("Could not pin main for the release pick check.");
+      }
+      const report = findPickFollowUps({ candidate: sourceSha, scanEnd: tip });
+      rows.push({
+        id: "release.pick-follow-ups",
+        status: report.blocked ? (options.tag.includes("-beta.") ? "WARN" : "FAIL") : "PASS",
+        message: formatPickFollowUps(report),
+        remediation: report.blocked
+          ? "Carry the correction or reassess it against the candidate and record the decision on the release line."
+          : "",
+      });
+    } catch (error) {
+      rows.push({
+        id: "release.pick-follow-ups",
+        status: "FAIL",
+        message: error instanceof Error ? error.message : String(error),
+        remediation:
+          "Fetch the candidate and current main with their history, then repeat preflight.",
+      });
+    }
+    if (options.publishOpenclawNpm !== false) {
+      await check(
+        "release.notes-range",
+        "Release notes cover the final code.",
+        "Refresh the notes and contribution record at the final code SHA.",
+        () =>
+          checkFinalReleaseNotes({
+            rootDir: process.cwd(),
+            repository: options.repo,
+            tag: options.tag,
+            targetSha: sourceSha,
+            toolingRoot: pinnedNotesRoot,
+          }),
+      );
+    }
     await check(
       "release.source-lineage",
       "Release source is reachable from a trusted release branch.",
@@ -296,7 +357,7 @@ export async function runReleasePublishPreflight(
         );
         if (
           selectedRun.status !== "completed" ||
-          selectedRun.conclusion !== "success" ||
+          (!options.fastTrackRequest && selectedRun.conclusion !== "success") ||
           !POSITIVE_ID.test(String(selectedRun.run_attempt))
         ) {
           throw new Error("Validation run is not completed/success with an exact attempt.");
@@ -315,7 +376,7 @@ export async function runReleasePublishPreflight(
         "validation.manifest",
         "Validation manifest downloaded once.",
         "Restore the exact unexpired full-release-validation-<run>-<attempt> artifact.",
-        () => {
+        async () => {
           const loaded = client.loadManifest(options.fullReleaseValidationRunId, Number(attempt));
           if (!loaded) {
             throw new Error("Full Release Validation manifest artifact is missing.");
@@ -343,8 +404,9 @@ export async function runReleasePublishPreflight(
           pluginSdkApiAcknowledgement: sealedInputs.pluginSdkApiAcknowledgement,
         };
       }
+      let authenticated;
       if (run && sourceSha && SHA.test(toolingSha)) {
-        await check(
+        authenticated = await check(
           "validation.provenance",
           "Full Release Validation provenance and publication selection authenticated.",
           "Use evidence admitted for this exact release source, tooling lineage, publication route and package selection.",
@@ -377,6 +439,7 @@ export async function runReleasePublishPreflight(
             }
             const validationOptions = {
               run,
+              fastTrackRequest: options.fastTrackRequest,
               manifest: fullManifest,
               expectedRepository: options.repo,
               expectedRunId: options.fullReleaseValidationRunId,
@@ -409,13 +472,13 @@ export async function runReleasePublishPreflight(
       for (const consumer of [
         "publisher",
         ...(options.publishOpenclawNpm === false ? [] : ["core-npm"]),
-        ...(!options.tag.includes("-beta.") && options.publishOpenclawNpm !== false
-          ? ["stable-closeout"]
-          : []),
+        ...(includeStableCloseout ? ["stable-closeout"] : []),
       ] as const) {
         rows.push(
           ...evaluateReleasePublishGates({
             manifest,
+            fastTrack: authenticated?.evidence.fastTrack,
+            readWorkflowSource: (sha, path) => client.getWorkflowSource(sha, path),
             consumer: consumer as "publisher" | "core-npm" | "stable-closeout",
             releaseTag: options.tag,
             npmDistTag: options.npmDistTag,
@@ -492,7 +555,7 @@ export async function runReleasePublishPreflight(
       warn(
         "plugin-npm.token-liveness",
         `${registry.bootstrapCandidates.length} package(s) are not visible in npm and may need the repository NPM_TOKEN bootstrap path; token liveness is unverified locally.`,
-        "Run the isolated npm whoami --registry=https://registry.npmjs.org probe documented in .agents/skills/release-openclaw-maintainer/references/publication-recovery.md#check-the-bootstrap-token using the exact repository secret. A local login or secret updated_at is not proof. Do not publish or rotate credentials during preflight.",
+        "Ask the release credential owner to confirm NPM_TOKEN readiness; see .agents/skills/release-openclaw-maintainer/references/publication-recovery.md#check-the-bootstrap-token. Do not publish or rotate credentials during preflight.",
       );
     }
   }
@@ -525,6 +588,18 @@ export async function runReleasePublishPreflight(
             if (typeof version !== "string") {
               throw new Error(`openclaw@${options.npmDistTag} is missing.`);
             }
+            if (options.publishOpenclawNpm !== false && options.npmDistTag === "latest") {
+              const { checkPublishedStableCarry } =
+                await import("./check-release-stable-carry.mts");
+              checkPublishedStableCarry(
+                manifest,
+                options.tag,
+                sourceSha,
+                `v${version}`,
+                process.cwd(),
+                pinnedNotesRoot,
+              );
+            }
             return validatePublishPreflightNpm(
               {
                 repo: options.repo,
@@ -537,6 +612,7 @@ export async function runReleasePublishPreflight(
                 fullReleaseValidationRunId: options.fullReleaseValidationRunId,
                 fullReleaseValidationRunAttempt: attempt,
                 fullManifest: manifest,
+                fastTrackRequest: options.fastTrackRequest,
                 pluginSdkApiAcknowledgement: options.pluginSdkApiAcknowledgement ?? "",
                 currentSelectorRef: `v${version}`,
                 currentSelectorSha: resolvePreflightTag(runGh, options.repo, `v${version}`),
@@ -553,7 +629,18 @@ export async function runReleasePublishPreflight(
         "github.release-admission",
         "Visible release metadata passed initial publication checks.",
         "Reconcile the exact public release's canonical notes and dependency evidence; leave docs-published bodies with their publication owner.",
-        () => inspectPublishReleasePage({ repo: options.repo, tag: options.tag, sourceSha, runGh }),
+        () =>
+          inspectPublishReleasePage({
+            repo: options.repo,
+            tag: options.tag,
+            sourceSha,
+            toolingSha,
+            toolingRoot: pinnedNotesRoot,
+            retiredLineReason: options.retiredLinePublicationReason,
+            // Only successful full-evidence npm admission can report build-only.
+            dependencyEvidenceRequired: npmEvidence?.buildOnly !== true,
+            runGh,
+          }),
       );
     }
     const github = await check(
@@ -617,7 +704,7 @@ export async function runReleasePublishPreflight(
       );
     }
   }
-  if (!options.tag.includes("-beta.") && options.publishOpenclawNpm !== false) {
+  if (includeStableCloseout) {
     if (sourceSha) {
       rows.push(
         ...inspectStableCloseoutPreflight({
@@ -625,6 +712,7 @@ export async function runReleasePublishPreflight(
           tag: options.tag,
           sourceSha,
           attempt,
+          toolingRoot: pinnedNotesRoot,
           runId: options.fullReleaseValidationRunId,
           runGh,
         }),
@@ -643,18 +731,54 @@ export async function runReleasePublishPreflight(
   };
 }
 
+export async function runReleasePublishPreflightCommand(args = process.argv.slice(2)) {
+  if (args[0] === "fast-track") {
+    const { values, positionals } = parseArgs({
+      args: args.slice(1),
+      allowPositionals: true,
+      options: { request: { type: "string" } },
+    });
+    if (positionals.length !== 1 || positionals[0] !== "request" || !values.request) {
+      throw new Error(
+        "Usage: pnpm release:publish-preflight fast-track request --request <immutable-request.json>. Preparation only; no machine approval or custom status operation.",
+      );
+    }
+    const request = parseFastTrackRequest(JSON.parse(readFileSync(values.request, "utf8")));
+    if (Date.parse(request.expiresAt) <= Date.now()) {
+      throw new Error("Request expired. Create a new request ID with a fresh expiry.");
+    }
+    process.stdout.write(
+      `${JSON.stringify({
+        requestId: request.requestId,
+        digest: fastTrackRequestDigest(request),
+        payload: serializeFastTrackRequest(request),
+        state: "awaiting-npm-release-environment-approval",
+        instructions:
+          "Supply the exact request packet to the publisher. A release manager approves publication only through the GitHub Actions npm-release environment. No chat decision, approval URL or external approval service is required. Agents must not approve the environment using available tokens.",
+        publicationAuthorized: false,
+      })}\n`,
+    );
+    return;
+  }
+  const parsed = parsePublishPreflightArgs(args);
+  if (!parsed) {
+    return;
+  }
+  if (parsed.options.fastTrackRequest) {
+    parsed.options.fastTrackRequest = readFileSync(parsed.options.fastTrackRequest, "utf8");
+  }
+  const report = await runReleasePublishPreflight(parsed.options);
+  console.log(
+    parsed.json ? JSON.stringify(report, null, 2) : formatReleasePublishPreflight(report),
+  );
+  if (report.failed) {
+    process.exitCode = 1;
+  }
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const parsed = parsePublishPreflightArgs(process.argv.slice(2));
-    if (parsed) {
-      const report = await runReleasePublishPreflight(parsed.options);
-      console.log(
-        parsed.json ? JSON.stringify(report, null, 2) : formatReleasePublishPreflight(report),
-      );
-      if (report.failed) {
-        process.exitCode = 1;
-      }
-    }
+    await runReleasePublishPreflightCommand();
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;

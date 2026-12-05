@@ -56,6 +56,14 @@ approval, content, and readback checks. Known enclosing evidence is budgeted bef
 fanout, but later job/attempt growth can still exceed the unchanged final artifact
 limit and fail sealing; evidence is not truncated to fit.
 
+## Release tooling waivers
+
+Candidate source (C), qualification tooling (Q), and trusted admission tooling (P) are independent. Keep C frozen. P admits the exact C/Q pair, and the release workflow verifies that identity before using Q. A new Q does not change the published product source.
+
+The evaluator authenticates retained child receipts against their original producer, then evaluates the unchanged workload against the current admitted Q waiver ledger. Job grants do not turn failed receipts green or authorize substituting a different target. If a grant covers a child but its exact evidence cannot be reused, qualification fails rather than rerunning that child.
+
+Use the dispatch preview to check the C/Q/P request without dispatching. The preview does not authenticate a hosted admission receipt or establish that child discovery or publication artifact production will succeed.
+
 ## Preserve qualification identity during recovery
 
 Preserve the originally admitted candidate (C) and qualification (Q) tuple,

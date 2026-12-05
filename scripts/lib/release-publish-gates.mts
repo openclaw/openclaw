@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { validateReleaseManifestAdvisoryJobs } from "../full-release-validation-policy.mjs";
 import { isRecord } from "./record-shared.mjs";
+import type { bindFastTrackPacket } from "./release-fast-track-publication.mts";
+import { readReleaseManifestWaivers } from "./release-manifest-waivers.mts";
 import { resolveReleasePublishInputs } from "./release-publish-inputs.mjs";
 import { parseReleaseVersion } from "./release-version.mjs";
 
@@ -35,8 +37,11 @@ export function evaluateReleasePublishGates(input: {
   consumer: ReleasePublishConsumer;
   expectedSha?: string;
   expectedReleaseProfile?: string;
+  fastTrack?: ReturnType<typeof bindFastTrackPacket>;
+  readWorkflowSource?: (sha: string, path: string) => string;
 }): ReleasePublishGate[] {
   const { manifest, consumer } = input;
+  const fastTrack = input.fastTrack;
   const gates: ReleasePublishGate[] = [];
   const add = (id: string, pass: boolean, message: string, remediation: string) => {
     gates.push({
@@ -66,7 +71,7 @@ export function evaluateReleasePublishGates(input: {
       "publish-inputs",
       false,
       error instanceof Error ? error.message : String(error),
-      "Reseal publication inputs for the exact release source and npm selector without waivers.",
+      "Reseal publication inputs for the exact release source and npm selector.",
     );
   }
   const rerunGroup = scalar(field(manifest, "rerunGroup"));
@@ -96,6 +101,24 @@ export function evaluateReleasePublishGates(input: {
         "Use release_profile=from-validation or select matching validation evidence.",
       );
     }
+  }
+  // The evidence owner independently authenticates policy/admission/artifacts before these
+  // result-only gates. A packet never changes source/channel/SDK/package integrity above.
+  if (fastTrack) {
+    if (
+      fastTrack.request.releaseTag !== input.releaseTag ||
+      fastTrack.request.channel !== input.npmDistTag ||
+      (input.expectedSha && fastTrack.request.candidateSha !== input.expectedSha)
+    ) {
+      throw new Error("Fast-track request does not cover this publication operation.");
+    }
+    gates.push({
+      id: `${consumer}.fast-track`,
+      status: "WARN",
+      message: "validation skipped by approved fast-track",
+      remediation: "Approve this publication through the GitHub Actions npm-release environment.",
+    });
+    return gates;
   }
   add(
     "rerun-group",
@@ -137,10 +160,17 @@ export function evaluateReleasePublishGates(input: {
   const knownFlakyJobs = field(field(manifest, "validationInputs"), "knownFlakyJobsJson");
   let selectedLanesError =
     waived || (knownFlakyJobs !== undefined && knownFlakyJobs !== "[]")
-      ? "Release waiver and known-flaky inputs are no longer accepted."
+      ? "Runtime waiver and known-flaky inputs are no longer accepted."
       : "";
   try {
-    validateReleaseManifestAdvisoryJobs(manifest);
+    validateReleaseManifestAdvisoryJobs(
+      manifest,
+      // The successful publisher already applied this manifest's Q policy. Closeout must not
+      // re-judge published evidence under a later evaluator, which can retire grant shapes.
+      consumer === "stable-closeout"
+        ? { deferWaiverPolicy: true }
+        : { waiverPolicy: readReleaseManifestWaivers(manifest, input.readWorkflowSource) },
+    );
   } catch (error) {
     selectedLanesError ||= error instanceof Error ? error.message : String(error);
   }
@@ -148,7 +178,7 @@ export function evaluateReleasePublishGates(input: {
     "selected-lanes",
     selectedLanesError === "",
     selectedLanesError,
-    "Use authenticated Full Release Validation evidence with every selected lane passing and no waivers.",
+    "Use successful Full Release Validation evidence evaluated under checked-in release-tooling policy.",
   );
   if (consumer === "stable-closeout") {
     for (const gate of gates) {
@@ -242,7 +272,7 @@ export function evaluateStableRollbackDrill(input: {
   return gates;
 }
 
-function main() {
+async function main() {
   const { values } = parseArgs({
     options: {
       consumer: { type: "string" },
@@ -263,6 +293,16 @@ function main() {
     targetSha: env.EXPECTED_SHA,
     npmDistTag: env.RELEASE_NPM_DIST_TAG,
   });
+  let fastTrack;
+  if (env.FAST_TRACK_REQUEST_JSON) {
+    const { bindFastTrackPacket, fastTrackAdmissionTime } =
+      await import("./release-fast-track-publication.mts");
+    fastTrack = bindFastTrackPacket(
+      env.FAST_TRACK_REQUEST_JSON,
+      manifest,
+      await fastTrackAdmissionTime(env.FAST_TRACK_REQUEST_JSON),
+    );
+  }
   const gates = evaluateReleasePublishGates({
     manifest,
     consumer,
@@ -270,6 +310,7 @@ function main() {
     npmDistTag: env.RELEASE_NPM_DIST_TAG ?? "",
     expectedSha: env.EXPECTED_SHA,
     expectedReleaseProfile: env.EXPECTED_RELEASE_PROFILE,
+    fastTrack,
   });
   for (const gate of gates) {
     if (gate.status === "FAIL") {
@@ -292,7 +333,7 @@ function main() {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    main();
+    await main();
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     console.error("[release-publish-gates] FAILED (exit 1)");
