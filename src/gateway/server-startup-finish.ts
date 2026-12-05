@@ -677,6 +677,24 @@ export async function finishGatewayStartup(params: {
         startupTrace.detail("memory.post-ready", collectGatewayProcessMemoryUsageMb());
       },
     });
+    if (opts.pruneRecoveryImages) {
+      registerGatewayLifetimeSidecars(
+        gatewayRuntimeServices.scheduleGatewayIdleTask({
+          id: "maintenance:recovery-images",
+          scheduler: runtime.scheduler,
+          delayMs: POST_READY_MAINTENANCE_DELAY_MS,
+          retryDelayMs: POST_READY_MAINTENANCE_DELAY_MS,
+          isClosing: () => lifecycle.closePreludeStarted,
+          waitForReady: params.waitForPostReadyWork,
+          isBusy: () =>
+            !getReadiness().coreReady ||
+            getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0,
+          run: opts.pruneRecoveryImages,
+          log,
+          errorMessage: "Recovery image cleanup failed",
+        }),
+      );
+    }
     // This Gateway may still import boot-generation code after an install retires
     // it. Capture those paths before the idle delay; cleanup also protects the new ledger.
     const startupInstallPaths = [
