@@ -164,7 +164,7 @@ export async function resolveWorktreeBase(
     }
     // `worktree add -b` forwards its start point to `git branch`, which parses
     // options again without another `--`; pass the verified commit for dashed refs.
-    const gitOperand = baseRef !== "-" && baseRef.startsWith("-") ? commit : baseRef;
+    const gitOperand = tracked ?? (baseRef !== "-" && baseRef.startsWith("-") ? commit : baseRef);
     return { commit, gitOperand, recordRef: baseRef };
   }
   const commonDir = await fs.realpath(
