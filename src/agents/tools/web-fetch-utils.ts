@@ -403,142 +403,66 @@ function readBacktickRunEnd(value: string, start: number): number {
   return end;
 }
 
-/**
- * Inline code ownership is decided on the original Markdown, not on the prose that is
- * left after fenced blocks are removed. The shared parser knows that backticks inside a
- * link or image destination are not code delimiters, that code inside an image label is
- * alt text, and that a span wrapping a fence-looking run is still one literal span.
- * Hiding those ranges up front keeps their content literal without nesting the
- * placeholders that fenced blocks already own.
- */
-function createInlineCodeHider(markdown: string, codeBlocks: string[]) {
-  const regions = findMarkdownCodeRegions(markdown).filter((region) => !region.block);
-  const insideInline = (index: number): boolean =>
-    regions.some((region) => index >= region.start && index < region.end);
-  const emit = (from: number, to: number): string => {
-    let out = "";
-    let cursor = from;
-    for (const region of regions) {
-      if (region.end <= from || region.start >= to) {
-        continue;
-      }
-      const start = Math.max(region.start, from);
-      const end = Math.min(region.end, to);
-      if (start > cursor) {
-        out += markdown.slice(cursor, start).replaceAll("\0", "\0\0");
-      }
-      if (start === region.start && end === region.end) {
-        const delimiter = readBacktickRunEnd(markdown, region.start) - region.start;
-        const literal = markdown.slice(region.start + delimiter, region.end - delimiter);
-        if (literal) {
-          out += `\0${codeBlocks.length}\0`;
-          codeBlocks.push(literal);
-        }
-      } else {
-        // Only a fence boundary can split a region; keep that slice verbatim.
-        out += markdown.slice(start, end).replaceAll("\0", "\0\0");
-      }
-      cursor = end;
-    }
-    if (cursor < to) {
-      out += markdown.slice(cursor, to).replaceAll("\0", "\0\0");
-    }
-    return out;
-  };
-  return { insideInline, emit };
-}
-
 export function markdownToText(markdown: string): string {
   const codeBlocks: string[] = [];
-  const inline = createInlineCodeHider(markdown, codeBlocks);
-  let text = "";
-  const opener = /`{3,}|(?:^|\n) {0,3}(~{3,})/g;
+  const hide = (literal: string) => (literal ? `\0${codeBlocks.push(literal) - 1}\0` : "");
+  const hideBlock = (code: string) => {
+    // Leave the final line boundary visible to prose formatting, not the code itself.
+    const ending = code.match(/\r?\n$/)?.[0] ?? "";
+    return hide(code.slice(0, code.length - ending.length)) + ending;
+  };
   let pos = 0;
-  while (pos < markdown.length) {
-    // A fence-looking run inside an inline code span is literal content, not a fence.
-    let opening: RegExpExecArray | null = null;
-    let searchFrom = pos;
-    while (searchFrom < markdown.length) {
-      opener.lastIndex = searchFrom;
-      const candidate = opener.exec(markdown);
-      if (!candidate) {
-        break;
-      }
-      const candidateIsTilde = candidate[1] !== undefined;
-      const candidateOpen =
-        candidate.index + (candidateIsTilde && candidate[0].startsWith("\n") ? 1 : 0);
-      if (!inline.insideInline(candidateOpen)) {
-        opening = candidate;
-        break;
-      }
-      searchFrom = candidateOpen + 1;
+  let text = "";
+  for (const region of findMarkdownCodeRegions(markdown, { includeFenceBounds: true })) {
+    const { start, end, fence } = region;
+    if (region.block && !fence) {
+      continue; // Text mode only strips delimiters from inline and fenced code.
     }
-    if (!opening) {
-      text += inline.emit(pos, markdown.length);
-      break;
+    const prose = markdown.slice(pos, start);
+    text += (fence ? prose.replace(/(^|[\r\n]) {1,3}$/, "$1") : prose).replaceAll("\0", "\0\0");
+    pos = end;
+    if (!fence) {
+      const body = readBacktickRunEnd(markdown, start);
+      text += hide(markdown.slice(body, end - (body - start)));
+      continue;
     }
-    const isTilde = opening[1] !== undefined;
-    const open = opening.index + (isTilde && opening[0].startsWith("\n") ? 1 : 0);
-    text += inline.emit(pos, open);
-    const afterOpen = opening.index + opening[0].length;
-    const fenceLength = opening[1]?.length ?? afterOpen - open;
-    let close: { start: number; end: number } | undefined;
-    if (isTilde) {
-      // Tilde blocks require a line-owning close; retain the existing inline backtick behavior.
-      const closing = /(?:^|\n) {0,3}(~{3,})[ \t]*\r?(?=\n|$)/g;
-      closing.lastIndex = afterOpen;
-      for (let match = closing.exec(markdown); match; match = closing.exec(markdown)) {
-        if (match[1]!.length >= fenceLength) {
-          close = {
-            start: match.index + (match[0].startsWith("\n") ? 1 : 0),
-            end: match.index + match[0].length,
-          };
+    const openEnd = fence.openEnd;
+    const newline = /^(?:\r\n|[\r\n])/.exec(markdown.slice(openEnd, openEnd + 2));
+    if (!newline && markdown[start] === "`") {
+      text += markdown.slice(start, end).replaceAll("\0", "\0\0");
+      continue;
+    }
+    let bodyStart = openEnd + (newline?.[0].length ?? 0);
+    let bodyEnd = fence.closeStart ?? end;
+    if (fence.closeStart === undefined && markdown[start] === "`") {
+      // Recover concatenated blocks (closer immediately followed by the next opener)
+      // only if the final line joins a closer to trailing prose. Marker-looking
+      // lines followed by more code in an unfinished block remain literal.
+      let width = readBacktickRunEnd(markdown, start) - start;
+      const parts: string[] = [];
+      let from = bodyStart;
+      const body = markdown.slice(bodyStart, bodyEnd);
+      for (const match of body.matchAll(/^(`{3,})[^`\r\n]*(?:\r?\n|$)/gm)) {
+        const at = bodyStart + match.index;
+        const run = match[1]!.length;
+        if (run >= width + 3) {
+          parts.push(markdown.slice(from, at));
+          from = at + match[0].length;
+          width = run - width;
+        } else if (parts.length && run === width && at + match[0].length === bodyEnd) {
+          for (const part of parts) {
+            text += hideBlock(part);
+          }
+          bodyStart = from;
+          bodyEnd = at;
+          pos = at + width;
           break;
         }
       }
-    } else {
-      let closingStart = afterOpen;
-      while (closingStart < markdown.length) {
-        const start = markdown.indexOf("`", closingStart);
-        if (start === -1) {
-          break;
-        }
-        const end = readBacktickRunEnd(markdown, start);
-        if (end - start >= fenceLength) {
-          // Consume only the matching run, preserving adjacent blocks.
-          close = { start, end: start + fenceLength };
-          break;
-        }
-        closingStart = end;
-      }
     }
-    const firstLineEnd = markdown.indexOf("\n", afterOpen);
-    if (!close && !isTilde) {
-      const lineStart = markdown.lastIndexOf("\n", open) + 1;
-      if (firstLineEnd === -1 || !/^[ \t]*$/.test(markdown.slice(lineStart, open))) {
-        text += inline.emit(open, markdown.length);
-        break;
-      }
-    }
-    const contentEnd = close?.start ?? markdown.length;
-    const contentStart =
-      isTilde && firstLineEnd === -1
-        ? markdown.length
-        : firstLineEnd === -1 || firstLineEnd > contentEnd
-          ? afterOpen
-          : firstLineEnd + 1;
-    const code = markdown.slice(contentStart, contentEnd);
-    // Keep the surrounding prose connected without interpreting the code as Markdown.
-    // Preserve its final line boundary for heading/list markers after the closing fence.
-    const lineEnd = /[\r\n\u2028\u2029]$/.test(code) ? code.slice(-1) : "";
-    const literal = code.slice(0, code.length - lineEnd.length);
-    if (literal) {
-      text += `\0${codeBlocks.length}\0`;
-      codeBlocks.push(literal);
-    }
-    text += lineEnd;
-    pos = close?.end ?? markdown.length;
+    text += hideBlock(markdown.slice(bodyStart, bodyEnd));
   }
+  text += markdown.slice(pos).replaceAll("\0", "\0\0");
   text = stripInlineLinks(text, { images: "omit" });
   text = text.replace(/`([^`]+)`/g, "$1");
   text = text.replace(/^#{1,6}\s+/gm, "");
