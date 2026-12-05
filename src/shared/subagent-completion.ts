@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { unwrapToolCallForDisplay } from "../agents/tool-display-call.js";
 import { readTranscriptDisplayPosition } from "../chat/transcript-display-position.js";
+import { isAcpSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
 
 /** A recorded child result, independent of the child's later session state. */
 export type SubagentCompletion = {
@@ -36,6 +37,7 @@ export function subagentCompletionForOutcome(
   return outcome || status === "ok" ? { ...child, ...(outcome ? { outcome } : {}) } : undefined;
 }
 
+/** Project delegated outcomes, including ACP workers, without treating dashboard chats as workers. */
 export function readSubagentCompletions(value: unknown): SubagentCompletion[] {
   if (!Array.isArray(value)) {
     return [];
@@ -46,17 +48,24 @@ export function readSubagentCompletions(value: unknown): SubagentCompletion[] {
     const sessionKey = normalizeOptionalString(record?.sessionKey);
     const label = normalizeOptionalString(record?.label);
     const outcome = readOutcome(record?.outcome);
-    return runId && sessionKey
+    return runId && sessionKey && (isSubagentSessionKey(sessionKey) || isAcpSessionKey(sessionKey))
       ? [{ runId, sessionKey, ...(label ? { label } : {}), ...(outcome ? { outcome } : {}) }]
       : [];
   });
 }
 
-export function messageSubagentCompletions(message: unknown): SubagentCompletion[] {
+export function isSubagentCompletionMessage(message: unknown): message is Record<string, unknown> {
   const record = asOptionalRecord(message);
-  return Array.isArray(record?.content) &&
+  return (
+    record?.role === "assistant" &&
+    Array.isArray(record.content) &&
     record.content.some((block) => asOptionalRecord(block)?.type === "subagent_completion")
-    ? readSubagentCompletions(record.subagentCompletions)
+  );
+}
+
+export function messageSubagentCompletions(message: unknown): SubagentCompletion[] {
+  return isSubagentCompletionMessage(message)
+    ? readSubagentCompletions(message.subagentCompletions)
     : [];
 }
 
