@@ -196,15 +196,15 @@ export default {
   },
   scribeDialog: {
     plugin: {
-      missing: "Needs the {plugin} plugin, which isn’t installed",
+      missing: "The {plugin} plugin isn’t installed",
       disabled: "Needs the {plugin} plugin, which is turned off",
-      needsSignIn: "{plugin} plugin installed, not connected to your {plugin} account",
+      needsSignIn: "{plugin} is installed, but its connection isn’t ready",
       ready: "{plugin} connected",
       install: "Install {plugin}…",
       turnOn: "Turn on {plugin}…",
       connect: "Connect {plugin}…",
       readyNotice: "{state}. This scribe reads through the {plugin} plugin.",
-      blockedNotice: "{state}. Connect it before starting this scribe.",
+      blockedNotice: "{state}. This scribe can’t start until the plugin is ready.",
       on: "{plugin} plugin on",
       runChecks:
         "Each run first checks {checks}, and stops with a failure that says which is missing.",

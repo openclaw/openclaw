@@ -57,12 +57,12 @@ it("asks for the Granola plugin before the Granola scribe can start", async () =
   const { render } = fixture({});
   const view = await render();
   const row = buttonNamed(view, "Install Granola…").closest(".scribe-row")!;
-  expect(row.textContent).toContain("Needs the Granola plugin, which isn’t installed");
+  expect(row.textContent).toContain("The Granola plugin isn’t installed");
   expect(buttonNamed(row, "Set up…").disabled).toBe(true);
 
   const signIn = await fixture({ granola: { installed: true, enabled: true } }).render();
   const signInRow = buttonNamed(signIn, "Connect Granola…").closest(".scribe-row")!;
-  expect(signInRow.textContent).toContain("not connected to your Granola account");
+  expect(signInRow.textContent).toContain("Granola is installed, but its connection isn’t ready");
   expect(buttonNamed(signInRow, "Set up…").disabled).toBe(true);
 });
 
