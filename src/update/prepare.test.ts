@@ -616,7 +616,7 @@ describe("package release conversion", () => {
           runningRoot,
           runningVersion: "2026.11.21",
           channel: kind === "git" ? "dev" : "stable",
-          node,
+          node: kind === "git" ? node : requireNodeTool("node"),
         });
         expect(outcome).toMatchObject({ status: "failed", reason: "database-schema-preflight" });
         expect(await listUpdateRunsAsync()).toMatchObject([{ runId: run.runId, status: "failed" }]);
@@ -663,7 +663,7 @@ describe("package release conversion", () => {
             runningRoot,
             runningVersion: "2026.11.6",
             channel: "stable",
-            node,
+            node: requireNodeTool("node"),
           }),
         ).toMatchObject({
           status: "failed",

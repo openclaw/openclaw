@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -359,6 +361,33 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
       cancellationRequested: true,
       notificationSettled: true,
     });
+  });
+});
+
+void it("keeps child output readable after clearing the finished root", async (t) => {
+  await scenario(async (state, managerFile) => {
+    await initializeDurableProcesses();
+    const { id } = await launch(state, false);
+    const session = getSession(id)!;
+    const [record] = await createDurableProcessStore().list();
+    await using log = await fs.open(record!.logPath, "a");
+    using writer = spawn("cat", { stdio: ["pipe", log.fd, "ignore"] });
+    const closed = once(writer, "close");
+    // The fixture manager retains the unit while this child holds the log as stdout.
+    t.mock.method(systemdDurableSupervisor, "cleanup", async () => writer.exitCode !== null);
+    const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
+    await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited" }));
+    await session.durable!.observe();
+    await waitForExecSession(session);
+
+    const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+    await tool.execute("clear", { action: "clear", sessionId: id });
+    assert.equal(getFinishedSession(id), undefined);
+    await session.durable!.finalize();
+    writer.stdin!.end("written after clear\n");
+    assert.deepEqual(await closed, [0, null]);
+    assert.equal((await log.stat()).nlink, 1, "clearing the root unlinked its child's stdout");
+    assert.match(await fs.readFile(record!.logPath, "utf8"), /written after clear/);
   });
 });
 

@@ -133,7 +133,7 @@ For local-first with a hosted safety net, swap `primary`/`fallbacks` order and k
 
 ### Non-interactive hybrid setup
 
-Onboarding configures one provider per run: the `--custom-*` flags only take effect when the resolved auth choice is `custom-api-key` and are silently ignored next to a hosted `--auth-choice`. To script a hosted primary with a local fallback, onboard with the hosted provider first, then add the local server to config:
+`--custom-base-url`, `--custom-model-id`, or `--custom-api-key` alone selects `custom-api-key`. Bifrost, `llama-app`, `llama-cpp-existing-server`, LM Studio, oMLX, SGLang, and vLLM read all three. Ollama reads URL and model. LiteLLM reads only URL. Hugging Face ignores them. Onboard it, then add the local fallback:
 
 ```bash
 # 1. Onboard with the hosted provider (example: HuggingFace router)
