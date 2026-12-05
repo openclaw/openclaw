@@ -145,11 +145,12 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     toolOverrides: params.attempt.toolOverrides,
     toolDenylist: runtimeCapabilityProfile.policy.explicitToolDenylist,
   };
+  const configuredNames = Object.keys(mcpConfig.cfg?.mcp?.servers ?? {});
   const bundleMcpEnabled = shouldCreateBundleMcpRuntimeForAttempt({
     toolsEnabled: auxiliaryToolsEnabled,
+    disableTools: mcpConfig.cfg?.plugins?.enabled === false && configuredNames.length === 0,
     toolsAllow: bundleRuntimeAllow,
     resolveConfiguredMcpNamespaces: () => {
-      const configuredNames = Object.keys(params.attempt.config?.mcp?.servers ?? {});
       if (configuredNames.length === 0) {
         return [];
       }
