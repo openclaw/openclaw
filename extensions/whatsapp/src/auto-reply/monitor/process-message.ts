@@ -436,7 +436,8 @@ export async function processMessage(params: {
           lastRead &&
           result.dispatched &&
           turnAdmission.kind === "dispatch" &&
-          !result.dispatchResult.commandReply
+          !result.dispatchResult.commandReply &&
+          !result.dispatchResult.queueCapRejected
         ) {
           if (params.onGroupHistoryConsumed) {
             params.onGroupHistoryConsumed(lastRead);
