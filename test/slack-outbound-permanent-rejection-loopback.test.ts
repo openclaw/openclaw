@@ -21,7 +21,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "../src/infra/outbound/delivery-queue-media-staging.js";
 import { withServer } from "../src/plugin-sdk/test-helpers/http-test-server.js";
 
-const CLASSIFIED_CODES = ["messages_tab_disabled", "account_inactive"] as const;
+const CLASSIFIED_CODES = ["messages_tab_disabled", "account_inactive", "not_in_channel"] as const;
 const DELIVERY_INTENT_PREFIX = "slack-loopback-permanent-rejection";
 
 type SlackLoopbackRequest = {
@@ -61,7 +61,7 @@ describe("Slack permanent rejections over real Web API transport", () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
   });
 
-  it("dead-letters both real platform rejections and never replays them after restart", async () => {
+  it("dead-letters classified platform rejections and never replays them after restart", async () => {
     const requests: SlackLoopbackRequest[] = [];
     await withServer(
       (request, response) => {
