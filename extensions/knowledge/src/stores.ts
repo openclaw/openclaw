@@ -80,7 +80,7 @@ export class Stores {
 
   prepareStorageCode(): (() => Promise<void>) | undefined {
     if (this.registry.current || this.preparedWorker || !this.current) {
-      return;
+      return undefined;
     }
     const worker = createStorageWorker();
     this.preparedWorker = worker;

@@ -25,8 +25,7 @@ import { readSourceDescriptor, recordSourceDependencies } from "./source-records
 import type { StorageTables } from "./storage-tables.js";
 import { canonical, scopeKey, blocked, type Row, type PublicationHook } from "./storage-types.js";
 import { Manifest, checkpointKey } from "./store-manifest.js";
-import type { SampleVault } from "./vault.js";
-import { digest, type ScanCache } from "./vault.js";
+import { digest, type SampleVault, type ScanCache } from "./vault.js";
 /** Storage state, identity fencing, Git checkpointing and external-change observation shared by every storage layer. */
 export class StorageBase {
   protected readonly real: RealVault;

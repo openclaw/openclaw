@@ -151,7 +151,7 @@ export class StorageClient {
     });
     this.worker = worker;
     if (prepared) {
-      worker.postMessage(init);
+      worker.postMessage(init, []);
     }
     return worker;
   }
