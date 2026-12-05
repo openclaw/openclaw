@@ -87,7 +87,7 @@ export const sessionCompactImpl = vi.fn(async () => ({
   tokensBefore: 120,
   details: { ok: true },
 }));
-export const getHistoryLimitFromSessionKeyMock = vi.fn<
+const getHistoryLimitFromSessionKeyMock = vi.fn<
   typeof import("./history.js").getHistoryLimitFromSessionKey
 >(() => undefined);
 export const limitHistoryTurnsMock = vi.fn<typeof import("./history.js").limitHistoryTurns>(
@@ -224,7 +224,7 @@ export const createAgentSessionMock = vi.fn(async (..._args: [unknown?, unknown?
 export const createOpenClawCodingToolsMock = vi.fn<typeof createOpenClawCodingToolsInternal>(
   () => [],
 );
-export const buildEmbeddedExtensionFactoriesMock = vi.fn<
+const buildEmbeddedExtensionFactoriesMock = vi.fn<
   typeof import("./extensions.js").buildEmbeddedExtensionFactories
 >(() => []);
 const guardSessionManagerMock = vi.fn((sessionManager: Record<string, unknown>) => ({
@@ -243,7 +243,7 @@ const listRegisteredPluginAgentPromptGuidanceMock = vi.fn((params?: { surface?: 
 export const buildConfiguredAgentSystemPromptMock = vi.fn<typeof buildConfiguredAgentSystemPrompt>(
   async () => "",
 );
-export const resolveSkillsPromptMock = vi.fn<
+const resolveSkillsPromptMock = vi.fn<
   typeof import("../../skills/loading/workspace-skill-prompt.js").resolveSkillsPrompt
 >(async () => "");
 export const resolveEmbeddedAgentStreamMock: Mock<

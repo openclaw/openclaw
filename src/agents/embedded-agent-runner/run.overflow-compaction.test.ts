@@ -284,7 +284,6 @@ describe("compactEmbeddedRunForRecovery", () => {
         recorder?.recordCompaction?.({
           tokensBefore: 120,
           tokensAfter: 40,
-          compactionKind: "context-engine",
         });
         state.observeContextAccounting({ kind: "model", contextTokens: 20, successful: false });
         if (outcome === "failed") {

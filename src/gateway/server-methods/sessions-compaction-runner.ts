@@ -158,7 +158,6 @@ export async function runGatewaySessionCompaction(
   if (!resolvedModel) {
     return { ok: false, compacted: false, reason: NO_MODEL_CONFIGURED_MESSAGE };
   }
-  // Capture the foreground window before a separate compaction.model is selected.
   const configuredWindow = floorPositiveFiniteNumber(
     resolveContextTokensForModel({
       cfg: params.cfg,

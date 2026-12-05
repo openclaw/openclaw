@@ -150,6 +150,39 @@ describe("checkpoint compaction", () => {
     expect(details).not.toHaveProperty("qualityDegraded");
   });
 
+  it("stops quoting verbatim once the summary's quote allowance is spent", async () => {
+    // Twenty ~1.5k-token reports, each under the per-quote cap; verbatim they total ~30k.
+    const reports = Array.from({ length: 20 }, (_, index) =>
+      `Report ${String(index).padStart(2, "0")}: `.padEnd(6_000, "x"),
+    );
+    const { summary } = await run({
+      warm: async () =>
+        reply(
+          checkpointText({ Decisions: reports.map((_, index) => `- [m:${index}]`).join("\n") }),
+        ),
+      messages: [
+        ...reports.map((text, index) => ({
+          ref: index,
+          origin: "Inter-session input",
+          text,
+          entryId: `e${index}`,
+        })),
+        { ref: 99, origin: "User", text: "Keep the deploy on staging." },
+      ],
+      tools: ["sessions_search", "sessions_history"],
+    });
+
+    // 16k allowance: ten verbatim (15k), then head and pointer for the rest, in citation order.
+    expect(summary).toContain(`  > [m:9 Inter-session input] ${reports[9]}\n`);
+    expect(summary).toContain(
+      `  > [m:10 Inter-session input] ${reports[10]!.slice(0, 300)}… (full text: sessions_history around message e10)\n`,
+    );
+    expect(summary).not.toContain(reports[19]!.slice(0, 301));
+    // A short human message still fits the remaining allowance.
+    expect(summary).toContain("[m:99 User] Keep the deploy on staging.");
+    expect(summary.length).toBeLessThan(80_000);
+  });
+
   it("asks to update the previous checkpoint in place and keeps its references citable", async () => {
     const previous = checkpointText({ Constraints: "- no prod [m:1]" });
     const first = await run({ warm: async () => reply(previous) });

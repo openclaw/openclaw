@@ -19,14 +19,13 @@ const mocks = vi.hoisted(() => ({
   applyPromptToolsAllow: vi.fn(),
   beforeAgentRun: vi.fn(),
   handlePromptError: vi.fn(),
-  handleMidTurnPrecheck: vi.fn(),
   observePrompt: vi.fn(),
   prepareGooglePromptCache: vi.fn(),
   preparePromptAssembly: vi.fn<typeof prepareEmbeddedAttemptPromptAssembly>(),
   preparePromptContext: vi.fn(),
   preparePromptExecution: vi.fn(),
   preparePromptPreflight: vi.fn(),
-  removeTrailingPrecheckError: vi.fn(),
+  removeTrailingCompactedMessage: vi.fn(),
   resolveApiKey: vi.fn(),
   submitPrompt: vi.fn(),
   isEnabled: vi.fn<SubsystemLogger["isEnabled"]>(),
@@ -57,7 +56,6 @@ vi.mock("./prompt-image-preparation.js", () => ({
   prepareEmbeddedAttemptPromptExecution: mocks.preparePromptExecution,
 }));
 vi.mock("./attempt-prompt-preflight.js", () => ({
-  handleEmbeddedAttemptMidTurnPrecheck: mocks.handleMidTurnPrecheck,
   prepareEmbeddedAttemptPromptPreflight: mocks.preparePromptPreflight,
 }));
 vi.mock("./attempt-prompt-support.js", () => ({
@@ -65,7 +63,7 @@ vi.mock("./attempt-prompt-support.js", () => ({
   observeEmbeddedAttemptPrompt: mocks.observePrompt,
 }));
 vi.mock("./attempt-transcript-helpers.js", () => ({
-  removeTrailingMidTurnPrecheckAssistantError: mocks.removeTrailingPrecheckError,
+  removeTrailingRequestBoundaryCompactedMessage: mocks.removeTrailingCompactedMessage,
 }));
 
 export { mocks };
@@ -257,7 +255,6 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
         cacheTrace: null,
         contextGuards: {
           observeRequestPressure: vi.fn(async () => 0),
-          takePendingMidTurnPrecheckRequest: () => undefined,
         },
         preparedUserTurnMessage: {
           ...makeUserMessage("hello", 100),

@@ -1,6 +1,5 @@
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
-import * as sessionEntryWriter from "../../../config/sessions/session-accessor.sqlite-entry.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { createAgentRunDirectAbortError } from "../../run-termination.js";
 import { findReplaySafeRunAbort } from "../transcript-conflict.js";
@@ -14,7 +13,6 @@ import { createEmbeddedRunLaneController } from "./lane-controller.js";
 import {
   assertAgentHarnessRunAdmission,
   buildContextEngineCompactionSessionTarget,
-  resetNoRealConversationTokenSnapshot,
 } from "./session-bootstrap.js";
 import { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 
@@ -212,51 +210,6 @@ describe("buildContextEngineCompactionSessionTarget", () => {
 });
 
 describe("fixed-store session bootstrap", () => {
-  it.each([false, true])(
-    "keeps the prepared reset target and its commit owner (closed=%s)",
-    async (closeBeforeCommit) => {
-      const sessionTarget = {
-        agentId: "ops",
-        sessionId: "ops-session",
-        sessionKey: "global",
-        storePath: "/tmp/explicit-openclaw-agent.sqlite",
-      };
-      const callerError = new Error("reset owner closed while waiting for commit");
-      let closed = false;
-      let commitGuardAccepted = false;
-      const assertActive = () => {
-        if (closed) {
-          throw callerError;
-        }
-      };
-      const applyOperation = vi
-        .spyOn(sessionEntryWriter, "applySessionEntryOperation")
-        .mockImplementationOnce(async (_scope, _operation, options) => {
-          closed = closeBeforeCommit;
-          options?.workerGuard?.source?.();
-          commitGuardAccepted = true;
-          return null;
-        });
-      onTestFinished(() => applyOperation.mockRestore());
-
-      const reset = resetNoRealConversationTokenSnapshot({ sessionTarget, assertActive });
-      if (closeBeforeCommit) {
-        await expect(reset).rejects.toBe(callerError);
-      } else {
-        await reset;
-      }
-      expect(applyOperation).toHaveBeenCalledWith(
-        sessionTarget,
-        expect.any(Object),
-        expect.objectContaining({
-          skipMaintenance: true,
-          workerGuard: expect.objectContaining({ source: assertActive }),
-        }),
-      );
-      expect(commitGuardAccepted).toBe(!closeBeforeCommit);
-    },
-  );
-
   it("carries the persisted owner into harness admission", async () => {
     await assertAgentHarnessRunAdmission({
       config: fixedStoreConfig,

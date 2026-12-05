@@ -163,7 +163,6 @@ export function createFixture(mocks: {
     contextGuards: {
       observeRequestPressure: vi.fn(async () => 0),
       getAfterTurnCheckpoint: vi.fn(() => 2),
-      takePendingMidTurnPrecheckRequest: vi.fn(() => null),
     },
     preparedUserTurnMessage: {
       ...makeUserMessage("hello", 100),

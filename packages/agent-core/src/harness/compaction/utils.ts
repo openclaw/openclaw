@@ -89,11 +89,10 @@ function truncateForSummary(text: string, maxChars: number): string {
 }
 
 /** One block projection shared by payload serialization and detached token facts. */
-export function projectCompactionContentBlock(block: {
-  type: string;
-  content?: unknown;
-  text?: string;
-}): { text: string; omission?: string } {
+function projectCompactionContentBlock(block: { type: string; content?: unknown; text?: string }): {
+  text: string;
+  omission?: string;
+} {
   let text = "";
   if (
     (block.type === "text" || block.type === "toolResult" || block.type === "tool_result") &&

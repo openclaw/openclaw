@@ -105,7 +105,7 @@ import {
   mockPendingContextEngineCompaction,
   mockPendingNativeCompaction,
 } from "./compact.hooks.pending.test-support.js";
-import { registerCompactionSafeguardTests } from "./compact.hooks.safeguard.test-support.js";
+import { registerSessionCompactionTests } from "./compact.hooks.session-compaction.test-support.js";
 import { registerCompactionPermissionTests } from "./compact.hooks.tools.test-support.js";
 import { createModelAliasMetadata } from "./model-alias-metadata.test-support.js";
 import { abortEmbeddedAgentRun, isEmbeddedAgentRunHandleActive } from "./runs.js";
@@ -918,7 +918,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     }
   });
 
-  registerCompactionSafeguardTests({
+  registerSessionCompactionTests({
     compactEmbeddedAgentSessionDirect: (params) => compactEmbeddedAgentSessionDirect(params),
     wrappedCompactionArgs,
     getWorkspaceDir: () => TEST_WORKSPACE_DIR,

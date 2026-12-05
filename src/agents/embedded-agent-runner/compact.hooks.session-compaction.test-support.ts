@@ -21,7 +21,7 @@ import {
 
 type Compact = typeof import("./compact.js").compactEmbeddedAgentSessionDirect;
 
-export function registerCompactionSafeguardTests({
+export function registerSessionCompactionTests({
   compactEmbeddedAgentSessionDirect,
   wrappedCompactionArgs,
   getWorkspaceDir,

@@ -143,7 +143,7 @@ function normalizeAssistantReplayBlockContent(
   return { ...message, content: sanitizedContent };
 }
 
-export function isBareDeliveryMirrorCandidate(next: AssistantReplayMessage): boolean {
+function isBareDeliveryMirrorCandidate(next: AssistantReplayMessage): boolean {
   return (
     // The dispatch boundary normalizes before it projects background results to user input.
     !isOpenClawAutomationResultMessage(next) &&
@@ -200,7 +200,7 @@ function normalizeAssistantReplayMessage(
 }
 
 /** Row-local normalization; cross-row decisions belong to normalizeReplaySequence. */
-export function normalizeReplayMessage(message: AgentMessage): AgentMessage | null {
+function normalizeReplayMessage(message: AgentMessage): AgentMessage | null {
   if (message?.role !== "user" && message?.role !== "assistant") {
     return message;
   }
@@ -220,7 +220,7 @@ export function normalizeReplayMessage(message: AgentMessage): AgentMessage | nu
   return normalized;
 }
 
-export type ReplayNormalizationAdapter<T, B> = {
+type ReplayNormalizationAdapter<T, B> = {
   normalize(message: T): T | null;
   role(message: T): string | undefined;
   sourceContentWasString(message: T): boolean;
@@ -239,7 +239,7 @@ export type ReplayNormalizationAdapter<T, B> = {
  * The caller supplies exact equality. A yielded candidate is not an equality result:
  * payload-free readers may reject it by fingerprint or perform selected row reads.
  */
-export function* normalizeReplaySequence<T, B>(
+function* normalizeReplaySequence<T, B>(
   messages: readonly T[],
   adapter: ReplayNormalizationAdapter<T, B>,
 ): Generator<readonly [T, T], T[], boolean> {
@@ -446,7 +446,7 @@ function formatOpenAIResponsesReplayInvariantError(params: {
   );
 }
 
-export function assertReplayToolUseResultInvariant<T>(
+function assertReplayToolUseResultInvariant<T>(
   messages: T[],
   adapter: {
     role(message: T): string | undefined;
@@ -529,7 +529,7 @@ export type ReplayHistorySanitizers = {
   dropThinkingBlocks: typeof dropThinkingBlocks;
 };
 
-export type ReplaySanitizationAdapter<T> = {
+type ReplaySanitizationAdapter<T> = {
   normalize(messages: T[]): T[] | Promise<T[]>;
   images(messages: T[]): Promise<T[]>;
   preserveLatestThinking(messages: T[]): boolean;
@@ -545,7 +545,7 @@ export type ReplaySanitizationAdapter<T> = {
 };
 
 /** One policy/ordering owner for payload replay and detached metadata replay. */
-export async function sanitizeGenericReplayWithAdapter<T>(
+async function sanitizeGenericReplayWithAdapter<T>(
   params: {
     messages: T[];
     policy: GenericReplayHistoryParams["policy"];
@@ -630,7 +630,7 @@ export async function sanitizeGenericReplayHistory(
   });
 }
 
-export function sanitizeReplayHistoryAfterProviderHooksWithAdapter<T>(
+function sanitizeReplayHistoryAfterProviderHooksWithAdapter<T>(
   messages: T[],
   params: Pick<GenericReplayHistoryParams, "isOpenAIResponsesApi" | "policy">,
   adapter: { pairing(messages: T[]): T[]; assert(messages: T[]): T[] },

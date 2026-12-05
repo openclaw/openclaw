@@ -231,7 +231,6 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             recordCompaction({
               tokensBefore,
               tokensAfter,
-              compactionKind: "context-engine",
               details,
             }),
           assertActive,

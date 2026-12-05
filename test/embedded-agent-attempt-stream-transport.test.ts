@@ -63,7 +63,6 @@ function transportEnvironment() {
 
 function createTransportFixture(
   testCase: {
-    compaction?: boolean;
     pruning?: boolean;
     apiKey?: string;
     baseUrl?: string;
@@ -109,7 +108,6 @@ function createTransportFixture(
             extraParamsOverride?: Record<string, unknown>;
           }) => ({
             transport: "sse",
-            anthropicServerCompaction: testCase.compaction,
             ...extraParamsOverride,
           }),
         },
@@ -463,7 +461,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
   it("lets the provider select transport from the prepared auth flow", async () => {
     const authFlow = "test-subscription";
     const { input, session, streamFn } = createTransportFixture({
-      compaction: false,
       apiKey: "test-access-token",
     });
     streamFn.mockReturnValue(createAssistantMessageEventStream());
@@ -496,13 +493,11 @@ describe("prepareEmbeddedAttemptTransport", () => {
 
   it.each([
     {
-      compaction: true,
       apiKey: "test-api-key",
       pruning: true,
       clearing: true,
     },
     {
-      compaction: false,
       apiKey: "test-api-key",
       pruning: true,
       clearing: false,
@@ -556,7 +551,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
       });
       extraParamsTesting.setProviderRuntimeDepsForTest({ wrapProviderStreamFn });
       const { input, session } = createTransportFixture({
-        compaction: false,
         apiKey: "sk-ant-oat01-synthetic-profile",
       });
       input.attempt.model = anthropicModel;
@@ -592,7 +586,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
       registry: { getApiProvider: () => undefined },
     } as never);
     const { input, session } = createTransportFixture({
-      compaction: false,
       apiKey: "stored-profile-key",
     });
     session.agent.streamFn = sessionStream;
@@ -634,7 +627,7 @@ describe("prepareEmbeddedAttemptTransport", () => {
       codeMode: true,
     },
   ])("honors hosted-search execution for a $label (code mode=$codeMode)", async (testCase) => {
-    const { input, streamFn } = createTransportFixture({ compaction: false });
+    const { input, streamFn } = createTransportFixture();
     input.attempt.model = {
       ...input.attempt.model,
       api: "openai-chatgpt-responses",

@@ -352,7 +352,7 @@ describe("prepareCompaction when the last entry is a compaction record", () => {
   const settings = { enabled: true, reserveTokens: 0, keepRecentTokens: 1 };
   it.each([
     { name: "ordinary", fromHook: false, compactable: true },
-    { name: "safeguard", fromHook: true, compactable: false },
+    { name: "hook-owned", fromHook: true, compactable: false },
   ])("handles a $name trailing compaction boundary", ({ fromHook, compactable }) => {
     const largeContent = "x".repeat(200_000);
     const entries: SessionTreeEntry[] = [

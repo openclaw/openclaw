@@ -197,7 +197,7 @@ function prepareAgentCompactionSource<
 }
 
 /** One projection owner for full history and the private retained-only consumer. */
-export function createCompactionReplacementProjector(
+function createCompactionReplacementProjector(
   pathEntries: SessionEntry[],
   itemId: string,
 ): ProjectCompactionReplacement {

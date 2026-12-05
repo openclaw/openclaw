@@ -11,7 +11,7 @@ type OpenAIToolCallBlock = {
   id?: unknown;
 };
 
-export function hasOpenAIReasoningSignature(value: unknown): boolean {
+function hasOpenAIReasoningSignature(value: unknown): boolean {
   if (!value) {
     return false;
   }
@@ -66,7 +66,7 @@ function rewriteReplayMessages(
  * normalizer for same-model replay, then splits persisted `call_id|fc_id`
  * pairs directly into the provider payload, so OpenClaw must normalize here.
  */
-export function createOpenAIResponsesReplayIdResolver(): (id: string) => string {
+function createOpenAIResponsesReplayIdResolver(): (id: string) => string {
   const rewrittenByOriginalId = new Map<string, string>();
   const resolveId = (id: string): string => {
     const rewritten = rewrittenByOriginalId.get(id);
@@ -151,7 +151,7 @@ function extractTextSignaturePhase(signature: string): "commentary" | "final_ans
  * Drops reasoning from before a model route switch and clears paired message ids.
  * The transport owns orphan detection after preparing the actual replay payload.
  */
-export function dropStaleOpenAIReasoningWithAdapter<T, B>(
+function dropStaleOpenAIReasoningWithAdapter<T, B>(
   messages: T[],
   dropBefore: number | undefined,
   adapter: {

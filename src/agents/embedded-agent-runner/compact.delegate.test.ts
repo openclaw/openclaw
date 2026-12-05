@@ -233,13 +233,12 @@ describe("direct compactor through the context-engine delegate", () => {
     "compacts complete current context through %s without sending archived history",
     async (trigger) => {
       const marker = "Earlier work: the first rollout plan was approved and shipped.";
-      // The prior summary alone exceeds a 32k foreground model's 256 KB replay
-      // cap, but fits this fixture's 128k summarizer. Keep it and every live turn.
-      const previousSummary = `${marker} ${"Detail. ".repeat(40_000)}`;
+      // One model writes the checkpoint, so the prior summary and live turn fit its 32k window.
+      const previousSummary = `${marker} ${"Detail. ".repeat(400)}`;
       const fixture = await createFixture({
         archivedTurns: 40,
         previousSummary,
-        liveOutputChars: 500_000,
+        liveOutputChars: 20_000,
       });
       await accessor.upsertSessionEntryCore(fixture.target, { contextTokens: 32_000 });
       resolveContextEngineMock.mockResolvedValueOnce({

@@ -377,7 +377,7 @@ function prepareCompactionSource<
     lastEntry.type === "reset" ||
     (lastEntry.type === "compaction" && lastEntry.fromHook)
   ) {
-    // Safeguard-owned compactions are anti-loop boundaries for the current turn.
+    // Hook-owned compactions are anti-loop boundaries for the current turn.
     return ok(undefined);
   }
 

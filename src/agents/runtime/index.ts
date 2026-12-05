@@ -5,7 +5,6 @@ export {
   calculateContextTokens,
   estimateContextTokens,
   estimateTokens,
-  openClawAgentCoreRuntime,
   BRANCH_SUMMARY_PREFIX,
   BRANCH_SUMMARY_SUFFIX,
   COMPACTION_SUMMARY_PREFIX,

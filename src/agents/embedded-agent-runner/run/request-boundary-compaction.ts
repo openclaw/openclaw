@@ -2,7 +2,6 @@ import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
-import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { deferBoundaryMaintenanceOnce } from "../../context-pressure.js";
 import type { StreamFn } from "../../runtime/index.js";
@@ -26,7 +25,6 @@ import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
  * summarize instruction. Context engines and memory-flush runs keep their own owners.
  */
 export function requestBoundaryOwnsCompaction(params: {
-  config?: OpenClawConfig;
   compactionEnabled: boolean;
   contextEngineOwnsCompaction?: boolean;
   operation?: string;
@@ -43,7 +41,6 @@ export function requestBoundaryOwnsCompaction(params: {
 /** One attempt-local boundary, called only after the normal prompt projections have settled. */
 export function createRequestBoundaryCompaction(params: {
   session: AgentSession;
-  config?: OpenClawConfig;
   contextTokenBudget: number;
   reserveTokens: number;
   maxOutputTokens?: number;

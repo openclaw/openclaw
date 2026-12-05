@@ -1,9 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { expect, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import {
@@ -480,25 +478,4 @@ export async function withRecoveryFixture(
       }
     },
   );
-}
-
-export async function waitForCompactionAbort(
-  signal: AbortSignal | undefined,
-  onStarted?: () => void,
-): Promise<never> {
-  if (!signal) {
-    throw new Error("Compaction must receive the real safety-wrapper signal");
-  }
-  if (signal.aborted) {
-    throw toErrorObject(signal.reason, "Compaction aborted");
-  }
-  const pending = createDeferred<never>();
-  const onAbort = () => pending.reject(toErrorObject(signal.reason, "Compaction aborted"));
-  signal.addEventListener("abort", onAbort, { once: true });
-  try {
-    onStarted?.();
-    return await pending.promise;
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-  }
 }
