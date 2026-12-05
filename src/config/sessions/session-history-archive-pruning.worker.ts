@@ -30,6 +30,7 @@ export function readSessionArchivePruningInDatabase(
   database: OpenClawAgentReadOnlyDatabase,
   limit = 1,
   offset = 0,
+  createdBefore?: number,
 ): SessionArchivePruningSnapshot {
   const freePages = isPostgresSqlConnection(database.db) ? 0 : readSqliteFreePageCount(database.db);
   if (!tableExists(database.db, "session_transcript_archives")) {
@@ -53,6 +54,9 @@ export function readSessionArchivePruningInDatabase(
       ])
       .where("published_at", "is not", null)
       .$narrowType<{ published_at: number }>()
+      // Unbounded callers (the single-row `read`) keep scanning; retention
+      // selection bounds the scan so unexpired archive blobs are never read.
+      .$if(createdBefore !== undefined, (query) => query.where("created_at", "<", createdBefore!))
       .orderBy("created_at", "asc")
       .orderBy("session_id", "asc")
       .orderBy("generation", "asc")
@@ -76,7 +80,12 @@ export function readSessionArchivePruningInWorker(
       ) {
         throw new Error("SQLite archive pruning database owner changed");
       }
-      const value = readSessionArchivePruningInDatabase(database, request.limit, request.offset);
+      const value = readSessionArchivePruningInDatabase(
+        database,
+        request.limit,
+        request.offset,
+        request.createdBefore,
+      );
       assertExistingDatabaseIdentity(request.database.path, identity);
       return value;
     },

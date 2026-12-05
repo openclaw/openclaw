@@ -194,11 +194,16 @@ export async function prunePublishedSessionArchivesByRetention(params: {
     async (_reclaim, assertCurrent, _options, archives) => {
       const now = params.nowMs ?? Date.now();
       const archiveDirectory = resolveSqliteTranscriptArchiveDirectory(params.scope);
+      // The shortest rule bounds what can expire, so rows at or after this
+      // created_at cannot be removable for any reason. Selection uses it as a
+      // SQL cutoff: reading every unexpired row would walk the archive_blob
+      // overflow chains stored after created_at in each row record.
+      const createdBefore = now - Math.min(...rules.values());
       let removed = 0;
       let offset = 0;
       // Drain bounded pages so an older retained prefix cannot starve later eligible rows.
       while (true) {
-        const candidates = await archives.readRetentionCandidates(offset);
+        const candidates = await archives.readRetentionCandidates(offset, createdBefore);
         assertCurrent();
         if (candidates.length === 0) {
           break;

@@ -29,10 +29,12 @@ import {
   resolveSqliteTranscriptArchiveDirectory,
   runExclusiveSqliteSessionWrite,
 } from "./session-accessor.sqlite-scope.js";
-import type {
-  PublishedSessionTranscriptArchive,
-  SessionArchivePruningOperations,
+import {
+  ARCHIVE_RETENTION_BATCH_SIZE,
+  type PublishedSessionTranscriptArchive,
+  type SessionArchivePruningOperations,
 } from "./session-history-archive-pruning.types.js";
+import { readSessionArchivePruningInDatabase } from "./session-history-archive-pruning.worker.js";
 
 const deletionFault = useSqliteWorkerFault([
   {
@@ -347,3 +349,92 @@ it.each(["changed", "revoked", "rejected", "policy"])(
     }
   },
 );
+
+it("bounds retention selection by age so unexpired rows are not fetched", async () => {
+  // Every row is newer than the rule, so nothing can be removed. The age
+  // cutoff must keep SQL from returning those rows: reading them would walk
+  // each archive_blob overflow chain stored after created_at.
+  const BLOB_BYTES = 128 * 1024;
+  const ROWS = 320;
+  const blob = Buffer.alloc(BLOB_BYTES, 7);
+  for (let index = 0; index < ROWS; index += 1) {
+    const id = `unexpired-${String(index).padStart(3, "0")}`;
+    rows(
+      db()
+        .insertInto("session_transcript_archives")
+        .values({
+          session_id: id,
+          session_key: `agent:main:${id}`,
+          generation: "retained-generation",
+          archive_name: `${id}.retention-test`,
+          archive_sha256: createHash("sha256").update(id).digest("hex"),
+          encoding: "identity",
+          reason: "deleted",
+          // Newer than nowMs - olderThanMs (1000 - 10), so none can expire.
+          created_at: 995,
+          published_at: 1,
+          archive_blob: blob,
+        }),
+    );
+  }
+
+  // The unbounded read (the single-row `read` path) still sees them, so the
+  // fixture genuinely has rows the planner would otherwise return.
+  const unbounded = readSessionArchivePruningInDatabase(database, ARCHIVE_RETENTION_BATCH_SIZE, 0);
+  expect(unbounded.archives).toHaveLength(ARCHIVE_RETENTION_BATCH_SIZE);
+
+  // The retention read is bounded: no row is newer than the cutoff, so the
+  // index search returns none and no table row (nor its blob) is fetched.
+  const bounded = readSessionArchivePruningInDatabase(
+    database,
+    ARCHIVE_RETENTION_BATCH_SIZE,
+    0,
+    1000 - 10,
+  );
+  expect(bounded.archives).toEqual([]);
+
+  expect(
+    await prunePublishedSessionArchivesByRetention({
+      scope: options(),
+      nowMs: 1000,
+      rules: [{ reason: "deleted", olderThanMs: 10 }],
+    }),
+  ).toBe(0);
+  expect(retainedIds()).toHaveLength(ROWS);
+});
+
+it("still selects rows older than the shortest rule", async () => {
+  seed("newer-than-cutoff", { created_at: 995 });
+  seed("old-deleted", { created_at: 100 });
+  seed("old-reset", { created_at: 100, reason: "reset" });
+  expect(
+    await prunePublishedSessionArchivesByRetention({
+      scope: options(),
+      nowMs: 1000,
+      rules: [
+        { reason: "deleted", olderThanMs: 10 },
+        { reason: "reset", olderThanMs: 950 },
+      ],
+    }),
+  ).toBe(1);
+  // newer-than-cutoff (995) is inside the 990 bound; old-reset is younger than
+  // its own 950 ms rule even though it sits below the bound.
+  expect(retainedIds()).toEqual(["newer-than-cutoff", "old-reset"]);
+});
+
+it("retains rows when only the longest rule could have expired them", async () => {
+  // The SQL bound uses the shortest rule; the per-reason check must still
+  // reject a row that is older than that bound but younger than its own rule.
+  seed("younger-than-reset", { created_at: 900, reason: "reset" });
+  expect(
+    await prunePublishedSessionArchivesByRetention({
+      scope: options(),
+      nowMs: 1000,
+      rules: [
+        { reason: "deleted", olderThanMs: 10 },
+        { reason: "reset", olderThanMs: 500 },
+      ],
+    }),
+  ).toBe(0);
+  expect(retainedIds()).toEqual(["younger-than-reset"]);
+});
