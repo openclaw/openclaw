@@ -68,6 +68,7 @@ export async function persistUpdatedJob(params: {
     // Clear any notices left by an older Gateway before this job can receive new ones.
     await state.deps.discardDeferredSessionEvents?.(nextJob.id);
   }
+  const previousRevision = resolveCronJobConfigRevision(previousJob);
   await persistCronJobMutation({
     state,
     source: params.source,
@@ -83,7 +84,7 @@ export async function persistUpdatedJob(params: {
     streamAuthority: params.streamAuthority,
     agentId: params.agentId,
     preconditionJob: params.preconditionJob,
-    expectedJob: { id: previousJob.id, configRevision: resolveCronJobConfigRevision(previousJob) },
+    expectedJob: { id: previousJob.id, configRevision: previousRevision },
     jobMutation: params.jobMutation,
     jobMutationSnapshot: params.jobMutationSnapshot,
     suppressScheduledJobId: nextJob.id,
@@ -98,14 +99,30 @@ export async function persistUpdatedJob(params: {
       }
       if (scheduleChanged) {
         const patch = params.jobMutation.kind === "update" ? params.jobMutation.patch : undefined;
+        const oldSource = previousJob.operatorSource?.source;
+        const newSource = nextJob.operatorSource?.source;
         const intervalOnly =
           previousJob.trigger?.once &&
           previousJob.schedule.kind === "every" &&
           patch?.schedule?.kind === "every" &&
           patch.schedule.everyMs !== previousJob.schedule.everyMs &&
           patch.schedule.anchorMs === undefined &&
-          Object.keys(patch).length === 1 &&
-          previousJob.state.runningScheduleChangeId === undefined;
+          patch.state === undefined &&
+          previousJob.state.runningScheduleChangeId === undefined &&
+          // A browser save can attach the first source or reseal the same device for the new schedule.
+          // A replacement or removed source still belongs to the newer edit.
+          (!oldSource ||
+            isDeepStrictEqual(
+              oldSource,
+              newSource?.kind === "gateway"
+                ? { ...newSource, sourceRunId: oldSource.sourceRunId }
+                : newSource,
+            )) &&
+          resolveCronJobConfigRevision({
+            ...nextJob,
+            schedule: previousJob.schedule,
+            operatorSource: previousJob.operatorSource,
+          }) === previousRevision;
         noteActiveCronJobScheduleMutation(
           nextJob.id,
           intervalOnly

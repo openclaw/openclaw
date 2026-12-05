@@ -50,7 +50,7 @@ import {
   deliverCompactionNoticePayload,
   shouldNotifyUserAboutCompaction,
 } from "./compaction-notice.js";
-import { shouldBridgeCliPreambleEvents } from "./get-reply.types.js";
+import { shouldBridgePreambleEvents } from "./get-reply.types.js";
 import { hasInboundAudio } from "./inbound-media.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
@@ -187,7 +187,7 @@ export async function runCliFallbackCandidate(
     }
   };
   const bridgeCliPreambleProgress =
-    Boolean(turn.opts?.onItemEvent) && shouldBridgeCliPreambleEvents(turn.opts);
+    Boolean(turn.opts?.onItemEvent) && shouldBridgePreambleEvents(turn.opts);
   const bridgeCliDurableCommentary =
     Boolean(params.presentation.blockReplyHandler) &&
     (turn.blockStreamingEnabled || turn.opts?.commentaryPayloadsEnabled === true);
