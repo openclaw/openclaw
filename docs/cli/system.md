@@ -46,6 +46,9 @@ reminder using the same time zone as its active hours is skipped as a receiver
 if none of its scheduled hours and minutes fall inside that window.
 For example, a reminder that repeats every 24 hours at 20:00 UTC skips a
 09:00–17:00 UTC window. It does not take the notice away from a later reminder.
+If a cron reminder’s next run is outside its active hours, another reminder can
+receive the notice before the first one is scheduled again. This also works
+when the schedule and active hours use different time zones.
 If the Gateway restarts before that job runs, the notice stays with the job.
 If you change a reminder’s schedule, its pending notice follows the rescheduled run, even if you switch between a repeating reminder and a one-shot.
 Disabling or removing the job discards its pending notices.

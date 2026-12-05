@@ -12,7 +12,6 @@ type PairingCommandAuthParams = {
   senderIsOwner?: boolean;
 };
 
-const COMMAND_OWNER_PAIRING_SCOPES = ["operator.pairing"] as const;
 const PAIRING_SCOPE = "operator.pairing";
 const ADMIN_SCOPE = "operator.admin";
 const TALK_SECRETS_SCOPE = "operator.talk.secrets";
@@ -66,15 +65,14 @@ function hasSetupHandoffPrivilege(scopes: readonly string[]): boolean {
 export function resolvePairingCommandAuthState(params: PairingCommandAuthParams) {
   const isInternalGatewayCaller = isInternalGatewayPairingCaller(params);
   if (isInternalGatewayCaller) {
-    const approvalCallerScopes = Array.isArray(params.gatewayClientScopes)
+    const callerScopes = Array.isArray(params.gatewayClientScopes)
       ? params.gatewayClientScopes
       : [];
     return {
       isInternalGatewayCaller,
-      isMissingPairingPrivilege: !hasPairingPrivilege(approvalCallerScopes),
-      isMissingSetupHandoffPrivilege: !hasSetupHandoffPrivilege(approvalCallerScopes),
-      canIssueFullAccessSetup: approvalCallerScopes.includes(ADMIN_SCOPE),
-      approvalCallerScopes,
+      isMissingPairingPrivilege: !hasPairingPrivilege(callerScopes),
+      isMissingSetupHandoffPrivilege: !hasSetupHandoffPrivilege(callerScopes),
+      canIssueFullAccessSetup: callerScopes.includes(ADMIN_SCOPE),
     };
   }
 
@@ -84,7 +82,6 @@ export function resolvePairingCommandAuthState(params: PairingCommandAuthParams)
       isMissingPairingPrivilege: false,
       isMissingSetupHandoffPrivilege: false,
       canIssueFullAccessSetup: true,
-      approvalCallerScopes: COMMAND_OWNER_PAIRING_SCOPES,
     };
   }
 
@@ -93,6 +90,5 @@ export function resolvePairingCommandAuthState(params: PairingCommandAuthParams)
     isMissingPairingPrivilege: true,
     isMissingSetupHandoffPrivilege: true,
     canIssueFullAccessSetup: false,
-    approvalCallerScopes: undefined,
   };
 }

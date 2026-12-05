@@ -75,6 +75,10 @@ the tool from the list:
   listed and refuse each call they do not allow with a visible message, including
   calls made through `dispatch_action`. They refuse the same calls as when they
   removed those tools from the list, so every sender in a group chat sends one list.
+  Configured MCP servers are included: the first narrowed turn in a session, such
+  as a read-only Talk consult, waits for those servers to start and list their
+  tools (about 0.35 s for a small local stdio server, longer for `npx` or `uvx`
+  servers), and later turns reuse that list.
 - Tools that need a client capability, such as `screen` and plugin tools with
   `requiredClientCaps`, are listed on every turn. A turn whose client lacks the
   capability refuses the call and names it. `ask_user` is listed on every turn

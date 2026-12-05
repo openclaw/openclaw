@@ -86,6 +86,15 @@ let missing = 0;
       `import { buildChannelConfigSchema, DmPolicySchema } from "openclaw/plugin-sdk/channel-config-schema";
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/core";
 import { resolveThinkingDefault } from "openclaw/plugin-sdk/agent-runtime";
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  AgentHarness,
+  AgentHarnessV2,
+  AgentHarnessAttemptParams as HarnessAttempt,
+  AgentHarnessAttemptParamsV2 as HarnessAttemptV2,
+  EmbeddedRunAttemptParams as EmbeddedAttempt,
+  EmbeddedRunAttemptParamsV2 as EmbeddedAttemptV2,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import type {
   EmbeddingBatchChunk,
@@ -131,6 +140,61 @@ type RequireNever<T extends never> = T;
 type RequireTrue<T extends true> = T;
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends
   (<T>() => T extends B ? 1 : 2) ? true : false;
+// Registration accepts both released contracts without changing either input shape.
+type RegistrationInput = Parameters<OpenClawPluginApi["registerAgentHarness"]>[0];
+type RegistrationVersions = RequireTrue<Equal<RegistrationInput, AgentHarness | AgentHarnessV2>>;
+type RequiredThinking<T extends { thinkLevel?: unknown }> = Equal<Pick<T, "thinkLevel">, { thinkLevel: T["thinkLevel"] }>;
+type HarnessThinkingRequired = RequireTrue<RequiredThinking<HarnessAttempt>>;
+type HarnessV2ThinkingRequired = RequireTrue<RequiredThinking<HarnessAttemptV2>>;
+type EmbeddedThinkingRequired = RequireTrue<RequiredThinking<EmbeddedAttempt>>;
+type EmbeddedV2ThinkingRequired = RequireTrue<RequiredThinking<EmbeddedAttemptV2>>;
+type HarnessThinkingDefined = RequireTrue<Equal<Extract<HarnessAttempt["thinkLevel"], undefined>, never>>;
+type HarnessV2ThinkingDefined = RequireTrue<Equal<Extract<HarnessAttemptV2["thinkLevel"], undefined>, never>>;
+type EmbeddedThinkingDefined = RequireTrue<Equal<Extract<EmbeddedAttempt["thinkLevel"], undefined>, never>>;
+type EmbeddedV2ThinkingDefined = RequireTrue<Equal<Extract<EmbeddedAttemptV2["thinkLevel"], undefined>, never>>;
+type LegacyHostOptional = RequireTrue<Equal<{} extends Pick<HarnessAttempt, "hostCapabilities"> ? true : false, true>>;
+type V2HostRequired = RequireTrue<Equal<{} extends Pick<HarnessAttemptV2, "hostCapabilities"> ? true : false, false>>;
+declare const pluginApi: OpenClawPluginApi;
+declare const legacyHarness: AgentHarness;
+declare const currentHarness: AgentHarnessV2;
+pluginApi.registerAgentHarness(legacyHarness);
+pluginApi.registerAgentHarness(currentHarness);
+
+// Unannotated inline callbacks retain the legacy context, not any or a union.
+pluginApi.registerAgentHarness({
+  id: "inline-harness-type-check",
+  label: "Inline harness type check",
+  supports: () => ({ supported: true }),
+  runAttempt: async (params) => {
+    type InferredAttempt = RequireTrue<Equal<typeof params, HarnessAttempt>>;
+    // @ts-expect-error Unrecognized fields must not be accepted through any.
+    params.unknownAttemptField;
+    // @ts-expect-error Thinking remains the declared finite level union.
+    params.thinkLevel = "unknown-thinking-level";
+    return legacyHarness.runAttempt(params);
+  },
+  classify: (_result, params) => {
+    type InferredClassification = RequireTrue<Equal<typeof params, HarnessAttempt>>;
+    // @ts-expect-error Classification retains the legacy attempt shape.
+    params.unknownClassificationField;
+    return undefined;
+  },
+  finalizeSettledTurn: async (params) => {
+    type LegacyFinalization = Parameters<NonNullable<AgentHarness["finalizeSettledTurn"]>>[0];
+    type InferredFinalization = RequireTrue<Equal<typeof params, LegacyFinalization>>;
+    // @ts-expect-error Finalization retains the declared attempt shape.
+    params.attempt.unknownFinalizationField;
+    return Promise.reject(new Error("compile-only finalization callback"));
+  },
+  runSideQuestion: async (params) => {
+    type LegacySideQuestion = Parameters<NonNullable<AgentHarness["runSideQuestion"]>>[0];
+    type InferredSideQuestion = RequireTrue<Equal<typeof params, LegacySideQuestion>>;
+    // @ts-expect-error Side questions retain their declared shape.
+    params.unknownSideQuestionField;
+    return { text: "compile-only side question" };
+  },
+});
+
 type PrivateQueueContextKeys =
   | "conversationDeliveryTarget"
   | "deliveryQueueStateContext"

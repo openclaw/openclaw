@@ -250,6 +250,24 @@ suite.define(() => {
     });
   });
 
+  it("reveals the matching column in a wide Markdown table", async () => {
+    await suite.withPage({ viewport: { width: 600, height: 780 } }, async ({ page }) => {
+      const headers = Array.from({ length: 10 }, (_, i) => `DeploymentRegion${i}`);
+      const table = [headers, headers.map(() => "---"), [...headers.slice(1), "**ORCHID**"]];
+      await installMockGateway(page, {
+        historyMessages: [chatMessage("assistant", table.map((row) => row.join(" | ")).join("\n"))],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const match = pane.getByRole("cell", { name: "ORCHID" }).getByText("ORCHID");
+      await match.waitFor();
+      await browserExpect(match).not.toBeInViewport();
+      await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+      await pane.getByRole("textbox", { name: "Search loaded messages" }).fill("ORCHID");
+      await browserExpect(match).toBeInViewport({ ratio: 1 });
+    });
+  });
+
   it("keeps the chosen message visible after dismissing search (end of results)", async () => {
     await suite.withPage({ viewport: { width: 1600, height: 900 } }, async ({ page }) => {
       await installMockGateway(page, { historyMessages });

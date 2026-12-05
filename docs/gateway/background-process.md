@@ -513,6 +513,14 @@ Send stdin:
 { "tool": "process", "action": "write", "sessionId": "<id>", "data": "y\n" }
 ```
 
+To finish input, set `eof: true` on a `write` action. On macOS and Linux,
+canonical PTY commands such as `cat` and `wc` receive the final partial line
+and EOF without an added newline:
+
+```json
+{ "tool": "process", "action": "write", "sessionId": "<id>", "data": "abc", "eof": true }
+```
+
 Send PTY keys:
 
 ```json
