@@ -275,7 +275,7 @@ export function unlinkOpenClawIdUserProfile(
 }
 
 /** Whether `profileId` is an unmerged invite placeholder that no OpenClaw ID account holds. */
-export function isOpenClawIdInvitePlaceholder(db: EngineConnection, profileId: string): boolean {
+function isOpenClawIdInvitePlaceholder(db: EngineConnection, profileId: string): boolean {
   const kysely = userProfilesDb(db);
   const marked = executeSqliteQueryTakeFirstSync(
     db,
