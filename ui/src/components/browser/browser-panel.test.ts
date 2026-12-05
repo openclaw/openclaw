@@ -398,6 +398,42 @@ describe("Browser panel", () => {
 
     expect(document.activeElement).toBe(panel.querySelector(".bp-url"));
   });
+  it("explains disabled element inspection in the alert and action title", async () => {
+    stubScreenshotMedia();
+    const { client, request } = createBrowserPageClient("target-1");
+    const { panel } = mountPanel({ client });
+    await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
+    const { dispatchPointer } = attachAnnotationOverlay(panel);
+    const inspect = async () =>
+      (await openBrowserActions(panel)).querySelector<HTMLButtonElement>(
+        '[role="menuitem"][aria-label="Inspect element"]',
+      )!;
+
+    const available = await inspect();
+    expect(available.disabled).toBe(false);
+    expect(available.title).toBe("Inspect element");
+    available.click();
+    await waitForSolid(() => expect(panel.querySelector(".bp-overlay--inspect")).not.toBeNull());
+    request.mockRejectedValueOnce(
+      new GatewayRequestError({
+        code: "UNAVAILABLE",
+        message: "Synthetic evaluation rejection",
+        details: { code: "ACT_EVALUATE_DISABLED" },
+      }),
+    );
+    dispatchPointer("pointermove", 10, 20);
+    await waitForSolid(() => expect(panel.querySelector(".bp-overlay--inspect")).toBeNull());
+
+    const disabled = await inspect();
+    const copy = "Element inspection is turned off in OpenClaw.";
+    expect({
+      alert: panel.querySelector('.bp-note--error[role="alert"]')?.textContent,
+      title: disabled.title,
+      label: disabled.textContent,
+      disabled: disabled.disabled,
+    }).toEqual({ alert: copy, title: copy, label: "Inspect element", disabled: true });
+  });
+
   describe("text entry", () => {
     function paste(text: string, types = ["text/plain"]) {
       const event = new Event("paste", { bubbles: true, composed: true, cancelable: true });

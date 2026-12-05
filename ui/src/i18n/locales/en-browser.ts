@@ -95,7 +95,7 @@ const enBrowser = {
     goToAddress: "Go to {url}",
     addressUnsupported:
       "Couldn’t open that address. Enter an HTTP or HTTPS address, or type a search.",
-    inspectUnavailable: "Element inspection is disabled (browser.evaluateEnabled=false).",
+    inspectUnavailable: "Element inspection is turned off in OpenClaw.",
     annotationSent: "Annotation added to the chat composer.",
     dashboardSessionShared: "You and your agent share this isolated session browser",
     dashboardShared: "You and your agent share this browser page",
