@@ -684,7 +684,6 @@ export function createMarkdownParser(): MarkdownItParser {
       return;
     }
     let hasPalette = false;
-    let colors: Set<string> | undefined;
     for (const children of markdownInlineChildren(state.tokens)) {
       let linkDepth = 0;
       for (let index = 0; index < children.length; index += 1) {
@@ -710,9 +709,6 @@ export function createMarkdownParser(): MarkdownItParser {
           }
           const color = new state.Token("hex_color", "", 0);
           color.content = match[0];
-          if (state.env.hexPalette === undefined) {
-            (colors ??= new Set()).add(color.content);
-          }
           if (!hasPalette && /[a-f]/i.test(color.content)) {
             hasPalette = true;
             color.markup = "hex-palette";
@@ -721,12 +717,12 @@ export function createMarkdownParser(): MarkdownItParser {
         });
       }
     }
-    state.env.hexPalette ??= hasPalette && colors;
+    state.env.hexPalette ??= hasPalette;
   });
   markdownParser.renderer.rules.hex_color = (tokens, index, _options, env) => {
     const token = tokens[index]!;
     const color = token.content;
-    if (!env?.hexPalette || (env.hexPalette instanceof Set && !env.hexPalette.has(color))) {
+    if (!env.hexPalette || (typeof env.hexPalette === "function" && !env.hexPalette(color))) {
       return color;
     }
     // Only the validated hex token enters this image; no style or HTML allowlist expansion.

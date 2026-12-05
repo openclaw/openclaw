@@ -27,7 +27,7 @@ export type MarkdownRenderOptions = {
 
 export type MarkdownRenderEnv = Required<MarkdownRenderOptions> & {
   /** Live fragments leave the decision to their shared message; settled renders resolve it here. */
-  hexPalette?: ReadonlySet<string> | false | "stream";
+  hexPalette?: boolean | ((color: string) => boolean) | "stream";
   streamingOpenFence?: boolean;
   /** Completed stream fragments are not the end of the whole message. */
   streamingPrefix?: boolean;

@@ -158,6 +158,10 @@ function decorateMarkdownAnchor(node: Element): void {
 
 const markdownParser = createMarkdownParser();
 
+function normalizeMarkdownInput(source: string): string {
+  return normalizeMarkdownLineBreaks(stripUnsupportedCitationControlMarkers(source));
+}
+
 // Uncached render core shared by the static and streaming paths. The streaming
 // tail changes on every delta, so routing it through here (instead of the cached
 // wrapper) keeps per-message churn out of the LRU cache.
@@ -248,24 +252,24 @@ export function toSanitizedMarkdownPreview(markdown: string, limit: number): str
   if (prefix === markdown || (!prefix.includes("#") && !prefix.includes("&"))) {
     return toSanitizedMarkdownHtml(prefix, options);
   }
-  const normalize = (text: string) =>
-    normalizeMarkdownLineBreaks(stripUnsupportedCitationControlMarkers(text));
-  const source = normalize(markdown);
+  const source = normalizeMarkdownInput(markdown);
   const env = normalizeMarkdownRenderOptions(options);
   if (source.length <= MARKDOWN_PARSE_LIMIT) {
     try {
-      markdownParser.parse(source, env);
+      const blocks = markdownParser.parse(source, env);
+      if (env.hexPalette) {
+        env.hexPalette = (color) =>
+          blocks.some((block) =>
+            block.children?.some((token) => token.type === "hex_color" && token.content === color),
+          );
+      }
     } catch {
       // The full message falls back to literal text if parsing fails.
       env.hexPalette = false;
     }
   }
-  return markdownContentHtml(
-    renderSanitizedMarkdown(normalize(prefix), {
-      ...normalizeMarkdownRenderOptions(options),
-      hexPalette: env.hexPalette ?? false,
-    }),
-  );
+  env.hexPalette ??= false;
+  return markdownContentHtml(renderSanitizedMarkdown(normalizeMarkdownInput(prefix), env));
 }
 
 /** Chat can mount a fresh fragment or consume one prepared during idle time. */
@@ -314,9 +318,7 @@ function prepareSanitizedMarkdown(
         )
       : { source: markdownLocal, tokens: [] };
   renderOptions.humanMentionTokens = prepared.tokens;
-  const renderInput = normalizeMarkdownLineBreaks(
-    stripUnsupportedCitationControlMarkers(prepared.source),
-  );
+  const renderInput = normalizeMarkdownInput(prepared.source);
   if (!renderInput.trim()) {
     return prewarm ? false : "";
   }
