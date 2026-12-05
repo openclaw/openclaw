@@ -167,7 +167,7 @@ const enActivity = {
         loadMore: "Load more receipts",
         loadingMore: "Loading receipts…",
         loadMoreError:
-          "More receipts could not be loaded. The receipts already shown remain unchanged.",
+          "Couldn’t load more receipts. You can still view the receipts already shown.",
         bounded: "Decision inspection is bounded to at most 50 records per request.",
         outcomes: {
           allowed: "Allowed",
@@ -216,7 +216,7 @@ const enActivity = {
         more: "More matching executions exist beyond this bounded page.",
         loadMore: "Load more executions",
         loadingMore: "Loading executions…",
-        loadMoreError: "More executions could not be loaded. Try again.",
+        loadMoreError: "Couldn’t load more executions. Choose Load more executions to try again.",
       },
       panels: {
         empty: {

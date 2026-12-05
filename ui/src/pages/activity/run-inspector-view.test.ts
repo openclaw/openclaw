@@ -23,7 +23,7 @@ const unavailableResult = (
     coverage: { state: "unsupported", missingEvidence },
   }) satisfies RunInspectorResult;
 
-const ready = (result: RunInspectorResult): RunInspectorState => ({
+const ready = (result: RunInspectorResult): Extract<RunInspectorState, { status: "ready" }> => ({
   status: "ready",
   result,
   receiptPageCursors: new Map(),
@@ -80,6 +80,38 @@ it("labels a generic receipt's selected authority without claiming human intent 
 
 it("renders the disconnected panel without retained evidence", () => {
   expect(renderState({ status: "disconnected" }).textContent).toContain("Disconnected");
+});
+
+it("names the retry control when more matching executions fail to load", () => {
+  const result: RunInspectorResult = {
+    ...unavailableResult("execution_selection_required"),
+    identity: {
+      state: "ambiguous",
+      reasonCode: "execution_selection_required",
+      candidates: [{ executionId: "execution-1", contextId: "context-1", createdAt: 1 }],
+      missingEvidence: ["execution.selection"],
+      remediation: [],
+    },
+    coverage: { state: "unknown", missingEvidence: ["execution.selection"] },
+    nextExecutionCursor: "50",
+  };
+  const pager = renderState({ ...ready(result), executionPageStatus: "error" }).querySelector(
+    ".run-inspector__pagination",
+  );
+  expect(pager?.querySelector('[role="alert"]')?.textContent).toBe(
+    "Couldn’t load more executions. Choose Load more executions to try again.",
+  );
+  expect(pager?.querySelector("button:enabled")?.textContent).toBe("Load more executions");
+});
+
+it("tells readers they can still view the receipts already shown when a later page fails", () => {
+  const container = renderState({ ...ready(presentResult), decisionPageStatus: "error" });
+  expect(container.querySelector('.run-inspector__pagination [role="alert"]')?.textContent).toBe(
+    "Couldn’t load more receipts. You can still view the receipts already shown.",
+  );
+  expect(container.querySelector(".run-inspector__receipt-list a")?.getAttribute("href")).toBe(
+    "/operator/activity?view=run&run=run-1&receipt=receipt-safe-ref",
+  );
 });
 
 it.each([
