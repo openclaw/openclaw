@@ -951,25 +951,38 @@ describe("required-sandbox placement", () => {
   beforeEach(() => {
     mocks.resolveTarget.mockReturnValue(targetWithEntry({ sessionId, sandbox: "required" }));
   });
-  it.each([{ autoDevice: true as const }, { deviceId: "device-1" }])(
+  // "paired" is a configured profile on the paired-device provider.
+  const getRuntimeConfig = () => ({
+    cloudWorkers: {
+      profiles: { paired: { provider: "device", settings: { device: "device-1" } } },
+    },
+  });
+  it.each([{ autoDevice: true as const }, { deviceId: "device-1" }, { profileId: "paired" }])(
     "refuses a paired-device dispatch %j before provisioning",
     async (target) => {
       const dispatch = vi.fn();
-      const respond = await invoke(dispatchContext(dispatch), target);
+      const respond = await invoke(
+        dispatchContext(dispatch, { getRuntimeConfig } as never),
+        target,
+      );
       expectDispatchError(respond, expect.stringContaining("requires a sandbox"));
       expect(dispatch).not.toHaveBeenCalled();
     },
   );
-  it("refuses a move onto a paired device", async () => {
+  it.each([
+    { kind: "device" as const, deviceId: "device-1" },
+    { kind: "profile" as const, profileId: "paired" },
+  ])("refuses a move onto a paired device: %j", async (target) => {
     const move = vi.fn();
     const respond = await invokeSessionMove(
       makeContext({
+        getRuntimeConfig,
         workerPlacementDispatchService: { dispatch: vi.fn(), move },
         workerSessionPlacementService: { getMany: () => new Map() },
-      }),
+      } as never),
       {
         expected: { generation: 1, environmentId: "cloud-environment", ownerEpoch: 1 },
-        target: { kind: "device", deviceId: "device-1" },
+        target,
       },
     );
     expectDispatchError(respond, expect.stringContaining("requires a sandbox"));

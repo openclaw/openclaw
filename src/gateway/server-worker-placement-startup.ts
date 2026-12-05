@@ -47,7 +47,6 @@ import {
   createNodeWorkspaceRetainCoordinator,
   type NodeWorkerBundleRetention,
 } from "./worker-environments/node-workspace-retain-coordinator.js";
-import { REQUIRED_SANDBOX_DEVICE_ERROR } from "./worker-environments/placement-capabilities.js";
 import { createWorkerPlacementDiskSpaceMonitor } from "./worker-environments/placement-disk-space.js";
 import { coordinateWorkerPlacementDispatch } from "./worker-environments/placement-dispatch-coordinator.js";
 import type { WorkerDevicePlacementRequirementResolver } from "./worker-environments/placement-dispatch-startup.js";
@@ -194,10 +193,6 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     });
     const { config, target, entry, assertCurrent } = resolved;
     assertCurrent(getRuntimeConfig());
-    // Recovery and node-backed placement re-admit the session; a required sandbox never moves to a device.
-    if (entry.sandbox === "required") {
-      throw new Error(REQUIRED_SANDBOX_DEVICE_ERROR);
-    }
     const runtime = await sessionRuntime.resolveWorkerPlacementSessionRuntimeAsync({
       cfg: config,
       entry,
