@@ -207,14 +207,6 @@ export function createComposerMobileInteraction(
           }
           pointerOrigin = origin;
           setKeyboardNavigation(false);
-          // Android can dismiss the keyboard before the compatibility mousedown.
-          if (
-            event.pointerType === "touch" &&
-            isAndroidBrowserPlatform() &&
-            insideComposer(origin instanceof Node ? origin : null)
-          ) {
-            preserveComposerActionTarget(event);
-          }
           // Focus during the tap, before expansion moves the native hit target.
           // iOS needs this user gesture to open the software keyboard.
           if (
@@ -227,8 +219,13 @@ export function createComposerMobileInteraction(
             focusComposerInput(state.composerTextarea, { preventScroll: true });
             changeEditing(true);
           }
-          if (pointerOrigin instanceof Node && !insideComposer(pointerOrigin)) {
-            changeEditing(false);
+          if (origin instanceof Node) {
+            if (!insideComposer(origin)) {
+              changeEditing(false);
+            } else if (event.pointerType === "touch" && isAndroidBrowserPlatform()) {
+              // Android can dismiss the keyboard before the compatibility mousedown.
+              preserveComposerActionTarget(event);
+            }
           }
         },
         true,

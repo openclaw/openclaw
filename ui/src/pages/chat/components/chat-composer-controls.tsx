@@ -14,7 +14,6 @@ import {
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
-import { ComposerContent } from "./chat-composer-content.tsx";
 import type { createChatComposerContext } from "./chat-composer-frame.ts";
 import type { MicrophoneMenuActions } from "./chat-composer-microphone-menu.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
@@ -169,7 +168,7 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
           </button>
         </openclaw-tooltip>
       </Show>
-      <ComposerContent>{props.microphonePicker}</ComposerContent>
+      {props.microphonePicker}
     </span>
   );
 }
@@ -393,7 +392,9 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
   );
   const PrimaryAction = () => (
     <>
-      {props.readDictation?.()?.active ? (
+      {props.voiceActive ? (
+        <AbortAction {...props} />
+      ) : props.readDictation?.()?.active ? (
         !props.submitDisabledReason || canSubmitBeforeChatHistory(props.draft) ? (
           <ComposerDictationSendAction readDictation={props.readDictation} onSend={props.onSend} />
         ) : (
@@ -453,7 +454,7 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
         </openclaw-tooltip>
       </Show>
       <span class="chat-desktop-primary-action">
-        {props.voiceActive ? <AbortAction {...props} /> : <PrimaryAction />}
+        <PrimaryAction />
       </span>
     </>
   );
