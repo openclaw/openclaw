@@ -584,3 +584,30 @@ it.runIf(process.platform === "linux")(
     }
   },
 );
+
+it("still fails a graceful stop at the deadline when sibling tasks keep completing", async () => {
+  initializeGatewayResourceProfile({ profile: "lean" });
+  const stuck = carrier("sqlite-store:agent");
+  const sibling = carrier("sqlite-store:shared-state");
+  await Promise.all([stuck.started, sibling.started]);
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  let failedAfterMs: number | undefined;
+  try {
+    stuck.endpoint.retiring("idle_timeout");
+    void stuck.endpoint.stop();
+    const activeWork = (stuck.endpoint as unknown as { host: { activeWork: Int32Array } }).host
+      .activeWork;
+    for (let elapsed = 0; elapsed < 300_000 && failedAfterMs === undefined; elapsed += 5_000) {
+      // Simulate short sibling tasks starting and finishing (each bumps generation by 2).
+      Atomics.add(activeWork, 1, 2);
+      vi.advanceTimersByTime(5_000);
+      if (!claimsSharedHostSlot(sqliteStore, "sqlite-store:other")) {
+        failedAfterMs = elapsed + 5_000;
+      }
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(failedAfterMs).toBe(10_000);
+});

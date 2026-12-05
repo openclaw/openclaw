@@ -276,13 +276,18 @@ class SharedWorkerHost {
     this.control.postMessage(request, transferList);
   }
 
+  currentWork(): { generation: number; active: boolean } {
+    const active = Atomics.load(this.activeWork, 0) > 0;
+    return { generation: this.workGeneration(), active };
+  }
+
   workGeneration(): number {
     return Atomics.load(this.activeWork, 1);
   }
 
   /**
-   * Defer a graceful logical stop deadline when a live non-stopping sibling endpoint is running
-   * work on the shared isolate event loop (or progressed since the deadline was armed).
+   * Defer a graceful logical stop deadline only while the work that was already running when the
+   * stop was requested is still running, then allow one final full deadline for acknowledgement.
    */
   canDeferStopDeadline(endpoint: HostedWorkerEndpoint): boolean {
     if (this.failure || !endpoint.canDeferLogicalStop()) {
@@ -298,10 +303,20 @@ class SharedWorkerHost {
     if (!hasLiveSibling) {
       return false;
     }
-    return (
-      Atomics.load(this.activeWork, 0) > 0 ||
-      this.workGeneration() !== endpoint.stopDeadlineWorkGeneration
-    );
+    const requested = endpoint.stopRequestWork;
+    if (!requested?.active) {
+      return false;
+    }
+    // The same work that held the thread when the stop was requested is still running.
+    if (Atomics.load(this.activeWork, 0) > 0 && this.workGeneration() === requested.generation) {
+      return true;
+    }
+    // It ended: allow one last full deadline for the acknowledgement, never more for progress alone.
+    if (!endpoint.finalStopDeadline) {
+      endpoint.finalStopDeadline = true;
+      return true;
+    }
+    return false;
   }
 
   /** Every hosted endpoint fails explicitly; the next claim starts a replacement host. */
@@ -378,7 +393,8 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
   private shutdownStop = false;
   private stopDeadline?: NodeJS.Timeout;
   stopDeadlineAt?: number;
-  stopDeadlineWorkGeneration?: number;
+  stopRequestWork?: { generation: number; active: boolean };
+  finalStopDeadline = false;
 
   constructor(
     private readonly host: SharedWorkerHost,
@@ -476,6 +492,8 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     }
     if (!this.stopRequested && !this.executionStopped) {
       this.stopRequested = true;
+      this.stopRequestWork = this.host.currentWork();
+      this.finalStopDeadline = false;
       if (this.logicalStop && !this.physicalStop && !this.host.failure) {
         this.host.send({ type: "stop", id: this.id });
         this.armStopDeadline();
@@ -487,9 +505,8 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
   }
 
   private armStopDeadline(now = performance.now()): void {
-    this.clearStopDeadline();
+    clearTimeout(this.stopDeadline);
     this.stopDeadlineAt = now + ENDPOINT_STOP_DEADLINE_MS;
-    this.stopDeadlineWorkGeneration = this.host.workGeneration();
     // The host closes the data port before acknowledging on the control port.
     // Keep the deadline referenced until the stop settles.
     this.stopDeadline = setTimeout(() => {
@@ -516,7 +533,8 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     clearTimeout(this.stopDeadline);
     this.stopDeadline = undefined;
     this.stopDeadlineAt = undefined;
-    this.stopDeadlineWorkGeneration = undefined;
+    this.stopRequestWork = undefined;
+    this.finalStopDeadline = false;
   }
 
   /** The host could not confirm physical exit; a later stop retries it. */
