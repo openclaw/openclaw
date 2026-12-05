@@ -45,11 +45,9 @@ function loadRemoteSlashCommands(
   scope: RemoteSlashCommandScope,
 ): Promise<SlashCommandDef[]> {
   const { agentId, sessionKey, projectId } = scope;
-  // Chat metadata carries agent-scoped commands; a project needs its own catalog.
-  const metadata =
-    projectId || scope.sessionSkillScope
-      ? undefined
-      : peekChatMetadata(client, { agentId, sessionKey });
+  // Draft projects and existing-session skill scopes are mutually exclusive.
+  const variant = projectId ?? scope.sessionSkillScope ?? "";
+  const metadata = variant ? undefined : peekChatMetadata(client, scope);
   // Store-held metadata carries app-level invalidation on config changes and logical reconnects,
   // so no TTL applies here. The cache below owns only commands.list-derived entries.
   if (metadata) {
@@ -67,13 +65,13 @@ function loadRemoteSlashCommands(
     cache = new Map();
     remoteSlashCommandCache.set(client, cache);
   }
-  let variants = cache.get(sessionCacheKey(scope));
+  const session = sessionCacheKey(scope);
+  let variants = cache.get(session);
   if (!variants) {
     variants = new Map();
-    cache.set(sessionCacheKey(scope), variants);
+    cache.set(session, variants);
   }
-  const key = JSON.stringify([projectId ?? null, scope.sessionSkillScope ?? null]);
-  const cached = variants.get(key);
+  const cached = variants.get(variant);
   const now = Date.now();
   if (cached?.commands && cached.expiresAt > now) {
     return Promise.resolve(cached.commands);
@@ -94,23 +92,17 @@ function loadRemoteSlashCommands(
         includeArgs: true,
         scope: "text",
       });
-      return buildSlashCommandsFromEntries(result.commands);
+      entry.commands = buildSlashCommandsFromEntries(result.commands);
+      entry.expiresAt = Date.now() + REMOTE_SLASH_COMMAND_CACHE_TTL_MS;
     } catch {
-      return undefined;
+      // Keep the last successful catalog when the refresh fails.
     }
-  })()
-    .then((commands) => {
-      if (commands) {
-        entry.commands = commands;
-        entry.expiresAt = Date.now() + REMOTE_SLASH_COMMAND_CACHE_TTL_MS;
-      }
-      return commands ?? cached?.commands ?? buildFallbackSlashCommands();
-    })
-    .finally(() => {
-      delete entry.inFlight;
-    });
+    return entry.commands ?? buildFallbackSlashCommands();
+  })().finally(() => {
+    delete entry.inFlight;
+  });
   entry.inFlight = inFlight;
-  variants.set(key, entry);
+  variants.set(variant, entry);
   return inFlight;
 }
 
