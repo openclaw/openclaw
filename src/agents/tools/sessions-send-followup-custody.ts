@@ -165,7 +165,7 @@ export async function prepareSessionsSendFollowup(params: {
       facts.push(await prepareSessionMutationFacts({ cfg, ...target }));
       captured.assertCurrent();
     }
-    let admittedParent: { sessionId: string; lifecycleRevision: string | undefined } | undefined;
+    let admittedParentSessionId: string | undefined;
     const assertCurrent = () => {
       signal.throwIfAborted();
       if (released) {
@@ -180,9 +180,8 @@ export async function prepareSessionsSendFollowup(params: {
         }
         if (
           index === 0 &&
-          admittedParent &&
-          (current.entry.sessionId !== admittedParent.sessionId ||
-            current.entry.lifecycleRevision !== admittedParent.lifecycleRevision)
+          admittedParentSessionId !== undefined &&
+          current.entry.sessionId !== admittedParentSessionId
         ) {
           throw new FollowupAccessChangedError("Followup conversation changed.");
         }
@@ -206,7 +205,7 @@ export async function prepareSessionsSendFollowup(params: {
         const childReply =
           actor.kind === "operator" &&
           index === 1 &&
-          admittedParent &&
+          admittedParentSessionId !== undefined &&
           params.admittedChild?.sessionId === entry.sessionId &&
           params.admittedChild.lifecycleRevision === entry.lifecycleRevision &&
           entry.spawnedBy === params.requesterSessionKey &&
@@ -233,10 +232,7 @@ export async function prepareSessionsSendFollowup(params: {
           throw new FollowupAccessChangedError("Followup session access was revoked.");
         }
         if (matchesRequester) {
-          admittedParent = {
-            sessionId: entry.sessionId,
-            lifecycleRevision: entry.lifecycleRevision,
-          };
+          admittedParentSessionId = entry.sessionId;
         }
       }
     };
