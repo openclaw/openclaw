@@ -600,6 +600,8 @@ export async function runCli(
     runtimeRecoveryEnv?: NodeJS.ProcessEnv;
   } = {},
 ) {
+  // Bootstrap respawns need the loop guard; commands started by this invocation must forward anew.
+  delete process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED;
   const runtimeRecoveryEnv = options.runtimeRecoveryEnv ?? { ...process.env };
   const originalArgv = normalizeWindowsArgv(argv);
   const originalInvocation = resolveCliArgvInvocation(originalArgv);
