@@ -29,7 +29,7 @@ export type ChannelOutboundContext = Omit<
 export type ChannelOutboundPayloadContext = ChannelOutboundContext & {
   payload: ReplyPayload;
   /** Read-only native pages from the prepared entry; never supplied by an authored payload. */
-  preparedText?: import("../message/command-reply-pages.types.js").CommandReplyPages;
+  preparedText?: import("../../infra/outbound/prepared-batch.js").CommandReplyPages;
 };
 
 export type ChannelPresentationCapabilities = {

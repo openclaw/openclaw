@@ -453,12 +453,12 @@ function createPluginHandler(
       : undefined,
     sendPayload:
       messagePayload || outbound?.sendPayload
-        ? (payload, overrides) =>
+        ? (payload, overrides, preparedText) =>
             sendMessage(
               {
                 ...resolveMessageCtx(overrides),
                 kind: "payload",
-                preparedText: overrides?.preparedText,
+                preparedText,
                 text: payload.text ?? "",
                 mediaUrl: payload.mediaUrl,
                 payload,

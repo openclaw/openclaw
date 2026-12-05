@@ -222,11 +222,19 @@ export async function sendTelegramPayloadMessages(params: {
   const replyToMessageId = parseStrictPositiveInteger(
     telegramData?.reaction?.replyToId ?? params.baseOpts.replyToMessageId,
   );
-  const promptContextSource = resolveTelegramPromptContextSource(params.payload);
-  const projectionCursor =
-    promptContextSource && !params.baseOpts.preparedText
-      ? createTelegramPromptContextProjectionCursor(promptContextSource)
-      : undefined;
+  const { preparedText } = params.baseOpts;
+  const transcriptMessageId = preparedText
+    ? preparedText.transcriptMessageId
+    : resolveTelegramPromptContextSource(params.payload)?.transcriptMessageId;
+  const projectionCursor = transcriptMessageId
+    ? createTelegramPromptContextProjectionCursor({ transcriptMessageId })
+    : undefined;
+  if (projectionCursor && preparedText) {
+    projectionCursor.nextPartIndex = preparedText.accepted;
+    if (preparedText.skipped) {
+      projectionCursor.invalidate();
+    }
+  }
   const projectionOptions = projectionCursor
     ? { promptContextProjectionPlan: { cursor: projectionCursor, finalPart: true } }
     : {};
@@ -510,18 +518,6 @@ export function createTelegramOutboundAdapter(
     sendPayload: async (params) => {
       const { outboundTo, send, baseOpts } = await resolveTelegramOutboundSendContext(params);
       const { reactMessageTelegram, sendLocationTelegram } = await loadSendModule();
-      const { preparedText } = params;
-      const cursor = preparedText?.transcriptMessageId
-        ? createTelegramPromptContextProjectionCursor({
-            transcriptMessageId: preparedText.transcriptMessageId,
-          })
-        : undefined;
-      if (cursor && preparedText) {
-        cursor.nextPartIndex = preparedText.accepted;
-        if (preparedText.skipped) {
-          cursor.invalidate();
-        }
-      }
       const result = await sendTelegramPayloadMessages({
         send,
         sendLocation: sendLocationTelegram,
@@ -530,8 +526,7 @@ export function createTelegramOutboundAdapter(
         payload: params.payload,
         baseOpts: {
           ...baseOpts,
-          preparedText,
-          ...(cursor ? { promptContextProjectionPlan: { cursor, finalPart: true } } : {}),
+          preparedText: params.preparedText,
           ...(params.mediaAccess !== undefined ? { mediaAccess: params.mediaAccess } : {}),
           mediaLocalRoots: params.mediaLocalRoots,
           mediaReadFile: params.mediaReadFile,

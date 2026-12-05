@@ -510,9 +510,8 @@ export async function deliverOutboundPayloadsCore(
         try {
           delivery = await deliveryHandler.sendPayload(
             effectivePayload,
-            withPreparedTarget(
-              applyReplyToConsumption({ ...sendOverrides, preparedText: command?.plan }),
-            ),
+            withPreparedTarget(applyReplyToConsumption(sendOverrides)),
+            command?.plan,
           );
         } finally {
           commandSendActive = false;

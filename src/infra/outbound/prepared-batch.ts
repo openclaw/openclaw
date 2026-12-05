@@ -5,6 +5,23 @@ import { resolveSendableOutboundReplyParts } from "./reply-payload-parts.js";
 
 export const PREPARED_OUTBOUND_BATCH_SCHEMA_VERSION = 1 as const;
 
+/** Core preserves each planner-produced page intact, but checkpoints only its text and fallback. */
+type PreparedTextPage = {
+  plainText: string;
+  sourceText: string;
+  sourceTextMode: "html" | "markdown";
+  fallback?: readonly PreparedTextPage[];
+};
+
+/** Only the Telegram planner creates these pages; never decoded from authored channelData. */
+export type CommandReplyPages = {
+  remaining: readonly PreparedTextPage[];
+  accepted: number;
+  skipped?: number;
+  transcriptMessageId?: string;
+  lastMessageId?: string;
+};
+
 type PreparedOutboundAcceptedEntry = {
   sourceIndex: number;
   status: "accepted";
@@ -12,7 +29,7 @@ type PreparedOutboundAcceptedEntry = {
   replyHookChanged: boolean;
   messageHookChanged: boolean;
   preparedMediaCount: number;
-  preparedText?: import("../../channels/message/command-reply-pages.types.js").CommandReplyPages;
+  preparedText?: CommandReplyPages;
 };
 
 type PreparedOutboundSuppressedEntry = Omit<

@@ -1,4 +1,3 @@
-import type { CommandReplyPages } from "../../channels/message/command-reply-pages.types.js";
 import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 // Persists queue state around the irreversible platform-send boundary.
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -36,7 +35,7 @@ import {
   stageDeliveryFailureSettlement,
 } from "./delivery-queue-storage.js";
 import type { DeliveryFailureSettlement, QueuedDelivery } from "./delivery-queue-types.js";
-import { preparedOutboundPayloads } from "./prepared-batch.js";
+import { preparedOutboundPayloads, type CommandReplyPages } from "./prepared-batch.js";
 
 const log = createSubsystemLogger("outbound/deliver");
 

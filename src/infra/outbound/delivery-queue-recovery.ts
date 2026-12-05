@@ -1046,6 +1046,16 @@ async function drainQueuedEntry(
   }
 }
 
+type RecoverySelector = (entry: QueuedDelivery, now: number) => DeliveryRecoveryDrainDecision;
+
+/** Never expose Gateway-owned custody to plugin reconnect selectors, including on recheck. */
+export function selectPluginRecoverableDeliveries(select: RecoverySelector): RecoverySelector {
+  return (entry, now) =>
+    preparedCommandText(entry.preparedBatch) || entry.deliveryCompletion?.kind === "conversation"
+      ? { match: false, bypassBackoff: false }
+      : select(entry, now);
+}
+
 type QueuedRecoveryContext =
   | {
       kind: "startup";
@@ -1056,7 +1066,7 @@ type QueuedRecoveryContext =
   | {
       kind: "drain";
       logLabel: string;
-      selectEntry: (entry: QueuedDelivery, now: number) => DeliveryRecoveryDrainDecision;
+      selectEntry: RecoverySelector;
     };
 
 /** Startup and reconnect share custody, admission, retry, and settlement ordering. */
@@ -1286,7 +1296,7 @@ export async function drainPendingDeliveriesCore(
   params: RecoveryOptions & {
     drainKey: string;
     logLabel: string;
-    selectEntry: (entry: QueuedDelivery, now: number) => DeliveryRecoveryDrainDecision;
+    selectEntry: RecoverySelector;
   },
   internalDeliver?: InternalRecoveryDeliver,
   stateContext = captureDeliveryQueueStateContext(params.stateDir),

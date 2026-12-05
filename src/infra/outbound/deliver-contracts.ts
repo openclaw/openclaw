@@ -120,6 +120,7 @@ export type ChannelHandler = {
   sendPayload?: (
     payload: ReplyPayload,
     overrides?: OutboundMessageSendOverrides,
+    preparedText?: CommandPageProgress["plan"],
   ) => Promise<OutboundDeliveryResult>;
   sendFormattedText?: (
     text: string,

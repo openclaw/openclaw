@@ -73,18 +73,11 @@ export function freezeTelegramCommandPages(
     return [];
   }
   return pages.map(({ fullSourceText: _draftSource, ...page }) => {
-    const chunks = page.richMessage ? splitTelegramPlainTextChunks(page.plainText) : [];
-    return chunks.length <= 1
-      ? page
-      : {
-          ...page,
-          fallback: chunks.map((text): TelegramTextDeliveryPage => ({
-            plainText: text,
-            sourceText: text,
-            sourceTextMode: "markdown",
-            literalOnly: page.literalOnly,
-          })),
-        };
+    const chunks = page.richMessage && splitTelegramPlainTextChunks(page.plainText);
+    if (chunks && chunks.length > 1) {
+      page.fallback = chunks.map((text) => ({ ...plainPage(text), literalOnly: page.literalOnly }));
+    }
+    return page;
   });
 }
 

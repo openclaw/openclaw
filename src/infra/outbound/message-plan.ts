@@ -8,7 +8,6 @@ import type { ReplyToOverride } from "./reply-policy.js";
 
 /** Per-send overrides carried from outbound planning into channel delivery. */
 export type OutboundMessageSendOverrides = ReplyToOverride & {
-  preparedText?: import("../../channels/message/command-reply-pages.types.js").CommandReplyPages;
   threadId?: string | number | null;
   audioAsVoice?: boolean;
   formatting?: OutboundDeliveryFormattingOptions;
