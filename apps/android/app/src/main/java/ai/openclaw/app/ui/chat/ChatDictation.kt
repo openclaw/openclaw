@@ -53,6 +53,8 @@ import java.util.Locale
 
 internal enum class ChatDictationFailure {
   Unavailable,
+  LanguageNotInstalled,
+  LanguageDownloadRequested,
   LanguageDownloading,
   LanguageUnsupported,
   PermissionRequired,
@@ -67,9 +69,23 @@ internal enum class ChatDictationFailure {
 internal val VOICE_NOTE_FALLBACK_FAILURES =
   setOf(
     ChatDictationFailure.Unavailable,
+    ChatDictationFailure.LanguageNotInstalled,
+    ChatDictationFailure.LanguageDownloadRequested,
     ChatDictationFailure.LanguageDownloading,
     ChatDictationFailure.LanguageUnsupported,
   )
+
+/** What is known about getting a missing on-device language model. */
+internal enum class ChatDictationLanguageDownload {
+  /** The platform reports the model as pending download. */
+  Pending,
+
+  /** This app asked the platform to download it; progress is not known. */
+  Requested,
+
+  /** No download was requested (Android 12, or the request failed). */
+  NotRequested,
+}
 
 /** How long a stopped dictation may wait for the platform's final result. */
 internal const val CHAT_DICTATION_FINAL_RESULT_TIMEOUT_MS = 10_000L
@@ -160,6 +176,10 @@ internal sealed interface ChatDictationRecognitionEvent {
   data class Error(
     val code: Int,
   ) : ChatDictationRecognitionEvent
+
+  data class LanguageNotInstalled(
+    val download: ChatDictationLanguageDownload,
+  ) : ChatDictationRecognitionEvent
 }
 
 internal interface ChatDictationRecognizer {
@@ -184,6 +204,7 @@ internal class AndroidChatDictationRecognizer(
   private var generation = 0L
   private var recognizer: SpeechRecognizer? = null
   private val requestedModelDownloads = mutableSetOf<String>()
+  private val mainHandler = Handler(Looper.getMainLooper())
 
   override fun start(onEvent: (ChatDictationRecognitionEvent) -> Unit) {
     generation += 1
@@ -217,14 +238,19 @@ internal class AndroidChatDictationRecognizer(
         }
 
         override fun onError(error: Int) {
-          if (
-            error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE &&
-            operation == generation &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-          ) {
-            requestModelDownload(active, listeningTag)
+          if (error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) {
+            val requested =
+              operation == generation &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                requestModelDownload(active, listeningTag)
+            emit(
+              ChatDictationRecognitionEvent.LanguageNotInstalled(
+                if (requested) ChatDictationLanguageDownload.Requested else ChatDictationLanguageDownload.NotRequested,
+              ),
+            )
+          } else {
+            emit(ChatDictationRecognitionEvent.Error(error))
           }
-          emit(ChatDictationRecognitionEvent.Error(error))
         }
 
         override fun onBeginningOfSpeech() {
@@ -295,8 +321,13 @@ internal class AndroidChatDictationRecognizer(
             }
 
             is OnDeviceDictationLanguage.Downloading -> {
-              if (choice.requestDownload) requestModelDownload(active, choice.languageTag)
-              emit(ChatDictationRecognitionEvent.Error(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE))
+              val download =
+                when {
+                  !choice.requestDownload -> ChatDictationLanguageDownload.Pending
+                  requestModelDownload(active, choice.languageTag) -> ChatDictationLanguageDownload.Requested
+                  else -> ChatDictationLanguageDownload.NotRequested
+                }
+              emit(ChatDictationRecognitionEvent.LanguageNotInstalled(download))
             }
 
             OnDeviceDictationLanguage.Unsupported -> {
@@ -327,14 +358,18 @@ internal class AndroidChatDictationRecognizer(
       putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
     }
 
+  /** Returns whether a download has been requested for [languageTag] in this session. */
   @RequiresApi(Build.VERSION_CODES.TIRAMISU)
   private fun requestModelDownload(
     active: SpeechRecognizer,
     languageTag: String,
-  ) {
+  ): Boolean {
     // Ask once per language; a pending download then shows up in the support lists.
-    if (!requestedModelDownloads.add(dictationLocale(languageTag).toLanguageTag())) return
-    runCatching { active.triggerModelDownload(recognitionIntent(languageTag)) }
+    val key = dictationLocale(languageTag).toLanguageTag()
+    if (key in requestedModelDownloads) return true
+    val requested = runCatching { active.triggerModelDownload(recognitionIntent(languageTag)) }.isSuccess
+    if (requested) requestedModelDownloads += key
+    return requested
   }
 
   override fun finish() {
@@ -349,10 +384,14 @@ internal class AndroidChatDictationRecognizer(
   override fun destroy() = cancel()
 
   private fun retireRecognizer() {
-    val active = recognizer
+    val active = recognizer ?: return
     recognizer = null
-    runCatching { active?.cancel() }
-    runCatching { active?.destroy() }
+    runCatching { active.cancel() }
+    // SpeechRecognizer queues requests such as triggerModelDownload on the main looper
+    // and dispatches them against its service; destroying it synchronously clears that
+    // service first (an uncaught NullPointerException on Android 13). Destroy after
+    // already-queued work instead.
+    mainHandler.post { runCatching { active.destroy() } }
   }
 }
 
@@ -498,6 +537,10 @@ internal class ChatDictationController(
       is ChatDictationRecognitionEvent.Error -> {
         fail(operation, dictationFailureForError(event.code))
       }
+
+      is ChatDictationRecognitionEvent.LanguageNotInstalled -> {
+        fail(operation, dictationFailureForMissingLanguage(event.download))
+      }
     }
   }
 
@@ -575,7 +618,7 @@ internal fun dictationFailureForError(code: Int): ChatDictationFailure =
     SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
     -> ChatDictationFailure.NoSpeech
 
-    SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> ChatDictationFailure.LanguageDownloading
+    SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> ChatDictationFailure.LanguageNotInstalled
 
     SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> ChatDictationFailure.LanguageUnsupported
 
@@ -583,6 +626,13 @@ internal fun dictationFailureForError(code: Int): ChatDictationFailure =
     SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> ChatDictationFailure.Generic
 
     else -> ChatDictationFailure.Generic
+  }
+
+internal fun dictationFailureForMissingLanguage(download: ChatDictationLanguageDownload): ChatDictationFailure =
+  when (download) {
+    ChatDictationLanguageDownload.Pending -> ChatDictationFailure.LanguageDownloading
+    ChatDictationLanguageDownload.Requested -> ChatDictationFailure.LanguageDownloadRequested
+    ChatDictationLanguageDownload.NotRequested -> ChatDictationFailure.LanguageNotInstalled
   }
 
 @Composable
@@ -709,6 +759,8 @@ internal fun ChatDictationError(state: ChatDictationState) {
   val message =
     when (reason) {
       ChatDictationFailure.Unavailable -> nativeString("On-device speech recognition is unavailable.")
+      ChatDictationFailure.LanguageNotInstalled -> nativeString("On-device speech recognition for your language is not installed on this phone.")
+      ChatDictationFailure.LanguageDownloadRequested -> nativeString("On-device speech recognition for your language is not installed yet. OpenClaw asked Android to download it; try again later.")
       ChatDictationFailure.LanguageDownloading -> nativeString("Android is downloading on-device speech recognition for your language. Try again when it finishes.")
       ChatDictationFailure.LanguageUnsupported -> nativeString("On-device speech recognition does not support your phone's language.")
       ChatDictationFailure.PermissionRequired -> nativeString("Microphone permission is required.")

@@ -467,10 +467,35 @@ class ChatDictationControllerTest {
 
   @Test
   fun languageErrorsAreReportedSeparatelyFromAMissingRecognizer() {
-    assertEquals(ChatDictationFailure.LanguageDownloading, dictationFailureForError(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE))
+    assertEquals(ChatDictationFailure.LanguageNotInstalled, dictationFailureForError(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE))
     assertEquals(ChatDictationFailure.LanguageUnsupported, dictationFailureForError(SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED))
     assertEquals(ChatDictationFailure.Generic, dictationFailureForError(SpeechRecognizer.ERROR_SERVER_DISCONNECTED))
   }
+
+  @Test
+  fun missingLanguageReportsDownloadingOnlyWhenThePlatformSaysSo() =
+    runTest {
+      val expected =
+        mapOf(
+          ChatDictationLanguageDownload.Pending to ChatDictationFailure.LanguageDownloading,
+          ChatDictationLanguageDownload.Requested to ChatDictationFailure.LanguageDownloadRequested,
+          ChatDictationLanguageDownload.NotRequested to ChatDictationFailure.LanguageNotInstalled,
+        )
+      for ((download, failure) in expected) {
+        val recognizer = FakeRecognizer()
+        var released = 0
+        val controller = controller(recognizer, releaseMic = { released += 1 })
+        val result = async { controller.start() }
+        runCurrent()
+
+        recognizer.emit(ChatDictationRecognitionEvent.LanguageNotInstalled(download))
+
+        assertNull(result.await())
+        assertEquals(ChatDictationState.Failure(failure), controller.state.value)
+        assertTrue(failure in VOICE_NOTE_FALLBACK_FAILURES)
+        assertEquals(1, released)
+      }
+    }
 
   @Test
   fun installedRequestedLanguageIsUsedAsIs() {

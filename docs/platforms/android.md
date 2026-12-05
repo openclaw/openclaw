@@ -109,7 +109,9 @@ regional variant is not installed for on-device recognition (for example
 English (UK) when only English (US) is installed), the app dictates with the
 installed variant of the same language and asks Android to download the missing
 one. If no variant of your language is installed yet, it asks Android to download
-it and says so instead of failing after you speak. If the recognizer never
+it and says so before you speak: "downloading" only when Android reports the
+download as pending, otherwise that a download was requested or that the language
+is not installed. Android 12 cannot request downloads. If the recognizer never
 returns a final result after you stop, the composer keeps the interim transcript
 it already showed after 10 seconds, or reports that recognition did not finish.
 
