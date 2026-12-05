@@ -78,10 +78,12 @@ function setReport(fixture: CompletionFixture, text: string | undefined) {
   fixture.params.synthesizedText = text;
 }
 
-async function expectReport(destination: Conversation, text: string) {
+async function expectReport(destination: Conversation, text: string, label = "test") {
   const messages = await readConversationMessages(destination);
   expect(messages).toHaveLength(1);
-  expect(readTranscriptEventMessage(messages[0])?.content).toEqual([{ type: "text", text }]);
+  expect(readTranscriptEventMessage(messages[0])?.content).toEqual([
+    { type: "text", text: `[${label}]\n${text}` },
+  ]);
 }
 
 it("keeps the destination session for a reply to a delivered cron question", () =>
@@ -502,7 +504,7 @@ it.each(["persistent", "threaded", "stable", "tool-delivered", "cross-agent"] as
           );
           expect(visibleMessages).toHaveLength(1);
           expect(visibleMessages[0]?.content).toEqual([
-            { type: "text", text: "Final destination report" },
+            { type: "text", text: "[test]\nFinal destination report" },
           ]);
         }
         expect(await fixture.messages()).toEqual([]);
@@ -538,7 +540,7 @@ it.each(["no-route", "silent"] as const)(
         const messages = await fixture.messages();
         expect(messages).toHaveLength(1);
         expect(readTranscriptEventMessage(messages[0])?.content).toEqual([
-          { type: "text", text: "Final creator report" },
+          { type: "text", text: "[test]\nFinal creator report" },
         ]);
       } else {
         expect(await fixture.messages()).toEqual([]);
@@ -691,4 +693,30 @@ it("records a visible delivery failure when the creating conversation is deleted
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("delivery failed: session deleted"));
     expect(await fixture.messages()).toEqual([]);
     expect(fixture.updates()).toBe(0);
+  }, "isolated"));
+
+it("heads a result committed to the creating conversation with the job name", () =>
+  withCompletionFixture(async (fixture) => {
+    setReport(fixture, "tick");
+    fixture.params.job.name = "nightly";
+
+    await expect(dispatchCronDelivery(fixture.params)).resolves.toMatchObject({ delivered: true });
+    await expectReport(fixture.scope, "tick", "nightly");
+  }, "isolated"));
+
+it("does not mark a conversation report delivered when only the job label would arrive", () =>
+  withCompletionFixture(async (fixture) => {
+    fixture.params.job.name = "nightly";
+    fixture.params.deliveryPayloads = [
+      { channelData: { discord: { embeds: [{ title: "Report ready" }] } } },
+    ];
+    fixture.params.summary = undefined;
+    fixture.params.outputText = undefined;
+    fixture.params.synthesizedText = undefined;
+
+    await expect(dispatchCronDelivery(fixture.params)).resolves.toMatchObject({
+      delivered: false,
+      deliveryState: { status: "not-delivered" },
+    });
+    expect(await readConversationMessages(fixture.scope)).toEqual([]);
   }, "isolated"));
