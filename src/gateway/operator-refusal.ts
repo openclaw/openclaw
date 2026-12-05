@@ -135,6 +135,10 @@ const refusalCauses = {
     why: "Only the person who started this conversation or an administrator can restore its workspace.",
     nextStep: "Ask an administrator to restore this workspace, or start a new conversation.",
   },
+  "creator-read-shared-audience": {
+    why: "Other people can read this conversation, and your other sessions may be private to you.",
+    nextStep: "Ask me again in a Draft session, which only you can read.",
+  },
 } as const satisfies Record<string, { why: string; nextStep: string }>;
 
 export type OperatorRefusalCause = keyof typeof refusalCauses;
