@@ -404,6 +404,14 @@ export function replacePreparedModelCatalogAuth(
     }),
     credentials: replace(previous.credentials, next.credentials),
     authModes: replace(previous.authModes, next.authModes),
+    oauthRefreshProviders: next.oauthRefreshProviders
+      ? [
+          ...(previous.oauthRefreshProviders ?? []).filter(
+            (provider) => !includesProvider(provider),
+          ),
+          ...next.oauthRefreshProviders.filter(includesProvider),
+        ]
+      : previous.oauthRefreshProviders,
     providerAuthLabels: next.providerAuthLabels
       ? new Map(
           [...previous.providerAuthLabels]

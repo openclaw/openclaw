@@ -21,6 +21,8 @@ export type PreparedModelRuntimeAuth = Readonly<{
 export type PreparedModelCatalogAuth = PreparedModelRuntimeAuth &
   Readonly<{
     providerAuthLabels: ModelCatalogAuthLabels;
+    /** Unconditional OAuth refresh hooks observed by the catalog discovery owner. */
+    oauthRefreshProviders?: readonly string[];
     /** Unobserved discovery credentials cannot authorize account-inventory retention. */
     credentials?: Readonly<AuthStorageData>;
   }>;
