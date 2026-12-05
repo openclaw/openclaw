@@ -476,7 +476,7 @@ describe("CronService failure alerts", () => {
 
           await runJob(job, 1);
           expect(alertCallArg(sendCronFailureAlert).text).toBe(
-            `Automation "closed detail alert" failed\n${expected}\nOpenClaw couldn't confirm delivery to the destination.`,
+            `Automation "closed detail alert" failed\n${expected}\nOpenClaw couldn't confirm whether a message was delivered.`,
           );
         },
         {

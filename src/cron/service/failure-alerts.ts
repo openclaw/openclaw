@@ -13,6 +13,7 @@ import type { FailoverReason } from "../../agents/failover/signal.js";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
 import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-recovery.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { findChatChannelLabel } from "../../channels/ids.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js";
@@ -27,6 +28,7 @@ import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type {
   CronCompletionStatus,
+  CronDeliveryTrace,
   CronFailureNotificationDelivery,
   CronFailureNotificationDetail,
   CronJob,
@@ -283,18 +285,33 @@ function isSignInFailure(reason: FailoverReason | undefined): boolean {
   return reason === "auth" || reason === "auth_permanent";
 }
 
-function deliveryOutcomeLine(state: CronJob["state"]): string[] {
+function deliveryOutcomeLine(state: CronJob["state"], delivery?: CronDeliveryTrace): string[] {
+  // A primary send receipt or resolved route identifies the channel that got a message.
+  // An intended route alone can name a missed destination, but cannot prove a send.
+  const resolved = delivery?.resolved;
+  const channel = findChatChannelLabel(
+    state.lastDeliveryStatus === "delivered"
+      ? (delivery?.receipts?.[0]?.channel ?? (resolved?.ok ? resolved.channel : undefined))
+      : (resolved?.channel ?? delivery?.intended?.channel),
+  );
   switch (state.lastDeliveryStatus) {
     case "delivered":
-      return ["A message from this run reached its destination."];
+      return [channel ? `This run sent a message to ${channel}.` : "This run sent a message."];
     case "not-delivered":
+      if (state.deliverySuppressionReason === "silent") {
+        return ["The run chose to send no reply."];
+      }
       return [
-        state.deliverySuppressionReason === "silent"
-          ? "The run chose to send no reply."
-          : "No message from this run reached its destination.",
+        channel
+          ? `No message from this run reached ${channel}.`
+          : "The scheduled message wasn't delivered.",
       ];
     case "unknown":
-      return ["OpenClaw couldn't confirm delivery to the destination."];
+      return [
+        channel
+          ? `OpenClaw couldn't confirm whether a message reached ${channel}.`
+          : "OpenClaw couldn't confirm whether a message was delivered.",
+      ];
     default:
       return [];
   }
@@ -306,6 +323,7 @@ function buildFailureAlertPayload(params: {
   errorReason?: FailoverReason;
   failureNotificationDetail?: CronFailureNotificationDetail;
   consecutiveErrors: number;
+  delivery?: CronDeliveryTrace;
   route: ResolvedFailureAlert;
   status: "error" | "skipped";
   localProviderUnavailable?: boolean;
@@ -347,7 +365,7 @@ function buildFailureAlertPayload(params: {
     ...detailLines,
     ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
     ...(params.status === "error" && params.route.mode !== "webhook"
-      ? deliveryOutcomeLine(params.job.state)
+      ? deliveryOutcomeLine(params.job.state, params.delivery)
       : []),
   ].join("\n");
   const signInFailure = params.status === "error" && isSignInFailure(errorReason);
@@ -473,6 +491,7 @@ function maybeEmitFailureAlert(
     failureNotificationDetail?: CronFailureNotificationDetail;
     runAtMs: number;
     consecutiveCount: number;
+    delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     deferredNotifications: DeferredCronNotifications;
   },
@@ -557,6 +576,7 @@ function maybeEmitFailureAlert(
       errorReason: params.errorReason,
       failureNotificationDetail: params.failureNotificationDetail,
       consecutiveErrors: params.consecutiveCount,
+      delivery: params.delivery,
       route: alertConfig,
       status: params.status,
       localProviderUnavailable,
@@ -640,6 +660,7 @@ export function finalizeCronFailureNotifications(
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
+      delivery?: CronDeliveryTrace;
       startedAt: number;
     };
     completionStatus: CronCompletionStatus;
@@ -674,6 +695,7 @@ export function finalizeCronFailureNotifications(
       errorReason: params.job.state.lastErrorReason,
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
+      delivery: params.result.delivery,
       consecutiveCount:
         (params.result.status === "skipped"
           ? params.job.state.consecutiveSkipped

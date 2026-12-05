@@ -66,12 +66,29 @@ describe("cron failure alert outcome write-back", () => {
     {
       name: "a delivered reply",
       deliveryState: withNotification({ delivered: true, status: "delivered" }),
-      line: "A message from this run reached its destination.",
+      delivery: {
+        intended: { channel: "last" },
+        resolved: { ok: true, channel: "qa-channel", to: "primary-room", accountId: "qa-user" },
+        messageToolSentTo: [{ channel: "slack", to: "unrelated-room" }],
+      },
+      line: "This run sent a message to QA Channel.",
+    },
+    {
+      name: "a primary transport receipt without a resolved route",
+      deliveryState: withNotification({ delivered: true, status: "delivered" }),
+      delivery: { receipts: [{ channel: "telegram", to: "10001", messageId: "msg-1" }] },
+      line: "This run sent a message to Telegram.",
+    },
+    {
+      name: "an in-conversation send after channel resolution failed",
+      deliveryState: withNotification({ delivered: true, status: "delivered" }),
+      delivery: { resolved: { ok: false, channel: "telegram" } },
+      line: "This run sent a message.",
     },
     {
       name: "an undelivered reply",
       deliveryState: withNotification({ delivered: false, status: "not-delivered" }),
-      line: "No message from this run reached its destination.",
+      line: "The scheduled message wasn't delivered.",
     },
     {
       name: "a reply blocked by delivery policy",
@@ -80,7 +97,8 @@ describe("cron failure alert outcome write-back", () => {
         status: "not-delivered",
         deliverySuppressionReason: "channel_transform",
       }),
-      line: "No message from this run reached its destination.",
+      delivery: { resolved: { ok: false, channel: "telegram" } },
+      line: "No message from this run reached Telegram.",
     },
     {
       name: "an intentionally silent run",
@@ -94,11 +112,22 @@ describe("cron failure alert outcome write-back", () => {
     {
       name: "an unknown delivery",
       deliveryState: withNotification({ delivered: false, status: "unknown" }),
-      line: "OpenClaw couldn't confirm delivery to the destination.",
+      delivery: { intended: { channel: "telegram", to: "10001", threadId: 42 } },
+      line: "OpenClaw couldn't confirm whether a message reached Telegram.",
     },
-  ] as const)("names the delivery outcome in the execution failure alert for $name", async (c) => {
+    {
+      name: "an unrecognized resolved channel",
+      deliveryState: withNotification({ delivered: false, status: "unknown" }),
+      delivery: {
+        intended: { channel: "telegram" },
+        resolved: { ok: true, channel: "https://private.example/recipient" },
+      },
+      line: "OpenClaw couldn't confirm whether a message was delivered.",
+    },
+  ])("names the delivery outcome in the execution failure alert for $name", async (c) => {
     const store = fixtures.makeStorePath();
     const job = createAlertJob({ id: "alert-delivery-outcome", dueAt });
+    job.failureAlert = { channel: "discord", to: "alerts-room" };
     await saveCronStore(store.storePath, { version: 1, jobs: [job] });
     const send = vi.fn<SendCronFailureAlert>(async () => {});
     const state = createAlertState({
@@ -112,10 +141,12 @@ describe("cron failure alert outcome write-back", () => {
       status: "error",
       error: "provider unavailable",
       deliveryState: c.deliveryState,
+      delivery: c.delivery,
       startedAt: dueAt,
       endedAt,
     });
     expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]?.[0]).toMatchObject({ channel: "discord", to: "alerts-room" });
     expect(send.mock.calls[0]?.[0].payload.text).toBe(
       `Automation "${job.name}" failed\nCheck automation history for details.\n${c.line}`,
     );

@@ -4,7 +4,12 @@ import {
   createDueIsolatedJob,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { markCronJobActive } from "../active-jobs.js";
-import type { CronJob, CronResolvedDeliveryState, CronRunStatus } from "../types.js";
+import type {
+  CronDeliveryTrace,
+  CronJob,
+  CronResolvedDeliveryState,
+  CronRunStatus,
+} from "../types.js";
 import { createCronServiceState } from "./state.js";
 import { authorCronRunCompletion } from "./timer-job-runner.js";
 import { finalizeCompletedCronRunOutcomes } from "./timer-outcome-finalization.js";
@@ -47,6 +52,7 @@ export async function finalizeAlertOutcome(params: {
   status: CronRunStatus;
   error?: string;
   deliveryState?: CronResolvedDeliveryState;
+  delivery?: CronDeliveryTrace;
   startedAt: number;
   endedAt: number;
 }) {
@@ -59,6 +65,7 @@ export async function finalizeAlertOutcome(params: {
         status: params.status,
         error: params.error,
         deliveryState: params.deliveryState,
+        delivery: params.delivery,
       }),
       startedAt: params.startedAt,
       endedAt: params.endedAt,
