@@ -1,10 +1,12 @@
-import { expressionBuilder, sql, type Compilable, type InferResult } from "kysely";
+import type { DatabaseSync } from "node:sqlite";
+import { expressionBuilder, sql, type Compilable, type Expression, type InferResult } from "kysely";
 import { admitStoreSearch } from "../../infra/database-engine/adapters.js";
 import { DatabaseSearchCapabilityUnavailableError } from "../../infra/database-engine/capability-unavailable.js";
 import { engineUnboundedRowLimit } from "../../infra/database-engine/row-limit.js";
 import { engineStringPosition } from "../../infra/database-engine/scalar.js";
 import { hasFullTextWordTokens } from "../../infra/database-engine/text-tokens.worker.js";
 import {
+  createSqliteQueryCache,
   encodeSqliteStringSet,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -54,6 +56,39 @@ import type {
   SessionTranscriptSearchReadResult,
   SessionTranscriptSearchResult,
 } from "./session-transcript-search.types.js";
+
+const literalReader = createSqliteQueryCache((connection: DatabaseSync) => {
+  const name = "openclaw_transcript_literal_match";
+  // Bind each statement's own terms: interleaved visibility cursors may share this connection.
+  let previous: string | undefined;
+  let patterns: RegExp[] = [];
+  connection.function(name, { deterministic: true, directOnly: true }, (source, terms) => {
+    if (typeof source !== "string" || typeof terms !== "string") {
+      return 0;
+    }
+    if (terms !== previous) {
+      patterns = terms.split(" ").map(transcriptLiteralPattern);
+      previous = terms;
+    }
+    return Number(patterns.every((pattern) => pattern.test(source)));
+  });
+  const eb = expressionBuilder();
+  return (source: Expression<string | null>, terms: string[]) => {
+    const folded = eb(eb.fn<number>(name, [source, eb.val(terms.join(" "))]), "=", 1);
+    if (terms.length !== 1) {
+      return folded;
+    }
+    // SQLite's ASCII-only fold can prove a hit, never a miss. Verify other spellings in the callback.
+    const needle = eb.val(terms[0]!);
+    const ascii = /[A-Za-z]/u.test(terms[0]!);
+    const position = engineStringPosition(
+      connection,
+      ascii ? eb.fn<string>("lower", [source]) : source,
+      ascii ? eb.fn<string>("lower", [needle]) : needle,
+    );
+    return eb.or([eb(position, ">", 0), folded]);
+  };
+});
 
 /** Native query kernel; projection readiness belongs to the maintenance owner. */
 export function searchSessionTranscriptsReadOnlySync(
@@ -295,6 +330,10 @@ function* readSessionTranscriptSearch(
           // compare the complete mixed literal against the original text of the remaining rows.
           [substringTerms[0]!.match(TRANSCRIPT_CJK_RUN)![0]!]
         : needles;
+    const matchLiteral =
+      indexedSubstring && patterns && !postgres
+        ? (source: Expression<string | null>) => literalReader(connection)(source, substringTerms)
+        : undefined;
     const wordMatch = useFts ? fullText.match(textIndex, literalQuery) : undefined;
     const match = expression.and([
       ...(wordMatch ? [wordMatch] : []),
@@ -358,10 +397,32 @@ function* readSessionTranscriptSearch(
       )
       .where(match)
       .$if(indexedSubstring, (builder) =>
+        builder.where((eb) => {
+          if (!scopedPostings) {
+            return eb("mapped.id", "in", transcriptCjkCandidates(connection, substringTerms));
+          }
+          const posting = transcriptCjkCandidates(connection, substringTerms, eb.ref("mapped.id"));
+          // A scoped probe returns at most its one mapped ID. Don't let SQLite flatten EXISTS
+          // after the mixed literal verifier and inspect source rows that have no posting.
+          return matchLiteral ? eb(posting, "is not", null) : eb.exists(posting);
+        }),
+      )
+      .$if(matchLiteral !== undefined, (builder) =>
         builder.where((eb) =>
-          scopedPostings
-            ? eb.exists(transcriptCjkCandidates(connection, substringTerms, eb.ref("mapped.id")))
-            : eb("mapped.id", "in", transcriptCjkCandidates(connection, substringTerms)),
+          // Verify at the scoped posting's rowid before opening a potentially broad FTS5 MATCH
+          // cursor for ranking. A MATCH+rowid probe for each literal miss can re-read its word list.
+          useFts
+            ? eb(
+                eb
+                  .selectFrom("session_transcript_fts as source")
+                  .select(sql.lit(1).as("matched"))
+                  .whereRef("source.rowid", "=", "mapped.id")
+                  .whereRef("mapped.session_id", "=", "window.session_id")
+                  .where((q) => matchLiteral!(q.ref("source.text"))),
+                "=",
+                1,
+              )
+            : matchLiteral!(eb.ref("text")),
         ),
       )
       // Depend on the scoped window so SQLite cannot read role before excluding sessions.
@@ -594,7 +655,7 @@ function* readSessionTranscriptSearch(
         },
       };
     };
-    if (filtered || patterns) {
+    if (filtered || (patterns && !indexedSubstring)) {
       hits = [];
       let batch: Candidate[] = [];
       function* retainBatch(pending: Candidate[]): Generator<string[], void, boolean[]> {

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -17,6 +18,7 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { readSessionTranscriptWatermark, type TranscriptEvent } from "./session-accessor.js";
 import { replaceSessionEntry } from "./session-accessor.sqlite-entry.js";
@@ -322,6 +324,26 @@ describe("searchSessionTranscripts", () => {
             ),
           scope,
         );
+      }
+      if (phase === "ready") {
+        const reads = trackSqliteStatementExecutions(
+          requireNativeSqliteDatabase(openOpenClawAgentDatabase(scope).db),
+          ["postings"],
+          (sql) =>
+            sql.includes("substring_text") && sql.includes("session_transcript_fts_cjk_postings")
+              ? "postings"
+              : null,
+        );
+        try {
+          expect(searchSessionTranscriptsReadOnlySync({ ...scope, query: "Ö東京" }).hits).toEqual(
+            [],
+          );
+          // No source row leaves the candidate statement for an accent miss, even on a common pair.
+          expect(reads.counts.postings).toBe(1);
+          expect(reads.rowCounts.postings).toBe(0);
+        } finally {
+          reads.restore();
+        }
       }
       for (const query of ["É東京", "é東京", "é東京 É東京", "é東京 intr"]) {
         const request = {
