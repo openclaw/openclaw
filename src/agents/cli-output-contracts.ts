@@ -143,6 +143,8 @@ export type CliToolUseStartDelta = {
   name: string;
   /** The native call follows completed text in the cumulative assistant lane. */
   followsAssistantText?: true;
+  /** sessions_yield only: visible text its message wrote before the call (the turn's answer). */
+  textBeforeYield?: string;
   // Preserve the producer kind: a server-native start without its result is not a failed local call.
   kind: "tool_use" | "server_tool_use" | "mcp_tool_use";
   args: Record<string, unknown>;

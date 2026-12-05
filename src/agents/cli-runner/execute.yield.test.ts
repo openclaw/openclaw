@@ -6,6 +6,13 @@ import * as mcp from "../../gateway/mcp-http.loopback-runtime.js";
 import { onAgentEventForRun } from "../../infra/agent-events.js";
 import type { CliBackendExecute } from "../../plugins/cli-backend.types.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
+import {
+  claudeBlockStart,
+  claudeBlockStop,
+  claudeMessageStart,
+  claudeMessageStop,
+  claudeTextDelta,
+} from "../cli-output.test-helpers.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "../embedded-agent-runner/result-fallback-classifier.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { buildCliRunResult } from "./cli-run-settlement.js";
@@ -22,6 +29,47 @@ afterEach(closePluginTestAdmissions);
 function message(role: "assistant" | "user", content: Record<string, unknown>[]) {
   return { type: role, message: { role, content } };
 }
+
+function loopback(
+  key: string | undefined,
+  toolName: string,
+  args: Record<string, unknown>,
+  result: unknown,
+) {
+  const request = mcp.markMcpLoopbackRequestStarted(key);
+  const call = mcp.markMcpLoopbackToolCallStarted({
+    requestCaptureHandle: request,
+    toolName,
+    args,
+  });
+  if (!call) {
+    throw new Error("Missing production MCP capture");
+  }
+  mcp.recordMcpLoopbackToolCallResult({
+    captureHandle: call,
+    toolName,
+    args,
+    outcome: "completed",
+    result,
+  });
+  mcp.markMcpLoopbackToolCallFinished(call);
+  mcp.markMcpLoopbackRequestFinished(request);
+}
+
+const sentResult = (text: string) => ({
+  content: [{ type: "text", text: "sent" }],
+  details: {
+    deliveryStatus: "sent",
+    sourceReplySink: "internal-ui",
+    sourceReply: { text },
+    messageDelivery: {
+      status: "settled",
+      partialDelivery: false,
+      createdThreadIds: [],
+      sourceReplyDelivered: true,
+    },
+  },
+});
 
 it.each([
   [true, "Late duplicate reply"],
@@ -121,6 +169,214 @@ it.each([
     yieldAcknowledgment: "Research is running.",
     agentMeta: { sessionId: "sdk-session", cliSessionBinding: { sessionId: "sdk-session" } },
   });
+});
+
+const ANSWER = "The capital is Paris.";
+const textBlock = (text: string) => ({ type: "text", text });
+const toolUse = (id: string, name: string, input: Record<string, unknown> = {}) => ({
+  type: "tool_use",
+  id,
+  name,
+  input,
+});
+const yieldUse = toolUse("yield-1", "mcp__openclaw__sessions_yield");
+const snapshot = (id: string, content: Record<string, unknown>[]) => ({
+  type: "assistant",
+  uuid: `${id}-uuid`,
+  // Claude always streams partial messages; their snapshots carry stop_reason null.
+  message: { id, role: "assistant", content, stop_reason: null },
+});
+// Partial events as Claude streams them: tool start fires at content_block_stop,
+// before the assistant snapshot that repeats the message.
+const streamed = (id: string, content: Record<string, unknown>[]) => [
+  claudeMessageStart(id),
+  ...content.flatMap((block, index) => [
+    claudeBlockStart(block.type === "text" ? { type: "text", text: "" } : block, index),
+    ...(block.type === "text" ? [claudeTextDelta(String(block.text), index)] : []),
+    claudeBlockStop(index),
+  ]),
+  claudeMessageStop(),
+  snapshot(id, content),
+];
+const toolResult = (id: string) =>
+  message("user", [{ type: "tool_result", tool_use_id: id, content: "ok" }]);
+const progressArgs = { action: "send", message: "Checking now.", final: false };
+
+type YieldCase = {
+  name: string;
+  before: Record<string, unknown>[];
+  // The loopback yield callback can run before Claude's stdout record arrives.
+  yieldFirst?: Record<string, unknown>[];
+  progressSend?: boolean;
+  commentary?: boolean;
+  // sessions_yield returned without ending the turn (e.g. nothing pending).
+  declined?: boolean;
+  // Records after the yield receipt; default: a late duplicate reply.
+  after?: Record<string, unknown>[];
+  payloads: { text: string }[] | undefined;
+  // The answer also went out as commentary (pre-tool text before a sibling call).
+  answerInCommentary?: boolean;
+};
+const FINAL = "Nothing to wait for, so here is the answer.";
+
+it.each<YieldCase>([
+  {
+    name: "answer and yield in one message",
+    before: [snapshot("m1", [textBlock(ANSWER), yieldUse])],
+    payloads: [{ text: ANSWER }],
+  },
+  {
+    name: "answer streamed before the yield",
+    before: streamed("m1", [textBlock(ANSWER), yieldUse]),
+    payloads: [{ text: ANSWER }],
+  },
+  {
+    name: "answer beside a helper spawn",
+    before: [
+      snapshot("m1", [
+        textBlock(ANSWER),
+        toolUse("spawn-1", "mcp__openclaw__sessions_spawn"),
+        yieldUse,
+      ]),
+    ],
+    payloads: [{ text: ANSWER }],
+  },
+  {
+    name: "yield callback before the answer record",
+    before: [],
+    yieldFirst: [snapshot("m1", [textBlock(ANSWER), yieldUse])],
+    payloads: [{ text: ANSWER }],
+  },
+  {
+    name: "commentary on",
+    commentary: true,
+    before: streamed("m1", [textBlock(ANSWER), yieldUse]),
+    payloads: [{ text: ANSWER }],
+  },
+  {
+    name: "progress message, then the answer",
+    progressSend: true,
+    before: [snapshot("m1", [textBlock(ANSWER), yieldUse])],
+    payloads: [{ text: ANSWER }],
+  },
+  {
+    name: "commentary on, answer beside a streamed helper spawn",
+    commentary: true,
+    before: streamed("m1", [
+      textBlock(ANSWER),
+      toolUse("spawn-1", "mcp__openclaw__sessions_spawn"),
+      yieldUse,
+    ]),
+    payloads: [{ text: ANSWER }],
+    answerInCommentary: true,
+  },
+  {
+    name: "commentary on, declined yield keeps the text as commentary",
+    commentary: true,
+    declined: true,
+    before: streamed("m1", [textBlock(ANSWER), yieldUse]),
+    after: [...streamed("m2", [textBlock(FINAL)]), { ...SUCCESS_RESULT, result: FINAL }],
+    payloads: [{ text: FINAL }],
+    answerInCommentary: true,
+  },
+  {
+    name: "a later queued yield cannot replace a tool-only yield",
+    before: [snapshot("m1", [yieldUse])],
+    after: [
+      snapshot("m2", [textBlock(ANSWER), toolUse("yield-2", "mcp__openclaw__sessions_yield")]),
+      { ...SUCCESS_RESULT, result: ANSWER },
+    ],
+    payloads: undefined,
+  },
+  {
+    name: "text before another tool",
+    before: [
+      snapshot("m1", [textBlock(ANSWER), toolUse("read-1", "Read")]),
+      toolResult("read-1"),
+      snapshot("m2", [yieldUse]),
+    ],
+    payloads: undefined,
+  },
+  {
+    name: "text already sent as an interim result",
+    before: [
+      snapshot("m1", [textBlock(ANSWER)]),
+      { ...SUCCESS_RESULT, result: ANSWER, openclaw_interim_result: true },
+      snapshot("m2", [yieldUse]),
+    ],
+    payloads: undefined,
+  },
+])("turn reply after a yield: $name", async (testCase) => {
+  const { context } = await createExecution();
+  context.mcpDeliveryCapture = true;
+  if (testCase.commentary) {
+    context.params.emitCommentaryText = true;
+  }
+  const execute: CliBackendExecute = async function* (execution) {
+    execution.registerTurnInterrupt?.({ interrupt: async () => {} });
+    yield { type: "system", subtype: "init", session_id: "sdk-session" };
+    const key = execution.env.OPENCLAW_MCP_CLI_CAPTURE_KEY;
+    if (testCase.progressSend) {
+      yield snapshot("m0", [toolUse("send-1", "mcp__openclaw__message", progressArgs)]);
+      const sent = sentResult(progressArgs.message);
+      loopback(key, "message", progressArgs, sent);
+      yield message("user", [{ type: "tool_result", tool_use_id: "send-1", ...sent }]);
+    }
+    yield* testCase.before;
+    const request = mcp.markMcpLoopbackRequestStarted(key);
+    const tool = { toolName: "sessions_yield", args: {} };
+    const call = mcp.markMcpLoopbackToolCallStarted({ requestCaptureHandle: request, ...tool });
+    const yieldContext = mcp.resolveMcpLoopbackYieldContext(request);
+    if (!call || !yieldContext) {
+      throw new Error("Missing production MCP capture");
+    }
+    if (!testCase.declined) {
+      await yieldContext.onYield("Wait for children", undefined);
+    }
+    const status = testCase.declined ? "nothing_pending" : "yielded";
+    const result = { content: [{ type: "text", text: JSON.stringify({ status }) }] };
+    mcp.recordMcpLoopbackToolCallResult({
+      captureHandle: call,
+      ...tool,
+      outcome: "completed",
+      result,
+    });
+    mcp.markMcpLoopbackToolCallFinished(call);
+    mcp.markMcpLoopbackRequestFinished(request);
+    yield* testCase.yieldFirst ?? [];
+    yield message("user", [{ type: "tool_result", tool_use_id: "yield-1", ...result }]);
+    yield* (
+      testCase.after ?? [
+        snapshot("late", [textBlock("Late duplicate reply")]),
+        { ...SUCCESS_RESULT, result: "Late duplicate reply" },
+      ]
+    );
+  };
+  context.executionTarget = { kind: "plugin", execute };
+  const commentary: unknown[] = [];
+  const stop = onAgentEventForRun(context.params.runId, (event) => {
+    if (event.stream === "item" && event.data.kind === "preamble") {
+      commentary.push(event.data.progressText);
+    }
+  });
+  const output = await executePreparedCliRun(context).finally(stop);
+  const result = buildCliRunResult({
+    context,
+    output,
+    preparedReply: prepareCliRunTerminalReply(context, output),
+    effectiveCliSessionId: output.sessionId,
+    usedHistoryPrompt: false,
+    userTurnHandled: true,
+    sessionBindingDisabled: false,
+    preparedContextAgentMeta: {},
+  });
+  expect(result.payloads).toEqual(testCase.payloads);
+  expect(commentary.includes(ANSWER)).toBe(Boolean(testCase.answerInCommentary));
+  if (testCase.declined) {
+    expect(result.meta.yielded).toBeUndefined();
+  } else {
+    expect(result.meta).toMatchObject({ yielded: true, livenessState: "paused" });
+  }
 });
 
 it.each([
@@ -286,46 +542,13 @@ it.each([true, false])(
       });
       yield { type: "system", subtype: "init", session_id: "sdk-session" };
       const key = execution.env.OPENCLAW_MCP_CLI_CAPTURE_KEY;
-      const loopback = (toolName: string, args: Record<string, unknown>, result: unknown) => {
-        const request = mcp.markMcpLoopbackRequestStarted(key);
-        const call = mcp.markMcpLoopbackToolCallStarted({
-          requestCaptureHandle: request,
-          toolName,
-          args,
-        });
-        if (!call) {
-          throw new Error("Missing production MCP capture");
-        }
-        mcp.recordMcpLoopbackToolCallResult({
-          captureHandle: call,
-          toolName,
-          args,
-          outcome: "completed",
-          result,
-        });
-        mcp.markMcpLoopbackToolCallFinished(call);
-        mcp.markMcpLoopbackRequestFinished(request);
-      };
       if (sentReply) {
         const args = { action: "send", message: "Here is the chart.", final: false };
         yield message("assistant", [
           { type: "tool_use", id: "send-1", name: "mcp__openclaw__message", input: args },
         ]);
-        const sent = {
-          content: [{ type: "text", text: "sent" }],
-          details: {
-            deliveryStatus: "sent",
-            sourceReplySink: "internal-ui",
-            sourceReply: { text: "Here is the chart." },
-            messageDelivery: {
-              status: "settled",
-              partialDelivery: false,
-              createdThreadIds: [],
-              sourceReplyDelivered: true,
-            },
-          },
-        };
-        loopback("message", args, sent);
+        const sent = sentResult("Here is the chart.");
+        loopback(key, "message", args, sent);
         yield message("user", [{ type: "tool_result", tool_use_id: "send-1", ...sent }]);
       }
       yield message("assistant", [
@@ -345,7 +568,7 @@ it.each([true, false])(
           ],
         },
       };
-      loopback("sessions_yield", {}, pending);
+      loopback(key, "sessions_yield", {}, pending);
       yield message("user", [{ type: "tool_result", tool_use_id: "yield-1", ...pending }]);
       order.push("yield-receipt");
       yield message("assistant", [{ type: "text", text: narration }]);

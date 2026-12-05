@@ -41,6 +41,7 @@ import {
   filterToolResultMediaUrls,
 } from "../embedded-agent-tool-media.js";
 import type { McpConnectAction } from "../mcp-connect-action.js";
+import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
@@ -310,7 +311,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     if (deliveredCurrentSourceReply || (sourceReplyPayload && sourceReplyFinal)) {
       didDeliverSourceReplyViaMessageTool ||=
         deliveredCurrentSourceReply && !getProgressPost(confirmedTarget);
-      yieldTurnEnd.markDelivered(deliveredCurrentSourceReply);
+      yieldTurnEnd.markDelivered(deliveredCurrentSourceReply, sourceReplyFinal === false);
       const payload = isMessagingSend
         ? sourceReplyPayload
         : extractMessagingToolSourceReplyPayload(params.result);
@@ -493,6 +494,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   const handleCliToolUseStart = (event: CliToolUseStartDelta) => {
     terminalSourceReply = undefined;
     latestStartedTool = event.toolCallId;
+    yieldTurnEnd.onToolStart(event.name, event.textBeforeYield);
     if (event.kind !== "server_tool_use") {
       const activeTool: ActiveCliTool = {
         toolName: event.name,
@@ -720,10 +722,19 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     withExecutionEvidence(output: CliOutput): CliOutput {
       const current = evidence();
       current.messagingToolSourceReplyPayloads = current.messagingToolSourceReplyPayloads.slice();
+      const reply = yieldTurnEnd.replyBeforeYield() ?? "";
       return {
         ...output,
         ...(shouldSuppressAssistantOutput()
-          ? { text: "", rawText: "", rawFinalText: "", textParts: undefined }
+          ? {
+              text: applyPluginTextReplacements(
+                reply,
+                context.backendResolved.textTransforms?.output,
+              ),
+              rawText: reply,
+              rawFinalText: reply,
+              textParts: undefined,
+            }
           : {}),
         ...(yieldTurnEnd.yielded() ? { yielded: true as const } : {}),
         ...(yieldAcknowledgment ? { yieldAcknowledgment } : {}),
