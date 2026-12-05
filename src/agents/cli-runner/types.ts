@@ -37,6 +37,8 @@ import type { IsolatedCompletionPurpose } from "../isolated-completion-purpose.j
 import type { prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import type { CliSessionBindingFacts } from "./session-binding.types.js";
 
+export type CliMcpStartup = { digest: string; schemaHash: string; implicit: boolean };
+
 export type NodeClaudePlacement = { nodeId: string; cwd?: string };
 
 export type CliExecutionTarget =
@@ -128,6 +130,7 @@ export type RunCliAgentParams = Pick<
   /** Static portion of extraSystemPrompt (excluding per-message inbound metadata) for session reuse hashing. */
   extraSystemPromptStatic?: string;
   cliSessionBindingFacts?: CliSessionBindingFacts;
+  cliMcpStartup?: CliMcpStartup;
   cliSessionId?: string;
   cliSessionBinding?: CliSessionBinding;
   /** Consume the backend fork argument on this resume invocation only. */
@@ -272,6 +275,7 @@ export type PreparedCliRunContext = {
   contextWindowInfo?: ContextWindowInfo;
   systemPrompt: string;
   systemPromptReport: SessionSystemPromptReport;
+  cliMcpSchemaHash?: string;
   /** Native skill plugin launch args and its Skill command map, for usage receipts. */
   claudeSkillsPlugin: Pick<
     import("./claude-skills-plugin.js").ClaudeCliSkillsPlugin,

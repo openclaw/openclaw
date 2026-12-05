@@ -99,6 +99,30 @@ function rotatingSend() {
 }
 
 describe("createSlackDraftStream", () => {
+  it.each([true, false])(
+    "retains only a thread parent during replacement delivery (thread: %s)",
+    async (inThread) => {
+      const accountId = "during-replacement";
+      const { stream, remove } = createDraftStreamHarness({ accountId });
+      await publish(stream, "Uploading the file.");
+      await stream.discardPending();
+      const threadTs = inThread ? stream.messageId() : undefined;
+      noteSlackDraftReply(
+        { accountId, botUserId: "B1" },
+        {
+          type: "message",
+          channel: "C123",
+          user: "U1",
+          ts: "112.000",
+          thread_ts: threadTs,
+        },
+      );
+      humanMessage("112.000", { accountId, threadTs });
+      await stream.clear({ preserveHumanReplies: true });
+      expect(remove.mock.calls.map(([, ts]) => ts)).toEqual(inThread ? [] : ["111.222"]);
+    },
+  );
+
   it("preserves the replied-to preview without overriding its thread session", async () => {
     const accountId = "preview-file";
     const { stream, remove } = createDraftStreamHarness({ accountId, send: rotatingSend() });

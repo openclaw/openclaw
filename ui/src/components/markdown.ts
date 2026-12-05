@@ -157,6 +157,14 @@ function decorateMarkdownAnchor(node: Element): void {
 
 const markdownParser = createMarkdownParser();
 
+export function parseMarkdownTokens(source: string, options: MarkdownRenderEnv) {
+  return markdownParser.parse(source, options);
+}
+
+export function normalizeMarkdownInput(source: string): string {
+  return normalizeMarkdownLineBreaks(stripUnsupportedCitationControlMarkers(source));
+}
+
 // Uncached render core shared by the static and streaming paths. The streaming
 // tail changes on every delta, so routing it through here (instead of the cached
 // wrapper) keeps per-message churn out of the LRU cache.
@@ -200,7 +208,7 @@ export function renderSanitizedMarkdown(
   let rendered: string | HTMLDivElement;
   try {
     if (renderTokens) {
-      const tokens = markdownParser.parse(input, renderOptions);
+      const tokens = parseMarkdownTokens(input, renderOptions);
       const fragment = renderTokens(tokens, renderOptions, sanitizer, decorateMarkdownAnchor);
       if (fragment) {
         const template = document.createElement("template");
@@ -286,9 +294,7 @@ function prepareSanitizedMarkdown(
         )
       : { source: markdownLocal, tokens: [] };
   renderOptions.humanMentionTokens = prepared.tokens;
-  const renderInput = normalizeMarkdownLineBreaks(
-    stripUnsupportedCitationControlMarkers(prepared.source),
-  );
+  const renderInput = normalizeMarkdownInput(prepared.source);
   if (!renderInput.trim()) {
     return prewarm ? false : "";
   }
