@@ -10,7 +10,11 @@ import {
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { installEmptyBoard, makeWorkingDoneColumns } from "./workboard-page.test-support.ts";
+import {
+  installEmptyBoard,
+  installWorkboardPage,
+  makeWorkingDoneColumns,
+} from "./workboard-page.test-support.ts";
 const suite = createControlUiE2eSuite({
   name: "Mobile sessions board editor",
   startServerBeforeBrowser: true,
