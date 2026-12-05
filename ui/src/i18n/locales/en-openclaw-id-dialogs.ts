@@ -113,7 +113,7 @@ const enOpenClawIdDialogs = {
     stepProfileLinkSteps:
       "Your OpenClaw ID isn't linked to your profile yet. It links on its own only when OpenClaw ID has verified its email and it's the email you signed in with. To link it, open Remote access in an approved owner browser, choose Invite someone, enter this OpenClaw ID's email, pick your profile under Existing person on this claw, set Role to the role you have now and choose Create invite link. Open that invite link and sign in with this OpenClaw ID. Then choose Approve on the request in People in the owner browser.",
     profileLinkSignIn:
-      "Your OpenClaw ID isn't linked to your profile yet. Sign in again to link it.",
+      "OpenClaw can’t use your previous sign-in to link this profile. Choose Link your profile to sign in again.",
     linkProfile: "Link your profile",
     doneBody: "Your claw address is https://{host}. Keep your recovery kit safe.",
     publicationPending: "Setup is still in progress.",
