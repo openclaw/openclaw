@@ -1479,6 +1479,7 @@ struct ChatStreamingAssistantText {
 
 @MainActor
 struct ChatStreamingAssistantBubble: View {
+    @State private var markdownPreparation = ChatStreamingAssistantTextBody.MarkdownPreparation()
     @Environment(\.openClawAssistantRunContent) private var isRunContent
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
     @Environment(\.colorScheme) private var colorScheme
@@ -1502,7 +1503,8 @@ struct ChatStreamingAssistantBubble: View {
                     markdownVariant: self.markdownVariant,
                     textColor: self.isDesktopLayout
                         ? OpenClawChatTheme.desktopText(in: self.colorScheme, contrast: self.colorSchemeContrast)
-                        : OpenClawChatTheme.assistantText)
+                        : OpenClawChatTheme.assistantText,
+                    preparation: self.markdownPreparation)
             }
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1569,12 +1571,17 @@ struct ChatStreamingAssistantTextBody: View {
     @State private var revealLocation: Snapshot.ProseLocation?
     @State private var pendingUntil: TimeInterval?
 
-    init(text: ChatStreamingAssistantText, markdownVariant: ChatMarkdownVariant, textColor: Color) {
+    init(
+        text: ChatStreamingAssistantText,
+        markdownVariant: ChatMarkdownVariant,
+        textColor: Color,
+        preparation: MarkdownPreparation? = nil)
+    {
         self.markdownVariant = markdownVariant
         self.textColor = textColor
 
         let now = Date.timeIntervalSinceReferenceDate
-        let snapshot = Snapshot(text: text)
+        let snapshot = Snapshot(text: text, preparation: preparation)
         // State retains its old value across updates. Reuse this prepared input
         // when applying the delta instead of parsing the same Markdown again.
         self.inputSnapshot = snapshot
@@ -1671,6 +1678,24 @@ struct ChatStreamingAssistantTextBody: View {
         return deadline
     }
 
+    /// Prefixes belong to the mounted live bubble, not to the transcript cache.
+    @MainActor
+    final class MarkdownPreparation {
+        private var parsers: [ChatMarkdownBlockSegmenter.Streaming] = []
+
+        func resize(to count: Int) {
+            if count < self.parsers.count {
+                self.parsers.removeLast(self.parsers.count - count)
+            } else {
+                self.parsers.append(contentsOf: repeatElement(.init(), count: count - self.parsers.count))
+            }
+        }
+
+        func segments(markdown: String, index: Int) -> [ChatMarkdownBlock] {
+            self.parsers[index].segments(markdown: markdown, isComplete: false)
+        }
+    }
+
     @MainActor
     private struct Snapshot {
         struct Segment {
@@ -1688,14 +1713,22 @@ struct ChatStreamingAssistantTextBody: View {
         let sourceText: String
         let includesThinking: Bool
 
-        init(text: ChatStreamingAssistantText) {
-            let segments = text.segments.map {
-                Segment(
-                    kind: $0.kind,
-                    markdown: ChatMarkdownRenderSnapshot(
-                        text: $0.text,
-                        isComplete: false,
-                        preparesReveal: true))
+        init(text: ChatStreamingAssistantText, preparation: MarkdownPreparation?) {
+            preparation?.resize(to: text.segments.count)
+            var segments: [Segment] = []
+            segments.reserveCapacity(text.segments.count)
+            for (index, segment) in text.segments.enumerated() {
+                let parse: (@MainActor (String) -> [ChatMarkdownBlock])? = if let preparation {
+                    { markdown in preparation.segments(markdown: markdown, index: index) }
+                } else {
+                    nil
+                }
+                let markdown = ChatMarkdownRenderSnapshot(
+                    text: segment.text,
+                    isComplete: false,
+                    preparesReveal: true,
+                    streamingSegments: parse)
+                segments.append(Segment(kind: segment.kind, markdown: markdown))
             }
             self.segments = segments
             self.sourceText = text.sourceText
