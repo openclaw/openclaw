@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { commitCompactionSummary } from "../../../packages/agent-core/src/harness/compaction/compaction-floor.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
@@ -41,7 +40,6 @@ async function fixture() {
     itemId: "fixture-plan",
     settings: settings.getCompactionSettings(),
     mode: "manual",
-    summaryOutputPolicy: "none",
   });
   if (full.status !== "prepared") {
     throw new Error("Expected fixture preparation");
@@ -78,43 +76,28 @@ async function fixture() {
 }
 
 describe("public SDK compaction adapter", () => {
-  it.each(["summary", "deterministic"] as const)(
-    "settles %s with complete public preparation and existing durable executor",
-    async (mode) => {
-      const f = await fixture();
-      const outcome = await f.session[agentSessionAutomaticCompaction](
-        undefined,
-        undefined,
-        mode === "deterministic" ? "deterministic" : "none",
-      );
-      expect(outcome.status).toBe("completed");
-      if (outcome.status !== "completed") {
-        throw new Error("Expected compaction receipt");
-      }
-      expect(f.publicBefore).toHaveBeenCalledTimes(mode === "deterministic" ? 0 : 1);
-      expect(f.publicAfter).toHaveBeenCalledOnce();
-      expect(f.manager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(1);
-      expect(
-        f.session.messages.some(
-          (message) =>
-            message.role === "assistant" &&
-            message.content.some(
-              (block) => block.type === "text" && block.text === "Retained answer.",
-            ),
-        ),
-      ).toBe(true);
-      expect(outcome.result.summary).toContain("#12345");
-      if (mode === "summary") {
-        expect(outcome.result.summary).toBe(
-          commitCompactionSummary(f.result, f.full.preparation, false),
-        );
-        expect(f.execute).toHaveBeenCalledOnce();
-      } else {
-        expect(outcome.result.summary).toContain("removed without a summary");
-        expect(f.execute).not.toHaveBeenCalled();
-      }
-    },
-  );
+  it("settles a hook summary with complete public preparation and the durable executor", async () => {
+    const f = await fixture();
+    const outcome = await f.session[agentSessionAutomaticCompaction]();
+    expect(outcome.status).toBe("completed");
+    if (outcome.status !== "completed") {
+      throw new Error("Expected compaction receipt");
+    }
+    expect(f.publicBefore).toHaveBeenCalledOnce();
+    expect(f.publicAfter).toHaveBeenCalledOnce();
+    expect(f.manager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(1);
+    expect(
+      f.session.messages.some(
+        (message) =>
+          message.role === "assistant" &&
+          message.content.some(
+            (block) => block.type === "text" && block.text === "Retained answer.",
+          ),
+      ),
+    ).toBe(true);
+    expect(outcome.result.summary).toContain("Prepared summary.");
+    expect(f.execute).toHaveBeenCalledOnce();
+  });
 
   it.each(["abort", "retire"] as const)(
     "does not publish after %s while the prepared summary awaits",
@@ -135,7 +118,7 @@ describe("public SDK compaction adapter", () => {
       });
       const before = f.manager.getPersistedEntries();
       const append = vi.spyOn(f.manager, "appendCompactionAsync");
-      const attempt = f.session[agentSessionAutomaticCompaction](undefined, undefined, "none");
+      const attempt = f.session[agentSessionAutomaticCompaction]();
       const rejected = expect(attempt).rejects.toThrow(
         mode === "abort" ? "cancelled" : "retired fixture owner",
       );

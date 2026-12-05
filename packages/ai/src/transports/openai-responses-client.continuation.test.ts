@@ -234,7 +234,6 @@ describe("native OpenAI Responses SSE continuation", () => {
             createOpenAIFastModeWrapper(
               createOpenAIResponsesContextManagementWrapper(
                 createOpenAIResponsesTransportStreamFn(),
-                { responsesServerCompaction: false },
               ),
             ),
             "low",
@@ -835,72 +834,6 @@ describe("native OpenAI Responses SSE continuation", () => {
       expect(sseState.requests[3]?.input).toHaveLength(1);
     },
   );
-
-  it("records the effective full-history compaction recovery request", async () => {
-    sseState.outcomes.push(
-      sdkCompletion("resp_1", "first answer"),
-      Object.assign(new Error("invalid encrypted content"), {
-        code: "invalid_encrypted_content",
-      }),
-      sdkCompletion("resp_2", "second answer"),
-      sdkCompletion("resp_3", "third answer"),
-    );
-    const stateful = (payload: Record<string, unknown>) => ({ ...payload, store: true });
-    const withCompaction = (payload: Record<string, unknown>) => ({
-      ...payload,
-      store: true,
-      input: [
-        ...((payload.input as unknown[]) ?? []),
-        { type: "compaction", encrypted_content: "opaque" },
-      ],
-    });
-    const firstUser = userMessage("first question", 1);
-    const first = await run({ messages: [firstUser], tools: [] }, { onPayload: stateful });
-    const secondContext = {
-      messages: [firstUser, first, userMessage("second question", 2)],
-      tools: [],
-    };
-    const second = await run(secondContext, { onPayload: withCompaction });
-    await run(
-      {
-        messages: [...secondContext.messages, second, userMessage("third question", 3)],
-        tools: [],
-      },
-      { onPayload: stateful },
-    );
-
-    expect(sseState.requests).toHaveLength(4);
-    expect(sseState.requests[1]).toMatchObject({
-      store: false,
-      input: [
-        { role: "user", content: [{ type: "input_text", text: "first question" }] },
-        { role: "assistant", content: [{ type: "output_text", text: "first answer" }] },
-        { role: "user", content: [{ type: "input_text", text: "second question" }] },
-        { type: "compaction", encrypted_content: "opaque" },
-      ],
-    });
-    expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
-    expect(sseState.requests[2]).not.toHaveProperty("previous_response_id");
-    expect(sseState.requests[2]).toMatchObject({
-      store: false,
-      input: [
-        { role: "user", content: [{ type: "input_text", text: "first question" }] },
-        { role: "assistant", content: [{ type: "output_text", text: "first answer" }] },
-        { role: "user", content: [{ type: "input_text", text: "second question" }] },
-      ],
-    });
-    expect(JSON.stringify(sseState.requests[2]?.input)).not.toContain('"compaction"');
-    // The unstored recovery cannot advance the stored prefix past the first response.
-    expect(sseState.requests[3]).toMatchObject({
-      store: true,
-      previous_response_id: "resp_1",
-      input: [
-        { role: "user", content: [{ type: "input_text", text: "second question" }] },
-        { role: "assistant", content: [{ type: "output_text", text: "second answer" }] },
-        { role: "user", content: [{ type: "input_text", text: "third question" }] },
-      ],
-    });
-  });
 
   it.each([
     "continuation error without previous_response_id",

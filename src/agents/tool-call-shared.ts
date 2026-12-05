@@ -13,7 +13,6 @@ import {
   collectToolPairingMessageFact,
   makeMissingToolResult,
 } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
-import { replaceCompactionReplayOwnerContent } from "../../packages/ai/src/transports/provider-compaction-checkpoint.js";
 import { normalizeLowercaseStringSet } from "../shared/normalized-string-set.js";
 import { collectToolCallIds, isContractToolCallBlock } from "../shared/tool-block-contract.js";
 import { isThinkingLikeBlock } from "./thinking-block.js";
@@ -99,7 +98,7 @@ export interface ToolReplayAdapter<Message, Block> {
   role(message: Message): string | undefined;
   content(message: Message): readonly Block[] | undefined;
   block(message: Message, block: Block): ReplayToolBlockFacts;
-  withContent(message: Message, content: Block[], repair: "inputs" | "ids"): Message;
+  withContent(message: Message, content: Block[]): Message;
   withBlock(block: Block, update: ReplayToolBlockUpdate): Block;
   pairing(message: Message): ToolPairingMessageFact | undefined;
   result(message: Message): ReplayToolResultFacts;
@@ -217,15 +216,12 @@ export const agentMessageToolReplayAdapter: ToolReplayAdapter<AgentMessage, unkn
   content: (message) =>
     message && "content" in message && Array.isArray(message.content) ? message.content : undefined,
   block: (message, block) => collectReplayToolBlockFacts(message, block),
-  withContent(message, content, repair) {
+  withContent(message, content) {
     if (message.role !== "assistant") {
       return message;
     }
     // SAFETY: repair kernels only filter this assistant's blocks or rewrite their call IDs/names.
-    const nextContent = content as typeof message.content;
-    return repair === "inputs"
-      ? replaceCompactionReplayOwnerContent(message, nextContent)
-      : { ...message, content: nextContent };
+    return { ...message, content: content as typeof message.content };
   },
   withBlock(block, update) {
     const next = {

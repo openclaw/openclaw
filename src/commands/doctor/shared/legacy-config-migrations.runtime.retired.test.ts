@@ -351,7 +351,41 @@ it.each<[string, Record<string, unknown>, Record<string, unknown>, string?]>([
       postCompactionSections: ["Red Lines"],
       memoryFlush: { prompt: "Write memory.", systemPrompt: "Be careful." },
     },
-    { identifierPolicy: "strict", postCompactionSections: ["Red Lines"], memoryFlush: {} },
+    { memoryFlush: {} },
+  ],
+  [
+    "agents.defaults.compaction",
+    {
+      mode: "safeguard",
+      provider: "custom-summarizer",
+      model: "openai/gpt-5.5",
+      thinkingLevel: "low",
+      recentTurnsPreserve: 3,
+      qualityGuard: { enabled: true },
+      maxSummaryChars: 20_000,
+      midTurnPrecheck: { enabled: true },
+      keepRecentTokens: 8_000,
+    },
+    { keepRecentTokens: 8_000 },
+    "agents.defaults.compaction",
+  ],
+  [
+    "agents",
+    { entries: { ops: { compaction: { maxSummaryChars: 20_000 } } } },
+    { entries: { ops: {} } },
+    "agents",
+  ],
+  [
+    "agents",
+    {
+      defaults: { contextLimits: { memoryGetMaxChars: 9_000, postCompactionMaxChars: 1_800 } },
+      entries: { ops: { contextLimits: { postCompactionMaxChars: 900 } } },
+    },
+    {
+      defaults: { contextLimits: { memoryGetMaxChars: 9_000 } },
+      entries: { ops: {} },
+    },
+    "agents",
   ],
   ["tools", { experimental: { planTool: false } }, { updatePlan: false }],
   ["tools", { updatePlan: true, experimental: { planTool: false } }, { updatePlan: true }],
@@ -397,4 +431,26 @@ it.each<[string, Record<string, unknown>, Record<string, unknown>, string?]>([
   }
   expect(applyAll(raw).raw).toEqual(configWithPath(path, expected));
   expect(applyAll(raw).changes).toEqual([]);
+});
+
+it("moves a Lossless compaction provider to the context-engine slot before retiring it", () => {
+  const raw = config({
+    "agents.defaults.compaction": {
+      provider: "lossless-claw",
+      model: "openai/gpt-5.4-mini",
+      keepRecentTokens: 8_000,
+    },
+  });
+  expectIssue(raw, "agents.defaults.compaction");
+  expect(applyAll(raw).raw).toEqual(
+    config({
+      "agents.defaults.compaction": { keepRecentTokens: 8_000 },
+      "plugins.slots.contextEngine": "lossless-claw",
+      "plugins.entries.lossless-claw": {
+        enabled: true,
+        config: { summaryModel: "openai/gpt-5.4-mini" },
+        llm: { allowModelOverride: true, allowedModels: ["openai/gpt-5.4-mini"] },
+      },
+    }),
+  );
 });

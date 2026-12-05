@@ -8,11 +8,7 @@ import {
   isReasoningOnlyLengthAssistantTurn,
   isStreamErrorFallbackContent,
 } from "../../../packages/ai/src/replay-turn-classification.js";
-import { readOpenAIResponsesItemRecoveryAnchor } from "../../../packages/ai/src/transports/openai-responses-compaction-checkpoint.js";
-import {
-  isCompactionReplayCheckpoint,
-  replaceCompactionReplayOwnerContent,
-} from "../../../packages/ai/src/transports/provider-compaction-checkpoint.js";
+import { readOpenAIResponsesItemRecoveryAnchor } from "../../../packages/ai/src/transports/openai-responses-item-recovery.js";
 import { stripInternalMetadataForDisplay } from "../../auto-reply/reply/display-text-sanitize.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { hasPersistedMedia } from "../../sessions/user-turn-media.js";
@@ -144,7 +140,7 @@ function normalizeAssistantReplayBlockContent(
   if (sanitizedContent.length === 0) {
     return null;
   }
-  return replaceCompactionReplayOwnerContent(message, sanitizedContent);
+  return { ...message, content: sanitizedContent };
 }
 
 export function isBareDeliveryMirrorCandidate(next: AssistantReplayMessage): boolean {
@@ -173,8 +169,7 @@ function normalizeAssistantReplayMessage(
     isStreamErrorFallbackContent(message.content) &&
     (message.stopReason === "error" ||
       message.stopReason === "aborted" ||
-      (isZeroUsageEmptyStopAssistantTurn({ ...message, content: [] }) &&
-        !isCompactionReplayCheckpoint(message.providerReplay)))
+      isZeroUsageEmptyStopAssistantTurn({ ...message, content: [] }))
   ) {
     return null;
   }
@@ -186,9 +181,7 @@ function normalizeAssistantReplayMessage(
   if (typeof replayContent === "string") {
     const strippedText = stripInternalMetadataForDisplay(replayContent);
     const trimmed = strippedText.trim();
-    return !trimmed
-      ? null
-      : replaceCompactionReplayOwnerContent(message, [{ type: "text", text: strippedText }]);
+    return !trimmed ? null : { ...message, content: [{ type: "text", text: strippedText }] };
   }
   const blockContent = Array.isArray(replayContent)
     ? replayContent
@@ -196,9 +189,7 @@ function normalizeAssistantReplayMessage(
       ? [replayContent]
       : [];
   const assistantMessage =
-    blockContent === replayContent
-      ? message
-      : replaceCompactionReplayOwnerContent(message, blockContent);
+    blockContent === replayContent ? message : { ...message, content: blockContent };
   const normalized = normalizeAssistantReplayBlockContent(assistantMessage, blockContent);
   // Token-limited thinking is incomplete provider state. Replaying it can
   // resend a partial signature, while visible text or tool calls remain useful.
@@ -330,13 +321,11 @@ export function normalizeAssistantReplayContent(messages: AgentMessage[]): Agent
         block.type === "toolCall" &&
         (completed ??= createCompletedToolCallPredicate(messages))(block),
       complete: (message, content) =>
-        message.role === "assistant"
-          ? { ...replaceCompactionReplayOwnerContent(message, content), stopReason: "toolUse" }
-          : message,
+        message.role === "assistant" ? { ...message, content, stopReason: "toolUse" } : message,
       recoveryAnchor: (message) =>
         message.role === "assistant" &&
         readOpenAIResponsesItemRecoveryAnchor(message.providerReplay) !== undefined
-          ? replaceCompactionReplayOwnerContent(message, [])
+          ? { ...message, content: [] }
           : null,
     },
   );

@@ -15,7 +15,6 @@ import {
   applyExtraParamsToAgentMock,
   hookRunner,
   limitHistoryTurnsMock,
-  resolveEffectiveCompactionModeMock,
   sessionAutomaticCompactionMock,
   sessionManualCompactionMock,
 } from "./compact.hooks.harness.js";
@@ -38,7 +37,7 @@ export function registerCompactionSafeguardTests({
     ["normal", "normal"],
     ["foreground", "foreground"],
   ] as const)(
-    "carries pending input and %s urgency into safeguard recovery",
+    "carries pending input and %s urgency into automatic compaction",
     async (modelCallUrgency, expectedUrgency) => {
       const { attachCompactionAccountingRecorder } =
         await import("./run/compaction-accounting-bridge.js");
@@ -46,7 +45,6 @@ export function registerCompactionSafeguardTests({
       attachCompactionAccountingRecorder(runtime, {
         pendingRequestState: "unresolved",
       });
-      resolveEffectiveCompactionModeMock.mockReturnValue("safeguard");
 
       const compactionParams = wrappedCompactionArgs({
         trigger: "budget",
@@ -62,13 +60,13 @@ export function registerCompactionSafeguardTests({
       expect(sessionAutomaticCompactionMock).toHaveBeenCalledWith(
         compactionParams.customInstructions,
         "unresolved",
-        "none",
+        expect.anything(),
       );
       expect(sessionManualCompactionMock).not.toHaveBeenCalled();
     },
   );
 
-  describe("safeguard failure provenance", () => {
+  describe("automatic compaction skip provenance", () => {
     registerAgentSessionLoopTestLifecycle();
     const originalHistoryLimit = expectDefined(
       limitHistoryTurnsMock.getMockImplementation(),

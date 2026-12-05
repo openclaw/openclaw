@@ -68,7 +68,6 @@ type CommandPreflight = {
   embeddedSessionState: EmbeddedSessionState;
   modelSelection: EmbeddedModelSelection;
   lifecycleGeneration: string;
-  onCommittedSessionId: (sessionId: string) => void;
 };
 
 /** Bind recovery and runtime preparation to the accepted preflight successor. */
@@ -171,7 +170,7 @@ async function runCommandPreflightMaintenance(
   // Required foreground preparation keeps the command's original source.
   followupRun.operatorAuthority = operatorAuthority;
   followupRun.prompt = prepared.body;
-  const maintenanceParams = {
+  const flushed = await memory.runMemoryFlushIfNeeded({
     cfg: prepared.cfg,
     followupRun,
     promptForEstimate: prepared.body,
@@ -182,26 +181,10 @@ async function runCommandPreflightMaintenance(
     runtimePolicySessionKey: prepared.sessionKey,
     storePath: prepared.storePath,
     abortSignal: opts.abortSignal,
-  };
-  return memory.runSessionCompactionIfNeeded({
-    ...maintenanceParams,
-    pendingUserEntryId: preflightAdmission?.entryId,
+    preflightAdmission,
+    resolvedVerboseLevel: params.embeddedSessionState.resolvedVerboseLevel ?? "off",
     sessionEntry,
-    authorize: () => {
-      assertActive();
-      return true;
-    },
-    onSessionIdChanged: opts.onSessionIdChanged,
-    onCompactionCommitted: (accepted) => params.onCommittedSessionId(accepted.sessionId),
-    beforeCompaction: async (entry) => {
-      const flushed = await memory.runMemoryFlushIfNeeded({
-        ...maintenanceParams,
-        preflightAdmission,
-        resolvedVerboseLevel: params.embeddedSessionState.resolvedVerboseLevel ?? "off",
-        sessionEntry: entry,
-      });
-      assertActive();
-      return flushed.sessionEntry;
-    },
   });
+  assertActive();
+  return flushed.sessionEntry;
 }

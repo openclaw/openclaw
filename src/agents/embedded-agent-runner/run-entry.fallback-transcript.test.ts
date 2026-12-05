@@ -13,7 +13,6 @@ import * as transcript from "../../config/sessions/transcript.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { readModelFallbackNotice } from "../../shared/model-fallback-notice.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
-import { decideContextPressure, declineBoundaryMaintenance } from "../context-pressure.js";
 import { FailoverError } from "../failover-error.js";
 import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
 import { resetStickyRateLimitFallbacksForTest } from "../model-fallback-sticky.test-support.js";
@@ -170,34 +169,6 @@ describe("run entry durable fallback notices", () => {
     expect(JSON.stringify(events)).not.toContain("synthetic-secret");
     expect(JSON.stringify(events)).not.toContain("policy-only");
     expect(events.filter((event) => asOptionalRecord(event)?.type === "message")).toHaveLength(1);
-  });
-
-  it("keeps a declined maintenance decision through the fallback chain and clears it with the turn", async () => {
-    const maintenance = (runId: string) =>
-      decideContextPressure({
-        estimatedPromptTokens: 50_000,
-        windowTokens: 65_536,
-        maintenanceDue: true,
-        boundarySafe: true,
-        runId,
-      });
-    const observed: Array<[string, ReturnType<typeof maintenance>]> = [];
-    using f = await fixture({
-      onCandidate: (provider, runId) => {
-        observed.push([provider, maintenance(runId)]);
-        if (provider === "openai") {
-          // The primary candidate found nothing to compact and sent its request anyway.
-          declineBoundaryMaintenance(runId);
-        }
-      },
-    });
-    const result = await f.run();
-    expect(result.provider).toBe("anthropic");
-    expect(observed).toEqual([
-      ["openai", "maintenance"],
-      ["anthropic", undefined],
-    ]);
-    expect(maintenance(f.scope.runId)).toBe("maintenance");
   });
 
   it("keeps the fallback usable when notice storage and an observer fail", async () => {

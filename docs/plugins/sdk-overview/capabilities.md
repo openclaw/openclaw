@@ -36,7 +36,6 @@ worker, storage, or embedding provider must satisfy. Part of the
 | `api.registerVideoGenerationProvider(...)`       | Video generation                                                                  |
 | `api.registerWebFetchProvider(...)`              | Web fetch / scrape provider                                                       |
 | `api.registerWebSearchProvider(...)`             | Web search                                                                        |
-| `api.registerCompactionProvider(...)`            | Pluggable transcript-compaction backend                                           |
 
 `openclaw/plugin-sdk/speech-provider` exports `buildGradiumSpeechRequestBody`
 and `DEFAULT_GRADIUM_VOICE_ID` for native unary speech. The payload helper

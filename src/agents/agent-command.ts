@@ -494,10 +494,6 @@ async function agentCommandInternalOwned(
         lifecycleGeneration,
         ingress: admissionIngress,
         suppressVisibleSessionEffects,
-        onCommittedSessionId: (committedSessionId) => {
-          runOwnedSessionId = committedSessionId;
-          recordCompactionSessionId(committedSessionId);
-        },
       });
       preparedRunAdmission = admission;
       sessionEntry = attemptPrepared.sessionEntry;

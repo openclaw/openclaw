@@ -114,13 +114,8 @@ import type {
   AgentHarness,
   AgentHarnessV3,
   AgentHarnessAttemptParamsV3,
-  AgentHarnessCompactParams,
   AgentHarnessCompactResult,
 } from "./types.js";
-
-type TestNativeCompactionParams = AgentHarnessCompactParams & {
-  nativeCompactionRequest: "required_preflight" | "after_context_engine";
-};
 
 const agentRunAttempt = vi.fn<AgentHarness["runAttempt"]>(async () =>
   createAttemptResult("openclaw"),
@@ -2494,108 +2489,6 @@ describe("selectAgentHarness", () => {
       ),
     ).resolves.toBeUndefined();
     expect(compact).not.toHaveBeenCalled();
-  });
-
-  it("routes required-preflight compaction through the harness private capability", async () => {
-    const compact = vi.fn<NonNullable<AgentHarness["compact"]>>(async () => ({
-      ok: true,
-      compacted: true,
-    }));
-    const compactNative = vi.fn(
-      async (params: TestNativeCompactionParams): Promise<AgentHarnessCompactResult> => ({
-        ok: true,
-        compacted: false,
-        result: {
-          summary: "codex owns automatic compaction",
-          firstKeptEntryId: "entry-1",
-          tokensBefore: 10,
-          details: {
-            request: params.nativeCompactionRequest,
-          },
-        },
-      }),
-    );
-    const harness: AgentHarness = {
-      id: "codex",
-      label: "Codex",
-      supports: (ctx) =>
-        ctx.provider === "openai" ? { supported: true, priority: 100 } : { supported: false },
-      runAttempt: vi.fn(async () => createAttemptResult("codex")),
-      compact,
-    };
-    registerAgentHarness(harness, { ownerPluginId: "codex", nativeCompaction: compactNative });
-    const onNativeCompactionCapabilityUsed = vi.fn();
-
-    await expect(
-      compactSession(
-        {
-          agentHarnessId: "codex",
-          preflightRequired: true,
-        },
-        { nativeCompactionRequest: "required_preflight", onNativeCompactionCapabilityUsed },
-      ),
-    ).resolves.toEqual({
-      ok: true,
-      compacted: false,
-      result: {
-        summary: "codex owns automatic compaction",
-        firstKeptEntryId: "entry-1",
-        tokensBefore: 10,
-        details: { request: "required_preflight" },
-      },
-    });
-    expect(compact).not.toHaveBeenCalled();
-    expect(onNativeCompactionCapabilityUsed).toHaveBeenCalledTimes(1);
-    expect(compactNative).toHaveBeenCalledTimes(1);
-    expect(compactNative).toHaveBeenCalledWith(
-      expect.objectContaining({
-        nativeCompactionRequest: "required_preflight",
-        preflightRequired: true,
-      }),
-    );
-  });
-
-  it("ignores a forged native-compaction property on a non-Codex harness", async () => {
-    const compact = vi.fn<NonNullable<AgentHarness["compact"]>>(async () => ({
-      ok: true,
-      compacted: true,
-    }));
-    const compactNative = vi.fn(
-      async (_params: TestNativeCompactionParams): Promise<AgentHarnessCompactResult> => ({
-        ok: false,
-        compacted: false,
-        reason: "no copilot app-server thread binding",
-        failure: { reason: "missing_thread_binding" },
-      }),
-    );
-    const harness: AgentHarness & {
-      compactNative(
-        params: TestNativeCompactionParams,
-      ): Promise<AgentHarnessCompactResult | undefined>;
-    } = {
-      id: "copilot",
-      label: "Copilot",
-      supports: (ctx) =>
-        ctx.provider === "openai" ? { supported: true, priority: 100 } : { supported: false },
-      runAttempt: vi.fn(async () => createAttemptResult("copilot")),
-      compact,
-      compactNative,
-    };
-    registerAgentHarness(harness, { ownerPluginId: "copilot" });
-    const onNativeCompactionCapabilityUsed = vi.fn();
-
-    await expect(
-      compactSession(
-        {
-          agentHarnessId: "copilot",
-          preflightRequired: true,
-        },
-        { nativeCompactionRequest: "required_preflight", onNativeCompactionCapabilityUsed },
-      ),
-    ).resolves.toEqual({ ok: true, compacted: true });
-    expect(onNativeCompactionCapabilityUsed).not.toHaveBeenCalled();
-    expect(compactNative).not.toHaveBeenCalled();
-    expect(compact).toHaveBeenCalledTimes(1);
   });
 
   it("keeps compaction recoverable when auth profile lookup fails", async () => {

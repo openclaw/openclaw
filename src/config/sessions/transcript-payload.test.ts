@@ -35,7 +35,6 @@ import {
   transcriptEventModelBytesSql,
   transcriptEventModelNavigationSql,
   transcriptEventNavigationSql,
-  transcriptEventRetainedModelBytesSql,
   transcriptPredicateSql,
   transcriptEventResetNavigationSql,
   transcriptEventWithoutCustomDataBytesSql,
@@ -408,7 +407,7 @@ describe("transcript payload storage boundary", () => {
     }
   });
 
-  it("measures raw model bytes once unless the row has replay state to remove", () => {
+  it("measures raw model bytes once per row", () => {
     const database = openNodeSqliteDatabase(":memory:");
     try {
       createTable(database);
@@ -437,16 +436,13 @@ describe("transcript payload storage boundary", () => {
         database,
         db
           .selectFrom("transcript_events")
-          .select([
-            transcriptEventModelBytesSql(database).as("full"),
-            transcriptEventRetainedModelBytesSql(database).as("retained"),
-          ])
+          .select(transcriptEventModelBytesSql(database).as("full"))
           .orderBy("seq"),
       );
-      expect(costs.rows.map(({ full, retained }) => [full, retained ?? full])).toEqual(
-        inputs.map((input) => [Buffer.byteLength(input), Buffer.byteLength(plain)]),
+      expect(costs.rows.map(({ full }) => full)).toEqual(
+        inputs.map((input) => Buffer.byteLength(input)),
       );
-      expect(measured).toBe(5);
+      expect(measured).toBe(3);
     } finally {
       database.close();
     }
@@ -477,7 +473,6 @@ describe("transcript payload storage boundary", () => {
             transcriptEventResetNavigationSql(database).as("reset"),
             transcriptEventModelNavigationSql(database).as("model"),
             transcriptEventModelBytesSql(database).as("modelBytes"),
-            transcriptEventRetainedModelBytesSql(database).as("modelWithoutCheckpointBytes"),
             transcriptEventWithoutCustomDataBytesSql(database).as("withoutCustomDataBytes"),
             eb
               .fn<string>("json_extract", [
@@ -506,11 +501,6 @@ describe("transcript payload storage boundary", () => {
                 projectModelContextEventSql(database, nativeFixtureEvent, sql.lit(0)),
               ])
               .as("modelBytes"),
-            eb
-              .fn<number>("octet_length", [
-                projectModelContextEventSql(database, nativeFixtureEvent, sql.lit(1)),
-              ])
-              .as("modelWithoutCheckpointBytes"),
             eb
               .fn<number>("octet_length", [
                 eb.fn<string>("json_remove", [nativeFixtureEvent, eb.val("$.data")]),

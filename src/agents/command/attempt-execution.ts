@@ -719,7 +719,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     assistantErrorTranscript: params.assistantErrorTranscript,
     authProfileFailurePolicy: params.authProfileFailurePolicy,
     onCompactionAccounting: params.onCompactionAccounting,
-    onCompactionRequestBudget: params.onCompactionRequestBudget,
     onSuccessfulAuthProfile: createCommandSuccessfulAuthProfileCallback(params, {
       authProfileId,
       authProfileIdSource: harnessAuthSelection.authProfileIdSource,

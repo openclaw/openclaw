@@ -290,7 +290,7 @@ const attempt = {
     agents: {
       defaults: {
         userTimezone: "UTC",
-        compaction: { enabled: false, midTurnPrecheck: { enabled: true } },
+        compaction: { enabled: false },
       },
     },
   },
@@ -410,8 +410,8 @@ const input = {
 } as unknown as EmbeddedAttemptExecutionPhaseInput;
 const precheckMs: number[] = [];
 let precheckCpuUs = 0;
-const guardedCheck = contextGuards.checkMidTurnPrecheck;
-contextGuards.checkMidTurnPrecheck = async (request) => {
+const guardedCheck = contextGuards.observeRequestPressure;
+contextGuards.observeRequestPressure = async (request) => {
   const cpuStart = process.threadCpuUsage();
   const started = performance.now();
   const pressure = await guardedCheck(request);
@@ -423,7 +423,6 @@ contextGuards.checkMidTurnPrecheck = async (request) => {
 };
 const streamGuards = installEmbeddedAttemptStreamGuards(input, {
   onRejectedProviderReplayRepaired: () => assert.fail("unexpected replay repair"),
-  isToolBoundarySafe: () => false,
   onIdleTimeout: (error) => {
     throw error;
   },
@@ -576,7 +575,6 @@ try {
   assert.equal(requestIndex, requestCount);
   assert.equal(pressures.length, requestCount);
   assert(pressures[0]! >= 100_000, "fixture must exceed 100k estimated tokens");
-  assert.equal(contextGuards.takePendingMidTurnPrecheckRequest(), null);
   if (values.mode === "counts" && !values["base-dir"] && !values["mutable-tools"]) {
     // Two requests warm projections of the initial history and first appended result.
     const tail = requestScans.slice(2);

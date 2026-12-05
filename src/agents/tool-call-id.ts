@@ -341,7 +341,7 @@ export function sanitizeToolCallIdsForCloudCodeAssistWithAdapter<Message, Block>
         return adapter.withBlock(block, { id: nextId });
       });
       if (assistantChanged) {
-        next = adapter.withContent(message, nextContent, "ids");
+        next = adapter.withContent(message, nextContent);
       }
     } else if (role === "toolResult") {
       next = rewriteToolResultIdsWithAdapter({

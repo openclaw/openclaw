@@ -232,9 +232,7 @@ export function sanitizeToolCallInputsWithAdapter<Message, Block>(
     if (messageChanged && nextContent.length === 0) {
       continue;
     }
-    const nextMessage = messageChanged
-      ? adapter.withContent(message, nextContent, "inputs")
-      : message;
+    const nextMessage = messageChanged ? adapter.withContent(message, nextContent) : message;
     if (priorToolCallIds) {
       const pairing = adapter.pairing(nextMessage);
       if (pairing?.role === "assistant") {

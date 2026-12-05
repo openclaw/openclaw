@@ -255,8 +255,6 @@ export type CompactEmbeddedAgentSessionParams = {
   force?: boolean;
   forcePreflight?: boolean;
   modelSelectionLocked?: boolean;
-  preflightRequired?: boolean;
-  preflightCompactionTrigger?: string;
   sessionEntry?: SessionEntry;
   sessionFile?: string;
   sessionId?: string;

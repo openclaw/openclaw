@@ -3,7 +3,6 @@ import {
   normalizeOpenAIResponsesFunctionCallId,
   shouldNormalizeOpenAIResponsesToolCallId,
 } from "../../../packages/ai/src/transports/openai-responses-tool-call-id-shape.js";
-import { replaceCompactionReplayOwnerContent } from "../../../packages/ai/src/transports/provider-compaction-checkpoint.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { rewriteToolResultIds } from "../tool-call-id.js";
 
@@ -117,7 +116,7 @@ export function normalizeOpenAIResponsesToolCallIds(messages: AgentMessage[]): A
           id: nextId,
         } as typeof block;
       });
-      return changed ? replaceCompactionReplayOwnerContent(assistantMsg, content) : assistantMsg;
+      return changed ? { ...assistantMsg, content } : assistantMsg;
     }
 
     if (role === "toolResult") {
@@ -241,8 +240,6 @@ export function dropStaleOpenAIReasoning(
         : rest;
     },
     replace: (message, content) =>
-      message.role === "assistant"
-        ? replaceCompactionReplayOwnerContent(message, content)
-        : message,
+      message.role === "assistant" ? { ...message, content } : message,
   });
 }

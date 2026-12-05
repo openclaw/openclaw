@@ -1,5 +1,4 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
-import { replaceCompactionReplayOwnerContent } from "../../../packages/ai/src/transports/provider-compaction-checkpoint.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { freezeJsonSnapshot, isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
 import type { ImageSanitizationLimits } from "../image-sanitization.js";
@@ -130,11 +129,11 @@ function finishReplayImageContent(
         content = row.content;
       }
       if (row.role === "assistant") {
-        if (content === row.content && !row.providerReplay) {
+        if (content === row.content) {
           return row;
         }
         // SAFETY: assistant sanitation only filters its blocks or removes signatures; image omissions are text.
-        return replaceCompactionReplayOwnerContent(row, content as AssistantContent);
+        return { ...row, content: content as AssistantContent };
       }
       // SAFETY: user/tool-result sanitation preserves text/image blocks or substitutes an omission text block.
       const userOrResultContent = content as AgentToolResult<unknown>["content"];

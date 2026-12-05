@@ -105,7 +105,6 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
   const order: string[] = [];
   const promptState: EmbeddedAttemptPromptState = {
     contextBudgetStatus: undefined,
-    preflightRecovery: undefined,
     yieldAborted: false,
   };
   const executionState: PromptPhaseInput["state"] = {
@@ -257,7 +256,7 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
         },
         cacheTrace: null,
         contextGuards: {
-          checkMidTurnPrecheck: vi.fn(),
+          observeRequestPressure: vi.fn(async () => 0),
           takePendingMidTurnPrecheckRequest: () => undefined,
         },
         preparedUserTurnMessage: {

@@ -26,10 +26,7 @@ import { prepareEmbeddedAttemptTransport } from "../src/agents/embedded-agent-ru
 import { setPreparedModelFullCatalogAuth } from "../src/agents/prepared-model-runtime-auth.js";
 import { createPreparedAccountCatalogAccess } from "../src/agents/prepared-model-runtime.catalog-auth.js";
 import type { StreamFn } from "../src/agents/runtime/index.js";
-import {
-  castAgentMessage,
-  makeAgentAssistantMessage,
-} from "../src/agents/test-helpers/agent-message-fixtures.js";
+import { castAgentMessage } from "../src/agents/test-helpers/agent-message-fixtures.js";
 import "../src/agents/ai-transport-runtime-host.js";
 import { bindStreamLlmRuntime } from "../src/llm/model-runtime-binding.js";
 import { createCodexNativeWebSearchWrapper } from "../src/llm/providers/stream-wrappers/openai.js";
@@ -501,14 +498,12 @@ describe("prepareEmbeddedAttemptTransport", () => {
     {
       compaction: true,
       apiKey: "test-api-key",
-      replayEnabled: true,
       pruning: true,
       clearing: true,
     },
     {
       compaction: false,
       apiKey: "test-api-key",
-      replayEnabled: false,
       pruning: true,
       clearing: false,
       baseUrl: "https://proxy.example.test/anthropic",
@@ -520,96 +515,7 @@ describe("prepareEmbeddedAttemptTransport", () => {
 
     expect(result.effectiveAgentTransport).toBe("sse");
     expect(session.agent.transport).toBe("sse");
-    expect(result.compactionReplayEnabled).toBe(testCase.replayEnabled);
     expect(result.serverToolClearingEnabled).toBe(testCase.clearing);
-  });
-
-  it.each(
-    (["openai-responses", "anthropic-messages"] as const).flatMap((api) =>
-      [
-        { owns: true, configured: undefined, suppressed: true },
-        { owns: true, configured: false, suppressed: true },
-        { owns: true, configured: true, suppressed: false },
-        { owns: false, configured: undefined, suppressed: false },
-        { owns: true, configured: true, suppressed: true, trigger: "memory" as const },
-      ]
-        .filter((scenario) => api === "openai-responses" || !scenario.trigger)
-        .map((scenario) =>
-          Object.assign(scenario, {
-            api,
-            suppressed: api === "openai-responses" && scenario.suppressed,
-          }),
-        ),
-    ),
-  )("respects OpenAI compaction ownership without changing Anthropic: %j", async (scenario) => {
-    const { input, session, streamFn } = createTransportFixture({ apiKey: "sk-synthetic" });
-    const responses = scenario.api === "openai-responses";
-    input.attempt.model = {
-      ...anthropicModel,
-      api: scenario.api,
-      provider: responses ? "openai" : "anthropic",
-      id: responses ? "gpt-5.4" : "claude-sonnet-4-6",
-      baseUrl: responses ? "https://api.openai.com/v1" : "https://api.anthropic.com",
-    };
-    input.attempt.provider = input.attempt.model.provider;
-    input.attempt.modelId = input.attempt.model.id;
-    input.attempt.trigger = scenario.trigger;
-    input.contextEngineInfo = {
-      id: "engine",
-      name: "Engine",
-      ownsCompaction: scenario.owns,
-    };
-    const parameter = responses ? "responsesServerCompaction" : "anthropicServerCompaction";
-    input.attempt.runtimePlan!.transport.resolveExtraParams = () => ({
-      [parameter]: scenario.configured,
-    });
-    const checkpoint = makeAgentAssistantMessage({
-      content: [{ type: "text", text: "CE_SELECTED_HISTORY" }],
-      providerReplay: {
-        v: 1,
-        provider: input.attempt.model.provider,
-        api: input.attempt.model.api,
-        model: input.attempt.model.id,
-        data: "opaque-checkpoint",
-        baseUrlHash: "synthetic-endpoint-hash",
-        type: responses ? "openai-responses-compaction" : "anthropic-compaction",
-      },
-    });
-    const messages = [checkpoint];
-    const payload: Record<string, unknown> = { input: [] };
-    streamFn.mockImplementation(async (model, _context, options) => {
-      await options?.onPayload?.(payload, model);
-      return createAssistantMessageEventStream();
-    });
-    registerProviderStreamForModel.mockReturnValue(streamFn);
-
-    const prepared = await prepareEmbeddedAttemptTransport(input);
-    await session.agent.streamFn(input.attempt.model, { messages }, {});
-
-    expect(prepared.compactionReplayEnabled).toBe(
-      !scenario.suppressed && scenario.configured !== false,
-    );
-    expect(prepared.effectiveExtraParams[parameter]).toBe(
-      scenario.suppressed ? false : scenario.configured,
-    );
-    if (responses && scenario.suppressed) {
-      expect(prepared.effectiveExtraParams.responsesCompactEndpoint).toBe(false);
-    }
-    const sent = streamFn.mock.calls.at(-1)?.[1].messages.find((m) => m.role === "assistant");
-    expect(sent?.content).toEqual(checkpoint.content);
-    expect(sent?.providerReplay).toEqual(
-      scenario.suppressed ? undefined : checkpoint.providerReplay,
-    );
-    expect(checkpoint.providerReplay).toBeDefined();
-    if (responses && scenario.configured === true) {
-      if (scenario.suppressed) {
-        expect(payload).not.toHaveProperty("context_management");
-      } else {
-        expect(payload.context_management).toEqual([
-          { type: "compaction", compact_threshold: 170_000 },
-        ]);
-      }
-    }
   });
 
   it.each([{ source: "resolved run", resolvedApiKey: "sk-ant-oat01-synthetic-run" }])(

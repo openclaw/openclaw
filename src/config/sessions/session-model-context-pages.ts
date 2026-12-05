@@ -39,13 +39,12 @@ export function modelContextPageWriteScope(
 export type ModelContextNavigationRow = {
   entry: ContextEntry;
   bytes: number;
-  withoutCheckpointBytes: number;
   /** Payload needs the JavaScript projection owner; cached with the row across warm reads. */
   exceptional?: true;
 };
 type NavigationPage = {
   token: string | undefined;
-  // One byte per discarded raw row records canonical membership and checkpoint omission.
+  // One byte per discarded raw row records canonical membership.
   // Rewrites can refresh exact prefix costs from their existing page receipt.
   membership?: Uint8Array;
   bytes: number;
@@ -83,10 +82,6 @@ function messages(requests: readonly ModelContextRequest[]): AgentMessage[] {
   return requests.flatMap(({ entry }) => (entry.type === "message" ? [entry.message] : []));
 }
 
-function rowBytes(row: ModelContextNavigationRow, omitCheckpoint: boolean): number {
-  return omitCheckpoint ? row.withoutCheckpointBytes : row.bytes;
-}
-
 function rebuildEntries(snapshot: NavigationSnapshot): void {
   const entries = new Map(
     [...snapshot.requests, ...snapshot.pending].map(({ entry }) => [entry.seq, entry]),
@@ -112,12 +107,12 @@ function trimRequests(snapshot: NavigationSnapshot): void {
   const candidates = snapshot.requests.filter((request) => request !== boundary);
   const removed = candidates.splice(0, Math.max(0, candidates.length - snapshot.maxEvents));
   for (const request of removed) {
-    const { entry, omitCheckpoint } = request;
+    const { entry } = request;
     const page = snapshot.pages.get(Math.floor(entry.seq / MODEL_CONTEXT_PAGE_SIZE))!;
-    const bytes = rowBytes(snapshot.rows.get(entry.seq)!, omitCheckpoint);
+    const { bytes } = snapshot.rows.get(entry.seq)!;
     (page.membership ??= new Uint8Array(MODEL_CONTEXT_PAGE_SIZE))[
       entry.seq % MODEL_CONTEXT_PAGE_SIZE
-    ] = omitCheckpoint ? 2 : 1;
+    ] = 1;
     page.bytes += bytes;
     snapshot.prefixCount += 1;
     snapshot.prefixHasUser ||= entry.type === "message" && entry.message.role === "user";
@@ -187,7 +182,7 @@ function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRo
     snapshot.requests.push(...requests);
     const pending = entry.type === "message" && isPendingBackgroundResultMessage(entry.message);
     if (pending) {
-      snapshot.pending.push({ entry, omitCheckpoint: false });
+      snapshot.pending.push({ entry });
     }
     if (requests.length || pending) {
       snapshot.rows.set(entry.seq, { ...rows[index]!, entry });
@@ -289,7 +284,7 @@ export function readModelContextNavigationPages(params: {
         const flags =
           snapshot.pages.get(pageIndex)!.membership?.[row.entry.seq % MODEL_CONTEXT_PAGE_SIZE] ?? 0;
         if (flags) {
-          const bytes = rowBytes(row, (flags & 2) !== 0);
+          const { bytes } = row;
           prefixBytes.set(pageIndex, (prefixBytes.get(pageIndex) ?? 0) + bytes);
         }
       }
