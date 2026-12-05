@@ -239,6 +239,10 @@ function logTransactionStep(
     if (!failure && params.elapsedMs < slowBusyWaitThresholdMs(params.options)) {
       return;
     }
+    const holderAtFailure =
+      failure && params.beginAdmission
+        ? readSqliteTransactionWriter(params.db, Date.now())
+        : undefined;
     const sqliteErrcode = failure ? sqliteExtendedResultCode(failure.error) : undefined;
     const sqlitePrimaryCode = failure ? sqlitePrimaryResultCode(failure.error) : undefined;
     (params.options?.logger ?? transactionLog).warn(
@@ -252,6 +256,7 @@ function logTransactionStep(
         ...(failure ? { code: sqliteErrorCode(failure.error) } : {}),
         elapsedMs: params.elapsedMs,
         ...(params.holderAtWaitStart ? { holderAtWaitStart: params.holderAtWaitStart } : {}),
+        ...(holderAtFailure ? { holderAtFailure } : {}),
         ...(failure ? { failureKind: "lock-contention" } : {}),
         isMainThread,
         pid: process.pid,

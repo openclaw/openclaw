@@ -128,7 +128,7 @@ function readerWorker(location: string, program: string, port?: MessagePort) {
   );
 }
 
-it("attributes a native BEGIN wait to a writer in another thread", async () => {
+it("distinguishes the writers observed at the start and failure of a native BEGIN", async () => {
   const location = path.join(tempDirs.make("sqlite-holder-"), "state.sqlite");
   const database = openDatabase(location);
   database.exec("CREATE TABLE proof (value); PRAGMA busy_timeout=0");
@@ -137,20 +137,35 @@ it("attributes a native BEGIN wait to a writer in another thread", async () => {
     `
     const { runSqliteImmediateTransactionSync } = await import(workerData.transaction);
     const database = openNodeSqliteDatabase(workerData.location);
-    const release = new Int32Array(new SharedArrayBuffer(4));
+    const gate = new Int32Array(new SharedArrayBuffer(4));
     Date.now = () => 1000;
     runSqliteImmediateTransactionSync(database, () => {
-      parentPort.postMessage(release.buffer);
-      Atomics.wait(release, 0, 0);
+      parentPort.postMessage(gate.buffer);
+      Atomics.wait(gate, 0, 0);
     }, { operationLabel: "localWorkspace.pruneLegacy" });
+    Date.now = () => 3000;
+    runSqliteImmediateTransactionSync(database, () => {
+      Atomics.compareExchange(gate, 0, 1, 2);
+      Atomics.notify(gate, 0);
+      Atomics.wait(gate, 0, 2);
+    }, { operationLabel: "session.metadata.append" });
     database.close();
   `,
   );
   const exit = once(worker, "exit");
   const [buffer] = await once(worker, "message");
-  const release = new Int32Array(buffer);
+  const gate = new Int32Array(buffer);
   try {
-    vi.spyOn(Date, "now").mockReturnValue(2_500);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(2_500);
+    const exec = database.exec.bind(database);
+    vi.spyOn(database, "exec").mockImplementationOnce((sql) => {
+      // Hand off the write lock after the initial observation and before the native attempt.
+      Atomics.store(gate, 0, 1);
+      Atomics.notify(gate, 0);
+      expect(Atomics.wait(gate, 0, 1, 5_000)).not.toBe("timed-out");
+      clock.mockReturnValue(4_000);
+      exec(sql);
+    });
     const logger = { warn: vi.fn() };
     expect(() =>
       runSqliteImmediateTransactionSync(database, () => {}, {
@@ -166,11 +181,16 @@ it("attributes a native BEGIN wait to a writer in another thread", async () => {
           threadId: worker.threadId,
           heldMs: 1_500,
         },
+        holderAtFailure: {
+          operation: "session.metadata.append",
+          threadId: worker.threadId,
+          heldMs: 1_000,
+        },
       }),
     );
   } finally {
-    Atomics.store(release, 0, 1);
-    Atomics.notify(release, 0);
+    Atomics.store(gate, 0, 3);
+    Atomics.notify(gate, 0);
     await exit;
   }
 });
