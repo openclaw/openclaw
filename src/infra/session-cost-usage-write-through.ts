@@ -7,9 +7,9 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
+import { engineGreatest, engineLeast } from "./database-engine/scalar.js";
 import {
   createSqliteQueryCache,
-  executeSqliteQuerySync,
   getNodeSqliteKysely,
   prepareSqliteQuerySync,
 } from "./kysely-sync.js";
@@ -90,14 +90,10 @@ function boundRow<Row extends Record<Column, number | string>, Column extends ke
   ) => RawBuilder<Value>,
   columns: readonly Column[],
 ): { [K in Column]: RawBuilder<Row[K]> } & { source_id: RawBuilder<number> } {
-  const bound = Object.fromEntries(
-    columns.map((column) => [column, parameter((params) => params.row[column])]),
-  );
-  // SAFETY: `bound` holds one RawBuilder per entry of `columns`, keyed by that column.
-  return {
-    ...(bound as { [K in Column]: RawBuilder<Row[K]> }),
-    source_id: parameter((params) => params.sourceId),
-  };
+  const entries = columns.map((column) => [column, parameter((params) => params.row[column])]);
+  // SAFETY: one RawBuilder per entry of `columns`, keyed by that column.
+  const bound = Object.fromEntries(entries) as { [K in Column]: RawBuilder<Row[K]> };
+  return { ...bound, source_id: parameter((params) => params.sourceId) };
 }
 
 const QUARTER_COLUMNS = [
@@ -135,27 +131,27 @@ const usageWriteQueries = createSqliteQueryCache((db: EngineConnection) => {
               SUM_COLUMNS.map((column) => [column, eb(stored(column), "+", added(column))]),
             );
             // A side without timed replies has no latency extremes.
-            const extreme = (column: "latency_min" | "latency_max", fn: "min" | "max") =>
+            const extreme = (column: "latency_min" | "latency_max", fold: typeof engineLeast) =>
               eb
                 .case()
                 .when(stored("latency_count"), "=", 0)
                 .then(added(column))
                 .when(added("latency_count"), "=", 0)
                 .then(stored(column))
-                .else(eb.fn<number>(fn, [stored(column), added(column)]))
+                .else(fold(db, [stored(column), added(column)]))
                 .end();
             return {
               ...sums,
-              first_offset_ms: eb.fn<number>("min", [
+              first_offset_ms: engineLeast(db, [
                 stored("first_offset_ms"),
                 added("first_offset_ms"),
               ]),
-              last_offset_ms: eb.fn<number>("max", [
+              last_offset_ms: engineGreatest(db, [
                 stored("last_offset_ms"),
                 added("last_offset_ms"),
               ]),
-              latency_min: extreme("latency_min", "min"),
-              latency_max: extreme("latency_max", "max"),
+              latency_min: extreme("latency_min", engineLeast),
+              latency_max: extreme("latency_max", engineGreatest),
             };
           }),
         ),
@@ -216,6 +212,27 @@ const usageWriteQueries = createSqliteQueryCache((db: EngineConnection) => {
           parameter((params) => params.sourceId),
         ),
     ),
+    previousUser: prepareSqliteQuerySync<
+      { sessionId: string; seq: number },
+      { event_json: string | null; event_zstd: Uint8Array | null; event_utf8_bytes: number | null }
+    >(db, (parameter) =>
+      kysely
+        .selectFrom("transcript_events")
+        .select(["event_json", "event_zstd", "event_utf8_bytes"])
+        .where(
+          "session_id",
+          "=",
+          parameter((params) => params.sessionId),
+        )
+        .where(
+          "seq",
+          "<",
+          parameter((params) => params.seq),
+        )
+        .where("message_role", "=", "user")
+        .orderBy("seq", "desc")
+        .limit(1),
+    ),
   };
 });
 
@@ -238,17 +255,7 @@ function readPreviousUserTimestamp(
   sessionId: string,
   seq: number,
 ): number | undefined {
-  const row = executeSqliteQuerySync(
-    db,
-    getNodeSqliteKysely<WriteThroughDatabase>(db)
-      .selectFrom("transcript_events")
-      .select(["event_json", "event_zstd", "event_utf8_bytes"])
-      .where("session_id", "=", sessionId)
-      .where("seq", "<", seq)
-      .where("message_role", "=", "user")
-      .orderBy("seq", "desc")
-      .limit(1),
-  ).rows[0];
+  const row = usageWriteQueries(db).previousUser({ sessionId, seq }).rows[0];
   if (!row || (row.event_json === null && row.event_zstd === null)) {
     return undefined;
   }
