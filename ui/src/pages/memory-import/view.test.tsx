@@ -163,7 +163,7 @@ describe("renderMemoryImport", () => {
     });
     const rows = renderView({ plan }).querySelectorAll(".memory-import__files li");
     expect(rows[0]?.textContent).toContain(
-      "The destination is not a regular file and cannot be replaced.",
+      "Something else with this name is already there and can't be replaced.",
     );
     expect(rows[1]?.textContent).toBe("memory_summary.mdReady");
   });
