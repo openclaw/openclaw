@@ -1169,6 +1169,7 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/agents/subagents/spawn/subagent-spawn.fork-cleanup.test.ts",
   "src/agents/subagents/spawn/subagent-spawn.in-process-gateway.test.ts",
   "src/agents/subagents/spawn/subagent-spawn.preparation-authority.test.ts",
+  "src/agents/subagents/registry/subagent-control.native-cancellation.test.ts",
   "src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts",
   "src/agents/subagents/spawn/subagent-spawn.test.ts",
   "src/agents/subagents/spawn/subagent-spawn.thread-binding.test.ts",

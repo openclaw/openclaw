@@ -474,30 +474,65 @@ function isIndependentMarkdownCompanion(file: string, cwd: string): boolean {
   return config !== undefined && config !== "test/vitest/vitest.markdown.config.ts";
 }
 
-// Agent, compaction, prompt and transport behavior tests sit 3-10 imports from these owners,
-// past the two-import walk; their full importer closure is nearly the whole suite.
-// A change here selects every importer in its own directory plus this declared behavior set.
+// Keep the deeper same-directory import walk without pulling in the whole package.
 const TRANSITIVE_IMPORTER_OWNERS =
   /^(?:src\/agents\/|src\/auto-reply\/reply\/agent-runner|packages\/agent-core\/src\/harness\/compaction\/|packages\/ai\/src\/transports\/)/u;
-// Globs name test inventories; a `.test.ts` suffix would make them literal test targets.
-const DECLARED_BEHAVIOR_TESTS = [
-  "src/**/*prompt-cache*",
-  "src/**/*compaction*",
-  "packages/**/*prompt-cache*",
-  "packages/**/*compaction*",
+
+const REPLY_COMPACTION_PROOFS = [
   "src/auto-reply/reply/agent-runner-required-maintenance.pending-input.test.ts",
-  "src/cron/session-context-accounting.gateway.integration.test.ts",
+  "src/auto-reply/reply/agent-runner-compaction-fallback.test.ts",
 ];
-// Owed results are delivered by background exec completion in src/agents, past the
-// two-import walk. A change here selects only this declared set, not its directory's importers.
-const OWED_RESULT_OWNERS = /^src\/sessions\/owed\.ts$/u;
-const OWED_RESULT_BEHAVIOR_TESTS = [
-  "src/agents/bash-process-durable.test.ts",
-  "src/agents/bash-tools.exec-notify.store-failure.test.ts",
-  "src/agents/bash-tools.exec-runtime.test.ts",
-  "src/agents/bash-tools.exec.egress-lifecycle.test.ts",
-  "src/agents/bash-tools.notify-on-exit-ack.test.ts",
-  "src/agents/bash-tools.test.ts",
+
+// Cross-boundary proofs the bounded import walk can miss. Exact test paths opt
+// in even when a proof is normally PR-exempt.
+const BEHAVIOR_DEPENDENCIES = [
+  {
+    // The embedded proof observes the rendered Anthropic and Completions requests.
+    owners: [
+      /^src\/agents\/embedded-agent-runner\/(?:run\/(?:attempt-prompt-(?:phase|preflight|submit)|request-boundary-compaction)|prompt-cache[^/.]*|session-prompt-state)\.ts$/u,
+      /^packages\/ai\/src\/(?:openai-completions-messages|transports\/(?:anthropic|openai-completions)-[^/.]+)\.ts$/u,
+    ],
+    tests: ["src/agents/embedded-agent-runner.prompt-cache.test.ts"],
+  },
+  {
+    // Request-time compaction affects both reply fallback and persisted usage.
+    owners: [
+      /^src\/agents\/(?:compaction|embedded-agent-runner\/run\/request-boundary-compaction|sessions\/agent-session-compaction)\.ts$/u,
+      /^packages\/agent-core\/src\/harness\/compaction\/[^/.]+\.ts$/u,
+    ],
+    tests: [
+      ...REPLY_COMPACTION_PROOFS,
+      "src/cron/session-context-accounting.gateway.integration.test.ts",
+    ],
+  },
+  {
+    // Reply maintenance orchestration can change without changing context accounting.
+    owners: [
+      /^src\/agents\/agent-hooks\/compaction-safeguard\.ts$/u,
+      /^src\/auto-reply\/reply\/agent-runner-(?:memory(?:-runtime)?|run)\.ts$/u,
+    ],
+    tests: REPLY_COMPACTION_PROOFS,
+  },
+  {
+    // Registration and control determine which descendant a native Stop can reach.
+    owners: [
+      /^src\/gateway\/(?:agent-turn\/agent-run-subagent|server-methods\/agent-subagent-registration|server-plugin-subagent-runtime)\.ts$/u,
+      /^src\/agents\/subagents\/registry\/(?:subagent-control(?:-[^/.]+)?|subagent-registry(?:-state|-memory)?)\.ts$/u,
+    ],
+    tests: ["src/agents/subagents/registry/subagent-control.native-cancellation.test.ts"],
+  },
+  {
+    // Background exec delivers owed results across the sessions/agents boundary.
+    owners: [/^src\/sessions\/owed\.ts$/u],
+    tests: [
+      "src/agents/bash-process-durable.test.ts",
+      "src/agents/bash-tools.exec-notify.store-failure.test.ts",
+      "src/agents/bash-tools.exec-runtime.test.ts",
+      "src/agents/bash-tools.exec.egress-lifecycle.test.ts",
+      "src/agents/bash-tools.notify-on-exit-ack.test.ts",
+      "src/agents/bash-tools.test.ts",
+    ],
+  },
 ];
 
 /** Resolve owner areas and transitive consumers once, before projecting platform jobs. */
@@ -564,21 +599,16 @@ export function resolveChangedNodeTestTargets(
     targets: policyTargets,
   });
   recordSelection({ rule: "fixed-smoke", input: "PR", targets: smoke });
-  // A test-only edit runs itself; only owner source selects the declared behavior set.
-  const sourcePaths = paths.filter((file) => !isTestFileTarget(file));
-  const behaviorOwners = sourcePaths.filter((file) => TRANSITIVE_IMPORTER_OWNERS.test(file));
-  const owedOwners = sourcePaths.filter((file) => OWED_RESULT_OWNERS.test(file));
-  const declaredBehavior = aggressive
-    ? [
-        ...(behaviorOwners.length > 0 ? DECLARED_BEHAVIOR_TESTS : []),
-        ...(owedOwners.length > 0 ? OWED_RESULT_BEHAVIOR_TESTS : []),
-      ]
-    : [];
-  recordSelection({
-    rule: "declared-behavior",
-    input: [...behaviorOwners, ...owedOwners].join(", "),
-    targets: declaredBehavior,
-  });
+  const declaredBehavior: string[] = [];
+  if (aggressive) {
+    for (const { owners, tests } of BEHAVIOR_DEPENDENCIES) {
+      const inputs = paths.filter((file) => owners.some((owner) => owner.test(file)));
+      if (inputs.length > 0) {
+        declaredBehavior.push(...tests);
+        recordSelection({ rule: "declared-behavior", input: inputs.join(", "), targets: tests });
+      }
+    }
+  }
   const owners = [
     ...new Set([
       ...targetPlan.targets,
@@ -636,12 +666,6 @@ export function resolveChangedNodeTestTargets(
     return target.includes("*") ? allFiles().filter((file) => path.matchesGlob(file, target)) : [];
   };
   const expanded = new Map(owners.map((target) => [target, expandTarget(target)]));
-  // The declared behavior set is an explicit owner opt-in, including PR-exempt files.
-  for (const target of declaredBehavior) {
-    for (const file of expanded.get(target) ?? []) {
-      optInTargets.add(file);
-    }
-  }
   const files = [...expanded.values()].flat();
   const selected = [...new Set([...files, ...smoke])]
     .filter(

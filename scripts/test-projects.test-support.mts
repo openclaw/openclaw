@@ -4910,8 +4910,8 @@ function resolveBoundedChangedTestTargetPlan(
           : 1;
       affectedTests = walkAffectedTestsFromImportGraph([changedPath], graph, depth);
       if (options.aggressive?.transitiveOwners?.test(changedPath)) {
-        // Every transitive importer in the owner's own directory; a package root reaches its
-        // whole package, so it relies on the declared behavior set instead.
+        // Every transitive importer in the owner's own directory, unless that
+        // directory is the entire package.
         const directory = path.posix.dirname(changedPath);
         const packageRoot = /^(?:src|packages|extensions)\/[^/]+(?:\/src)?$/u.test(directory);
         if (!packageRoot) {

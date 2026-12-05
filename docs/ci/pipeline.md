@@ -68,7 +68,11 @@ preflight-only evidence remains an explicit existing exception to full-campaign
 validation; this tier does not change publication authority.
 Fork repositories keep their existing full tooling coverage because they do not
 use the shared changed-test planner. Fork-origin PRs targeting this repository
-use the standard PR selection and retain changed-owner coverage.
+use the standard PR selection and retain changed-owner coverage. The PR planner
+adds cross-boundary proofs for specific owners, such as prompt-cache requests,
+compaction and reply maintenance, and native subagent registration and Stop.
+Ordinary affected tests and prompt snapshots still run. This selection does not
+change hourly main or release coverage.
 
 Main push plans already omitted named tooling shards; they now also omit the
 maintainer leaves previously retained by fast configs, even for tooling-owner
