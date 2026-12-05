@@ -1,4 +1,4 @@
-import { wrapExternalContent } from "../security/external-content.js";
+import { foldIssuedExternalContent, wrapExternalContent } from "../security/external-content.js";
 import {
   DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
   toolResultFitsBudget,
@@ -24,7 +24,9 @@ export function renderToolSearchControlText(
   if (!networkContent) {
     return { text, overBudget: false };
   }
-  const wrapped = wrapExternalContent(text, { source: "api" });
+  // web_fetch and web_search wrap their own fields; fold the envelopes this
+  // process issued so this single wrap does not turn them into [[MARKER_SANITIZED]] text.
+  const wrapped = wrapExternalContent(foldIssuedExternalContent(text, 200_000), { source: "api" });
   const budget = options.budget ?? {
     maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
     maxContextChars: Infinity,
