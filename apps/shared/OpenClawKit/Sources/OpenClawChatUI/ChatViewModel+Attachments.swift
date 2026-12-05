@@ -527,7 +527,8 @@ extension OpenClawChatViewModel {
         guard self.ownsAttachmentSession(expectedSession), !self.isAttachmentPreparationRemoved(preparation) else {
             return
         }
-        let available = attachments.reduce(limits.maxBytes) { max(0, $0 - $1.data.count) }
+        let videoBudget = limits.maxVideoUploadBytes ?? limits.maxBytes
+        let available = attachments.reduce(videoBudget) { max(0, $0 - $1.data.count) }
         do {
             let copy = try await ChatPickedVideo.compressedCopy(of: url, maxBytes: available)
             defer {
@@ -548,7 +549,7 @@ extension OpenClawChatViewModel {
             let size = ByteCountFormatter()
             size.countStyle = .file
             size.allowsNonnumericFormatting = false
-            let format = if available < limits.maxBytes {
+            let format = if available < videoBudget {
                 String(localized: """
                 This video is %1$@ and only %2$@ is left in this message. \
                 Remove other attachments and select it again, or choose a smaller video.

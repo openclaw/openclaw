@@ -1167,6 +1167,10 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         return ids
     }
 
+    func hasInputReceipt(for runID: String) -> Bool {
+        self.inputReceipts?.contains { $0.runId == runID && ($0.state == "pending" || $0.state == "consumed") } == true
+    }
+
     public struct InputConsumption: Codable, Sendable {
         public let runId: String
         public let consumedByEventId: String
