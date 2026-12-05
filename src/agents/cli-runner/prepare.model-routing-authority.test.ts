@@ -25,7 +25,12 @@ import {
 } from "../context-cache.js";
 import { resetContextWindowCacheForTest } from "../context.test-support.js";
 import { prepareOperatorModelPolicy } from "../operator-model-policy.js";
-import { resolveCliChildEnv } from "./execution-env.js";
+import { executePreparedCliRun } from "./execute.js";
+import {
+  createManagedRun,
+  createSuccessfulProcessExit,
+  supervisorSpawnMock,
+} from "./execute.test-support.js";
 import { mockCliMcpPreparation } from "./prepare-mcp.test-support.js";
 import { prepareCliRunContext } from "./prepare.js";
 import {
@@ -125,9 +130,14 @@ describe("CLI model-routing receipt authority", () => {
       ],
     });
     await withEnvAsync({ ANTHROPIC_API_KEY: "synthetic-host-key" }, async () => {
+      // Names only: the child environment the supervisor receives for each trigger.
       const childEnvNames = async (trigger: "cron" | "user") => {
-        const prepared = await fixture.prepare({ trigger });
-        return Object.keys(resolveCliChildEnv(prepared.preparedBackend).env).toSorted();
+        supervisorSpawnMock.mockClear();
+        supervisorSpawnMock.mockResolvedValueOnce(
+          createManagedRun({ ...createSuccessfulProcessExit(), stdout: "ok" }),
+        );
+        await executePreparedCliRun(await fixture.prepare({ trigger }));
+        return Object.keys(supervisorSpawnMock.mock.calls[0]?.[0].env ?? {}).toSorted();
       };
       const chat = await childEnvNames("user");
       expect(chat).toContain("ANTHROPIC_API_KEY");
