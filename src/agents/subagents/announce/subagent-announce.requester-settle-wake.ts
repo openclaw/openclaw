@@ -277,21 +277,33 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   // continues it; earlier partitions wake the requester as ordinary settle turns.
   const followup =
     pauseNotice || pendingMembers.length > 0 ? undefined : getFollowupForCohort(settledBatch);
-  const getRequesterRun = () =>
-    followup
-      ? undefined
-      : (getLatestLiveSubagentRunByChildSessionKey(
-          requesterSessionKey,
-          (entry) => entry.pauseReason === "sessions_yield",
-          requesterAgentId,
-        ) ??
-        getLatestLiveSubagentRunByChildSessionKey(
-          requesterSessionKey,
-          undefined,
-          requesterAgentId,
-        ));
-  const requesterRun = getRequesterRun();
+  const readRequesterRun = (
+    continuationRunId?: string,
+    matchesContinuation?: (entry: SubagentRunRecord, continuationRunId: string) => boolean,
+  ) => {
+    if (followup) {
+      return undefined;
+    }
+    const latest = getLatestLiveSubagentRunByChildSessionKey(
+      requesterSessionKey,
+      undefined,
+      requesterAgentId,
+    );
+    if (continuationRunId && latest && matchesContinuation?.(latest, continuationRunId)) {
+      return latest;
+    }
+    return (
+      getLatestLiveSubagentRunByChildSessionKey(
+        requesterSessionKey,
+        (entry) => entry.pauseReason === "sessions_yield",
+        requesterAgentId,
+      ) ?? latest
+    );
+  };
+  const requesterRun = readRequesterRun();
   const isRequesterRunCurrent = captureRequesterRunOwner(requesterRun);
+  let activeContinuationRunId: string | undefined;
+  const getRequesterRun = () => readRequesterRun(activeContinuationRunId, isRequesterRunCurrent);
   const isBatchDeliveryClosed = () =>
     isRequesterSettleDeliveryClosed({
       requesterRun,
@@ -398,6 +410,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     const knownNondelivery = state.status === "pending" && state.nextAttemptAt !== undefined;
     const { batchKey } = identity;
     const directIdempotencyKey = identity.runId;
+    activeContinuationRunId = directIdempotencyKey;
     const sourceReceiptAdmission = createRequesterSettleReceiptAdmission({
       requester,
       readCurrent: requesterCurrent.readCurrent,

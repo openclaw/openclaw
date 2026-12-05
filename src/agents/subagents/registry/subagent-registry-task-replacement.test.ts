@@ -934,3 +934,97 @@ it.each([
     }
   },
 );
+
+it("reuses a settled terminal-error replacement run id on retry while still rejecting active or non-error collisions", async () => {
+  const childSessionKey = "agent:main:subagent:retry-collision";
+  const otherSessionKey = "agent:main:subagent:retry-collision-other";
+  const sessionId = "retry-collision-session";
+  const pausedRunId = "paused-parent-run";
+  const settleRunId = `announce:requester-settle:main:${childSessionKey}:child-1:yield-1`;
+  await writeSession(childSessionKey, sessionId);
+  await writeSession(otherSessionKey, "retry-collision-other-session");
+
+  await register(pausedRunId, childSessionKey, sessionId, { task: "parent task" });
+  const pausedEndedAt = Date.now();
+  await updateRun(pausedRunId, (draft) => {
+    draft.pauseReason = "sessions_yield";
+    draft.execution = { ...draft.execution, status: "terminal", endedAt: pausedEndedAt };
+  });
+
+  // Seed a settled terminal-error row at the deterministic settle run id (same child session).
+  await register(settleRunId, childSessionKey, sessionId, { task: "failed attempt" });
+  await updateRun(settleRunId, (draft) => {
+    draft.execution = {
+      ...draft.execution,
+      status: "terminal",
+      endedAt: pausedEndedAt + 20,
+      outcome: {
+        status: "error",
+        error: "subagent source lifecycle changed before completion delivery",
+      },
+    };
+    draft.endedReason = "subagent-error";
+    draft.cleanupHandled = true;
+  });
+  const failedGeneration = subagentRuns.get(settleRunId)?.generation ?? 0;
+
+  // Retry adopting the paused run with the same deterministic settle run id succeeds cleanly.
+  await expect(
+    replaceRun(pausedRunId, settleRunId, {
+      allowEndedSource: true,
+      preserveRequesterSettleWake: true,
+      task: "retry wake",
+    }),
+  ).resolves.toBe(true);
+
+  const replaced = subagentRuns.get(settleRunId);
+  expect(subagentRuns.has(pausedRunId)).toBe(false);
+  expect(replaced).toMatchObject({
+    runId: settleRunId,
+    taskRunId: pausedRunId,
+    task: "retry wake",
+    execution: { status: "running" },
+    cleanupHandled: false,
+  });
+  expect(replaced?.generation).toBeGreaterThan(failedGeneration);
+
+  // Active (running) collision must still be rejected.
+  const secondPausedId = "paused-parent-run-2";
+  await register(secondPausedId, childSessionKey, sessionId, { task: "second parent" });
+  await updateRun(secondPausedId, (draft) => {
+    draft.pauseReason = "sessions_yield";
+    draft.execution = { ...draft.execution, status: "terminal", endedAt: pausedEndedAt + 30 };
+  });
+  await expect(replaceRun(secondPausedId, settleRunId, { allowEndedSource: true })).rejects.toThrow(
+    "Replacement subagent id already exists",
+  );
+
+  // Settled successes, unsettled failures, and failures from another child stay ineligible.
+  const collisions = [
+    ["collision-terminal-ok", { status: "ok" }, true],
+    ["collision-unsettled-error", { status: "error", error: "transient" }, false],
+    [
+      "collision-foreign-error",
+      { status: "error", error: "other" },
+      true,
+      otherSessionKey,
+      "retry-collision-other-session",
+    ],
+  ] as const;
+  for (const [id, outcome, cleaned, key = childSessionKey, sid = sessionId] of collisions) {
+    await register(id, key, sid, { task: id });
+    await updateRun(id, (draft) => {
+      draft.execution = {
+        ...draft.execution,
+        status: "terminal",
+        endedAt: pausedEndedAt + 40,
+        outcome,
+      };
+      draft.endedReason = outcome.status === "error" ? "subagent-error" : undefined;
+      draft.cleanupHandled = cleaned;
+    });
+    await expect(replaceRun(secondPausedId, id, { allowEndedSource: true })).rejects.toThrow(
+      "Replacement subagent id already exists",
+    );
+  }
+});
