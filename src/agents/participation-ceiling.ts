@@ -14,6 +14,7 @@ import {
   buildPluginToolGroups,
   expandPolicyWithPluginGroups,
 } from "./tool-policy.js";
+import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 
 /** Host-stamped input authority. Never accept this field from message text or RPC parameters. */
 export type ParticipationCeiling = {
@@ -22,6 +23,8 @@ export type ParticipationCeiling = {
   readonly sessionKey: string;
   /** Tool policy patterns captured at admission; omission uses participant defaults. */
   readonly tools?: readonly string[];
+  /** Independent personal edits; never a grant to manage the inviter’s jobs or start new work. */
+  readonly personalAutomationEdits?: true;
   /** Independent retained/current restrictions; every list must permit a tool. */
   readonly toolConstraints?: readonly (readonly string[])[];
   /** Effective permission captured at admission; missing stored values retain guarded authority. */
@@ -62,9 +65,11 @@ export function resolveParticipationTools(policy?: {
 
 /** Durable independent lists preserve intersecting globs across queueing and restart. */
 export function participationToolConstraints(ceiling: ParticipationCeiling): string[][] {
-  return [ceiling.tools ?? DEFAULT_PARTICIPATION_TOOLS, ...(ceiling.toolConstraints ?? [])].map(
-    (allow) => allow.slice(),
-  );
+  const tools = ceiling.tools ?? DEFAULT_PARTICIPATION_TOOLS;
+  return [
+    ceiling.personalAutomationEdits ? [...tools, AUTOMATIONS_TOOL_NAME] : tools,
+    ...(ceiling.toolConstraints ?? []),
+  ].map((allow) => allow.slice());
 }
 
 /** Apply ordinary policy syntax while retaining an empty list as deny-all. */
@@ -144,6 +149,13 @@ export function intersectParticipationCeilings(
   ];
   return {
     ...retained,
+    ...((retained.personalAutomationEdits || current.personalAutomationEdits) && {
+      personalAutomationEdits:
+        participationAllowsTool(retained, AUTOMATIONS_TOOL_NAME) &&
+        participationAllowsTool(current, AUTOMATIONS_TOOL_NAME)
+          ? (true as const)
+          : undefined,
+    }),
     source: intersectSessionParticipationSources(retained.source, current.source),
     permission: intersectSessionPermissionModes(
       participationPermission(retained),

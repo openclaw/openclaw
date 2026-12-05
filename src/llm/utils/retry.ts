@@ -12,6 +12,7 @@ import {
   extractFailoverHttpStatus,
   shouldRetryFailoverSignal,
 } from "../../agents/failover/retry-evidence.js";
+import { extractFailoverSignalDetails } from "../../agents/failover/signal-details.js";
 import { isSessionTranscriptTurnMismatchErrorMessage } from "../../agents/sessions/transcript-turn-error.js";
 import { isLocalStorageOutcomeError } from "../../infra/sqlite-error-diagnostics.js";
 import {
@@ -79,6 +80,7 @@ export function isRetryableAssistantError(message: AssistantHistoryMessage): boo
     provider: message.provider,
     code: message.errorCode,
     errorType: message.errorType,
+    details: extractFailoverSignalDetails(message.errorBody),
     ...(status === undefined ? {} : { status }),
   };
   const classification = classifyFailoverSignal(signal);

@@ -424,7 +424,6 @@ export default definePluginEntry({
               to: normalizeOptionalString(rawParams.to),
               message: normalizeOptionalString(rawParams.message),
               dtmfSequence: normalizeOptionalString(rawParams.dtmfSequence),
-              sessionKey: normalizeOptionalString(rawParams.sessionKey),
               agentId,
               requesterSessionKey,
               brief: rawParams.brief,
