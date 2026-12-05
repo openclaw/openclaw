@@ -706,6 +706,8 @@ per-member migration marker prevents later starts or admissions from restoring a
 cleared assignment. Removing and inviting a member again assigns the new invite's
 role. Role changes immediately disconnect the person's connections, including
 tunnels, and revoke their active runs, queued input, child runs, and resumed runs.
+Approving a profile's first membership does the same when the newly enforced role
+reduces its access, even if the saved role name is unchanged.
 An individual request already admitted may finish. Automations and other fresh
 starts recheck their saved source before running. Owner-device authority is unchanged.
 
