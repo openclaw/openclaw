@@ -105,6 +105,8 @@ test("registered sandbox read tools recall the requesting human's independent se
       "agent:main:main",
       "agent:main:discord:group:hub-group",
       "agent:main:slack:channel:hub-channel",
+      // A group row whose stored chat type was never stamped is still a group by its key.
+      "agent:main:telegram:group:hub-unstamped",
     ] as const;
     const cronRun = "agent:main:cron:nightly:run:hub-run";
     for (const [key, creator, chatType] of [
@@ -113,6 +115,7 @@ test("registered sandbox read tools recall the requesting human's independent se
       [hubs[0], human.id, "direct"],
       [hubs[1], human.id, "group"],
       [hubs[2], human.id, "channel"],
+      [hubs[3], human.id, undefined],
       [cronRun, human.id, "direct"],
     ] as const) {
       const sessionId = expectDefined(key.split(":").at(-1), "fixture session id");
@@ -122,7 +125,7 @@ test("registered sandbox read tools recall the requesting human's independent se
           sessionId,
           updatedAt: Date.now(),
           visibility: "shared",
-          chatType,
+          ...(chatType ? { chatType } : {}),
           createdActor: { type: "human", source: "profile", id: creator },
         },
       );

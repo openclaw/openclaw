@@ -23,6 +23,7 @@ import {
   parseAgentSessionKey,
   resolveAgentIdFromSessionKey,
 } from "../routing/session-key.js";
+import { deriveSessionChatTypeFromKey } from "../sessions/session-chat-type-shared.js";
 
 type GatewayCaller = typeof defaultCallGateway;
 
@@ -167,14 +168,16 @@ export function createSessionVisibilityDecisionChecker(params: SessionVisibility
   return {
     check: (row) => {
       const decision = checkRow(row);
+      // A row without a stored chat type falls back to the key's shape.
+      const chatType = row.chatType ?? deriveSessionChatTypeFromKey(row.key);
       // Creator reads admit a session the requester created, except multi-sender hubs: the agent
       // main row, `global` under session.scope=global, and group or channel chats.
       if (
         decision.allowed ||
         !creator ||
         !row.requesterCreated ||
-        row.chatType === "group" ||
-        row.chatType === "channel" ||
+        chatType === "group" ||
+        chatType === "channel" ||
         isMainGitContributorScope({
           agentId: parseAgentSessionKey(row.key)?.agentId ?? "",
           config: creator.config,
