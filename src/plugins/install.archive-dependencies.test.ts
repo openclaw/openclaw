@@ -3,6 +3,8 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { installPluginFromPath } from "./install.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { packToArchive } from "./test-helpers/archive-fixtures.js";
@@ -77,17 +79,13 @@ async function nativeArchiveFixture(dependencySpec = "file:./dependency") {
 
 // Files only: an empty extensions directory is not an installed plugin.
 const leftovers = async (dir: string) => {
-  const entries = await fs
-    .readdir(dir, { recursive: true, withFileTypes: true })
-    .catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") {
-        return [];
-      }
-      throw error;
-    });
-  return entries
-    .filter((entry) => !entry.isDirectory())
-    .map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)));
+  const entries = await listDirectoryTreeStrict(dir).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return [];
+    }
+    throw error;
+  });
+  return entries.filter((entry) => !entry.dirent.isDirectory()).map((entry) => entry.relativePath);
 };
 
 it("prepares no archive dependencies when the operator declines the plugin", async () => {

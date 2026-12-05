@@ -5,6 +5,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolvePluginInstallPreflight } from "../cli/plugins-install-preflight.js";
+import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import {
   createOpenClawTestState,
@@ -155,17 +157,15 @@ describe("git install target ownership", () => {
   }
   // Files only: an empty per-source parent directory is not an installed plugin.
   const leftovers = async (dir: string) => {
-    const entries = await fs
-      .readdir(dir, { recursive: true, withFileTypes: true })
-      .catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") {
-          return [];
-        }
-        throw error;
-      });
+    const entries = await listDirectoryTreeStrict(dir).catch((error: unknown) => {
+      if (hasErrnoCode(error, "ENOENT")) {
+        return [];
+      }
+      throw error;
+    });
     return entries
-      .filter((entry) => !entry.isDirectory())
-      .map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)));
+      .filter((entry) => !entry.dirent.isDirectory())
+      .map((entry) => entry.relativePath);
   };
 
   it("leaves files outside the stage untouched when the operator declines the plugin", async () => {
