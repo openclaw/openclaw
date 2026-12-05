@@ -15,7 +15,6 @@ import {
   loadSessionUsageTimeSeries,
   type UsageCacheStatus,
 } from "../../infra/session-cost-usage.js";
-import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isIncognitoSessionKey, normalizeAgentId } from "../../routing/session-key.js";
 import { readSessionRowChangeRevision } from "../../sessions/session-row-changes.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
@@ -91,8 +90,6 @@ import {
 import { assertValidParams } from "./validation.js";
 
 export type { SessionUsageEntry, SessionsUsageAggregates, SessionsUsageResult };
-
-const usageLog = createSubsystemLogger("gateway/usage");
 
 export const usageHandlers: GatewayRequestHandlers = {
   "usage.status": async ({ respond, context, client }) => {
@@ -250,11 +247,9 @@ export const usageHandlers: GatewayRequestHandlers = {
           const loadedAccessRevision = readGatewayAccessRevision();
           const loadedSessionRevision = readSessionRowChangeRevision();
           // An unfiltered overview sums its population in SQL and reads only the page's rows.
-          const sqlRead = !sqlOverview
-            ? undefined
-            : hasIncognitoUsageSessions(effectiveAgentId)
-              ? "private sessions"
-              : await budget.read(
+          const summedAgents =
+            sqlOverview && !hasIncognitoUsageSessions(effectiveAgentId)
+              ? await budget.read(
                   () =>
                     loadUsageOverviewSqlAgents({
                       config,
@@ -266,16 +261,9 @@ export const usageHandlers: GatewayRequestHandlers = {
                       grouping: groupingMode,
                       page: sqlOverview,
                     }),
-                  () => "time budget",
-                );
-          if (sqlRead !== undefined) {
-            usageLog.debug(
-              typeof sqlRead === "string"
-                ? `usage overview reads per-session rows (${sqlRead})`
-                : "usage overview summed in SQL",
-            );
-          }
-          const summedAgents = typeof sqlRead === "string" ? undefined : sqlRead;
+                  () => undefined,
+                )
+              : undefined;
           const summed =
             summedAgents && summarizeUsageOverviewSql({ agents: summedAgents, config });
           const visibleEntries = await budget.read(

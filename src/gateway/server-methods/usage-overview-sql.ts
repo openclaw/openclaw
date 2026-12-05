@@ -49,7 +49,7 @@ export type UsageOverviewSqlSummary = {
 
 /**
  * Every requested agent's overview summed in SQL, with the newest sessions for the page,
- * or why one agent's sessions need per-session rows (`agent: refusal`).
+ * or `undefined` when one agent's sessions need per-session rows.
  */
 export async function loadUsageOverviewSqlAgents(params: {
   config: OpenClawConfig;
@@ -60,7 +60,7 @@ export async function loadUsageOverviewSqlAgents(params: {
   dayBucket?: UsageDailyBucket;
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
-}): Promise<AgentOverview[] | string> {
+}): Promise<AgentOverview[] | undefined> {
   return readWithSessionStoreTopology(async () => {
     const agentIds = params.agentId
       ? [normalizeAgentId(params.agentId)]
@@ -76,7 +76,7 @@ export async function loadUsageOverviewSqlAgents(params: {
     const agents: AgentOverview[] = [];
     for (const { agentId, result } of loaded) {
       if ("refusal" in result) {
-        return `${agentId}: ${result.refusal}`;
+        return undefined;
       }
       agents.push({ ...result, agentId });
     }
