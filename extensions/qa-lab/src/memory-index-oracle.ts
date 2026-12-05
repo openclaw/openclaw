@@ -1,7 +1,8 @@
+import { consumeRootOptionToken } from "openclaw/plugin-sdk/cli-argv";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 /** Inspect the published index through the read-only status manager, never status --index. */
-export function assertQaMemoryIndexStatus(payload: unknown, selectedAgent?: string): void {
+function assertQaMemoryIndexStatus(payload: unknown, selectedAgent?: string): void {
   if (!Array.isArray(payload) || payload.length === 0) {
     throw new Error("Memory indexing reported success without an agent index status");
   }
@@ -56,19 +57,41 @@ export async function verifyQaMemoryIndexCommand(
   args: readonly string[],
   readStatus: (args: string[]) => Promise<unknown>,
 ): Promise<void> {
+  if (!args.includes("memory")) {
+    return;
+  }
+  const command: string[] = [];
+  const statusArgs = ["memory", "status", "--json"];
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i];
+    if (token === undefined || token === "--") {
+      break;
+    }
+    const count = consumeRootOptionToken(args, i);
+    if (count > 0) {
+      statusArgs.push(...args.slice(i, i + count));
+      i += count - 1;
+    } else {
+      command.push(token);
+    }
+  }
   if (
-    args[0] !== "memory" ||
-    (args[1] !== "index" && !(args[1] === "status" && args.includes("--index"))) ||
-    args.includes("--help") ||
-    args.includes("-h")
+    command[0] !== "memory" ||
+    (command[1] !== "index" && !(command[1] === "status" && command.includes("--index"))) ||
+    command.includes("--help") ||
+    command.includes("-h")
   ) {
     return;
   }
-  const agentOption = args.findIndex((arg) => arg === "--agent" || arg.startsWith("--agent="));
-  const option = args[agentOption];
+  const agentOption = command.findLastIndex(
+    (arg) => arg === "--agent" || arg.startsWith("--agent="),
+  );
+  const option = command[agentOption];
   const agentId = (
-    option === "--agent" ? args[agentOption + 1] : option?.slice("--agent=".length)
+    option === "--agent" ? command[agentOption + 1] : option?.slice("--agent=".length)
   )?.trim();
-  const statusArgs = ["memory", "status", "--json", ...(agentId ? ["--agent", agentId] : [])];
+  if (agentId) {
+    statusArgs.push("--agent", agentId);
+  }
   assertQaMemoryIndexStatus(await readStatus(statusArgs), agentId);
 }
