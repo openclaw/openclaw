@@ -186,11 +186,8 @@ function matchesFor(content: BlockText, pattern: RegExp): NodeMatches[] {
           node,
           matches: [],
           clip:
-            node instanceof Text
-              ? (node.parentElement?.closest(".code-block-viewport") ?? null)
-              : node.dataset.display === "true"
-                ? node
-                : null,
+            node.parentElement?.closest(".code-block-viewport, .markdown-table__viewport") ??
+            (node instanceof HTMLElement && node.dataset.display === "true" ? node : null),
         };
         matched.set(node, entry);
       }
