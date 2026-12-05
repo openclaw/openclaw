@@ -85,7 +85,7 @@ export async function stageAndEnqueueOutboundDelivery(
   options?: {
     getStablePreparation?: () => Promise<StableDeliveryPreparation>;
     claimForLiveDelivery?: boolean;
-    ingress?: IngressReplyHandoff;
+    ingress?: IngressReplyHandoff & { pages: NonNullable<QueuedDelivery["commandPages"]> };
   },
 ): Promise<{ id: string; created: boolean; producerClaimId?: string } | null> {
   const { channel, to } = params;

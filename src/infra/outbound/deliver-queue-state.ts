@@ -1,8 +1,14 @@
+import type {
+  CommandPageDelivery,
+  CommandReplyPages,
+} from "../../channels/message/command-reply-pages.types.js";
 // Persists queue state around the irreversible platform-send boundary.
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { DeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
+import { executeDeliveryQueueOperation } from "../delivery-queue-worker-store.js";
 import {
   findPlatformMessageRejectedError,
+  isAmbiguousDeliveryTransportError,
   isProvenDeliveryNotSentError,
   resolveDeliveryNotSentRetryability,
 } from "../delivery-recovery.shared.js";
@@ -52,11 +58,42 @@ export function createQueuedDeliveryOwner(
     queueId: string;
     stateDir?: string;
     expectedPlatformSendAttemptId?: string | null;
+    commandPages?: CommandReplyPages;
     signal?: AbortSignal;
   },
   context?: DeliveryQueueStateContext,
 ) {
   let custody: "held" | "released" = "held";
+  let pagesLeft = params.commandPages?.remaining.length;
+  let pageError: unknown;
+  const pageDelivery = (pages: CommandReplyPages): CommandPageDelivery => {
+    let accepted = pages.accepted;
+    return {
+      ...pages,
+      rejected(error) {
+        pageError = error;
+      },
+      async accept(messageId, fallbackRemaining) {
+        if (!owner.claimId) {
+          throw new Error("Missing command page delivery claim");
+        }
+        await executeDeliveryQueueOperation(context, owner.stateDir, {
+          type: "deliveryQueue.mutateOutbound",
+          input: {
+            kind: "page-accepted",
+            id: owner.queueId,
+            expectedPlatformSendAttemptId: owner.claimId,
+            messageId,
+            accepted,
+            fallbackRemaining,
+          },
+        });
+        accepted++;
+        pagesLeft = (pagesLeft ?? 0) - 1 + (fallbackRemaining ?? 0);
+        pageError = undefined;
+      },
+    };
+  };
   const owner = {
     queueId: params.queueId,
     stateDir: context?.stateDir ?? params.stateDir,
@@ -64,6 +101,14 @@ export function createQueuedDeliveryOwner(
     // Lease cancellation fences unsent work; a concrete receipt retires this
     // local gate while canonical settlement continues to check the exact claim.
     signal: params.signal,
+    commandPageDelivery: params.commandPages ? pageDelivery(params.commandPages) : undefined,
+    observeReceipt() {
+      // A confirmed part can settle after lease loss. Do not disarm the gate
+      // for initiating a later physical page while the producer still has one.
+      if (!pagesLeft) {
+        owner.signal = undefined;
+      }
+    },
     get custody() {
       return custody;
     },
@@ -102,6 +147,9 @@ export function createQueuedDeliveryOwner(
       return release;
     },
     async ack(options?: Parameters<typeof ackDelivery>[2]): Promise<void> {
+      if (pagesLeft) {
+        throw new Error("Cannot acknowledge an undelivered command reply page");
+      }
       owner.signal?.throwIfAborted();
       await ackDelivery(
         owner.queueId,
@@ -132,6 +180,13 @@ export function createQueuedDeliveryOwner(
     ): Promise<void> {
       owner.signal?.throwIfAborted();
       // Internal transitions retain captured state; caller-supplied recorders keep their public arguments.
+      if (pageError && record === failDeliveryAfterPlatformSend) {
+        if (isProvenDeliveryNotSentError(pageError)) {
+          record = failDeliveryBeforePlatformSend;
+        } else if (isAmbiguousDeliveryTransportError(pageError)) {
+          ambiguousTransportError = true;
+        }
+      }
       const recordInState = [
         failDelivery,
         failDeliveryAfterPlatformSend,
@@ -311,6 +366,10 @@ export async function persistQueuedPostSendState(
   context?: DeliveryQueueStateContext,
 ): Promise<QueuedPostSendState> {
   const { owner } = params;
+  // The page checkpoint owns the receipt. A whole-batch unknown marker would strand its suffix.
+  if (owner.commandPageDelivery) {
+    return "marked";
+  }
   owner.signal?.throwIfAborted();
   try {
     await markDeliveryPlatformOutcomeUnknown(owner.queueId, owner.stateDir, owner.claimId, context);

@@ -528,6 +528,7 @@ async function drainQueuedEntry(
       queueId: entry.id,
       stateDir: opts.stateDir,
       expectedPlatformSendAttemptId: recoveryPlatformAttemptId(entry),
+      commandPages: entry.commandPages,
     },
     stateContext,
   );
@@ -756,7 +757,9 @@ async function drainQueuedEntry(
         if (!deliveredResults.includes(deliveryResult)) {
           deliveredResults.push(deliveryResult);
         }
-        postSendState ??= await persistPostSendState();
+        if (!owner.commandPageDelivery) {
+          postSendState ??= await persistPostSendState();
+        }
       },
       onPlatformSendDispatch: async () => {
         await deliveryParams.onPlatformSendDispatch?.();

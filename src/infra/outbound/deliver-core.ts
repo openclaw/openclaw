@@ -60,6 +60,7 @@ function normalizePlatformIds(values: Array<string | undefined>): string[] {
 
 export async function deliverOutboundPayloadsCore(
   params: DeliverOutboundPayloadsCoreParams,
+  commandPageDelivery?: import("../../channels/message/command-reply-pages.types.js").CommandPageDelivery,
 ): Promise<OutboundDeliveryResult[]> {
   const { cfg, channel, to } = params;
   const preparedBatch = params.preparedBatch;
@@ -216,6 +217,7 @@ export async function deliverOutboundPayloadsCore(
   const createHandler = (mediaSources: readonly string[]) =>
     createChannelHandler({
       ...resolveChannelHandlerParams(params, reply, mediaSources),
+      commandPageDelivery,
       cfg,
       channel,
       to,

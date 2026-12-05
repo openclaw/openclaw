@@ -8,6 +8,7 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { outboundDeliveryNotifications } from "../delivery-queue-cache.js";
+import { createInitialDeliveryProducerClaim } from "../delivery-queue-sqlite-claim.kernel.js";
 import { captureDeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
 import {
   getDeliveryQueueEntryStatus,
@@ -26,6 +27,7 @@ import {
   enqueueDelivery,
   enqueueDeliveryOnce,
   enqueuePreparedDeliveryOnce,
+  markDeliveryPlatformSendDispatched,
 } from "./delivery-queue-storage.js";
 import type { StableDeliveryPreparation } from "./delivery-queue-storage.types.js";
 import { holdEnqueueReply } from "./delivery-queue-worker-reply.test-support.js";
@@ -133,7 +135,12 @@ describe("outbound enqueue worker", () => {
       accountId,
       to: "123",
       retryAmbiguousFinalText: true,
-      preparedBatch: createUnmodifiedPreparedOutboundBatch([{ text: "Model set." }]),
+      preparedBatch: createUnmodifiedPreparedOutboundBatch([{ text: "First. Second. Third." }]),
+      commandPages: {
+        remaining: ["First.", "Second.", "Third."].map((plainText) => ({ plainText })),
+        accepted: 0,
+      },
+      ...createInitialDeliveryProducerClaim(),
       enqueuedAt: 1,
       retryCount: 0,
       attemptCount: 0,
@@ -180,7 +187,47 @@ describe("outbound enqueue worker", () => {
     const stored = readQueuedEntry(stateDir, entry.id);
     expect(JSON.stringify(stored)).not.toContain(current.claim.token);
     expect(stored.preparedBatch).toMatchObject({
-      entries: [{ payload: { text: "Model set." } }],
+      entries: [{ payload: { text: "First. Second. Third." } }],
+    });
+
+    await markDeliveryPlatformSendDispatched(
+      entry.id,
+      stateDir,
+      undefined,
+      entry.producerClaimId,
+      context,
+    );
+    const checkpoint = (claimId: string) =>
+      executeDeliveryQueueOperation(context, stateDir, {
+        type: "deliveryQueue.mutateOutbound",
+        input: {
+          kind: "page-accepted",
+          id: entry.id,
+          expectedPlatformSendAttemptId: claimId,
+          accepted: 0,
+          messageId: "42",
+        },
+      });
+    await expect(checkpoint("replaced-owner")).rejects.toThrow("claim was lost");
+    await checkpoint(entry.producerClaimId);
+    await closeOpenClawStateDatabaseAsync();
+    const reopened = readQueuedEntry(stateDir, entry.id);
+    expect(reopened).toMatchObject({
+      recoveryState: "producer_claimed",
+      attemptCount: 0,
+      commandPages: {
+        accepted: 1,
+        lastMessageId: "42",
+        remaining: [{ plainText: "Second." }, { plainText: "Third." }],
+      },
+      preparedBatch: { entries: [{ payload: { text: "Second.\nThird." } }] },
+      renderedBatchPlan: { items: [{ text: "Second.\nThird." }] },
+    });
+    expect(JSON.stringify(reopened)).not.toContain("First.");
+    await markDeliveryPlatformSendDispatched(entry.id, stateDir, undefined, entry.producerClaimId);
+    expect(readQueuedEntry(stateDir, entry.id)).toMatchObject({
+      recoveryState: "send_attempt_started",
+      attemptCount: 1,
     });
   });
 

@@ -60,6 +60,7 @@ export type TelegramPreparedSendPart = {
   result: Message;
   acceptedParams: Record<string, unknown>;
   plainText: string;
+  fallbackRemaining?: number;
 };
 
 type TextFallback = { index: number; count: number };
@@ -181,11 +182,16 @@ export function createTelegramPreparedSender(config: {
     tracking: Tracking;
     /** Durable text drains definite rejected fallback parts; direct replies stop that page. */
     drainFallback?: boolean;
+    stopOnRejectedPage?: (error: unknown) => void;
   }) => {
     const start = parts.length;
     let firstRejectedError: unknown;
     let firstSilentSkipError: unknown;
     const reject = (error: unknown) => {
+      if (params.stopOnRejectedPage) {
+        params.stopOnRejectedPage(error);
+        fail(error, start, params.tracking.partialDeliveryResult?.());
+      }
       if (isTelegramEmptyContentError(error)) {
         firstSilentSkipError ??= error;
         params.tracking.onSilentSkip?.(error);
@@ -290,7 +296,13 @@ export function createTelegramPreparedSender(config: {
             break;
           }
           if (next.value.result) {
-            const part = { ...next.value.result, plainText: next.value.page.plainText };
+            const part = {
+              ...next.value.result,
+              plainText: next.value.page.plainText,
+              ...(next.value.fallbackRemaining
+                ? { fallbackRemaining: next.value.fallbackRemaining }
+                : {}),
+            };
             await accept(part, params.observe, {
               partialDeliveryResult: params.tracking.partialDeliveryResult,
               start,

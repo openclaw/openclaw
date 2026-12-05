@@ -488,9 +488,11 @@ async function runOutboundDeliveryWithQueue(
           command.abortSignal,
         )
       : undefined;
-  const text = preparedPayloads[0]?.text;
+  const payload = preparedPayloads[0];
+  const pages =
+    source && payload && command ? command.preparePages(payload, params.formatting) : undefined;
   const ingress =
-    source && text && command?.isSinglePage(text, params.formatting) ? source : undefined;
+    source && pages?.remaining.length ? { ...source, pages: { ...pages, accepted: 0 } } : undefined;
   const queued =
     params.skipQueue || (preparedPayloads.length === 0 && !shouldPersistSuppressedIntent)
       ? null
@@ -529,6 +531,7 @@ async function runOutboundDeliveryWithQueue(
           queueId,
           stateDir: params.deliveryQueueStateDir,
           expectedPlatformSendAttemptId: queued?.producerClaimId,
+          commandPages: ingress?.pages,
         },
         params.deliveryQueueStateContext,
       )

@@ -30,10 +30,14 @@ import { resolveTelegramDmHistoryLimit } from "./dm-history.js";
 import type { TelegramTransport } from "./fetch.js";
 import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
 import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./outbound-adapter.js";
+import { resolveTelegramPromptContextSource } from "./prompt-context-projection.js";
 import { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
 import { resolveTelegramRichMessages } from "./rich-messages-config.js";
 import { resolveSpooledUpdatePersistenceRetryDelayMs } from "./telegram-ingress-spool.js";
-import { planTelegramTextDeliveryPages } from "./telegram-text-delivery.js";
+import {
+  freezeTelegramCommandPages,
+  planTelegramOutboundTextPages,
+} from "./telegram-text-delivery.js";
 
 function abortedProcessingResult(
   signal: AbortSignal,
@@ -343,19 +347,18 @@ export const createTelegramMessageProcessor = (
           singleReplyIngress: singleInput
             ? {
                 signal: singleInput,
-                isSinglePage: (text, formatting) =>
-                  planTelegramTextDeliveryPages({
-                    text,
-                    maxChars: formatting?.textLimit ?? turnSettings.textLimit,
-                    tableMode: formatting?.tableMode,
-                    chunkMode: formatting?.chunkMode,
-                    textMode: formatting?.parseMode === "HTML" ? "html" : undefined,
-                    richMessages: resolveTelegramRichMessages({
+                preparePages: (payload, formatting) => ({
+                  remaining: freezeTelegramCommandPages(
+                    planTelegramOutboundTextPages(payload.text ?? "", {
                       cfg: turnCfg,
                       accountId: account.accountId,
                       accountConfig: turnTelegramCfg,
+                      formatting,
                     }),
-                  }).length === 1,
+                  ),
+                  transcriptMessageId:
+                    resolveTelegramPromptContextSource(payload)?.transcriptMessageId,
+                }),
               }
             : undefined,
           onAdopted: async () => {

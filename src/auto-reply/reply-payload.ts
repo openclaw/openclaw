@@ -5,6 +5,7 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { FailoverReason } from "../agents/failover/signal.js";
+import type { CommandReplyPages } from "../channels/message/command-reply-pages.types.js";
 import type { ProgressContinuationCapability } from "../channels/progress-continuation.js";
 import type { ReplyToMode } from "../config/types.base.js";
 import type { AgentAssistantSourceReceipt } from "../infra/agent-events.types.js";
@@ -247,7 +248,10 @@ export type SessionWriterDeliveryAuthority = {
 
 export type SingleReplyIngress = {
   signal: AbortSignal;
-  isSinglePage: (text: string, formatting?: OutboundDeliveryFormattingOptions) => boolean;
+  preparePages: (
+    payload: ReplyPayload,
+    formatting?: OutboundDeliveryFormattingOptions,
+  ) => Pick<CommandReplyPages, "remaining" | "transcriptMessageId">;
 };
 
 export type ReplyPayloadMetadata = {

@@ -1,4 +1,7 @@
-import type { MessageReceipt } from "openclaw/plugin-sdk/channel-outbound";
+import type {
+  ChannelMessageSendTextContext,
+  MessageReceipt,
+} from "openclaw/plugin-sdk/channel-outbound";
 import type {
   MarkdownTableMode,
   OpenClawConfig,
@@ -12,6 +15,7 @@ import type { createTelegramPromptContextProjectionCursor } from "./prompt-conte
 import type { TelegramApiOverride } from "./send-context.js";
 
 export type TelegramSendOpts = {
+  commandPageDelivery?: ChannelMessageSendTextContext["commandPageDelivery"];
   cfg: OpenClawConfig;
   token?: string;
   accountId?: string;

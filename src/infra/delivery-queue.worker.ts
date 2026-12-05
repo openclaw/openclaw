@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createRenderedMessageBatchPlan } from "../channels/message/rendered-batch.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import type {
@@ -86,6 +87,13 @@ type OutboundDeliveryMutation = {
     }
   | { kind: "start" | "dispatch"; route?: { replyToId?: string | null } }
   | { kind: "unknown" }
+  | {
+      kind: "page-accepted";
+      expectedPlatformSendAttemptId: string;
+      accepted: number;
+      messageId: string;
+      fallbackRemaining?: number;
+    }
 );
 
 function claimPreparation(
@@ -156,22 +164,76 @@ function mutateOutbound(database: OpenClawStateDatabase, input: OutboundDelivery
   const update = (entry: QueuedDelivery): QueuedDelivery => {
     const now = Date.now();
     switch (input.kind) {
+      case "page-accepted": {
+        const pages = entry.commandPages;
+        const head = entry.preparedBatch.entries[0];
+        if (
+          !pages?.remaining.length ||
+          pages.accepted !== input.accepted ||
+          head?.status !== "accepted" ||
+          entry.platformSendAttemptId !== claimId
+        ) {
+          throw new Error("Command page no longer owns the pending reply");
+        }
+        const fallback = input.fallbackRemaining
+          ? pages.remaining[0]?.fallback?.slice(1)
+          : undefined;
+        if ((fallback?.length ?? 0) !== (input.fallbackRemaining ?? 0)) {
+          throw new Error("Command page fallback differs from prepared custody");
+        }
+        const remaining = [...(fallback ?? []), ...pages.remaining.slice(1)];
+        // Replace the executable payload itself, not just a new-reader cursor.
+        // An older binary has no copy of the checkpointed prefix to replay.
+        const payload = {
+          ...head.payload,
+          channelData: undefined,
+          text: remaining.map((page) => page.plainText).join("\n"),
+        };
+        return {
+          ...entry,
+          commandPages: {
+            ...pages,
+            remaining,
+            accepted: pages.accepted + 1,
+            lastMessageId: input.messageId,
+          },
+          preparedBatch: {
+            ...entry.preparedBatch,
+            entries: remaining.length ? [{ ...head, payload }] : [],
+          },
+          renderedBatchPlan: createRenderedMessageBatchPlan(remaining.length ? [payload] : []),
+          // The current producer owns the tail, but has not dispatched its head.
+          recoveryState: "producer_claimed",
+          producerClaimId: input.expectedPlatformSendAttemptId,
+          platformSendAttemptId: undefined,
+          platformSendStartedAt: undefined,
+          attemptCount: 0,
+          retryCount: 0,
+          ambiguousTransportError: undefined,
+          lastError: undefined,
+          lastAttemptAt: undefined,
+        };
+      }
       case "fail":
       case "fail-before-send":
-      case "fail-after-send":
+      case "fail-after-send": {
+        // Receipts for earlier pages do not make an undispatched remainder ambiguous.
+        const beforeSend =
+          input.kind === "fail-before-send" ||
+          (entry.commandPages && entry.recoveryState === "producer_claimed");
         return {
           ...entry,
           retryCount: entry.retryCount + 1,
           lastAttemptAt: now,
           lastError: input.error,
-          ambiguousTransportError: input.ambiguousTransportError,
+          ambiguousTransportError: beforeSend ? undefined : input.ambiguousTransportError,
           maxRetries:
             entry.retryAmbiguousFinalText === true && input.ambiguousTransportError === true
               ? FINAL_TEXT_RECOVERY_MAX_ATTEMPTS
               : entry.maxRetries,
           availableAt: undefined,
           producerClaimId: undefined,
-          ...(input.kind === "fail-before-send"
+          ...(beforeSend
             ? {
                 platformSendAttemptId: undefined,
                 platformSendStartedAt: undefined,
@@ -187,6 +249,7 @@ function mutateOutbound(database: OpenClawStateDatabase, input: OutboundDelivery
                     entry.recoveryState === "producer_claimed" ? undefined : entry.recoveryState,
                 }),
         };
+      }
       case "start":
       case "dispatch":
         return {

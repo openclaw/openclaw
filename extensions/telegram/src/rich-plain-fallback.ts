@@ -51,7 +51,7 @@ export function isTelegramEmptyContentError(err: unknown): boolean {
   return EMPTY_TEXT_RE.test(message) || RICH_CONTENT_REQUIRED_RE.test(message);
 }
 
-export function splitTelegramPlainTextChunks(text: string, limit: number): string[] {
+export function splitTelegramPlainTextChunks(text: string, limit = 4000): string[] {
   if (!text) {
     return [];
   }
@@ -77,8 +77,7 @@ export async function withTelegramPlainFallback<T>(params: {
       throw err;
     }
     params.warn(`telegram ${params.context} degrade=plain-fallback:${trigger}: ${message}`);
-    const limit = params.limit ?? 4000;
-    const chunks = splitTelegramPlainTextChunks(params.plainText, limit);
+    const chunks = splitTelegramPlainTextChunks(params.plainText, params.limit);
     return await params.sendPlain(
       {
         plainText: params.plainText,

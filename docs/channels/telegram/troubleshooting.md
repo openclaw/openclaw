@@ -71,11 +71,18 @@ Symptom-first checks for a Telegram bot that is not behaving.
     the model or repeat completed tools. A delivery notice appears only if the
     resend also fails or is interrupted.
 
+    For a direct text command whose response spans several messages, the Gateway
+    saves the ordered pages when it retires the command input. Each confirmed
+    page is removed from the saved reply before the next page is sent. After a
+    restart, delivery resumes with the remaining pages instead of rerunning the
+    command or resending a page whose acknowledgment was saved.
+
     Telegram does not provide an idempotency key or chat-history lookup for
     these sends. If the original reply arrived but its acknowledgment was lost,
-    the retry can produce a duplicate. This tradeoff applies only to final text
-    without known accepted chunks. Media, interactive payloads, and
-    tool-initiated message actions are not blindly replayed.
+    the retry can produce a duplicate of the unconfirmed text. This includes a
+    crash after Telegram accepted a page but before its receipt was saved. Other
+    multipart finals with known accepted content are not replayed as a whole.
+    Media, interactive payloads, and tool-initiated actions are not blindly replayed.
 
     Gateway logs include available transport error codes and system calls.
     A generic `Network request ... failed` message alone does not show whether

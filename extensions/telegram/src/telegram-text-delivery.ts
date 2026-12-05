@@ -1,24 +1,36 @@
 import type { MessageEntity } from "grammy/types";
-import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
-import { chunkByParagraph, type ChunkMode } from "openclaw/plugin-sdk/reply-chunking";
+import type { OutboundDeliveryFormattingOptions } from "openclaw/plugin-sdk/channel-outbound";
+import type {
+  MarkdownTableMode,
+  OpenClawConfig,
+  TelegramAccountConfig,
+} from "openclaw/plugin-sdk/config-contracts";
+import {
+  chunkByParagraph,
+  resolveChunkMode,
+  type ChunkMode,
+} from "openclaw/plugin-sdk/reply-chunking";
 import {
   escapeTelegramHtml,
   markdownToTelegramChunks,
   markdownToTelegramHtml,
+  renderTelegramHtmlText,
   splitTelegramHtmlChunks,
   telegramHtmlToPlainTextFallback,
 } from "./format.js";
-import type { TelegramRichBlocksDegradationReason } from "./rich-block-model.js";
+import type { InputRichBlock, TelegramRichBlocksDegradationReason } from "./rich-block-model.js";
 import {
   buildTelegramRichMarkdownPlan,
   splitTelegramRichMessageTextChunks,
   type TelegramInputRichMessage,
 } from "./rich-message.js";
+import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import {
   splitTelegramPlainTextChunks,
   withTelegramPlainFallback,
   warnTelegramRichBlocksDegradations,
 } from "./rich-plain-fallback.js";
+import { resolveTelegramTextChunkLimit } from "./text-chunk-limit.js";
 
 export type TelegramTextDeliveryPage = {
   plainText: string;
@@ -30,6 +42,7 @@ export type TelegramTextDeliveryPage = {
   literalOnly?: true;
   richMessage?: TelegramInputRichMessage;
   degradationReasons?: readonly TelegramRichBlocksDegradationReason[];
+  fallback?: readonly TelegramTextDeliveryPage[];
 };
 
 type TelegramTextPlanParams = {
@@ -51,6 +64,92 @@ function plainPage(text: string): TelegramTextDeliveryPage {
     sourceText: text,
     sourceTextMode: "markdown",
   };
+}
+
+/** Use the same account and renderer for ordinary sends and queued command pages. */
+export function planTelegramOutboundTextPages(
+  text: string,
+  params: {
+    cfg: OpenClawConfig;
+    accountId: string;
+    accountConfig: TelegramAccountConfig;
+    formatting?: OutboundDeliveryFormattingOptions;
+    linkPreview?: boolean;
+    warn?: (message: string) => void;
+  },
+): TelegramTextDeliveryPage[] {
+  const { cfg, accountId, formatting } = params;
+  const html = formatting?.parseMode === "HTML";
+  const rich = { cfg, accountId, accountConfig: params.accountConfig, htmlTextMode: html };
+  const tableMode = formatting?.tableMode ?? resolveTelegramTableMode(rich);
+  return planTelegramTextDeliveryPages({
+    text: html ? renderTelegramHtmlText(text, { textMode: "html", tableMode }) : text,
+    maxChars: Math.min(
+      formatting?.textLimit ?? Infinity,
+      resolveTelegramTextChunkLimit({ cfg, accountId, formatting }),
+    ),
+    tableMode,
+    chunkMode: formatting?.chunkMode ?? resolveChunkMode(cfg, "telegram", accountId),
+    richMessages: resolveTelegramRichMessages(rich),
+    skipEntityDetection: (params.linkPreview ?? params.accountConfig.linkPreview) === false,
+    ...(html ? { textMode: "html" as const } : {}),
+    warn: params.warn,
+  });
+}
+
+function isCommandTextBlock(block: InputRichBlock): boolean {
+  switch (block.type) {
+    case "blockquote":
+    case "details":
+      return block.blocks.every(isCommandTextBlock);
+    case "list":
+      return block.items.every(
+        (item) => !item.has_checkbox && item.blocks.every(isCommandTextBlock),
+      );
+    case "paragraph":
+    case "heading":
+    case "pre":
+    case "table":
+    case "footer":
+    case "pullquote":
+    case "mathematical_expression":
+    case "divider":
+    case "anchor":
+      return true;
+    default:
+      return false; // Media, locations and future transport effects retain ordinary settlement.
+  }
+}
+
+/** Keep only ordinary native text, with no full draft source left in a suffix.
+ * Precompute any real formatted-to-plain expansion before queue custody. */
+export function freezeTelegramCommandPages(
+  pages: readonly TelegramTextDeliveryPage[],
+): TelegramTextDeliveryPage[] {
+  if (
+    pages.some(
+      (page) =>
+        !page.plainText.trim() ||
+        (page.richMessage && !page.richMessage.blocks.every(isCommandTextBlock)),
+    )
+  ) {
+    return [];
+  }
+  return pages.map(({ fullSourceText: _draftSource, ...page }) => {
+    if (page.richMessage) {
+      const chunks = splitTelegramPlainTextChunks(page.plainText);
+      if (chunks.length > 1) {
+        return {
+          ...page,
+          fallback: chunks.map((text) => ({
+            ...plainPage(text),
+            ...(page.literalOnly ? { literalOnly: true as const } : {}),
+          })),
+        };
+      }
+    }
+    return page;
+  });
 }
 
 function htmlPage(
@@ -181,11 +280,22 @@ type TelegramTextPageSender<TPlain, THtml, TRich> = {
 // fail, but must never turn that visible message into another send attempt.
 export async function* sendTelegramTextPageParts<TPlain, THtml, TRich>(
   params: TelegramTextPageSender<TPlain, THtml, TRich>,
-): AsyncGenerator<{ result: TPlain | THtml | TRich; page: TelegramTextDeliveryPage }> {
+): AsyncGenerator<{
+  result: TPlain | THtml | TRich;
+  page: TelegramTextDeliveryPage;
+  fallbackRemaining?: number;
+}> {
   const { page } = params;
   const html = params.html ?? Boolean(page.htmlText);
   if (!page.richMessage && !html) {
-    yield { result: await params.sender.sendPlain(page.plainText), page };
+    yield {
+      result: page.literalOnly
+        ? await params.sender.sendPlain(page.plainText, undefined, undefined, [
+            { type: "pre", offset: 0, length: page.plainText.length },
+          ])
+        : await params.sender.sendPlain(page.plainText),
+      page,
+    };
     return;
   }
   if (page.richMessage) {
@@ -209,7 +319,9 @@ export async function* sendTelegramTextPageParts<TPlain, THtml, TRich>(
         : await params.sender.sendHtml(page.htmlText ?? page.sourceText),
     }),
     sendPlain: async (plan, label) => ({
-      chunks: page.richMessage ? plan.chunks : [plan.plainText],
+      chunks:
+        page.fallback?.map((part) => part.plainText) ??
+        (page.richMessage ? plan.chunks : [plan.plainText]),
       label,
     }),
   });
@@ -225,6 +337,7 @@ export async function* sendTelegramTextPageParts<TPlain, THtml, TRich>(
         delivery.label,
         page.literalOnly ? [{ type: "pre", offset: 0, length: text.length }] : undefined,
       ),
+      ...(page.fallback && index === 0 ? { fallbackRemaining: page.fallback.length - 1 } : {}),
       page: {
         plainText: text,
         sourceText: page.literalOnly

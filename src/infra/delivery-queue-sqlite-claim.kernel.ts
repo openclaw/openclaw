@@ -218,6 +218,11 @@ function platformSendTransition(operation: "promote" | "dispatch") {
         }
         return {
           ...entry,
+          // A checkpoint resets the reservation for the new head. Only a producer
+          // continuing in place lacks the ordinary recovery attempt reservation.
+          ...(operation === "dispatch" && entry.commandPages && entry.attemptCount === 0
+            ? { attemptCount: 1 }
+            : {}),
           // Exact reconciliation can skip pre-send promotion, so publish attempt identity
           // atomically; later batch dispatches retain stronger unknown-after-send evidence.
           availableAt:

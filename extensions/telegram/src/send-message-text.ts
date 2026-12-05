@@ -1,11 +1,9 @@
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import type { MarkdownTableMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import type { ResolvedTelegramAccount } from "./accounts.js";
-import { renderTelegramHtmlText } from "./format.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import type { TelegramOutboundPromptContextMessage as TelegramMessageLike } from "./outbound-message-context.js";
@@ -21,8 +19,10 @@ import type { TelegramSendOpts, TelegramSendResult } from "./send-message-types.
 import type { reportTelegramProviderDelivery } from "./send-outbound.js";
 import type { TelegramPreparedSender } from "./send-prepared.js";
 import { recordSentMessage } from "./sent-message-cache.js";
-import { planTelegramTextDeliveryPages } from "./telegram-text-delivery.js";
-import { resolveTelegramTextChunkLimit } from "./text-chunk-limit.js";
+import {
+  planTelegramOutboundTextPages,
+  type TelegramTextDeliveryPage,
+} from "./telegram-text-delivery.js";
 
 export type TelegramDeliveryReporter = (
   params: Omit<
@@ -58,7 +58,6 @@ export function createTelegramTextSender(config: {
   sender: TelegramPreparedSender;
   textMode: "markdown" | "html";
   tableMode: MarkdownTableMode;
-  useRichMessages: boolean;
 }) {
   const {
     cfg,
@@ -76,7 +75,6 @@ export function createTelegramTextSender(config: {
     sender,
     textMode,
     tableMode,
-    useRichMessages,
   } = config;
 
   const linkPreview = opts.linkPreview ?? account.config.linkPreview;
@@ -92,6 +90,7 @@ export function createTelegramTextSender(config: {
       messageId: number;
       acceptedParams?: TelegramThreadScopedParams | TelegramRichMessageContextParams;
       plainText: string;
+      fallbackRemaining?: number;
       reportChatId: string | number;
       hasInlineKeyboard: boolean;
     };
@@ -162,6 +161,11 @@ export function createTelegramTextSender(config: {
 
     const record = async (params: Omit<PendingChunk, "reportChatId">) => {
       const { messageId } = params;
+      // Commit the receipt and remove its page before any auxiliary cache write,
+      // callback, or subsequent recipient-visible Bot API request.
+      if (opts.commandPageDelivery) {
+        await opts.commandPageDelivery.accept(String(messageId), params.fallbackRemaining);
+      }
       if (sender.parts.length === start + 1) {
         await options.beforeFirstAccepted?.();
       }
@@ -209,35 +213,37 @@ export function createTelegramTextSender(config: {
       partialDeliveryResult,
     };
     const alreadyUsed = options.replyToAlreadyUsed === true;
-    const maxChars = Math.min(
-      opts.textLimit ?? Number.POSITIVE_INFINITY,
-      resolveTelegramTextChunkLimit({
-        cfg,
-        accountId: account.accountId,
-        ...(textMode === "html" ? { formatting: { parseMode: "HTML" } } : {}),
-      }),
-    );
-    const pages = planTelegramTextDeliveryPages({
-      text:
-        textMode === "html" ? renderTelegramHtmlText(rawText, { textMode, tableMode }) : rawText,
-      maxChars,
-      tableMode,
-      chunkMode: opts.chunkMode ?? resolveChunkMode(cfg, "telegram", account.accountId),
-      richMessages: useRichMessages,
-      skipEntityDetection: linkPreview === false,
-      ...(textMode === "html" ? { textMode: "html" as const } : {}),
-      warn: (message) => sendLogger.warn(message),
-    });
+    // SAFETY: Only Telegram's frozen native plan can arrive through this queue
+    // owner; the transport never reads this from user-supplied channelData.
+    const pages = opts.commandPageDelivery
+      ? (opts.commandPageDelivery.remaining as readonly TelegramTextDeliveryPage[])
+      : planTelegramOutboundTextPages(rawText, {
+          cfg,
+          accountId: account.accountId,
+          accountConfig: account.config,
+          formatting: {
+            tableMode,
+            textLimit: opts.textLimit,
+            chunkMode: opts.chunkMode,
+            parseMode: textMode === "html" ? "HTML" : undefined,
+          },
+          linkPreview,
+          warn: (message) => sendLogger.warn(message),
+        });
     try {
       await sender.sendText({
         pages,
         context,
         tracking,
-        drainFallback: true,
+        drainFallback: !opts.commandPageDelivery,
+        stopOnRejectedPage: opts.commandPageDelivery?.rejected,
         observe: record,
         preparePage: (index) => ({
           requestParams: (fallback) => {
-            const count = Math.max(pages.length, fallback?.count ?? pages.length);
+            const count = Math.max(
+              pages.length + (opts.commandPageDelivery?.accepted ?? 0),
+              fallback?.count ?? 0,
+            );
             const includeReply = !alreadyUsed && (!singleUseReplyTo || count === 1);
             const finalPart =
               index === pages.length - 1 && (!fallback || fallback.index === fallback.count - 1);

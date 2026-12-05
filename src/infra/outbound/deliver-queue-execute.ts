@@ -308,10 +308,8 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       deliveredResults.push(result);
       // A concrete receipt moves this owner to claim-fenced settlement. Recovery
       // shares this owner even when the nested execution has no local queueId.
-      if (params.deliveryQueueOwner) {
-        params.deliveryQueueOwner.signal = undefined;
-      }
-      if (queueOwner && queuedPostSendState === undefined) {
+      params.deliveryQueueOwner?.observeReceipt();
+      if (queueOwner && !queueOwner.commandPageDelivery && queuedPostSendState === undefined) {
         queuedPostSendState = await persistPostSendState(queueOwner);
       }
       await params.onDeliveryResult?.(result);
@@ -355,7 +353,10 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       await params.onDeliveryAttempt?.();
       throwIfProducerLeaseLost();
     }
-    const results = await deliverOutboundPayloadsCore(wrappedParams);
+    const results = await deliverOutboundPayloadsCore(
+      wrappedParams,
+      params.deliveryQueueOwner?.commandPageDelivery,
+    );
     // Core reconciles adapter progress objects with hook-bearing final results.
     deliveredResults = results;
     const failedOutcomes = payloadOutcomes.filter((outcome) => outcome.status === "failed");
@@ -504,9 +505,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     try {
       if (err instanceof OutboundDeliveryError && err.results.length > 0) {
         deliveredResults = err.results;
-        if (params.deliveryQueueOwner) {
-          params.deliveryQueueOwner.signal = undefined;
-        }
+        params.deliveryQueueOwner?.observeReceipt();
       }
       if (deliveredResults.length === 0) {
         throwIfProducerLeaseLost();
@@ -543,6 +542,11 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
           await runCommitHooksAfterAck();
           emitFailedTerminals(platformSendFailureStage);
         } else if (params.abortSignal?.aborted) {
+          if (queueOwner.commandPageDelivery) {
+            // The last native dispatch/checkpoint already distinguishes an
+            // unconfirmed current page from untouched pages. Preserve it on stop.
+            throw err;
+          }
           if (
             failureIsProvenNotSent &&
             deliveredResults.length === 0 &&
@@ -622,6 +626,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
               const callerOwnsRetry =
                 failureIsProvenNotSent &&
                 params.deliveryRetryOwner === "caller" &&
+                !queueOwner.commandPageDelivery &&
                 !params.deliveryCompletion;
               if (callerOwnsRetry) {
                 try {

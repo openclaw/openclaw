@@ -1,8 +1,13 @@
 import * as bindings from "openclaw/plugin-sdk/session-binding-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { prepareTelegramConversationFork } from "./conversation-fork.js";
+import type { TelegramSendOpts } from "./send-message-types.js";
 import { sendMessageTelegram } from "./send.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
+import {
+  freezeTelegramCommandPages,
+  type TelegramTextDeliveryPage,
+} from "./telegram-text-delivery.js";
 
 describe("literal recap fallback over Telegram HTTP", () => {
   const fixture = useTelegramHttpFixture();
@@ -118,6 +123,59 @@ describe("literal recap fallback over Telegram HTTP", () => {
       ],
     });
     expect(fixture.requests[1]?.fields.text).toBe("Call at A &amp; B");
+  });
+
+  it("resumes only the remaining plain fallback after a rich page was partially accepted", async () => {
+    const prefix = "x".repeat(4000),
+      tail = "TAIL";
+    const text = prefix + tail;
+    const first: TelegramTextDeliveryPage = {
+      plainText: text,
+      sourceText: text,
+      sourceTextMode: "markdown",
+      literalOnly: true,
+      richMessage: { blocks: [{ type: "pre", text }] },
+    };
+    const cfg = {
+      channels: { telegram: { ...fixture.cfg.channels.telegram, richMessages: true } },
+    };
+    fixture.rejections.push("Bad Request: RICH_MESSAGE_TEXT_INVALID");
+    type Delivery = NonNullable<TelegramSendOpts["commandPageDelivery"]>;
+    let remaining: Delivery["remaining"] = freezeTelegramCommandPages([first]);
+    const ids: string[] = [];
+    const run = () =>
+      sendMessageTelegram("123", text, {
+        cfg,
+        api: fixture.bot.api,
+        replyToMessageId: 7,
+        replyToMode: "all",
+        commandPageDelivery: {
+          remaining,
+          accepted: ids.length,
+          rejected: () => {},
+          accept: async (id, fallbackRemaining) => {
+            ids.push(id);
+            remaining = [
+              ...(fallbackRemaining ? remaining[0]!.fallback!.slice(1) : []),
+              ...remaining.slice(1),
+            ];
+            if (ids.length === 1) {
+              throw new Error("interrupted after first checkpoint");
+            }
+          },
+        },
+      });
+    await expect(run()).rejects.toThrow("interrupted after first checkpoint");
+    expect(fixture.requests.map((r) => r.method)).toEqual(["sendRichMessage", "sendMessage"]);
+    expect(remaining.map((page) => page.plainText)).toEqual([tail]);
+    await run();
+    const accepted = fixture.requests.slice(1);
+    expect(accepted.map((r) => r.fields.text)).toEqual([prefix, tail]);
+    expect(accepted.map((r) => r.fields.entities)).toEqual(
+      [prefix, tail].map((part) => [{ type: "pre", offset: 0, length: part.length }]),
+    );
+    expect(ids).toEqual(["2", "3"]);
+    expect(remaining).toEqual([]);
   });
 
   it("keeps ordinary prose fallback free of literal entities", async () => {

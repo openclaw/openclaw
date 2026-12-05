@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { OutboundSendDeps } from "../../infra/outbound/send-deps.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import type { PollInput } from "../../polls.js";
+import type { CommandPageDelivery } from "./command-reply-pages.types.js";
 
 export type MessageDurabilityPolicy = "required" | "best_effort" | "disabled";
 
@@ -163,6 +164,8 @@ export type MessageSendContext<TPayload = unknown, TSendResult = unknown> = {
 };
 
 export type ChannelMessageSendTextContext<TConfig = OpenClawConfig> = {
+  /** @internal Queue-owned physical progress for a prepared command final. */
+  commandPageDelivery?: CommandPageDelivery;
   cfg: TConfig;
   to: string;
   text: string;

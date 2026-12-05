@@ -314,6 +314,15 @@ export function createTelegramOutboundAdapter(
   ) {
     const outboundTo = normalizeTelegramOutboundTarget(params.to);
     const send = await resolveSend(params.deps);
+    const command = params.commandPageDelivery;
+    const cursor = command?.transcriptMessageId
+      ? createTelegramPromptContextProjectionCursor({
+          transcriptMessageId: command.transcriptMessageId,
+        })
+      : undefined;
+    if (cursor && command) {
+      cursor.nextPartIndex = command.accepted;
+    }
     return {
       outboundTo,
       send,
@@ -329,6 +338,8 @@ export function createTelegramOutboundAdapter(
         accountId: params.accountId ?? undefined,
         silent: params.silent,
         signal: params.signal,
+        commandPageDelivery: command,
+        ...(cursor ? { promptContextProjectionPlan: { cursor, finalPart: true } } : {}),
         gatewayClientScopes: params.gatewayClientScopes,
         onDeliveryResult: params.onDeliveryResult
           ? async (result) => {

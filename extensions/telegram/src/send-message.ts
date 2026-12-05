@@ -23,7 +23,7 @@ import {
 } from "./outbound-media.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import { buildTelegramThreadReplyParams } from "./reply-parameters.js";
-import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
+import { resolveTelegramTableMode } from "./rich-messages-config.js";
 import { isTelegramEmptyContentError } from "./rich-plain-fallback.js";
 import {
   resolveAcceptedReplyToMessageId,
@@ -158,7 +158,6 @@ export async function sendMessageTelegram(
       accountConfig: account.config,
       htmlTextMode: textMode === "html",
     };
-    const useRichMessages = resolveTelegramRichMessages(richMessagesParams);
     const tableMode = opts.tableMode ?? resolveTelegramTableMode(richMessagesParams);
 
     const sender = createTelegramPreparedSender({
@@ -230,7 +229,6 @@ export async function sendMessageTelegram(
       sender,
       textMode,
       tableMode,
-      useRichMessages,
     });
 
     async function shouldSendTelegramImageAsPhoto(buffer: Buffer): Promise<boolean> {
