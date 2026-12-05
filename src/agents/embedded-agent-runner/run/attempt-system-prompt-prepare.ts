@@ -351,6 +351,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           cfg: attempt.config ?? {},
           agentId: params.setup.sessionAgentId,
           activeProjectKeys,
+          contextFiles: params.bootstrap.contextFiles,
           context: policyPreparation.assertCurrent
             ? {
                 authority: attempt.sessionKey

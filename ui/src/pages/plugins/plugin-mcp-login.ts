@@ -6,7 +6,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
-import type { ModelSetupWizardCompletion } from "../model-setup/wizard-runner.ts";
+import type { McpCardOrigin, ModelSetupWizardCompletion } from "../model-setup/wizard-runner.ts";
 import { pluginRowKey, type PluginRowMessage } from "./plugin-row-message.tsx";
 import type { PluginsPageDetail } from "./plugins-page-model.ts";
 
@@ -16,6 +16,7 @@ export function createPluginMcpLogin(
   options: {
     getDetail: () => Pick<PluginsPageDetail, "pluginId" | "inspection"> | null;
     getName: (pluginId: string) => string | undefined;
+    getChatOrigin?: () => McpCardOrigin | undefined;
     refresh: (pluginId: string) => Promise<void>;
     setMessage: (rowKey: string, message: PluginRowMessage | null) => void;
   },
@@ -112,7 +113,7 @@ export function createPluginMcpLogin(
     const selection = { pluginId: detail.pluginId, scope };
     currentSelection = selection;
     dialog.runner.prepareSignIn("oauth", options.getName(detail.pluginId) ?? serverName);
-    const completion = await dialog.runner.startMcpLogin(serverName);
+    const completion = await dialog.runner.startMcpLogin(serverName, options.getChatOrigin?.());
     if (selection === currentSelection) {
       await complete(completion);
     }

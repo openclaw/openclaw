@@ -2,6 +2,7 @@
 import { createDeferred } from "@solidjs/signals";
 import { createMemo, createSignal, isPending, Loading, onSettled, Show } from "solid-js";
 import type { ClawHubRecommendation } from "../../../../../src/shared/clawhub-recommendations.js";
+import { pathForPluginSettings } from "../../../app-route-paths.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../../app/operator-access.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { WizardLogin } from "../../../components/wizard-login-controller.tsx";
@@ -112,6 +113,10 @@ export function ChatClawHubCardBody(
           : null;
       },
       getName: () => state.presentation?.name,
+      getChatOrigin: () =>
+        props.sessionKey && props.agentId
+          ? { sessionKey: props.sessionKey, agentId: props.agentId }
+          : undefined,
       refresh: async () => {
         load(true);
       },
@@ -358,6 +363,10 @@ export function ChatClawHubCardBody(
   const installing = () =>
     Boolean(installProgress() && installProgress()?.finishedAt === undefined);
   const authState = () => mcpLogin.dialog.state();
+  const signedInPluginId = () => {
+    const result = readyStatus();
+    return result?.connection === "connected" && !result.disabled ? result.pluginId : undefined;
+  };
   const authorizing = () => authState().phase === "starting" || authState().phase === "step";
   const authFailure = () =>
     Boolean(card()?.inspection?.mcpAuth?.some((entry) => entry.state !== "authorized")) &&
@@ -436,7 +445,7 @@ export function ChatClawHubCardBody(
     return t(
       result.disabled
         ? "chat.clawhub.disabled"
-        : result.connection === "connected"
+        : signedInPluginId()
           ? "chat.clawhub.connected"
           : "pluginsPage.installed",
     );
@@ -459,6 +468,9 @@ export function ChatClawHubCardBody(
       return t("common.retry");
     }
     const result = readyStatus();
+    if (signedInPluginId()) {
+      return t("pluginsPage.detailSettings");
+    }
     return result?.installed
       ? t(
           result.connection === "sign-in" && !result.disabled
@@ -500,7 +512,13 @@ export function ChatClawHubCardBody(
       load(true);
       return;
     }
-    if (result?.installed && result.connection === "sign-in" && !result.disabled) {
+    const pluginId = signedInPluginId();
+    if (pluginId) {
+      context.navigate("plugin-settings", {
+        pathname: pathForPluginSettings(pluginId, context.basePath),
+        search: "?view=settings",
+      });
+    } else if (result?.installed && result.connection === "sign-in" && !result.disabled) {
       connect();
     } else {
       props.onOpenListing(!result?.installed && result?.canInstall === true);
@@ -619,12 +637,11 @@ export function ChatClawHubCardBody(
                           </Show>
                           <Show
                             when={
-                              readyStatus()?.connection === "connected" &&
+                              signedInPluginId() &&
                               !installing() &&
                               !authorizing() &&
                               !authFailure() &&
-                              !installProgress()?.failure &&
-                              !readyStatus()?.disabled
+                              !installProgress()?.failure
                             }
                           >
                             <Icon name="check" style={{ width: "16px", height: "16px" }} />
