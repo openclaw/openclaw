@@ -26,10 +26,11 @@ import {
 } from "./session-model-context-pages.js";
 import type { ContextEntry } from "./session-model-context-window.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
+import type { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
 
-/** Borrow the active-path owner before projecting payloads in a compacted model window. */
+/** Borrow the active-path owner before projecting payloads in a compacted or reset model window. */
 export function readCompactedModelContextNavigation(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
@@ -38,6 +39,7 @@ export function readCompactedModelContextNavigation(
     end: number,
     sequences?: number[],
   ) => Iterable<ModelContextNavigationRow>,
+  fence?: ReturnType<typeof resolveSqliteSessionTranscriptReadFence>,
 ) {
   try {
     const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
@@ -45,15 +47,21 @@ export function readCompactedModelContextNavigation(
       if (projection.hasUnindexedPrefix) {
         return undefined;
       }
-      const boundary = readLatestActiveBoundaryMetadata(projection, "context");
-      // Resets use paired retention; absent boundaries still need exact prefix byte costs.
-      if (boundary?.event_type !== "compaction") {
+      const boundary = readLatestActiveBoundaryMetadata(projection, "context", fence?.beforeRawSeq);
+      // Absent boundaries still need exact prefix byte costs; compaction keeps its unfenced scope.
+      if (
+        boundary?.event_type !== "reset" &&
+        (boundary?.event_type !== "compaction" || fence !== undefined)
+      ) {
         return undefined;
       }
       const boundaryRow = Array.from(readRows(boundary.seq - 1, boundary.seq))[0];
-      if (boundaryRow?.entry.type !== "compaction") {
+      if (boundaryRow?.entry.type !== boundary.event_type) {
         return undefined;
       }
+      // A reset keeps only its paired lines before the boundary and retires pending results,
+      // so its read starts at the kept window; older history supplies only inherited state.
+      const reset = boundary.event_type === "reset";
       const sessionId = resolved.sessionId;
       const keepId = boundaryRow.entry.firstKeptEntryId;
       const start =
@@ -89,9 +97,32 @@ export function readCompactedModelContextNavigation(
       const window = Array.from(
         iterateSqliteQuerySync(
           database.db,
-          activeRows.where("active.active_position", ">=", start),
+          activeRows
+            .where("active.active_position", ">=", start)
+            .$if(fence !== undefined, (query) =>
+              query.where("active.event_seq", "<=", fence!.beforeRawSeq),
+            ),
         ),
       );
+      if (fence) {
+        // The current path certifies the fenced prefix only while the admitted entry directly
+        // extends the row written just before it (the leaf the canonical fenced read selects)
+        // and no row written after admission sits inside the window's ancestry; a sibling
+        // append, rewrite, branch or forward-linked side entry keeps the canonical reader.
+        if (window.some((row, index) => row.active_position !== start + index)) {
+          return undefined;
+        }
+        const admitted = window.pop();
+        const parent = window.at(-1);
+        if (
+          admitted?.event_seq !== fence.beforeRawSeq ||
+          admitted.event_id !== fence.admission.entryId ||
+          parent?.event_seq !== fence.beforeRawSeq - 1 ||
+          parent.event_id !== fence.admission.effectiveParentId
+        ) {
+          return undefined;
+        }
+      }
       const dependency = /* kysely-allow-raw: fixed stored dependency navigation column. */ sql.ref(
         "facts.dependency_navigation_json",
       );
@@ -146,7 +177,8 @@ export function readCompactedModelContextNavigation(
       // Mirror canonical pending-result retention over the discarded prefix.
       const pending = new Map<string, (typeof window)[number]>();
       let thinking: (typeof window)[number] | undefined;
-      for (const row of prefix) {
+      // A reset retired every pending result, so its prefix supplies only the thinking level below.
+      for (const row of reset ? [] : prefix) {
         if (row.event_id === null || row.event_type === null) {
           return undefined;
         }
@@ -181,6 +213,46 @@ export function readCompactedModelContextNavigation(
       }
       if (window.some((row) => row.event_type === "thinking_level_change")) {
         thinking = undefined;
+      } else if (reset) {
+        // The indexed lookup below answers "no older thinking change" only when every older
+        // current-path row has its identity; a missing one (including a duplicate imported id,
+        // whose identity points at the first row) keeps the canonical reader. A fenced read also
+        // cannot reach past a row written after the admitted message; one in the omitted prefix
+        // (a forward-linked import) can hide the inherited thinking change from the canonical
+        // fenced tree. One pass over the older rows answers both.
+        const gap = executeSqliteQueryTakeFirstSync(
+          database.db,
+          activeRows
+            .where("active.active_position", "<", start)
+            .where((eb) =>
+              fence
+                ? eb.or([
+                    eb("identity.seq", "is", null),
+                    eb("active.event_seq", ">=", fence.beforeRawSeq),
+                  ])
+                : eb("identity.seq", "is", null),
+            )
+            .limit(1),
+        );
+        if (gap) {
+          return undefined;
+        }
+        thinking = executeSqliteQueryTakeFirstSync(
+          database.db,
+          selectActiveTranscriptIdentityRows(database)
+            .select([
+              "active.event_seq",
+              "active.active_position",
+              "identity.event_id",
+              "identity.event_type",
+            ])
+            .where("identity.session_id", "=", sessionId)
+            .where("identity.event_type", "=", "thinking_level_change")
+            .where("active.active_position", "<", start)
+            // Match the canonical reader's active-path order.
+            .orderBy("active.active_position", "desc")
+            .limit(1),
+        );
       }
       const carried = [...(thinking ? [thinking] : []), ...pending.values()].toSorted(
         (left, right) => left.active_position - right.active_position,
@@ -231,6 +303,11 @@ export function readCompactedModelContextNavigation(
         }
         entry.parentId = entries.at(-1)?.id ?? null;
         entries.push(entry);
+      }
+      if (reset) {
+        // A reset window depends only on its own rows and the inherited thinking row; warm
+        // refreshes reject later boundaries and placements, so receipts for those pages suffice.
+        return { rows, entries, observedSeqs: [...carried, ...window].map((row) => row.event_seq) };
       }
       // Page receipts must cover the certified prefix; one row per occupied page keeps sparse
       // imported sequences from enumerating empty pages.
