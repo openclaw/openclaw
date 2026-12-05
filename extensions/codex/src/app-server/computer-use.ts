@@ -130,6 +130,16 @@ const COMPUTER_USE_MARKETPLACE_NAME_PRIORITY = [
   "openai-curated-remote",
   "local",
 ];
+// Remote installs never appear in config/read; Codex's remote marketplace names
+// (codex-rs/core-plugins/src/remote.rs:100-107 at rust-v0.174.0).
+const REMOTE_MARKETPLACE_NAMES = [
+  "openai-curated-remote",
+  "created-by-me-remote",
+  "workspace-directory",
+  "workspace-shared-with-me",
+  "workspace-shared-with-me-private",
+  "workspace-shared-with-me-unlisted",
+];
 /** Reads Computer Use readiness without installing or mutating app-server state. */
 export async function readCodexComputerUseStatus(
   params: CodexComputerUseSetupParams = {},
@@ -208,6 +218,7 @@ export async function buildCodexComputerUseDeniedThreadConfig(
   ]);
   const marketplaces = new Set([
     ...COMPUTER_USE_MARKETPLACE_NAME_PRIORITY,
+    ...REMOTE_MARKETPLACE_NAMES,
     ...(config.marketplaceName ? [config.marketplaceName] : []),
   ]);
   // config/read adds installs from custom local marketplaces that no fixed name covers.

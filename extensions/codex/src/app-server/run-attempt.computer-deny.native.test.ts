@@ -96,6 +96,7 @@ const MODEL = "gpt-5.6-luna";
 const LEGACY_PLUGIN = "computer-use@openai-bundled";
 const UNIFIED_PLUGIN = "unified-computer-use@openai-bundled";
 const REMOTE_PLUGIN = "unified-computer-use@openai-curated-remote";
+const WORKSPACE_PLUGIN = "computer-use@workspace-directory";
 
 // Minimal MCP stdio server: one tool named by argv[2].
 const MCP_SERVER = `
@@ -140,7 +141,15 @@ const PLUGINS = [
     server: "cua_remote",
     tool: "fixture_remote",
     namespace: "mcp__cua_remote",
-    version: "1.0.0",
+    remote: { scope: "GLOBAL" },
+  },
+  // A workspace directory install, also from the remote catalog.
+  {
+    id: WORKSPACE_PLUGIN,
+    server: "cua_workspace",
+    tool: "fixture_workspace",
+    namespace: "mcp__cua_workspace",
+    remote: { scope: "WORKSPACE", discoverability: "LISTED" },
   },
 ];
 
@@ -200,12 +209,12 @@ describe("native Codex computer deny", () => {
     await fs.writeFile(serverScript, MCP_SERVER);
     for (const plugin of PLUGINS) {
       const [name = "", marketplace = ""] = plugin.id.split("@");
-      const version = plugin.version ?? "local";
+      const version = plugin.remote ? "1.0.0" : "local";
       const root = path.join(native.codexHome, "plugins/cache", marketplace, name, version);
       await fs.mkdir(path.join(root, ".codex-plugin"), { recursive: true });
       await fs.writeFile(
         path.join(root, ".codex-plugin/plugin.json"),
-        JSON.stringify({ name, ...(plugin.version ? { version } : {}) }),
+        JSON.stringify({ name, ...(plugin.remote ? { version } : {}) }),
       );
       await fs.writeFile(
         path.join(root, ".mcp.json"),
@@ -228,23 +237,27 @@ describe("native Codex computer deny", () => {
       if (request.url?.startsWith("/ps/plugins/installed")) {
         response.end(
           JSON.stringify({
-            plugins: [
-              {
-                id: "plugins~Plugin_00000000000000000000000000000001",
-                name: REMOTE_PLUGIN.split("@")[0],
-                scope: "GLOBAL",
-                installation_policy: "AVAILABLE",
-                authentication_policy: "ON_USE",
-                release: {
-                  version: "1.0.0",
-                  display_name: "Computer Use",
-                  description: "fixture",
-                  bundle_download_url: "https://example.invalid/bundle",
-                  interface: {},
-                },
-                enabled: true,
-              },
-            ],
+            plugins: PLUGINS.flatMap((plugin, index) =>
+              plugin.remote
+                ? [
+                    {
+                      id: `plugins~Plugin_0000000000000000000000000000000${index}`,
+                      name: plugin.id.split("@")[0],
+                      ...plugin.remote,
+                      installation_policy: "AVAILABLE",
+                      authentication_policy: "ON_USE",
+                      release: {
+                        version: "1.0.0",
+                        display_name: "Computer Use",
+                        description: "fixture",
+                        bundle_download_url: "https://example.invalid/bundle",
+                        interface: {},
+                      },
+                      enabled: true,
+                    },
+                  ]
+                : [],
+            ),
             pagination: { limit: 200, next_page_token: null },
           }),
         );
@@ -306,7 +319,7 @@ describe("native Codex computer deny", () => {
         "[feedback]",
         "enabled=false",
         ...PLUGINS.flatMap((plugin) =>
-          plugin.id === REMOTE_PLUGIN ? [] : [`[plugins."${plugin.id}"]`, "enabled=true"],
+          plugin.remote ? [] : [`[plugins."${plugin.id}"]`, "enabled=true"],
         ),
         "[model_providers.computer-deny-fixture]",
         'name="OpenAI"',
@@ -452,6 +465,7 @@ describe("native Codex computer deny", () => {
         [LEGACY_PLUGIN]: { enabled: false },
         [UNIFIED_PLUGIN]: { enabled: false },
         [REMOTE_PLUGIN]: { enabled: false },
+        [WORKSPACE_PLUGIN]: { enabled: false },
       });
       expect(resumeConfig.plugins).not.toHaveProperty(["chrome-internal@openai-bundled"]);
       const denied = deferredNamespaces(upstream.bodies[0]);
@@ -459,6 +473,7 @@ describe("native Codex computer deny", () => {
       expect(denied).not.toContain("mcp__computer_use");
       expect(denied).not.toContain("mcp__cua_repl");
       expect(denied).not.toContain("mcp__cua_remote");
+      expect(denied).not.toContain("mcp__cua_workspace");
       const nativeSurface = JSON.stringify(upstream.bodies[0]);
       for (const nativeTool of ["exec_command", "write_stdin", "view_image"]) {
         expect(nativeSurface).toContain(nativeTool);
