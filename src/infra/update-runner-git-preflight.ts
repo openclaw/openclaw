@@ -17,7 +17,7 @@ import { isFailedUpdateStep } from "./update-run-step.js";
 import { runStep } from "./update-runner-command.js";
 import { cleanupGitPreflight } from "./update-runner-git-cleanup.js";
 import {
-  addGitCandidateWorktree,
+  gitCandidateWorktreeArgv,
   classifyPreflightFailure,
   createGitStepFactory,
   createPreflightRoot,
@@ -410,8 +410,9 @@ export async function selectGitCandidate(
       if (isInterruptedGitStep(localMainStep)) {
         return { status: "error", reason: "preflight-no-good-commit" };
       }
-      if (localMainStep.exitCode === 0)
+      if (localMainStep.exitCode === 0) {
         localDevBranchSha = localMainStep.stdoutTail?.trim().split(" ")[0];
+      }
     }
     const readGit = async (...args: string[]) => {
       const result = await runStep(step("upstream-check", ...args));
@@ -481,7 +482,9 @@ export async function selectGitCandidate(
         return result;
       },
     );
-    if (relation.advisory) await selection?.onReplaySkipped?.(relation.advisory.message);
+    if (relation.advisory) {
+      await selection?.onReplaySkipped?.(relation.advisory.message);
+    }
     if (selection && relation.stdoutTail?.trim() === rebaseFrom) {
       // Local main is already upstream. Do not replay its incompatible tip onto a fallback.
       rebaseFrom = undefined;
@@ -573,13 +576,8 @@ export async function selectGitCandidate(
   let onlyReplayConflicts = true;
   let cleanupUncertain = false;
   try {
-    const worktreeStep = await addGitCandidateWorktree(
-      params.workStep,
-      "preflight-worktree",
-      params.gitRoot,
-      worktreeDir,
-      preflightBaseSha,
-    );
+    const argv = gitCandidateWorktreeArgv(params.gitRoot, worktreeDir, preflightBaseSha);
+    const worktreeStep = await runStep(params.workStep("preflight-worktree", argv, params.gitRoot));
     if (isFailedUpdateStep(worktreeStep)) {
       return {
         status: "error",
@@ -608,7 +606,9 @@ export async function selectGitCandidate(
       let mergeLocalHistory = false;
       if (selection && rebaseFrom) {
         replayBase = await selection.git([...noLazyFetchArgs, "merge-base", rebaseFrom, sha], true);
-        if (!replayBase) continue;
+        if (!replayBase) {
+          continue;
+        }
         mergeLocalHistory = Boolean(
           await selection.git(["rev-list", "--merges", "-1", `${sha}..${rebaseFrom}`]),
         );

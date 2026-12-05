@@ -11,9 +11,8 @@ import {
 import { hasPackageScript, readPackageVersion } from "../infra/package-json.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
-import { isFailedUpdateStep } from "../infra/update-run-step.js";
 import {
-  addGitCandidateWorktree,
+  gitCandidateWorktreeArgv,
   prepareCandidateCommandEnv,
   shouldInstallWithoutScriptsOnWindows,
 } from "../infra/update-runner-git-commands.js";
@@ -138,31 +137,6 @@ export async function prepareGit(params: {
     },
   });
   try {
-    if (!params.replayedRoot) {
-      await fs.mkdir(params.staging, { recursive: true });
-      const fetched = await fetchGitUpdateTarget({
-        root: params.checkout,
-        channel: "dev",
-        devTarget: { mode: "detached", ref: params.sha },
-        name: "fetch",
-        step,
-        workStep: step,
-        steps,
-      });
-      if (!fetched.ok) {
-        throw new Error(steps.at(-1)?.stderrTail || "Could not fetch the selected Git revision.");
-      }
-      reason = "worktree-failed";
-      const added = await addGitCandidateWorktree(
-        step,
-        "worktree",
-        params.checkout,
-        releaseRoot,
-        params.sha,
-      );
-      if (isFailedUpdateStep(added))
-        throw new Error(added.stderrTail || "Could not create the candidate Git worktree.");
-    }
     const run = async (
       name: string,
       argv: string[],
@@ -177,6 +151,23 @@ export async function prepareGit(params: {
       }
       await params.onStep?.(name, "completed");
     };
+    if (!params.replayedRoot) {
+      await fs.mkdir(params.staging, { recursive: true });
+      const fetched = await fetchGitUpdateTarget({
+        root: params.checkout,
+        channel: "dev",
+        devTarget: { mode: "detached", ref: params.sha },
+        name: "fetch",
+        step,
+        workStep: step,
+        steps,
+      });
+      if (!fetched.ok) {
+        throw new Error(steps.at(-1)?.stderrTail || "Could not fetch the selected Git revision.");
+      }
+      const argv = gitCandidateWorktreeArgv(params.checkout, releaseRoot, params.sha);
+      await run("worktree", argv, params.checkout);
+    }
     // The target's packageManager pin selects pnpm; installers leave no global pnpm on PATH.
     reason = "package-manager-unavailable";
     const manager = await resolveUpdateBuildManager(runCommand, releaseRoot, remaining(), env, {

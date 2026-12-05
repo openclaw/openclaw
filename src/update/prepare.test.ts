@@ -298,11 +298,9 @@ describe("release preparation", () => {
         const version = change === "current" ? VERSION : "1.0.0";
         const next = change === "current" ? schemas : { ...schemas, [change]: schemas[change] + 1 };
         const { sha } = await repository(false, ">=1", true, next, undefined, version);
-        writeJsonFile(path.join(pkg, "dist/build-info.json"), { commit: sha });
-
-        vi.stubEnv("GIT_COMMIT", sha);
-
         if (change === "current") {
+          writeJsonFile(path.join(pkg, "dist/build-info.json"), { commit: sha });
+          vi.stubEnv("GIT_COMMIT", sha);
           const incompatible = { ...opts, reapplyLocalOverrides: true };
           await expect(
             tryRunReleaseUpdateCommand(incompatible, await prepareUpdateCommand(incompatible)),
@@ -321,7 +319,9 @@ describe("release preparation", () => {
         const run = await getUpdateRunAsync(trial!.runId);
         expect(run?.target).toMatchObject({ kind: "git", sha });
         expect(run?.steps.some(({ step }) => step === "plugins")).toBe(false);
-        if (change !== "current") return;
+        if (change !== "current") {
+          return;
+        }
         await writeTrial({
           ...trial!,
           phase: "rolled-back",

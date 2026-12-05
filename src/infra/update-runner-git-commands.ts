@@ -31,15 +31,8 @@ export type StepFactory = (
   env?: NodeJS.ProcessEnv,
 ) => RunStepOptions;
 
-export function addGitCandidateWorktree(
-  step: StepFactory,
-  name: string,
-  root: string,
-  worktree: string,
-  sha: string,
-) {
-  const argv = gitCommandArgv(root, ["worktree", "add", "--detach", worktree, sha]);
-  return runStep(step(name, argv, root));
+export function gitCandidateWorktreeArgv(root: string, worktree: string, sha: string) {
+  return gitCommandArgv(root, ["worktree", "add", "--detach", worktree, sha]);
 }
 
 export function createGitStepFactory(root: string, step: StepFactory) {

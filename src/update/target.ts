@@ -83,12 +83,17 @@ export async function devSwitchRoute(
 ): Promise<"requires-trial" | "prefers-trial" | "in-place"> {
   const next = target.schemaVersions;
   const before = serving.schemas;
-  if (!next || !before) return "in-place";
-  // Either database can raise its reader floor. The trial's schema preflight also checks the other one.
-  if (next.state > before.state || next.agent > before.agent) return "requires-trial";
-  const order = compareSemverStrings(target.version ?? null, serving.version);
-  if (order === null || order < 0 || next.state < before.state || next.agent < before.agent)
+  if (!next || !before) {
     return "in-place";
+  }
+  // Either database can raise its reader floor. The trial's schema preflight also checks the other one.
+  if (next.state > before.state || next.agent > before.agent) {
+    return "requires-trial";
+  }
+  const order = compareSemverStrings(target.version ?? null, serving.version);
+  if (order === null || order < 0 || next.state < before.state || next.agent < before.agent) {
+    return "in-place";
+  }
   let descendant = false;
   if (serving.sha && /^[0-9a-f]{7,64}$/iu.test(serving.sha)) {
     const args = ["merge-base", serving.sha, target.sha];
@@ -232,7 +237,9 @@ export async function resolveTarget(params: {
       if (result.code === 0) {
         return result.stdout.trim();
       }
-      if (allowMissing && result.code === 1) return "";
+      if (allowMissing && result.code === 1) {
+        return "";
+      }
     }
     throw new Error(`git ${args[0]} failed: ${result.stderr.slice(-8192)}`);
   };
@@ -300,7 +307,9 @@ export async function resolveTarget(params: {
       (params.channel === "dev"
         ? null
         : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel));
-    if (!ref) throw new Error("No Git release is available for this channel.");
+    if (!ref) {
+      throw new Error("No Git release is available for this channel.");
+    }
     revision = { sha: await git(["rev-parse", "--verify", `${ref}^{commit}`]) };
   }
   const manifest = await readGitTargetSchemaVersions({
