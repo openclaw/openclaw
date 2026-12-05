@@ -85,7 +85,7 @@ import { projectWorkerPlacementAgentRuntime } from "./worker-environments/placem
  * Returns the owning agent id if the session key belongs to an agent that is no
  * longer present in config (deleted). Returns null for non-agent legacy/global
  * keys, confirmed ACP runtime session keys, or when the owning agent still
- * exists (#65524).
+ * exists.
  */
 export function resolveDeletedAgentIdFromSessionKey(
   cfg: OpenClawConfig,

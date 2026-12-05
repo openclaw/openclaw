@@ -144,6 +144,26 @@ function buildFailureAlert(
 
 type CronSaveResult = { saved: false } | { saved: true; jobId: string };
 
+/** Accept only the displayed definition, signed in as the named recipient. */
+export async function acceptCronHandoff(state: CronState, job: CronJob, receiver: string) {
+  if (
+    !job.pendingOwnerProfileId ||
+    (job.pendingOwnerProfileId !== receiver && job.ownerProfileId !== receiver)
+  ) {
+    return;
+  }
+  await withCronBusy(state, job, async (client, _feedback, isCurrent) => {
+    const saved = await patchCronJobDefinition(client, job, { ownerProfileId: receiver });
+    if (!isCurrent()) {
+      return;
+    }
+    if (state.cronEditingJob?.id === saved.id) {
+      startCronEdit(state, saved);
+    }
+    await reloadCronJobsSnapshot(state);
+  });
+}
+
 export async function addCronJob(state: CronState): Promise<CronSaveResult> {
   let result: CronSaveResult = { saved: false };
   await withCronBusy(state, undefined, async (client, reportFeedback, isCurrent) => {
@@ -151,7 +171,7 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     if (form !== state.cronForm) {
       state.cronForm = form;
     }
-    const fieldErrors = validateCronForm(form);
+    const fieldErrors = validateCronForm(form, state.cronEditingJob);
     state.cronFieldErrors = fieldErrors;
     if (hasCronFormErrors(fieldErrors)) {
       return;
@@ -223,7 +243,12 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
                       (previousDelivery?.directPolicy ? null : undefined)
                     : undefined,
                 accountId: deliveryAccountId,
-                bestEffort: form.deliveryBestEffort,
+                bestEffort:
+                  !editingJob ||
+                  form.deliveryBestEffort ||
+                  editingJob.delivery?.bestEffort !== undefined
+                    ? form.deliveryBestEffort
+                    : undefined,
               }),
           threadId:
             (!ownerTarget ? form.deliveryThreadId : undefined) ??
@@ -256,6 +281,7 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
       agentId: agentId === null ? null : agentId || undefined,
       sessionKey,
       enabled: form.enabled,
+      ...(state.cronCloningJob?.payload.kind === "script" ? { activationPending: true } : {}),
       ...(form.scheduleKind === "at" || form.scheduleKind === "on-exit"
         ? { deleteAfterRun: form.deleteAfterRun }
         : {}),
@@ -495,7 +521,7 @@ function setCronEditState(state: CronState, job: CronJob, form: CronFormState) {
   state.cronCloningJob = null;
   state.cronRunsJobId = job.id;
   state.cronForm = form;
-  state.cronFieldErrors = validateCronForm(form);
+  state.cronFieldErrors = validateCronForm(form, state.cronEditingJob);
 }
 
 export function startCronEdit(state: CronState, job: CronJob) {
@@ -522,7 +548,9 @@ export function startCronClone(state: CronState, job: CronJob) {
   );
   const cloned = jobToForm(job, state.cronForm);
   cloned.name = buildCloneName(job.name, existingNames);
-  if (cloned.payloadLocked) {
+  if (cloned.payloadKind === "script") {
+    cloned.enabled = false;
+  } else if (cloned.payloadKind === "command") {
     cloned.payloadLocked = false;
     cloned.payloadKind = DEFAULT_CRON_FORM.payloadKind;
     cloned.payloadText = "";

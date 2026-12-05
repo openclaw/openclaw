@@ -289,8 +289,8 @@ export function resolveParentForkSourceTranscript(
     forkFrom === "last-completed"
       ? visibleBranchEntries.slice(0, findLastCompletedForkIndex(visibleBranchEntries) + 1)
       : visibleBranchEntries;
-  if (forkFrom === "last-completed" && !hasAssistantHistory(branchEntries)) {
-    // The child writer keeps no history without an assistant; size the same empty prefix.
+  if (forkFrom === "last-completed" && !hasForkHistory(branchEntries, forkFrom)) {
+    // A reset can retain unanswered input without completing the first turn.
     branchEntries = [];
   }
   const pathEntryIds = new Set(
@@ -350,13 +350,13 @@ function findLastCompletedForkIndex(entries: readonly TranscriptEvent[]): number
   });
 }
 
-function hasAssistantHistory(entries: readonly TranscriptEvent[]): boolean {
+function hasForkHistory(entries: readonly TranscriptEvent[], mode: "current" | "last-completed") {
   return entries.some(
     (entry) =>
       isRecord(entry) &&
       entry.type === "message" &&
       isRecord(entry.message) &&
-      entry.message.role === "assistant",
+      (entry.message.role === "assistant" || (mode === "current" && entry.message.role === "user")),
   );
 }
 
@@ -379,7 +379,7 @@ export function buildForkedChildTranscriptEvents(params: {
   targetSessionId: string;
 }): TranscriptEvent[] {
   const keepHistory =
-    params.source.preserveLeafControl || hasAssistantHistory(params.source.branchEntries);
+    params.source.preserveLeafControl || hasForkHistory(params.source.branchEntries, "current");
   const header = {
     ...createSessionTranscriptHeader({
       cwd: params.source.cwd,

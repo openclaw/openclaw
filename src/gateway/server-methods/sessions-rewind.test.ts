@@ -54,7 +54,6 @@ vi.mock("../../auto-reply/reply/queue/delivery-context.js", async (importOrigina
   };
   return {
     ...(await importOriginal<typeof import("../../auto-reply/reply/queue/delivery-context.js")>()),
-    createOverflowSummaryRetrySource: unexpectedOverflow,
     resolveFollowupAuthorizationKey: unexpectedOverflow,
     resolveFollowupDeliveryStorageKey: unexpectedOverflow,
   };
@@ -247,6 +246,7 @@ function clearQueuedSessionWork(target: SessionTarget | undefined): void {
   if (target) {
     cancelCapturedSessionControllerSource(
       captureSessionControllerStop({ targets: [target], includeActive: false }),
+      { cause: "rpc" },
     );
   }
 }

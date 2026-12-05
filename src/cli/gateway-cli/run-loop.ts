@@ -6,6 +6,7 @@ import type { GatewayInstallationReplacement } from "../../gateway/stale-install
 import { prepareChildRuntimeViability } from "../../infra/child-runtime-viability.js";
 import { startDiagnosticsTimeline } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { createGatewayActiveWorkSnapshot } from "../../infra/gateway-active-work.js";
 import type { GatewayBootLifecycleCompletion } from "../../infra/gateway-boot-lifecycle.js";
 import { consumeGatewaySuspendHandoff } from "../../infra/gateway-suspend-coordinator.js";
 import type { GatewayRestartIntent } from "../../infra/restart-intent.js";
@@ -742,6 +743,10 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         shutdownStep = "restart-signal-settlement";
         await cleanup.settleResource("restart.close.signals", () => signals.settle());
         shutdownStep = "gateway-server-close";
+        // An untracked handoff must not borrow a different update's coalesced ID.
+        const updateRunId = managedUpdateOwner
+          ? managedUpdateOwner.updateRunId
+          : activeRestartRequest?.restartIntent?.updateRunId;
         // Natural exit must retire native watchers, not detach them for a forced exit.
         await runWithProcessCleanupBudget(
           budget.cleanupBudget(shutdownDeadline, HARD_EXIT_WATCHDOG_GRACE_MS),
@@ -751,6 +756,9 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
               exitAfterClose: params.ownsProcessLifecycle === true,
               reason: isRestart ? "gateway restarting" : "gateway stopping",
               restartExpectedMs: isRestart ? 1500 : null,
+              ...(isRestart && !hostExitRequested && !managedUpdateCancellation && updateRunId
+                ? { updateRunId }
+                : {}),
             }),
         );
         if (startupFailure) {
@@ -980,7 +988,9 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       eagerLifecycleRuntime.markGatewayDraining(drainReason);
     }
     shuttingDown = true;
-    gatewayLog.info(`received ${trigger}; ${isRestart ? "restarting" : "shutting down"}`);
+    gatewayLog.info(
+      `received ${trigger}; ${isRestart ? "restarting" : "shutting down"}${signal === "SIGUSR2" ? `; blockers=${JSON.stringify(createGatewayActiveWorkSnapshot().blockers)}` : ""}`,
+    );
     if (isRestart) {
       restartTrace.startGatewayRestartTrace("restart.signal.received", [
         ["signal", signal],
@@ -1022,7 +1032,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     updateSuccessor,
     request,
   });
-  // These handlers own SIGINT/SIGTERM now; retire the startup owner in the same turn.
+  // These handlers own the stop signals now; retire the startup owner in the same turn.
   handOffGatewayStartupSignals();
   const releaseRuntimeRecovery = eagerLifecycleRuntime.registerGatewayRuntimeRecovery({
     decision: restartDecision,

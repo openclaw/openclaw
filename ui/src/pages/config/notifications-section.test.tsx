@@ -224,6 +224,33 @@ it("saves account mentions with pending gating and a per-browser override", asyn
   });
 });
 
+it("shows a confirmed agent selection before an overlapping refresh finishes", () => {
+  const refresh = createDeferred();
+  const initial = webPush();
+  const [current, setCurrent] = createSignal(initial);
+  const view = renderSection({
+    get webPush() {
+      return current();
+    },
+  });
+  const labels = () =>
+    view
+      .getAllByRole("button", { name: "Choose notification agents" })
+      .map((row) => row.textContent);
+  expect(labels()).toEqual(["All agents", "Account default: All agents"]);
+
+  setCurrent({ ...initial, read: refresh.promise });
+  flush();
+  setCurrent({
+    ...webPush(false, { ...userPreferences, agentIds: ["research", "support"] }),
+    read: refresh.promise,
+  });
+  flush();
+  const confirmed = labels();
+  refresh.resolve();
+  expect(confirmed).toEqual(["2 selected", "Account default: 2 selected"]);
+});
+
 it("retires a rejected read when a replacement finishes", async () => {
   const failed = createDeferred();
   const replacement = createDeferred();
@@ -518,8 +545,30 @@ it("retains unresolved saved agents through catalog refresh and submission", asy
   flush();
   expect(view.getByRole("dialog").textContent).toContain("Couldn’t load available agents");
   expect(view.getByRole("checkbox", { name: /unlisted/ })).toHaveProperty("checked", true);
-  setAvailable(catalog);
+  const readId = vi.fn(() => "research");
+  setAvailable({
+    ...catalog,
+    agentsList: {
+      ...catalog.agentsList,
+      agents: [
+        {
+          get id() {
+            return readId();
+          },
+          name: "Research",
+        },
+      ],
+    },
+  });
   flush();
+  expect(readId).toHaveBeenCalled();
+  readId.mockClear();
+  const search = view.getByRole("searchbox") as HTMLInputElement;
+  search.value = "research";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  expect(view.queryByRole("checkbox", { name: /unlisted/ })).toBeNull();
+  expect(readId).not.toHaveBeenCalled();
   view.getByRole("checkbox", { name: "Research research" }).click();
   flush();
   view.getByRole("button", { name: "Save" }).click();

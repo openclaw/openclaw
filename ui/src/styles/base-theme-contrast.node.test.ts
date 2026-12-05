@@ -144,7 +144,7 @@ describe("Control UI theme contrast", () => {
     const rule = readRule(componentsRules, `.hljs-${kind}`);
     return rule;
   });
-  // #160568 retired per-theme confirmation overrides in favor of paired action tokens.
+  // Confirmations use paired action tokens, not per-theme overrides.
   const confirmation = readRule(
     groupedRules.filter((rule) => rule.selector === ".chat-confirm-popover__yes"),
     ".chat-confirm-popover__yes",
@@ -160,7 +160,7 @@ describe("Control UI theme contrast", () => {
       ["var(--selection-bg)", "var(--panel)", 3],
     ],
     "text tokens: AA on every surface, AAA where promised": (_theme, _tokens, floor) =>
-      // #107299: palette edits dimmed --muted to 3.1–3.5:1 on dark surfaces.
+      // Previous palette edits dimmed --muted to 3.1–3.5:1 on dark surfaces.
       "text text-strong chat-text muted muted-strong muted-foreground"
         .split(" ")
         .flatMap((ink) => onSurfaces(`var(--${ink})`, SURFACE_TOKENS, floor)),

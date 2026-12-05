@@ -91,10 +91,11 @@ function tryParse(pathStr: string, mode: OutputMode): OcPath | null {
 
 async function loadOcPathFile(
   absPath: string,
-  kind: OcAst["kind"] | null,
+  addressKind: OcAst["kind"] | null,
   mode: OutputMode,
   params: { requireUtf8?: boolean } = {},
 ): Promise<OcAst | null> {
+  const kind = addressKind ?? inferKind(absPath);
   // A blocking open can hang on a FIFO before stat can reject it. O_NONBLOCK
   // preserves regular-file and symlink reads while making that check reachable.
   const handle = await fs.open(absPath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
@@ -484,7 +485,7 @@ export function registerPathCli(program: Command): void {
   });
 
   // Bare `openclaw path` prints help and exits 0 (matches the core
-  // applyParentDefaultHelpAction contract — see openclaw#73077).
+  // applyParentDefaultHelpAction contract).
   path.action(() => {
     path.outputHelp();
     process.exitCode = 0;

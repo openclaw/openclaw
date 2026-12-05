@@ -6,6 +6,12 @@ export const toolingMtsEntrypoints = {
     sourceExtension: ".mts",
     distWorkerPath: "legacy-finalizer/scripts/update-gateway-build.js",
   },
+  sourceUpdateBuild: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "../../scripts/lib/source-update-build",
+    sourceExtension: ".mts",
+    distWorkerPath: "legacy-finalizer/scripts/lib/source-update-build.js",
+  },
   sourceUpdateArtifactPreflight: {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "../../scripts/lib/source-update-artifact-preflight",

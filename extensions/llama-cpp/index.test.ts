@@ -89,6 +89,16 @@ function registerTextProvider() {
   return expectDefined(providers[0], "llama.cpp provider");
 }
 
+it.each([
+  "Model is not cached at /models/chat.gguf.",
+  "HTTP 500: Model is not cached at /models/chat.gguf. Run openclaw models auth login --provider llama-cpp --method local to download and verify the model.",
+  "Connection refused",
+])("leaves unrecognized errors to the host: %s", (errorMessage) => {
+  const provider = registerTextProvider();
+  expect(provider.classifyFailoverReason?.({ errorMessage })).toBeUndefined();
+  expect(provider.formatUserFacingError?.({ errorMessage })).toBeUndefined();
+});
+
 function createFixture() {
   const definition = {
     id: "gemma-4-e4b-it-q4_k_m",
@@ -198,6 +208,20 @@ describe("llama.cpp provider plugin", () => {
     }
     expect(inner).toHaveBeenCalledTimes(3);
     expect(mocks.ensureChat).not.toHaveBeenCalled();
+  });
+
+  it("omits a bare response schema when the model disables native schemas", async () => {
+    const model = { ...fixture.model, compat: { supportsJsonSchemaResponseFormat: false } };
+    let payload: unknown;
+    const wrapped = wrapChat("wrapStreamFn", {}, model, async (requestModel, context, options) => {
+      const request = buildParams({ ...requestModel, api: "openai-completions" }, context, options);
+      payload = (await options?.onPayload?.(request, requestModel)) ?? request;
+      const stream = createAssistantMessageEventStream();
+      stream.end();
+      return stream;
+    });
+    await wrapped(model, { messages: [] }, { responseFormat: { type: "object" } });
+    expect(payload).not.toHaveProperty("response_format");
   });
 
   it("keeps an embedding-only managed model inventory empty", async () => {

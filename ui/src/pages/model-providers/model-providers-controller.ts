@@ -647,7 +647,6 @@ export function createModelProviders(
       error: rosterError ?? (noSelectableAgents ? t("agents.noAgents") : data.error),
       providerUsageFailed: data.providerUsageFailed,
       updatedAt: data.updatedAt,
-      onOpenUsage: () => context.navigate("usage"),
       onOpenAgent: (agentId: string) => navigateToAgent(context, agentId, null, "overview"),
       basePath: context.basePath,
       credentialAgentLabel: agentLabel,
@@ -692,7 +691,7 @@ export function createModelProviders(
         void profileActions.probe(cardId, providers),
       onRequestLogout: (pending: Parameters<typeof profileActions.requestLogout>[0]) =>
         void profileActions.requestLogout(pending),
-      onProfileOrderChange: profileActions.setOrder,
+      ...profileActions.orderProps,
       onRenameProfile: profileActions.renameProfile,
       addStartChat: state.addStartChat,
       ...configActions.addProviderActions,
@@ -711,7 +710,7 @@ export function createModelProviders(
       props,
       cards,
       installedAgentsAvailable: installedAgents.available(),
-      loginMessage: state.messages.connection ?? login.pageActions.loginMessage,
+      loginMessage: state.messages.connection ?? login.loginMessage,
       discovery: {
         agentLabel,
         credentialChoices:

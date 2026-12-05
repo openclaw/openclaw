@@ -47,7 +47,7 @@ export function assertSupportedAgentSchemaVersion(
     const metadata = readExistingAgentSchemaMeta(db);
     minReader =
       (isPostgresSqlConnection(db) ? getPostgresPhysicalFacts(db)?.minReader : undefined) ??
-      metadata?.minReader ??
+      (metadata?.schemaVersion === userVersion ? metadata.minReader : undefined) ??
       Math.max(metadata?.schemaVersion ?? 0, userVersion);
   } catch {
     // A newer unreadable catalog cannot prove a lower reader floor.
@@ -111,7 +111,7 @@ export function assertCanonicalAgentPersistenceVersion(
   if (userVersion < OPENCLAW_AGENT_SCHEMA_VERSION && !isNewUnownedDatabase) {
     throw new StartupMaintenanceRequiredError(
       "state-migrations",
-      `OpenClaw agent database ${pathname} uses schema version ${userVersion}; stop active agents and run openclaw doctor --fix to upgrade it to schema version ${OPENCLAW_AGENT_SCHEMA_VERSION} before using it.`,
+      `OpenClaw agent database uses schema version ${userVersion}; stop active agents and run openclaw doctor --fix to upgrade it to schema version ${OPENCLAW_AGENT_SCHEMA_VERSION} before using it. Database: ${pathname}`,
     );
   }
 }

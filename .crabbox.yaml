@@ -86,10 +86,9 @@ ssh:
   port: "22"
 jobs:
   prewarm:
-    provider: azure
+    provider: boat
     target: linux
-    class: standard
-    type: Standard_D4ads_v6
+    class: fast
     market: on-demand
     ttl: 4h
     idleTimeout: 90m
@@ -105,10 +104,9 @@ jobs:
     command: "true"
     stop: never
   changed:
-    provider: azure
+    provider: boat
     target: linux
-    class: standard
-    type: Standard_D4ads_v6
+    class: fast
     market: on-demand
     ttl: 4h
     idleTimeout: 90m

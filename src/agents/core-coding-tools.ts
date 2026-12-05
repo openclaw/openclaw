@@ -1,6 +1,10 @@
 import path from "node:path";
 import { root as fsRoot } from "../infra/fs-safe.js";
 import { canAccess } from "../infra/path-existence.js";
+import {
+  resolvePromptSkillReadRoots,
+  type SkillReadResources,
+} from "../skills/runtime/skill-read-index.js";
 import { resolveSkillFileHost } from "../skills/skill-file-host.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import {
@@ -30,6 +34,7 @@ import type { ApplyPatchContainmentSource } from "./apply-patch-containment-hint
 import { createApplyPatchTool } from "./apply-patch.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import type { ProcessToolDefaults } from "./bash-tools.process.js";
+import { createBashSandboxConfig } from "./bash-tools.shared.js";
 import type { HostFileMutationPreparer } from "./host-file-write.js";
 import type { ImageSanitizationLimits } from "./image-sanitization.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
@@ -58,27 +63,10 @@ const processAction: AgentToolActionDescriptor = Object.freeze({
   operation: "process",
 });
 
-function resolveSkillReadRoots(skills?: SkillSnapshot["resolvedSkills"]): string[] | undefined {
-  const roots = new Set<string>();
-  for (const skill of skills ?? []) {
-    if (resolveSkillFileHost(skill) === "workspace") {
-      continue;
-    }
-    const baseDir = typeof skill.baseDir === "string" ? skill.baseDir.trim() : "";
-    const filePath = typeof skill.filePath === "string" ? skill.filePath.trim() : "";
-    const root = baseDir || (filePath ? path.dirname(filePath) : "");
-    if (!root || !path.isAbsolute(root)) {
-      continue;
-    }
-    roots.add(path.resolve(root));
-  }
-  return roots.size > 0 ? Array.from(roots) : undefined;
-}
-
 /** Route only selected workspace Skills; their paths never name Gateway files. */
 function wrapWorkspaceSkillRead(
   localRead: AnyAgentTool<ReadToolDetails>,
-  skills: SkillSnapshot["resolvedSkills"],
+  skills: SkillReadResources["skills"] | undefined,
   options: CoreCodingToolsOptions,
 ): AnyAgentTool<ReadToolDetails> {
   const remoteSkills = skills?.filter((skill) => resolveSkillFileHost(skill) === "workspace") ?? [];
@@ -192,7 +180,7 @@ type CoreCodingToolsOptions = {
   readOnly: boolean;
   sandbox?: SandboxContext;
   skillsSnapshot?: SkillSnapshot;
-  skillReadResources?: SkillSnapshot["resolvedSkills"];
+  skillReadResources?: SkillReadResources;
   skillInstructionPaths?: readonly string[];
   skillInstructionDeliveryCache?: SkillInstructionDeliveryCache;
   modelContextWindowTokens?: number;
@@ -223,15 +211,18 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
     throw new Error("Sandbox filesystem bridge is unavailable.");
   }
 
-  const skillReadResources = options.strictWorkspaceRoot
+  const skills = options.strictWorkspaceRoot
     ? undefined
-    : (options.skillReadResources ?? options.skillsSnapshot?.resolvedSkills);
-  const skillReadRoots = sandboxRoot ? undefined : resolveSkillReadRoots(skillReadResources);
+    : (options.skillReadResources?.skills ?? options.skillsSnapshot?.resolvedSkills);
+  const skillReadRoots =
+    sandboxRoot || options.strictWorkspaceRoot
+      ? undefined
+      : (options.skillReadResources?.hostRoots ??
+        resolvePromptSkillReadRoots(options.skillsSnapshot));
   const attachmentReadRoot = !sandboxRoot ? options.attachmentReadRoot : undefined;
-  const hostReadRoots = [
-    ...(skillReadRoots ?? []),
-    ...(attachmentReadRoot ? [attachmentReadRoot] : []),
-  ];
+  const hostReadRoots = attachmentReadRoot
+    ? [...(skillReadRoots ?? []), attachmentReadRoot]
+    : skillReadRoots;
   const needsReadOnlyWorkspaceSkillMounts =
     options.shellTools !== "disabled" || (options.includeBaseCodingTools && options.workspaceOnly);
   const readOnlyWorkspaceSkillMounts =
@@ -362,7 +353,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
                 readPathValidation: "bridge",
               }
             : {
-                additionalRoots: hostReadRoots.length > 0 ? hostReadRoots : undefined,
+                additionalRoots: hostReadRoots,
                 containmentSource: options.applyPatchContainmentSource,
                 allowLinkedWorktrees: !options.strictWorkspaceRoot,
                 resolutionCwd: options.codingRoot,
@@ -385,8 +376,8 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
     base.push(
       bindAgentToolReplaySafety(
         wrapReadToolWithSkillContent(
-          sandboxRoot ? wrapped : wrapWorkspaceSkillRead(wrapped, skillReadResources, options),
-          skillReadResources?.map((skill) => ({
+          sandboxRoot ? wrapped : wrapWorkspaceSkillRead(wrapped, skills, options),
+          skills?.map((skill) => ({
             filePath: resolveSkillReadPath(skill),
             readContent: skill.readContent,
           })),
@@ -460,25 +451,13 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         ...(sandbox?.required ? { sandboxRequired: true } : {}),
         cwd: options.codingRoot,
         sandbox: sandbox
-          ? {
-              containerName: sandbox.containerName,
-              workspaceDir: sandbox.workspaceDir,
-              containerWorkdir: sandbox.containerWorkdir,
-              workdirValidation: sandbox.backend?.workdirValidation,
-              validateWorkdir: sandbox.backend?.validateWorkdir?.bind(sandbox.backend),
-              discardPreparedWorkdir: sandbox.backend?.discardPreparedWorkdir?.bind(
-                sandbox.backend,
-              ),
-              workdirRoots: sandbox.backend?.workdirRoots,
-              readOnlyWorkspaceSkillMounts,
-              env: sandbox.backend?.env ?? sandbox.docker.env,
-              prepareProcessCleanup: sandbox.backend?.prepareProcessCleanup?.bind(sandbox.backend),
-              buildExecSpec: sandbox.backend?.buildExecSpec.bind(sandbox.backend),
-              finalizeExec: sandbox.backend?.finalizeExec?.bind(sandbox.backend),
-            }
+          ? createBashSandboxConfig(sandbox, readOnlyWorkspaceSkillMounts)
           : undefined,
       }),
-      createLazyProcessTool(options.processDefaults),
+      createLazyProcessTool({
+        ...options.processDefaults,
+        ...(sandbox ? { sandboxContainerName: sandbox.containerName } : {}),
+      }),
     );
   }
   options.recordToolPrepStage?.("shell-tools");

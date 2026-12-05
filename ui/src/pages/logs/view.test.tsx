@@ -10,15 +10,14 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { installLogsViewport } from "./logs-layout.test-support.ts";
 import { LogsView, type LogsProps } from "./view.tsx";
 
-const raw = '{"level":"info","message":"matched line"}';
+type LogsTestProps = Omit<LogsProps, "entries">;
 
-function createProps(overrides: Partial<LogsProps> = {}): LogsProps {
+function createProps(overrides: Partial<LogsTestProps> = {}): LogsTestProps {
   return {
     completion: null,
     refreshDisabled: false,
     status: { error: null, hasLoaded: false, stale: false, awaitingGateway: false },
     file: null,
-    entries: [{ id: 0, raw, level: "info" }],
     filterText: "",
     levelFilters: { trace: true, debug: true, info: true, warn: true, error: true, fatal: true },
     autoFollow: true,
@@ -73,7 +72,7 @@ afterEach(async () => {
   await i18n.setLocale("en");
 });
 
-it("checks default filters once per batch and keeps the first retained row in order", () => {
+it("preserves retained order without rechecking unchanged filters", () => {
   const levelReads = vi.fn(() => true);
   const props = createProps({
     status: { error: null, hasLoaded: true, stale: false, awaitingGateway: false },
@@ -87,8 +86,13 @@ it("checks default filters once per batch and keeps the first retained row in or
     raw: `line ${id}`,
     level: "info" as const,
   }));
+  const retainedText = vi.fn(() => "line 60");
+  Object.defineProperty(lines[60]!, "raw", { get: retainedText });
   const [entries, setEntries] = createSignal(lines.slice(0, 64));
-  const view = mountSolid(() => <LogsView {...props} entries={entries()} />);
+  const [filterText, setFilterText] = createSignal("");
+  const view = mountSolid(() => (
+    <LogsView {...props} entries={entries()} filterText={filterText()} />
+  ));
   flush();
   levelReads.mockClear();
 
@@ -103,6 +107,17 @@ it("checks default filters once per batch and keeps the first retained row in or
   expect(props.onExport).toHaveBeenCalledWith(
     Array.from({ length: 64 }, (_, index) => `line ${index + 20}`),
     "visible",
+  );
+  setFilterText("line 8");
+  flush();
+  retainedText.mockClear();
+  setEntries([...lines.slice(21), { id: 84, level: "info", raw: "line 84" }]);
+  flush();
+  expect(retainedText).not.toHaveBeenCalled();
+  view.getByRole("button", { name: "Export filtered" }).click();
+  expect(props.onExport).toHaveBeenLastCalledWith(
+    ["line 80", "line 81", "line 82", "line 83", "line 84"],
+    "filtered",
   );
 });
 

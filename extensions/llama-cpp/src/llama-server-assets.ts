@@ -2,6 +2,9 @@ import path from "node:path";
 import type { ArchiveExtractLimits } from "openclaw/plugin-sdk/archive";
 import { resolveLlamaCppDataDir } from "./defaults.js";
 
+export const CUSTOM_LLAMA_SERVER_GUIDE =
+  "https://docs.openclaw.ai/plugins/llama-cpp#use-your-own-llama-server-build";
+
 // The binary build named by the upstream v1.1.0 stable release.
 export const LLAMA_SERVER_RELEASE = "b12774";
 export const LLAMA_SERVER_BUILD = 12_774;
@@ -233,7 +236,7 @@ export function selectLlamaServerAsset(
   if (backend === "cuda" && acceleration?.kind === "cuda") {
     if (platform !== "win32" || arch !== "x64") {
       throw new Error(
-        `No verified CUDA llama-server ${LLAMA_SERVER_RELEASE} build is available for ${platform}/${arch}. Install a CUDA-enabled llama-server manually and configure its absolute path, or explicitly choose CPU setup.`,
+        `No verified CUDA llama-server ${LLAMA_SERVER_RELEASE} build is available for ${platform}/${arch}. Choose CPU setup or configure a CUDA-enabled server yourself: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
       );
     }
     // The upstream build uses CUDA 12.4 Update 1 with PTX. Require its full driver
@@ -259,7 +262,7 @@ export function selectLlamaServerAsset(
   );
   if (!asset) {
     throw new Error(
-      `No verified llama-server ${LLAMA_SERVER_RELEASE} build is available for ${platform}/${arch}. Install a compatible llama-server manually, then rerun llama.cpp setup with its absolute path.`,
+      `No verified llama-server ${LLAMA_SERVER_RELEASE} build is available for ${platform}/${arch}. Install a compatible llama-server manually and follow the custom build guide: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
     );
   }
   return asset;

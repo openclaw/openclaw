@@ -1,7 +1,7 @@
 // Agent Core tests cover the arguments-only tool repeat guard.
 import { describe, expect, it } from "vitest";
 import { captureAgent, makeCall, makeTool } from "./agent-loop.test-support.js";
-import { setInternalToolRepeatPolicy } from "./internal-hooks.js";
+import { setInternalToolRepeatPolicy, setInternalToolTurnCompletion } from "./internal-hooks.js";
 import {
   TOOL_REPEAT_LIMIT_CODE,
   TOOL_REPEAT_NOTE_AT,
@@ -152,8 +152,15 @@ describe("agent loop repeat guard", () => {
       ...turns(TOOL_REPEAT_STOP_AT, (index) => makeCall("read", `read-${index}`)),
       answer,
     ]);
+    const terminalIds: string[] = [];
+    setInternalToolTurnCompletion(agent, ({ terminalToolCallIds }) => {
+      terminalIds.push(...terminalToolCallIds);
+      return false;
+    });
 
     await agent.prompt("start");
+
+    expect(terminalIds).toEqual([`read-${TOOL_REPEAT_STOP_AT - 1}`]);
 
     expect(executed).toHaveLength(TOOL_REPEAT_STOP_AT - 1);
     expect(requests).toHaveLength(TOOL_REPEAT_STOP_AT);
@@ -174,6 +181,30 @@ describe("agent loop repeat guard", () => {
         },
       ],
     });
+  });
+
+  it("keeps an independent result when the same batch reaches the repeat limit", async () => {
+    const executed: string[] = [];
+    const { agent, requests } = captureAgent(
+      [makeTool("check", executed), makeTool("read", executed)],
+      {},
+      [
+        ...turns(TOOL_REPEAT_STOP_AT - 1, (index) => makeCall("check", `check-${index}`)),
+        [makeCall("check", "capped"), makeCall("read", "fresh"), makeCall("check", "duplicate")],
+        answer,
+      ],
+    );
+
+    await agent.prompt("start");
+
+    expect(executed.filter((name) => name === "check")).toHaveLength(TOOL_REPEAT_STOP_AT - 1);
+    expect(executed.filter((name) => name === "read")).toEqual(["read"]);
+    expect(requests.at(-1)?.slice(-3)).toMatchObject([
+      { toolCallId: "capped", isError: true, details: { deniedReason: TOOL_REPEAT_LIMIT_CODE } },
+      { toolCallId: "fresh", isError: false, content: [{ text: "read result" }] },
+      { toolCallId: "duplicate", isError: true, details: { deniedReason: TOOL_REPEAT_LIMIT_CODE } },
+    ]);
+    expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
   });
 
   it("keeps a repeatable tool out of the count", async () => {

@@ -1,5 +1,6 @@
 import type { AssistantMessage, ToolResultMessage } from "@openclaw/llm-core";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import { guardToolRepeatBatch } from "./agent-loop-repeat-batch.js";
 import * as runTools from "./agent-loop-run-tools.js";
 import {
   commitInputMessages,
@@ -60,7 +61,6 @@ import {
   createToolRepeatState,
   createToolRepeatStopResult,
   formatToolRepeatStopMessage,
-  observeToolRepeat,
   resetToolRepeatState,
   type ToolRepeatState,
   type ToolRepeatVerdict,
@@ -70,7 +70,7 @@ import {
   createFailureMessage,
   isTurnHandoffAbort,
 } from "./turn-interruption.js";
-import { isActiveTurnTainted, toolResultTaintsTurn, withAssistantTurnTaint } from "./turn-taint.js";
+import { createLoopTurnTaint } from "./turn-taint.js";
 import type {
   AgentContext,
   AgentLoopConfig,
@@ -161,7 +161,7 @@ async function runLoop(
   let firstTurn = true;
   let prepareContinuation: AgentLoopTurnUpdate["prepareContinuation"];
   let turnOpen = true;
-  let turnTainted = isActiveTurnTainted(state.context.messages);
+  const turnTaint = createLoopTurnTaint(state.context.messages);
   const toolRepeatState = initialConfig.toolRepeatState ?? createToolRepeatState();
   let pendingMessages: AgentMessage[] = [];
   const stopIfAborted = async (): Promise<boolean> => {
@@ -173,13 +173,12 @@ async function runLoop(
     }
     // Persist an aborted assistant outcome so session post-processing does not
     // compact or continue from the preceding toolUse message.
-    const abortedMessage = withAssistantTurnTaint(
+    const abortedMessage = turnTaint.markAssistant(
       createFailureMessage(
         config.model,
         signal.reason instanceof Error ? signal.reason : new Error("Agent run aborted"),
         true,
       ),
-      turnTainted,
     );
     newMessages.push(abortedMessage);
     if (!turnOpen) {
@@ -201,7 +200,7 @@ async function runLoop(
     const messagesToInject = pendingMessages;
     pendingMessages = [];
     return commitInputMessages(messagesToInject, state.context, config, emit, newMessages, () => {
-      turnTainted = false;
+      turnTaint.reset();
       resetToolRepeatState(toolRepeatState);
     });
   };
@@ -284,7 +283,7 @@ async function runLoop(
       const streamedSteering = createStreamedSteeringConfig(config);
       const streamed = await streamAgentResponse(
         state.context,
-        config,
+        turnTaint.streamConfig(config),
         signal,
         emit,
         newMessages,
@@ -302,7 +301,7 @@ async function runLoop(
             scheduling.hasUnobservedAsyncToolResults,
             runtime?.isLocalError,
           ),
-        (message) => withAssistantTurnTaint(message, turnTainted),
+        turnTaint.markAssistant,
         streamFn,
         runtime,
       );
@@ -338,7 +337,7 @@ async function runLoop(
         ? combineExecutedToolBatches(config, message, batches)
         : undefined;
       const toolResults = executedToolBatch?.messages ?? [];
-      turnTainted ||= toolResults.some(toolResultTaintsTurn);
+      turnTaint.observeTools(toolResults);
       hasMoreToolCalls =
         streamed.continuationRequired ||
         (message.stopReason === "stop" &&
@@ -502,26 +501,14 @@ async function executeToolCalls(
     waitForPrevious: scheduling?.waitForPrevious,
   };
   if (config.toolRepeatGuard !== false) {
-    // Count in assistant order before anything runs, so a capped batch never starts.
-    for (const toolCall of toolCalls) {
-      if (signal?.aborted) {
-        break;
-      }
-      const resolution = await resolveToolCallTool(batch, toolCall);
-      const verdict = observeToolRepeat(
-        toolRepeatState,
-        toolCall,
-        resolution.kind === "resolved" ? resolution.tool : undefined,
-      );
-      if (verdict) {
-        config.onToolRepeat?.(verdict);
-      }
-      if (verdict?.kind === "stop") {
-        return await completeToolRepeatStopBatch(batch, toolCalls, verdict);
-      }
-      if (verdict) {
-        (batch.repeatNotes ??= []).push(verdict);
-      }
+    const stopped = await guardToolRepeatBatch(
+      batch,
+      toolCalls,
+      toolRepeatState,
+      resolveToolCallTool,
+    );
+    if (stopped) {
+      return stopped;
     }
   }
   let hasSequentialToolCall = false;
@@ -544,42 +531,6 @@ async function executeToolCalls(
   return executeToolCallGroups(batch, toolCalls, sequential);
 }
 
-/** Every call in the capped batch reports the stop; none of them runs. */
-async function completeToolRepeatStopBatch(
-  batch: ToolBatchContext,
-  toolCalls: AgentToolCall[],
-  verdict: ToolRepeatVerdict,
-): Promise<ExecutedToolCallBatch> {
-  // Stop sampling now; results still publish after earlier streamed work.
-  batch.onTerminalLoop?.();
-  await batch.waitForPrevious?.();
-  const messages: ToolResultMessage[] = [];
-  for (const toolCall of toolCalls) {
-    const hideFromChannelProgress = hidesToolCallFromChannelProgress(batch, toolCall);
-    await emitToolExecutionStart(batch, toolCall, hideFromChannelProgress);
-    const finalized = await finalizeToolCallOutcome(
-      batch,
-      {
-        toolCall,
-        result: createToolRepeatStopResult(verdict),
-        isError: true,
-        executionStarted: false,
-        ...(hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
-      },
-      toolCall.arguments,
-    );
-    await emitToolExecutionEnd(finalized, batch);
-    messages.push(await emitToolResultMessage(finalized, batch.emit));
-  }
-  return {
-    messages,
-    steeringMessages: [],
-    terminalToolCallIds: toolCalls.map((toolCall) => toolCall.id),
-    terminate: true,
-    repeatStop: verdict,
-  };
-}
-
 export type ToolBatchContext = {
   currentContext: AgentContext;
   assistantMessage: AssistantMessage;
@@ -588,6 +539,7 @@ export type ToolBatchContext = {
   emit: AgentEventSink;
   resolved: Map<AgentToolCall, ResolvedToolCallOutcome>;
   repeatNotes?: ToolRepeatVerdict[];
+  repeatBlocks?: Map<AgentToolCall, ToolRepeatVerdict>;
   onParallelStarted?: () => void;
   onTerminalLoop?: () => void;
   hasUnobservedAsyncToolResults: boolean;
@@ -873,6 +825,10 @@ async function prepareToolCall(
   if (batch.signal?.aborted) {
     return immediateToolCallError("Operation aborted");
   }
+  const repeat = batch.repeatBlocks?.get(toolCall);
+  if (repeat) {
+    return { kind: "immediate", isError: true, result: createToolRepeatStopResult(repeat) };
+  }
   const validation = await validateToolCall(batch, toolCall);
   if (validation.kind === "immediate") {
     return validation;
@@ -926,5 +882,3 @@ async function validateToolCall(
 
   return prepareResolvedToolCall(tool, toolCall);
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

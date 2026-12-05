@@ -14,6 +14,7 @@ import {
   resolveLlamaCppDataDir,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
+import { cleanupLlamaCppSetupDownloads } from "./download-cleanup.js";
 import {
   pinImplicitLlamaCppEmbeddingModel,
   preserveLlamaCppEmbeddingModel,
@@ -102,6 +103,8 @@ export async function runLlamaCppMediaSetup(
     );
   }
   const cacheDir = resolveLlamaCppModelCacheDir(existing);
+  // Reclaim interrupted staging before free space constrains the recommendation.
+  await cleanupLlamaCppSetupDownloads(cacheDir, ctx.signal);
   const hardware = await detectLlamaCppHardware({ cacheDir, signal: ctx.signal });
   if (hardware.platform !== "linux" || hardware.arch !== "x64") {
     await ctx.prompter.note(

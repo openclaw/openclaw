@@ -315,7 +315,7 @@ it("clears the provisional label after a remembered lookup error and retries on 
       OPENCLAW_TUI_PTY_RESTORE_FAILURES: "1",
       OPENCLAW_TUI_PTY_DISCONNECT_REASON: "fixture restore lookup retry",
     },
-    { holdSessionDescription: true },
+    { holdSessionDescription: true, holdReconnect: true },
   );
   await withFixture(fixture, async () => {
     await expectPendingPreview(fixture, signal);
@@ -328,15 +328,37 @@ it("clears the provisional label after a remembered lookup error and retries on 
     await sendTo(fixture, signal, marker, "main");
     expect(markerSends(await readFixtureLog(fixture.logPath), marker)).toHaveLength(1);
     await fixture.output(`PTY_RESPONSE: ${marker}`);
+    await fixture.write("/btw picker focus proof\r");
+    await fixture.containing("PTY_SIDE_OK");
     // Another TUI can replace the scoped pointer after fallback. A transient
     // validation error must leave the next connection eligible to restore it.
     await seedRememberedSession(stateDir);
     await fixture.write("/gateway-status\r");
     await fixture.call("disconnect", signal);
-    await fixture.containing("local ready", "session picker-target");
+    const draft = "only for the main chat";
+    await fixture.write(draft);
+    await fixture.containing("session main", draft);
+    await fixture.releaseReconnect();
+    const restored = await fixture.containing("local ready", "session picker-target");
+    await fixture.write("\r");
+    expect(restored.join("\n")).not.toContain(draft);
+    expect(restored.join("\n")).not.toContain("PTY_SIDE_OK");
     const retryMarker = "restore lookup retry proof";
-    await sendTo(fixture, signal, retryMarker, REMEMBERED_SESSION_KEY);
-    expect(markerSends(await readFixtureLog(fixture.logPath), retryMarker)).toHaveLength(1);
+    await fixture.write(retryMarker);
+    await fixture.containing(retryMarker);
+    await fixture.write("\r");
+    await fixture.output(`PTY_RESPONSE: ${retryMarker}`);
+    const entries = await readFixtureLog(fixture.logPath);
+    expect(markerSends(entries, retryMarker)).toMatchObject([
+      { payload: { sessionKey: REMEMBERED_SESSION_KEY } },
+    ]);
+    expect(markerSends(entries, draft)).toEqual([]);
+    await fixture.write("/session main\r");
+    await fixture.containing("session main", draft);
+    await fixture.write("\r");
+    expect((await fixture.call("sendChat", signal, "message", draft)).payload).toMatchObject({
+      sessionKey: "main",
+    });
   });
 }, 65_000);
 it.for([

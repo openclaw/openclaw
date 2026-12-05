@@ -18,6 +18,8 @@ import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
   buildExecAutoReviewDeniedToolResult,
+  beginExecAutoReview,
+  recordExecAutoReview,
   formatExecApprovalContinuationSourceOutput,
 } from "./bash-tools.exec-approval-output.js";
 import {
@@ -265,6 +267,7 @@ export async function executeNodeHostCommand(
               !durableApprovalSatisfied
             ? "allowlist-miss"
             : "approval-required";
+      const startedReview = beginExecAutoReview(params);
       const pendingDecision = resolveExecAutoReviewDecision(reviewer, {
         command: prepared.rawCommand,
         argv: autoReviewArgv,
@@ -288,13 +291,14 @@ export async function executeNodeHostCommand(
         ? await abortable(params.signal, pendingDecision)
         : await pendingDecision;
       params.signal?.throwIfAborted();
+      const review = recordExecAutoReview(params, startedReview, autoReviewReason, decision);
       switch (decision.decision) {
         case "deny":
           return buildExecAutoReviewDeniedToolResult({
             command: prepared.rawCommand,
             cwd: prepared.cwd,
             decision,
-            toolCallId: params.toolCallId,
+            review,
           });
         case "ask":
           break;
@@ -551,7 +555,10 @@ export async function executeNodeHostCommand(
               : `Exec finished (node=${target.nodeId} id=${approvalId}, ${exitLabel})`;
             await execHostShared.sendExecApprovalFollowupResult(
               followupTarget,
-              withNodePathPrependWarning(summary, warnNodePath),
+              withNodePathPrependWarning(
+                [summary, invocation.ptyWarning].filter(Boolean).join("\n\n"),
+                warnNodePath,
+              ),
             );
           } catch {
             if (params.signal?.aborted || nodeInvocationCompleted) {

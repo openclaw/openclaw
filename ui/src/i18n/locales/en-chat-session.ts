@@ -62,7 +62,6 @@ const enChatSession = {
     },
     sessionSharing: {
       sessionAccess: "Session access",
-      creator: "Creator",
       sharingOptions: "Sharing options",
       menu: "Session sharing",
       current: "Session visibility: {visibility}",
@@ -136,13 +135,6 @@ const enChatSession = {
     board: {
       resetTitle: "Reset conversation?",
       resetDescription: "The conversation context resets. Your dashboard stays.",
-    },
-    taskSuggestions: {
-      adminRequired: "You need admin access to start suggested tasks.",
-      reconnectRequired: "Reconnect to start suggested tasks.",
-      unavailable: "Starting suggested tasks isn’t available here.",
-      copyPromptFailed: "Couldn’t copy the prompt. Try again.",
-      startUnconfirmed: "Couldn't confirm the task started. Retry checks the same task.",
     },
     view: {
       menu: "View",

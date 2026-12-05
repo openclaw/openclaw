@@ -144,7 +144,7 @@ function fakeAnimationFrames() {
 
 function mobilePanelHost(region: Region) {
   const { pane } = createMountedPanes([]);
-  getPaneTestRuntime(pane).mergedChrome = true;
+  getPaneTestRuntime(pane).viewport = { mergedChrome: true };
   const host = () => pane.render().layout!.region.mobileHost!;
   host().navigate({ area: "panels" });
   Object.assign(region, { mobileHost: host(), presentation: "mobile" });
@@ -449,6 +449,7 @@ describe("chat sidebar region", () => {
         accessories: new Map(),
         widgets: new Map(),
         inlineViews: new Map(),
+        noticeViews: new Map(),
       },
       selections: new Map(),
     };
