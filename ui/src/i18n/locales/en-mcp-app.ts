@@ -43,7 +43,7 @@ const enMcpApp = {
     errors: {
       sessionUnavailable: "Couldn’t open this app’s session. Try again.",
       gatewayUnavailable: "Couldn’t connect this app. Reconnect and try again.",
-      mountUnavailable: "Couldn’t load this app. Relaunch it and try again.",
+      mountUnavailable: "There was no place to display this app.",
       sandboxTimedOut: "This app took too long to load. Try again.",
       sandboxUnavailable: "The app’s display frame wasn’t available.",
       initializationTimedOut: "This app took too long to load. Try again.",
