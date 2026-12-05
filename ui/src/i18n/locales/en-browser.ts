@@ -56,11 +56,10 @@ const enBrowser = {
       downloadFailed:
         "Couldn’t download this file. Try again, or open it in your browser to save it.\n{error}",
       downloadEmpty: "The browser didn’t return the information needed to save the file.",
-      screenshotPathMissing:
-        "Couldn’t capture the page. No screenshot path was returned. Try again.",
+      screenshotPathMissing: "The browser didn’t say where to find the screenshot.",
       screenshotFetchTimedOut: "The screenshot took too long to load.",
       screenshotFetchFailed: "The screenshot request failed (HTTP {status}).",
-      screenshotReadFailed: "Couldn’t read the screenshot. Try again.",
+      screenshotReadFailed: "Your browser couldn’t read the screenshot it received.",
       screenshotDecodeFailed: "Your browser couldn’t display the screenshot it received.",
       canvasUnavailable: "Couldn’t annotate the page. Canvas 2D is unavailable. Try again.",
     },

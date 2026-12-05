@@ -308,6 +308,34 @@ describe("fetchBrowserScreenshotDataUrl", () => {
     expect(init?.signal?.aborted).toBe(true);
   });
 
+  it.each(["load", "error"])(
+    "reports the screenshot read fallback on an incomplete %s event",
+    async (event) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async () => new Response("screenshot bytes")),
+      );
+      vi.stubGlobal(
+        "FileReader",
+        class extends EventTarget {
+          result = null;
+          error = null;
+          readAsDataURL() {
+            queueMicrotask(() => this.dispatchEvent(new Event(event)));
+          }
+        },
+      );
+
+      await expect(
+        fetchBrowserScreenshotDataUrl({
+          resourceBasePath: "/openclaw",
+          authToken: null,
+          path: "/tmp/screenshot.png",
+        }),
+      ).rejects.toThrow("Your browser couldn’t read the screenshot it received.");
+    },
+  );
+
   it("localizes screenshot failures while preserving the HTTP status", async () => {
     i18n.registerTranslation("pt-BR", {
       browser: {

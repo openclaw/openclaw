@@ -36,7 +36,7 @@ describe("Browser English loading", () => {
       expect(browser.title).toBe(title);
       expect(manager.t("browser.loading")).toBe("Loading page…");
       expect(errors.screenshotPathMissing).toBe(
-        "Couldn’t capture the page. No screenshot path was returned. Try again.",
+        "The browser didn’t say where to find the screenshot.",
       );
       expect(manager.t("common.health")).toBe("Gesundheit");
       expect(manager.t("browser.downloading")).toBe("Downloading…");
