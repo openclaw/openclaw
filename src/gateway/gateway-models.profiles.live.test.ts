@@ -3315,17 +3315,6 @@ async function readSessionAssistantEntries(
   return sessionAssistantEntriesForLiveProbe(scopedMessages, modelKey);
 }
 
-async function readSessionAssistantTexts(
-  sessionKey: string,
-  modelKey?: string,
-  baselineMessageCount?: number,
-  expectedUserText?: string,
-): Promise<string[]> {
-  return (
-    await readSessionAssistantEntries(sessionKey, modelKey, baselineMessageCount, expectedUserText)
-  ).map((entry) => entry.text);
-}
-
 async function assertGatewayLiveSessionSelection(params: {
   client: GatewayClient;
   expectedModelId: string;
@@ -3671,7 +3660,7 @@ async function requestGatewayAgentText(params: {
   context: string;
   idempotencyKey: string;
   modelKey?: string;
-  assistantText?: "required" | "optional";
+  toolOnlyReadMarker?: string;
   attachments?: Array<{
     mimeType: string;
     fileName: string;
@@ -3680,12 +3669,15 @@ async function requestGatewayAgentText(params: {
 }) {
   const baselineMessageCount = (await readSessionMessagesForLiveProbe(params.sessionKey)).length;
   const runId = params.idempotencyKey;
+  const { toolOnlyReadMarker } = params;
   const accepted = await withGatewayLiveProbeTimeout(
     params.client.request("agent", {
       sessionKey: params.sessionKey,
       idempotencyKey: runId,
       message: params.message,
       thinking: params.thinkingLevel,
+      // A chat turn can explicitly finish silently; an unrouted command owes a visible result.
+      channel: toolOnlyReadMarker ? "webchat" : undefined,
       deliver: false,
       timeout: Math.ceil(GATEWAY_LIVE_AGENT_RUN_TIMEOUT_MS / 1_000),
       attachments: params.attachments,
@@ -3705,9 +3697,7 @@ async function requestGatewayAgentText(params: {
       `[ultra] accepted=${JSON.stringify({ runId, sessionKey: params.sessionKey, purpose: params.context })}`,
     );
   }
-  if (params.assistantText === "optional") {
-    // Tool-only turns intentionally may not append assistant text. Their
-    // contract is terminal completion; the following turn proves tool state.
+  if (toolOnlyReadMarker) {
     await waitForGatewayAgentRun({
       client: params.client,
       runId,
@@ -3715,13 +3705,22 @@ async function requestGatewayAgentText(params: {
       timeoutMs: GATEWAY_LIVE_AGENT_WAIT_TIMEOUT_MS,
       allowCompletedWithoutReply: true,
     });
-    const assistantTexts = await readSessionAssistantTexts(
-      params.sessionKey,
-      params.modelKey,
+    const turn = sessionMessagesAfterNextUserTurn(
+      await readSessionMessagesForLiveProbe(params.sessionKey),
       baselineMessageCount,
       params.message,
     );
-    return assistantTexts.at(-1) ?? "";
+    expect(
+      turn.some(
+        (msg) =>
+          isRecord(msg) &&
+          msg.role === "toolResult" &&
+          msg.isError !== true &&
+          extractTranscriptMessageText(msg).includes(toolOnlyReadMarker),
+      ),
+      `${params.context}: expected a tool result containing the file marker`,
+    ).toBe(true);
+    return sessionAssistantEntriesForLiveProbe(turn, params.modelKey).at(-1)?.text ?? "";
   }
   const transcriptPromise = waitForSessionAssistantText({
     sessionKey: params.sessionKey,
@@ -5492,7 +5491,7 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   message: `Call the tool named \`read\` (or \`Read\`) on "${toolProbePath}". Do not write any other text.`,
                   thinkingLevel,
                   context: `${progressLabel}: tool-only-regression-first`,
-                  assistantText: "optional",
+                  toolOnlyReadMarker: nonceA,
                 });
                 assertNoReasoningTags({
                   text: firstText,
