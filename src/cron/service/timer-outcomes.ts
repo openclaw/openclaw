@@ -431,11 +431,32 @@ export function applyJobResult(
       job.state.nextRunAtMs = undefined;
       terminalOneShot = result.errorClassification?.kind !== "aborted";
     } else if (opts.scheduleMode === "preserve") {
-      // Forced recurring or disabled one-shot runs cannot change a scheduled
-      // slot. Preserve its absence, or its timestamp and paced provenance.
-      job.state.nextRunAtMs = previousScheduleState.nextRunAtMs;
-      job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
-      job.state.forcePreservedNextRunAtMs = previousScheduleState.nextRunAtMs;
+      const preservedNextRunAtMs = previousScheduleState.nextRunAtMs;
+      // A success after failures ends their backoff or a provider's rate-limit wait, so an
+      // earlier natural slot replaces the delayed one. Paced and trigger jobs keep their floors.
+      const naturalNext =
+        preservedNextRunAtMs !== undefined &&
+        result.status === "ok" &&
+        previousConsecutiveErrors > 0 &&
+        isJobEnabled(job) &&
+        isRecurringTimeSchedule(job.schedule) &&
+        job.pacing === undefined &&
+        !job.trigger
+          ? computeNaturalNext(true, result.endedAt)
+          : undefined;
+      if (
+        preservedNextRunAtMs !== undefined &&
+        naturalNext !== undefined &&
+        naturalNext < preservedNextRunAtMs
+      ) {
+        job.state.nextRunAtMs = naturalNext;
+      } else {
+        // Forced recurring or disabled one-shot runs cannot change a scheduled
+        // slot. Preserve its absence, or its timestamp and paced provenance.
+        job.state.nextRunAtMs = preservedNextRunAtMs;
+        job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
+        job.state.forcePreservedNextRunAtMs = preservedNextRunAtMs;
+      }
     } else if (result.status === "error" && isJobEnabled(job)) {
       const retryDecision = resolveTransientCronRetryDecision({
         error: result.error,
