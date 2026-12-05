@@ -71,11 +71,7 @@ function isSidebarCronJob(job: unknown): job is SidebarCronJob {
   }
   const { lastRunStatus, lastStatus, autoDisabled, lastMeaningfulResult, scriptOffer } = job.state;
   return (
-    (scriptOffer === undefined ||
-      (isRecord(scriptOffer) &&
-        (scriptOffer.tokensPerRun === undefined ||
-          (Number.isSafeInteger(scriptOffer.tokensPerRun) &&
-            (scriptOffer.tokensPerRun as number) > 0)))) &&
+    (scriptOffer === undefined || isRecord(scriptOffer)) &&
     [lastRunStatus, lastStatus].every(
       (value) => value === undefined || value === "ok" || value === "error" || value === "skipped",
     ) &&

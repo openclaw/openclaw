@@ -343,7 +343,7 @@ export function applyJobPatch(
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
-  const previousRevision = job.state.scriptOffer && scriptOfferRevision(job);
+  const previousRevision = job.state?.scriptOffer && scriptOfferRevision(job);
   if (patch.ownerProfileId !== undefined) {
     job.ownerProfileId = patch.ownerProfileId;
   }
@@ -588,7 +588,7 @@ export function applyDeclarativeJobSpec(
   }
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyDeclaresToolsAllow = input.payload.toolsAllow !== undefined;
-  const previousRevision = job.state.scriptOffer && scriptOfferRevision(job);
+  const previousRevision = job.state?.scriptOffer && scriptOfferRevision(job);
   const previousToolsAllow = job.payload.toolsAllow;
   const previousToolsAllowIsDefault = job.payload.toolsAllowIsDefault;
   // Name, session routing, owner, and retention remain outside declaration
