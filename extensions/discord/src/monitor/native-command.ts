@@ -528,6 +528,7 @@ async function dispatchDiscordCommandInteraction(
       senderIsOwner: authority.senderIsOwner,
       agentId: pluginCommandAgentId,
       sessionKey: effectiveRoute.sessionKey,
+      sessionId: targetSessionEntry?.sessionId,
       authProfileId: targetSessionEntry?.authProfileOverride,
       commandBody: prompt,
       config: cfg,
