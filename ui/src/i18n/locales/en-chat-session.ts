@@ -221,7 +221,7 @@ const enChatSession = {
       requiresWriteAccess: "Operator write access is required to open this discussion.",
       openExternal: "Open discussion in a new tab",
       frameTitle: "Session discussion",
-      unavailable: "This discussion cannot be embedded.",
+      unavailable: "OpenClaw can’t show this discussion here.",
     },
     workspaceFiles: {
       collapse: "Collapse session workspace",
