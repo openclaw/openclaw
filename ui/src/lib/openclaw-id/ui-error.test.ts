@@ -67,6 +67,30 @@ describe("OpenClaw ID display errors", () => {
     );
   });
 
+  describe("when the local link changes", () => {
+    const publication = {
+      state: "failed",
+      code: "claw_changed",
+      message: "this claw was unlinked, so its registration was not sent",
+      retryable: false,
+    };
+
+    it.each([
+      [
+        "stale unlink",
+        refusal("claw_changed", "this claw changed since the warning: check it again"),
+        "setup",
+      ],
+      ["setup publication", publication, "setup"],
+      ["manual publication", publication, "linkCode"],
+    ] as const)("explains the refusal during %s", (_surface, error, context) => {
+      expect(openClawIdUiError(error, context)).toEqual({
+        message: "OpenClaw stopped this action because the Claw’s remote-access link changed.",
+        detail: error.message,
+      });
+    });
+  });
+
   it("distinguishes an unverified account from an unfinished sign-in", () => {
     const diagnostic = "Sign-in did not finish. Try again.";
     expect(openClawIdUiError(refusal("id_token_invalid", diagnostic), "signIn")).toEqual({
