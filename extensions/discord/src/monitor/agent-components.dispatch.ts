@@ -11,6 +11,7 @@ import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
+import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
 import {
@@ -74,15 +75,18 @@ export async function dispatchDiscordComponentEvent(params: {
   eventText: string;
   commandSource?: "native";
   replyToId?: string;
+  route?: ResolvedAgentRoute;
   routeOverrides?: { sessionKey?: string; agentId?: string; accountId?: string };
 }): Promise<void> {
   const { ctx, interaction, interactionCtx, channelCtx, guildInfo, eventText } = params;
   const { channelConfig, commandAuthorized, member } = params;
-  const route = resolveAgentComponentRoute({
-    ctx,
-    ...interactionCtx,
-    parentId: channelCtx.parentId,
-  });
+  const route =
+    params.route ??
+    resolveAgentComponentRoute({
+      ctx,
+      ...interactionCtx,
+      parentId: channelCtx.parentId,
+    });
   const sessionKey = params.routeOverrides?.sessionKey ?? route.sessionKey;
   const agentId = params.routeOverrides?.agentId ?? route.agentId;
   const accountId = params.routeOverrides?.accountId ?? route.accountId;
