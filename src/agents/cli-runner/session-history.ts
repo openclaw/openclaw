@@ -553,13 +553,13 @@ function renderCliPreservedTurns(
       ? params.liveForkRequester
       : undefined;
   const inherited = resolveInheritedCliForkReplay(binding, requester?.opening);
-  const freshImages = copiedThrough !== undefined ? requester?.freshImages : undefined;
+  const sentImages = copiedThrough !== undefined || inherited ? requester?.sentImages : undefined;
   const isRequesterInput = (entry: SessionMessageEntry, slot?: number, url?: string) =>
     entry.message.role === "user" &&
     (entry.id === params.forkRequesterUserEntryId ||
-      inherited?.userEntryIds.has(entry.id) === true ||
+      (slot === undefined && inherited?.userEntryIds.has(entry.id) === true) ||
       matchCliTranscriptRun(entry.message, requester?.runId) === "steer" ||
-      freshImages?.some(
+      sentImages?.some(
         (source) =>
           source.entryId === entry.id &&
           (slot === undefined || (source.slot === slot && source.url === url)),
@@ -658,7 +658,7 @@ export async function loadCliSessionPromptContext(
         sessionGapContext: undefined,
         resumeContext: undefined,
         forkImages: undefined,
-        freshImageSources: undefined,
+        forkImageSources: undefined,
         forkReplay: undefined,
         transcriptCursor: undefined,
       };
@@ -720,16 +720,15 @@ export async function loadCliSessionPromptContext(
         ? handoff?.context + "\n[Some requester images could not be included.]"
         : handoff?.context,
     forkImages: loaded?.images,
-    freshImageSources:
-      copiedThrough >= 0 && loaded
-        ? new Map(
-            loaded.images.flatMap((image, i) => {
-              const index = loaded.imageFactIndexes[i];
-              const source = index != null ? media[index] : undefined;
-              return source ? [[image, source] as const] : [];
-            }),
-          )
-        : undefined,
+    forkImageSources: loaded
+      ? new Map(
+          loaded.images.flatMap((image, i) => {
+            const index = loaded.imageFactIndexes[i];
+            const source = index != null ? media[index] : undefined;
+            return source ? [[image, source] as const] : [];
+          }),
+        )
+      : undefined,
     forkReplay: handoff?.forkReplay,
     transcriptCursor,
   };

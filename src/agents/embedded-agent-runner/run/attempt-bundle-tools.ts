@@ -145,18 +145,18 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     toolOverrides: params.attempt.toolOverrides,
     toolDenylist: runtimeCapabilityProfile.policy.explicitToolDenylist,
   };
-  const bundleMcpEnabled = shouldCreateBundleMcpRuntimeForAttempt({
+  let resolvedMcp: ReturnType<typeof loadSessionMcpConfig> | undefined;
+  const resolveMcp = () =>
+    (resolvedMcp ??= loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false }));
+  const bundleMcpAllowed = shouldCreateBundleMcpRuntimeForAttempt({
     toolsEnabled: auxiliaryToolsEnabled,
     toolsAllow: bundleRuntimeAllow,
     resolveConfiguredMcpNamespaces: () => {
-      const configuredNames = Object.keys(params.attempt.config?.mcp?.servers ?? {});
+      const configuredNames = Object.keys(mcpConfig.cfg?.mcp?.servers ?? {});
       if (configuredNames.length === 0) {
         return [];
       }
-      const { loaded, safeServerNamesByServer } = loadSessionMcpConfig({
-        ...mcpConfig,
-        logDiagnostics: false,
-      });
+      const { loaded, safeServerNamesByServer } = resolveMcp();
       // Use the complete merged declaration order: bundled peers can own a
       // collision suffix before a configured server. This does not connect MCP.
       return configuredNames.flatMap((name) => {
@@ -167,6 +167,8 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       });
     },
   });
+  const bundleMcpEnabled =
+    bundleMcpAllowed && Object.keys(resolveMcp().loaded.mcpServers).length > 0;
   phases.mark("attempt.bundle-tools.mcp-acquire");
   const webchatRequester = bundleMcpEnabled ? readWebchatMcpRequester(params.attempt) : undefined;
   const bundleMcpAcquisition = bundleMcpEnabled

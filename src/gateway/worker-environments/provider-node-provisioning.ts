@@ -28,6 +28,7 @@ type WorkerNodeProvisioningOptions = Pick<
   | "store"
   | "now"
   | "isStopping"
+  | "checkNodeRuntimeTarget"
   | "prepareNodeBootstrap"
   | "prepareInstallation"
   | "prepareNodeRuntime"
@@ -76,6 +77,7 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
     let installation: Awaited<ReturnType<typeof prepareBundle>>;
     // Replay also identifies the requested bytes; it must not relabel a previously enrolled node.
     try {
+      await options.checkNodeRuntimeTarget?.(record, signal);
       const [bootstrapResult, installationResult] = await racePromiseWithAbortSignal(
         Promise.allSettled([
           Promise.resolve().then(() => prepareNodeBootstrap(record, signal)),

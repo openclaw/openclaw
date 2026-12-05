@@ -30,7 +30,8 @@ openclaw-chat-clawhub-card {
   }
 }
 
-.clawhub-wrap {
+.clawhub-wrap,
+.chat-clawhub-card:has(.chat-clawhub-card__reopen) {
   flex-wrap: wrap;
 }
 

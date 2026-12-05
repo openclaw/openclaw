@@ -756,6 +756,7 @@ export function createSessionActions(context: SessionActionContext) {
 
   return {
     refreshAgents,
+    applySessionSelection,
     refreshSessionInfo,
     applySessionEventRow,
     applySessionInfoFromPatch,

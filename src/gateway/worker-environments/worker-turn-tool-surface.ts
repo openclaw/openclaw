@@ -46,7 +46,6 @@ export function retainWorkerTurnTools(
   options: {
     localMcpNodeId?: string;
     config?: OpenClawConfig;
-    agentId: string;
     runPrepared: <T>(run: () => T) => T;
   },
 ): AnyAgentTool[] {

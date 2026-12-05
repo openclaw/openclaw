@@ -11,6 +11,7 @@ import {
   logSessionOwnershipLookupFailure,
   renderSessionVisibilityDenial,
   sessionOwnershipLookupDenied,
+  type SessionCreatorReads,
   type SessionVisibilityDecision,
   type SessionVisibilityDecisionPresentationAction,
 } from "../../plugin-sdk/session-visibility-internal.js";
@@ -79,6 +80,10 @@ function readDescribedSessionVisibilityRow(value: unknown): DescribedSessionVisi
       ? value.childOwnerSessionKeys.filter((owner): owner is string => typeof owner === "string")
       : undefined,
     sessionId: normalizeOptionalString(value.sessionId),
+    // The Gateway's sharing owner gives an identified, non-admin reader "owner" only for sessions they created.
+    requesterCreated: value.sharingRole === "owner",
+    visibility: normalizeOptionalString(value.visibility),
+    chatType: normalizeOptionalString(value.chatType),
   };
 }
 
@@ -220,6 +225,8 @@ export async function resolveSessionToolAccess(params: {
   requesterOwned: boolean;
   visibility: SessionToolsVisibility;
   a2aPolicy: AgentToAgentPolicy;
+  /** Set by `resolveSessionReadToolContext` for read actions only. */
+  creatorReads?: SessionCreatorReads;
   readConfig?: () => OpenClawConfig;
   sandboxed?: boolean;
   callGateway?: AgentToolGatewayRequestCaller;
@@ -299,13 +306,17 @@ export async function resolveSessionToolAccess(params: {
       a2aPolicy: cfg
         ? createAgentToAgentPolicy(cfg, { sandboxed: params.sandboxed })
         : params.a2aPolicy,
+      creatorReads: params.creatorReads,
     });
   };
-  const check = (requesterOwned: boolean) =>
+  // The pre-check assumes the best case: a private row the requester owns or created.
+  // The described row below decides.
+  const check = (requesterOwned: boolean, requesterCreated = false) =>
     createChecker().check({
       key: authorizationTargetSessionKey,
       agentId: params.targetAgentId,
       ...(requesterOwned ? { spawnedBy: params.requesterSessionKey } : {}),
+      ...(requesterCreated ? { requesterCreated, visibility: "draft" } : {}),
     });
   const finish = (requesterOwned: boolean) => {
     const decision = check(requesterOwned);
@@ -346,10 +357,13 @@ export async function resolveSessionToolAccess(params: {
   if (initial.allowed && !prepareLineage) {
     return finish(false);
   }
-  const requesterOwnedAccess = check(true);
-  // Ownership proof can only widen tree visibility; do not let an operational
+  const requesterOwnedAccess = check(true, true);
+  // Ownership or creator proof can only widen tree visibility; do not let an operational
   // lookup failure replace a deterministic self/A2A policy denial.
-  if (!requesterOwnedAccess.allowed) {
+  if (
+    !requesterOwnedAccess.allowed &&
+    requesterOwnedAccess.reasonCode !== "creator_read_shared_audience"
+  ) {
     return initial.allowed ? finish(false) : deny(initial);
   }
   if (authorizationTargetSessionKey === params.targetSessionKey) {
