@@ -34,7 +34,11 @@ it("retains an admitted owner's automation management through CLI construction, 
     ...cfg,
     agents: { ...cfg.agents, defaults: { workspace: stateDir } },
     commands: { ownerAllowFrom: ["discord:owner-1"] },
-    tools: { allow: [AUTOMATIONS_TOOL_NAME] },
+    tools: {
+      allow: [AUTOMATIONS_TOOL_NAME],
+      // Web provider discovery is unrelated to this cron-only MCP handshake.
+      web: { search: { enabled: false } },
+    },
   };
   setRuntimeConfigSnapshot(config);
   const fixture = createCronFixture(undefined, config);
