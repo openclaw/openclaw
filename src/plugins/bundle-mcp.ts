@@ -532,6 +532,18 @@ export function loadEnabledBundleMcpConfig(params: {
   cfg?: OpenClawConfig;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
 }): EnabledBundleMcpConfigResult {
+  const seen = new Set<string>();
+  const conflicts = new Set<string>();
+  const markOwner = (pluginId: string, loaded: ReturnType<typeof loadBundleMcpConfig>) => {
+    const result = withMcpPluginOwnership(pluginId, loaded);
+    for (const name of Object.keys(result.config.mcpServers)) {
+      if (seen.has(name)) {
+        conflicts.add(name);
+      }
+      seen.add(name);
+    }
+    return result;
+  };
   const loaded = loadEnabledBundleConfig({
     workspaceDir: params.workspaceDir,
     cfg: params.cfg,
@@ -543,11 +555,10 @@ export function loadEnabledBundleMcpConfig(params: {
       prepareDataDirsByServer: {},
       pluginIdsByServer: {},
     }),
-    loadBundleConfig: (bundle) =>
-      withMcpPluginOwnership(bundle.pluginId, loadBundleMcpConfig(bundle)),
+    loadBundleConfig: (bundle) => markOwner(bundle.pluginId, loadBundleMcpConfig(bundle)),
     loadNativePluginConfig: ({ record }) =>
       record.mcpServers
-        ? withMcpPluginOwnership(
+        ? markOwner(
             record.id,
             loadRootRelativeMcpConfig({
               rootDir: record.rootDir,
@@ -561,6 +572,7 @@ export function loadEnabledBundleMcpConfig(params: {
     config: { mcpServers: loaded.config.mcpServers },
     diagnostics: loaded.diagnostics,
     pluginIdsByServer: loaded.config.pluginIdsByServer,
+    ...(conflicts.size ? { conflictedServerNames: [...conflicts] } : {}),
     prepareDataDirsByServer: Object.fromEntries(
       Object.entries(loaded.config.prepareDataDirsByServer).filter(
         (entry): entry is [string, BundleMcpDataDirOwnership] => entry[1] !== null,

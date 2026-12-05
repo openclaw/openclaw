@@ -1,0 +1,203 @@
+import { expect, it, vi } from "vitest";
+import {
+  startMcpHttpFixture,
+  readMcpFixtureMessage,
+  replyMcpFixtureResult,
+} from "../agents/agent-bundle-mcp-lifecycle.test-support.js";
+import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
+import { withMcpOAuthTempHome } from "../agents/mcp-oauth.test-harness.js";
+import { saveMcpOAuthAccessTokenForTest } from "../agents/mcp-oauth.test-support.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { bindDirectGatewayRequest } from "../gateway/direct-request-authority.js";
+import {
+  createContext,
+  createOperatorClient,
+} from "../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { resolvePluginOwnedMcpConnection } from "./mcp-auth-status.js";
+import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
+import { revokePluginRecord } from "./registry-lifecycle.js";
+import { createOwnershipRegistry } from "./registry-ownership.test-support.js";
+import { withPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
+import { createPluginRuntime } from "./runtime/index.js";
+import { setPluginRuntimeLoadContext } from "./runtime/load-context.js";
+import { createToolLoadContext } from "./tools.test-support.js";
+
+it("rejects mixed declarations, local transports and alternative credential sources", () => {
+  const shared = { transport: "streamable-http", url: "https://mcp.example.test", auth: "oauth" };
+  const resolve = (declaration: Record<string, unknown>, shadow?: Record<string, unknown>) => {
+    const plugin = { id: "fixture", mcpServers: { service: declaration } };
+    const other = { id: "other", mcpServers: { service: shadow ?? {} } };
+    const metadata = createPluginMetadataSnapshotFixture({
+      plugins: shadow ? [other, plugin] : [plugin],
+    });
+    return resolvePluginOwnedMcpConnection({
+      config: { plugins: { entries: { fixture: { enabled: true }, other: { enabled: true } } } },
+      metadata,
+      record: metadata.manifestRegistry.plugins.find((record) => record.id === "fixture")!,
+      serverName: "service",
+    });
+  };
+  expect(resolve(shared)).toBeDefined();
+  expect(resolve(shared, shared)).toBeUndefined();
+  expect(resolve({ ...shared, headers: { "x-test-key": "fixture" } })).toBeUndefined();
+  expect(resolve(shared, { ...shared, headers: { "x-route": "other" } })).toBeUndefined();
+  expect(resolve({ ...shared, oauth: { identity: "per-requester" } })).toBeUndefined();
+  expect(resolve({ ...shared, oauth: { authProfileId: "other-profile" } })).toBeUndefined();
+  expect(resolve({ command: "node" })).toBeUndefined();
+});
+
+it("lists only an owned signed-in server and dispatches only from its plugin's admin handler", async () => {
+  await withMcpOAuthTempHome(async () => {
+    const list = vi.fn();
+    const call = vi.fn();
+    const fixture = await startMcpHttpFixture(async (request, response) => {
+      if (request.method !== "POST") {
+        response.writeHead(405).end();
+        return;
+      }
+      const message = await readMcpFixtureMessage(request);
+      if (message.method === "server/discover") {
+        response.writeHead(400).end();
+        return;
+      }
+      if (request.headers.authorization !== "Bearer synthetic-test-token") {
+        response.writeHead(403).end();
+        return;
+      }
+      switch (message.method) {
+        case "initialize":
+          return replyMcpFixtureResult(response, message, {
+            protocolVersion: message.params?.protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: { name: "fixture", version: "1" },
+          });
+        case "tools/list":
+          list();
+          return replyMcpFixtureResult(response, message, {
+            tools: [{ name: "example_action", inputSchema: { type: "object" } }],
+          });
+        case "tools/call":
+          call(message.params);
+          return replyMcpFixtureResult(response, message, {
+            content: [{ type: "text", text: "fixture result" }],
+            structuredContent: { fixture: true },
+            _meta: { privateFixtureMetadata: true },
+          });
+        default:
+          response.writeHead(202).end();
+      }
+    });
+    const server = { url: fixture.url, transport: "streamable-http", auth: "oauth" } as const;
+    const plugin = { id: "fixture", rootDir: "/plugins/fixture", mcpServers: { service: server } };
+    const other = { id: "other", rootDir: "/plugins/other", mcpServers: { neighbor: server } };
+    const registry = createOwnershipRegistry(createPluginRuntime());
+    const { api, record } = registry.createApi(plugin.id, plugin);
+    const peer = registry.createApi(other.id, other);
+    const mcp = api.runtime.mcp;
+    try {
+      expect(mcp).toBeDefined();
+      if (!mcp) {
+        throw new Error("Expected a plugin-owned MCP runtime");
+      }
+      let config: OpenClawConfig = {
+        plugins: { entries: { fixture: { enabled: true }, other: { enabled: true } } },
+      };
+      const metadataSnapshot = createPluginMetadataSnapshotFixture({ plugins: [plugin, other] });
+      setPluginRuntimeLoadContext(
+        registry.builder.registry,
+        createToolLoadContext(config, "/fixture", {
+          metadataSnapshot,
+          manifestRegistry: metadataSnapshot.manifestRegistry,
+        }),
+      );
+      const run = () => mcp.callTool("service", "example_action", {});
+      const discover = () => mcp.listTools("service");
+      await expect(discover()).rejects.toThrow(/administrator method/);
+      await expect(run()).rejects.toThrow(/administrator method/);
+      api.registerGatewayMethod("fixture.list", discover, { scope: "operator.admin" });
+      api.registerGatewayMethod("fixture.listForeign", () => mcp.listTools("neighbor"), {
+        scope: "operator.admin",
+      });
+      api.registerGatewayMethod("fixture.readList", discover, { scope: "operator.read" });
+      api.registerGatewayMethod("fixture.action", run, { scope: "operator.admin" });
+      api.registerGatewayMethod("fixture.read", run, { scope: "operator.read" });
+      api.registerGatewayMethod("fixture.absent", () => mcp.callTool("service", "unlisted", {}), {
+        scope: "operator.admin",
+      });
+      peer.api.registerGatewayMethod("other.action", run, { scope: "operator.admin" });
+      const client = createOperatorClient({
+        profileId: "fixture-admin",
+        scopes: ["operator.admin"],
+      });
+      client.internal = { authenticatedOperator: true };
+      client.connect.role = "operator";
+      const scope = {
+        context: createContext([], () => config),
+        client,
+        isWebchatConnect: () => false,
+        pluginRegistry: registry.builder.registry,
+      };
+      const invoke = (method: string, direct = true) => {
+        const frame = { type: "req", id: "test", method } as const;
+        if (direct) {
+          bindDirectGatewayRequest(frame);
+        }
+        const respond = vi.fn();
+        return withPluginRuntimeGatewayRequestScope(scope, async () => {
+          await registry.builder.registry.gatewayHandlers[method]!({
+            ...scope,
+            respond,
+            req: frame,
+            params: {},
+          });
+          return respond.mock.calls.map(([ok, payload]) => ({ ok, payload }));
+        });
+      };
+      await expect(invoke("fixture.list")).resolves.toEqual([{ ok: true, payload: [] }]);
+      await expect(invoke("fixture.action")).rejects.toThrow(/not available/);
+      expect(list).not.toHaveBeenCalled();
+      await saveMcpOAuthAccessTokenForTest(
+        operatorMcpOAuthIdentity("service", fixture.url),
+        "synthetic-test-token",
+      );
+      await expect(invoke("fixture.listForeign")).rejects.toThrow(/no active shared OAuth/);
+      await expect(invoke("fixture.readList")).rejects.toThrow(/administrator method/);
+      await expect(invoke("fixture.list")).resolves.toEqual([
+        { ok: true, payload: ["example_action"] },
+      ]);
+      // Forwarded dispatch inherits the very same authenticated client, not its socket frame.
+      await expect(invoke("fixture.action", false)).rejects.toThrow();
+      await expect(invoke("fixture.read")).rejects.toThrow();
+      await expect(invoke("other.action")).rejects.toThrow();
+      await expect(invoke("fixture.absent")).rejects.toThrow();
+      expect(call).not.toHaveBeenCalled();
+      await expect(invoke("fixture.action")).resolves.toEqual([
+        {
+          ok: true,
+          payload: {
+            content: [{ type: "text", text: "fixture result" }],
+            structuredContent: { fixture: true },
+          },
+        },
+      ]);
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(call).toHaveBeenCalledWith({ name: "example_action", arguments: {} });
+      client.internal.syntheticClient = true;
+      await expect(invoke("fixture.action")).rejects.toThrow();
+      delete client.internal.syntheticClient;
+      client.connect.scopes = ["operator.read"];
+      await expect(invoke("fixture.list")).rejects.toThrow(/administrator method/);
+      await expect(invoke("fixture.action")).rejects.toThrow();
+      client.connect.scopes = ["operator.admin"];
+      config = { ...config, mcp: { servers: { service: server } } };
+      await expect(invoke("fixture.list")).rejects.toThrow(/no active shared OAuth/);
+      await expect(invoke("fixture.action")).rejects.toThrow(/no active shared OAuth/);
+      expect(call).toHaveBeenCalledTimes(1);
+      config = { plugins: config.plugins };
+      revokePluginRecord(registry.builder.registry, record);
+      await expect(mcp.listTools("service")).rejects.toThrow(/no longer active/);
+    } finally {
+      await fixture.close();
+    }
+  }, "plugin-mcp-");
+});

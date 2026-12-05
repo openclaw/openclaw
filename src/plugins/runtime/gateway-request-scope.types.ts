@@ -85,6 +85,8 @@ export type PluginRuntimeGatewayRequestScope = {
   pluginOrigin?: PluginOrigin;
   pluginTrustedOfficialInstall?: boolean;
   gatewayMethodDispatchAllowed?: boolean;
+  /** Exact manifest owner of a directly authenticated plugin admin method, never a wire parameter. */
+  adminMcpMethodOwner?: WeakRef<import("../registry-types.js").PluginRecord>;
   pluginRegistry?: PluginRegistry;
   declaredProviderOwners?: DeclaredProviderOwnerIndex;
 };

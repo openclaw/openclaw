@@ -107,6 +107,32 @@ only its service scope, leaving the CLI scheduler available to other work.
 
 ## Gateway and node namespaces
 
+### Plugin-owned MCP tools
+
+A native plugin that declares an HTTP MCP server can use the optional
+`api.runtime.mcp` helper for its own backend UI actions. The Gateway must
+already be signed in to that server using shared OAuth. Both operations require
+the declaring plugin’s own directly authenticated `operator.admin` Gateway
+method. Agent tools, services, synthetic clients, and read-scoped methods cannot
+use this bridge.
+
+- `listTools(serverName, { signal }?)` returns exact advertised tool names. It
+  never calls a tool. A signed-out server returns an empty list; unavailable or
+  shadowed declarations can throw. An empty list does not prove why a server
+  has no tools. This is not the agent's effective tool policy.
+- `callTool(serverName, toolName, args, { signal }?)` checks that the
+  tool is in the server's live catalog and returns MCP content,
+  `structuredContent` and `isError` as untrusted application data.
+
+There is no generic browser RPC. Register a purpose-specific admin method;
+validate its inputs, bind the action to its rightful session or user, and map
+only the required result fields to the client. If the action begins consent or
+writes data, invoke it only in response to the corresponding user action. Do
+not automatically repeat a call with an uncertain outcome. Server URLs,
+credentials, configured overrides, per-requester connections, and stdio servers
+are outside this API. Plugins supporting older hosts should check for
+`api.runtime.mcp` at execution time.
+
 ### Request authority
 
 A Gateway-authenticated HTTP route or registered operator RPC handler can call

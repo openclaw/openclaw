@@ -1,4 +1,7 @@
+import { createLazyRuntimeSurface } from "../shared/lazy-runtime.js";
+import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import type { PluginRuntime } from "./runtime/types.js";
+import type { PluginRegistrationMode } from "./types.js";
 
 /** One namespace projection belongs to its runtime source, not the invocation reading it. */
 function createRuntimeFacade<T extends { [K in keyof T]: (...args: never[]) => unknown }>(
@@ -24,8 +27,80 @@ function createRuntimeFacade<T extends { [K in keyof T]: (...args: never[]) => u
   };
 }
 
-export function createPluginRuntimeFacades(invokeSelectedRuntime: <T>(run: () => T) => T) {
+export function createScopedAgentRuntime(
+  agent: PluginRuntime["agent"],
+  invokeSelectedRuntime: <T>(run: () => T) => T,
+  owned: Pick<PluginRuntime["agent"], "runCommandFromIngress" | "runEmbeddedAgent" | "session">,
+): PluginRuntime["agent"] {
+  const scopedAgent = Object.create(
+    Object.getPrototypeOf(agent),
+    Object.getOwnPropertyDescriptors(agent),
+    // SAFETY: cloning the prototype and every own descriptor preserves the complete agent surface.
+  ) as PluginRuntime["agent"];
+  const overrides = {
+    resolveThinkingDefault: (params: Parameters<typeof agent.resolveThinkingDefault>[0]) =>
+      invokeSelectedRuntime(() => agent.resolveThinkingDefault(params)),
+    resolveCliBackendDispatchEligibility: (
+      params: Parameters<typeof agent.resolveCliBackendDispatchEligibility>[0],
+    ) => invokeSelectedRuntime(() => agent.resolveCliBackendDispatchEligibility(params)),
+    resolveCliBackendDispatchEligibilityAsync: (
+      params: Parameters<typeof agent.resolveCliBackendDispatchEligibilityAsync>[0],
+    ) => invokeSelectedRuntime(() => agent.resolveCliBackendDispatchEligibilityAsync(params)),
+    resolveSessionCatalogCreateTarget: (
+      params: Parameters<typeof agent.resolveSessionCatalogCreateTarget>[0],
+    ) => invokeSelectedRuntime(() => agent.resolveSessionCatalogCreateTarget(params)),
+    resolveThinkingPolicy: (params: Parameters<typeof agent.resolveThinkingPolicy>[0]) =>
+      invokeSelectedRuntime(() => agent.resolveThinkingPolicy(params)),
+    explainToolAvailability: (params: Parameters<typeof agent.explainToolAvailability>[0]) =>
+      invokeSelectedRuntime(() => agent.explainToolAvailability(params)),
+    ...owned,
+  } satisfies Partial<PluginRuntime["agent"]>;
+  Object.defineProperties(
+    scopedAgent,
+    Object.fromEntries(
+      Object.entries(overrides).map(([key, value]) => [
+        key,
+        { configurable: true, enumerable: true, value },
+      ]),
+    ),
+  );
+
+  return scopedAgent;
+}
+
+export function isPluginRuntimeFacadeNamespace(
+  facades: ReturnType<typeof createPluginRuntimeFacades>,
+  prop: PropertyKey,
+): prop is Exclude<keyof typeof facades, "mcp"> {
+  return prop !== "mcp" && Object.hasOwn(facades, prop);
+}
+
+export function createPluginRuntimeFacades(
+  invokeSelectedRuntime: <T>(run: () => T) => T,
+  record: PluginRecord,
+  currentRegistry: () => PluginRegistry,
+  registrationMode: PluginRegistrationMode,
+) {
+  let mcp: PluginRuntime["mcp"];
   return {
+    mcp() {
+      if (!record.mcpServers || registrationMode !== "full") {
+        return undefined;
+      }
+      if (!mcp) {
+        const load = createLazyRuntimeSurface(
+          () => import("./registry-runtime-mcp.js"),
+          (module) => module.createPluginOwnedMcpRuntime(record, currentRegistry),
+        );
+        mcp = {
+          listTools: async (...args) =>
+            invokeSelectedRuntime(async () => (await load()).listTools(...args)),
+          callTool: async (...args) =>
+            invokeSelectedRuntime(async () => (await load()).callTool(...args)),
+        };
+      }
+      return mcp;
+    },
     media: createRuntimeFacade<PluginRuntime["media"]>(invokeSelectedRuntime, ["loadWebMedia"]),
     imageGeneration: createRuntimeFacade<PluginRuntime["imageGeneration"]>(invokeSelectedRuntime, [
       "generate",

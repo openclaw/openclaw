@@ -8,12 +8,16 @@ import { listChatChannels } from "../channels/chat-meta.js";
 import { normalizeChannelMeta } from "../channels/plugins/meta-normalization.js";
 import type { AnyChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { ChannelMeta } from "../channels/plugins/types.public.js";
+import { isDirectGatewayRequest } from "../gateway/direct-request-authority.js";
 import {
   createPluginGatewayMethodDescriptor,
   type GatewayMethodProfileAccess,
 } from "../gateway/methods/descriptor.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
-import { resolvePluginRequestPersonProfileId } from "../gateway/server-methods/gateway-personal-caller.js";
+import {
+  isSyntheticGatewayCaller,
+  resolvePluginRequestPersonProfileId,
+} from "../gateway/server-methods/gateway-personal-caller.js";
 import type { GatewayRequestHandler, RespondFn } from "../gateway/server-methods/types.js";
 import { normalizePluginGatewayMethodScope } from "../shared/gateway-method-policy.js";
 import { normalizePluginHttpPath } from "./http-path.js";
@@ -106,6 +110,7 @@ function collectMissingChannelMetaFields(meta?: Partial<ChannelMeta> | null): st
 function adaptPluginGatewayMethodHandler(
   handler: Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1],
   mayDispatch: boolean,
+  adminMcpMethodOwner: WeakRef<PluginRecord> | undefined,
   captureCurrent: () => (() => boolean) | undefined,
 ): GatewayRequestHandler {
   return async (opts) => {
@@ -140,6 +145,13 @@ function adaptPluginGatewayMethodHandler(
               revalidate: parent ? () => parent.revalidate() : scope.revalidate,
               gatewayMethodDispatchAllowed: mayDispatch && scope.client != null,
               sessionResourceForFork: opts.sessionAccessAuthority,
+              adminMcpMethodOwner:
+                adminMcpMethodOwner &&
+                operator &&
+                !isSyntheticGatewayCaller(operator) &&
+                isDirectGatewayRequest(opts.req)
+                  ? adminMcpMethodOwner
+                  : undefined,
             },
             invoke,
             parent || operator
@@ -208,9 +220,13 @@ export function createNetworkRegistrars(state: PluginRegistryState) {
       reportRegistrationError(record, `gateway method already registered: ${trimmed}`);
       return;
     }
+    const normalizedScope = normalizePluginGatewayMethodScope(trimmed, opts?.scope);
     const wrappedHandler = adaptPluginGatewayMethodHandler(
       handler,
       canDispatchGatewayMethods(record),
+      record.mcpServers && (normalizedScope.scope ?? "operator.admin") === "operator.admin"
+        ? new WeakRef(record)
+        : undefined,
       () =>
         capturePluginLifecycleAuthority(getPluginRecordRegistry(registry, record), record, {
           scopedRuntime: true,
@@ -218,7 +234,6 @@ export function createNetworkRegistrars(state: PluginRegistryState) {
         }),
     );
     registry.gatewayHandlers[trimmed] = wrappedHandler;
-    const normalizedScope = normalizePluginGatewayMethodScope(trimmed, opts?.scope);
     if (normalizedScope.coercedToReservedAdmin) {
       reportRegistrationWarning(
         record,

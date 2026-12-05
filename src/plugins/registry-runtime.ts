@@ -27,7 +27,11 @@ import {
   createRegisteredChannelRuntimeResolver,
   createScopedPluginChannelRuntime,
 } from "./registry-runtime-channel.js";
-import { createPluginRuntimeFacades } from "./registry-runtime-facades.js";
+import {
+  createPluginRuntimeFacades,
+  createScopedAgentRuntime,
+  isPluginRuntimeFacadeNamespace,
+} from "./registry-runtime-facades.js";
 import { runPluginForkedTurnAsOwner } from "./registry-runtime-forked-turn.js";
 import { createPluginSystemRuntime } from "./registry-runtime-system.js";
 import type { PluginRegistryState } from "./registry-state.js";
@@ -213,7 +217,12 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
         assertRuntimeCurrent();
         return result;
       });
-    const facades = createPluginRuntimeFacades(invokeSelectedRuntime);
+    const facades = createPluginRuntimeFacades(
+      invokeSelectedRuntime,
+      record,
+      currentRegistry,
+      registrationMode,
+    );
     let scopedAgentRuntime:
       | { source: PluginRuntime["agent"]; value: PluginRuntime["agent"] }
       | undefined;
@@ -228,6 +237,9 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           return record.contracts?.subagentProfiles?.length
             ? capabilities
             : capabilities?.filter((capability) => capability !== "native-subagent-profiles-v1");
+        }
+        if (prop === "mcp") {
+          return facades.mcp();
         }
         if (prop === "state") {
           const baseState = getRuntimeProperty();
@@ -381,18 +393,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             complete: (params) => runWithPluginScope(() => llm.complete(params)),
           } satisfies PluginRuntime["llm"];
         }
-        if (
-          prop === "media" ||
-          prop === "imageGeneration" ||
-          prop === "videoGeneration" ||
-          prop === "musicGeneration" ||
-          prop === "webSearch" ||
-          prop === "tts" ||
-          prop === "mediaUnderstanding" ||
-          prop === "modelAuth" ||
-          prop === "modelConfig" ||
-          prop === "sandbox"
-        ) {
+        if (isPluginRuntimeFacadeNamespace(facades, prop)) {
           return facades[prop](getRuntimeProperty());
         }
         if (prop === "gateway") {
@@ -635,42 +636,11 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
               agent.runCommandFromIngress(ingressParams, commandRuntime),
             );
           };
-          const scopedAgent = Object.create(
-            Object.getPrototypeOf(agent),
-            Object.getOwnPropertyDescriptors(agent),
-            // SAFETY: cloning the prototype and every own descriptor preserves the complete agent surface.
-          ) as PluginRuntime["agent"];
-          const overrides = {
-            resolveThinkingDefault: (params: Parameters<typeof agent.resolveThinkingDefault>[0]) =>
-              invokeSelectedRuntime(() => agent.resolveThinkingDefault(params)),
-            resolveCliBackendDispatchEligibility: (
-              params: Parameters<typeof agent.resolveCliBackendDispatchEligibility>[0],
-            ) => invokeSelectedRuntime(() => agent.resolveCliBackendDispatchEligibility(params)),
-            resolveCliBackendDispatchEligibilityAsync: (
-              params: Parameters<typeof agent.resolveCliBackendDispatchEligibilityAsync>[0],
-            ) =>
-              invokeSelectedRuntime(() => agent.resolveCliBackendDispatchEligibilityAsync(params)),
-            resolveSessionCatalogCreateTarget: (
-              params: Parameters<typeof agent.resolveSessionCatalogCreateTarget>[0],
-            ) => invokeSelectedRuntime(() => agent.resolveSessionCatalogCreateTarget(params)),
-            resolveThinkingPolicy: (params: Parameters<typeof agent.resolveThinkingPolicy>[0]) =>
-              invokeSelectedRuntime(() => agent.resolveThinkingPolicy(params)),
-            explainToolAvailability: (
-              params: Parameters<typeof agent.explainToolAvailability>[0],
-            ) => invokeSelectedRuntime(() => agent.explainToolAvailability(params)),
+          const scopedAgent = createScopedAgentRuntime(agent, invokeSelectedRuntime, {
             runCommandFromIngress,
             runEmbeddedAgent,
             session: scopedSession,
-          } satisfies Partial<PluginRuntime["agent"]>;
-          Object.defineProperties(
-            scopedAgent,
-            Object.fromEntries(
-              Object.entries(overrides).map(([key, value]) => [
-                key,
-                { configurable: true, enumerable: true, value },
-              ]),
-            ),
-          );
+          });
           scopedAgentRuntime = { source: agent, value: scopedAgent };
           return scopedAgent;
         }
