@@ -2069,8 +2069,8 @@ const enSettings = {
       customTheme: "Custom",
       themeImport: {
         invalidLink: "Unsupported tweakcn link. Expected a theme share URL.",
-        invalidToken: "Unsupported tweakcn token: {token}",
-        missingToken: "tweakcn theme is missing required token: {token}",
+        invalidToken: "OpenClaw can’t use the theme’s {token} value.",
+        missingToken: "The theme is missing a required value: {token}.",
       },
       intro: "Choose how OpenClaw looks in this browser. Preferences stay here unless noted.",
       languageAndText: "Language and text",

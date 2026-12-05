@@ -2,7 +2,10 @@
 // Control UI tests cover custom theme behavior.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../i18n/index.ts";
-import { importCustomThemeFromUrl } from "../pages/config/custom-theme-import.ts";
+import {
+  formatThemeValidationError,
+  importCustomThemeFromUrl,
+} from "../pages/config/custom-theme-import.ts";
 import {
   createImportedCustomThemeFixture as createImportedTheme,
   createTweakcnThemePayload as createTweakcnPayload,
@@ -55,6 +58,35 @@ describe("custom theme localized validation", () => {
   it("preserves missing and user-supplied names for localized display", () => {
     expect(describeThemeLabel(undefined)).toBe("");
     expect(describeThemeLabel("  My theme  ")).toBe("My theme");
+  });
+
+  it.each([
+    ["fictional-peach", "OpenClaw can’t use the theme’s background value."],
+    [" ", "The theme is missing a required value: background."],
+  ])(
+    "localizes the reason for unusable background %j without echoing it",
+    async (value, message) => {
+      const payload = createTweakcnPayload();
+      payload.cssVars.light.background = value;
+      vi.mocked(fetch).mockResolvedValue(createResponse(JSON.stringify(payload)));
+
+      await expect(importCustomThemeFromUrl("test-theme")).rejects.toHaveProperty(
+        "message",
+        message,
+      );
+    },
+  );
+
+  it("accepts a required color from shared values and falls back to default fonts", async () => {
+    const { cssVars } = createTweakcnPayload();
+    const { background, ...light } = cssVars.light;
+    vi.mocked(fetch).mockResolvedValue(
+      createResponse(JSON.stringify({ cssVars: { ...cssVars, light, theme: { background } } })),
+    );
+
+    await expect(importCustomThemeFromUrl("test-theme")).resolves.toMatchObject({
+      light: { bg: "oklch(0.98 0.01 120)", "font-body": expect.stringContaining('"Inter"') },
+    });
   });
 });
 
@@ -300,7 +332,9 @@ describe("custom theme import helpers", () => {
   ])("explains a successful download containing %s", async (_description, body, message) => {
     vi.mocked(fetch).mockResolvedValue(createResponse(body, { status: 200 }));
 
-    await expect(importCustomThemeFromUrl("test-theme")).rejects.toHaveProperty("message", message);
+    await expect(
+      importCustomThemeFromUrl("test-theme").catch(formatThemeValidationError),
+    ).resolves.toBe(message);
   });
 
   it("rejects redirected tweakcn import responses", async () => {
@@ -330,7 +364,7 @@ describe("custom theme import helpers", () => {
 
     await expect(
       importCustomThemeFromUrl("https://tweakcn.com/themes/cmlhfpjhw000004l4f4ax3m7z"),
-    ).rejects.toThrow("Unsupported tweakcn token");
+    ).rejects.toHaveProperty("message", `OpenClaw can’t use the theme’s ${key} value.`);
   });
 
   it("validates imported font families without regex backtracking", async () => {
@@ -340,7 +374,7 @@ describe("custom theme import helpers", () => {
 
     await expect(
       importCustomThemeFromUrl("https://tweakcn.com/themes/cmlhfpjhw000004l4f4ax3m7z"),
-    ).rejects.toThrow("Unsupported tweakcn token");
+    ).rejects.toHaveProperty("message", "OpenClaw can’t use the theme’s font-sans value.");
   });
 
   it("parses stored imported themes and rejects malformed records", () => {
