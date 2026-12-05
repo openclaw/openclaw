@@ -12,7 +12,6 @@ describe("OpenClaw ID display errors", () => {
     ["issuer_invalid", "Sign-in stopped because OpenClaw ID could not be verified"],
     ["registration_mismatch", "does not match the saved ownership details"],
     ["target_mismatch", "could not be verified"],
-    ["wrong_domain", "claw address did not match"],
     ["seq_conflict", "Access changed"],
     ["invite_not_pending", "no longer waiting for approval"],
     ["expired", "This access approval expired"],
@@ -88,6 +87,15 @@ describe("OpenClaw ID display errors", () => {
         message: "OpenClaw stopped this action because the Claw’s remote-access link changed.",
         detail: error.message,
       });
+    });
+  });
+
+  it("points an address mismatch to the Claw’s setup, not its name", () => {
+    const diagnostic = "Discovery offered claw-fixture.other.example.test";
+    expect(openClawIdUiError(refusal("wrong_domain", diagnostic), "setup")).toEqual({
+      message:
+        "OpenClaw ID returned an address that doesn’t match this Claw’s setup. Ask the person who manages this Claw to check it.",
+      detail: diagnostic,
     });
   });
 

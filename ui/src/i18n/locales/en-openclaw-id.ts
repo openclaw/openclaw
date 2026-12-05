@@ -34,7 +34,7 @@ const enOpenClawId = {
     errorVerification:
       "This change stopped because the claw or access request could not be verified. Review its details before trying again.",
     errorAddressMismatch:
-      "Setup stopped because the claw address did not match. Ask the person who manages this claw to check its setup.",
+      "OpenClaw ID returned an address that doesn’t match this Claw’s setup. Ask the person who manages this Claw to check it.",
     errorRegistrationMismatch:
       "Setup stopped because this claw does not match the saved ownership details. Ask the person who manages it to check its setup.",
     errorNotOwner: "Use an approved owner browser to manage access to this claw.",
