@@ -27,7 +27,7 @@ afterEach(() => {
   process.exitCode = originalExitCode;
 });
 const execFileAsync = promisify(execFile);
-const capabilityHelp = "  -upstream-proxy-env string\n";
+const capabilityHelp = "  -upstream-proxy-env string\n  -claim-env string\n";
 const egress: ConfiguredModelEgress = {
   claimUrl: "https://api.example.com/.well-known/openclaw-model-job/test",
   baseUrl: "https://api.example.com/v1/",
@@ -77,9 +77,12 @@ it("runs an upgraded native job with a host-only proxy grant and claim locator i
   mocks.run.mockImplementation(async (argv: string[], params: CommandOptions) => {
     expect(argv).toEqual([
       binary,
-      ..."egress run --id blue-lobster --allow api.example.com --upstream-proxy-env CRABBOX_MODEL_PROXY --no-sync --no-hydrate --script-stdin -- node test-app.js".split(
+      ..."egress run --id blue-lobster --allow api.example.com --upstream-proxy-env CRABBOX_MODEL_PROXY".split(
         " ",
       ),
+      "--claim-env",
+      `OPENAI_API_KEY=${egress.claimUrl}`,
+      ..."--no-sync --no-hydrate --script-stdin -- node test-app.js".split(" "),
     ]);
     expect(params).toMatchObject({
       env: { CRABBOX_MODEL_PROXY: egress.hostEnv.HTTPS_PROXY, CRABBOX_ENV_ALLOW: "," },
@@ -107,42 +110,29 @@ it("runs an upgraded native job with a host-only proxy grant and claim locator i
       model: process.env.OPENAI_MODEL, proxy: process.env.HTTPS_PROXY,
       ca: fs.readFileSync(process.env.SSL_CERT_FILE, 'utf8'), path: process.env.SSL_CERT_FILE
     }));`;
-  const bin = tempDirs.make("model-job-curl-");
-  const fixtureBearer = "oc-job-" + "x".repeat(43);
-  await fs.writeFile(
-    path.join(bin, "curl"),
-    `#!/bin/sh\nfor url do :; done\ntest "$url" = "${egress.claimUrl}" || exit 3\nprintf %s "$FIXTURE_BEARER"\n`,
-    { mode: 0o700 },
-  );
-  expect(remoteInput).not.toContain(fixtureBearer);
+  // The uploaded script prepares trust; native egress owns credential delivery.
+  expect(remoteInput).not.toContain(egress.claimUrl);
   const child = execFileAsync("bash", ["-s", "--", process.execPath, "-e", fixture], {
-    env: {
-      ...process.env,
-      PATH: `${bin}:${process.env.PATH}`,
-      FIXTURE_BEARER: fixtureBearer,
-      CRABBOX_LEASE_ID: "cbx_owned",
-      NODE_OPTIONS: undefined,
-    },
+    env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR },
   });
   child.child.stdin!.end(remoteInput);
   const observed = JSON.parse((await child).stdout);
   expect(observed).toMatchObject({
-    key: fixtureBearer,
     baseUrl: egress.baseUrl,
     model: egress.model,
     proxy: "http://127.0.0.1:3128",
     ca: `${egress.caBundle}\n`,
   });
-  await expect(execFileAsync("test", ["-e", observed.path])).rejects.toThrow();
+  expect(observed.key).toBeUndefined();
+  await expect(fs.access(observed.path)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-it("refuses lookalike native flags before credential access", async () => {
-  mocks.run
-    .mockReset()
-    .mockResolvedValue(
-      commandResult({ stdout: "  --upstream-proxy-env-name string\n per-upstream-proxy-env help" }),
-    );
-  await expect(run()).rejects.toThrow("lacks native egress run");
+it.each([
+  "  --upstream-proxy-env string\n  --claim-env-file string",
+  "  --upstream-proxy-env-name string\n  --claim-env string",
+])("rejects an incomplete native capability before credential access", async (stdout) => {
+  mocks.run.mockReset().mockResolvedValue(commandResult({ stdout }));
+  await expect(run()).rejects.toThrow("requires Crabbox egress run with --claim-env");
   expect(mocks.withEgress).not.toHaveBeenCalled();
 });
 

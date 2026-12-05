@@ -44,10 +44,6 @@ export NODE_USE_ENV_PROXY=1
 export NODE_EXTRA_CA_CERTS="$egress_dir/ca.pem" SSL_CERT_FILE="$egress_dir/ca.pem"
 export CURL_CA_BUNDLE="$egress_dir/ca.pem" REQUESTS_CA_BUNDLE="$egress_dir/ca.pem"
 export GIT_SSL_CAINFO="$egress_dir/ca.pem"
-# The bridge, not this uploaded script or command line, delivers the one-job credential.
-OPENAI_API_KEY=$(curl --disable --silent --show-error --fail --max-time 15 --proxy "$HTTPS_PROXY" --noproxy '' --proto =https --request POST ${shellQuote(egress.claimUrl)})
-[[ "$OPENAI_API_KEY" =~ ^oc-job-[A-Za-z0-9_-]{43}$ ]]
-export OPENAI_API_KEY
 "$@"
 `;
 }
@@ -129,13 +125,15 @@ export function registerCrabboxModelRunCommand({
               },
             });
           const help = await command(["--help"]);
+          const helpText = `${help.stdout}\n${help.stderr}`;
           if (
             help.termination !== "exit" ||
             help.code !== 0 ||
-            !/(?:^|\n)\s+-{1,2}upstream-proxy-env(?:\s|$)/u.test(`${help.stdout}\n${help.stderr}`)
+            !/(?:^|\n)\s+-{1,2}upstream-proxy-env(?:\s|$)/u.test(helpText) ||
+            !/(?:^|\n)\s+-{1,2}claim-env(?:\s|$)/u.test(helpText)
           ) {
             throw new Error(
-              "This Crabbox binary lacks native egress run support; update Crabbox first",
+              "This command requires Crabbox egress run with --claim-env and --upstream-proxy-env. Install a matching Crabbox binary and runtime pack.",
             );
           }
           const result = await withConfiguredModelEgress(
@@ -158,6 +156,8 @@ export function registerCrabboxModelRunCommand({
                   egress.allowedHosts.join(","),
                   "--upstream-proxy-env",
                   UPSTREAM_PROXY_ENV,
+                  "--claim-env",
+                  `OPENAI_API_KEY=${egress.claimUrl}`,
                   "--no-sync",
                   "--no-hydrate",
                   "--script-stdin",

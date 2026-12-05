@@ -233,9 +233,9 @@ is for API calls made by the application itself.
 Run the command on the host that owns the configured credential, from the local
 project directory that owns the lease. Use an exclusively owned,
 coordinator-backed Linux lease with a configured Crabbox login and no active
-egress session. The Crabbox binary must support `egress run` with
-`--upstream-proxy-env`; the command checks support before reading the credential.
-Use `--binary <path>` to select another binary.
+egress session. Use a Crabbox binary and matching runtime pack that support
+`egress run --claim-env` and `--upstream-proxy-env`. The command checks for both
+flags before reading the credential. Use `--binary <path>` to select another binary.
 
 The selected provider must use an API-key SecretRef in
 `models.providers.<provider>.apiKey`. File, environment, exec, and shared-store
@@ -282,8 +282,9 @@ OpenClaw resolves the selected model's configured or provider-owned API endpoint
 and starts an isolated secret proxy. Crabbox's native `egress run` owns the
 foreground bridge, remote command, and session cleanup. OpenClaw supplies
 `OPENAI_BASE_URL`, `OPENAI_MODEL`, HTTP proxy settings, and a temporary public CA
-bundle. The guest uses `curl` to claim a one-job bearer over the authenticated
-bridge and exports it as `OPENAI_API_KEY`. A nested Gateway can use this bearer
+bundle. The bundled Crabbox helper claims a one-job bearer over the authenticated
+bridge and starts the application with `OPENAI_API_KEY` set. This does not require
+`curl` in the guest. A nested Gateway can use the bearer
 without resolving another process’s secret. Only this job’s proxy accepts it,
 in the `Authorization` header at the configured HTTPS origin. The provider key,
 upstream proxy authentication, and CA private key stay on the host. The bridge permits only the selected hostname; this does not
@@ -322,7 +323,7 @@ is not proof that an unreachable remote process has exited.
 
 This standalone command does not require `secrets.egressProxy.enabled`, change
 Gateway configuration, or restart the Gateway. After a completed or canceled
-command, start a new command to obtain a fresh grant; its old sentinel and CA
+command, start a new command to obtain a fresh grant; its old bearer and CA
 files are not reusable credentials.
 
 ## File-backed API keys
