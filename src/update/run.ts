@@ -123,7 +123,7 @@ export async function prepareUpdate(params: {
   firstDevSwitch?: {
     devTarget?: DevUpdateTarget;
     pkgOwnership: SystemPackageOwnershipInspection;
-    start: (runId: string) => Promise<string>;
+    start: () => Promise<void>;
   };
   runningVersion: string;
   channel: UpdateChannel;
@@ -386,7 +386,7 @@ export async function prepareUpdate(params: {
         if (!forward) {
           return { status: "in-place", sha: target.sha };
         }
-        await params.firstDevSwitch.start(params.runId);
+        await params.firstDevSwitch.start();
         started = true;
         await settlePreviousRuns();
       }

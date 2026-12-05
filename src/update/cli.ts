@@ -117,7 +117,7 @@ export type ReleaseUpdateOptions = {
     NonNullable<Parameters<typeof prepareUpdate>[0]["firstDevSwitch"]>,
     "start"
   > & {
-    assertOptions: () => void;
+    refusal?: string;
   };
   /** Requested with --channel; persisted before the update. */
   channel?: UpdateChannel;
@@ -302,29 +302,25 @@ export async function tryRunSystemServicePackageUpdate(
 
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions) {
   const startedAt = Date.now();
-  if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
-    return undefined;
-  }
   const deadline: ReleaseUpdateDeadline = {
     at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
     expired: new Error(UPDATE_TIMEOUT_MESSAGE),
   };
+  if (!opts.firstDevSwitch) {
+    if (await delegateInstalledPackageUpdate(opts)) {
+      return undefined;
+    }
+    try {
+      await checkUpdateInstallationSlot(opts.runningRoot);
+    } catch (error) {
+      if (!(error instanceof UnverifiedForegroundUpdateOwnerError) || !opts.restart || opts.tag) {
+        throw error;
+      }
+      // A local update.run can identify its own argv; preparation rechecks under its lock.
+    }
+  }
   // update.run cannot carry an explicit package target or the CLI's checkout destination.
   const prepareLocally = Boolean(opts.tag || opts.firstDevSwitch);
-  try {
-    if (!opts.firstDevSwitch) {
-      await checkUpdateInstallationSlot(opts.runningRoot);
-    }
-  } catch (error) {
-    if (
-      !(error instanceof UnverifiedForegroundUpdateOwnerError) ||
-      !opts.restart ||
-      prepareLocally
-    ) {
-      throw error;
-    }
-    // A local update.run can identify its own argv; preparation rechecks under its lock.
-  }
   const { channel } = opts;
   if (!opts.yes && !opts.firstDevSwitch) {
     const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
@@ -683,32 +679,31 @@ async function followRun(
 }
 
 async function updateWithoutGateway(opts: ReleaseUpdateOptions, deadline: ReleaseUpdateDeadline) {
-  requireUpdateBudget(deadline);
   const { firstDevSwitch } = opts;
-  const start = async (runId?: string) => {
-    if (firstDevSwitch) {
-      firstDevSwitch.assertOptions();
-      requireUpdateBudget(deadline);
-      if (opts.channel) {
-        await writeUpdateChannel(opts.channel);
-      }
+  const runId = randomUUID();
+  const start = async () => {
+    if (firstDevSwitch?.refusal) {
+      throw new Error(firstDevSwitch.refusal);
     }
-    const run = await createUpdateRunAsync({ runId, trigger: "cli", before: { version: VERSION } });
+    requireUpdateBudget(deadline);
+    if (firstDevSwitch && opts.channel) {
+      await writeUpdateChannel(opts.channel);
+    }
+    await createUpdateRunAsync({ runId, trigger: "cli", before: { version: VERSION } });
     if (!opts.json) {
-      defaultRuntime.log(`Update run: ${run.runId}`);
+      defaultRuntime.log(`Update run: ${runId}`);
     }
-    return run.runId;
   };
-  const runId = firstDevSwitch ? randomUUID() : await start();
-  let channel = opts.channel ?? opts.storedChannel;
-  if (!channel) {
-    const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
-    channel = resolveEffectiveUpdateChannel({
-      currentVersion: VERSION,
-      installKind: status.installKind,
-      git: status.git,
-    }).channel;
+  if (!firstDevSwitch) {
+    await start();
   }
+  const channel =
+    opts.channel ??
+    opts.storedChannel ??
+    resolveEffectiveUpdateChannel({
+      currentVersion: VERSION,
+      ...(await resolveStartupInstallStatus(false, new AbortController().signal)).status,
+    }).channel;
   const outcome = await prepareUpdate({
     runId,
     runningRoot: opts.runningRoot,

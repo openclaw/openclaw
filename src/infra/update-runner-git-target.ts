@@ -539,36 +539,27 @@ export async function fetchGitUpdateTarget(params: {
     });
     return !fetchOutcome.interrupted && (fetchOutcome.fetchedSuccessfully || !authority);
   };
-  for (const fetchRemote of fetchRemotes) {
-    if (fetchRemote === ".") {
-      continue;
-    }
-    if (!devSource) {
-      if (!(await refresh(fetchRemote))) {
-        return result(false);
-      }
-      continue;
-    }
+  if (devSource && devSource.remote !== ".") {
     // FETCH_HEAD and the remote-tracking cache can both change on an unrelated fetch.
-    const privateRef = `refs/openclaw/update/${randomUUID()}`;
-    let revision: string | undefined;
+    const pin = `refs/openclaw/update/${randomUUID()}`;
     let removed: UpdateStepResult;
     try {
-      if (await refresh(fetchRemote, `${devSource.mergeRef}:${privateRef}`)) {
-        const fetched = await runStep(
-          step("git-resolve-target", "rev-parse", "--verify", `${privateRef}^{commit}`),
-        );
-        if (!isFailedUpdateStep(fetched)) {
-          revision = fetched.stdoutTail?.trim();
-        }
+      if (!(await refresh(devSource.remote, `${devSource.mergeRef}:${pin}`))) {
+        return result(false);
       }
+      const fetched = await runStep(
+        step("git-resolve-target", "rev-parse", "--verify", `${pin}^{commit}`),
+      );
+      devSource.revision = isFailedUpdateStep(fetched) ? undefined : fetched.stdoutTail?.trim();
     } finally {
-      removed = await runStep(step("git-release-fetch-ref", "update-ref", "-d", privateRef));
+      removed = await runStep(step("git-release-fetch-ref", "update-ref", "-d", pin));
     }
-    if (!revision || isFailedUpdateStep(removed)) {
+    return result(Boolean(devSource.revision) && !isFailedUpdateStep(removed));
+  }
+  for (const fetchRemote of fetchRemotes) {
+    if (fetchRemote !== "." && !(await refresh(fetchRemote))) {
       return result(false);
     }
-    devSource.revision = revision;
   }
   if (channel === "dev") {
     return result(true);

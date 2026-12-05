@@ -82,19 +82,6 @@ async function assertReleaseUpdateAdmission(
   }
 }
 
-function assertReleaseUpdateOptions(opts: UpdateCommandOptions) {
-  if (opts.reapplyLocalOverrides) {
-    throw new Error(
-      "--reapply-local-overrides is not supported by prepared-release updates. Save your local dist edits, update without this flag, then reapply the overrides by hand. See https://docs.openclaw.ai/install/updating#local-packaged-code-overrides",
-    );
-  }
-  if (opts.fullIntegrityCheck) {
-    throw new Error(
-      "--full-integrity-check is not supported by prepared-release updates. Run openclaw doctor --fix --full-integrity-check separately for full checks during migrations, then update without this flag. Doctor does not scan an already-current database as a separate verification job.",
-    );
-  }
-}
-
 /** Keep installer selection ahead of the retained in-place executor. */
 export async function tryRunReleaseUpdateCommand(
   opts: UpdateCommandOptions,
@@ -112,10 +99,7 @@ export async function tryRunReleaseUpdateCommand(
     const tagOverride = normalizeTag(opts.tag);
     const switching =
       prepared.installKind === "package" &&
-      (prepared.requestedChannel === "dev" ||
-        (prepared.requestedChannel === null &&
-          channelConfig.storedChannel === "dev" &&
-          tagOverride === null));
+      (prepared.requestedChannel ?? (tagOverride ? null : channelConfig.storedChannel)) === "dev";
     const owned = await hasReleaseUpdateOwner(env);
     const releaseRoute =
       prepared.installKind === "git"
@@ -147,8 +131,13 @@ export async function tryRunReleaseUpdateCommand(
     });
     await assertUpdateRecoveryAdmission();
     const devTarget = switching ? (prepared.devTarget ?? readDevUpdateTarget()) : undefined;
-    if (!switching) {
-      assertReleaseUpdateOptions(opts);
+    const refusal = opts.reapplyLocalOverrides
+      ? "--reapply-local-overrides is not supported by prepared-release updates. Save your local dist edits, update without this flag, then reapply the overrides by hand. See https://docs.openclaw.ai/install/updating#local-packaged-code-overrides"
+      : opts.fullIntegrityCheck
+        ? "--full-integrity-check is not supported by prepared-release updates. Run openclaw doctor --fix --full-integrity-check separately for full checks during migrations, then update without this flag. Doctor does not scan an already-current database as a separate verification job."
+        : undefined;
+    if (refusal && !switching) {
+      throw new Error(refusal);
     }
     const { runReleaseUpdateCli } = await import("../../update/cli.js");
     let tag: string | undefined;
@@ -165,11 +154,7 @@ export async function tryRunReleaseUpdateCommand(
       runningRoot: prepared.discoveredRoot,
       operatorEnv,
       firstDevSwitch: switching
-        ? {
-            devTarget,
-            pkgOwnership: prepared.pkgOwnership,
-            assertOptions: () => assertReleaseUpdateOptions(opts),
-          }
+        ? { devTarget, pkgOwnership: prepared.pkgOwnership, refusal }
         : undefined,
       channel: prepared.requestedChannel ?? undefined,
       storedChannel: channelConfig.storedChannel ?? undefined,
