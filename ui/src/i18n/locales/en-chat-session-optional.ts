@@ -42,7 +42,7 @@ const catalog = {
       removed: "Removed",
       unavailable: "Automation unavailable",
       emptyHint: "Automations attached to this session will appear here.",
-      scheduleUnavailable: "Schedule unavailable",
+      scheduleUnavailable: "Can’t show schedule",
       atTime: "at {time}",
       daily: "Daily",
       weekdays: "Weekdays",
