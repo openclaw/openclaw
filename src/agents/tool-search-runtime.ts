@@ -7,6 +7,7 @@ import {
 } from "../../packages/agent-core/src/internal-hooks.js";
 import type { AgentToolResultMiddlewareEvent } from "../plugins/agent-tool-result-middleware-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { isExternalContentFramed } from "../security/external-content.js";
 import { sortAndLimitBy } from "../shared/sort-and-limit.js";
 import { resolveAgentToolExecutionSchema } from "./agent-tool-availability.js";
 import {
@@ -709,14 +710,17 @@ export function formatToolSearchControlResult<T>(
     terminalBatchStatus?: "waiting" | "completed" | "failed";
     /** Model-facing projection of payload; details keep the full payload. */
     modelPayload?: unknown;
-    /** A target's own blocks, shown in place of the serialized payload. */
-    modelContent?: AgentToolResult<unknown>["content"];
+    /** A target's own result; its blocks are shown in place of the serialized payload. */
+    modelResult?: AgentToolResult<unknown>;
   } = {},
 ): AgentToolResult<T> {
   const networkContent = runtime?.hasNetworkContent(options.parentToolCallId) ?? false;
-  const render = (text: string) => renderToolSearchControlText(text, networkContent).text;
+  // A producer that framed its own external content is shown as a direct call shows it.
+  const frame =
+    networkContent && !(options.modelResult && isExternalContentFramed(options.modelResult));
+  const render = (text: string) => renderToolSearchControlText(text, frame).text;
   const result: AgentToolResult<T> = {
-    content: options.modelContent?.map((block) =>
+    content: options.modelResult?.content.map((block) =>
       block.type === "text" ? { ...block, text: render(block.text) } : block,
     ) ?? [
       {

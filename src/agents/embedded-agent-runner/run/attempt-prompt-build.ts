@@ -10,7 +10,6 @@ import {
   freezeDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
-import { buildInterSessionPromptContext } from "../../../sessions/input-provenance.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../../sessions/user-turn-transcript-admission.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
@@ -124,17 +123,6 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         attempt.internalEvents,
         attempt.inputProvenance,
       );
-  const originContext =
-    !preserveExactPrompt && attempt.inputProvenance?.kind === "inter_session"
-      ? buildInterSessionPromptContext(attempt.inputProvenance)
-      : undefined;
-  if (
-    originContext &&
-    (effectivePrompt === originContext.text ||
-      effectivePrompt.startsWith(`${originContext.text}\n`))
-  ) {
-    effectivePrompt = effectivePrompt.slice(originContext.text.length).replace(/^\n/, "");
-  }
   const hookCtx = {
     ...buildEmbeddedAgentHookContext(
       attempt,
@@ -351,7 +339,6 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     promptBuildPrependContext,
     promptBuildAppendContext,
     effectiveTranscriptPrompt,
-    originContext,
     transcriptLeafId,
   };
 }
@@ -379,7 +366,6 @@ type PromptAssemblyContext = {
   promptBuildAppendContext?: string;
   effectivePrompt: string;
   effectiveTranscriptPrompt: string;
-  originContext?: ReturnType<typeof buildInterSessionPromptContext>;
 };
 
 export async function prepareEmbeddedAttemptPromptContext(input: {
@@ -484,11 +470,6 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     ...(attempt.runtimeContextFragments ?? []),
     ...omitCarried(input.systemPromptRuntimeContextFragments ?? []),
     ...buildMcpDiagnosticPromptFragments(input.mcpDiagnostics ?? []),
-    ...(input.prompt.originContext
-      ? escapedProjection
-        ? input.prompt.originContext.fragments
-        : [{ kind: "conversation-data" as const, text: input.prompt.originContext.text }]
-      : []),
   ];
   const promptSubmission = resolveRuntimeContextPromptParts({
     effectivePrompt: input.prompt.effectivePrompt,

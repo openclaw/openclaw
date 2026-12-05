@@ -426,7 +426,7 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
           const controlResult = formatToolSearchControlResult(
             spill ? { ...callResult, spill } : callResult,
             runtime,
-            { parentToolCallId: toolCallId, modelContent: callResult.result.content },
+            { parentToolCallId: toolCallId, modelResult: callResult.result },
           );
           const failureKind = resolveToolResultFailureKind(callResult.result);
           return failureKind

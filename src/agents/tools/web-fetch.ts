@@ -27,6 +27,7 @@ import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
 import type { RuntimeWebFetchMetadata } from "../../secrets/runtime-web-tools.types.js";
 import {
+  markExternalContentFramed,
   truncateSanitizedExternalContent,
   wrapExternalContent,
   wrapWebContent,
@@ -917,7 +918,8 @@ export function createWebFetchTool(options?: {
           return payload;
         };
         const result = await runWebFetch();
-        return jsonResult(result);
+        // Page text and title carry their own frames; a dispatcher must not frame them again.
+        return markExternalContentFramed(jsonResult(result));
       } finally {
         clearProgressTimer();
       }

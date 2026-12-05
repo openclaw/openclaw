@@ -9,15 +9,21 @@ import * as decisionDiagnostics from "../../../decisions/diagnostics.js";
 import type { PluginHookBeforePromptBuildResult } from "../../../plugins/hook-before-agent-start.types.js";
 import type { PluginHookAgentContext } from "../../../plugins/hook-types.js";
 import { createHookRunner } from "../../../plugins/hooks.js";
+import { annotateInterSessionPromptText } from "../../../sessions/input-provenance.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { forgetPromptBuildDrainCacheForRun } from "../../plugin-turn-context.js";
+import type { AgentMessage } from "../../runtime/index.js";
 import {
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
-import { prepareEmbeddedAttemptPromptAssembly } from "./attempt-prompt-build.js";
+import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
+import {
+  prepareEmbeddedAttemptPromptAssembly,
+  prepareEmbeddedAttemptPromptContext,
+} from "./attempt-prompt-build.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PromptAssemblyInput = Parameters<typeof prepareEmbeddedAttemptPromptAssembly>[0];
@@ -97,7 +103,7 @@ async function assembleWithCapturedHookCtx({
   });
   let systemPrompt = "";
   const priorMessages = structuredClone(session.messages);
-  await prepareEmbeddedAttemptPromptAssembly({
+  const assembly = await prepareEmbeddedAttemptPromptAssembly({
     attempt,
     activeSession: session,
     sessionManager,
@@ -117,7 +123,7 @@ async function assembleWithCapturedHookCtx({
     },
   });
   expect(session.messages).toEqual(priorMessages);
-  return { captured, prompts, continuities, systemPrompt };
+  return { attempt, assembly, captured, prompts, continuities, systemPrompt };
 }
 
 describe("prompt-build hook context input provenance", () => {
@@ -216,4 +222,53 @@ describe("prompt-build hook context input provenance", () => {
     });
     expect(captured).toMatchObject([{ trigger: "user", inputProvenance }]);
   });
+
+  it.each([undefined, 4])(
+    "sends one inter-session envelope per relayed message (session version %s)",
+    async (sessionVersion) => {
+      const provenance = {
+        kind: "inter_session",
+        sourceSessionKey: "agent:main:session-a",
+        sourceTool: "sessions_send",
+      } as const;
+      const prompt = annotateInterSessionPromptText("Reply with RECEIVED.", provenance);
+      const { attempt, assembly } = await assembleWithCapturedHookCtx({
+        attempt: { prompt, transcriptPrompt: prompt, inputProvenance: provenance },
+      });
+      const context = await prepareEmbeddedAttemptPromptContext({
+        sessionVersion,
+        attempt,
+        capabilityToolNames: new Set(),
+        includeBoundaryTimestamp: false,
+        isRawModelRun: false,
+        messages: [],
+        prompt: assembly,
+        replaceSessionMessages: () => {},
+        sessionAgentId: "main",
+        systemPromptText: "Base system prompt",
+        toolResultPromptProjectionState: {
+          replacements: new Map(),
+          frozen: new Set(),
+          ambiguousBaseKeys: new Set(),
+          restoredCacheTtl: new Map(),
+          sourceHashByKey: new Map(),
+        },
+      });
+      // The provider sees the stored user turn (replay restores its envelope) plus runtime context.
+      const storedTurn = {
+        role: "user",
+        content: context.promptForSession,
+        timestamp: 1,
+        provenance,
+      } as AgentMessage;
+      const [userTurn] = normalizeMessagesForLlmBoundary([storedTurn]);
+      const sent = [
+        userTurn?.role === "user" && typeof userTurn.content === "string" ? userTurn.content : "",
+        context.promptSubmission.runtimeContext ?? "",
+      ].join("\n");
+      expect(sent.match(/\[Inter-session message\]/g)).toHaveLength(1);
+      expect(sent.match(/This content was routed by OpenClaw/g)).toHaveLength(1);
+      expect(sent).toContain("Reply with RECEIVED.");
+    },
+  );
 });

@@ -1,6 +1,10 @@
 import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
+import {
+  isExternalContentFramed,
+  markExternalContentFramed,
+} from "../security/external-content.js";
 import { markOwnedTranscriptPayload } from "../shared/transcript-payload-ownership.js";
 import { transferMcpCodeModeGuestResult } from "./mcp-content.js";
 import type { AgentToolResult } from "./runtime/index.js";
@@ -91,6 +95,9 @@ export function snapshotToolSearchTargetTranscriptResult(
   }
   if (reusedText) {
     snapshot.content = [{ type: "text", text }];
+  }
+  if (isExternalContentFramed(result)) {
+    markExternalContentFramed(snapshot);
   }
   const target = freezeJsonSnapshot(snapshot) as AgentToolResult<unknown>;
   // The envelope may retain undefined details; only its sealed JSON children are canonical.
