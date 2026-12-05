@@ -268,7 +268,29 @@ it("terminates instead of retaining an oversized utterance", async () => {
   });
   const { session, onError } = scenario;
   await vi.waitFor(() =>
-    expect(onError.mock.calls[0]?.[0].message).toContain("retained transcript exceeded"),
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: expect.stringContaining("retained transcript exceeded") }),
+      "terminal",
+    ),
   );
   expect(session.isConnected()).toBe(false);
+});
+
+it("reports a terminal error before drain completion", async () => {
+  using scenario = await createScenario((ws) => {
+    ws.on("message", (data) => {
+      const message: { type?: string } = JSON.parse(rawDataToString(data, "utf8"));
+      if (message.type === "Finalize") {
+        sendResult(ws, ["x".repeat(256 * 1024 + 1), true, false, true]);
+      }
+    });
+  });
+  scenario.session.close();
+  await vi.waitFor(() => expect(scenario.onClose).toHaveBeenCalledOnce());
+  expect(scenario.onError).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ message: expect.stringContaining("retained transcript exceeded") }),
+    "terminal",
+  );
+  expect(scenario.onError).toHaveBeenCalledBefore(scenario.onClose);
+  expect(scenario.onTranscript).not.toHaveBeenCalled();
 });
