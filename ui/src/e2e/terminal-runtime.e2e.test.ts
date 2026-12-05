@@ -270,30 +270,6 @@ suite.define(() => {
       { serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
         await observeTerminalControllers(page);
-        // A TUI sign-in link (Claude Code prints these): one OSC 8 link, the visible URL hard-broken
-        // into rows, every row carrying the full target.
-        const signIn = `https://login.example.com/oauth/authorize?code=true&client_id=${"c".repeat(48)}&state=${"s".repeat(40)}`;
-        const segment = 40;
-        const signInRows = Math.ceil(signIn.length / segment);
-        const osc8 = (target: string, text: string) =>
-          `\u001b]8;id=1;${target}\u0007${text}\u001b]8;;\u0007`;
-        const signInText = Array.from({ length: signInRows }, (_, row) =>
-          osc8(signIn, signIn.slice(row * segment, (row + 1) * segment)),
-        ).join("\r\n");
-        // A plain URL wider than any terminal width here: the terminal soft-wraps it.
-        const wide = `https://example.com/${"p".repeat(380)}?end=1`;
-        const first = "https://first.example/one";
-        const second = "https://second.example/two";
-        const nextLine = "https://next.example/line";
-        const output = [
-          "$ sign-in",
-          signInText,
-          wide,
-          `${osc8(first, first)} ${osc8(second, second)}`,
-          first,
-          nextLine,
-          "$ ",
-        ].join("\r\n");
         const gateway = await installMockGateway(page, {
           terminalEnabled: true,
           featureMethods: [...defaultControlUiFeatureMethods, "terminal.open"],
@@ -309,8 +285,8 @@ suite.define(() => {
               cwd: "/workspace",
               sessionId: "wrap-terminal",
               shell: "/bin/bash",
-              buffer: output,
-              seq: output.length,
+              buffer: "",
+              seq: 0,
             },
             "terminal.open": terminalSession("wrap-terminal"),
           },
@@ -325,24 +301,55 @@ suite.define(() => {
         const canvas = panel.locator("canvas");
         await canvas.waitFor();
         await gateway.waitForRequest("terminal.open");
-        await gateway.emitGatewayEvent("terminal.data", {
-          sessionId: "wrap-terminal",
-          seq: output.length,
-          data: output,
-        });
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
-        const bounds = await canvas.boundingBox();
-        if (!bounds) {
-          throw new Error("Terminal canvas is not visible");
-        }
-        const metrics = await readTerminalCanvasState(canvas);
         const cols = await canvas.evaluate(
           (element) =>
             window.terminalControllersForTest.get(element.closest(".tp-host") as HTMLElement)!
               .terminal.cols,
         );
-        expect(cols).toBeGreaterThan(segment);
-        expect(cols).toBeLessThan(wide.length);
+        expect(cols).toBeGreaterThan(40);
+
+        const osc8 = (target: string, text: string) =>
+          `\u001b]8;id=1;${target}\u0007${text}\u001b]8;;\u0007`;
+        // A TUI sign-in link (Claude Code prints these): one OSC 8 link, its text hard-broken
+        // at the terminal width, every row carrying the full target.
+        const signIn = `https://login.example.com/oauth/authorize?code=true&client_id=${"c".repeat(cols)}&state=${"s".repeat(40)}`;
+        const signInRows = Math.ceil(signIn.length / cols);
+        const signInText = Array.from({ length: signInRows }, (_, row) =>
+          osc8(signIn, signIn.slice(row * cols, (row + 1) * cols)),
+        ).join("\r\n");
+        // A plain URL wider than the terminal: the terminal soft-wraps it.
+        const wide = `https://example.com/${"p".repeat(cols * 2)}?end=1`;
+        const wideRows = Math.ceil(wide.length / cols);
+        const first = "https://first.example/one";
+        const second = "https://second.example/two";
+        const nextLine = "https://next.example/line";
+        // Separate OSC 8 links on adjacent rows, short ones and one that fills its row exactly.
+        const fullRow = `https://full.example/${"f".repeat(cols - 21)}`;
+        const output = [
+          "$ sign-in",
+          signInText,
+          wide,
+          `${osc8(first, first)} ${osc8(second, second)}`,
+          first,
+          nextLine,
+          osc8(first, first),
+          osc8(second, second),
+          osc8(fullRow, fullRow),
+          osc8(nextLine, nextLine),
+          "$ ",
+        ].join("\r\n");
+        expect(fullRow).toHaveLength(cols);
+        await gateway.emitGatewayEvent("terminal.data", {
+          sessionId: "wrap-terminal",
+          seq: output.length,
+          data: output,
+        });
+        const bounds = await canvas.boundingBox();
+        if (!bounds) {
+          throw new Error("Terminal canvas is not visible");
+        }
+        const metrics = await readTerminalCanvasState(canvas);
         await page.evaluate(() => {
           const opened: string[] = [];
           Object.assign(window, { openedLinks: opened });
@@ -366,8 +373,8 @@ suite.define(() => {
         };
         const signInTop = 1;
         const wideTop = signInTop + signInRows;
-        const wideRows = Math.ceil(wide.length / cols);
         const pairRow = wideTop + wideRows;
+        const linkedRows = pairRow + 3;
 
         // Any row of the hard-broken sign-in link opens all of it.
         expect(await ctrlClick(5, signInTop)).toEqual([signIn]);
@@ -381,6 +388,11 @@ suite.define(() => {
         // A plain URL followed by another line is not joined to it.
         expect(await ctrlClick(3, pairRow + 1)).toEqual([first]);
         expect(await ctrlClick(3, pairRow + 2)).toEqual([nextLine]);
+        // Separate OSC 8 links on adjacent rows stay separate, even when one fills its row.
+        expect(await ctrlClick(3, linkedRows)).toEqual([first]);
+        expect(await ctrlClick(3, linkedRows + 1)).toEqual([second]);
+        expect(await ctrlClick(3, linkedRows + 2)).toEqual([fullRow]);
+        expect(await ctrlClick(3, linkedRows + 3)).toEqual([nextLine]);
       },
     );
   });
