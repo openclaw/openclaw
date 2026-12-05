@@ -556,7 +556,7 @@ it("gives freed run slots to fired conditions and queued runs in due order", asy
   });
 });
 
-it("records a script offer once held-out runs agree, and drops it after a switch or when the script could not run", async () => {
+it("records a script offer once held-out runs agree, and keeps it while paused, and drops it after a switch or when the script could not run", async () => {
   await withOpenClawTestState({ label: "cron-script-offer" }, async (fixture) => {
     const start = Date.now();
     const storePath = fixture.statePath("cron", "jobs.json");
@@ -602,6 +602,9 @@ it("records a script offer once held-out runs agree, and drops it after a switch
     expect(await offer()).toBeUndefined();
     run(5, 93);
     expect(await offer()).toEqual({ tokensPerRun: 15_000 });
+    const paused = (await loadCronStore(storePath)).jobs[0]!;
+    applyJobPatch(paused, { enabled: false });
+    expect(paused.state.scriptOffer).toEqual({ tokensPerRun: 15_000 });
     const switched = (await loadCronStore(storePath)).jobs[0]!;
     applyJobPatch(switched, { payload: { kind: "script", script: "return {};" } });
     expect(switched.state.scriptOffer).toBeUndefined();

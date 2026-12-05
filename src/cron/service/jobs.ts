@@ -319,6 +319,11 @@ export function createJob(
   return job;
 }
 
+/** The version an offer describes: pausing or resuming the job keeps it. */
+function scriptOfferRevision(job: CronStoredJob): string {
+  return resolveCronJobConfigRevision({ ...job, enabled: true });
+}
+
 /** Applies a public cron patch in-place, preserving omitted nested fields and validating the result. */
 export function applyJobPatch(
   job: CronStoredJob,
@@ -338,7 +343,7 @@ export function applyJobPatch(
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
-  const previousRevision = job.state.scriptOffer && resolveCronJobConfigRevision(job);
+  const previousRevision = job.state.scriptOffer && scriptOfferRevision(job);
   if (patch.ownerProfileId !== undefined) {
     job.ownerProfileId = patch.ownerProfileId;
   }
@@ -534,8 +539,7 @@ export function applyJobPatch(
     },
     opts?.configuredChannels,
   );
-  // An offer describes the version its runs used.
-  if (previousRevision && previousRevision !== resolveCronJobConfigRevision(job)) {
+  if (previousRevision && previousRevision !== scriptOfferRevision(job)) {
     delete job.state.scriptOffer;
   }
 }
@@ -584,7 +588,7 @@ export function applyDeclarativeJobSpec(
   }
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyDeclaresToolsAllow = input.payload.toolsAllow !== undefined;
-  const previousRevision = job.state.scriptOffer && resolveCronJobConfigRevision(job);
+  const previousRevision = job.state.scriptOffer && scriptOfferRevision(job);
   const previousToolsAllow = job.payload.toolsAllow;
   const previousToolsAllowIsDefault = job.payload.toolsAllowIsDefault;
   // Name, session routing, owner, and retention remain outside declaration
@@ -681,7 +685,7 @@ export function applyDeclarativeJobSpec(
     },
     opts.configuredChannels,
   );
-  if (previousRevision && previousRevision !== resolveCronJobConfigRevision(job)) {
+  if (previousRevision && previousRevision !== scriptOfferRevision(job)) {
     delete job.state.scriptOffer;
   }
 }
