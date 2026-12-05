@@ -234,8 +234,13 @@ export async function prepareEmbeddedRunTransport(input: {
     };
   };
   let profileRuntimeHandle = prepareProviderRuntimeHandle();
-  const prepareModelProfile = (previous?: PreparedCandidateModelProfile) =>
-    prepareCandidateModelProfile({
+  const prepareModelProfile = (previous?: PreparedCandidateModelProfile) => {
+    // A supervised native connection selects its own model. Its prompt owner
+    // validates the profile once that identity is known, not against this outer route.
+    if (nativeSessionRuntime?.auth === "native") {
+      return undefined;
+    }
+    return prepareCandidateModelProfile({
       config: params.config,
       agentId: params.agentId,
       provider,
@@ -249,6 +254,7 @@ export async function prepareEmbeddedRunTransport(input: {
       }),
       previous: input.refreshTransport?.preparedModelProfile ?? previous,
     });
+  };
   let preparedModelProfile = prepareModelProfile(params.preparedModelProfile);
   const genericCompactionRecoveryAllowed =
     !pluginHarnessOwnsTransport && !params.disableCompactionRecovery;

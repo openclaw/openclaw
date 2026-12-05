@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setCurrentPluginMetadataSnapshot } from "../../../plugins/current-plugin-metadata.test-support.js";
@@ -207,6 +208,7 @@ describe("selected route thinking metadata at runtime preparation", () => {
           activePreparedAuthPlan,
           preparedModelProfile: currentProfile,
         } = runtime.snapshot();
+        assert(currentProfile);
         if (profileSelection === "same") {
           expect(currentProfile).toBe(preparedModelProfile);
         } else {
