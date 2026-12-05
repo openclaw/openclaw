@@ -303,3 +303,38 @@ it("lets Browse follow every returned page beyond offset 500", async () => {
   expect($(".knowledge-pagination")!.textContent).toContain("complete list");
   expect($(".knowledge-content")!.textContent).not.toContain("cannot page beyond");
 });
+
+it("explains the ranked search display limit when another page exists", async () => {
+  mount(
+    [],
+    [],
+    { view: "search", q: "lunar garden", offset: "500" },
+    {
+      actions: {
+        grep: {
+          hits: Array.from({ length: 20 }, (_, index) => ({
+            record: {
+              id: `garden-${501 + index}`,
+              title: `Lunar garden note ${501 + index}`,
+              kind: "page",
+              type: "project",
+              lifecycle: "active",
+            },
+            citation: { revision: 1, path: "project/garden.md" },
+            snippet: { text: "Synthetic garden note" },
+          })),
+          index: { state: "ready", snapshot: "s1" },
+          coverage: { complete: true },
+          total: 521,
+          nextOffset: 520,
+        },
+      },
+      page: { sessions: [], hasMore: false },
+      roster: [],
+    },
+  );
+  await shows("521 matches");
+  expect($(".knowledge-content .knowledge-notice")?.textContent).toBe(
+    "OpenClaw shows up to 520 results per search. Narrow your search to focus the results.",
+  );
+});

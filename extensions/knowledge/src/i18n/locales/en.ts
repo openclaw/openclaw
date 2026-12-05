@@ -94,7 +94,8 @@ export default {
       hitOpeningExcerpt: "Opening excerpt · revision {revision} · {path}",
       noMatches: "No matches",
       noMatchesBody: "Try another name or phrase, or browse by type.",
-      pageLimit: "This server can’t page beyond 520 search results. Refine your query to see more.",
+      pageLimit:
+        "OpenClaw shows up to 520 results per search. Narrow your search to focus the results.",
     },
     dates: {
       fields: {
