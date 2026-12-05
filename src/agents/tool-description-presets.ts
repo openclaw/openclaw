@@ -94,7 +94,7 @@ export function describeSessionsListTool(
 export function describeSessionsHistoryTool(options?: SessionLinkDescriptionOptions): string {
   return [
     "Read visible history; messageId anchors, limit sets page size.",
-    "includeTools adds results; conversationOnly hides tool activity.",
+    "includeTools adds results; conversationOnly hides tool activity. Instead use view=exec for recorded shell commands, known status and exitCode; failuresOnly filters known failures, includeTools adds matched output. An orphan shell result supplies only a reference. Reread around messageId with a larger limit to join split rows. matchLimit seeks older whole pages in either view; use scan.resultAnchors for unresolved failure rereads. view=files shows named file operations and paths without bodies; attempted means no confirmed outcome, returned does not prove a change.",
     "Use sessions_search's sessionKey, messageId and sessionId, or a known key/transcript ID and small limit. Search line numbers are not history offsets; never read raw transcript files.",
     "80 KiB: inspect truncation. Page with cursor=olderCursor/newerCursor, else offset=nextOffset. Oversized rows stay incomplete.",
     "pendingInputs: accepted outside model history. Use pendingBefore=nextBefore; lower limit for richer previews. Cancelled inputs never replay; interrupted stay saved, not retrying. Eligible durable peer sends may requeue at startup.",
