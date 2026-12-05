@@ -590,11 +590,14 @@ export function recordNotifyOnExitRemoval(
   session.notifyOnExitRemoval = remove;
 }
 
-/** Acknowledges one completion event without touching unrelated queue entries. */
-export function acknowledgeNotifyOnExit(record: {
-  notifyOnExitRemoval?: NotifyOnExitRemoval;
-  terminalPollObserved?: boolean;
-}): void {
+/** Only delivery to the launching chat retires its completion, even when others can read it. */
+export function acknowledgeNotifyOnExit(
+  record: ProcessSession,
+  reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
+): void {
+  if (record.sessionKey !== reader?.sessionKey || record.agentId !== reader?.agentId) {
+    return;
+  }
   record.terminalPollObserved = true;
   removeNotifyOnExit(record);
 }

@@ -145,14 +145,14 @@ it("observes a durable process while unrelated background commands keep finishin
 it("suppresses a notify-on-exit event when terminal poll acknowledgement wins the race", () => {
   const session = makeSession({ id: "poll-first" });
   markExited(session, 0, null, "completed");
-  acknowledgeNotifyOnExit(session);
+  acknowledgeNotifyOnExit(session, session);
 
   const remove = vi.fn(() => true);
   recordNotifyOnExitRemoval(session, remove);
 
   expect(remove).toHaveBeenCalledOnce();
   expect(getFinishedSession("poll-first")?.terminalPollObserved).toBe(true);
-  acknowledgeNotifyOnExit(getFinishedSession("poll-first") ?? {});
+  acknowledgeNotifyOnExit(session, session);
   expect(remove).toHaveBeenCalledOnce();
 });
 
@@ -402,7 +402,7 @@ it("expires by completion-relative deadlines without retiring captured poll or n
   });
   expect(remove).not.toHaveBeenCalled();
   delivery.acknowledge();
-  acknowledgeNotifyOnExit(short);
+  acknowledgeNotifyOnExit(short, short);
   expect(remove).toHaveBeenCalledOnce();
 
   vi.advanceTimersByTime(3 * 60 * 60 * 1000 - 70_000);

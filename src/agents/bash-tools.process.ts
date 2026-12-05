@@ -211,6 +211,7 @@ function finishedPollResult(
   finished: ProcessSession,
   pollScope: object | undefined,
   pollCallId: string,
+  reader: ProcessToolDefaults | undefined,
 ): AgentToolResult<unknown> {
   resetPollRetrySuggestion(sessionId);
   const delivery = prepareSessionPoll(finished, pollScope);
@@ -239,7 +240,7 @@ function finishedPollResult(
       }),
       () => {
         delivery.acknowledge();
-        acknowledgeNotifyOnExit(finished);
+        acknowledgeNotifyOnExit(finished, reader);
       },
     ),
     finished,
@@ -442,7 +443,7 @@ export function createProcessTool(
           if (!scopedSession) {
             if (scopedFinished) {
               assertCurrent();
-              return finishedPollResult(sessionId, scopedFinished, pollScope, toolCallId);
+              return finishedPollResult(sessionId, scopedFinished, pollScope, toolCallId, defaults);
             }
             resetPollRetrySuggestion(sessionId);
             return failText(missingProcessMessage(sessionId));
@@ -467,7 +468,7 @@ export function createProcessTool(
             // Retention admission survives clear/eviction on this exact object.
             // A process removed before exit was never retained; never read a successor.
             if (scopedSession.endedAt !== undefined && isInScope(scopedSession)) {
-              return finishedPollResult(sessionId, scopedSession, pollScope, toolCallId);
+              return finishedPollResult(sessionId, scopedSession, pollScope, toolCallId, defaults);
             }
             resetPollRetrySuggestion(sessionId);
             return failText(missingProcessMessage(sessionId));
@@ -548,9 +549,10 @@ export function createProcessTool(
             totalChars,
             truncated: record.truncated,
           });
-          // Reading an ended process delivers its result, so retire its completion like poll.
           return ended
-            ? attachInternalToolResultAcknowledgement(result, () => acknowledgeNotifyOnExit(record))
+            ? attachInternalToolResultAcknowledgement(result, () =>
+                acknowledgeNotifyOnExit(record, defaults),
+              )
             : result;
         }
 

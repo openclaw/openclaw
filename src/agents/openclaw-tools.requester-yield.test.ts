@@ -530,6 +530,7 @@ describe("requester yield ownership", () => {
         childSessionKey: sessionKey,
       });
       const process = backgroundProcess(sessionKey, scopeKey);
+      process.agentId = "main";
       const onYield = vi.fn();
       const tools = createTestOpenClawTools({
         sessionKey: controllerKey,
@@ -557,7 +558,6 @@ describe("requester yield ownership", () => {
 
       await expectStillActive();
       markExited(process, 2, null, "failed");
-      delete process.sessionKey;
       await expectStillActive();
       const result = await processTool.execute("poll-watcher", {
         action: "poll",
@@ -582,7 +582,6 @@ describe("requester yield ownership", () => {
       const process = backgroundProcess("agent:main:subagent:other");
       if (state === "finished") {
         markExited(process, 2, null, "failed");
-        delete process.sessionKey;
       }
       const onYield = vi.fn();
       const tool = watcherTool({ onYield });

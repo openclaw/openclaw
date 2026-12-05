@@ -202,7 +202,10 @@ export async function handleBashChatCommand(params: {
               formatOutputBlock(finished.aggregated || finished.tail),
             ].join("\n"),
           },
-          { onFinalDeliverySuccess: () => acknowledgeNotifyOnExit(finished) },
+          {
+            onFinalDeliverySuccess: () =>
+              acknowledgeNotifyOnExit(finished, { agentId, sessionKey: params.sessionKey }),
+          },
         );
       }
       return {

@@ -452,6 +452,7 @@ Notes:
 - A repeated `kill` of a retained finished session returns its terminal facts without sending another signal or consuming output. An unknown or cleared session ID does not confirm termination.
 - Process context shown at turn start is a snapshot. Later `process` results supersede it; the snapshot is not refreshed during the turn.
 - Use `poll`/`log` for status, logs, or completion confirmation when automatic completion wake is unavailable.
+- Reading a finished command with `poll` or `log` in the chat that started it acknowledges its completion. A child can read the same result without canceling the parent chat's notification.
 - Use `log` before recovering an interactive CLI, so the current transcript, stdin state, and input-wait hint are visible together.
 - Use `write`/`send-keys`/`submit`/`paste`/`kill` when you need input or intervention.
 - `process list` includes a derived `name` (command verb + target) for quick scans.

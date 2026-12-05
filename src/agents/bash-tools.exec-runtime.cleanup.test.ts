@@ -114,7 +114,6 @@ const notificationRouting = {
 
 function expectRoutingReleased(session: ProcessSession | undefined) {
   for (const field of [
-    "sessionKey",
     "eventRouting",
     "notifyDeliveryContext",
     "notifySessionTarget",
@@ -487,7 +486,7 @@ it.each([
   markBackgrounded(run.session);
   const scope = { scopeKeys: ["global"], agentId: "main" };
   if (path === "observed") {
-    acknowledgeNotifyOnExit(run.session);
+    acknowledgeNotifyOnExit(run.session, run.session);
   }
   exit.resolve(createRunExit());
   const outcome = await run.promise;
@@ -495,6 +494,7 @@ it.each([
   expect(outcome.status).toBe("completed");
   const retained = getFinishedSession(run.session.id);
   expect(retained).toMatchObject({ scopeKey: "global", terminalStatus: "completed" });
+  expect(retained?.sessionKey).toBe(path === "unrouted" ? undefined : "agent:main:main");
   expect(readBackgroundProcesses({ ...scope, agentId: "other" }).processes).toEqual([]);
   expectRoutingReleased(retained);
   expect(retained?.stdin).toBeUndefined();
