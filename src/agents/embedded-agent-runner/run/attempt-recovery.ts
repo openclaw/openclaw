@@ -316,8 +316,15 @@ export async function recoverEmbeddedRunAttempt(input: {
     currentProvider: preparedRuntime.provider,
     currentModel: preparedRuntime.modelId,
     currentAgentRuntimeOverride: params.agentHarnessRuntimeOverride,
-    currentAuthProfileId: preparedRuntime.preferredProfileId,
-    currentAuthProfileIdSource: params.authProfileIdSource,
+    currentAgentRuntime: runtime.agentHarness?.id,
+    currentAuthProfileId: preparedRuntime.preferredProfileId ?? runtime.lastProfileId,
+    currentAuthProfileIdSource: preparedRuntime.preferredProfileId
+      ? params.authProfileIdSource
+      : preparedRuntime.lockedProfileId
+        ? "user"
+        : runtime.lastProfileId
+          ? "auto"
+          : params.authProfileIdSource,
   });
   if (
     currentAttemptReplaySafe &&
