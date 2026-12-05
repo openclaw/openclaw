@@ -13,6 +13,7 @@ import {
 import { withinTest } from "../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../test/helpers/sqlite-worker-fault.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { readSqliteCleanCloseSeal } from "../infra/sqlite-clean-close-seal.js";
 import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
@@ -544,32 +545,78 @@ function proofDatabase() {
   return db;
 }
 
-it("seals the last worker write after shutdown drains a pinned reader", async () => {
-  proofDatabase();
-  await closeOpenClawAgentDatabasesAsync(root);
-  const worker = await openV2Worker();
-  await worker.execute(append("before"), allow);
-  const reader = openOpenClawAgentDatabaseReadOnly(options, { lifecycle: "agent" });
-  if (!reader.found) {
-    throw new Error("Missing agent reader");
-  }
-  try {
-    reader.database.db.exec("BEGIN");
-    expectValues(reader.database.db, ["before"]);
-    markGatewayRestartDraining();
-    beginGatewayShutdownCleanup();
-    await worker.execute(append("cleanup"), allow);
-    await worker.close();
-    expectValues(reader.database.db, ["before"]);
+it.each(["standalone", "pinned reader", "external reader"] as const)(
+  "settles the last V2 worker before global drain: %s",
+  async (scenario) => {
+    const host = proofDatabase();
     await closeOpenClawAgentDatabasesAsync(root);
-    expect(
-      readSqliteCleanCloseSeal(options.path, fs.statSync(options.path, { bigint: true })),
-    ).toBeDefined();
-  } finally {
-    reader.database.close();
-    resetGatewayWorkAdmission();
-  }
-});
+    expect(host.isOpen).toBe(false);
+
+    using posts = vi.spyOn(Worker.prototype, "postMessage");
+    const worker = await openV2Worker();
+    const threadId = await worker.execute(append("before"), allow);
+    const native = posts.mock.contexts.find(
+      (target): target is Worker => target instanceof Worker && target.threadId === threadId,
+    );
+    expect(native?.threadId).toBeGreaterThan(0);
+    const opened =
+      scenario === "standalone"
+        ? undefined
+        : openOpenClawAgentDatabaseReadOnly(
+            options,
+            scenario === "pinned reader" ? { lifecycle: "agent" } : {},
+          );
+    if (opened && !opened.found) {
+      throw new Error("Missing agent reader");
+    }
+    const reader = opened?.database;
+    const shared = openOpenClawStateDatabase();
+    const releaseState = retainOpenClawStateDatabaseForIdle(shared);
+    const leases = leaseReader(shared);
+    const sealPath = `${options.path}.seal`;
+    try {
+      expect(leases()).toHaveLength(1);
+      expect(fs.existsSync(sealPath)).toBe(false); // The setup handle's seal cannot satisfy close.
+      if (reader) {
+        reader.db.exec("BEGIN");
+        expectValues(reader.db, ["before"]);
+      }
+      markGatewayRestartDraining();
+      beginGatewayShutdownCleanup();
+      if (reader) {
+        expect(await worker.execute(append("cleanup"), allow)).toBe(threadId);
+      }
+      await worker.close();
+      expect(native?.threadId).toBe(-1);
+      expect(leases()).toHaveLength(0);
+
+      if (reader) {
+        expectValues(reader.db, ["before"]);
+        expect(fs.statSync(`${options.path}-wal`).size).toBeGreaterThan(0);
+        expect(fs.existsSync(sealPath)).toBe(false);
+        await closeOpenClawAgentDatabasesAsync(root);
+        expect(leases()).toHaveLength(0);
+        if (scenario === "external reader") {
+          expectValues(reader.db, ["before"]);
+          expect(fs.existsSync(sealPath)).toBe(false);
+          return;
+        }
+        expect(reader.db.isOpen).toBe(false);
+      }
+      expect(
+        readSqliteCleanCloseSeal(options.path, fs.statSync(options.path, { bigint: true })),
+      ).toBeDefined();
+      const mainOnly = path.join(root, "main-only.sqlite");
+      fs.copyFileSync(options.path, mainOnly);
+      using checkpointed = openNodeSqliteDatabase(mainOnly, { readOnly: true });
+      expectValues(checkpointed, reader ? ["before", "cleanup"] : ["before"]);
+    } finally {
+      reader?.close();
+      resetGatewayWorkAdmission();
+      releaseState();
+    }
+  },
+);
 
 async function expectReadmission(
   db: ReturnType<typeof proofDatabase>,
