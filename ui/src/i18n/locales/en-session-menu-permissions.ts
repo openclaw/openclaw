@@ -11,7 +11,7 @@ const catalog = {
     promotePermissionDenied: "You don’t have permission to move this session to the top level.",
     readStatusPermissionDenied: "You need session write access to mark sessions as read or unread.",
     involvementPermissionDenied:
-      "You don’t have permission to change whether this session involves you.",
+      "You need read access to show or hide this session in Involving me.",
     moveGroupPermissionDenied:
       "You need Gateway write access to move sessions into or out of groups.",
     createGroupPermissionDenied: "You don’t have permission to create a group.",
