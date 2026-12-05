@@ -36,11 +36,11 @@ import { log } from "../logger.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
 import {
   applyEmbeddedAttemptToolsAllow,
-  gateEmbeddedAttemptToolsAllow,
   shouldCreateBundleLspRuntimeForAttempt,
   shouldCreateBundleMcpRuntimeForAttempt,
 } from "./attempt-tool-construction-plan.js";
 import type { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
+import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PreparedToolBase = Awaited<ReturnType<typeof prepareEmbeddedAttemptToolBase>>;
