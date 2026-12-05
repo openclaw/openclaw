@@ -247,7 +247,6 @@ it.each([
       );
       const { stdout } = await run(args);
       expect(stdout.trim().split("\n")).toEqual(["Log file: /tmp/openclaw.log", line]);
-      expect(stdout).not.toContain("example-host");
     });
   },
 );
