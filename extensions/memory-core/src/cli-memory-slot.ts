@@ -72,7 +72,7 @@ export function resolveForeignMemorySlotOwner(cfg: OpenClawConfig): string | und
 
 /** Explains that a Memory Core command touches only its sidecar index. */
 export function formatMemoryCoreSidecarNotice(owner: string): string {
-  return `Memory Core is running as the consolidation sidecar; plugins.slots.memory selects "${owner}". This command acts on Memory Core's sidecar index, not the agent's selected memory.`;
+  return `Memory Core is not the selected memory provider; plugins.slots.memory selects "${owner}". This command acts on Memory Core's sidecar index, not the agent's selected memory.`;
 }
 
 /**

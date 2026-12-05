@@ -23,10 +23,7 @@ import {
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
-import {
-  configureMemoryCoreDreamingStateForTests,
-  resetMemoryCoreDreamingStateForTests,
-} from "../test-helpers.js";
+import { configureMemoryCoreStateForTests, resetMemoryCoreStateForTests } from "../test-helpers.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import "./test-runtime-mocks.js";
 import type { MemoryIndexManager } from "./manager.js";
@@ -487,7 +484,7 @@ export function createManagerIndexFixture(deps: {
     await Promise.all(Array.from(managers).map((manager) => manager.close()));
     await deps.closeAllMemorySearchManagers();
     await state.cleanup();
-    resetMemoryCoreDreamingStateForTests();
+    resetMemoryCoreStateForTests();
     clearRegistry();
     managers.clear();
   });
@@ -506,7 +503,7 @@ export function createManagerIndexFixture(deps: {
     createConfig({});
     const memory = path.join(state.workspaceDir, "memory");
     await fs.mkdir(memory, { recursive: true });
-    await configureMemoryCoreDreamingStateForTests();
+    await configureMemoryCoreStateForTests();
     await fs.writeFile(
       path.join(memory, "2026-01-12.md"),
       "# Log\nAlpha memory line.\nZebra memory line.",

@@ -9,10 +9,7 @@ import {
   loadSqliteVecExtension,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import {
-  configureMemoryCoreDreamingStateForTests,
-  resetMemoryCoreDreamingStateForTests,
-} from "../test-helpers.js";
+import { configureMemoryCoreStateForTests, resetMemoryCoreStateForTests } from "../test-helpers.js";
 import {
   publishMemoryDatabaseTables,
   readMemoryDatabaseRevision,
@@ -123,9 +120,9 @@ describe("memory manager database publication", () => {
   }
 
   beforeAll(async () => {
-    await configureMemoryCoreDreamingStateForTests();
+    await configureMemoryCoreStateForTests();
   });
-  afterAll(() => resetMemoryCoreDreamingStateForTests());
+  afterAll(() => resetMemoryCoreStateForTests());
 
   beforeEach(async () => {
     fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-memory-db-"));

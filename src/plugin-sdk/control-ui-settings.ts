@@ -66,7 +66,7 @@ export type ControlUiSettingsContext = {
   readonly components: ControlUiSettingsComponents;
   /** Existing authenticated operator RPC authority, bound to this Settings lifetime. */
   request: <T = unknown>(method: string, params?: unknown) => Promise<T>;
-  navigate: (destination: "overview" | "memories" | "dreams" | "settings") => void;
+  navigate: (destination: "overview" | "memories" | "settings") => void;
   refreshAgents: () => void;
   formatRelativeTimestamp: (timestamp: number) => string;
   formatError: (error: unknown) => string;

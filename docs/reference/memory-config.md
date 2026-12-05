@@ -1,5 +1,5 @@
 ---
-summary: "Built-in memory search, admission exclusions, and dreaming configuration"
+summary: "Built-in memory search and indexing configuration"
 title: "Memory configuration reference"
 sidebarTitle: "Memory config"
 doc-schema-version: 1
@@ -7,7 +7,6 @@ read_when:
   - You want to configure memory search providers or embedding models
   - You want to understand hybrid search, MMR, or temporal-decay defaults
   - You want to enable multimodal memory indexing
-  - You need to exclude specific session sources from automatic dreaming ingestion
   - You see a memory file-watching pressure warning
 ---
 
@@ -664,8 +663,7 @@ every global and per-agent `extraPaths` object. Older strict configuration schem
 unknown property, including `evergreen: false`; removing it restores the older decay policy.
 
 `excludePaths` is opt-in; when omitted, all otherwise eligible files keep their current indexing
-behavior. Dreaming's generated reports under `memory/dreaming/` are never indexed, with or
-without this setting, including through an overlapping `extraPaths` entry. Patterns use `/` separators and the same glob rules as `extraPaths` patterns on Node
+behavior. Patterns use `/` separators and the same glob rules as `extraPaths` patterns on Node
 and Bun, and match paths relative to the workspace, including default memory files and
 overlapping `extraPaths`. Outside-workspace extra roots are unaffected. A leading `./` or `/` is
 ignored, and a trailing `/` covers the whole directory (`memory/archive/` equals
@@ -674,24 +672,10 @@ Changing this list changes the index scope: the next memory search or sync rebui
 automatically and drops rows for excluded files, which can re-embed content (see the warning under
 [Provider selection](/reference/memory-config#provider-selection)).
 `openclaw memory index --agent <id>` rebuilds on demand. Exclusions apply to search indexing and
-file watching only: they do not delete source files, block `memory_get` reads, or change which
-files are eligible for short-term recall/promotion.
+file watching only: they do not delete source files or block `memory_get` reads.
 
 For shared notes, keep each workspace's `memory/` directory local and add the shared directory's
-resolved filesystem path to `extraPaths`. This setting indexes notes; it does not authorize legacy host-event
-migration through a symlink.
-
-If `openclaw doctor --fix` reports an unsafe Memory Core host-event source, check the named path and
-permissions. Back up the legacy journal before replacing any symlink. To import it, preserve its
-contents at `memory/.dreams/events.jsonl` as a regular file under regular directories inside the intended
-workspace, then rerun `openclaw doctor --fix`. Doctor leaves rejected sources untouched. A symlink to
-the workspace root itself is supported. Symlinks below that root are refused when a legacy event
-source, import claim, or migrated archive is present; directories without those sources need no repair.
-
-If a checkpointed `events.jsonl.migrated` archive changed other than by append, Doctor warns and
-preserves both the archive and the already imported SQLite events. It defers later event generations
-in that workspace while continuing unrelated repairs. Preserve the archive for inspection; this warning
-does not mean its edited contents were imported. Unsafe source paths and failed imports still stop Doctor.
+resolved filesystem path to `extraPaths`.
 
 ---
 
@@ -789,9 +773,7 @@ cross-conversation recall. `openclaw memory status` and `openclaw doctor` report
 when an explicit `"sessions"` source is excluded by this gate.
 This informational Doctor note does not fail `openclaw doctor --lint`.
 
-Internal dreaming-narrative, cron, and heartbeat session transcripts are not
-indexed, including retained compressed narrative archives whose live session
-metadata is gone. They may quote fragments from user conversations but are not
+Internal cron and heartbeat session transcripts are not indexed. They may quote fragments from user conversations but are not
 searchable memory sources. Sessions purged with
 [`openclaw memory forget`](/cli/memory#memory-forget) are also durably excluded,
 even though their source transcripts remain in the session store. A forced
@@ -897,142 +879,8 @@ Cited snippets preserve leading indentation; trailing whitespace is removed befo
 
 ---
 
-## Memory admission policy
-
-Configure session exclusions for **dreaming ingestion and session backfill** under
-`plugins.entries.memory-core.config.memoryPolicy.excludeSessions`. These
-settings do not disable transcript search, restrict workspace writes, or
-erase existing memories. See
-[Memory provenance and deletion](/concepts/memory-provenance) for coverage and
-deletion workflows.
-
-| Key                          | Type       | Default | Matches                                                    |
-| ---------------------------- | ---------- | ------- | ---------------------------------------------------------- |
-| `hookExternalContentSources` | `string[]` | `[]`    | Recorded external-content hook sources, such as `"gmail"`. |
-| `channels`                   | `string[]` | `[]`    | Recorded channel/plugin identifiers, not room IDs.         |
-| `chatTypes`                  | `string[]` | `[]`    | Recorded chat type: `"direct"`, `"group"`, or `"channel"`. |
-
-Every setting is optional. Omitted or empty arrays add no exclusions;
-the normal provenance and session-kind gates still apply. Configured strings
-are trimmed, with empty values dropped, then matched exactly and case-sensitively.
-There are no glob patterns, substring matches, or message-content searches.
-
-Hook sources are exact identifiers: IMAP uses `email`, Gmail hooks use `gmail`,
-and generic webhooks use `webhook`. To exclude both IMAP and Gmail ingestion,
-set `hookExternalContentSources: ["email", "gmail"]`.
-
-Lists combine with **OR**. For example, configuring a hook source and
-`chatTypes: ["group"]` excludes that hook source **and every group session**,
-not just group sessions from that source. Matching uses retained live session
-metadata through the configured `session.store`, including custom and shared
-stores, scoped to the source agent. Missing metadata does not match a rule.
-Older retained records may contain only a coarse `webhook` classification;
-when the original exact source is gone, neither `email` nor `webhook` is
-inferred for matching. Explicitly forget those sessions by full ID when needed.
-Automatic dreaming separately skips retained archives; these lists do not
-establish whether another memory path can read an archived transcript.
-
-```json5
-{
-  plugins: {
-    entries: {
-      "memory-core": {
-        config: {
-          memoryPolicy: {
-            excludeSessions: {
-              hookExternalContentSources: ["gmail"],
-            },
-          },
-        },
-      },
-    },
-  },
-}
-```
-
-Automatic ingestion checks these rules before reading the transcript. A
-matched session's ingestion checkpoint records `excludedReason` as
-`hookExternalContentSource:<source>`,
-`channel:<channel>`, or `chatType:<type>`, in that precedence order.
-Removing the rule makes the session eligible for a later sweep, subject to
-the other ingestion gates.
-
-Sessions selected by [`memory forget`](/cli/memory#memory-forget) are checked
-first and receive the reason `forgotten`. Their durable per-agent exclusion
-also applies to session backfill and transcript indexing, and removing a
-configured rule does not undo it. It excludes the selected IDs, not every
-future session from the same source.
-
-<Warning>
-Configured admission rules apply to automatic dreaming ingestion and manual
-`memory session-backfill` previews, REM output, and apply runs. Raw transcript
-indexing does not apply these lists. Direct agent writes and session-memory hooks are also
-outside this policy. Use tool permissions and hook configuration when a
-session must not write memory files at all.
-</Warning>
-
-Adding a rule does not remove an existing corpus, short-term candidate, or
-promoted memory. Preview existing attributable artifacts with
-`memory forget --dry-run`, then review its
-[deletion boundaries](/concepts/memory-provenance#what-deletion-does-not-cover)
-before applying it. Source session transcripts remain in the session store.
-
----
-
-## Dreaming
-
-Dreaming user settings for Memory CLI commands are configured under `plugins.entries.memory-core.config.dreaming`, not under `memory.search`.
-
-The managed Gateway dreaming sidecar may additionally read dreaming settings from the selected memory-slot owner (for example `plugins.entries.<memory-slot-owner>.config.dreaming`) when that plugin exposes them. Slot-owned Gateway settings are separate from any plugin-specific vector-native dreaming pipeline.
-
-Dreaming runs as one scheduled sweep and uses internal light/deep/REM phases as an implementation detail.
-
-For conceptual behavior and slash commands, see [Dreaming](/concepts/dreaming).
-
-### User settings
-
-| Key                                     | Type      | Default       | Description                                                                                                                      |
-| --------------------------------------- | --------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`                               | `boolean` | `true`        | Enable or disable dreaming entirely                                                                                              |
-| `frequency`                             | `string`  | `0 3 * * *`   | Optional cron cadence for the full dreaming sweep                                                                                |
-| `model`                                 | `string`  | default model | Optional Dream Diary subagent model override                                                                                     |
-| `phases.deep.maxPromotedSnippetTokens`  | `number`  | `160`         | Maximum estimated tokens kept from each short-term recall snippet promoted into `MEMORY.md`; provenance metadata remains visible |
-| `phases.deep.maxPriorEntryLossFraction` | `number`  | `0.25`        | Reject consolidation or append compaction that removes more than this fraction of prior entries                                  |
-
-### Example
-
-```json5
-{
-  plugins: {
-    entries: {
-      "memory-core": {
-        subagent: {
-          allowModelOverride: true,
-          allowedModels: ["anthropic/claude-sonnet-4-6"],
-        },
-        config: {
-          dreaming: {
-            enabled: true,
-            frequency: "0 3 * * *",
-            model: "anthropic/claude-sonnet-4-6",
-          },
-        },
-      },
-    },
-  },
-}
-```
-
-<Note>
-- Dreaming keeps machine state (recall store, phase signals, ingestion checkpoints, locks) in SQLite-backed plugin state; under `memory/.dreams/` it writes only the derived session corpus. See [What dreaming writes](/concepts/dreaming#what-dreaming-writes).
-- Dreaming combines Light, REM, and promoted Deep memories into at most one diary entry per workspace per sweep in `DREAMS.md` (or existing `dreams.md`). Phase reports remain separate, and sweeps without new material produce no diary entry.
-- Deep consolidation stores the prior `MEMORY.md` in SQLite-backed plugin state and records rewrite counts and highlights in `DREAMS.md`.
-- Untrusted and system-derived candidates are structurally excluded before consolidation and durable promotion.
-- `dreaming.model` uses the existing plugin subagent trust gate; set `plugins.entries.memory-core.subagent.allowModelOverride: true` before enabling it.
-- Dream Diary retries once with the session default model when the configured model is unavailable. Trust or allowlist failures are logged and are not silently retried.
-- The light/deep/REM phase policy and thresholds are internal behavior, not user-facing config.
-
-</Note>
+<a id="memory-admission-policy" />
+<a id="dreaming" />
 
 ## Related
 

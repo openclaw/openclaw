@@ -2,16 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { hashText, type MemorySource } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { describe, expect, it, vi } from "vitest";
-import * as memoryOrigins from "../memory-entry-origins.js";
-import {
-  readShortTermRecallEntries,
-  recordShortTermRecalls,
-} from "../short-term-promotion-record.js";
-import * as recallStore from "../short-term-promotion-store.js";
+import { hashText } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { describe, expect, it } from "vitest";
 import { keepPublishedCacheDuplicates } from "./manager-cache-retention.test-support.js";
-import { MemoryIndexDatabase } from "./manager-database-context.js";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
 import type { MemoryIndexManager } from "./manager.js";
 
@@ -147,130 +140,4 @@ describe("memory source changes during indexing", () => {
       }
     },
   );
-
-  it("settles an earlier recall before deleting a stale memory source", async () => {
-    const stalePath = "memory/stale.md";
-    const siblingPath = "memory/2026-01-12.md";
-    const manager = await baselineIndex({ "stale.md": "Obsolete violet source." });
-    const { all, get } = indexReader(manager);
-    const sibling = () =>
-      all("SELECT id, hash, text FROM memory_index_chunks WHERE path = ? ORDER BY id", siblingPath);
-    const siblingBefore = sibling();
-    expect(siblingBefore.length).toBeGreaterThan(0);
-    expect(get("SELECT path FROM memory_index_sources WHERE path = ?", stalePath)).toEqual({
-      path: stalePath,
-    });
-    await fs.unlink(path.join(fixture.paths.workspace, stalePath));
-    Reflect.set(manager, "dirty", true);
-
-    const recallReading = createDeferred<boolean>();
-    const releaseRecall = createDeferred<void>();
-    const deletionAttempted = createDeferred<boolean>();
-    const events: string[] = [];
-    const readStore = recallStore.readStore;
-    const readSpy = vi.spyOn(recallStore, "readStore").mockImplementationOnce(async (...args) => {
-      const store = await readStore(...args);
-      recallReading.resolve(true);
-      await releaseRecall.promise;
-      return store;
-    });
-    // Delegate unchanged before signaling the protected caller's deletion attempt.
-    const deletion = manager as unknown as {
-      deleteIndexedFile(
-        pathname: string,
-        source: MemorySource,
-        expectedHash?: string | null,
-      ): Promise<void>;
-    };
-    const deleteIndexedFile = deletion.deleteIndexedFile.bind(manager);
-    const callerSpy = vi.spyOn(deletion, "deleteIndexedFile").mockImplementation((...args) => {
-      const pending = deleteIndexedFile(...args);
-      if (args[0] === stalePath) {
-        deletionAttempted.resolve(true);
-      }
-      return pending;
-    });
-    const recordOrigins = memoryOrigins.recordMemoryEntryOrigins;
-    const originsSpy = vi
-      .spyOn(memoryOrigins, "recordMemoryEntryOrigins")
-      .mockImplementation(async (params) => {
-        const recorded = await recordOrigins(params);
-        events.push("origins");
-        return recorded;
-      });
-    // oxlint-disable-next-line typescript/unbound-method -- Called with the actual database owner.
-    const deleteSource = MemoryIndexDatabase.prototype.deleteSource;
-    const publicationSpy = vi
-      .spyOn(MemoryIndexDatabase.prototype, "deleteSource")
-      .mockImplementation(function (this: MemoryIndexDatabase, ...args) {
-        events.push("delete");
-        return deleteSource.call(this, ...args);
-      });
-    const sessionId = "recall-before-source-deletion";
-    const nowMs = Date.UTC(2026, 8, 16);
-    const recall = recordShortTermRecalls({
-      workspaceDir: fixture.paths.workspace,
-      query: "retained preference",
-      nowMs,
-      results: [
-        {
-          path: siblingPath,
-          startLine: 2,
-          endLine: 2,
-          source: "memory",
-          score: 0.8,
-          snippet: "Retained violet preference.",
-          provenance: { originClass: "owner", sessionKind: "interactive", observedAt: nowMs },
-          sessionOrigin: { agentId: "main", sessionId, sessionKey: `agent:main:${sessionId}` },
-        },
-      ],
-    });
-    void recall.catch(() => undefined);
-    let sync: Promise<void> | undefined;
-    try {
-      await expect(Promise.race([recallReading.promise, recall])).resolves.toBe(true);
-      // Start from the test context, not from recall's reentrant workspace-lock context.
-      sync = manager.sync({ reason: "watch" });
-      void sync.catch(() => undefined);
-      await expect(Promise.race([deletionAttempted.promise, sync])).resolves.toBe(true);
-      const publicationsWhileRecallHeld = publicationSpy.mock.calls.length;
-      releaseRecall.resolve();
-      await Promise.all([recall, sync]);
-
-      expect(
-        get("SELECT path FROM memory_index_sources WHERE path = ?", stalePath),
-      ).toBeUndefined();
-      for (const table of ["memory_index_chunks", "memory_index_chunks_fts"]) {
-        expect(all(`SELECT id FROM ${table} WHERE path = ?`, stalePath)).toEqual([]);
-      }
-      expect(sibling()).toEqual(siblingBefore);
-      const recorded = await memoryOrigins.listMemoryEntryOrigins({
-        agentId: "main",
-        sessionIds: [sessionId],
-      });
-      expect(recorded).toEqual([
-        expect.objectContaining({
-          agentId: "main",
-          sessionId,
-          sessionKey: `agent:main:${sessionId}`,
-          originClass: "owner",
-          observedAt: nowMs,
-        }),
-      ]);
-      expect(
-        await readShortTermRecallEntries({ workspaceDir: fixture.paths.workspace, nowMs }),
-      ).toEqual([
-        expect.objectContaining({ key: recorded[0]?.entryKey, path: siblingPath, recallCount: 1 }),
-      ]);
-      expect(all("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
-      expect(publicationsWhileRecallHeld).toBe(0);
-      expect(events).toEqual(["origins", "delete"]);
-    } finally {
-      releaseRecall.resolve();
-      await Promise.allSettled([recall, ...(sync ? [sync] : [])]);
-      for (const spy of [publicationSpy, originsSpy, callerSpy, readSpy]) {
-        spy.mockRestore();
-      }
-    }
-  });
 });

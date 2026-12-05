@@ -24,6 +24,7 @@ import {
   IMAGE_INSPECTION_TOOL_NAME_MIGRATION,
   TASK_SUGGESTION_TOOL_NAME_MIGRATION,
 } from "../shared/legacy-tool-name-migration.js";
+import { isRetiredDreamingJob } from "./dreaming-retirement.js";
 import { normalizeLegacyDeliveryInput } from "./legacy-delivery.js";
 import {
   collectLegacyOpenAICodexCronModelRoutes,
@@ -597,6 +598,11 @@ export function recoverValidQuarantinedCronScheduleJobs(
       continue;
     }
     const candidate = decodeStoredCronJobConfig(structuredClone(entry.job));
+    // Keep the historical row for recovery, but never recreate its live schedule.
+    if (isRetiredDreamingJob(candidate)) {
+      retainedEntries.push(entry);
+      continue;
+    }
     const jobId = storedCronJobId(candidate);
     if (jobId && (activeJobIds.has(jobId) || recoveredJobIds.has(jobId))) {
       retainedEntries.push(entry);

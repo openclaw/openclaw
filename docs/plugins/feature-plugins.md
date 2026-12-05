@@ -794,10 +794,7 @@ Declare the placement alongside the built entry:
       {
         "section": "memory",
         "panel": "overview",
-        "settings": {
-          "plugin.memory-core.dreamingSchedule": { "label": "Dreaming schedule" },
-          "plugin.memory-core.dreamingPhase.*": { "label": "Dreaming phase" }
-        }
+        "settings": {}
       },
       { "section": "memory", "panel": "memories", "settings": {} }
     ]
@@ -827,7 +824,7 @@ A key ending in `.*` names one row per item: `plugin.nostr.profile.*` covers
 belong to only one view. Manifest loading rejects any other ID with an error that names it.
 
 Rows drawn with the host components take the ID as a prop:
-`context.components.mountRow(container, { setting: "plugin.memory-core.dreamingSchedule", title })`.
+`context.components.mountRow(container, { setting: "plugin.nostr.profile.about", title })`.
 Rows that show a fact, a status, or an action instead pass `info: true`. `mountNavigation`
 takes the same two props. The host throws when a row names a setting ID the manifest does
 not declare for that view, so a plugin cannot draw another owner's setting. Rows drawn

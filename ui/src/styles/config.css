@@ -803,18 +803,6 @@
   text-decoration: none;
 }
 
-.curated-settings__disclosure svg {
-  transition: transform 140ms ease;
-}
-
-.curated-settings__disclosure[aria-expanded="true"] svg {
-  transform: rotate(90deg);
-}
-
-.curated-settings__details {
-  padding-inline-start: var(--space-4);
-}
-
 /* One server: the line says what it is and whether it works; the panel holds the rest. */
 .mcp-server-row__head {
   display: flex;

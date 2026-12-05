@@ -204,13 +204,6 @@ try {
     defaults: { ...cfg.agents?.defaults, skipBootstrap: true },
     entries: { main: { workspace } },
   };
-  cfg.plugins = {
-    ...cfg.plugins,
-    entries: {
-      ...cfg.plugins?.entries,
-      "memory-core": { config: { dreaming: { enabled: false } } },
-    },
-  };
   const configPath = writeGatewayBenchConfig(fixture, cfg, {});
   const fixtureEnv = {
     ...createGatewayBenchEnv(fixture, configPath, { caseEnv: { OPENCLAW_SKIP_CHANNELS: "1" } }),

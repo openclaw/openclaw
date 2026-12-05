@@ -4,15 +4,14 @@ import {
   type PluginDoctorStateMigration,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import {
-  DREAMING_DAILY_INGESTION_NAMESPACE,
   DREAMING_SESSION_INGESTION_FILES_NAMESPACE,
   DREAMING_SESSION_INGESTION_SEEN_NAMESPACE,
   SHORT_TERM_META_NAMESPACE,
   SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
   SHORT_TERM_RECALL_NAMESPACE,
-  configureMemoryCoreDreamingState,
+  configureMemoryCoreState,
   readMemoryCoreWorkspaceEntries,
-} from "../dreaming-state.js";
+} from "../memory-core-state.js";
 import { resolveConfiguredWorkspaces } from "./doctor-workspaces.js";
 
 const RETIRED_DREAMING_SOURCES: readonly {
@@ -24,7 +23,7 @@ const RETIRED_DREAMING_SOURCES: readonly {
   {
     label: "daily ingestion",
     fileName: "daily-ingestion.json",
-    namespaces: [DREAMING_DAILY_INGESTION_NAMESPACE],
+    namespaces: ["dreaming-daily-ingestion"],
   },
   {
     label: "session ingestion",
@@ -51,7 +50,7 @@ const RETIRED_DREAMING_SOURCES: readonly {
 async function unsupportedDreamingSources(
   params: Parameters<PluginDoctorStateMigration["detectLegacyState"]>[0],
 ): Promise<string[]> {
-  configureMemoryCoreDreamingState(params.context.openPluginStateKeyedStore);
+  configureMemoryCoreState(params.context.openPluginStateKeyedStore);
   const warnings: string[] = [];
   for (const workspaceDir of await resolveConfiguredWorkspaces(params.config, params.env)) {
     const sources = [];

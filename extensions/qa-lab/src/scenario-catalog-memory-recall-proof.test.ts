@@ -19,7 +19,7 @@ async function runMemoryRecallScenario(recallReply?: string) {
       },
       fs: { rm: async () => undefined },
       path,
-      formatMemoryDreamingDay: () => "2026-08-05",
+      formatMemoryDay: () => "2026-08-05",
       normalizeLowercaseStringOrEmpty,
       runAgentPrompt: async (_env: unknown, params: { message: string }) => {
         turnCount += 1;

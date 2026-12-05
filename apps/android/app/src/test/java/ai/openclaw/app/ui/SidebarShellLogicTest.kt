@@ -46,7 +46,6 @@ class SidebarShellLogicTest {
       ),
       destinations.take(5),
     )
-    assertTrue(SidebarDestination.Dreaming in destinations.drop(5))
     assertEquals(destinations.size, destinations.distinct().size)
   }
 

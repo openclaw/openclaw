@@ -1,102 +1,9 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
+// Keep the existing key namespace for translated wiki copy.
 const enDreaming = {
   dreaming: {
-    header: {
-      refresh: "Refresh",
-      toggle: "Dreaming",
-      engineOff: "Memory engine is off. Choose an engine in Settings to turn on Dreaming.",
-    },
-    toggleConfirmation: {
-      subtitle: "Dreaming applies to all agents.",
-      enableTitle: "Turn on dreaming for all agents?",
-      enableDetail:
-        "The nightly dreaming sweep will run for every agent, promoting short-term recalls into long-term memory. This applies right away.",
-      enableConfirm: "Turn on dreaming",
-      disableTitle: "Turn off dreaming for all agents?",
-      disableDetail:
-        "The nightly dreaming sweep will stop for every agent, not only this agent. Existing memories stay; nothing new gets promoted. This applies right away.",
-      disableConfirm: "Turn off dreaming",
-      saving: "Saving…",
-      failed: "Couldn’t change dreaming settings. Check your connection and try again.",
-    },
-    status: {
-      promotedSuffix: "promoted today",
-      nextSweepPrefix: "Next sweep",
-    },
-    scene: {
-      backfill: "Backfill diary",
-      dedupeDiary: "Dedupe diary",
-      reset: "Remove backfilled entries",
-      clearGrounded: "Clear replayed",
-      repairCache: "Repair dream cache",
-      working: "Working…",
-    },
-    phase: {
-      title: "Phases",
-      light: "Light",
-      deep: "Deep",
-      rem: "REM",
-    },
-    advanced: {
-      eyebrow: "Review",
-      stagedTitle: "From the daily log",
-      stagedDescription: "Replay candidates pulled from older daily log entries.",
-      shortTermTitle: "Waiting for promotion",
-      shortTermDescription: "Current short-term candidates waiting to graduate into real memory.",
-      sortRecent: "Most recent",
-      sortSignals: "Strongest support",
-      originDailyLog: "replayed",
-      originLive: "live",
-      originMixed: "mixed",
-      promotedTitle: "Recent promotions",
-      promotedDescription: "Items that already made it through promotion.",
-      emptyGrounded: "No staged grounded replay entries right now.",
-      emptyShortTerm: "No short-term entries to inspect.",
-      emptyPromoted: "No recent promotions to inspect.",
-      updatedPrefix: "updated",
-    },
-    stats: {
-      grounded: "Grounded",
-      signals: "Signals",
-    },
-    diary: {
-      title: "Dream diary",
-      older: "Older entry",
-      newer: "Newer entry",
-      noDreamsYet: "No dreams yet",
-      noDreamsHint: "Dreams will appear here after the first dreaming cycle runs.",
-      waitingTitle: "The diary is waiting",
-      waitingHint: "Narrative entries will appear after the next dreaming cycle.",
-      reloading: "Loading the diary…",
-    },
-    actions: {
-      dedupeRemovedOneAndKept: "Removed {removed} duplicate dream entry and kept {kept}.",
-      dedupeRemovedManyAndKept: "Removed {removed} duplicate dream entries and kept {kept}.",
-      dedupeRemovedOne: "Removed {removed} duplicate dream entry.",
-      dedupeRemovedMany: "Removed {removed} duplicate dream entries.",
-      repairArchivedThreadCorpus: "archived session corpus",
-      repairArchivedIngestionState: "archived ingestion state",
-      repairArchivedDreamDiary: "archived dream diary",
-      repairNoChanges: "Dream cache repair finished with no changes.",
-      repairCompleteWithArchive: "Dream cache repair complete: {actions}. Archive: {archiveDir}",
-      repairComplete: "Dream cache repair complete: {actions}.",
-      backfillComplete: "Backfilled {count} dream diary entries.",
-      resetDiaryComplete: "Removed {count} backfilled dream diary entries.",
-      clearReplayedComplete: "Cleared {count} replayed short-term entries.",
-      actionInterrupted:
-        "Connection lost before the memory action was confirmed. It may have completed. Refresh and inspect the results before trying again.",
-      confirmRepairDescription:
-        "This archives derived dream cache files and rebuilds them from clean inputs. Your dream diary stays untouched.",
-      confirmDedupeDescription:
-        "This rewrites DREAMS.md and removes only exact duplicate diary entries.",
-      archivePathCopied: "Archive path copied.",
-      archivePathCopyFailed: "Couldn’t copy the archive path. Try again.",
-      updateFailed: "Couldn’t update dreaming settings. Try again.",
-      unsupportedPlugin: 'Selected memory plugin "{pluginId}" does not support dreaming settings.',
-      configHashMissing: "Couldn’t save settings. Refresh and try again.",
-    },
     wiki: {
       previewFallbackTitle: "Wiki page",
       close: "Close",
@@ -110,7 +17,6 @@ const enDreaming = {
       knowledgeExplainer: "Browse this agent’s Knowledge records and review compiled wiki pages.",
       searchKnowledge: "Search Knowledge records",
       browseKnowledge: "Browse Knowledge",
-      copyArchivePath: "Copy archive path",
       loadingInsights: "Loading imported insights…",
       noInsights: "No imported insights yet",
       noInsightsHint:
@@ -174,25 +80,6 @@ const enDreaming = {
       withheldDigestOne: "{count} digest was withheld pending review.",
       withheldDigests: "{count} digests were withheld pending review.",
       noContent: "No wiki content available.",
-    },
-    phrases: {
-      consolidatingMemories: "consolidating memories…",
-      tidyingKnowledgeGraph: "tidying the knowledge graph…",
-      replayingConversations: "replaying today's conversations…",
-      weavingShortTerm: "weaving short-term into long-term…",
-      defragmentingMemoryLane: "defragmenting memory lane…",
-      filingLooseThoughts: "filing away loose thoughts…",
-      connectingDots: "connecting distant dots…",
-      compostingContext: "composting old context windows…",
-      alphabetizingSubconscious: "alphabetizing the subconscious…",
-      promotingHunches: "promoting promising hunches…",
-      forgettingNoise: "forgetting what doesn't matter…",
-      dreamingEmbeddings: "dreaming in embeddings…",
-      reorganizingAttic: "reorganizing the memory attic…",
-      indexingDay: "softly indexing the day…",
-      nurturingInsights: "nurturing fledgling insights…",
-      simmeringIdeas: "simmering half-formed ideas…",
-      whisperingVectorStore: "whispering to the vector store…",
     },
   },
 } satisfies TranslationMap;

@@ -192,7 +192,6 @@ export async function runRestartStress(argv: string[]) {
           enabled: true,
           entries: {
             browser: { enabled: false },
-            "memory-core": { config: { dreaming: { enabled: false } } },
           },
         },
         models: {

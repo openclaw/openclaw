@@ -72,10 +72,6 @@
       "label": "Auto-Recall",
       "help": "Automatically inject relevant memories into context"
     },
-    "dreaming": {
-      "label": "Dreaming",
-      "help": "Optional dreaming config consumed when this plugin owns the memory slot"
-    },
     "captureMaxChars": {
       "label": "Capture Max Chars",
       "help": "Maximum text length accepted by memory_store and eligible for auto-capture",
@@ -123,12 +119,6 @@
       "title": "Memory recall",
       "order": 40,
       "properties": ["autoRecall", "recallMaxChars"]
-    },
-    {
-      "id": "dreaming",
-      "title": "Dreaming",
-      "order": 50,
-      "properties": ["dreaming"]
     }
   ],
   "configSchema": {
@@ -167,9 +157,6 @@
       },
       "autoRecall": {
         "type": "boolean"
-      },
-      "dreaming": {
-        "type": "object"
       },
       "captureMaxChars": {
         "type": "number",

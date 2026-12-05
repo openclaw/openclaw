@@ -4360,8 +4360,8 @@ rerun without this flag for timing and allocation measurements.
 
 The driver preserves explicit synthetic agent and plugin entries in the fixture's
 `openclaw.json`, including plugin config payloads, while selecting the loopback
-model and disabling memory dreaming. Use the same generated fleet on both sides
-and retain its plugin paths under the owned fixture. `configShape` records the
+model. Use the same generated fleet on both sides and retain its plugin paths
+under the owned fixture. `configShape` records the
 effective agent count, plugin-entry count, and serialized config bytes. Never
 populate this fixture from operator config or credentials.
 

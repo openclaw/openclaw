@@ -358,7 +358,7 @@ gh workflow run openclaw-performance.yml --ref main \
 One job builds the selected source once, runs the mock provider, then optionally
 runs OpenAI with a real key. Each run seeds 1,000 sessions across 32 agents and
 completes 96 turns alongside session updates, history reads, subscriptions, and
-64 check rounds. Dreaming is disabled; normal indexing, recaps, and the database
+64 check rounds. Normal indexing, recaps, and the database
 idle retention policy remain unchanged. The live run denies tools and caps model
 output at 128 tokens. Results include load-phase main-thread and Worker CPU
 profiles. The two providers are different workloads, not a before/after speed

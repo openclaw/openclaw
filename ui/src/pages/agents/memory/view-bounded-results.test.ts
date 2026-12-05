@@ -2,33 +2,33 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
-import { createDreamingViewState } from "./dreaming.ts";
 import {
-  renderDreamingView,
-  createDreamingViewProps,
-  installDreamingViewTestTranslations,
+  renderWikiView,
+  createWikiViewProps,
+  installWikiViewTestTranslations,
 } from "./view.test-helpers.ts";
-import { renderDreaming } from "./view.tsx";
+import { MemoryWiki } from "./view.tsx";
+import { createWikiViewState } from "./wiki.ts";
 
 afterEach(() => cleanupSolid());
 
-type DreamingProps = Parameters<typeof renderDreaming>[0];
+type WikiProps = Parameters<typeof MemoryWiki>[0];
 
 let restoreTranslations = () => {};
 
 beforeAll(() => {
-  restoreTranslations = installDreamingViewTestTranslations();
+  restoreTranslations = installWikiViewTestTranslations();
 });
 
 afterAll(() => {
   restoreTranslations();
 });
 
-function buildBoundedDashboardProps(tab: "insights" | "wiki"): DreamingProps {
-  const viewState = createDreamingViewState();
+function buildBoundedDashboardProps(tab: "insights" | "wiki"): WikiProps {
+  const viewState = createWikiViewState();
   viewState.openReviewPanel = tab;
   const clusterSizes = [2_499, 1];
-  const props: DreamingProps = createDreamingViewProps(viewState, {
+  const props: WikiProps = createWikiViewProps(viewState, {
     wikiImportInsights:
       tab === "insights"
         ? {
@@ -101,7 +101,7 @@ function buildBoundedDashboardProps(tab: "insights" | "wiki"): DreamingProps {
 describe("bounded Memory Wiki dashboard results", () => {
   it.each(["insights", "wiki"] as const)("discloses returned and total %s item counts", (tab) => {
     const container = document.createElement("div");
-    renderDreamingView(buildBoundedDashboardProps(tab), container);
+    renderWikiView(buildBoundedDashboardProps(tab), container);
 
     expect(container.querySelector(".dreams-review__panel")?.textContent).toContain(
       "Showing the newest 2,500 of 2,501 items.",

@@ -8,7 +8,7 @@ const newRun = { ts: 180, status: "ok", summary: "new run" };
 const wait = (callGateway: WaitParams["callGateway"], overrides: Partial<WaitParams> = {}) =>
   waitForCronRunCompletion({
     callGateway,
-    jobId: "dreaming-job",
+    jobId: "scheduled-job",
     afterTs: 150,
     timeoutMs: 100,
     intervalMs: 0,
@@ -35,7 +35,7 @@ describe("waitForCronRunCompletion", () => {
       .mockResolvedValueOnce(olderRun)
       .mockResolvedValueOnce({ entries: [newRun] });
     expect(await wait(callGateway)).toEqual(newRun);
-    expectCall(callGateway, 1, "dreaming-job", expect.any(Number));
+    expectCall(callGateway, 1, "scheduled-job", expect.any(Number));
     const firstTimeoutMs = callGateway.mock.calls[0]?.[2]?.timeoutMs;
     expect(firstTimeoutMs).toBeGreaterThan(0);
     expect(firstTimeoutMs).toBeLessThanOrEqual(100);

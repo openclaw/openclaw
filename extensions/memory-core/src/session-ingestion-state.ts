@@ -1,0 +1,143 @@
+import { asNonNegativeFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import {
+  asNullableRecord,
+  normalizeStringEntries,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  DREAMING_SESSION_INGESTION_FILES_NAMESPACE,
+  DREAMING_SESSION_INGESTION_SEEN_NAMESPACE,
+  readMemoryCoreWorkspaceEntries,
+  SESSION_SEEN_HASHES_PER_CHUNK,
+  writeMemoryCoreWorkspaceEntries,
+} from "./memory-core-state.js";
+
+export const SESSION_INGESTION_MAX_TRACKED_MESSAGES_PER_SESSION = 4096;
+
+export type SessionIngestionFileState = {
+  mtimeMs: number;
+  size: number;
+  /** Canonical hash of the full exported snapshot described by lineCount. */
+  contentHash: string;
+  lineCount: number;
+  /** IDs observed in the exported snapshot, including lines outside the selection. */
+  entryIdsHash?: string;
+  /** Consumption cursor within that snapshot; it may trail lineCount. */
+  lastContentLine: number;
+  excludedReason?: string;
+};
+
+export type SessionIngestionState = {
+  version: 3;
+  files: Record<string, SessionIngestionFileState>;
+  seenMessages: Record<string, string[]>;
+};
+
+function normalizeIngestionFiles<T extends object>(
+  entries: Array<{ key: string; value: unknown }>,
+  decode: (file: Record<string, unknown>) => T,
+): Record<string, { mtimeMs: number; size: number } & T> {
+  const files: Record<string, { mtimeMs: number; size: number } & T> = {};
+  for (const { key, value } of entries) {
+    const file = asNullableRecord(value);
+    if (!file || key.trim().length === 0) {
+      continue;
+    }
+    const mtimeMs = Number(file.mtimeMs);
+    const size = Number(file.size);
+    if (!Number.isFinite(mtimeMs) || mtimeMs < 0 || !Number.isFinite(size) || size < 0) {
+      continue;
+    }
+    files[key] = {
+      mtimeMs: Math.floor(mtimeMs),
+      size: Math.floor(size),
+      ...decode(file),
+    };
+  }
+  return files;
+}
+
+export async function readSessionIngestionState(
+  workspaceDir: string,
+): Promise<SessionIngestionState> {
+  const [files, seenChunks] = await Promise.all([
+    readMemoryCoreWorkspaceEntries<SessionIngestionFileState>({
+      namespace: DREAMING_SESSION_INGESTION_FILES_NAMESPACE,
+      workspaceDir,
+    }),
+    readMemoryCoreWorkspaceEntries<{ scope: string; index: number; hashes: string[] }>({
+      namespace: DREAMING_SESSION_INGESTION_SEEN_NAMESPACE,
+      workspaceDir,
+    }),
+  ]);
+  const seenMessages: Record<string, string[]> = {};
+  for (const { value } of seenChunks.toSorted((a, b) => a.value.index - b.value.index)) {
+    if (!value.scope.trim()) {
+      continue;
+    }
+    seenMessages[value.scope] = [...(seenMessages[value.scope] ?? []), ...value.hashes];
+  }
+  const normalizedFiles = normalizeIngestionFiles(files, (file) => {
+    const lineCount = asNonNegativeFiniteNumber(Math.floor(Number(file.lineCount))) ?? 0;
+    const lastContentLine =
+      asNonNegativeFiniteNumber(Math.floor(Number(file.lastContentLine))) ?? 0;
+    return {
+      contentHash: typeof file.contentHash === "string" ? file.contentHash.trim() : "",
+      ...(typeof file.entryIdsHash === "string" ? { entryIdsHash: file.entryIdsHash } : {}),
+      lineCount,
+      lastContentLine: Math.min(lineCount, lastContentLine),
+      ...(typeof file.excludedReason === "string" && file.excludedReason.trim()
+        ? { excludedReason: file.excludedReason.trim() }
+        : {}),
+    };
+  });
+  const normalizedSeenMessages: Record<string, string[]> = {};
+  for (const [scope, value] of Object.entries(seenMessages)) {
+    const unique = normalizeStringEntries([
+      ...new Set(value.filter((entry): entry is string => typeof entry === "string")),
+    ]).slice(-SESSION_INGESTION_MAX_TRACKED_MESSAGES_PER_SESSION);
+    if (unique.length > 0) {
+      normalizedSeenMessages[scope] = unique;
+    }
+  }
+  return { version: 3, files: normalizedFiles, seenMessages: normalizedSeenMessages };
+}
+
+export async function writeSessionIngestionState(
+  workspaceDir: string,
+  state: SessionIngestionState,
+): Promise<void> {
+  const seenEntries = Object.entries(state.seenMessages).flatMap(([scope, hashes]) =>
+    Array.from(
+      { length: Math.ceil(hashes.length / SESSION_SEEN_HASHES_PER_CHUNK) },
+      (_, index) => ({
+        key: `${scope}:${index}`,
+        value: {
+          scope,
+          index,
+          hashes: hashes.slice(
+            index * SESSION_SEEN_HASHES_PER_CHUNK,
+            (index + 1) * SESSION_SEEN_HASHES_PER_CHUNK,
+          ),
+        },
+      }),
+    ),
+  );
+  const writes = [
+    writeMemoryCoreWorkspaceEntries({
+      namespace: DREAMING_SESSION_INGESTION_FILES_NAMESPACE,
+      workspaceDir,
+      entries: Object.entries(state.files).map(([key, value]) => ({ key, value })),
+    }),
+    writeMemoryCoreWorkspaceEntries({
+      namespace: DREAMING_SESSION_INGESTION_SEEN_NAMESPACE,
+      workspaceDir,
+      entries: seenEntries,
+    }),
+  ];
+  try {
+    await Promise.all(writes);
+  } finally {
+    // Checkpoint writes must settle before a failed backfill releases its workspace lock.
+    await Promise.allSettled(writes);
+  }
+}

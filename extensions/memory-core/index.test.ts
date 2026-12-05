@@ -267,36 +267,6 @@ describe("memory-core plugin runtime registration", () => {
     expect(current).not.toHaveBeenCalled();
   });
 
-  it("registers the dreaming runtime slash command", () => {
-    const registerCommand = vi.fn<OpenClawPluginApi["registerCommand"]>();
-    captureCapability({ registerCommand });
-    expect(registerCommand.mock.calls[0]?.[0]).toMatchObject({
-      name: "dreaming",
-      acceptsArgs: true,
-      exposeSenderIsOwner: true,
-      description: expect.stringContaining("Enable or disable"),
-    });
-  });
-
-  it("scopes the dreaming reply hook to scheduled turns across three registrations", () => {
-    for (let cycle = 1; cycle <= 3; cycle += 1) {
-      const on = vi.fn();
-      const subagentRun = vi.fn();
-      captureCapability({
-        on,
-        runtime: { ...hostRuntime, subagent: { run: subagentRun } } as never,
-      });
-      expect(
-        on.mock.calls
-          .filter(([name]) => name === "before_agent_reply")
-          .map((call) => call[2]?.eligibleTriggers),
-        `cycle ${cycle}`,
-      ).toEqual([["heartbeat", "cron"]]);
-      expect(on).toHaveBeenCalledWith("before_prompt_build", expect.any(Function));
-      expect(subagentRun).not.toHaveBeenCalled();
-    }
-  });
-
   it("matches intents against the native chat rather than a routed topic id", async () => {
     const match = vi.spyOn(intents, "matchStandingIntents").mockResolvedValue([]);
     onTestFinished(() => match.mockRestore());

@@ -17,10 +17,11 @@ import {
   openOpenClawStateDatabase,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { describe, expect, it, vi } from "vitest";
-import {
-  readSessionIngestionState,
-  writeSessionIngestionState,
-} from "./dreaming-ingestion-state.js";
+import { readPhaseSignalStore, writePhaseSignalStore } from "./legacy-memory-state-store.js";
+import type {
+  ShortTermPhaseSignalEntry,
+  ShortTermRecallEntry,
+} from "./legacy-memory-state-types.js";
 import {
   DREAMING_MEMORY_BACKUP_NAMESPACE,
   SHORT_TERM_RECALL_NAMESPACE,
@@ -28,7 +29,7 @@ import {
   SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
   memoryCoreWorkspaceStateKey,
   writeMemoryCoreWorkspaceEntries,
-} from "./dreaming-state.js";
+} from "./memory-core-state.js";
 import { observeMemoryForgetWorker } from "./memory-forget-fault.test-support.js";
 import {
   memoryForgetHarness,
@@ -39,11 +40,10 @@ import {
 import { seedMemoryForgetSession } from "./memory-forget.test-helpers.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { memoryCpuProcessEntrypoints } from "./memory/manager-cpu-entrypoints.js";
-import { readPhaseSignalStore, writePhaseSignalStore } from "./short-term-promotion-store.js";
-import type {
-  ShortTermPhaseSignalEntry,
-  ShortTermRecallEntry,
-} from "./short-term-promotion-types.js";
+import {
+  readSessionIngestionState,
+  writeSessionIngestionState,
+} from "./session-ingestion-state.js";
 
 const h = memoryForgetHarness();
 const { origins, tombstones, readText } = h;
@@ -428,7 +428,7 @@ describe("memory forget phase-signal failures", () => {
     const writeEntries = writeMemoryCoreWorkspaceEntries;
     let rowsStarted = false;
     const rowWrites = vi
-      .spyOn(await import("./dreaming-state.js"), "writeMemoryCoreWorkspaceEntries")
+      .spyOn(await import("./memory-core-state.js"), "writeMemoryCoreWorkspaceEntries")
       .mockImplementation(async (params) => {
         if (params.namespace === SHORT_TERM_PHASE_SIGNAL_NAMESPACE) {
           rowsStarted = true;

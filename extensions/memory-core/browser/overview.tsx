@@ -4,7 +4,7 @@ import type {
   ControlUiSettingsContext,
   ControlUiSettingsSnapshot,
 } from "openclaw/plugin-sdk/control-ui";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import { createSettingsComponents } from "./components.tsx";
 import { createTranslator } from "./i18n/index.ts";
 import "./overview.css";
@@ -25,18 +25,12 @@ type MemoryOverviewProps = {
   onNavigate: (tab: "settings") => void;
 };
 
-type DreamingStatus = NonNullable<DoctorMemoryStatusPayload["dreaming"]>;
-type DreamingPhase = DreamingStatus["phases"][keyof DreamingStatus["phases"]] & {
-  lastRunAtMs?: number;
-};
-
 export function createMemoryOverview(
   context: ControlUiSettingsContext,
   snapshot: () => ControlUiSettingsSnapshot,
 ) {
   const t = createTranslator(() => snapshot().locale);
-  const formatRelativeTimestamp = context.formatRelativeTimestamp;
-  const { SettingsSection, SettingsRows, SettingsRow, SettingsStatus, SettingsValue, Lobster } =
+  const { SettingsRows, SettingsRow, SettingsStatus, SettingsValue, Lobster } =
     createSettingsComponents(context.components);
 
   function hasEmbeddingError(payload: DoctorMemoryStatusPayload): boolean {
@@ -160,153 +154,6 @@ export function createMemoryOverview(
     );
   }
 
-  function phaseScheduleDescription(
-    phase: DreamingPhase,
-    timezone: string | undefined,
-    scheduled: boolean,
-  ) {
-    const details = [
-      phase.cron || t("common.na"),
-      timezone,
-      scheduled && phase.nextRunAtMs
-        ? t("memoryPage.overview.schedule.nextRun", {
-            time: formatRelativeTimestamp(phase.nextRunAtMs),
-          })
-        : null,
-      phase.lastRunAtMs
-        ? t("memoryPage.overview.schedule.lastRun", {
-            time: formatRelativeTimestamp(phase.lastRunAtMs),
-          })
-        : null,
-    ].filter((entry): entry is string => Boolean(entry));
-    return details.join(" · ");
-  }
-
-  function Schedule(props: { dreaming: DreamingStatus }) {
-    // One sweep runs the phases in this order.
-    const phases = createMemo(() =>
-      (
-        [
-          ["light", props.dreaming.phases.light],
-          ["rem", props.dreaming.phases.rem],
-          ["deep", props.dreaming.phases.deep],
-        ] as const
-      ).map(([id, phase]) => ({
-        id,
-        phase,
-        scheduled: props.dreaming.enabled && phase.enabled && phase.managedCronPresent,
-        details: phaseScheduleDescription(
-          phase,
-          props.dreaming.timezone,
-          props.dreaming.enabled && phase.enabled && phase.managedCronPresent,
-        ),
-      })),
-    );
-    // A single sweep gives all three the same cadence, so it reads once, above them.
-    const sharedDetails = createMemo(() => {
-      const [first, ...rest] = phases();
-      return first && rest.every((entry) => entry.details === first.details) ? first.details : null;
-    });
-    return (
-      <SettingsSection title={t("memoryPage.overview.schedule.title")}>
-        <>
-          <Show when={sharedDetails()}>
-            {(details) => (
-              <SettingsRow
-                setting="plugin.memory-core.dreamingSchedule"
-                title={t("memoryPage.overview.schedule.sweep")}
-                description={
-                  <span>
-                    {details()} <GuideLink />
-                  </span>
-                }
-              />
-            )}
-          </Show>
-          <For each={phases()} keyed={(entry) => entry.id}>
-            {(entry) => (
-              <SettingsRow
-                setting={`plugin.memory-core.dreamingPhase.${entry().id}`}
-                title={t(`memoryPage.dreaming.phases.${entry().id}.title`)}
-                description={sharedDetails() ? undefined : entry().details}
-                control={
-                  <SettingsStatus
-                    kind={entry().scheduled ? "ok" : "muted"}
-                    label={
-                      !props.dreaming.enabled || !entry().phase.enabled
-                        ? t("common.disabled")
-                        : entry().phase.managedCronPresent
-                          ? t("common.enabled")
-                          : t("memoryPage.overview.schedule.notScheduled")
-                    }
-                  />
-                }
-              />
-            )}
-          </For>
-          <Show when={!sharedDetails()}>
-            <SettingsRow
-              info
-              title={t("memoryPage.overview.schedule.guide")}
-              control={<GuideLink />}
-            />
-          </Show>
-        </>
-      </SettingsSection>
-    );
-  }
-
-  function GuideLink() {
-    return (
-      <a
-        class="learn-more-link"
-        href="https://docs.openclaw.ai/concepts/dreaming"
-        target="_blank"
-        rel="noreferrer noopener"
-      >
-        {t("memoryPage.overview.schedule.learnMore")}
-      </a>
-    );
-  }
-
-  function Activity(props: { dreaming: DreamingStatus }) {
-    return (
-      <SettingsSection title={t("memoryPage.overview.activity.title")}>
-        <>
-          <SettingsRow
-            info
-            title={t("memoryPage.overview.activity.promoted")}
-            control={
-              <SettingsValue
-                value={t("memoryPage.overview.activity.promotedValue", {
-                  today: String(props.dreaming.promotedToday),
-                  total: String(props.dreaming.promotedTotal),
-                })}
-              />
-            }
-          />
-          <SettingsRow
-            info
-            title={t("memoryPage.overview.activity.shortTermCount")}
-            control={<SettingsValue value={props.dreaming.shortTermCount} />}
-          />
-          <SettingsRow
-            info
-            title={t("memoryPage.overview.activity.phaseHitCount")}
-            control={
-              <SettingsValue
-                value={t("memoryPage.overview.activity.phaseHitValue", {
-                  light: String(props.dreaming.lightPhaseHitCount),
-                  rem: String(props.dreaming.remPhaseHitCount),
-                })}
-              />
-            }
-          />
-        </>
-      </SettingsSection>
-    );
-  }
-
   function EngineHealth(props: {
     payload: DoctorMemoryStatusPayload;
     overview: MemoryOverviewProps;
@@ -390,24 +237,6 @@ export function createMemoryOverview(
     );
   }
 
-  function DreamingSections(props: MemoryOverviewProps) {
-    const payload = createMemo(() => (props.status.kind === "ready" ? props.status.payload : null));
-    return (
-      <Show when={payload()}>
-        {(current) => (
-          <Show when={current().dreaming}>
-            {(dreaming) => (
-              <>
-                <Schedule dreaming={dreaming()} />
-                <Activity dreaming={dreaming()} />
-              </>
-            )}
-          </Show>
-        )}
-      </Show>
-    );
-  }
-
   function HealthRows(props: MemoryOverviewProps) {
     const payload = createMemo(() => {
       const status = props.status;
@@ -432,7 +261,6 @@ export function createMemoryOverview(
           <Hero {...props} />
           {running() ? <HealthRows {...props} /> : undefined}
         </div>
-        {running() ? <DreamingSections {...props} /> : undefined}
       </div>
     );
   }

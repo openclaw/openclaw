@@ -65,6 +65,62 @@ afterEach(async () => {
   }
 });
 
+it("retires released Dreaming settings and owned cron jobs before Gateway startup", async () => {
+  await withOpenClawTestState({ label: "retire-dreaming-v2026.12.3" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      meta: { lastTouchedVersion: "2026.12.3" },
+      gateway: { mode: "local" },
+      plugins: {
+        enabled: false,
+        entries: {
+          "memory-lancedb": { enabled: false, config: { dreaming: {}, autoRecall: false } },
+        },
+      },
+    };
+    await state.writeConfig({ gateway: cfg.gateway, plugins: { enabled: false } });
+    const storePath = state.statePath("cron", "jobs.json");
+    const authored = makeCronJob({
+      id: "authored",
+      name: "Memory Dreaming Promotion",
+      description: "[managed-by=memory-core.short-term-promotion]",
+      enabled: false,
+    });
+    await saveCronJobsStore(storePath, {
+      version: 1,
+      jobs: [
+        authored,
+        makeCronJob({
+          id: "inherited-sweep",
+          declarationKey: "memory-core:memory-dreaming-promotion",
+          enabled: false,
+        }),
+        makeCronJob({
+          id: "legacy-rem",
+          name: "Memory REM Dreaming",
+          enabled: false,
+          sessionTarget: "main",
+          payload: { kind: "systemEvent", text: "__openclaw_memory_core_rem_sleep__" },
+        }),
+      ],
+    });
+    await closeOpenClawStateDatabaseAsync();
+    fs.writeFileSync(state.configPath, JSON.stringify(cfg));
+
+    await expect(upgradeStateOnGatewayStart(state.env, () => true)).resolves.toEqual({
+      status: "upgraded",
+    });
+    expect(JSON.parse(fs.readFileSync(state.configPath, "utf8")).plugins.entries).toEqual({
+      "memory-lancedb": { enabled: false, config: { autoRecall: false } },
+    });
+    expect((await loadCronJobsStore(storePath)).jobs.map((job) => job.id)).toEqual([authored.id]);
+    await closeOpenClawStateDatabaseAsync();
+    await expect(upgradeStateOnGatewayStart(state.env, () => true)).resolves.toEqual({
+      status: "current",
+    });
+    expect((await loadCronJobsStore(storePath)).jobs.map((job) => job.id)).toEqual([authored.id]);
+  });
+});
+
 it("retries config repair after trial rollback and records convergence after commit", async () => {
   await withOpenClawTestState(
     { label: "boot-implicit-primary", env: { OPENAI_API_KEY: "synthetic-openai-key" } },

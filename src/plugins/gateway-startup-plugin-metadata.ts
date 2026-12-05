@@ -13,7 +13,6 @@ import {
   collectValidationConfiguredRefs,
   collectValidationConfiguredShorthandModelIds,
   readStartupBundledDiscoveryMode,
-  resolveMemorySlotStartupPluginId,
 } from "./gateway-startup-plugin-config.js";
 import { sortUniquePluginIds } from "./gateway-startup-plugin-contracts.js";
 import { createInstalledPluginIndexScopeLookup } from "./installed-plugin-index-scope-lookup.js";

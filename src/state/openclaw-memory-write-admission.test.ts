@@ -5,11 +5,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as configSnapshot from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type {
-  OpenKeyedStoreOptions,
-  PluginStateKeyedStore,
-} from "../plugin-sdk/plugin-state-runtime.js";
-import * as state from "../plugin-sdk/plugin-state-test-runtime.js";
 import type { MemoryPluginRuntime } from "../plugins/registry-contribution-types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { recordAgentDatabaseAdmissions } from "./agent-database-admission.js";
@@ -19,10 +14,7 @@ import { SQLITE_SESSION_WRITER_QUEUES as writerQueues } from "./openclaw-agent-w
 import { runOpenClawAgentWriteAdmission } from "./openclaw-agent-write-admission.js";
 import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db-cache.js";
 
-const { configureMemoryCoreDreamingState, createMemoryRuntime } = await vi.importActual<{
-  configureMemoryCoreDreamingState: (
-    open: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>,
-  ) => void;
+const { createMemoryRuntime } = await vi.importActual<{
   createMemoryRuntime: (host: {
     runInBackgroundContext: <T>(run: () => T) => T;
   }) => MemoryPluginRuntime;
@@ -63,9 +55,6 @@ beforeEach(async () => {
   await fs.mkdir(path.join(root, "other"));
   await fs.writeFile(path.join(workspace, "MEMORY.md"), "Original memory.");
   originalEnv = { OPENCLAW_STATE_DIR: path.join(root, "state") };
-  configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) =>
-    state.createPluginStateKeyedStoreForTests<T>("memory-core", { ...options, env: originalEnv }),
-  );
   vi.stubEnv("OPENCLAW_STATE_DIR", originalEnv.OPENCLAW_STATE_DIR);
   config = {
     plugins: { enabled: false },
@@ -88,11 +77,9 @@ afterEach(async () => {
     await closeOpenClawAgentDatabasesAsync();
     agentDb.closeOpenClawAgentDatabasesForTest();
     await closeOpenClawStateDatabaseAsync();
-    state.resetPluginStateStoreForTests();
     configSnapshot.clearRuntimeConfigSnapshot();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
-    configureMemoryCoreDreamingState(() => assert.fail("memory test state is closed"));
   } finally {
     process.chdir(originalCwd);
   }

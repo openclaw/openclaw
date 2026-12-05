@@ -29,7 +29,7 @@ const methods = [
   "cron.list",
   "cron.status",
   "doctor.memory.status",
-  "doctor.memory.dreamDiary",
+  "wiki.overview",
   "tools.catalog",
   "tools.effective",
   "models.list",

@@ -155,7 +155,7 @@ ${
         );
         assert.doesNotMatch(
           output,
-          /snapshot allocation|Dreaming cron inspection remains pending|CLI cleanup failed|Spawn broker cleanup failed|Process group census is unavailable/iu,
+          /snapshot allocation|CLI cleanup failed|Spawn broker cleanup failed|Process group census is unavailable/iu,
         );
       }
     }

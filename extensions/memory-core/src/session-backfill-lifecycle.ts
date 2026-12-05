@@ -2,27 +2,27 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
-import {
-  readSessionIngestionState,
-  writeSessionIngestionState,
-} from "./dreaming-ingestion-state.js";
+import { hashMemoryContent } from "./memory-content-write.js";
 import {
   deleteMemoryCoreWorkspaceEntry,
   readMemoryCoreWorkspaceEntries,
   SESSION_BACKFILL_REWIND_NAMESPACE,
   writeMemoryCoreWorkspaceEntry,
-} from "./dreaming-state.js";
+} from "./memory-core-state.js";
 import { referencesSession } from "./memory-forget-content.js";
+import { commitMemoryRewrite } from "./memory-rewrite.js";
 import { listWorkspaceDirectory, readWorkspaceText } from "./memory-workspace-files.js";
+import {
+  readSessionIngestionState,
+  writeSessionIngestionState,
+} from "./session-ingestion-state.js";
 import {
   renderSessionCorpusLine,
   releasedSessionMessageHash,
+  LEGACY_SESSION_CORPUS_RELATIVE_DIR,
   SESSION_CORPUS_RELATIVE_DIR,
   type SessionIngestionCandidate,
 } from "./session-ingestion.js";
-
-// Batch keys are SHA-256 hex digests, so this colon-delimited marker cannot collide.
-const SESSION_BACKFILL_BASELINE_KEY_PREFIX = "complete-baseline:";
 
 type SessionBackfillRewindCandidate = {
   contentIndex: number;
@@ -37,6 +37,7 @@ type SessionBackfillRewindBatch = {
   version: 1;
   candidates: SessionBackfillRewindCandidate[];
   applied?: true;
+  corpus?: "session-backfill";
 };
 
 type SessionBackfillBaseline = {
@@ -44,18 +45,6 @@ type SessionBackfillBaseline = {
   complete: true;
   agentId: string;
 };
-
-export async function markSessionBackfillRewindBaseline(params: {
-  workspaceDir: string;
-  agentId: string;
-}): Promise<void> {
-  await writeMemoryCoreWorkspaceEntry<SessionBackfillBaseline>({
-    namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
-    workspaceDir: params.workspaceDir,
-    key: `${SESSION_BACKFILL_BASELINE_KEY_PREFIX}${params.agentId}`,
-    value: { version: 1, complete: true, agentId: params.agentId },
-  });
-}
 
 function isSessionBackfillRewindCandidate(value: unknown): value is SessionBackfillRewindCandidate {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -184,7 +173,7 @@ async function readBackfillHistory(workspaceDir: string) {
   const applied = new Set<string>();
   const written = new Set<string>();
   const rewindFrom = new Map<string, number>();
-  const pending: Array<{ hash: string; output: string }> = [];
+  const pending: Array<{ hash: string; output: string; legacy: boolean }> = [];
   const released: SessionBackfillRewindCandidate[] = [];
   for (const { value } of await readRewindEntries(workspaceDir)) {
     if (!isSessionBackfillRewindBatch(value)) {
@@ -198,7 +187,7 @@ async function readBackfillHistory(workspaceDir: string) {
       if (value.applied) {
         applied.add(item.hash);
         if (item.output) {
-          written.add(item.output);
+          written.add(`${value.corpus ?? "legacy"}:${item.output}`);
         }
       } else if (isReleasedHash(item.hash)) {
         released.push(item);
@@ -206,7 +195,7 @@ async function readBackfillHistory(workspaceDir: string) {
         typeof item.output === "string" &&
         /^\d{4}-\d{2}-\d{2}\.[A-Za-z0-9_-]{43}$/u.test(item.output)
       ) {
-        pending.push({ hash: item.hash, output: item.output });
+        pending.push({ hash: item.hash, output: item.output, legacy: !value.corpus });
       }
     }
   }
@@ -215,7 +204,10 @@ async function readBackfillHistory(workspaceDir: string) {
     written,
     rewindFrom,
     pending: Map.groupBy(pending, (item) => item.hash),
-    owners: Map.groupBy(pending, (item) => item.output),
+    owners: Map.groupBy(
+      pending,
+      (item) => `${item.legacy ? "legacy" : "session-backfill"}:${item.output}`,
+    ),
     releasedByHash: Map.groupBy(released, (item) => item.hash),
     releasedByScope: Map.groupBy(released, (item) => item.scope),
   };
@@ -254,7 +246,13 @@ export function openSessionBackfillJournal(
   const days = new Map<string, Promise<ReturnType<typeof indexCorpusDay>>>();
   const corpusDay = (day: string) =>
     getOrCreate(days, day, async () => indexCorpusDay(day, await readDay(day)));
-  let corpusFiles: ReturnType<typeof listWorkspaceDirectory> | undefined;
+  const legacyCorpusDir = path.join(workspaceDir, LEGACY_SESSION_CORPUS_RELATIVE_DIR);
+  const readLegacyDay = (day: string) =>
+    readWorkspaceText(workspaceDir, path.join(legacyCorpusDir, day + ".txt")).catch(
+      emptyIfMissing(""),
+    );
+  const legacyDays = new Map<string, Promise<ReturnType<typeof indexCorpusDay>>>();
+  let legacyCorpusFiles: ReturnType<typeof listWorkspaceDirectory> | undefined;
   const undated = new Map<string, Promise<ReleasedQuotes>>();
   const releasedSeen = new Map<string, Set<string>>();
   const oldSeen = (scope: string) =>
@@ -284,7 +282,7 @@ export function openSessionBackfillJournal(
         }
       }
       for (const day of possibleDays) {
-        const corpus = await corpusDay(day);
+        const corpus = indexCorpusDay(day, await readLegacyDay(day));
         for (const source of sources) {
           if (corpus.hasReleasedQuote(source, candidate.snippet)) {
             return true;
@@ -316,10 +314,12 @@ export function openSessionBackfillJournal(
           source,
           () => knownSources.has(source) || referencesSession(source, origin.agentId, sessionIds),
         );
-      corpusFiles ??= listWorkspaceDirectory(workspaceDir, corpusDir).catch(emptyIfMissing([]));
-      for (const file of await corpusFiles) {
+      legacyCorpusFiles ??= listWorkspaceDirectory(workspaceDir, legacyCorpusDir).catch(
+        emptyIfMissing([]),
+      );
+      for (const file of await legacyCorpusFiles) {
         if (file.isFile() && /^\d{4}-\d{2}-\d{2}\.txt$/u.test(file.name)) {
-          for (const line of (await readDay(file.name.slice(0, -4))).split(/\r?\n/u)) {
+          for (const line of (await readLegacyDay(file.name.slice(0, -4))).split(/\r?\n/u)) {
             indexReleasedQuote(index, line, accept);
           }
         }
@@ -358,7 +358,12 @@ export function openSessionBackfillJournal(
       namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
       workspaceDir,
       key,
-      value: { version: 1, candidates, ...(applied ? { applied } : {}) },
+      value: {
+        version: 1,
+        candidates,
+        corpus: "session-backfill",
+        ...(applied ? { applied } : {}),
+      },
     });
   };
   return {
@@ -375,15 +380,22 @@ export function openSessionBackfillJournal(
         return "applied";
       }
       let disputed = false;
-      for (const { output } of prior.pending.get(candidate.hash) ?? []) {
-        if (prior.written.has(output)) {
+      for (const { output, legacy } of prior.pending.get(candidate.hash) ?? []) {
+        const identity = `${legacy ? "legacy" : "session-backfill"}:${output}`;
+        if (prior.written.has(identity)) {
           continue;
         }
         const day = output.slice(0, 10);
-        const line = (await corpusDay(day)).findOutput(output);
+        const corpus = legacy
+          ? await getOrCreate(legacyDays, day, async () =>
+              indexCorpusDay(day, await readLegacyDay(day)),
+            )
+          : await corpusDay(day);
+        const line = corpus.findOutput(output);
         if (line !== undefined) {
-          if (prior.owners.get(output)!.every((owner) => owner.hash === candidate.hash)) {
-            return { day, output, line };
+          if (prior.owners.get(identity)?.every((owner) => owner.hash === candidate.hash)) {
+            // Settle the logical copy without making its legacy row owned by new rollback.
+            return legacy ? "copy" : { day, output, line };
           }
           disputed = true;
         }
@@ -422,26 +434,73 @@ export function openSessionBackfillJournal(
 export async function rewindSessionBackfillIngestionState(params: {
   workspaceDir: string;
   agentId: string;
-}): Promise<{
-  completeCoverage: boolean;
-  rewoundCandidates: number;
-}> {
+}): Promise<number> {
   const entries = await readRewindEntries(params.workspaceDir);
-  const completeCoverage = entries.some(
-    (entry) =>
-      entry.key === `${SESSION_BACKFILL_BASELINE_KEY_PREFIX}${params.agentId}` &&
-      "complete" in entry.value &&
-      entry.value.agentId === params.agentId,
+  const agentPrefix = params.agentId + ":";
+  const batchEntries = entries.filter(
+    ({ value }) =>
+      isSessionBackfillRewindBatch(value) &&
+      value.candidates.some(
+        (candidate) =>
+          isSessionBackfillRewindCandidate(candidate) && candidate.stateKey.startsWith(agentPrefix),
+      ),
   );
-  const batchEntries = entries.filter((entry) => isSessionBackfillRewindBatch(entry.value));
   const candidates = batchEntries.flatMap((entry) =>
     isSessionBackfillRewindBatch(entry.value)
-      ? entry.value.candidates.filter(isSessionBackfillRewindCandidate)
+      ? entry.value.candidates.filter(
+          (candidate) =>
+            isSessionBackfillRewindCandidate(candidate) &&
+            candidate.stateKey.startsWith(agentPrefix),
+        )
       : [],
   );
   if (candidates.length === 0) {
-    await deleteSessionBackfillRewindBatches(params.workspaceDir, batchEntries);
-    return { completeCoverage, rewoundCandidates: 0 };
+    return 0;
+  }
+
+  // The legacy corpus is shared with retired Dreaming. Only remove rows reserved
+  // in the current backfill corpus by this agent's journal.
+  const ownedCandidates = new Set(candidates);
+  const outputsByDay = Map.groupBy(
+    new Set(
+      batchEntries
+        .flatMap(({ value }) =>
+          isSessionBackfillRewindBatch(value) && value.corpus === "session-backfill"
+            ? value.candidates.filter((candidate) => ownedCandidates.has(candidate))
+            : [],
+        )
+        .flatMap(({ output }) =>
+          output && /^\d{4}-\d{2}-\d{2}\.[A-Za-z0-9_-]{43}$/u.test(output) ? [output] : [],
+        ),
+    ),
+    (output) => output.slice(0, 10),
+  );
+  let removedCorpusRows = 0;
+  for (const [day, outputs] of outputsByDay) {
+    const relativePath = SESSION_CORPUS_RELATIVE_DIR + "/" + day + ".txt";
+    const filePath = path.join(params.workspaceDir, relativePath);
+    const raw = await readWorkspaceText(params.workspaceDir, filePath).catch(emptyIfMissing(""));
+    if (!raw) {
+      continue;
+    }
+    const corpus = indexCorpusDay(day, raw);
+    const remove = new Set(outputs.map((output) => corpus.findOutput(output)));
+    const lines = raw.split("\n");
+    const content = lines.filter((_, index) => !remove.has(index + 1)).join("\n");
+    if (content !== raw) {
+      removedCorpusRows += remove.size - Number(remove.has(undefined));
+      await commitMemoryRewrite({
+        workspaceDir: params.workspaceDir,
+        filePath,
+        relativePath,
+        tempPrefix: "session-backfill-rollback",
+        expectedHash: hashMemoryContent(raw),
+        expectedContent: raw,
+        allowInPlaceFallback: true,
+        conflictMessage: "Session backfill corpus changed before rollback could commit",
+        content: content.trim() ? content : null,
+      });
+    }
   }
 
   const state = await readSessionIngestionState(params.workspaceDir);
@@ -471,7 +530,7 @@ export async function rewindSessionBackfillIngestionState(params: {
   }
   const files = { ...state.files };
   // Rollback intentionally reopens only the journaled backfill range. Every
-  // non-backfill hash stays tracked, so later live-ingestion work remains skipped.
+  // non-backfill hash stays tracked.
   for (const [stateKey, lastContentLine] of rewindLineByStateKey) {
     const current = files[stateKey];
     if (current) {
@@ -483,7 +542,7 @@ export async function rewindSessionBackfillIngestionState(params: {
   }
   await writeSessionIngestionState(params.workspaceDir, { ...state, files, seenMessages });
   await deleteSessionBackfillRewindBatches(params.workspaceDir, batchEntries);
-  return { completeCoverage, rewoundCandidates: candidates.length };
+  return removedCorpusRows;
 }
 
 async function deleteSessionBackfillRewindBatches(
@@ -503,34 +562,4 @@ async function deleteSessionBackfillRewindBatches(
     // A failed deletion cannot leave journal mutations running after rollback returns.
     await Promise.allSettled(deletions);
   }
-}
-
-function belongsToAgentSeenState(key: string, agentId: string): boolean {
-  const archivePrefix = "archive:";
-  if (!key.startsWith(archivePrefix)) {
-    return key.startsWith(`${agentId}:`);
-  }
-  const archiveAgentEnd = key.indexOf(":", archivePrefix.length);
-  if (archiveAgentEnd === -1) {
-    return agentId === "archive";
-  }
-  return key.slice(archivePrefix.length, archiveAgentEnd) === agentId;
-}
-
-export async function resetSessionBackfillIngestionState(params: {
-  workspaceDir: string;
-  agentId: string;
-}): Promise<void> {
-  const state = await readSessionIngestionState(params.workspaceDir);
-  await writeSessionIngestionState(params.workspaceDir, {
-    ...state,
-    files: Object.fromEntries(
-      Object.entries(state.files).filter(([key]) => !key.startsWith(`${params.agentId}:`)),
-    ),
-    seenMessages: Object.fromEntries(
-      Object.entries(state.seenMessages).filter(
-        ([key]) => !belongsToAgentSeenState(key, params.agentId),
-      ),
-    ),
-  });
 }

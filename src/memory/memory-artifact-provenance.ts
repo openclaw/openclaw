@@ -209,9 +209,9 @@ export async function recordMemoryArtifactWriteProvenance(params: {
 }
 
 /**
- * Automatic rewrite of a curated file (dreaming promotion, memory forget). The owner reads the
- * current bytes itself, so the new bytes inherit their class: a caller cannot mark untrusted
- * content trusted. Daily files are not recorded; their quarantine stays sticky.
+ * Automatic rewrite of a curated file. The owner reads the current bytes itself, so the new
+ * bytes inherit their class: a caller cannot mark untrusted content trusted. Daily files are not
+ * recorded; their quarantine stays sticky.
  */
 export async function recordCuratedMemoryArtifactRewrite(params: {
   workspaceDir: string;

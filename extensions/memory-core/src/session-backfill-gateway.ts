@@ -1,4 +1,3 @@
-import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { readPositiveIntegerParam, readStringParam } from "openclaw/plugin-sdk/channel-actions";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -12,7 +11,6 @@ import {
   listAgentIds,
   resolveDefaultAgentId,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
-import { resolveMemoryRemDreamingConfig } from "openclaw/plugin-sdk/memory-core-host-status";
 import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
@@ -104,15 +102,10 @@ function resolveExecutionContext(api: OpenClawPluginApi, agentId: string) {
   }
   const workspaceDir = api.runtime.agent.resolveAgentWorkspaceDir(config, agentId);
   const pluginConfig = resolvePluginConfigObject(config, "memory-core");
-  const remConfig = resolveMemoryRemDreamingConfig({
-    cfg: config,
-    pluginConfig,
-  });
   return {
     workspaceDir,
-    workspaceFileMode: resolveAgentConfig(config, agentId)?.workspaceFileMode,
     ...(pluginConfig ? { pluginConfig } : {}),
-    ...(remConfig.timezone !== undefined ? { timezone: remConfig.timezone } : {}),
+    timezone: config.agents?.defaults?.userTimezone,
   };
 }
 

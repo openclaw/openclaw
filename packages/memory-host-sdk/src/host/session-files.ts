@@ -123,7 +123,7 @@ export type SessionEntryStream = {
 export type { SessionEntrySnapshot } from "./openclaw-runtime-session.js";
 
 export type BuildSessionEntryOptions = {
-  /** Optional preclassification from a caller-managed dreaming transcript lookup. */
+  /** Optional preclassification for a historical Dreaming transcript. */
   generatedByDreamingNarrative?: boolean;
   /** Optional preclassification from a caller-managed cron transcript lookup. */
   generatedByCronRun?: boolean;
@@ -152,7 +152,7 @@ type SessionTranscriptStoreEntry = {
   sessionId?: unknown;
 };
 
-function shouldSkipTranscriptFileForDreaming(absPath: string): boolean {
+function shouldSkipDuplicateTranscriptFile(absPath: string): boolean {
   const fileName = path.basename(absPath);
   // Compaction checkpoints are always skipped: they are derived snapshots of an
   // active session and would double-index the same content.
@@ -633,7 +633,7 @@ async function buildSessionEntryFromSource(
       return null;
     }
     const stat = regularFile.stat;
-    if (shouldSkipTranscriptFileForDreaming(absPath)) {
+    if (shouldSkipDuplicateTranscriptFile(absPath)) {
       return {
         path: sessionPathForFile(absPath),
         absPath,

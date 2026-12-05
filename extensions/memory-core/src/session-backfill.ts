@@ -1,20 +1,8 @@
 import path from "node:path";
 import { listSessionTranscriptCorpusEntriesForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
-import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import { removeBackfillDiaryEntries, writeBackfillDiaryEntries } from "./dreaming-dreams-file.js";
-import {
-  readSessionIngestionState,
-  writeSessionIngestionState,
-  type SessionIngestionFileState,
-} from "./dreaming-ingestion-state.js";
-import {
-  findForgottenMemorySessionIds,
-  recordMemoryEntryOrigins,
-  type MemoryEntryOrigin,
-} from "./memory-entry-origins.js";
+import { findForgottenMemorySessionIds } from "./memory-entry-origins.js";
 import { withMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
-import { previewGroundedRemForFile } from "./rem-evidence.js";
 import type {
   SessionBackfillDay,
   SessionBackfillExecution,
@@ -25,17 +13,19 @@ import {
   SESSION_BACKFILL_TOP_CANDIDATE_LIMIT,
 } from "./session-backfill-drain.js";
 import {
-  markSessionBackfillRewindBaseline,
   openSessionBackfillJournal,
   type SessionBackfillJournal,
   type SessionBackfillCandidate,
-  resetSessionBackfillIngestionState,
   rewindSessionBackfillIngestionState,
 } from "./session-backfill-lifecycle.js";
 import { normalizeSessionBackfillSelection } from "./session-backfill-selection.js";
 import {
-  SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP,
-  SESSION_INGESTION_SCORE,
+  readSessionIngestionState,
+  writeSessionIngestionState,
+  type SessionIngestionFileState,
+} from "./session-ingestion-state.js";
+import {
+  SESSION_INGESTION_MAX_MESSAGES_PER_BATCH,
   appendSessionCorpusLines,
   foreignSessionIngestionSource,
   mergeTrackedMessageHashes,
@@ -48,16 +38,7 @@ import {
   type SessionIngestionCandidate,
   type SessionIngestionSource,
   type SessionAdmissionPolicy,
-  type SessionEntryOrigin,
 } from "./session-ingestion.js";
-import { buildPromotionMarker, hashMemoryContent } from "./short-term-promotion-memory-write.js";
-import {
-  readShortTermRecallEntries,
-  recordShortTermRecalls,
-  removeGroundedShortTermCandidates,
-} from "./short-term-promotion.js";
-
-const SESSION_BACKFILL_QUERY_PREFIX = "__dreaming_session_backfill__";
 
 type SessionBackfillScan = {
   stateKey: string;
@@ -76,16 +57,13 @@ type RunSessionBackfillParams = {
   assertCurrent?: () => void;
   agentId: string;
   workspaceDir: string;
-  workspaceFileMode?: import("./workspace-file-mode.js").WorkspaceFileMode;
   pluginConfig?: Record<string, unknown>;
   from?: string;
   to?: string;
   limitDays?: number;
-  rem?: boolean;
   apply?: boolean;
   rollback?: boolean;
   archiveFiles?: string[];
-  nowMs?: number;
   timezone?: string;
 };
 
@@ -102,7 +80,7 @@ async function listSessionBackfillSources(params: {
     sessionIds: corpus.map((entry) => entry.sessionId),
   });
   const candidates = corpus
-    .map((entry) => sessionIngestionSourceFromCorpus(entry, "backfill"))
+    .map((entry) => sessionIngestionSourceFromCorpus(entry))
     .filter((entry) => entry !== null);
   const excludedReasons = await sessionExclusionReasons(
     candidates,
@@ -240,7 +218,7 @@ async function collectSessionBackfillCandidates(params: {
   }
   const selected = [...candidates.values()]
     .toSorted(compareSessionBackfillCandidates)
-    .slice(0, SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP);
+    .slice(0, SESSION_INGESTION_MAX_MESSAGES_PER_BATCH);
   const byDay = new Map<string, SessionBackfillCandidate[]>();
   for (const candidate of selected) {
     const bucket = byDay.get(candidate.day) ?? [];
@@ -263,112 +241,12 @@ function summarizeDay(day: string, candidates: SessionIngestionCandidate[]): Ses
   };
 }
 
-async function buildSessionBackfillDiaryEntries(params: {
-  agentId: string;
-  days: Array<{ day: string; candidates: SessionIngestionCandidate[] }>;
-  rem?: boolean;
-}) {
-  const origins: MemoryEntryOrigin[] = [];
-  const markLine = (day: string, line: string, sources: SessionIngestionCandidate[]) => {
-    // Diary dedupe keeps identical day/text blocks; their marker must accumulate every source.
-    const entryKey = `memory:session-backfill:${hashMemoryContent(JSON.stringify([day, line]))}`;
-    for (const source of sources) {
-      const origin = source.sessionOrigin;
-      if (origin) {
-        origins.push({
-          entryKey,
-          ...origin,
-          sessionKey: origin.sessionKey ?? null,
-          originClass: source.provenance.originClass,
-          observedAt: source.provenance.observedAt,
-        });
-      }
-    }
-    return `${buildPromotionMarker(entryKey)}\n${line}`;
-  };
-  const entries = params.days.map(({ day, candidates }) => {
-    let bodyLines: string[] | undefined;
-    if (params.rem) {
-      const relPath = `memory/${day}.md`;
-      const file = previewGroundedRemForFile({
-        relPath,
-        content: `## Session transcript\n\n${candidates.map((candidate) => candidate.rendered).join("\n")}\n`,
-        formatItem: (line, refs) =>
-          markLine(
-            day,
-            line,
-            candidates.filter((_, index) =>
-              refs.some((ref) => {
-                // The virtual markdown input has a heading and blank line before its candidates.
-                const [start, end = start] = ref
-                  .slice(relPath.length + 1)
-                  .split("-")
-                  .map(Number);
-                return index + 3 >= start! && index + 3 <= end!;
-              }),
-            ),
-          ),
-      });
-      if (
-        file.facts.length ||
-        file.reflections.length ||
-        file.memoryImplications.length ||
-        file.candidates.length
-      ) {
-        bodyLines = file.renderedMarkdown.replace(/^##\s+/gm, "").split("\n");
-      }
-    }
-    bodyLines ??= [
-      `Session backfill found ${candidates.length} trusted candidate${candidates.length === 1 ? "" : "s"}.`,
-      ...candidates
-        .slice(0, SESSION_BACKFILL_TOP_CANDIDATE_LIMIT)
-        .map((candidate) => markLine(day, `- ${candidate.snippet}`, [candidate])),
-    ];
-    return { isoDay: day, sourcePath: `memory/.dreams/session-corpus/${day}.txt`, bodyLines };
-  });
-  // Reserve lineage before publication, even when subsequent corpus/staging work fails.
-  await recordMemoryEntryOrigins({ agentId: params.agentId, origins });
-  return entries;
-}
-
-function coalesceBackfillClaims(
-  results: Array<MemorySearchResult & { sessionOrigin?: SessionEntryOrigin }>,
-) {
-  const claims = new Map<
-    string,
-    Pick<MemorySearchResult, "path" | "startLine" | "endLine" | "snippet">
-  >();
-  return results.flatMap((result) => {
-    const snippet = result.snippet.replace(/^(?:Assistant|User):\s*/i, "").trim();
-    const key = snippet.replace(/\s+/g, " ").toLowerCase();
-    if (!key) {
-      return [];
-    }
-    const claim = claims.get(key) ?? {
-      path: result.path,
-      startLine: result.startLine,
-      endLine: result.endLine,
-      snippet,
-    };
-    claims.set(key, claim);
-    // Share the first citation for query/day dedupe, but retain each source's
-    // identity so coalescing a claim cannot discard its deletion lineage.
-    return [{ ...result, ...claim }];
-  });
-}
-
 async function applySessionBackfillDays(params: {
   workspaceDir: string;
   journal: SessionBackfillJournal;
   positions: SessionIngestionCandidate[];
   days: Array<{ day: string; candidates: SessionBackfillCandidate[] }>;
-  nowMs: number;
-  timezone?: string;
 }): Promise<number> {
-  const before = await readShortTermRecallEntries({
-    workspaceDir: params.workspaceDir,
-    nowMs: params.nowMs,
-  });
   for (const day of params.days) {
     // Copies without a timestamp can inherit different days from their physical sources.
     const hashes = new Set(day.candidates.map((candidate) => candidate.hash));
@@ -377,38 +255,14 @@ async function applySessionBackfillDays(params: {
       day.candidates,
       params.positions.filter((position) => hashes.has(position.hash)),
     );
-    const results = await appendSessionCorpusLines({
+    await appendSessionCorpusLines({
       workspaceDir: params.workspaceDir,
       day: day.day,
       lines: day.candidates,
     });
-    const grounded = coalesceBackfillClaims(results);
-    await recordShortTermRecalls({
-      workspaceDir: params.workspaceDir,
-      query: `${SESSION_BACKFILL_QUERY_PREFIX}:${day.day}`,
-      signalType: "grounded",
-      results: grounded.map((result) => ({
-        source: "memory",
-        path: result.path,
-        startLine: result.startLine,
-        endLine: result.endLine,
-        snippet: result.snippet,
-        score: SESSION_INGESTION_SCORE,
-        dayBucket: day.day,
-        provenance: result.provenance,
-        sessionOrigin: result.sessionOrigin,
-      })),
-      dedupeByQueryPerDay: true,
-      nowMs: params.nowMs,
-      ...(params.timezone !== undefined ? { timezone: params.timezone } : {}),
-    });
     await confirm();
   }
-  const after = await readShortTermRecallEntries({
-    workspaceDir: params.workspaceDir,
-    nowMs: params.nowMs,
-  });
-  return Math.max(0, after.length - before.length);
+  return params.days.reduce((count, day) => count + day.candidates.length, 0);
 }
 
 export async function executeSessionBackfillBatch(
@@ -419,14 +273,11 @@ export async function executeSessionBackfillBatch(
   if (!workspaceDir) {
     throw new Error("Memory session-backfill requires a resolvable workspace directory.");
   }
-  if (params.rem && params.apply) {
-    throw new Error("Memory session-backfill --rem cannot be combined with --apply.");
-  }
   // Acquire/release the workspace lease outside request authority so accepted cleanup settles.
   const run = () => executeSessionBackfillBatchCore({ ...params, workspaceDir }, drain);
   const assertCurrent = params.assertCurrent;
   const execute = assertCurrent ? () => withMemoryMutationAuthority(assertCurrent, run) : run;
-  return params.apply || params.rem || params.rollback
+  return params.apply || params.rollback
     ? withMemoryWorkspaceLock(workspaceDir, execute)
     : execute();
 }
@@ -436,48 +287,25 @@ async function executeSessionBackfillBatchCore(
   drain?: SessionBackfillDrain,
 ): Promise<SessionBackfillExecution> {
   const workspaceDir = params.workspaceDir;
-  const nowMs = Number.isFinite(params.nowMs) ? (params.nowMs as number) : Date.now();
   if (params.rollback) {
-    // Backfill diary markers and grounded-only candidates are a shared artifact
-    // class with rem-backfill; the stable removal APIs intentionally clear both.
-    const removals = [
-      removeBackfillDiaryEntries({ workspaceDir }),
-      removeGroundedShortTermCandidates({ workspaceDir }),
-    ] as const;
-    try {
-      const [diary, staged] = await Promise.all(removals);
-      const rewind = await rewindSessionBackfillIngestionState({
-        workspaceDir,
+    const removedCorpusRows = await rewindSessionBackfillIngestionState({
+      workspaceDir,
+      agentId: params.agentId,
+    });
+    return {
+      result: {
         agentId: params.agentId,
-      });
-      if (!rewind.completeCoverage && (diary.removed > 0 || staged.removed > 0)) {
-        // Applies from before the rewind journal shipped have no owned offsets to restore.
-        // Without this agent-scoped reset, rollback deletes artifacts but re-apply finds nothing.
-        await resetSessionBackfillIngestionState({ workspaceDir, agentId: params.agentId });
-      }
-      await markSessionBackfillRewindBaseline({ workspaceDir, agentId: params.agentId });
-      return {
-        result: {
-          agentId: params.agentId,
-          workspaceDir,
-          applied: false,
-          rem: false,
-          days: [],
-          candidateCount: 0,
-          stagedEntries: 0,
-          writtenDiaryEntries: 0,
-          replacedDiaryEntries: 0,
-          rollback: {
-            removedDiaryEntries: diary.removed,
-            removedStagedEntries: staged.removed,
-          },
-        },
-        continuation: { advanced: false, hasMore: false },
-      };
-    } finally {
-      // Keep request authority and the workspace lease until both accepted removals settle.
-      await Promise.allSettled(removals);
-    }
+        workspaceDir,
+        applied: false,
+        days: [],
+        candidateCount: 0,
+        stagedEntries: 0,
+        writtenDiaryEntries: 0,
+        replacedDiaryEntries: 0,
+        rollback: { removedDiaryEntries: 0, removedStagedEntries: removedCorpusRows },
+      },
+      continuation: { advanced: false, hasMore: false },
+    };
   }
 
   const { from, to, limitDays } = normalizeSessionBackfillSelection(params);
@@ -530,27 +358,7 @@ async function executeSessionBackfillBatchCore(
     nextFiles[scan.stateKey] = scan.fileState;
   }
   const continuation = { advanced: Boolean(params.apply) && candidateCount > 0, hasMore };
-  let writtenDiaryEntries = 0;
-  let replacedDiaryEntries = 0;
   let stagedEntries = 0;
-
-  if (selectedDays.length > 0 && (params.rem || params.apply)) {
-    const diaryEntries = await buildSessionBackfillDiaryEntries({
-      agentId: params.agentId,
-      days: selectedDays,
-      rem: params.rem,
-    });
-    const diary = await writeBackfillDiaryEntries({
-      workspaceDir,
-      workspaceFileMode: params.workspaceFileMode,
-      entries: diaryEntries,
-      preserveExisting: true,
-      ...(params.timezone !== undefined ? { timezone: params.timezone } : {}),
-    });
-    writtenDiaryEntries = diary.written;
-    replacedDiaryEntries = diary.replaced;
-  }
-
   if (params.apply) {
     await journal.recordCopies(collected.copies);
     if (selectedDays.length > 0) {
@@ -559,8 +367,6 @@ async function executeSessionBackfillBatchCore(
         journal,
         positions,
         days: selectedDays,
-        nowMs,
-        ...(params.timezone !== undefined ? { timezone: params.timezone } : {}),
       });
     }
     const nextSeenMessages = { ...state.seenMessages };
@@ -586,12 +392,11 @@ async function executeSessionBackfillBatchCore(
       workspaceDir,
       applied: Boolean(params.apply),
       ...(legacyProgress.length ? { legacyProgress } : {}),
-      rem: Boolean(params.rem),
       days,
       candidateCount,
       stagedEntries,
-      writtenDiaryEntries,
-      replacedDiaryEntries,
+      writtenDiaryEntries: 0,
+      replacedDiaryEntries: 0,
     },
     continuation,
   };

@@ -2120,9 +2120,6 @@ syncBuiltinESMExports();\n`,
         }
         if (fault === "gateway-exit" || liveFailure) {
           const config = JSON.parse(await readFile(configProofPath, "utf8"));
-          expect(config.plugins.entries["memory-core"]).toEqual({
-            config: { dreaming: { enabled: false } },
-          });
           expect(config.agents.defaults.maxConcurrent).toBe(1);
           if (liveFailure) {
             expect(Object.keys(config.agents.entries)).toEqual(["main"]);

@@ -18,7 +18,7 @@ import {
 } from "./doctor-contract-api.test-support.js";
 import { runVectorKnnQuery } from "./src/memory/manager-search-knn.test-support.js";
 import { searchKeyword } from "./src/memory/manager-search.js";
-import { resetMemoryCoreDreamingStateForTests } from "./src/test-helpers.js";
+import { resetMemoryCoreStateForTests } from "./src/test-helpers.js";
 
 function hostEvent(query: string, timestamp = "2026-07-01T00:00:00.000Z") {
   return { type: "memory.recall.recorded" as const, timestamp, query, resultCount: 0, results: [] };
@@ -334,7 +334,7 @@ describe("memory-core doctor dreaming migration", () => {
     fixture,
     context,
     params: migrationParams,
-  } = useDoctorWorkspace("openclaw-memory-core-doctor-", resetMemoryCoreDreamingStateForTests);
+  } = useDoctorWorkspace("openclaw-memory-core-doctor-", resetMemoryCoreStateForTests);
 
   beforeEach(() => {
     ({ rootDir, workspaceDir, stateDir, env } = fixture);

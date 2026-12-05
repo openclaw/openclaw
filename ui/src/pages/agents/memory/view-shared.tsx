@@ -2,10 +2,8 @@ import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-
 import type { JSX } from "@solidjs/web";
 import { Errored, Loading, Show } from "solid-js";
 import { formatUiError } from "../../../lib/format-error.ts";
-import type { DreamingProps } from "./view-types.ts";
 
-export function DreamingRead(props: {
-  read?: DreamingProps["readStatus"];
+export function WikiRead(props: {
   on?: unknown;
   fallback?: JSX.Element;
   errorClass?: string;
@@ -18,7 +16,6 @@ export function DreamingRead(props: {
       }
     >
       <Loading on={props.on} fallback={props.fallback}>
-        {props.read?.() && undefined}
         {props.children}
       </Loading>
     </Errored>
@@ -46,7 +43,7 @@ export function formatCompactDateTime(
   });
 }
 
-export function DiaryEmpty(props: { message: string; hint?: string; children?: JSX.Element }) {
+export function WikiEmpty(props: { message: string; hint?: string; children?: JSX.Element }) {
   return (
     <div class="dreams-diary__empty">
       {props.children}

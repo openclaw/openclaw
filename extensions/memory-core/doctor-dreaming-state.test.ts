@@ -4,17 +4,8 @@ import path from "node:path";
 import { beforeEach, expect, it } from "vitest";
 import { stateMigrations } from "./doctor-contract-api.js";
 import { useDoctorWorkspace } from "./doctor-contract-api.test-support.js";
-import {
-  readDailyIngestionState,
-  readSessionIngestionState,
-  writeDailyIngestionState,
-} from "./src/dreaming-ingestion-state.js";
-import * as state from "./src/dreaming-state.js";
-import {
-  readPhaseSignalStore,
-  readStore as readRecallStore,
-} from "./src/short-term-promotion-store.js";
-import { resetMemoryCoreDreamingStateForTests } from "./src/test-helpers.js";
+import * as state from "./src/memory-core-state.js";
+import { resetMemoryCoreStateForTests } from "./src/test-helpers.js";
 
 const migration = stateMigrations.find((entry) => entry.id === "memory-core-dreams-json-to-sqlite");
 if (!migration) {
@@ -25,12 +16,12 @@ let rootDir = "";
 let workspaceDir = "";
 const { fixture, context, params } = useDoctorWorkspace(
   "openclaw-memory-core-dreaming-",
-  resetMemoryCoreDreamingStateForTests,
+  resetMemoryCoreStateForTests,
 );
 
 beforeEach(() => {
   ({ rootDir, workspaceDir } = fixture);
-  state.configureMemoryCoreDreamingState(context().openPluginStateKeyedStore);
+  state.configureMemoryCoreState(context().openPluginStateKeyedStore);
 });
 const openStore = (namespace: string) =>
   context().openPluginStateKeyedStore({ namespace, maxEntries: 50_000 });
@@ -72,7 +63,7 @@ async function expectNoMigration() {
 it("refuses pre-July dreaming JSON without importing or archiving it", async () => {
   const retired = await writeRetiredDreamingFiles('{"version":1}\n');
   await put(
-    state.DREAMING_DAILY_INGESTION_NAMESPACE,
+    "dreaming-daily-ingestion",
     "memory/2026-07-01.md",
     { mtimeMs: 1, size: 42 },
     path.join(rootDir, "another-workspace"),
@@ -88,12 +79,6 @@ it("refuses pre-July dreaming JSON without importing or archiving it", async () 
     preview: result.warnings.map((warning) => `- ${warning}`),
   });
   await retired.expectUnchanged();
-  expect(await readDailyIngestionState(workspaceDir)).toEqual({ version: 1, files: {} });
-  expect(await readSessionIngestionState(workspaceDir)).toEqual({
-    version: 3,
-    files: {},
-    seenMessages: {},
-  });
 });
 
 it("preserves July keyed dreaming state when retired JSON files remain", async () => {
@@ -126,7 +111,7 @@ it("preserves July keyed dreaming state when retired JSON files remain", async (
   };
   const phase = { key, lightHits: 1, remHits: 2, lastLightAt: timestamp, lastRemAt: timestamp };
   const fixtures = [
-    [state.DREAMING_DAILY_INGESTION_NAMESPACE, memoryPath, daily],
+    ["dreaming-daily-ingestion", memoryPath, daily],
     [state.DREAMING_SESSION_INGESTION_FILES_NAMESPACE, sessionKey, session],
     [
       state.DREAMING_SESSION_INGESTION_SEEN_NAMESPACE,
@@ -157,22 +142,6 @@ it("preserves July keyed dreaming state when retired JSON files remain", async (
   await expectNoMigration();
   expect(await Promise.all(stores.map((store) => store.entries()))).toEqual(before);
   await retired.expectUnchanged();
-  expect((await readDailyIngestionState(workspaceDir)).files[memoryPath]).toEqual(daily);
-  expect(await readSessionIngestionState(workspaceDir)).toEqual({
-    version: 3,
-    files: { [sessionKey]: session },
-    seenMessages: { [sessionKey]: ["seen-a", "seen-b"] },
-  });
-  const { entries: recalls } = await readRecallStore(workspaceDir, timestamp);
-  const { entries: phases } = await readPhaseSignalStore(workspaceDir, timestamp);
-  expect(recalls[key]).toMatchObject(recall);
-  expect(phases[key]).toMatchObject(phase);
-  const updated = { mtimeMs: 3, size: 43 };
-  await writeDailyIngestionState(workspaceDir, {
-    version: 1,
-    files: { [memoryPath]: updated },
-  });
-  expect((await readDailyIngestionState(workspaceDir)).files[memoryPath]).toEqual(updated);
 });
 
 it("recognizes empty canonical stores only when their existing markers distinguish them", async () => {

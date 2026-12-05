@@ -4908,21 +4908,6 @@ Synchronous corpus callers and process-held transcripts keep their existing owne
 Cold bootstrap retains its existing owner. Schemas, stored formats, and update
 behavior are unchanged.
 
-Memory dreaming and backfill retain the selected physical corpus file across
-filesystem discovery in the existing history reader. Read scopes that explicitly
-capture a physical source recheck its retained identity after asynchronous
-preparation and before disclosure or writable admission. Deleted or replaced files
-are refused without repeating schema or integrity validation; ordinary admission
-lookups continue to reuse their retained facts. Their final ingestion-policy
-decision remains a synchronous, bounded batch of exact source metadata after the
-existing corpus and tombstone preparation. Forgotten sources and disabled policies
-require no metadata read. Raw synchronous SDK writers do not
-publish complete revocation facts, so prepared metadata cannot replace this final
-guard. Retire the native guard at the next Plugin SDK major once raw writers are
-removed and owner publications cover every revocation. Exact agent/store scope,
-missing-store behavior, schemas, stored bytes, retention, and update behavior are
-unchanged.
-
 Generated embedding-cache publication uses the existing memory publication worker
 and the captured published database, including during a shadow rebuild. Its native
 transaction excludes tombstoned sessions before reserving cache capacity and writing

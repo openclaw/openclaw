@@ -19,7 +19,6 @@ ui/src/pages/chat/components/chat-message-bubble-view.tsx	1
 ui/src/pages/chat/components/chat-question-panel.tsx	1
 ui/src/pages/chat/components/file-draft-recovery-dialog-view.tsx	1
 ui/src/pages/chat/components/widget-card-view.tsx	1
-ui/src/pages/config/curated-settings.tsx	1
 ui/src/pages/config/view.tsx	1
 ui/src/pages/dashboards/dashboards-page.tsx	1
 ui/src/pages/sessions/sessions-page.tsx	1

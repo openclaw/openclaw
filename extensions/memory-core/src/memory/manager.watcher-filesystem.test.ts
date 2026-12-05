@@ -12,10 +12,7 @@ import {
 import { MEMORY_INDEX_CHUNKS_TABLE } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  configureMemoryCoreDreamingStateForTests,
-  resetMemoryCoreDreamingStateForTests,
-} from "../test-helpers.js";
+import { configureMemoryCoreStateForTests, resetMemoryCoreStateForTests } from "../test-helpers.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import { MemoryFileWatcher } from "./file-watcher.js";
 import { MemoryIndexManager } from "./manager.js";
@@ -53,7 +50,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllEnvs();
-  resetMemoryCoreDreamingStateForTests();
+  resetMemoryCoreStateForTests();
   await state.cleanup();
 });
 const expectClosed = () =>
@@ -92,7 +89,7 @@ it("indexes real edits, deletion and root replacement, then joins every subscrip
     subscriptions.push(subscription);
     return subscription;
   });
-  await configureMemoryCoreDreamingStateForTests(state.env);
+  await configureMemoryCoreStateForTests(state.env);
   const memory = path.join(state.workspaceDir, "memory");
   const note = path.join(memory, "note.md");
   const unrelated = path.join(state.workspaceDir, "unrelated", "nested");

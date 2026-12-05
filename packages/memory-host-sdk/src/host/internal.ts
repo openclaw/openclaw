@@ -195,7 +195,7 @@ export function matchesExtraMemoryPathEntry(
 }
 
 /**
- * Workspace paths kept out of memory search: dreaming's generated phase reports, then configured
+ * Workspace paths kept out of memory search: historical Dreaming reports, then configured
  * exclusions. Matches workspace-relative paths only; outside extra roots are not governed here.
  */
 export function shouldSkipMemorySearchPath(params: {
@@ -208,7 +208,7 @@ export function shouldSkipMemorySearchPath(params: {
     return false;
   }
   const normalized = relative.replaceAll(path.sep, "/");
-  // Dreaming writes these reports from indexed memory; indexing them lets them outrank their sources.
+  // Reports generated from indexed memory can outrank their original sources.
   if (normalized === "memory/dreaming" || normalized.startsWith("memory/dreaming/")) {
     return true;
   }

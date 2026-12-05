@@ -16,6 +16,7 @@ import {
 } from "../commands/doctor-migration-backup.js";
 import {
   planDoctorStartupMigrations,
+  planRequiredDreamingStartupMigration,
   type DoctorStartupMigration,
 } from "../commands/doctor-startup-migrations.js";
 import {
@@ -250,17 +251,23 @@ export async function upgradeStateDirectory(params: {
       const protectedTargets = floorRaisingDatabases(inventory.targets);
       let dataMigrations: readonly DoctorStartupMigration[] = [];
       let dataPlanningFailed = false;
-      if (convergenceNeeded || heartbeatMigration) {
+      const planStartupMigrations = async () => {
+        const dreaming = await planRequiredDreamingStartupMigration(env);
         try {
-          dataMigrations = await withArtifactPreservingStateReads(() =>
-            planDoctorStartupMigrations({ cfg: config, env }),
-          );
+          dataMigrations = await planDoctorStartupMigrations({ cfg: config, env });
         } catch (error) {
           dataPlanningFailed = true;
+          dataMigrations = [];
           if (outdated.length === 0) {
             warnMigration("automation migration planning", error);
           }
         }
+        if (dreaming) {
+          dataMigrations = [dreaming, ...dataMigrations];
+        }
+      };
+      if (convergenceNeeded || heartbeatMigration) {
+        await withArtifactPreservingStateReads(planStartupMigrations);
       }
       const hasDataWork = dataMigrations.some((owner) => owner.pending !== "none");
       let upgraded = outdated.length > 0;
@@ -274,7 +281,11 @@ export async function upgradeStateDirectory(params: {
           mandatoryConfig === snapshot.config && inventory.legacySources !== undefined
             ? inventory.legacySources
             : await hasLegacyStateSources(stateDir, mandatoryConfig, env, inventory.targets);
-        bestEffortOnly = outdated.length === 0 && snapshot.valid && !legacySources;
+        bestEffortOnly =
+          outdated.length === 0 &&
+          snapshot.valid &&
+          !legacySources &&
+          !dataMigrations.some((owner) => owner.requiredBeforeServing);
         // Additive-only schema work has no historical content repair to run.
         // Reader-floor upgrades retain the full Doctor detector after convergence.
         const skipMigration =
@@ -328,6 +339,14 @@ export async function upgradeStateDirectory(params: {
           ? []
           : [
               ...protectedTargets,
+              ...inventory.targets.filter(
+                (target) =>
+                  !protectedTargets.includes(target) &&
+                  dataMigrations.some(
+                    (owner) =>
+                      owner.requiredBeforeServing && owner.databasePaths.includes(target.path),
+                  ),
+              ),
               ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
               ...(configWritePending || includeRepair
                 ? [{ path: snapshot.path, engine: "file" as const }]
@@ -572,10 +591,26 @@ export async function upgradeStateDirectory(params: {
             }
             admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
             if (upgraded || heartbeatMigration || dataPlanningFailed) {
+              await planStartupMigrations();
+            }
+            // A retired job's payload can otherwise be dispatched as an ordinary
+            // agent turn. Do not start the scheduler if exact-row retirement failed.
+            for (const owner of dataMigrations.filter((entry) => entry.requiredBeforeServing)) {
               try {
-                dataMigrations = await planDoctorStartupMigrations({ cfg: config, env });
+                const migrated = await owner.apply();
+                logStateMigrationResult(migrated, log);
+                upgraded ||= migrated.changes.length > 0;
               } catch (error) {
-                warnMigration("automation migration planning", error);
+                return {
+                  status: "refused",
+                  reason:
+                    owner.id +
+                    ": " +
+                    formatErrorMessage(error) +
+                    " Run openclaw doctor --fix before starting the Gateway.",
+                };
+              } finally {
+                await closeOpenClawStateDatabaseAsync();
               }
             }
             try {
@@ -583,7 +618,7 @@ export async function upgradeStateDirectory(params: {
                 await applyConfigRepairs();
               }
               for (const owner of dataMigrations) {
-                if (owner.pending === "none") {
+                if (owner.pending === "none" || owner.requiredBeforeServing) {
                   continue;
                 }
                 migrationName = owner.id;

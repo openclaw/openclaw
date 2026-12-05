@@ -167,7 +167,6 @@ const memoryScenario: ControlUiMockGatewayScenario = {
   featureMethods: [
     ...baseScenario.featureMethods!,
     "config.patch",
-    "doctor.memory.dreamDiary",
     "wiki.overview",
     "wiki.importInsights",
     "wiki.get",
@@ -185,19 +184,6 @@ const memoryScenario: ControlUiMockGatewayScenario = {
       agentId: "main",
       provider: "local",
       embedding: { ok: true, checked: true },
-      dreaming: {
-        enabled: true,
-        promotedToday: 0,
-        shortTermCount: 0,
-        phases: {},
-        shortTermEntries: [],
-        promotedEntries: [],
-      },
-    },
-    "doctor.memory.dreamDiary": {
-      found: true,
-      path: "DREAMS.md",
-      content: "# Dream Diary\n\nSynthetic retention entry.",
     },
     "wiki.importInsights": {
       sourceType: "chatgpt",
@@ -637,29 +623,13 @@ export const finalDialogScenes: Scene[] = [
   },
   {
     ...agentMemory,
-    id: "dialog-memory-toggle",
-    label: "Dreaming toggle confirmation",
-    scenario: memoryScenario,
-    prepare: async (page) => {
-      await page.getByRole("switch", { name: "Dreaming", exact: true }).click();
-      await page
-        .getByRole("dialog", { name: "Turn Off Dreaming for All Agents", exact: true })
-        .waitFor();
-    },
-  },
-  {
-    ...agentMemory,
     id: "dialog-memory-wiki",
     label: "Agent wiki document preview",
     scenario: memoryScenario,
     prepare: async (page) => {
-      await page.locator("#dreams-tab-diary").click();
-      await page.locator("#dream-diary-tab-wiki").click();
       await page.getByRole("button", { name: "Open wiki page", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: wikiPage.title, exact: true });
-      await expect
-        .poll(() => dialog.locator(".dreams-diary__preview-pre").textContent())
-        .toContain("Keep the evidence reproducible.");
+      await expect.poll(() => dialog.textContent()).toContain("Keep the evidence reproducible.");
     },
   },
   {

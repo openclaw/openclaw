@@ -9,7 +9,6 @@ public enum DashboardRouteMap {
     public static let activityPagePath = "/activity"
     public static let workboardPagePath = "/workboard"
     public static let skillWorkshopPagePath = "/skills/workshop"
-    public static let dreamingPagePath = "/settings/memory/dreams"
     public static let usagePagePath = "/usage"
     public static let sessionsPagePath = "/sessions"
     public static let systemsPagePath = "/systems"

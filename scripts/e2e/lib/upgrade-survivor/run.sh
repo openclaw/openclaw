@@ -1298,8 +1298,7 @@ assert_legacy_operator_doctor_clean() {
   openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw doctor --lint --json \
     >"$ARTIFACT_ROOT/doctor-lint.json" 2>"$ARTIFACT_ROOT/doctor-lint.err" || doctor_status=$?
   node --input-type=module - \
-    "$ARTIFACT_ROOT/doctor-lint.json" "$STATUS_JSON" "$candidate_version" "$doctor_status" \
-    "$ARTIFACT_ROOT" "$baseline_version" <<'NODE'
+    "$ARTIFACT_ROOT/doctor-lint.json" "$STATUS_JSON" "$candidate_version" "$doctor_status" <<'NODE'
 import assert from "node:assert/strict";
 import fs from "node:fs";
 const report = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
@@ -1310,31 +1309,10 @@ const isLegacyAuthWarning = (finding) =>
   finding?.checkId === "core/doctor/browser" &&
   finding?.severity === "warning" &&
   finding?.message === "Legacy Browser Relay Authentication is enabled (browser.extensionRelay.allowLegacyAuth=true).";
-const otherFindings = findings.filter((finding) => !isLegacyAuthWarning(finding));
-let exactLegacyWarnings = findings.length === 1 && otherFindings.length === 0;
-const [dreaming] = otherFindings;
-if (process.argv[7] === "2026.12.1" && findings.length === 2 && otherFindings.length === 1 &&
-    dreaming?.checkId === "core/doctor/cron-inference-accounts" && dreaming?.severity === "warning" &&
-    dreaming?.requirement === "cron-inference-account") {
-  // Only accept the same ownerless Dreaming job already present in the released baseline.
-  const readJobs = (stage) => JSON.parse(fs.readFileSync(
-    `${process.argv[6]}/legacy-operator-${stage}-cron.out`, "utf8",
-  )).jobs;
-  // Cron omits the stored agentId and reports an unresolved effective agent as null.
-  const isOwnerlessDreamingJob = (job) => job.name === "Memory Dreaming Promotion" &&
-    (job.agentId ?? null) === null && job.effectiveAgentId === null;
-  const candidateJobs = readJobs("candidate");
-  exactLegacyWarnings = readJobs("baseline").some((job) => {
-    if (!isOwnerlessDreamingJob(job) ||
-        !candidateJobs.some((candidate) => candidate.id === job.id && isOwnerlessDreamingJob(candidate))) {
-      return false;
-    }
-    return dreaming.message === `Automation Memory Dreaming Promotion (${job.id}): inference account was not migrated: Select the job's execution agent before adopting an inference account. Inspect available accounts with openclaw models auth list. To choose the account, run openclaw automations edit ${job.id} --model '<provider/model>@<profileId>'.`;
-  });
-}
+const exactLegacyWarning = findings.length === 1 && isLegacyAuthWarning(findings[0]);
 assert(
   (doctorStatus === 0 && report.ok === true && findings.length === 0) ||
-    (doctorStatus === 1 && report.ok === false && exactLegacyWarnings),
+    (doctorStatus === 1 && report.ok === false && exactLegacyWarning),
   "Doctor reported an unexpected exit/payload combination",
 );
 assert(report.checksRun > 0, "Doctor did not run health checks");
@@ -2875,16 +2853,16 @@ if [ "$SCENARIO" = "dreaming-cron-doctor" ]; then
   phase assert-dreaming-idempotence node scripts/e2e/lib/upgrade-survivor/dreaming-cron.mjs assert-idempotent
   phase prepare-dreaming-runtime node scripts/e2e/lib/upgrade-survivor/dreaming-cron.mjs prepare-runtime "$(package_root)"
   OPENCLAW_SKIP_CRON=0 phase dreaming-runtime-gateway-start start_gateway
+  phase dreaming-runtime-startup probe_gateway_endpoint /startupz started "$ARTIFACT_ROOT/dreaming-startup.json"
   phase dreaming-runtime-gateway-probes check_gateway_probes
-  phase wait-dreaming-runtime node scripts/e2e/lib/upgrade-survivor/dreaming-cron.mjs wait-runtime
   phase reload-dreaming-runtime openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" \
     openclaw plugins reload memory-core --json \
     >"$ARTIFACT_ROOT/dreaming-cron-runtime-reload.json" 2>"$ARTIFACT_ROOT/dreaming-cron-runtime-reload.err"
   phase dreaming-runtime-gateway-stop stop_gateway
   phase assert-dreaming-runtime node scripts/e2e/lib/upgrade-survivor/dreaming-cron.mjs \
-    assert-runtime "$GATEWAY_LOG"
+    assert-runtime
   run_completed="1"
-  echo "Dreaming cron survivor passed: published updater child repaired active and inactive partitions, retained a verified backup, repeated Doctor made no cron changes, and the installed Gateway converged despite an authored tagged row."
+  echo "Dreaming retirement passed: the published updater removed only Dreaming-owned jobs from active and inactive partitions, Doctor was idempotent, and the installed Gateway did not recreate them."
   exit 0
 fi
 if [ "$SCENARIO" = "channel-owner-policy" ]; then

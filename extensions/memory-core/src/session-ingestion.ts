@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
   loadMemorySessionMetadataBatchAsync,
@@ -12,10 +11,7 @@ import {
   type SessionTranscriptCorpusEntry,
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import {
-  formatMemoryDreamingDay,
-  resolveMemoryDreamingWorkspaces,
-} from "openclaw/plugin-sdk/memory-core-host-status";
+import { formatMemoryCalendarDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import {
   appendRegularFile,
   assertNoSymlinkParentsSync,
@@ -24,19 +20,17 @@ import {
 import {
   asNullableRecord,
   normalizeTrimmedStringList,
-  uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
+import { getMemoryWorkspaceMaintenance } from "./memory-workspace-files.js";
 import {
   SESSION_INGESTION_MAX_TRACKED_MESSAGES_PER_SESSION,
   type SessionIngestionFileState,
-} from "./dreaming-ingestion-state.js";
-import { normalizeMemoryCoreWorkspaceKey } from "./dreaming-state.js";
-import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
-import { getMemoryWorkspaceMaintenance } from "./memory-workspace-files.js";
+} from "./session-ingestion-state.js";
 
-export const SESSION_CORPUS_RELATIVE_DIR = "memory/.dreams/session-corpus";
-export const SESSION_INGESTION_SCORE = 0.58;
-export const SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP = 240;
+export const SESSION_CORPUS_RELATIVE_DIR = "memory/.session-backfill";
+export const LEGACY_SESSION_CORPUS_RELATIVE_DIR = "memory/.dreams/session-corpus";
+export const SESSION_INGESTION_MAX_MESSAGES_PER_BATCH = 240;
 const SESSION_INGESTION_MAX_MESSAGES_PER_FILE = 80;
 const SESSION_INGESTION_MIN_MESSAGES_PER_FILE = 12;
 const SESSION_INGESTION_MIN_SNIPPET_CHARS = 12;
@@ -98,28 +92,12 @@ type SessionIngestionScan = {
 
 type DayDisposition = "include" | "skip" | "block";
 
-export function resolveSessionAgentsForWorkspace(params: {
-  cfg: OpenClawConfig;
-  workspaceDir: string;
-}): string[] {
-  const { cfg, workspaceDir } = params;
-  const target = normalizeMemoryCoreWorkspaceKey(workspaceDir);
-  const workspaces = resolveMemoryDreamingWorkspaces(cfg);
-  const match = workspaces.find(
-    (entry) => normalizeMemoryCoreWorkspaceKey(entry.workspaceDir) === target,
-  );
-  if (!match) {
-    return [];
-  }
-  return uniqueStrings(match.agentIds.filter((agentId) => agentId.trim().length > 0)).toSorted();
-}
-
 export function resolveSessionIngestionFileCap(sourceCount: number): number {
   return Math.min(
     SESSION_INGESTION_MAX_MESSAGES_PER_FILE,
     Math.max(
       SESSION_INGESTION_MIN_MESSAGES_PER_FILE,
-      Math.ceil(SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP / Math.max(1, sourceCount)),
+      Math.ceil(SESSION_INGESTION_MAX_MESSAGES_PER_BATCH / Math.max(1, sourceCount)),
     ),
   );
 }
@@ -136,15 +114,12 @@ function sessionPathFromCorpus(entry: SessionTranscriptCorpusEntry): string {
 
 export function sessionIngestionSourceFromCorpus(
   entry: SessionTranscriptCorpusEntry,
-  purpose: "dreaming" | "backfill",
 ): SessionIngestionSource | null {
   const sessionPath = sessionPathFromCorpus(entry);
   if (
     entry.sessionKind !== "interactive" ||
-    (purpose === "dreaming"
-      ? entry.artifactKind !== "active-session" ||
-        /\.checkpoint\..+\.jsonl$/i.test(path.basename(entry.sessionFile))
-      : entry.generatedByDreamingNarrative || entry.generatedByCronRun)
+    entry.generatedByDreamingNarrative ||
+    entry.generatedByCronRun
   ) {
     return null;
   }
@@ -503,7 +478,7 @@ async function scanSessionEntryLines(
       return;
     }
     // Rendered provenance already falls back to the export's activity time.
-    const day = formatMemoryDreamingDay(timestampMs || provenance.observedAt, params.timezone);
+    const day = formatMemoryCalendarDay(timestampMs || provenance.observedAt, params.timezone);
     const disposition = params.classifyDay(day);
     if (disposition !== "include") {
       if (disposition === "block") {
@@ -612,11 +587,10 @@ export async function appendSessionCorpusLines(params: {
   workspaceDir: string;
   day: string;
   lines: Array<SessionIngestionMessage & { existingCorpusLine?: { day: string; line: number } }>;
-}): Promise<Array<MemorySearchResult & { sessionOrigin?: SessionEntryOrigin }>> {
+}): Promise<void> {
   const appends = params.lines.flatMap((entry) =>
     entry.existingCorpusLine ? [] : [entry.rendered],
   );
-  let nextLine = 0;
   if (appends.length) {
     const absolutePath = path.join(
       params.workspaceDir,
@@ -627,23 +601,12 @@ export async function appendSessionCorpusLines(params: {
     const files = getMemoryWorkspaceMaintenance(params.workspaceDir);
     const assertCurrent = captureMemoryMutationAuthority();
     assertCurrent?.();
-    nextLine = files
-      ? await files.appendCorpus(absolutePath, content, assertCurrent)
-      : await appendSessionCorpusText(absolutePath, content);
+    if (files) {
+      await files.appendCorpus(absolutePath, content, assertCurrent);
+    } else {
+      await appendSessionCorpusText(absolutePath, content);
+    }
   }
-  return params.lines.map((entry) => {
-    const { day, line } = entry.existingCorpusLine ?? { day: params.day, line: ++nextLine };
-    return {
-      path: `${SESSION_CORPUS_RELATIVE_DIR}/${day}.txt`,
-      startLine: line,
-      endLine: line,
-      score: SESSION_INGESTION_SCORE,
-      snippet: entry.snippet,
-      source: "memory",
-      provenance: entry.provenance,
-      ...(entry.sessionOrigin ? { sessionOrigin: entry.sessionOrigin } : {}),
-    };
-  });
 }
 
 /** Native file append; session admission and checkpoints stay with the caller. */

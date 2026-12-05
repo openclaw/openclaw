@@ -268,17 +268,13 @@ errors for this worker. Supply `request` for one JSON exchange and `subscribe`
 for the `--watch-files` JSON-line stream, plus the binding's abort signal.
 Neither callback depends on Codex; providers own transport and authorization.
 
-`memoryFiles.maintenance` routes existing dreaming, promotion, corpus and forget
+`memoryFiles.maintenance` routes memory file maintenance and forget
 file operations to the host. Compound writes reuse native atomic publication and
 conflict handling; maintenance decisions, locks and SQLite state stay on Gateway.
 A remote binding without maintenance support fails instead of using Gateway files.
 The file worker implements these operations and native change notifications.
 The paired-node file-transfer adapter connects these operations through the
 existing service-owned node channel and node file policy.
-Requester-scoped `writeDreams` and `appendCorpus` calls carry `assertCurrent`
-separately from the serialized request. Transports must retain that callback in
-node dispatch and recheck it after preparation, immediately before starting the
-remote write. Refusal closes the prepared channel and waits for accepted cleanup.
 
 Task-time Skill preparation uses remote discovery. Channel-native menus use
 Gateway-owned Skills without waiting for the Harness; remote menu support is

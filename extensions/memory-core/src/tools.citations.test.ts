@@ -1,10 +1,8 @@
-import fs from "node:fs/promises";
 import { MEMORY_SEARCH_DEADLINE_CONTROL } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import {
   clearMemoryPluginState,
   registerMemoryCorpusSupplement,
 } from "openclaw/plugin-sdk/memory-host-core";
-import { readMemoryHostEvents } from "openclaw/plugin-sdk/memory-host-events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getMemorySearchManagerMockCalls,
@@ -12,13 +10,8 @@ import {
   resetMemoryToolMockState,
   setMemoryReadFileImpl,
   setMemorySearchImpl,
-  setMemoryWorkspaceDir,
 } from "./memory-tool-manager.test-mocks.js";
-import { withMemoryWorkspacePreparation } from "./memory-workspace-lock.js";
-import {
-  createMemoryCoreTestHarness,
-  shortTermTestState as shortTermPromotionTesting,
-} from "./test-helpers.js";
+import { createMemoryCoreTestHarness } from "./test-helpers.js";
 import {
   createMemoryGetTool,
   createMemorySearchTool,
@@ -30,7 +23,7 @@ import {
   createMemorySearchToolOrThrow,
 } from "./tools.test-helpers.js";
 
-const { createTempWorkspace } = createMemoryCoreTestHarness();
+createMemoryCoreTestHarness();
 
 function memoryHit(path = "MEMORY.md", score = 0.9, snippet = "Assistant: noted") {
   return {
@@ -99,73 +92,6 @@ describe("memory tools", () => {
     );
     expect(getMemorySearchManagerMockCalls()).toBe(0);
     expect(getReadAgentMemoryFileMockCalls()).toBe(0);
-  });
-
-  it("persists only surfaced raw recall evidence before citation formatting", async () => {
-    const workspaceDir = await createTempWorkspace("memory-tools-recall-");
-    try {
-      setMemoryWorkspaceDir(workspaceDir);
-      const primary = Object.freeze(
-        memoryHit(
-          "memory/2026-04-03.md",
-          0.95,
-          "  Move backups to S3 Glacier. <!-- importance: 8 -->",
-        ),
-      );
-      const hidden = Object.freeze(
-        memoryHit("memory/2026-04-04.md", 0.8, "Keep archived backups."),
-      );
-      const wiki = Object.freeze(wikiHit("summary.md", 0.5));
-      setMemorySearchImpl(async () => [primary, hidden]);
-      registerMemoryCorpusSupplement("memory-wiki", {
-        search: async () => [wiki],
-        get: async () => null,
-      });
-
-      const tool = createMemorySearchToolOrThrow({
-        config: asOpenClawConfig({
-          memory: { citations: "on" },
-          agents: { entries: { main: {} } },
-          plugins: { entries: { "memory-core": { config: { dreaming: { enabled: true } } } } },
-        }),
-      });
-      const result = await tool.execute("call_recall_persist", {
-        query: "glacier backup",
-        corpus: "all",
-        maxResults: 2,
-      });
-      expect(result.details).toMatchObject({
-        results: [
-          {
-            corpus: "memory",
-            path: "memory/2026-04-03.md",
-            snippet: "  Move backups to S3 Glacier.\n\nSource: memory/2026-04-03.md#L1-L2",
-            citation: "memory/2026-04-03.md#L1-L2",
-          },
-          wiki,
-        ],
-      });
-
-      await vi.dynamicImportSettled();
-      // The lazy producer has enqueued its write; join it before reading durable state.
-      await withMemoryWorkspacePreparation(workspaceDir, async () => {
-        const store = await shortTermPromotionTesting.readRecallStore(
-          workspaceDir,
-          new Date().toISOString(),
-        );
-        expect(Object.values(store.entries)).toMatchObject([
-          {
-            path: "memory/2026-04-03.md",
-            recallCount: 1,
-            snippet: "Move backups to S3 Glacier. <!-- importance: 8 -->",
-          },
-        ]);
-        const events = await readMemoryHostEvents({ workspaceDir });
-        expect(events).toMatchObject([{ type: "memory.recall.recorded", query: "glacier backup" }]);
-      });
-    } finally {
-      await fs.rm(workspaceDir, { recursive: true, force: true });
-    }
   });
 
   it("forwards the effective agent and sandbox context to wiki search", async () => {

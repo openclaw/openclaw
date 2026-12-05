@@ -166,7 +166,7 @@ export default {
       },
       memory: {
         blurb:
-          "Brings what Memory already knows (MEMORY.md, daily notes and Dreaming promotions) into Knowledge, once. Memory itself is left as it is.",
+          "Brings what Memory already knows (MEMORY.md and daily notes) into Knowledge, once. Memory itself is left as it is.",
         cadence: "One time",
         start: "Import…",
         dialogTitle: "Import from Memory",

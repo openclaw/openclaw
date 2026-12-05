@@ -461,20 +461,12 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
       toggle("daily-notes"),
       true,
     ),
-    choice(
-      "checkbox",
-      "scribe-memory-dreams",
-      t("knowledge.scribeDialog.memory.dreams"),
-      t("knowledge.scribeDialog.memory.dreamsHint"),
-      false,
-      toggle("dreams"),
-    ),
   );
   return {
     nodes: [picks],
     valid: () => sources.size > 0,
     options: () => ({
-      sources: (["memory-md", "daily-notes", "dreams"] as const).filter((s) => sources.has(s)),
+      sources: (["memory-md", "daily-notes"] as const).filter((s) => sources.has(s)),
     }),
   };
 }

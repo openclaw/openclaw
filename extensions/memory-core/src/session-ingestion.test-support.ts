@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
@@ -6,7 +5,6 @@ import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { observeHostDataSql } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { expect } from "vitest";
-import type { readShortTermRecallEntries } from "./short-term-promotion.js";
 
 type TranscriptMessage = {
   role: "assistant" | "tool" | "user";
@@ -59,13 +57,6 @@ export async function seedCanonicalTranscript(
     });
   }
   await upsertSessionEntry({ ...session, entry });
-}
-
-export function hashStagedContent(entries: Awaited<ReturnType<typeof readShortTermRecallEntries>>) {
-  const content = entries
-    .map(({ claimHash, provenance, snippet }) => ({ claimHash, provenance, snippet }))
-    .toSorted((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-  return createHash("sha256").update(JSON.stringify(content)).digest("hex");
 }
 
 export async function withoutHostSessionAdmissionReads<T>(operation: () => Promise<T>): Promise<T> {

@@ -7,9 +7,9 @@ import { i18n } from "../../../i18n/index.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
-import type { WikiImportInsights, WikiOverview } from "./dreaming.ts";
-import { DiaryEmpty, formatCompactDateTime } from "./view-shared.tsx";
-import type { DreamingProps } from "./view-types.ts";
+import { WikiEmpty, formatCompactDateTime } from "./view-shared.tsx";
+import type { WikiProps } from "./view-types.ts";
+import type { WikiImportInsights, WikiOverview } from "./wiki.ts";
 
 function formatWikiCount(
   kind: "page" | "claimRow" | "openQuestion" | "contradiction" | "chat" | "signal",
@@ -46,7 +46,7 @@ function formatWikiOverviewClusterSummary(cluster: WikiOverview["clusters"][numb
   return parts.join(" · ");
 }
 
-export function WikiPreviewOverlay(props: DreamingProps) {
+export function WikiPreviewOverlay(props: WikiProps) {
   const preview = createMemo(() => props.wikiPreview?.request);
   return (
     <Show when={preview()} keyed>
@@ -195,7 +195,7 @@ function renderWikiInsightBody(card: WikiInsightCard) {
 }
 
 /** Title, one-line gist and what needs a look; everything else is one press away. */
-function WikiInsightRow(props: { owner: DreamingProps; card: WikiInsightCard }) {
+function WikiInsightRow(props: { owner: WikiProps; card: WikiInsightCard }) {
   const owner = () => props.owner;
   const item = () => props.card.item;
   const expandedBucket = () =>
@@ -319,7 +319,7 @@ function BoundedResults(props: { truncated: boolean; returned: number; total: nu
 }
 
 export function ImportedInsightsContent(props: {
-  owner: DreamingProps;
+  owner: WikiProps;
   data: WikiImportInsights | null;
 }) {
   const clusters = () => props.data?.clusters ?? [];
@@ -350,7 +350,7 @@ export function ImportedInsightsContent(props: {
     <Show
       when={clusters().length > 0}
       fallback={
-        <DiaryEmpty
+        <WikiEmpty
           message={t("dreaming.wiki.noInsights")}
           hint={t("dreaming.wiki.noInsightsHint")}
         />
@@ -376,7 +376,7 @@ export function ImportedInsightsContent(props: {
   );
 }
 
-export function WikiOverviewContent(props: { owner: DreamingProps; data: WikiOverview | null }) {
+export function WikiOverviewContent(props: { owner: WikiProps; data: WikiOverview | null }) {
   const clusters = () => props.data?.clusters ?? [];
   const returnedItems = createMemo(() =>
     clusters().reduce((total, item) => total + item.itemCount, 0),
@@ -397,7 +397,7 @@ export function WikiOverviewContent(props: { owner: DreamingProps; data: WikiOve
     <Show
       when={clusters().length > 0}
       fallback={
-        <DiaryEmpty
+        <WikiEmpty
           message={t(props.data?.totalPages ? "dreaming.wiki.noCards" : "dreaming.wiki.emptyWiki")}
           hint={props.data?.totalPages ? vault() : undefined}
         />

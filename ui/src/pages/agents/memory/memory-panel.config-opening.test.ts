@@ -5,10 +5,10 @@ import { createDeferred as deferred } from "../../../../../test/helpers/promise.
 import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createPage } from "./memory-panel.test-support.ts";
-import { installDreamingViewTestTranslations } from "./view.test-helpers.ts";
+import { installWikiViewTestTranslations } from "./view.test-helpers.ts";
 import "../../../lib/toast-host.tsx";
 
-const restoreTranslations = installDreamingViewTestTranslations();
+const restoreTranslations = installWikiViewTestTranslations();
 afterAll(() => restoreTranslations());
 afterEach(() => {
   cleanupSolid();

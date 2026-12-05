@@ -13,10 +13,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { closeAllMemorySearchManagers, getMemorySearchManager } from "./memory/index.js";
 import * as memorySources from "./memory/manager-source-state.js";
 import { postgresProductScope } from "./postgres-product.test-support.js";
-import {
-  configureMemoryCoreDreamingStateForTests,
-  resetMemoryCoreDreamingStateForTests,
-} from "./test-helpers.js";
+import { configureMemoryCoreStateForTests, resetMemoryCoreStateForTests } from "./test-helpers.js";
 import { createMemorySearchTool, testing } from "./tools.js";
 
 const observer = await vi.hoisted(async () => {
@@ -80,7 +77,7 @@ describe.skipIf(!database.connection)("PostgreSQL memory_search product flows", 
       label: "memory-search-product-pg",
       layout: "state-only",
     });
-    await configureMemoryCoreDreamingStateForTests();
+    await configureMemoryCoreStateForTests();
     await database.connect();
     for (const id of ["main", "other", "semantic", "trigram"]) {
       await fs.mkdir(path.join(workspace(id), "memory"), { recursive: true });
@@ -120,7 +117,7 @@ describe.skipIf(!database.connection)("PostgreSQL memory_search product flows", 
   afterAll(async () => {
     await run(async () => {
       await closeAllMemorySearchManagers();
-      resetMemoryCoreDreamingStateForTests();
+      resetMemoryCoreStateForTests();
       await state.cleanup();
     });
     await database.close();

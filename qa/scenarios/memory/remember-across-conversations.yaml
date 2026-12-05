@@ -88,7 +88,7 @@ flow:
             - force: true
         - call: fs.rm
           args:
-            - expr: "path.join(env.gateway.workspaceDir, 'memory', `${formatMemoryDreamingDay(Date.now())}.md`)"
+            - expr: "path.join(env.gateway.workspaceDir, 'memory', `${formatMemoryDay(Date.now())}.md`)"
             - force: true
         - call: readConfigSnapshot
           saveAs: original

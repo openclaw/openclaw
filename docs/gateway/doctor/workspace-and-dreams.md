@@ -1,14 +1,11 @@
 ---
-summary: "Config write, workspace tips, repointed aliases, and the Control UI Dreams actions"
-title: "Workspace tips and Dreams UI actions"
+summary: "Config write, workspace tips, and repointed aliases"
+title: "Workspace tips"
 read_when:
   - Doctor reports a repointed workspace alias or a workspace tip
-  - You are using the Control UI Dreams backfill, reset, or clear actions
 ---
 
-Checks 18-20 close a doctor run. The Control UI Dreams actions are documented
-here too because they use doctor-style RPC methods but are not part of the
-`openclaw doctor` CLI run.
+Checks 18-20 close a Doctor run.
 
 ## Checks 18-20
 
@@ -40,20 +37,7 @@ here too because they use doctor-style RPC methods but are not part of the
   </Accordion>
 </AccordionGroup>
 
-## Dreams UI backfill and reset
+<a id="dreams-ui-backfill-and-reset" />
 
-The Control UI Dreams scene includes **Backfill**, **Reset**, and **Clear Grounded** actions for the grounded dreaming workflow. These use gateway doctor-style RPC methods but are **not** part of `openclaw doctor` CLI repair/migration.
-
-| Action         | What it does                                                                                                                                                      |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Backfill       | Scans historical `memory/YYYY-MM-DD.md` files in the active workspace, runs the grounded REM diary pass, and writes reversible backfill entries into `DREAMS.md`. |
-| Reset          | Removes only the marked backfill diary entries from `DREAMS.md`.                                                                                                  |
-| Clear Grounded | Removes only staged grounded-only short-term entries from historical replay that have not accumulated live recall or daily support yet.                           |
-
-None of these edit `MEMORY.md`, run full doctor migrations, or stage grounded candidates into the live short-term promotion store on their own. To feed grounded historical replay into the normal deep promotion lane, use the CLI flow instead:
-
-```bash
-openclaw memory rem-backfill --path ./memory --stage-short-term
-```
-
-That stages grounded durable candidates into the short-term dreaming store while `DREAMS.md` stays the review surface.
+The former Dreams actions are no longer bundled. See
+[Retired Dreaming feature](/concepts/memory#retired-dreaming-feature).
