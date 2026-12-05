@@ -10,7 +10,10 @@ import {
   freezeDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
-import { readInterSessionPromptEnvelope } from "../../../sessions/input-provenance.js";
+import {
+  buildInterSessionPromptContext,
+  readInterSessionPromptEnvelope,
+} from "../../../sessions/input-provenance.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../../sessions/user-turn-transcript-admission.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
@@ -124,11 +127,15 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         attempt.internalEvents,
         attempt.inputProvenance,
       );
-  // Hooks and the prefilter read the relayed text; the model keeps the caller's envelope.
-  const relayedPrompt =
-    attempt.inputProvenance?.kind === "inter_session"
-      ? effectivePrompt.slice(readInterSessionPromptEnvelope(effectivePrompt)?.length ?? 0)
-      : effectivePrompt;
+  const interSession = attempt.inputProvenance?.kind === "inter_session";
+  const envelope = interSession ? readInterSessionPromptEnvelope(effectivePrompt) : undefined;
+  // Hooks and the prefilter read the relayed text without its envelope.
+  const relayedPrompt = effectivePrompt.slice(envelope?.length ?? 0);
+  // A caller-annotated prompt already carries the one envelope the model sees.
+  const originContext =
+    !preserveExactPrompt && interSession && !envelope
+      ? buildInterSessionPromptContext(attempt.inputProvenance)
+      : undefined;
   const hookCtx = {
     ...buildEmbeddedAgentHookContext(
       attempt,
@@ -339,6 +346,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     promptBuildPrependContext,
     promptBuildAppendContext,
     effectiveTranscriptPrompt,
+    originContext,
     transcriptLeafId,
   };
 }
@@ -366,6 +374,7 @@ type PromptAssemblyContext = {
   promptBuildAppendContext?: string;
   effectivePrompt: string;
   effectiveTranscriptPrompt: string;
+  originContext?: ReturnType<typeof buildInterSessionPromptContext>;
 };
 
 export async function prepareEmbeddedAttemptPromptContext(input: {
@@ -470,6 +479,11 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     ...(attempt.runtimeContextFragments ?? []),
     ...omitCarried(input.systemPromptRuntimeContextFragments ?? []),
     ...buildMcpDiagnosticPromptFragments(input.mcpDiagnostics ?? []),
+    ...(input.prompt.originContext
+      ? escapedProjection
+        ? input.prompt.originContext.fragments
+        : [{ kind: "conversation-data" as const, text: input.prompt.originContext.text }]
+      : []),
   ];
   const promptSubmission = resolveRuntimeContextPromptParts({
     effectivePrompt: input.prompt.effectivePrompt,

@@ -7,7 +7,10 @@ import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { readRuntimePromptMediaFacts } from "../../media/media-facts.js";
-import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
+import {
+  annotateInterSessionPromptText,
+  buildInterSessionPromptContext,
+} from "../../sessions/input-provenance.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
@@ -306,13 +309,14 @@ it("keeps one Responses runtime-context carrier visible across three tool rounds
   });
   installBoundary(session, () => ({ inHistorySystemUpdates: true }));
   installPermissionPrompt(session, "openai-responses");
-  const carrierText = projectRuntimeContextFragments([
-    {
-      kind: "conversation-data",
-      text: "[Inter-session message] sourceSession=agent:main:dashboard:parent isUser=false",
-    },
-    { kind: "runtime-instruction", text: "Treat this as inter-session data." },
-  ]);
+  const carrierText = projectRuntimeContextFragments(
+    buildInterSessionPromptContext({
+      kind: "inter_session",
+      sourceSessionKey: "agent:main:dashboard:parent",
+      sourceChannel: "webchat",
+      sourceTool: "sessions_send",
+    }).fragments,
+  );
   queueUpdate(session, carrierText, true);
 
   await session.prompt("Refresh the facts three times.");

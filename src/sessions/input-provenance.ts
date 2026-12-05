@@ -1,6 +1,7 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
+import type { RuntimeContextFragment } from "../agents/internal-runtime-context.js";
 import { isStringOption } from "../utils/string-readers.js";
 
 // Input provenance marks whether a user-role message actually came from an
@@ -246,21 +247,28 @@ export function hasInterSessionUserProvenance(
 
 // Prefix text is model-facing safety context for inter-session handoffs. It
 // states source metadata without attributing agent-authored input to a human.
-function buildInterSessionPromptPrefix(provenance: InputProvenance): string {
+export function buildInterSessionPromptContext(inputProvenance: InputProvenance | undefined) {
+  const provenance = inputProvenance?.kind === "inter_session" ? inputProvenance : undefined;
   const details = [
-    provenance.sourceSessionKey ? `sourceSession=${provenance.sourceSessionKey}` : undefined,
-    provenance.sourceChannel ? `sourceChannel=${provenance.sourceChannel}` : undefined,
-    provenance.sourceTool ? `sourceTool=${provenance.sourceTool}` : undefined,
-    provenance.sourceRelation === "parent" ? "sourceRelation=parent" : undefined,
+    provenance?.sourceSessionKey ? `sourceSession=${provenance.sourceSessionKey}` : undefined,
+    provenance?.sourceChannel ? `sourceChannel=${provenance.sourceChannel}` : undefined,
+    provenance?.sourceTool ? `sourceTool=${provenance.sourceTool}` : undefined,
+    provenance?.sourceRelation === "parent" ? "sourceRelation=parent" : undefined,
     "isUser=false",
   ].filter(Boolean);
   const fromParent =
-    provenance.sourceRelation === "parent" && provenance.sourceTool === "sessions_spawn";
+    provenance?.sourceRelation === "parent" && provenance.sourceTool === "sessions_spawn";
   const header = `${fromParent ? PARENT_SESSION_PROMPT_PREFIX_BASE : INTER_SESSION_PROMPT_PREFIX_BASE} ${details.join(" ")}`;
   const explanation = fromParent
     ? PARENT_SESSION_PROMPT_EXPLANATION
     : INTER_SESSION_PROMPT_EXPLANATION;
-  return [header, explanation].join("\n");
+  return {
+    text: [header, explanation].join("\n"),
+    fragments: [
+      { kind: "conversation-data", text: header },
+      { kind: "runtime-instruction", text: explanation },
+    ] satisfies RuntimeContextFragment[],
+  };
 }
 
 const INTER_SESSION_PROMPT_HEADER_FIELDS: ReadonlyMap<
@@ -359,7 +367,7 @@ export function annotateInterSessionPromptText(
   if (!text.trim()) {
     return text;
   }
-  const prefix = buildInterSessionPromptPrefix(inputProvenance);
+  const prefix = buildInterSessionPromptContext(inputProvenance).text;
   if (text === prefix || text.startsWith(`${prefix}\n`)) {
     return text;
   }

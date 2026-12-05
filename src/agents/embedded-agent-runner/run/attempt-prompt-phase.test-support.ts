@@ -95,6 +95,7 @@ export function createPromptAssemblyResult(
     effectiveTranscriptPrompt: input.attempt.prompt,
     promptBuildPrependContext: undefined,
     promptBuildAppendContext: undefined,
+    originContext: undefined,
     transcriptLeafId: null,
   };
 }
