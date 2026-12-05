@@ -52,6 +52,7 @@ import {
   resolvePromptInput,
   resolveSessionIdToSend,
   resolveSystemPromptUsage,
+  selectCliForkImages,
   writeCliSystemPromptFile,
 } from "./helpers.js";
 import { cliBackendLog, CLI_BACKEND_LOG_OUTPUT_ENV } from "./log.js";
@@ -83,6 +84,7 @@ function exactToolAvailabilityError(params: {
 type ExecutePreparedCliRunOptions = CliNativeReplyCallbacks & {
   /** Exact current-turn image snapshot approved by before_agent_run, reused on recovery. */
   promptImages?: ImageContent[];
+  forkImages?: ImageContent[];
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
   /** Receives the exact composed prompt sent to the CLI, once per attempt. */
   onPromptPrepared?: (prompt: string) => void;
@@ -138,7 +140,8 @@ export async function executePreparedCliRun(
       ? params.cliSessionBinding?.forkNextResume &&
         params.cliSessionResumeAt === params.cliSessionBinding.resumeCheckpointId
       : !params.cliSessionBinding?.forkNextResume);
-  const resumeContext = preparedResume ? context.resumeContext : undefined;
+  const preparedFresh = !cliSessionIdToUse && !resolveCliSessionId(context.reusableCliSession);
+  const resumeContext = preparedResume || preparedFresh ? context.resumeContext : undefined;
   const turnContext = [context.contextEngineSystemPromptAddition, resumeContext]
     .filter(Boolean)
     .join("\n\n");
@@ -185,6 +188,10 @@ export async function executePreparedCliRun(
     prompt = request.prompt;
     promptContext = readCliPromptContext(request);
   }
+  // Task text (including quoted history) cannot stand in for a handoff removed by a hook.
+  const sentForkHandoff =
+    resumeContext &&
+    (usePluginOwnedExecution ? promptContext?.prependContext : prompt)?.includes(resumeContext);
   if (
     nodePlacement &&
     ((params.images?.length ?? 0) > 0 ||
@@ -198,7 +205,26 @@ export async function executePreparedCliRun(
   const imageTurnEntryId = isClaudeCliBackendId(context.backendResolved.id)
     ? params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
     : undefined;
-  const imagePayload = nodePlacement
+  let freshImages: LiveCliForkRequester["freshImages"];
+  if (sentForkHandoff && options?.forkImages) {
+    const current = options.promptImages ?? [];
+    const inherited = selectCliForkImages(prompt, current, options.forkImages);
+    promptContext ??= {};
+    if (inherited.length < (context.forkImages?.length ?? 0)) {
+      const notice = "[Some requester images exceeded the fork image budget.]";
+      promptContext.appendContext = [promptContext.appendContext, notice]
+        .filter(Boolean)
+        .join("\n\n");
+    }
+    if (inherited.length) {
+      promptContext.forkInputImages = [...inherited, ...current];
+      if (preparedFresh && context.freshImageSources) {
+        freshImages = inherited.flatMap((image) => context.freshImageSources?.get(image) ?? []);
+      }
+    }
+  }
+  const skipFileImages = nodePlacement || promptContext?.forkInputImages;
+  const imagePayload = skipFileImages
     ? { prompt, imagePaths: [] as string[] }
     : await prepareCliPromptImagePayload({
         backend,
@@ -530,7 +556,8 @@ export async function executePreparedCliRun(
         recordCliTrajectoryEvent(context.trajectoryRecorder, "prompt.submitted", {
           prompt: sentPrompt,
           ...(systemPromptArg ? { systemPrompt: systemPromptArg } : {}),
-          imagesCount: imagePayload.imagePaths?.length ?? 0,
+          imagesCount:
+            promptContext?.forkInputImages?.length ?? imagePayload.imagePaths?.length ?? 0,
         });
       }
       runOutput = await executeCliProcess({
@@ -646,13 +673,12 @@ export async function executePreparedCliRun(
                 ...context.forkReplay,
                 sourceSessionId: resolvedSessionId,
                 // A request hook can remove or replace the prepared handoff.
-                userEntryIds:
-                  resumeContext && sentPrompt.includes(resumeContext)
-                    ? context.forkReplay.userEntryIds
-                    : new Set(),
+                userEntryIds: sentForkHandoff ? context.forkReplay.userEntryIds : new Set(),
               };
-              openingCliForks.set(run, openingFork);
+              openingCliForks.set(run, { opening: openingFork });
             }
+          } else if (freshImages?.length) {
+            openingCliForks.set(run, { freshImages });
           }
           return await executeAttempt();
         };
@@ -685,7 +711,7 @@ export async function executePreparedCliRun(
     }
     throw failure;
   } finally {
-    if (openingFork) {
+    if (openingFork || freshImages?.length) {
       openingCliForks.delete(run);
     }
     try {

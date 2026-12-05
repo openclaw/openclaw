@@ -388,6 +388,7 @@ async function initSessionStateAttemptLocked(
     sessionKey,
     entry,
     sandbox: entry?.sandbox ?? creationSandbox,
+    creationSandbox: ctx.SessionCreation?.sandbox,
   });
   const parentSessionKey = normalizeOptionalString(ctx.ParentSessionKey);
   assertReplySessionInitializationAllowed(sessionKey, entry, params, resetTriggered);

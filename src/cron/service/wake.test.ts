@@ -73,6 +73,12 @@ describe("wake (cron timer)", () => {
 
   it.each<Partial<CronJob>>([
     { trigger: { script: "return false" }, activeHours: restrictedHours },
+    { schedule: { kind: "cron", expr: "* * * * *", tz: "UTC" }, activeHours: restrictedHours },
+    {
+      schedule: { kind: "cron", expr: "*/5 * * * *", tz: "UTC" },
+      state: { nextRunAtMs: 60_000, startupCatchupAtMs: 60_000 },
+      activeHours: { start: "00:01", end: "00:04", timezone: "UTC" },
+    },
     { schedule: oneShot },
     { schedule: oneShot, activeHours: restrictedHours },
     { schedule: oneShot, activeHours: { start: "00:00", end: "24:00", timezone: "UTC" } },
@@ -94,10 +100,19 @@ describe("wake (cron timer)", () => {
     expect(fixture.enqueueSessionEvent).not.toHaveBeenCalled();
   });
 
-  it.each<CronJob["schedule"]>([oneShot, { kind: "every", everyMs: 120_000 }])(
-    "skips an empty-window receiver and accepts a later receiver (%j)",
-    async (schedule) => {
-      const job = receiverJob({ schedule, activeHours: { start: "09:00", end: "09:00" } });
+  it.each<[CronJob["schedule"], string, string]>([
+    [oneShot, "09:00", "09:00"],
+    [{ kind: "every", everyMs: 120_000 }, "09:00", "09:00"],
+    [{ kind: "every", everyMs: 86_400_000, anchorMs: 60_000 }, "09:00", "17:00"],
+    [{ kind: "cron", expr: "*/5 * * * *", tz: "Etc/UTC" }, "09:01", "09:04"],
+  ])(
+    "skips a receiver with no in-window occurrence and accepts a later receiver (%j)",
+    async (schedule, start, end) => {
+      const job = receiverJob({
+        schedule,
+        activeHours: { start, end, timezone: "UTC" },
+        state: { nextRunAtMs: schedule.kind === "cron" ? 300_000 : 60_000 },
+      });
       const { state, enqueueSessionEvent, deferSessionEvent } = createState([job]);
       const opts = { mode: "next-heartbeat", text: "ping" } as const;
       expect(await wake(state, opts)).toEqual(noReceiver);
@@ -105,8 +120,8 @@ describe("wake (cron timer)", () => {
       expect(enqueueSessionEvent).not.toHaveBeenCalled();
       const later = receiverJob({
         id: "later",
-        schedule: { kind: "at", at: new Date(120_000).toISOString() },
-        state: { nextRunAtMs: 120_000 },
+        schedule: { kind: "at", at: new Date(420_000).toISOString() },
+        state: { nextRunAtMs: 420_000 },
       });
       state.store!.jobs.push(later);
       expect(await wake(state, opts)).toEqual({ ok: true });
@@ -115,7 +130,7 @@ describe("wake (cron timer)", () => {
         later,
         undefined,
         expect.any(Function),
-        120_000,
+        420_000,
         undefined,
         undefined,
       );

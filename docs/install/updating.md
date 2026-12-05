@@ -16,8 +16,9 @@ openclaw update status
 ```
 
 The next version is prepared beside the serving installation, not over it.
-Git installs build a detached worktree; package installs download and extract the
-package outside `node_modules`, then install its production dependencies.
+Git installs build a detached worktree. For package installs under Node, npm
+installs the downloaded package into a private staging directory, preserving
+the dependencies bundled in the release.
 For a Git release, local-change checks apply to the selected release worktree.
 Changes in its shared repository's original checkout stay untouched.
 An updater running from another worktree keeps the selected release as the
@@ -27,6 +28,12 @@ keeps Bun for release checks and plugin maintenance. Bun is admitted through its
 WAL-reset-safe `node:sqlite` requirement, not the package's Node engine range.
 The new release checks its own configuration and plugin surfaces with
 `update check-release` and maintains plugins with `update plugins`.
+Before those checks, the new release compares its bundled dependencies with
+the hashes in `dist/bundled-content-inventory.json`. Updaters through 2026.12.2
+let npm replace those packages with registry copies. The release then restores
+the changed files from its own package archive (`npm pack --prefer-offline`,
+usually served from npm's cache) within half of the check budget. If it cannot,
+the update is refused and the current version keeps running.
 Release checks share the remaining overall update budget set by `--timeout`.
 Standalone `update check-release` uses a three-minute budget unless the parent
 `update --timeout <seconds>` option is supplied before `check-release`.
@@ -145,6 +152,8 @@ installation still maintains plugins and restarts only when needed and requested
 Older installed updaters still perform their first hop with their shipped update
 flow. The compatibility and recovery details below also cover those older
 updaters; they do not describe in-place replacement by the release updater.
+If a Windows login item already points to the updated package, a terminal update
+can finish with the Gateway stopped. Run `openclaw gateway start` when prompted.
 
 Failed-update recovery on Linux restarts an installed Gateway through systemd.
 If a foreground OpenClaw process owns that service's state directory, recovery
@@ -217,13 +226,22 @@ snapshot, or record an update run. CLI bootstrap can still load the selected
 state directory's `.env` before this branch runs.
 The service's own boot, running as `User=`, migrates its state and converges plugins.
 The unit's environment, profile, state selectors, and file ownership stay unchanged.
+Automatic core updates do not start a campaign when the service account cannot write
+the package. Each update check tests access again. Run `openclaw update status`
+as the service account to see the reason and the root update command.
+Plugin maintenance and Doctor must run as the service account with the unit's
+selectors, never as root.
 
 Before replacing the package, the CLI runs only the unit's recorded runtime's
 `--version` through `runuser` as the service account, without its loader environment.
 An incompatible runtime or failed probe refuses before replacement, with the
 cause and the runtime change needed. `runuser` from util-linux must be installed.
 
-The CLI checks that systemd reports the unit active and prints the commands to
+For an already-current package, the CLI skips a restart only when the unit is
+active and its main process started after the package root last changed. If the
+unit is inactive, its process predates the package, or the comparison is
+unavailable, the CLI restarts it unless you set `--no-restart`. After a restart,
+the CLI checks that systemd reports the unit active and prints the commands to
 inspect the service. It does not assume HTTP when TLS is configured only in the
 service's state: active does not prove that startup migration has completed.
 
@@ -252,6 +270,60 @@ manage the unit without interpreting a wrapper.
 
 Before a significant update, create a verified backup as the service account
 with its existing selectors (see [Before updating](#before-updating-create-a-verified-backup)).
+
+### Operator-owned update timer
+
+OpenClaw does not install this timer. An administrator can create a root-owned
+oneshot and timer to run the existing package-only command on a chosen channel.
+The example selects beta. Use absolute, root-owned paths for Node and
+`openclaw.mjs`, and check that their parent directories and the package manager
+on `PATH` are not writable by the service account. Adjust the paths for the host.
+
+Create `/etc/systemd/system/openclaw-update.service`, owned by root:
+
+```ini
+[Unit]
+Description=Update the OpenClaw package
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/
+Environment=HOME=/root
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/node /usr/lib/node_modules/openclaw/openclaw.mjs update --yes --tag beta
+```
+
+Do not copy `EnvironmentFile=`, state, config, or profile selectors from the
+Gateway unit into this job. Keep root's home and selected state free of
+service-account-writable `.env` files, npm configuration, and loader hooks.
+
+Create `/etc/systemd/system/openclaw-update.timer`, owned by root:
+
+```ini
+[Unit]
+Description=Check for OpenClaw package updates
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=openclaw-update.service
+
+[Install]
+WantedBy=timers.target
+```
+
+Enable it and inspect its results:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now openclaw-update.timer
+sudo systemctl list-timers openclaw-update.timer
+sudo journalctl -u openclaw-update.service
+```
+
+Updates then follow the administrator's timer, not the Gateway's idle window,
+and this path does not roll back a bad beta.
 
 ### Older installed updaters
 
@@ -336,6 +408,9 @@ keep these invariants. Implementation details and rationale are
   intentional schema, durability, retention, or permission changes, as required
   by `AGENTS.md`. Owners: `AGENTS.md`, `src/update/AGENTS.md`,
   `src/update/run.ts`, `src/update/store.ts`.
+  Desktop app publication uses the same preparation lock. A matching active app
+  trial resumes; a different active trial blocks publication. This path writes
+  no update ledger or update-result report, as before.
 - **Keep the updater small.** Prefer fixing the existing update path to adding
   a parallel branch that handles the same step.
 - **Prepare while the old Gateway serves.** Prepare the candidate separately
@@ -1934,7 +2009,7 @@ upgrade succeeds, subsequent updates check the new version before activation.
 
 ### From chat
 
-In the Control UI, expand **Update available** in the Inbox to check the latest
+In the Control UI, expand **Update available** in **Notifications** to check the latest
 Dev Git target. The card checks again before opening update confirmation. While
 checking, it hides the previous SHA and disables the update action. A failed
 check shows an error; retry the action to check again. Opening the card does not

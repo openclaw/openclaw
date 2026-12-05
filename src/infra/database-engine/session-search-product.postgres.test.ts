@@ -307,6 +307,8 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
   });
 
   it("folds diacritics, completes prefixes, ranks proximity and treats operators literally", async () => {
+    await append("accent", "accent-hit", "I sent the résumé yesterday.");
+    expect(await hitIds("résumé".normalize("NFD"))).toEqual(["accent-hit"]);
     const ranked = await search("cafe copper lantern");
     expect(ranked.hits.map((hit) => hit.messageId)).toEqual(["phrase-hit", "scattered-hit"]);
     expect(ranked.hits[0]!.score).toBeGreaterThan(ranked.hits[1]!.score);
@@ -327,7 +329,7 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     await append(
       "filename",
       "filename-hit",
-      `Opening notes for the deploy review. ${"Routine context keeps going here. ".repeat(80)}The fix to server.py landed after review.`,
+      `Opening notes for the deploy review. ${`server ${"a".repeat(64)}\n`.repeat(60)}The fix to server.py landed after review.`,
     );
     const { hits } = await search("server.py", { sessionId: "filename" });
     expect(hits.map((hit) => hit.messageId)).toEqual(["filename-hit"]);
@@ -340,6 +342,15 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     await append("apart", "apart-hit", `deploy ${"x ".repeat(16_380)}status still degraded`);
     expect(await hitIds("deploy status=degraded")).toEqual(["late-hit"]);
     expect(await hitIds("deploy status=degra", { match: "prefix" })).toEqual(["late-hit"]);
+  });
+
+  it("shows the matching line after long digest tokens", async () => {
+    const digests = `${"a".repeat(64)}\n`.repeat(9);
+    await append("digests", "digest-hit", `${digests}status=degraded final answer`);
+    const { hits } = await search("degraded", { sessionId: "digests", includeMatchLines: true });
+    expect(hits).toMatchObject([
+      { snippet: expect.stringContaining("status=degraded"), matchLines: [9] },
+    ]);
   });
 
   it("locates complete native clauses across the source lines of a selected hit", async () => {

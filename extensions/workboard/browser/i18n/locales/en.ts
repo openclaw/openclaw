@@ -334,6 +334,8 @@ export default {
     start: "Start",
     dependencies: "Dependencies",
     dependenciesBlocked: "{count} blocked",
+    waitingForParent: "Waiting for {parent}",
+    waitingForParentAndMore: "Waiting for {parent} and {count} more",
     dependencyStatusMissing: "Missing",
     dependencyStatusNotLoaded: "Not loaded",
     unknownStatus: "Unknown",

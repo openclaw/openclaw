@@ -6,6 +6,7 @@ import {
   isRenderablePayload,
   shouldSuppressReasoningPayload,
 } from "../../auto-reply/reply-payload.js";
+import { prepareProviderFailurePayload } from "../../auto-reply/reply/provider-failure-payload.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { stripLeadingInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
@@ -130,11 +131,15 @@ export function resolveOutboundPayloadMirrorText(payload: ReplyPayload): string 
 
 function normalizeRawOutboundPayload(
   payload: ReplyPayload,
-  context: Pick<OutboundPayloadPlanContext, "extractMarkdownImages"> = {},
+  context: Pick<OutboundPayloadPlanContext, "extractMarkdownImages" | "cfg"> = {},
   admittedReasoning?: true,
 ): ReplyPayload | null {
   if (!admittedReasoning && shouldSuppressReasoningPayload(payload)) {
     return null;
+  }
+  // Classified notices carry display text, not assistant-authored reply controls.
+  if (payload.failure) {
+    return prepareProviderFailurePayload(payload, { cfg: context.cfg });
   }
   const parsed = parseReplyDirectives(stripLeadingInboundMetadata(payload.text ?? ""), {
     extractMarkdownImages: context.extractMarkdownImages,
