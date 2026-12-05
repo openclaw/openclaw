@@ -11,6 +11,7 @@ import {
   readQaChildOutput,
 } from "./child-output.js";
 import { QaSuiteInfraError } from "./errors.js";
+import { verifyQaMemoryIndexCommand } from "./memory-index-oracle.js";
 import { resolveQaNodeExecPath } from "./node-exec.js";
 import type { QaSuiteRuntimeEnv } from "./suite-runtime-types.js";
 
@@ -69,7 +70,7 @@ function isStructuredDiagnosticJson(value: unknown) {
   );
 }
 
-function parseQaCliJsonOutput(text: string, args: readonly string[]) {
+export function parseQaCliJsonOutput(text: string, args: readonly string[]) {
   const cleaned = text.replace(ANSI_ESCAPE_PATTERN, "").trim();
   if (!cleaned) {
     return {};
@@ -132,7 +133,7 @@ export async function runQaCli(
   env: Pick<QaSuiteRuntimeEnv, "gateway" | "repoRoot">,
   args: string[],
   opts?: { timeoutMs?: number; json?: boolean; env?: NodeJS.ProcessEnv },
-) {
+): Promise<unknown> {
   const stdout = createQaChildOutputCapture();
   const command = env.gateway.cliCommand ?? {
     executablePath: await resolveQaNodeExecPath(),
@@ -197,6 +198,9 @@ export async function runQaCli(
   if (error) {
     throw error;
   }
+  await verifyQaMemoryIndexCommand(args, (statusArgs) =>
+    runQaCli(env, statusArgs, { ...opts, json: true }),
+  );
   const text = readQaChildOutput(stdout).trim();
   if (!opts?.json) {
     return text;
