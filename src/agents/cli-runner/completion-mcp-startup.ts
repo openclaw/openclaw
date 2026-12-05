@@ -1,4 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { matchesSessionTranscriptRef } from "../../config/sessions/transcript-store-identity.js";
 import type { SessionEntry, SessionSystemPromptReport } from "../../config/sessions/types.js";
 import type { AcceptedSessionSpawn } from "../accepted-session-spawn.js";
 import { getCliSessionBinding } from "../cli-session.js";
@@ -74,15 +75,19 @@ export function readCliMcpReplay(
   if (
     !handoff.sourceSessionId ||
     report?.source !== "run" ||
-    report.sessionId !== handoff.targetSessionId ||
-    report.sessionKey !== handoff.targetSessionKey ||
+    !matchesSessionTranscriptRef(report, handoff.targetSessionKey, handoff.targetSessionId) ||
     report.provider !== backend
   ) {
     return;
   }
   const child = latestSubagentRun(getSubagentChildSessionCandidates(handoff.sourceSessionKey));
   const stamp =
-    child && child.childSessionIdentity?.sessionId === handoff.sourceSessionId
+    child &&
+    matchesSessionTranscriptRef(
+      { sessionKey: child.childSessionKey, sessionId: child.childSessionIdentity?.sessionId },
+      handoff.sourceSessionKey,
+      handoff.sourceSessionId,
+    )
       ? byChild.get(getSubagentRunRuntimeKey(child))
       : undefined;
   return stamp &&
