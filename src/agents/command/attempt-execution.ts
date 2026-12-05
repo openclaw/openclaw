@@ -125,6 +125,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     ? resolveSandboxRuntimeStatus({
         cfg: params.cfg,
         sessionKey: params.sessionKey,
+        classificationSessionKey: params.opts.runtimePolicySessionKey ?? params.sessionKey,
         agentId: params.sessionAgentId,
         preparedSessionEntry: params.sessionEntry ?? null,
       })
@@ -643,7 +644,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
 
   const embeddedRunParams: RunEmbeddedAgentInternalParams = {
     ...buildCommonCommandRunParams(params, { disableTools, bootstrapPromptWarningSignaturesSeen }),
-    sandboxSessionKey: params.sessionKey,
     ...buildCommandAttemptToolContext(params),
     messageTo: params.opts.replyTo ?? params.opts.to,
     messageThreadId: params.opts.threadId,

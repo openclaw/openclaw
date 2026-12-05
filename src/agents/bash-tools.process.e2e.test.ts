@@ -454,6 +454,18 @@ test.skipIf(process.platform === "win32").for([
   },
 );
 
+test.each([
+  ["alpha\n\nomega\n", ""],
+  ["", "(no output recorded)"],
+])("distinguishes a blank log line from no output for %j", async (stdout, page) => {
+  const scopeKey = "agent:main:blank-log-line";
+  const source = `process.stdout.write(${JSON.stringify(stdout)})`;
+  const { call } = await startBackground(scopeKey, source, { notifyOnExit: false });
+  await waitForExecScope(scopeKey);
+  const log = await call("log", { offset: 1, limit: 1 });
+  expect(textContent(log)).toBe(`${page}\n\nProcess exited with code 0.`);
+});
+
 test("rejects malformed direct actions before requiring a session id", async () => {
   const result = await createProcessTool().execute("invalid-process-action", {
     action: {},

@@ -305,6 +305,7 @@ export function planCronJobMutation(
           "trigger" in mutation.patch ||
           "pacing" in mutation.patch,
         scheduleChanged: mutation.patch.schedule !== undefined,
+        disableRequested: mutation.patch.enabled === false,
         explicitTriggerState: mutation.patch.state,
         streamRestartExhaustedRequested: mutation.patch.state?.streamRestartExhausted === true,
         isJobActive: () => previousJob?.state.runningAtMs !== undefined,

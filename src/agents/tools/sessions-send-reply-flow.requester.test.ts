@@ -85,6 +85,8 @@ it.each(["allowed", "session changed", "selected Bob"] as const)(
       setRuntimeConfigSnapshot(cfg);
       const sessionKey = "agent:main:dashboard:synthetic-requester";
       const peerKey = "agent:main:dashboard:synthetic-peer";
+      // The producing turn's policy key; the returned result continues under it.
+      const runtimePolicySessionKey = "agent:main:telegram:default:direct:synthetic-sender";
       const requesterEntry = {
         sessionId: "requester-id",
         lifecycleRevision: "requester-v1",
@@ -209,6 +211,7 @@ it.each(["allowed", "session changed", "selected Bob"] as const)(
                 {
                   agentId: "main",
                   sessionKey,
+                  runtimePolicySessionKey,
                   requesterOrigin: origin,
                   operatorAuthority: source.authority,
                   operationalRunInstance: createOperationalRunInstanceRef("closed-invocation"),
@@ -337,7 +340,12 @@ it.each(["allowed", "session changed", "selected Bob"] as const)(
           },
           request: {
             replyExpectation: "optional",
-            agentToolCaller: { agentId: "main", sessionKey, requesterOrigin: expectedOrigin },
+            agentToolCaller: {
+              agentId: "main",
+              sessionKey,
+              runtimePolicySessionKey,
+              requesterOrigin: expectedOrigin,
+            },
             params: {
               sessionKey,
               expectedExistingSessionId: requesterEntry.sessionId,

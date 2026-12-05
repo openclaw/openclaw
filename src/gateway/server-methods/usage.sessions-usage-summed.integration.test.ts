@@ -17,6 +17,7 @@ import { createDirectChatContext } from "../server-chat.agent-events.test-helper
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createResidentSessionRowReader } from "../session-row-projection.test-support.js";
 import * as usageResultCache from "./usage-result-cache.js";
+import * as usageSessionSelection from "./usage-session-selection.js";
 import { invokeUsage, usageMessage, usageReply } from "./usage.test-support.js";
 
 let sessionRows: ReturnType<typeof createResidentSessionRowReader>;
@@ -90,12 +91,40 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           };
           // Activity across several IST days, including just before and after midnight.
           const base = now - (index % 5) * 86_400_000 - (index % 3) * 3_600_000 - 60_000;
+          if (index % 4 === 0) {
+            // A rotated family: the earlier session keeps its own window and usage.
+            const earlier = { ...scope, sessionId: `${sessionId}-earlier` };
+            await upsertSessionEntryCore(earlier, {
+              sessionId: earlier.sessionId,
+              updatedAt: base - 86_400_000,
+              label: `${agentId} ${index}`,
+              ...creators[index % creators.length],
+            });
+            await persistSessionTranscriptTurn(earlier, {
+              cwd: state.workspaceDir,
+              updateMode: "none",
+              messages: [
+                {
+                  message: usageMessage(31 + index, base - 86_400_000, 0.002, 3),
+                  now: base - 86_400_000,
+                },
+              ],
+            });
+          }
           await upsertSessionEntryCore(scope, {
             sessionId,
             updatedAt: base,
             label: `${agentId} ${index}`,
             ...creators[index % creators.length],
           });
+          if (agentId === "main" && index === 4) {
+            // Another key directly owns the family's earlier session; off the page it still wins.
+            const retained = `agent:main:dashboard:retained-${index}`;
+            await upsertSessionEntryCore(
+              { agentId, sessionKey: retained, storePath: scope.storePath },
+              { sessionId: `${sessionId}-earlier`, updatedAt: base - 86_400_000, label: retained },
+            );
+          }
           const [provider, model] = models[index % models.length]!;
           await persistSessionTranscriptTurn(scope, {
             cwd: state.workspaceDir,
@@ -148,6 +177,24 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           }
         }
       }
+      // Recent small sessions sort the retained owner of main-4's history off the 50-row page;
+      // the selection of main-4 below still reads main-4's row.
+      for (let index = 0; index < 40; index += 1) {
+        const sessionId = `small-${index}`;
+        const scope = {
+          agentId: "main",
+          sessionKey: `agent:main:dashboard:${sessionId}`,
+          sessionId,
+          storePath: path.join(state.sessionsDir("main"), "sessions.json"),
+        };
+        const at = now - 3_600_000 - index * 60_000;
+        await upsertSessionEntryCore(scope, { sessionId, updatedAt: at, label: sessionId });
+        await persistSessionTranscriptTurn(scope, {
+          cwd: state.workspaceDir,
+          updateMode: "none",
+          messages: [{ message: usageMessage(60, at, 0.0001, 1), now: at }],
+        });
+      }
       for (const agentId of ["main", "opus"]) {
         for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId })) {
           await loadSessionCostSummary({
@@ -165,77 +212,69 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
         mode: "specific",
         timeZone: "Asia/Kolkata",
       };
-      const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");
-      const summed = await readUsage(request);
-      const operations = worker.mock.calls.map(([, operation]) => operation.kind);
-      const results = await Promise.all(worker.mock.results.map((result) => result.value));
-      worker.mockRestore();
-      expect(operations).toContain("overview-sql");
-      expect(results.filter((result) => result.kind === "overview-sql")).toEqual([
-        expect.objectContaining({ report: expect.any(Object) }),
-        expect.objectContaining({ report: expect.any(Object) }),
-      ]);
-      // Family grouping reads every session's rows; single-instance families equal instances.
-      const exact = await readUsage({ ...request, groupBy: "family" });
-      expect(summed.sessions).toHaveLength(28);
-      const rows = (result: SessionsUsageResult) =>
-        result.sessions.map(({ key, agentId, label, updatedAt, usage, creatorKey, channel }) => ({
-          key,
-          agentId,
-          label,
-          updatedAt,
-          usage,
-          creatorKey,
-          channel,
-        }));
-      expect(settled(rows(summed))).toEqual(settled(rows(exact)));
-      expect(settled(summed.totals)).toEqual(settled(exact.totals));
-      expect(settled(summed.aggregates)).toEqual(settled(exact.aggregates));
-      expect(settled(summed.overview)).toEqual(settled(exact.overview));
-      expect(settled(summed.creatorOptions)).toEqual(settled(exact.creatorOptions));
-      expect(summed.cacheStatus).toMatchObject({ status: "fresh", cachedFiles: 28 });
-      expect(summed.partial).toBeUndefined();
+      // The per-session path, read fresh as a request that cannot use the SQL path reads it.
+      const perSession = async (params: Record<string, unknown>) => {
+        const fallback = vi
+          .spyOn(usageSessionSelection, "hasIncognitoUsageSessions")
+          .mockReturnValue(true);
+        const uncached = vi
+          .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
+          .mockImplementation((snapshot) => snapshot.load());
+        try {
+          return await readUsage(params);
+        } finally {
+          fallback.mockRestore();
+          uncached.mockRestore();
+        }
+      };
+      const comparable = ({ updatedAt: _updatedAt, cacheStatus, ...result }: SessionsUsageResult) =>
+        settled({ ...result, cacheStatus: { ...cacheStatus, refreshedAt: undefined } });
+      for (const groupBy of ["family", "instance"]) {
+        for (const order of [
+          {},
+          { sort: "cost" },
+          { sort: "tokens", sortDirection: "asc", offset: 7 },
+          { sort: "messages", offset: 20 },
+          { sort: "errors", sortDirection: "asc" },
+          { sort: "recent", sortDirection: "asc", offset: 27 },
+          // A selection narrows the sums; a key outside the population leaves usage incomplete.
+          {
+            selectedSessions: [
+              "agent:opus:dashboard:summed-opus-9",
+              "agent:main:dashboard:summed-main-4",
+            ],
+          },
+          {
+            sort: "tokens",
+            offset: 5,
+            selectedSessions: [
+              "agent:main:dashboard:summed-main-13",
+              "agent:main:dashboard:missing",
+            ],
+          },
+          // The retained owner of main-4's history sorts off the page; main-4 is selected.
+          { sort: "tokens", selectedSessions: ["agent:main:dashboard:summed-main-4"] },
+        ]) {
+          const params = { ...request, groupBy, ...order };
+          const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");
+          const summed = await readUsage(params);
+          const results = await Promise.all(worker.mock.results.map((result) => result.value));
+          worker.mockRestore();
+          const label = JSON.stringify({ groupBy, ...order });
+          // Families fold their history; instance rows refuse unowned history.
+          expect(
+            results.filter((result) => result.kind === "overview-sql" && "report" in result),
+            label,
+          ).toHaveLength(groupBy === "family" ? 2 : 0);
+          expect(comparable(summed), label).toEqual(comparable(await perSession(params)));
+        }
+      }
       // Exec without code counts; Code Mode wrappers (exec with code, wait with runId) do not.
-      expect(summed.aggregates.tools.tools).toEqual([
+      const families = await readUsage({ ...request, groupBy: "family" });
+      expect(families.aggregates.tools.tools).toEqual([
         { name: "exec", count: 4 },
         { name: "read", count: 4 },
       ]);
-      // Table order and page boundaries come from the statement; ties break by label after.
-      for (const order of [
-        { sort: "tokens" },
-        { sort: "cost", sortDirection: "asc", offset: 7 },
-        { sort: "messages", offset: 20 },
-        { sort: "errors", sortDirection: "asc" },
-        { sort: "recent", sortDirection: "asc", offset: 27 },
-        // A selection narrows the sums; a key outside the population leaves usage incomplete.
-        {
-          selectedSessions: [
-            "agent:opus:dashboard:summed-opus-9",
-            "agent:main:dashboard:summed-main-2",
-          ],
-        },
-        {
-          sort: "tokens",
-          offset: 5,
-          selectedSessions: ["agent:main:dashboard:summed-main-13", "agent:main:dashboard:missing"],
-        },
-      ]) {
-        const sorted = await readUsage({ ...request, ...order });
-        const sortedExact = await readUsage({ ...request, ...order, groupBy: "family" });
-        expect(settled(rows(sorted)), JSON.stringify(order)).toEqual(settled(rows(sortedExact)));
-        expect(settled(sorted.totals), JSON.stringify(order)).toEqual(settled(sortedExact.totals));
-        expect(settled(sorted.aggregates), JSON.stringify(order)).toEqual(
-          settled(sortedExact.aggregates),
-        );
-        // Family rows add family fields to the selected rows; compare the instance fields.
-        const overview = (result: SessionsUsageResult) => ({
-          ...result.overview,
-          selectedRows: rows({ ...result, sessions: result.overview?.selectedRows ?? [] }),
-        });
-        expect(settled(overview(sorted)), JSON.stringify(order)).toEqual(
-          settled(overview(sortedExact)),
-        );
-      }
       // Rows a build with older counting rules wrote: the reader refreshes them, never sums them.
       for (const agentId of ["main", "opus"]) {
         openOpenClawAgentDatabase({ agentId }).db.exec(`
@@ -247,8 +286,10 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
       const uncached = vi
         .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
         .mockImplementation((snapshot) => snapshot.load());
-      const older = await readUsage(request).finally(() => uncached.mockRestore());
-      expect(older.aggregates.tools.tools).toEqual(summed.aggregates.tools.tools);
+      const older = await readUsage({ ...request, groupBy: "family" }).finally(() =>
+        uncached.mockRestore(),
+      );
+      expect(older.aggregates.tools.tools).toEqual(families.aggregates.tools.tools);
     } finally {
       await sessionRows.dispose();
     }
