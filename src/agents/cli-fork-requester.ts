@@ -12,7 +12,7 @@ export type CliForkImageSource = { entryId: string; slot: number; url: string };
 
 type CliForkOpening = {
   opening?: OpeningCliFork;
-  freshImages?: readonly CliForkImageSource[];
+  sentImages?: readonly CliForkImageSource[];
 };
 
 export const openingCliForks = resolveGlobalSingleton(
@@ -48,7 +48,7 @@ export function rememberCliForkRequester(
   if (
     target.readSource &&
     requester?.run &&
-    (child.cliSessionBindings?.[CLAUDE_CLI]?.forkNextResume || opening?.freshImages)
+    (child.cliSessionBindings?.[CLAUDE_CLI]?.forkNextResume || opening?.sentImages)
   ) {
     // Replay uses the selected database. Its configured sessions.json address can also move.
     const key = forkKey(
