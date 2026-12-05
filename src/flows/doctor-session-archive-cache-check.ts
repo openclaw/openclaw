@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { root } from "@openclaw/fs-safe";
+import { normalizeProfileName } from "../cli/profile-utils.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import { resolveExistingPreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
@@ -9,12 +11,35 @@ const CHECK_ID = "core/doctor/session-archive-read-cache";
 const CACHE_FILE =
   /^[a-f0-9]{32}-\d+-\d+\.jsonl(?:\.\d+\.[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.tmp)?$/;
 
-function inspectCache() {
+function resolveCanonicalPath(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function isPathInsideDir(targetPath: string, parentDir: string): boolean {
+  const rel = path.relative(resolveCanonicalPath(parentDir), resolveCanonicalPath(targetPath));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function isScopedStateRun(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(env.OPENCLAW_STATE_DIR?.trim() || normalizeProfileName(env.OPENCLAW_PROFILE));
+}
+
+function inspectCache(env: NodeJS.ProcessEnv = process.env) {
   const tmp = resolveExistingPreferredOpenClawTmpDir();
   if (!tmp) {
     return undefined;
   }
   const directory = path.join(tmp, "session-archive-read-cache");
+  // Scoped runs (OPENCLAW_STATE_DIR or named OPENCLAW_PROFILE) must not inspect or delete
+  // files under the shared host temp root that may belong to another installation.
+  if (isScopedStateRun(env) && !isPathInsideDir(directory, resolveStateDir(env))) {
+    return undefined;
+  }
   const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
   if (!stat) {
     return { directory, stat, bytes: 0, files: [], remaining: 0 };
@@ -48,9 +73,9 @@ export const sessionArchiveCacheCheck: HealthCheck = {
   kind: "core",
   source: "doctor",
   description: "Plaintext read-cache files from older versions have been removed.",
-  async detect() {
+  async detect(ctx) {
     try {
-      const cache = inspectCache();
+      const cache = inspectCache(ctx.env);
       return cache?.stat
         ? [
             {
@@ -74,7 +99,7 @@ export const sessionArchiveCacheCheck: HealthCheck = {
       return { changes };
     }
     try {
-      const cache = inspectCache();
+      const cache = inspectCache(ctx.env);
       if (!cache?.stat) {
         return { changes };
       }

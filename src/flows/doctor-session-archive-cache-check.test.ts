@@ -13,7 +13,12 @@ vi.mock("../infra/tmp-openclaw-dir.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/tmp-openclaw-dir.js")>()),
   resolveExistingPreferredOpenClawTmpDir: vi.fn(),
 }));
-const ctx = { mode: "fix" as const, cfg: {}, runtime: { log() {}, error() {}, exit() {} } };
+const ctx = {
+  mode: "fix" as const,
+  cfg: {},
+  env: {} as NodeJS.ProcessEnv,
+  runtime: { log() {}, error() {}, exit() {} },
+};
 const name = "0123456789abcdef0123456789abcdef-10-1700000000000.jsonl";
 let root: string;
 let cache: string;
@@ -91,3 +96,50 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     }
   },
 );
+
+it("preserves shared host cache when OPENCLAW_STATE_DIR scopes doctor to an isolated state", async () => {
+  const isolatedState = await fs.mkdtemp(path.join(tmpdir(), "isolated-state-"));
+  try {
+    const scopedCtx = { ...ctx, env: { OPENCLAW_STATE_DIR: isolatedState } };
+    expect(await check.detect({ ...scopedCtx, mode: "lint" })).toEqual([]);
+    expect(await check.repair!(scopedCtx, [])).toEqual({ changes: [] });
+    expect(await fs.readFile(path.join(cache, name), "utf8")).toBe("plaintext");
+  } finally {
+    await fs.rm(isolatedState, { recursive: true, force: true });
+  }
+});
+
+it("preserves shared host cache for named profiles but cleans default profile", async () => {
+  const namedProfileCtx = { ...ctx, env: { OPENCLAW_PROFILE: "staging" } };
+  expect(await check.detect({ ...namedProfileCtx, mode: "lint" })).toEqual([]);
+  expect(await check.repair!(namedProfileCtx, [])).toEqual({ changes: [] });
+  expect(await fs.readFile(path.join(cache, name), "utf8")).toBe("plaintext");
+
+  const defaultProfileCtx = { ...ctx, env: { OPENCLAW_PROFILE: "default" } };
+  expect(await check.detect({ ...defaultProfileCtx, mode: "lint" })).toMatchObject([
+    { message: expect.stringContaining("9 bytes") },
+  ]);
+  await check.repair!(defaultProfileCtx, []);
+  await expect(fs.stat(cache)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("cleans state-owned fallback cache inside OPENCLAW_STATE_DIR", async () => {
+  const isolatedState = await fs.mkdtemp(path.join(tmpdir(), "isolated-state-fallback-"));
+  try {
+    const stateTmp = path.join(isolatedState, "tmp");
+    const stateCache = path.join(stateTmp, "session-archive-read-cache");
+    await fs.mkdir(stateCache, { recursive: true });
+    await fs.writeFile(path.join(stateCache, name), "state-owned");
+    vi.mocked(resolveExistingPreferredOpenClawTmpDir).mockReturnValue(stateTmp);
+
+    const scopedCtx = { ...ctx, env: { OPENCLAW_STATE_DIR: isolatedState } };
+    expect(await check.detect({ ...scopedCtx, mode: "lint" })).toMatchObject([
+      { message: expect.stringContaining("11 bytes") },
+    ]);
+    await check.repair!(scopedCtx, []);
+    await expect(fs.stat(stateCache)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(path.join(cache, name), "utf8")).toBe("plaintext");
+  } finally {
+    await fs.rm(isolatedState, { recursive: true, force: true });
+  }
+});
