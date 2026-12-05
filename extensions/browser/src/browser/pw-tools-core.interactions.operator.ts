@@ -131,19 +131,23 @@ export async function sendOperatorInputViaPlaywright(
     page.on("framenavigated", onFrameNavigated);
     page.on("request", onRequest);
     try {
-      await runGuardedPageInteraction(page, execution, async () => {
-        for (const input of inputs) {
-          if (navigated || subframeDenied || execution.signal?.aborted) {
-            return;
+      await runGuardedPageInteraction(
+        page,
+        { ...execution, rejectSubframeDenial: true },
+        async () => {
+          for (const input of inputs) {
+            if (navigated || subframeDenied || execution.signal?.aborted) {
+              return;
+            }
+            const opened = await dispatchOperatorInput(page, input, execution.signal);
+            sent += 1;
+            if (opened) {
+              openedSelect = { page, menu: opened };
+              return;
+            }
           }
-          const opened = await dispatchOperatorInput(page, input, execution.signal);
-          sent += 1;
-          if (opened) {
-            openedSelect = { page, menu: opened };
-            return;
-          }
-        }
-      });
+        },
+      );
     } finally {
       page.off("framenavigated", onFrameNavigated);
       page.off("request", onRequest);

@@ -132,6 +132,8 @@ export async function withPageNavigationRequestGuard<T>(
   opts: {
     action: (baselineUrl: string) => Promise<T>;
     onPolicyCheckStarted?: (check: Promise<void>) => void;
+    /** Cancel a policy-denied subframe document and let the action succeed. */
+    tolerateSubframeDenial?: boolean;
     onPolicyDenied?: (
       event:
         | { state: "detected"; error: unknown }
@@ -253,14 +255,27 @@ export async function withPageNavigationRequestGuard<T>(
         ...navigationPolicy,
         ...(opts.signal ? { signal: opts.signal } : {}),
       });
-      try {
-        opts.onPolicyCheckStarted?.(policyCheck);
-      } catch {
-        // Observation cannot change the policy decision owned by this guard.
+      const tolerated = Boolean(opts.tolerateSubframeDenial) && !request.isTopLevel();
+      const notifyPolicyCheckStarted = () => {
+        try {
+          opts.onPolicyCheckStarted?.(policyCheck);
+        } catch {
+          // Observation cannot change the policy decision owned by this guard.
+        }
+      };
+      if (!tolerated) {
+        notifyPolicyCheckStarted();
       }
       try {
         await policyCheck;
       } catch (err) {
+        if (tolerated && !opts.signal?.aborted) {
+          await route.preserve().catch(() => route.abort().catch(() => {}));
+          return;
+        }
+        if (tolerated) {
+          notifyPolicyCheckStarted();
+        }
         recordGuardError(err);
         notifyPolicyDeniedDetected();
         await stopGuardedRoute(route, true, err);

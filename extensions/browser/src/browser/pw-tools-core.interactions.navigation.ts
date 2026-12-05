@@ -40,7 +40,11 @@ export type InteractionTargetOptions = {
 };
 
 export type NavigationTargetOptions = InteractionTargetOptions & BrowserNavigationPolicyOptions;
-export type GuardedInteractionOptions = NavigationTargetOptions & { signal?: AbortSignal };
+export type GuardedInteractionOptions = NavigationTargetOptions & {
+  signal?: AbortSignal;
+  /** Fail the interaction when a subframe document is denied, as operator input does. */
+  rejectSubframeDenial?: boolean;
+};
 export type ElementInteractionOptions = GuardedInteractionOptions & {
   ref?: string;
   selector?: string;
@@ -151,6 +155,7 @@ export async function runGuardedPageInteraction<T>(
       ...interactionNavigationPolicy(opts),
       targetId: opts.targetId,
       assertCurrent: opts.assertCurrent,
+      rejectSubframeDenial: opts.rejectSubframeDenial,
     },
     opts.signal,
     opts.signal,
@@ -187,6 +192,7 @@ export async function runCancellablePageInteraction<T>(
         ...interactionNavigationPolicy(opts),
         targetId: opts.targetId,
         assertCurrent: opts.assertCurrent,
+        rejectSubframeDenial: opts.rejectSubframeDenial,
       },
       interruption.signal,
       opts.signal,
@@ -448,6 +454,7 @@ async function awaitNavigationGuardedInteraction<T>(
     page: Page;
     targetId?: string;
     assertCurrent?: InteractionTargetOptions["assertCurrent"];
+    rejectSubframeDenial?: boolean;
   } & BrowserNavigationPolicyOptions,
   interruptionSignal?: AbortSignal,
   signal?: AbortSignal,
@@ -470,6 +477,7 @@ async function awaitNavigationGuardedInteraction<T>(
     page: opts.page,
     ...navigationPolicy,
     ...(policySignal ? { signal: policySignal } : {}),
+    tolerateSubframeDenial: !opts.rejectSubframeDenial,
     onPolicyCheckStarted: (check) => {
       const tracked = check.then<PolicyCheckOutcome, PolicyCheckOutcome>(
         () => ({ state: "allowed" }),
