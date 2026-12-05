@@ -160,10 +160,10 @@ async function recoverStartup(
       await navigateToControlUiSession(page, selectedKey);
       await expect
         .poll(() => blockedAlert.locator(".app-toast__message").textContent())
-        .toBe("Recovery needs a reload.");
+        .toBe("Page not reloaded.");
       await expect
         .poll(() => blockedAlert.locator(".app-toast__description").textContent())
-        .toBe("Unsaved starts will be lost.");
+        .toBe("Reloading would discard an unsaved session start.");
       expect(await button(blockedAlert, "Retry").count()).toBe(0);
       expect(await blockedAlert.locator("details").count()).toBe(0);
     }
@@ -227,7 +227,7 @@ async function recoverStartup(
     const probesBeforeManualReload = documentProbes;
     await reload.click();
     // Two-sentence copy renders as a title plus description; read both.
-    const warning = "Recovery needs a reload. Unsaved starts will be lost.";
+    const warning = "Page not reloaded. Reloading would discard an unsaved session start.";
     const toast = page.locator(".app-toast-lane .app-toast__body");
     await expect.poll(() => toast.textContent()).toContain(warning);
 

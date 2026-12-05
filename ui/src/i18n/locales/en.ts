@@ -668,7 +668,7 @@ const startupEnglish = {
   agentScope: agentEn.agentScope,
   newSession: {
     title: "New session",
-    placementReloadBlocked: "Recovery needs a reload. Unsaved starts will be lost.",
+    placementReloadBlocked: "Page not reloaded. Reloading would discard an unsaved session start.",
     discardUnsavedAndReload: "Discard unsaved starts and reload",
   },
   dashboardsPage: {},
