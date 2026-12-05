@@ -256,7 +256,14 @@ export function bindPostgresSearch(
               headline AS MATERIALIZED (SELECT normalized, q, ts_headline(${sql.lit(config)}::regconfig,
                 normalized, q, ${options}) AS marked FROM input),
               passage AS (SELECT *, replace(marked, '@', '') AS fragment FROM headline),
-              located AS MATERIALIZED (SELECT *, strpos(normalized, fragment) AS pos FROM passage),
+              located AS MATERIALIZED (
+                -- Only trust a literal passage between separators or source edges: the same text
+                -- inside a longer word is not the native token occurrence. Otherwise use its marks.
+                SELECT passage.*, CASE WHEN (substr(normalized, candidate.pos - 1, 1) ||
+                  substr(normalized, candidate.pos + length(fragment), 1)) COLLATE "C" !~ '[^[:space:]]'
+                  THEN candidate.pos ELSE 0 END AS pos FROM passage
+                CROSS JOIN LATERAL (SELECT strpos(normalized, fragment) AS pos OFFSET 0) AS candidate
+              ),
               focus AS MATERIALIZED (SELECT *, CASE WHEN pos = 0 OR length(fragment) > ${chars}
                 THEN ts_headline(${sql.lit(config)}::regconfig, CASE WHEN pos = 0 THEN normalized ELSE fragment END,
                   q, ${coverOptions}) END AS cover FROM located),

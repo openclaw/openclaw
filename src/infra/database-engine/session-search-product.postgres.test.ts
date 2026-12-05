@@ -369,12 +369,21 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     ]);
   });
 
-  it("keeps the exact word after an oversized token instead of a longer decoy", async () => {
-    const exact = `${"routine ".repeat(60)}Build metadata ${"a9".repeat(1024)} degraded`;
-    await append("exact", "exact-hit", [`${exact}ness`, "ordinary ".repeat(100), exact].join("\n"));
-    const { hits } = await search("degraded", { sessionId: "exact", includeMatchLines: true });
-    expect(hits).toMatchObject([{ snippet: expect.stringMatching(/ degraded$/), matchLines: [2] }]);
-  });
+  it.each([false, true])(
+    "keeps the exact word on its source line (identifier on decoy line: %s)",
+    async (decoyHasId) => {
+      const prefix = `${"routine ".repeat(60)}Build metadata `;
+      const id = "a9".repeat(1024);
+      const decoy = `${prefix}${decoyHasId ? id : ""} degradedness`;
+      const exact = `${prefix}${id} degraded`;
+      await append("exact", "exact-hit", [decoy, "ordinary ".repeat(100), exact].join("\n"));
+      const { hits } = await search("degraded", { sessionId: "exact", includeMatchLines: true });
+      expect(hits).toMatchObject([
+        { snippet: expect.stringMatching(/ degraded$/), matchLines: [2] },
+      ]);
+      expect(exact).toContain(hits[0]!.snippet);
+    },
+  );
 
   it("locates complete native clauses across the source lines of a selected hit", async () => {
     const target = scope("inspection");
