@@ -218,7 +218,7 @@ describe("fetchBrowserScreenshotDataUrl", () => {
         authToken: null,
         path: "/tmp/missing.png",
       }),
-    ).rejects.toThrow("Couldn’t load the screenshot (404). Try again.");
+    ).rejects.toThrow("The screenshot request failed (HTTP 404).");
     expect(cancel).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -253,12 +253,15 @@ describe("fetchBrowserScreenshotDataUrl", () => {
     expect(url).toBe("/openclaw/__openclaw__/assistant-media?source=%2Ftmp%2Fbrowser+shot.png");
     expect(init?.signal?.aborted).toBe(false);
 
-    const outcome = expect(request).rejects.toMatchObject({ name: "TimeoutError" });
+    const outcome = request.catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(29_999);
     expect(init?.signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
 
-    await outcome;
+    expect(await outcome).toMatchObject({
+      name: "TimeoutError",
+      message: "The screenshot took too long to load.",
+    });
     expect(init?.signal?.aborted).toBe(true);
   });
 

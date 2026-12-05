@@ -58,8 +58,8 @@ const enBrowser = {
       downloadEmpty: "The browser didn’t return the information needed to save the file.",
       screenshotPathMissing:
         "Couldn’t capture the page. No screenshot path was returned. Try again.",
-      screenshotFetchTimedOut: "Couldn’t load the screenshot in time. Try again.",
-      screenshotFetchFailed: "Couldn’t load the screenshot ({status}). Try again.",
+      screenshotFetchTimedOut: "The screenshot took too long to load.",
+      screenshotFetchFailed: "The screenshot request failed (HTTP {status}).",
       screenshotReadFailed: "Couldn’t read the screenshot. Try again.",
       screenshotDecodeFailed: "Your browser couldn’t display the screenshot it received.",
       canvasUnavailable: "Couldn’t annotate the page. Canvas 2D is unavailable. Try again.",
