@@ -195,6 +195,20 @@ describe("custom theme import helpers", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "https://tweakcn.com/themes/invalid%20theme",
+    "https://tweakcn.com/r/themes/invalid%20theme",
+    "https://tweakcn.com/editor/theme?theme=invalid%20theme",
+    "https://tweakcn.com/editor/theme?themeId=invalid%20theme",
+    "https://tweakcn.com/editor/theme?id=invalid%20theme",
+  ])("explains a malformed tweakcn theme ID before fetching %s", async (input) => {
+    await expect(importCustomThemeFromUrl(input)).rejects.toHaveProperty(
+      "message",
+      "OpenClaw can’t read the theme ID in this link. Copy the theme’s Share link from tweakcn.",
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it.each(["before headers", "while the body is still streaming"])(
     "times out ten seconds after starting the download %s",
     async (phase) => {
