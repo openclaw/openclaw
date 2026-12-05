@@ -507,6 +507,7 @@ it.each([
           agentId: "main",
           workspaceDir: params.workspaceDir!,
           cwd: params.cwd ?? params.workspaceDir!,
+          agentDir: params.agentDir ?? "/agent",
         });
         const { fingerprint } = await policy.bindQuestions(
           { provider: "anthropic", model: params.model! },

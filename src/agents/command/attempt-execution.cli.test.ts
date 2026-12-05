@@ -51,6 +51,7 @@ import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { buildCliRunResult } from "../cli-runner/cli-run-settlement.js";
 import { buildCliMcpGrantContext } from "../cli-runner/mcp-grant-context.js";
 import { prepareCliRunTerminalReply } from "../cli-runner/terminal-reply.js";
+import { captureCliRunToolAuthority } from "../cli-runner/tool-authority.js";
 import type { RunCliAgentParams } from "../cli-runner/types.js";
 import { createCronCreatorAuthorityCapability } from "../cron-creator-authority-context.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "../embedded-agent-runner/result-fallback-classifier.js";
@@ -1412,6 +1413,7 @@ describe("CLI attempt execution", () => {
     profiles: () => Parameters<typeof saveTestAuthProfiles>[1];
     order?: NonNullable<OpenClawConfig["auth"]>["order"];
     expectedProfile?: string;
+    expectedSource?: "auto" | "user";
     error?: RegExp;
   }>([
     {
@@ -1425,6 +1427,7 @@ describe("CLI attempt execution", () => {
       }),
       order: { "google-gemini-cli": ["google-gemini-cli:user@example.test"] },
       expectedProfile: "google-gemini-cli:user@example.test",
+      expectedSource: "auto",
     },
     {
       name: "forwards pinned canonical Google API-key profiles to Google models routed through Gemini CLI",
@@ -1433,6 +1436,7 @@ describe("CLI attempt execution", () => {
         "google:api-key": createApiKeyCredential("google", "gemini-api-key"),
       }),
       expectedProfile: "google:api-key",
+      expectedSource: "user",
     },
     {
       name: "rejects incompatible pinned profiles before selecting another CLI identity",
@@ -1457,8 +1461,9 @@ describe("CLI attempt execution", () => {
       }),
       order: { google: ["google:api-key"] },
       expectedProfile: "google:api-key",
+      expectedSource: "auto",
     },
-  ])("$name", async ({ entry, profiles, order, expectedProfile, error }) => {
+  ])("$name", async ({ entry, profiles, order, expectedProfile, expectedSource, error }) => {
     const sessionKey = "agent:main:direct:gemini-cli-auth";
     const sessionEntry = makeSessionEntry("openclaw-session-gemini", entry);
     const sessionStore = error
@@ -1490,7 +1495,23 @@ describe("CLI attempt execution", () => {
       expect(firstRunCliAgentArg()).toMatchObject({
         provider: "google-gemini-cli",
         authProfileId: expectedProfile,
+        authProfileIdSource: expectedSource,
       });
+      const arg = firstRunCliAgentArg() as RunCliAgentParams;
+      expect(arg).not.toHaveProperty("agentDir");
+      const route = { provider: arg.provider, model: arg.model ?? "default" };
+      const fingerprint = async (params: RunCliAgentParams) => {
+        using authority = captureCliRunToolAuthority(params, {
+          agentId: "main",
+          workspaceDir: params.workspaceDir,
+          cwd: params.cwd ?? params.workspaceDir,
+          agentDir,
+        });
+        return (await authority.bindQuestions(route, () => undefined)).fingerprint;
+      };
+      expect(await fingerprint(arg)).toBe(
+        await fingerprint({ ...arg, authProfileIdSource: undefined }),
+      );
     }
   });
 

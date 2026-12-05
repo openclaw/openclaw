@@ -83,6 +83,7 @@ export type RunCliAgentParams = Pick<
   runtimePolicySessionKey?: string;
   sessionEntry?: SessionEntry;
   sessionFile: string;
+  authProfileIdSource?: "auto" | "user";
   /** Start a fresh CLI process so per-turn MCP authority is reloaded from this run. */
   disableCliLiveSession?: boolean;
   /**

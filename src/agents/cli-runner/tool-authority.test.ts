@@ -6,6 +6,10 @@ import type { ReplyToolAuthorityInput } from "../../auto-reply/reply/reply-tool-
 import { prepareSteeringDelivery } from "../../auto-reply/reply/steering-delivery-preparation.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  captureReplyExecutionSelection,
+  isSameReplyExecutionSelection,
+} from "../../sessions/session-controller.execution-selection.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { captureReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import * as joinObservation from "../../sessions/session-controller.message-join-observation.js";
@@ -90,18 +94,24 @@ describe("CLI question creator binding", () => {
       },
       authProfileId: "selected-profile",
     };
-    const workspace = { agentId: "main", workspaceDir: "/workspace", cwd: "/workspace/subdir" };
-    // These are the only reply-owner reads absent from RunCliAgentParams.
+    const workspace = {
+      agentId: "main",
+      workspaceDir: "/workspace",
+      cwd: "/workspace/subdir",
+      agentDir: "/agent",
+    };
     const absentKeys = [
       "authProfileIdSource",
-      "elevatedLevel",
-      "memberRoleIds",
-      "runtimePluginToolGrant",
-      "traceAuthorized",
-    ] as const satisfies readonly Exclude<
-      keyof ReplyToolAuthorityInput["run"],
-      keyof RunCliAgentParams
-    >[];
+      ...([
+        "elevatedLevel",
+        "memberRoleIds",
+        "runtimePluginToolGrant",
+        "traceAuthorized",
+      ] as const satisfies readonly Exclude<
+        keyof ReplyToolAuthorityInput["run"],
+        keyof RunCliAgentParams
+      >[]),
+    ];
     const prepare = replyAuthority.prepareReplyToolAuthority;
     const capture = joinObservation.captureReplyMessageJoinObservation;
     const observationSpy = vi
@@ -111,13 +121,19 @@ describe("CLI question creator binding", () => {
         const projectedReads: AuthorityRead[] = [];
         const legacy = capture({
           ...input,
-          run: observeReads({ ...params, ...workspace }, legacyReads),
+          run: observeReads(
+            {
+              ...params,
+              ...workspace,
+              cwd: params.cwd,
+              authProfileIdSource: params.authProfileIdSource,
+            },
+            legacyReads,
+          ),
         });
         const projected = capture({ ...input, run: observeReads(input.run, projectedReads) });
         expect(projectedReads).toEqual(legacyReads);
-        expect([
-          ...new Set(projectedReads.filter((read) => !read.present).map((read) => read.key)),
-        ]).toEqual(["authProfileIdSource"]);
+        expect(projectedReads.filter((read) => !read.present)).toEqual([]);
         expect(projected).toEqual(legacy);
         return projected;
       });
@@ -192,7 +208,7 @@ describe("CLI question creator binding", () => {
         timeoutMs: 1_000,
         runId: "question-creator",
       },
-      { agentId: "main", workspaceDir: "/workspace", cwd: "/workspace" },
+      { agentId: "main", workspaceDir: "/workspace", cwd: "/workspace", agentDir: "/agent" },
     );
     const bound = await authority.bindQuestions(
       { provider: "fixture", model: "fixture" },
@@ -265,7 +281,12 @@ describe("CLI question creator binding", () => {
       resetTriggered: false,
       turnKind: "direct",
     });
-    const workspace = { agentId: "main", workspaceDir: "/workspace", cwd: "/workspace" };
+    const workspace = {
+      agentId: "main",
+      workspaceDir: "/workspace",
+      cwd: "/workspace",
+      agentDir: "/agent",
+    };
     const params: RunCliAgentParams = {
       ...commandContext,
       sessionId,
@@ -519,7 +540,12 @@ describe("CLI question creator binding", () => {
       spawnedBy: undefined,
     });
     expect(commandContext.messageThreadId).toBe(42);
-    const workspace = { agentId: "main", workspaceDir: "/workspace", cwd: "/workspace" };
+    const workspace = {
+      agentId: "main",
+      workspaceDir: "/workspace",
+      cwd: "/workspace",
+      agentDir: "/agent",
+    };
     const sessionEntry: SessionEntry = { sessionId, updatedAt: 1, chatType: "group" };
     const observedJoin = joinObservation.captureReplyMessageJoinObservation({
       run: { ...workspace, config, sessionFile: "/workspace/session.jsonl" },
@@ -627,5 +653,84 @@ describe("CLI question creator binding", () => {
         operation.complete();
       }
     });
+  });
+});
+
+describe("CLI steering join observation", () => {
+  const config: OpenClawConfig = {};
+  const workspace = {
+    agentId: "main",
+    workspaceDir: "/workspace",
+    cwd: "/workspace",
+    agentDir: "/agent",
+  };
+  const record = (sessionEntry: SessionEntry, source: "auto" | "user") => {
+    const observe = vi.spyOn(joinObservation, "captureReplyMessageJoinObservation");
+    using _ = captureCliRunToolAuthority(
+      {
+        sessionId: "agent:main:main",
+        sessionFile: "/workspace/session.jsonl",
+        workspaceDir: "/workspace",
+        agentDir: "/agent",
+        config,
+        sessionEntry,
+        authProfileId: "anthropic:manual",
+        authProfileIdSource: source,
+        provider: "claude-cli",
+        prompt: "helper result",
+        timeoutMs: 1_000,
+        runId: "helper-result",
+      },
+      workspace,
+    );
+    return observe.mock.results[0]?.value.executionSelection;
+  };
+  const incoming = (
+    sessionEntry: SessionEntry,
+    run: { authProfileId?: string; authProfileIdSource: "auto" | "user"; cwd?: string },
+  ) =>
+    captureReplyExecutionSelection({
+      run: {
+        config,
+        agentId: "main",
+        agentDir: "/agent",
+        sessionFile: "/workspace/session.jsonl",
+        workspaceDir: "/workspace",
+        cwd: undefined,
+        authProfileId: "anthropic:manual",
+        ...run,
+      },
+      sessionEntry,
+    });
+
+  it.each(["auto", "user"] as const)("matches the owner's message for a %s account", (source) => {
+    const entry = {
+      sessionId: "agent:main:main",
+      updatedAt: 1,
+      authProfileOverride: "anthropic:manual",
+      authProfileOverrideSource: source,
+    } satisfies SessionEntry;
+    const active = record(entry, source);
+    const same = incoming(entry, { authProfileIdSource: source });
+    expect(isSameReplyExecutionSelection(active, same)).toBe(true);
+  });
+
+  it("still refuses a real change", () => {
+    const entry = { sessionId: "agent:main:main", updatedAt: 1 } satisfies SessionEntry;
+    const active = record(entry, "user");
+    const pin = incoming(entry, { authProfileId: "anthropic:other", authProfileIdSource: "user" });
+    expect(isSameReplyExecutionSelection(active, pin)).toBe(false);
+    const cwd = incoming(entry, { authProfileIdSource: "user", cwd: "/elsewhere" });
+    expect(isSameReplyExecutionSelection(active, cwd)).toBe(false);
+    const model = incoming(
+      {
+        ...entry,
+        providerOverride: "anthropic",
+        modelOverride: "opus",
+        modelOverrideSource: "user",
+      },
+      { authProfileIdSource: "user" },
+    );
+    expect(isSameReplyExecutionSelection(active, model)).toBe(false);
   });
 });

@@ -536,6 +536,10 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                 )
               : {}),
             authProfileId: cliAuthProfileId,
+            authProfileIdSource:
+              cliAuthProfileId === harnessAuthSelection.authProfileId
+                ? harnessAuthSelection.authProfileIdSource
+                : "auto",
             // Image discovery must use the original turn, before retry/history decoration.
             imagePrompt: params.body,
             // Fallback prompts repeat the current task, so prompt-local images must
