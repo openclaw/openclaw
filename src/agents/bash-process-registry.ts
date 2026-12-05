@@ -611,7 +611,7 @@ export function acknowledgeNotifyOnExitFrom(
 }
 
 /** Acknowledges one completion event without touching unrelated queue entries. */
-export function acknowledgeNotifyOnExit(record: {
+function acknowledgeNotifyOnExit(record: {
   notifyOnExitRemoval?: NotifyOnExitRemoval;
   terminalPollObserved?: boolean;
 }): void {

@@ -7,7 +7,7 @@ import { captureExecRequestCancellation } from "./bash-process-control.js";
 import { readBackgroundProcesses } from "./bash-process-observation.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
-  acknowledgeNotifyOnExit,
+  acknowledgeNotifyOnExitFrom,
   deleteSession,
   getActiveBackgroundExecSessionCount,
   getFinishedSession,
@@ -487,7 +487,7 @@ it.each([
   markBackgrounded(run.session);
   const scope = { scopeKeys: ["global"], agentId: "main" };
   if (path === "observed") {
-    acknowledgeNotifyOnExit(run.session);
+    acknowledgeNotifyOnExitFrom(run.session, { agentId: "main", sessionKey: "agent:main:main" });
   }
   exit.resolve(createRunExit());
   const outcome = await run.promise;
