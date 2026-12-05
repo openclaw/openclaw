@@ -382,7 +382,8 @@ describe("media-understanding runtime", () => {
     expect(mocks.cleanup).toHaveBeenCalledOnce();
   });
 
-  it("uses only the selected image model's endpoint and headers for an explicit description", async () => {
+  it("uses the matching image model's endpoint, headers, and auth profiles for an explicit description", async () => {
+    const profiles = { profile: "ollama:vision", preferredProfile: "ollama:backup" };
     const endpoint = { baseUrl: "http://selected.test", headers: { "X-Vision": "selected" } };
     await describeImageFileWithModel({
       ...IMAGE_MODEL_DEFAULTS,
@@ -393,7 +394,13 @@ describe("media-understanding runtime", () => {
             image: { baseUrl: "http://default.test", headers: { Authorization: "default" } },
             models: [
               { provider: "other", model: "selected", capabilities: ["image"] },
-              { provider: "ollama", model: "selected", capabilities: ["image"], ...endpoint },
+              {
+                provider: "ollama",
+                model: "selected",
+                capabilities: ["image"],
+                ...endpoint,
+                ...profiles,
+              },
             ],
           },
         },
@@ -402,7 +409,7 @@ describe("media-understanding runtime", () => {
       model: "selected",
     });
     expect(mocks.describeImageWithModel).toHaveBeenCalledWith(
-      expect.objectContaining({ requestEndpoint: endpoint }),
+      expect.objectContaining({ requestEndpoint: endpoint, ...profiles }),
     );
   });
 
