@@ -68,6 +68,7 @@ export async function persistUpdatedJob(params: {
     // Clear any notices left by an older Gateway before this job can receive new ones.
     await state.deps.discardDeferredSessionEvents?.(nextJob.id);
   }
+  const previousRevision = resolveCronJobConfigRevision(previousJob);
   await persistCronJobMutation({
     state,
     source: params.source,
@@ -83,7 +84,7 @@ export async function persistUpdatedJob(params: {
     streamAuthority: params.streamAuthority,
     agentId: params.agentId,
     preconditionJob: params.preconditionJob,
-    expectedJob: { id: previousJob.id, configRevision: resolveCronJobConfigRevision(previousJob) },
+    expectedJob: { id: previousJob.id, configRevision: previousRevision },
     jobMutation: params.jobMutation,
     jobMutationSnapshot: params.jobMutationSnapshot,
     suppressScheduledJobId: nextJob.id,
@@ -104,8 +105,11 @@ export async function persistUpdatedJob(params: {
           patch?.schedule?.kind === "every" &&
           patch.schedule.everyMs !== previousJob.schedule.everyMs &&
           patch.schedule.anchorMs === undefined &&
-          Object.keys(patch).length === 1 &&
-          previousJob.state.runningScheduleChangeId === undefined;
+          patch.state === undefined &&
+          previousJob.state.runningScheduleChangeId === undefined &&
+          // Editors resend unchanged fields. Compare stored definitions with the interval edit removed.
+          resolveCronJobConfigRevision({ ...nextJob, schedule: previousJob.schedule }) ===
+            previousRevision;
         noteActiveCronJobScheduleMutation(
           nextJob.id,
           intervalOnly
