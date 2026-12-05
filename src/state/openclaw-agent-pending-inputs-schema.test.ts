@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -27,6 +28,7 @@ import {
   closeOpenClawAgentDatabasesForTest,
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
+  resolveOpenClawAgentSqlitePath,
 } from "./openclaw-agent-db.js";
 import { migrateAgentPendingInputEndingsInTransaction } from "./openclaw-agent-pending-input-endings-schema.js";
 import {
@@ -34,6 +36,7 @@ import {
   ensureSessionInputCompletionsSchema,
   hasSessionPendingInputsSchema,
 } from "./openclaw-agent-pending-inputs-schema.js";
+import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import {
   assertOpenClawMigrationWitnessPreserved,
@@ -46,12 +49,21 @@ import {
   readRows,
 } from "./openclaw-state-db-fixtures.test-support.js";
 import { tableHasColumn, tableExists } from "./openclaw-state-db-schema-helpers.js";
+import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
+import { seedVersion } from "./schema-migration.test-support.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-input-schema-");
 const fixture = () => ({ agentId: "main", env: { OPENCLAW_STATE_DIR: sessionDirs.make() } });
 async function closeAgents() {
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
+}
+function createHistoricalDatabase(filename: string, version: 42 | 43) {
+  fs.mkdirSync(dirname(filename), { recursive: true });
+  const database = new DatabaseSync(filename);
+  database.exec(getOpenClawAgentMigrationSchema(version));
+  seedVersion(database, version);
+  return database;
 }
 async function previousDatabase(filename: string) {
   await closeAgents();
@@ -106,21 +118,13 @@ describe("pending input additive schema", () => {
 
   it("migrates version 42 user endings atomically on schema admission without rewriting messages", async () => {
     const options = fixture();
-    const scope = {
-      ...options,
-      sessionKey: "agent:main:test",
-      sessionId: "test",
-    };
-    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    const filename = openOpenClawAgentDatabase(options).path;
-    const database = await previousDatabase(filename);
+    const filename = resolveOpenClawAgentSqlitePath(options);
+    const database = createHistoricalDatabase(filename, 42);
     database.exec(`
-      ALTER TABLE session_members DROP COLUMN access;
-      ALTER TABLE session_pending_inputs DROP COLUMN end_cause;
-      ALTER TABLE session_pending_inputs DROP COLUMN origin_source_json;
-      ALTER TABLE session_nodes DROP COLUMN archive_undo_marker;
-      PRAGMA user_version = 42;
-      UPDATE schema_meta SET schema_version = 42 WHERE meta_key = 'primary';
+      INSERT INTO session_nodes (session_key, current_session_id, entry_json, entry_valid, updated_at)
+      VALUES ('agent:main:test', 'test', '{"sessionId":"test","updatedAt":1}', 1, 1);
+      INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
+      VALUES ('test', 'agent:main:test', 1, 1);
     `);
     const messages = [
       { role: "user", content: "stopped", __openclaw: { pendingInputCancelledByUser: true } },
@@ -200,16 +204,10 @@ describe("pending input additive schema", () => {
 
   it("admits a version 42 store without creating its absent optional pending-input table", async () => {
     const options = fixture();
-    const filename = openOpenClawAgentDatabase(options).path;
+    const filename = resolveOpenClawAgentSqlitePath(options);
     {
-      using old = await previousDatabase(filename);
-      old.exec(`
-        ALTER TABLE session_members DROP COLUMN access;
-        DROP TABLE session_pending_inputs;
-        ALTER TABLE session_nodes DROP COLUMN archive_undo_marker;
-        PRAGMA user_version = 42;
-        UPDATE schema_meta SET schema_version = 42 WHERE meta_key = 'primary';
-      `);
+      using old = createHistoricalDatabase(filename, 42);
+      old.exec("DROP TABLE session_pending_inputs");
     }
     await migratePreviousDatabase(options, filename);
     const admitted = openOpenClawAgentDatabase(options).db;
@@ -224,19 +222,17 @@ describe("pending input additive schema", () => {
 
   it("migrates a version 43 store without checking undeclared relations", async () => {
     const options = fixture();
-    const filename = openOpenClawAgentDatabase(options).path;
+    const filename = resolveOpenClawAgentSqlitePath(options);
     {
-      using old = await previousDatabase(filename);
+      using old = createHistoricalDatabase(filename, 43);
       old.exec(`
-        ALTER TABLE session_members DROP COLUMN access;
-        ALTER TABLE session_nodes DROP COLUMN archive_undo_marker;
-        PRAGMA user_version = 43;
-        UPDATE schema_meta SET schema_version = 43 WHERE meta_key = 'primary';
         PRAGMA foreign_keys = OFF;
         INSERT INTO board_tabs (session_key, tab_id, title, position, created_by, revision)
         VALUES ('agent:main:missing', 'tab', 'Orphan', 0, 'user', 0);
       `);
     }
+    // The maintenance lease uses a separate state DB; its initial integrity check is not an agent migration.
+    openOpenClawStateDatabase({ env: options.env });
     const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
     try {
       await migratePreviousDatabase(options, filename);

@@ -18,7 +18,6 @@ import {
   ensureOpenClawAgentDatabaseSchema,
   ensureOpenClawAgentSchema,
 } from "./openclaw-agent-db-schema.js";
-import { withoutAgentMemberAccess } from "./openclaw-agent-member-access-schema.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
 import {
   seedOpenClawAgentSchemaV22,
@@ -541,7 +540,11 @@ it("refuses the exact divergent preview v44 without changing its marker or paylo
     target: 45,
     scope: ["schema_meta", "session_nodes"],
     seed(db) {
-      const ddl = withoutAgentMemberAccess(getOpenClawAgentMigrationSchema(45));
+      // The divergent preview added the archive marker to v43, before member access landed.
+      const ddl = getOpenClawAgentMigrationSchema(43).replace(
+        "  last_activity_at INTEGER\n",
+        "  last_activity_at INTEGER,\n  archive_undo_marker TEXT\n",
+      );
       expect(sha256Hex(ddl)).toBe(
         "2a1ba60f141406d06be88e3ff45961501bade65c05b943d803c3eb935fe3e6e5",
       );
