@@ -2,8 +2,8 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveCodexWorkerAuthHelper } from "openclaw/plugin-sdk/node-host";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
-import { resolveCodexWorkerAuthHelper } from "../worker-auth-helper-api.js";
 
 const PREFIX = "codex.app-server.stdio.v1";
 

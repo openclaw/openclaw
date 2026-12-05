@@ -17,7 +17,7 @@ import {
 } from "../plugins/plugin-cache.js";
 import { setActiveDegradedPlugins } from "../plugins/runtime-degraded-state.js";
 import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
-import { restorePrivateStateStoreModes } from "../state/openclaw-state-db-permissions.js";
+import { restorePrivateStateStoreModes } from "../state/restore-private-state-store-modes.js";
 import {
   readAdmittedConfigSnapshot,
   createConfigPreflightSnapshotReader,

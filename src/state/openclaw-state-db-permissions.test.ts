@@ -7,7 +7,7 @@ import { resolveManagedGitHubProfileDir } from "../agents/github-tool-profile-pa
 import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-store.js";
 import { resolveClientCredentialStorePath } from "../infra/client-credential-paths.js";
 import { resolveUpdateCaptureRoot } from "../infra/update-capture-paths.js";
-import { restorePrivateStateStoreModes } from "./openclaw-state-db-permissions.js";
+import { restorePrivateStateStoreModes } from "./restore-private-state-store-modes.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const mode = (target: string) => fs.lstatSync(target).mode & 0o7777;
@@ -117,7 +117,7 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
         "./scripts/tsx.mjs",
         "--input-type=module",
         "-e",
-        'import { restorePrivateStateStoreModes } from "./src/state/openclaw-state-db-permissions.ts"; restorePrivateStateStoreModes({ OPENCLAW_STATE_DIR: process.argv[1] });',
+        'import { restorePrivateStateStoreModes } from "./src/state/restore-private-state-store-modes.ts"; restorePrivateStateStoreModes({ OPENCLAW_STATE_DIR: process.argv[1] });',
         env.OPENCLAW_STATE_DIR,
       ],
       { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" },

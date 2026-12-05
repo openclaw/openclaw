@@ -4,15 +4,15 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import type {
-  OpenClawPluginNodeHostCommandIo,
-  OpenClawPluginNodeWorkspaceLease,
+import {
+  resolveCodexWorkerAuthHelper,
+  type OpenClawPluginNodeHostCommandIo,
+  type OpenClawPluginNodeWorkspaceLease,
 } from "openclaw/plugin-sdk/node-host";
 import { createBoundedLineFramer } from "openclaw/plugin-sdk/process-runtime";
 import { sanitizeEnvVars } from "openclaw/plugin-sdk/sandbox";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveCodexWorkerAuthHelper } from "../worker-auth-helper-api.js";
 import {
   resolveManagedCodexAppServerStartOptions,
   resolveManagedCodexNativeCommand,

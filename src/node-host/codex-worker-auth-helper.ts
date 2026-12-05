@@ -1,5 +1,5 @@
 import path from "node:path";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parse as parseToml } from "smol-toml";
 
 /** Availability and execution consume the same enrolled command-auth contract. */

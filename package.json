@@ -2523,6 +2523,7 @@
     "qrcode": "1.5.4",
     "rastermill": "0.4.1",
     "semver": "7.8.5",
+    "smol-toml": "1.9.1",
     "tslog": "5.4.0",
     "typebox": "1.4.3",
     "undici": "8.12.4",
