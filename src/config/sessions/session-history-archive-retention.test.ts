@@ -403,6 +403,32 @@ it("bounds retention selection by age so unexpired rows are not fetched", async 
   expect(retainedIds()).toHaveLength(ROWS);
 });
 
+it("forwards the shortest rule's cutoff through the production retention owner", async () => {
+  // The owner must pass the cutoff to the adapter; zero deletions and retained
+  // rows alone hold even without it, so observe the boundary argument itself.
+  seed("unexpired", { created_at: 995 });
+  const seen: Array<number | undefined> = [];
+  interceptArchives((archives) => ({
+    readRetentionCandidates: async (offset, createdBefore) => {
+      seen.push(createdBefore);
+      return archives.readRetentionCandidates(offset, createdBefore);
+    },
+  }));
+  expect(
+    await prunePublishedSessionArchivesByRetention({
+      scope: options(),
+      nowMs: 1000,
+      rules: [
+        { reason: "deleted", olderThanMs: 10 },
+        { reason: "reset", olderThanMs: 500 },
+      ],
+    }),
+  ).toBe(0);
+  expect(seen.length).toBeGreaterThan(0);
+  // nowMs (1000) minus the shortest rule (10) is the exclusive created_at bound.
+  expect(new Set(seen)).toEqual(new Set([990]));
+});
+
 it("still selects rows older than the shortest rule", async () => {
   seed("newer-than-cutoff", { created_at: 995 });
   seed("old-deleted", { created_at: 100 });
