@@ -195,7 +195,7 @@ describe("downloadBrowserDocument", () => {
           "https://assets.example.test/report",
           new AbortController().signal,
         ),
-      ).rejects.toThrow("Couldn’t download this file. No file was returned. Try again.");
+      ).rejects.toThrow("The browser didn’t return the information needed to save the file.");
     },
   );
 });

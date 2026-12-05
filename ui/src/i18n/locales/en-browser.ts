@@ -55,7 +55,7 @@ const enBrowser = {
       requestFailed: "Couldn’t complete the browser action. Try again.\n{error}",
       downloadFailed:
         "Couldn’t download this file. Try again, or open it in your browser to save it.\n{error}",
-      downloadEmpty: "Couldn’t download this file. No file was returned. Try again.",
+      downloadEmpty: "The browser didn’t return the information needed to save the file.",
       screenshotPathMissing:
         "Couldn’t capture the page. No screenshot path was returned. Try again.",
       screenshotFetchTimedOut: "Couldn’t load the screenshot in time. Try again.",

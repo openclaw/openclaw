@@ -45,7 +45,7 @@ describe("Browser English loading", () => {
         "The current browser navigation rules block this address. Select another tab or enter an allowed address.",
       );
       expect(manager.t("browser.errors.downloadEmpty")).toBe(
-        "Couldn’t download this file. No file was returned. Try again.",
+        "The browser didn’t return the information needed to save the file.",
       );
       expect(
         manager.t("browser.annotatePrompt.introUntitled", { url: "https://example.com" }),
