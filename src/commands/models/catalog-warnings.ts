@@ -44,10 +44,22 @@ export async function readSelectedGatewayModelCatalog(
   return result;
 }
 
-export function getModelCatalogWarnings(result: ModelsListResult | undefined) {
+export function getModelCatalogWarnings(
+  result: ModelsListResult | undefined,
+  config: OpenClawConfig,
+) {
   return (
-    result?.providerOutcomes?.flatMap((outcome) =>
-      outcome.status === "ready"
+    result?.providerOutcomes?.flatMap((outcome) => {
+      const baseUrl =
+        outcome.status === "unavailable"
+          ? URL.parse(config.models?.providers?.[outcome.provider]?.baseUrl ?? "")
+          : null;
+      // Display only HTTP endpoints, without credentials, query strings, or fragments.
+      const serverUrl =
+        baseUrl && (baseUrl.protocol === "http:" || baseUrl.protocol === "https:")
+          ? sanitizeTerminalText(baseUrl.origin + baseUrl.pathname)
+          : undefined;
+      return outcome.status === "ready"
         ? (outcome.unlistedConfiguredModelIds ?? []).map((modelId) => ({
             ref: `${outcome.provider}/${modelId}`,
             status: outcome.status,
@@ -60,17 +72,18 @@ export function getModelCatalogWarnings(result: ModelsListResult | undefined) {
               ref: outcome.provider,
               status: outcome.status,
               message: `${
-                outcome.status === "auth-rejected"
-                  ? "Model discovery authentication was rejected"
-                  : "Model discovery is unavailable"
-              } for ${sanitizeTerminalText(outcome.provider)}${outcome.profileId ? ` (profile ${sanitizeTerminalText(outcome.profileId)})` : ""}.`,
-              fixHint:
-                outcome.status === "auth-rejected"
+                serverUrl
+                  ? `The ${sanitizeTerminalText(outcome.provider)} server at ${serverUrl} didn’t answer`
+                  : `${outcome.status === "auth-rejected" ? "Model discovery authentication was rejected" : "Model discovery is unavailable"} for ${sanitizeTerminalText(outcome.provider)}`
+              }${outcome.profileId ? ` (profile ${sanitizeTerminalText(outcome.profileId)})` : ""}.`,
+              fixHint: serverUrl
+                ? `Start the server or fix models.providers.${sanitizeTerminalText(outcome.provider)}.baseUrl, then run openclaw models list --refresh.`
+                : outcome.status === "auth-rejected"
                   ? "Open Models in the Control UI to check sign-in and catalog access, then run openclaw models list --refresh."
                   : "Run openclaw models list --refresh; if it still fails, check the provider in Models in the Control UI.",
             },
-          ],
-    ) ?? []
+          ];
+    }) ?? []
   );
 }
 

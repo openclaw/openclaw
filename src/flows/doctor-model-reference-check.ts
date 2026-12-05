@@ -100,7 +100,7 @@ export const modelReferenceCheck: HealthCheck = {
           "Configure agents.defaults.utilityModel with a model the catalog lists, or leave it unset to keep using the main model.",
       });
     }
-    for (const warning of getModelCatalogWarnings(catalog)) {
+    for (const warning of getModelCatalogWarnings(catalog, ctx.cfg)) {
       findings.push({
         checkId: "core/doctor/model-references",
         severity: warning.status === "unavailable" ? "info" : "warning",

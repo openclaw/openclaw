@@ -174,7 +174,7 @@ async function runModelsListCommand(
     }
   }
   signal?.throwIfAborted();
-  for (const warning of getModelCatalogWarnings(result)) {
+  for (const warning of getModelCatalogWarnings(result, cfg)) {
     runtime.error(`${warning.message} ${warning.fixHint}`);
   }
   if (result.refreshFailed) {
