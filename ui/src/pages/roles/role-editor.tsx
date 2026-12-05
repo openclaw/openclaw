@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -75,8 +75,7 @@ function toggle(list: readonly string[], id: string, on: boolean) {
 
 export function RoleEditor(props: {
   roles: RolesState;
-  name: string;
-  definition: RoleDefinition;
+  editor: NonNullable<ReturnType<RolesState["editorFor"]>>;
   onBack: () => void;
   onDuplicate: () => void;
   onAssign: () => void;
@@ -91,29 +90,32 @@ export function RoleEditor(props: {
   };
   // Untouched, the editor shows the Gateway's definition. The first edit copies it as the base
   // that Save checks the Gateway still holds.
-  const [draft, setDraft] = createSignal<RoleDefinition | null>(null, { ownedWrite: true });
-  const [base, setBase] = createSignal<RoleDefinition | null>(null, { ownedWrite: true });
-  const view = () => draft() ?? props.definition;
+  const {
+    role,
+    draft: [draft, setDraft],
+  } = props.editor;
+  const view = () => draft()?.value ?? role().definition;
   const edit = (change: (role: RoleDefinition) => void) => {
-    setBase((previous) => previous ?? structuredClone(props.definition));
     setDraft((previous) => {
-      const next = structuredClone(previous ?? props.definition);
-      change(next);
-      return next;
+      const base = previous?.base ?? structuredClone(role().definition);
+      const value = structuredClone(previous?.value ?? base);
+      change(value);
+      return { base, value };
     });
   };
   const dirty = createMemo(() => {
     const current = draft();
     return (
-      current !== null && !sameDefinition(normalizeRoleDefinition(current), base() ?? undefined)
+      current !== null && !sameDefinition(normalizeRoleDefinition(current.value), current.base)
     );
   });
-  const changedElsewhere = createMemo(
-    () => draft() !== null && !sameDefinition(props.definition, base() ?? undefined),
-  );
+  const changedElsewhere = createMemo(() => {
+    const current = draft();
+    return current !== null && !sameDefinition(role().definition, current.base);
+  });
   const issues = createMemo(() => roleIssues(view()));
-  const people = () => props.roles.people().get(props.name) ?? [];
-  const isDefault = () => props.roles.catalog().defaultRole === props.name;
+  const people = () => props.roles.people().get(role().name) ?? [];
+  const isDefault = () => props.roles.catalog().defaultRole === role().name;
   const editable = () => props.roles.editable();
   const tools = () => participantTools(view());
   const reconnectMessage = () =>
@@ -124,20 +126,18 @@ export function RoleEditor(props: {
         : t("rolesPage.unsavedReconnect", { count: String(people().length) });
   const discard = () => {
     setDraft(null);
-    setBase(null);
     props.roles.clearMessages();
   };
   const save = async () => {
     const current = draft();
-    const from = base();
-    if (!current || !from) {
+    if (!current) {
       return;
     }
-    const name = props.name;
-    const next = normalizeRoleDefinition(current);
+    const name = role().name;
+    const next = normalizeRoleDefinition(current.value);
     if (
       await props.roles.patch(
-        (config) => buildRoleEdit(config, name, from, next),
+        (config) => buildRoleEdit(config, name, current.base, next),
         "Edit role " + name,
         t("rolesPage.saved"),
       )
@@ -155,6 +155,7 @@ export function RoleEditor(props: {
         danger: true,
       }))
     ) {
+      setDraft(null);
       props.onBack();
     }
   };
@@ -165,8 +166,8 @@ export function RoleEditor(props: {
       </button>
       <SettingsPageHeader
         stacked
-        title={props.name}
-        subtitle={<RawId>{"gateway.roles.definitions." + props.name}</RawId>}
+        title={role().name}
+        subtitle={<RawId>{"gateway.roles.definitions." + role().name}</RawId>}
         actions={
           <>
             <button

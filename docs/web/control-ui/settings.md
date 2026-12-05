@@ -555,7 +555,8 @@ currently resolve to it. Opening a role shows what it allows in the person's own
 sessions and in sessions they're invited to, then its settings: other people's
 sessions, sandboxing, agents, invited access, the agent's permission and tools
 on invited turns, and Gateway permissions. Role edits save only when you select
-**Save**; if someone else changed the role after you started editing, Save
+**Save**. If you use browser Back to return to the list, reopen the same role
+to continue editing. If someone else changed the role after you started editing, Save
 writes nothing and **Reload** shows their version. **New role** starts from a
 preset, **Duplicate** copies a role (optionally moving some of its people to the
 copy), **Assign people** changes each chosen person's role, and **Delete** first
