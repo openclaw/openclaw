@@ -128,6 +128,7 @@ export async function createPtyAdapter(
     }) ?? null;
 
   const stdin: ManagedRunStdin = {
+    terminalName,
     get destroyed() {
       return stdinDestroyed;
     },
