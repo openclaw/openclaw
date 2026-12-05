@@ -611,8 +611,7 @@ const startupEnglish = {
       dirty: "Commit or stash changes, then retry.",
       noUpstream: "Set an upstream branch, then retry.",
       notGitInstall: "Use the original install method to update OpenClaw.",
-      notOpenclawRoot:
-        "Run the update from an OpenClaw checkout or use the CLI global reinstall path.",
+      notOpenclawRoot: "Ask the maintainer to locate OpenClaw on the Gateway host.",
       depsInstallFailed: "Couldn’t install dependencies. Fix the install error and retry.",
       buildFailed: "Couldn’t build the update. Fix the build error and retry.",
       buildDirty:

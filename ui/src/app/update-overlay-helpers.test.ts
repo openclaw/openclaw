@@ -289,6 +289,20 @@ describe("update status localization", () => {
     });
   });
 
+  it("directs retained root failures to the Gateway host maintainer", () => {
+    const projected = projectUpdateSentinel({
+      kind: "update",
+      status: "error",
+      ts: 123,
+      stats: { mode: "unknown", reason: "not-openclaw-root", steps: [] },
+    });
+
+    expect(projected?.banner?.tone).toBe("danger");
+    expect(projected?.banner?.text).toContain(
+      "Couldn’t update OpenClaw. not-openclaw-root. Ask the maintainer to locate OpenClaw on the Gateway host.",
+    );
+  });
+
   it("names the recorded cause instead of the reason slug when a retained step failed", () => {
     expect(
       projectUpdateSentinel({
