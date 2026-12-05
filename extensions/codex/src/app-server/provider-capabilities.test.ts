@@ -265,7 +265,13 @@ describe("usesCodexDirectToolEndpoint", () => {
         .mockResolvedValueOnce({
           config: {
             model_provider: "strict",
-            model_providers: { strict: { base_url: strict, requires_openai_auth: true } },
+            model_providers: {
+              strict: {
+                base_url: strict,
+                requires_openai_auth: true,
+                env_key: preparedAuthKind === "host-oauth" ? "FIXTURE_BEARER" : null,
+              },
+            },
           },
         })
         .mockResolvedValueOnce({ account, requiresOpenaiAuth: account !== null });
@@ -280,6 +286,36 @@ describe("usesCodexDirectToolEndpoint", () => {
       ).resolves.toBe(direct);
     },
   );
+  it("does not take a sibling header origin for a dotted provider's bearer", async () => {
+    const provider = "strict.http_headers";
+    const rpc = vi.fn().mockResolvedValue({
+      config: {
+        model_provider: provider,
+        model_providers: {
+          strict: {
+            name: "Sibling",
+            http_headers: { experimental_bearer_token: "fixture-header" },
+          },
+          [provider]: { name: "Selected", base_url: strict, requires_openai_auth: true },
+        },
+      },
+      origins: {
+        "model_providers.strict.http_headers.experimental_bearer_token": {
+          name: { type: "sessionFlags" },
+          version: "fixture",
+        },
+      },
+    });
+    await expect(
+      usesCodexDirectToolEndpoint({
+        endpoints: [strict],
+        modelProvider: provider,
+        cwd: "/fixture",
+        preparedAuthKind: "chatgptAuthTokens",
+        request: rpc,
+      }),
+    ).resolves.toBe(false);
+  });
   it("keeps the default without an opt-in or an available endpoint snapshot", async () => {
     const rpc = vi.fn().mockRejectedValue(new Error("offline"));
     const params = { cwd: "/fixture", modelProvider: "strict", request: rpc };

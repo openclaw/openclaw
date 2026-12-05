@@ -146,6 +146,12 @@ scheme, port and path; a trailing slash is ignored. Omit the setting or use an e
 all endpoints unchanged. This option does not contact the named URLs or grant a
 model, provider or tool access. Codex can still enforce its own model tool mode.
 
+A ChatGPT sign-in keeps its usual tools when Codex uses that account for inference.
+If a custom provider supplies its own bearer, its opted-in endpoint can use direct tools
+instead. Prefer the native provider's `env_key`: OpenClaw can identify that setting without
+reading the key. If it cannot tell whether a literal bearer overrides the login (for example,
+when managed requirements supply the token), it keeps the signed-in behavior.
+
 Code-mode-only and supervised turns keep their existing policy. This includes
 canonical descendants: their first turn runs on the supervision connection after
 the fork is unloaded. Use an ordinary managed conversation for a strict endpoint.

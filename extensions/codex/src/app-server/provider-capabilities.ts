@@ -133,7 +133,7 @@ export async function usesCodexDirectToolEndpoint(params: {
     return false;
   }
   try {
-    const { config } = await params.request<CodexConfigReadResponse>({
+    const { config, origins } = await params.request<CodexConfigReadResponse>({
       method: "config/read",
       requestParams: { cwd: params.cwd, includeLayers: false },
     });
@@ -165,15 +165,19 @@ export async function usesCodexDirectToolEndpoint(params: {
     ) {
       return false;
     }
-    // account/read describes the daemon default, not a per-thread provider override. A custom
-    // provider with its own auth must not inherit the default OpenAI account's tool decision.
+    // Native provider bearers take precedence even when sign-in is required. Check the env
+    // variable's name or the inline token's origin, never either credential. Origins omit
+    // managed replacements and cannot distinguish dots in a provider ID from nested fields.
     if (
       provider !== "openai" &&
-      readProviderField(config, provider, "requires_openai_auth") !== true
+      (readProviderField(config, provider, "requires_openai_auth") !== true ||
+        typeof readProviderField(config, provider, "env_key") === "string" ||
+        (!provider.includes(".") &&
+          origins?.[`model_providers.${provider}.experimental_bearer_token`] !== undefined))
     ) {
       return true;
     }
-    // For an OpenAI-authenticated provider the client's prepared login is authoritative.
+    // Without a known provider bearer, use the selected login, not the daemon default.
     // An auth-independent daemon default reports no account even after a successful login.
     if (params.preparedAuthKind !== undefined) {
       return params.preparedAuthKind === "apiKey";
