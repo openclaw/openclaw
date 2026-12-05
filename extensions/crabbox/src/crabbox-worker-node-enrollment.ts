@@ -7,6 +7,7 @@ import {
   type CrabboxOfflineRuntimeSetupOptions,
 } from "./crabbox-worker-offline-archives.js";
 import type { CrabboxOperatingSystem } from "./crabbox-worker-profile.js";
+import { CRABBOX_RUNTIME_PRUNING_SOURCE } from "./crabbox-worker-runtime-pruning.js";
 import {
   CRABBOX_RUNTIME_VERIFICATION_SOURCE,
   type CrabboxRuntimeInstallationIdentity,
@@ -65,6 +66,7 @@ export type CrabboxWorkerNodeRuntimePreparation = Awaited<
 export function createCrabboxNodeRuntimeSetup(params: {
   nodeBootstrap: CrabboxWorkerNodeEnrollment["nodeBootstrap"];
   workerBundle: CrabboxWorkerNodeRuntimePreparation["workerBundle"];
+  retainedRuntimeDigests?: readonly string[];
   leaseId: string;
   target?: CrabboxOperatingSystem;
 }): { command: string; forwardedEnv: Record<string, string> } {
@@ -117,10 +119,18 @@ function createCrabboxNodeSetup(
         nodeBootstrap: CrabboxWorkerNodeEnrollment["nodeBootstrap"];
         leaseId: string;
         workerBundle?: CrabboxWorkerNodeRuntimePreparation["workerBundle"];
+        retainedRuntimeDigests?: readonly string[];
       }
   ),
 ): { command: string; forwardedEnv: Record<string, string> } {
   const { enrollment, leaseId } = params;
+  const retainedDigests =
+    !params.offline &&
+    !enrollment &&
+    params.nodeBootstrap.install !== "npm" &&
+    (params.target ?? "linux") === "linux"
+      ? params.retainedRuntimeDigests
+      : undefined;
   const { token, linuxToolchainSetup, installLock } = params.offline ? {} : params.nodeBootstrap;
   const nodeBootstrap = params.offline
     ? params.nodeBootstrap
@@ -445,6 +455,15 @@ setPhase("preparation");
       }
     }
   };
+  // Cooperating installers and read-only verifiers pin this directory, not a persistent lock file.
+  let pruneLocked = false;
+  let lockRuntime;
+  if (process.platform === "linux" && fs.existsSync("/usr/bin/flock") && fs.existsSync(runtimeRoot) && fs.realpathSync(runtimeRoot) === runtimeRoot) {
+    const fd = fs.openSync(runtimeRoot, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+    lockRuntime = (args) => spawnSync("/usr/bin/flock", [...args, "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).status === 0;
+    pruneLocked = ${Boolean(retainedDigests?.length)} && !fs.existsSync(runtimeDir) && lockRuntime(["-xn"]);
+    if (!pruneLocked && !lockRuntime(["-s"])) throw new Error("Cloud worker runtime directory could not be locked");
+  }
   // Verify before state creation, archive pruning/publication or runtime binding.
   if (${Boolean(params.verifyOnly)}) {
     await verifyRuntime(runtimeDir);
@@ -481,6 +500,15 @@ setPhase("preparation");
   if (reusedRuntime) {
     publishWorkerArchive(runtimeDir);
   } else {
+  ${
+    retainedDigests?.length
+      ? `if (!existingRuntime && pruneLocked) {
+    const retained = new Set(${JSON.stringify(retainedDigests)});
+    ${CRABBOX_RUNTIME_PRUNING_SOURCE}
+    lockRuntime(["-s"]);
+  }`
+      : ""
+  }
   const stage = fs.mkdtempSync(path.join(runtimeRoot, "node-bootstrap-"));
   try {
     const archive = path.join(stage, "node-runtime.tgz");

@@ -665,11 +665,16 @@ without retaining the promisor marker, then expire the original promisor pack.
 
 On Linux, maintenance also removes up to 256 abandoned temporary pack files (`tmp_pack_*`, `tmp_idx_*`, other `tmp_*_` files, and repack’s `.tmp-<pid>-pack-*` files with `.pack`, `.idx`, `.rev`, `.bitmap`, or `.mtimes` extensions) per pass once they are older than 24 hours. An isolated native helper must obtain an exclusive Linux file lease, which detects open users across user IDs and blocks new opens through deletion. It rechecks each file's identity, size, and timestamps before unlinking it. A live user, unsupported filesystem lease, or changed file preserves that temporary file. Repack files also require a definitely exited PID; a live or unobservable PID preserves all its sidecars, including closed files awaiting publication. Cleanup logs removed file counts and apparent bytes; hardlinked bytes may remain pinned elsewhere. Other platforms retain temporary packs. Installing an update requires no migration or immediate repack; the next ordinary maintenance pass applies these bounds.
 
-An interrupted fetch can leave a temporary pack even after graceful termination.
-Exec cleanup stops the process tree but does not delete unidentified packs from
-an object store that other fetches may still be using. The maintenance policy
-above also covers registered empty-workspace sources; cleanup is deferred,
-not part of the fetch timeout.
+Managed fetches (the default-branch refresh, the project-checkout default refresh
+and object hydration) write into a private `objects/tmp_objdir-openclaw-fetch-<pid>-*`
+directory that reads existing objects from the store. After the fetch, finished
+packs and loose objects move into the store, each pack's `.idx` last, and the
+directory is removed. A failed or interrupted fetch therefore leaves no temporary
+pack in the shared store. If the process is killed, the next managed fetch into
+that store finishes the move for every directory whose owner process has exited,
+then removes it. If exec cleanup cannot confirm that the process tree stopped, the
+directory stays until its owner process exits. Temporary packs from other writers
+stay under the maintenance policy above.
 
 Transient fetch failures, including an incomplete object transfer, retry once after one second within the original fetch timeout. Cancellation and expired workspace authority stop recovery; a second failure surfaces the Git error. See [Retry policy](/concepts/retry#managed-git-operations).
 
@@ -810,7 +815,7 @@ and publication receipts. Recover any pending publication there using its origin
 request identity. This also keeps each conversation's historical file references
 associated with the source that produced them.
 
-Archiving a session returns after its archive state and publication are committed, preserving the conversation and worktree binding. After sending the response, a newly archived session with a bound checkout wakes background maintenance to snapshot and remove it. Repeating an archive or archiving a session without a checkout does not start another worktree pass. The response does not wait for Git or the worktree allocation lease. A failed metadata write leaves the checkout untouched. If cleanup cannot finish safely, the session stays archived and its files remain available for a later cleanup pass. Hourly garbage collection also picks up automatically archived sessions. Cleanup holds the session lifecycle mutation only while admitting its registry claim and publishing the removed checkout. Git runs outside that mutation. Unarchiving before cleanup starts keeps the existing checkout; during cleanup, unarchive reports that removal is in progress and asks you to retry after it settles. An incomplete deletion requires recovery of its preserved snapshot before unarchive.
+Archiving a session returns after its archive state and publication are committed, preserving the conversation and worktree binding. After sending the response, a newly archived session with a bound checkout wakes background maintenance to snapshot and remove it. Repeating an archive or archiving a session without a checkout does not start another worktree pass. The response does not wait for Git or the worktree allocation lease. A failed metadata write leaves the checkout untouched. If cleanup cannot finish safely, the session stays archived and its files remain available for a later cleanup pass. Automatic session maintenance also wakes cleanup once it commits a batch that newly archives a session with a checkout. The hourly pass remains a fallback. If a cleanup pass is canceled because its worktree or session configuration changed, the Gateway queues one fresh pass with the new settings. Cleanup holds the session lifecycle mutation only while admitting its registry claim and publishing the removed checkout. Git runs outside that mutation. Unarchiving before cleanup starts keeps the existing checkout; during cleanup, unarchive reports that removal is in progress and asks you to retry after it settles. An incomplete deletion requires recovery of its preserved snapshot before unarchive.
 
 Slow archive requests log request-owned phase durations, including snapshot reads,
 projection, runtime selection, archive placement checks, commit, cron effects, and
@@ -931,8 +936,9 @@ not establish disposal authority. Put future disposable landing clones under
 `.openclaw/tmp/` to opt into automatic expiry.
 
 Gateway idle cleanup starts at most one removal attempt per minute, including
-across archive-triggered sweeps. On Linux, btrfs commits totaling at least one second
-between samples (or a single current or fresh last commit taking that long), a one-second delay in the
+across archive-triggered sweeps. On Linux, a current or newly observed Btrfs
+commit of at least one second, Btrfs commits totaling at least one second and
+accounting for at least half the time between samples, a one-second delay in the
 Gateway’s own asynchronous kernel-counter reads (including event-loop and IO-pool
 wait), or IO PSI `some avg60` of at least 50% pause admission for five minutes
 before checking again. These derive distress from filesystem latency, local

@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { isCompactionReplayCheckpoint } from "@openclaw/ai/transports";
+import { REASONING_DISABLED_ERROR_CODE } from "@openclaw/llm-core/diagnostics";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import {
   retainSilentFinalPayloads,
   setReplyPayloadMetadata,
@@ -431,8 +433,8 @@ async function completeEmbeddedRun(
   const storageFailureText = renderStorageFailureSummary(
     classifyGatewayStorageFailure(terminalFailure),
   );
-  const errorCode =
-    extractErrorCode(terminalFailure) ?? resolveCurrentAttemptAssistant(input.attempt)?.errorCode;
+  const terminalAssistant = resolveCurrentAttemptAssistant(input.attempt);
+  const errorCode = extractErrorCode(terminalFailure) ?? terminalAssistant?.errorCode;
   // Warning suppression is presentation only: an unrecovered terminal failure
   // must retain error metadata and must not enter successful auth/trace bookkeeping.
   // Parent runs and lifecycle readers get the same user copy as the person, when one exists.
@@ -536,6 +538,13 @@ async function completeEmbeddedRun(
   const isTruncatedPartialReply =
     stopReason === "length" && !hasAttemptTerminalState(input.attempt) && hasPartialAssistantText;
   const isMissingReplyNotice = isHostMissingReplyNoticeText(input.incompleteTurnText);
+  const isReasoningFailureNotice =
+    errorCode === REASONING_DISABLED_ERROR_CODE ||
+    (terminalAssistant?.stopReason === "stop" &&
+      !terminalAssistant.content.some(
+        (block) => block.type === "toolCall" || (block.type === "text" && block.text.trim()),
+      ) &&
+      terminalAssistant.diagnostics?.some((entry) => entry.type === "reasoning_suppressed"));
   const suppressErrorNotice =
     isMissingReplyNotice && !shouldDeliverMissingReplyNotice(input.runParams);
   const suppressMissingReplyNotice =
@@ -559,7 +568,7 @@ async function completeEmbeddedRun(
     : incompleteText !== undefined
       ? [
           withAgentTerminalPayloadSnapshot(
-            isMissingReplyNotice
+            isMissingReplyNotice || isReasoningFailureNotice
               ? createMissingReplyNotice(incompleteText)
               : { text: incompleteText, isError: true },
             agentTerminal,
@@ -628,7 +637,13 @@ async function completeEmbeddedRun(
       meta: {
         agentTerminal,
         durationMs: Date.now() - input.startedAtMs,
-        agentMeta: input.prepared.agentMeta,
+        agentMeta:
+          input.runParams.modelRun && !error && input.authProfileId
+            ? {
+                ...input.prepared.agentMeta,
+                authProfileIdHash: redactIdentifier(input.authProfileId),
+              }
+            : input.prepared.agentMeta,
         aborted: terminalAborted,
         systemPromptReport: input.attempt.systemPromptReport,
         finalPromptText: input.attempt.finalPromptText,

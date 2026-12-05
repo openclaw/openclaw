@@ -204,6 +204,7 @@ export class GatewayClient {
   private stopped = false;
   private useLegacyNodeProtocolEnvelope = false;
   private nodeProtocolTransitionPending = false;
+  private omitRejectedComputerUse = false;
   private pendingDeviceTokenRetry = false;
   private deviceTokenRetryBudgetUsed = false;
   private approvalRuntimeTokenCompatibilityDisabled = false;
@@ -355,7 +356,10 @@ export class GatewayClient {
               serverCapabilities,
             }),
             commands: Array.isArray(this.opts.commands) ? this.opts.commands : undefined,
-            computerUse: useLegacyNodeProtocolEnvelope ? undefined : this.opts.computerUse,
+            computerUse:
+              useLegacyNodeProtocolEnvelope || this.omitRejectedComputerUse
+                ? undefined
+                : this.opts.computerUse,
             workerRuns: useLegacyNodeProtocolEnvelope ? undefined : this.opts.workerRuns,
             permissions:
               this.opts.permissions && typeof this.opts.permissions === "object"
@@ -497,6 +501,7 @@ export class GatewayClient {
             this.useLegacyNodeProtocolEnvelope = false;
           }
           this.nodeProtocolTransitionPending = false;
+          this.omitRejectedComputerUse = false;
           this.pendingDeviceTokenRetry = false;
           this.deviceTokenRetryBudgetUsed = false;
           this.suppressedTransientPreHelloCleanCloses = 0;
@@ -888,6 +893,16 @@ export class GatewayClient {
     error: GatewayProtocolRequestError,
     assembled: AssembledConnect,
   ) {
+    // Both v3 and early v4 Gateways validate fields before negotiating the version.
+    if (
+      assembled.params.computerUse &&
+      shouldNegotiateLegacyNodeProtocol(this.opts) &&
+      this.isUnsupportedConnectField(error, "at root: unexpected property 'computeruse'")
+    ) {
+      this.omitRejectedComputerUse = true;
+      this.protocol.resetReconnectBackoff(250);
+      return { closeCode: 1008, closeReason: "connect retry" };
+    }
     if (this.shouldRetryWithAlternateNodeProtocol(error)) {
       const resetBackoff = !this.nodeProtocolTransitionPending;
       this.useLegacyNodeProtocolEnvelope = !this.useLegacyNodeProtocolEnvelope;
@@ -937,7 +952,7 @@ export class GatewayClient {
     }
     if (
       assembled.authAgentRuntimeIdentityToken &&
-      this.isUnsupportedConnectAuthField(error, "agentruntimeidentitytoken")
+      this.isUnsupportedConnectField(error, "agentruntimeidentitytoken")
     ) {
       const unsupportedIdentityError = new Error(
         "gateway rejected required agent runtime identity auth field; refusing to retry without it",
@@ -950,7 +965,7 @@ export class GatewayClient {
     if (
       !this.approvalRuntimeTokenRetryBudgetUsed &&
       assembled.authApprovalRuntimeToken &&
-      this.isUnsupportedConnectAuthField(error, "approvalruntimetoken")
+      this.isUnsupportedConnectField(error, "approvalruntimetoken")
     ) {
       this.approvalRuntimeTokenCompatibilityDisabled = true;
       this.approvalRuntimeTokenRetryBudgetUsed = true;
@@ -1113,7 +1128,7 @@ export class GatewayClient {
     }
   }
 
-  private isUnsupportedConnectAuthField(error: unknown, field: string): boolean {
+  private isUnsupportedConnectField(error: unknown, field: string): boolean {
     if (!(error instanceof GatewayClientRequestError) || error.gatewayCode !== "INVALID_REQUEST") {
       return false;
     }

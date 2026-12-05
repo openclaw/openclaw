@@ -11,6 +11,7 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { formatToolArgumentErrors } from "../../../packages/llm-core/src/validation.js";
+import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { getAgentToolExecutionLocation } from "../../agents/agent-tool-metadata.js";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../agents/harness/tool-surface-bridge.js";
@@ -74,7 +75,7 @@ export function createWorkerGatewayToolRuntime(params: {
         throw new Error("Worker tools have not been prepared");
       }
       if (toolsAllow === undefined) {
-        return Array.from(handles.values(), (tool) => tool.name);
+        return [...handles.values()].filter(isAgentToolExecutionAvailable).map((tool) => tool.name);
       }
       const allowed = new Set(
         applyEmbeddedAttemptToolsAllow([...handles.values()], toolsAllow).map((tool) => tool.name),
@@ -83,18 +84,27 @@ export function createWorkerGatewayToolRuntime(params: {
         additionalInheritedToolNames.map((name) => ({ name })),
         toolsAllow,
       ).map((tool) => tool.name);
+      const callableNames = new Set<string>();
       for (const [id, tool] of handles) {
         if (!allowed.has(tool.name)) {
           handles.delete(id);
+        } else if (isAgentToolExecutionAvailable(tool)) {
+          callableNames.add(tool.name);
         }
       }
       preparedSurface.tools = preparedSurface.tools.filter((tool) => handles.has(tool.id));
       modelTools = undefined;
-      return [...allowed];
+      return [...callableNames];
     },
     getAdditionalInheritedToolNames() {
       assertCurrent();
       return additionalInheritedToolNames;
+    },
+    isToolCallable(name) {
+      assertCurrent();
+      return [...(issuedTools?.values() ?? [])].some(
+        (tool) => tool.name === name && isAgentToolExecutionAvailable(tool),
+      );
     },
     async getSurface(identity) {
       assertCurrent();
@@ -279,7 +289,7 @@ export function createWorkerGatewayToolRuntime(params: {
         if (!includeMcp) {
           return bounded(result);
         }
-        if (refusal?.kind === "blocked") {
+        if (refusal?.kind === "blocked" || refusal?.kind === "gated") {
           return boundWorkerMcpRefusal(result, refusal.reason);
         }
         return bounded(result, consumeMcpCodeModeGuestResult(result));

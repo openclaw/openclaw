@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import { clearCronJobActive, markCronJobActive } from "../cron/active-jobs.js";
 import {
   cronTestDeps,
   cronTestInput,
@@ -98,21 +99,31 @@ it("retains the notice until adoption, not preparation, and never replays it aft
   }
 });
 
-it.each(["at", "cron"])("keeps %s notices for the edited slot, not an early run", async (kind) => {
+const scheduleEdits = [
+  ["at", "at"],
+  ["cron", "cron"],
+  ["every", "every"],
+  ["every", "at"],
+] as const;
+it.each(scheduleEdits)("keeps notices when editing %s to %s", async (from, to) => {
   const adapter = gateway();
   const earlier = Date.parse("2030-01-02T11:00:00Z");
   const later = earlier + 3_600_000;
+  const now = earlier - 60_000;
   const cron = new CronService(
     cronTestDeps({
       storePath: resolveDefaultCronStorePath(process.env),
       cronEnabled: false,
       defaultAgentId: "main",
       ...adapter,
-      nowMs: () => earlier - 60_000,
+      nowMs: () => now,
     }),
   );
-  const schedule = (ms: number) =>
-    kind === "at"
+  const schedule = (kind: typeof from, ms: number) => {
+    if (kind === "every") {
+      return { kind: "every" as const, everyMs: ms - now };
+    }
+    return kind === "at"
       ? { kind: "at" as const, at: new Date(ms).toISOString() }
       : {
           kind: "cron" as const,
@@ -120,13 +131,54 @@ it.each(["at", "cron"])("keeps %s notices for the edited slot, not an early run"
           tz: "UTC",
           staggerMs: 0,
         };
-  const job = await cron.add(cronTestInput({ ...receiver, schedule: schedule(later) }));
+  };
+  const job = await cron.add(cronTestInput({ ...receiver, schedule: schedule(from, later) }));
   await adapter.deferSessionEvent("Bring the umbrella", job, undefined, () => {}, later);
-  const edited = await cron.update(job.id, { schedule: schedule(earlier) });
+  const edited = await cron.update(job.id, { schedule: schedule(to, earlier) });
   expect(await occurrenceNotices(edited, earlier - 1, false, adapter)).toEqual([]);
   expect(await occurrenceNotices(edited, earlier, false, adapter)).toEqual(["Bring the umbrella"]);
   resetSystemEventsForTest();
   expect(await occurrenceNotices(edited, earlier)).toEqual(["Bring the umbrella"]);
+});
+
+it("delivers a notice queued during an hourly run to its rescheduled one-shot", async () => {
+  const adapter = gateway();
+  const slot = Date.parse("2030-01-02T12:00:00Z");
+  const oneShot = slot + 5 * 60_000;
+  let now = slot - 1;
+  const cron = new CronService(
+    cronTestDeps({
+      storePath: resolveDefaultCronStorePath(process.env),
+      defaultAgentId: "main",
+      ...adapter,
+      resolveSessionEventTarget: adapter.resolveCronTarget,
+      nowMs: () => now,
+    }),
+  );
+  const job = await cron.add(
+    cronTestInput({
+      ...receiver,
+      schedule: { kind: "cron", expr: "0 * * * *", tz: "UTC", staggerMs: 0 },
+    }),
+  );
+  const marker = markCronJobActive(job.id);
+  try {
+    now = slot;
+    const expectedTarget = await captureSessionEventTargetForHost("main", SESSION, {
+      env: process.env,
+    });
+    expect(
+      await cron.wake({ mode: "next-heartbeat", text: "Bring the umbrella", expectedTarget }),
+    ).toEqual({ ok: true });
+    const edited = await cron.update(job.id, {
+      schedule: { kind: "at", at: new Date(oneShot).toISOString() },
+    });
+    expect(await occurrenceNotices(edited, oneShot - 1, false, adapter)).toEqual([]);
+    expect(await occurrenceNotices(edited, oneShot, true, adapter)).toEqual(["Bring the umbrella"]);
+  } finally {
+    clearCronJobActive(job.id, marker);
+    cron.stop();
+  }
 });
 
 it.each(["disable", "remove", "replace conversation"] as const)(

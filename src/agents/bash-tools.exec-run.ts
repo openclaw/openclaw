@@ -496,6 +496,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           return finish(
             await executeNodeHostCommand({
               ...hostApprovalParams(),
+              pty: params.pty,
               workdir,
               executionContext,
               requestedNode: params.node?.trim(),

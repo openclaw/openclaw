@@ -20,9 +20,8 @@ import {
   withReadySessionRows,
   type SessionRowReadView,
 } from "../session-row-prepared-read.js";
-import { selectionRow } from "../session-row-projection-record.js";
+import { hasEntry, type SelectionRow } from "../session-row-projection-record.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
-import { selectUniqueSessionRow } from "../session-row-selection.js";
 import { prepareProjectedSessionSharing } from "../session-sharing.js";
 import { resolveSessionChildOwners } from "../session-utils-core.js";
 import type { GatewayClient } from "./types.js";
@@ -57,7 +56,12 @@ export async function searchRecallSessionTranscripts(params: {
         return { targets, revision: projection.sharingRevision };
       },
     );
-  const authorize = (target: SessionStoreTarget, keys: string[], read: SessionRowReadView) => {
+  const authorize = (
+    target: SessionStoreTarget,
+    keys: string[],
+    read: SessionRowReadView,
+    select: (key: string) => SelectionRow | undefined,
+  ) => {
     const { cfg, policyConfig, rowContext } = read.state;
     const context = resolveSessionToolContext({
       config: cfg,
@@ -66,34 +70,30 @@ export async function searchRecallSessionTranscripts(params: {
       sandboxed: recall.sandboxed,
     });
     const restrictToSpawned = context.restrictToSpawned || recall.restrictToSpawned;
-    const guards = [
-      context,
-      ...(recall.visibility
-        ? [
-            {
-              ...context,
-              sessionVisibility: recall.visibility,
-              mainSessionKey: recall.mainSessionKey,
-              a2aPolicy: createAgentToAgentPolicy({
-                tools: { agentToAgent: recall.agentToAgent },
-              }),
-            },
-          ]
-        : []),
-    ].map((policy) =>
+    const checker = (
+      visibility: typeof context.sessionVisibility,
+      mainSessionKey: string | undefined,
+      a2aPolicy: typeof context.a2aPolicy,
+    ) =>
       createSessionVisibilityRowChecker({
         action: "history",
         defaultAgentId: recall.requesterAgentId,
         requesterAgentId: recall.requesterAgentId,
         requesterSessionKey: context.effectiveRequesterKey,
-        mainSessionKey: policy.mainSessionKey,
-        visibility: policy.sessionVisibility,
-        a2aPolicy: policy.a2aPolicy,
-      }),
-    );
+        mainSessionKey,
+        visibility,
+        a2aPolicy,
+      });
+    const current = checker(context.sessionVisibility, context.mainSessionKey, context.a2aPolicy);
+    const requested = recall.visibility
+      ? checker(
+          recall.visibility,
+          recall.mainSessionKey,
+          createAgentToAgentPolicy({ tools: { agentToAgent: recall.agentToAgent } }),
+        )
+      : undefined;
     const now = Date.now();
     const subagentRuns = rowContext.subagentRuns.atTime(now);
-    const scope = projection.state.scope({});
     const sharing =
       params.client === undefined
         ? undefined
@@ -122,10 +122,7 @@ export async function searchRecallSessionTranscripts(params: {
       // Global has no agent prefix: authorize the physical transcript owner, not
       // another store's federated copy of the same sentinel.
       const physical = key === "global" ? projection.capture({ ...target, key }) : undefined;
-      const row =
-        key === "global"
-          ? physical && selectionRow(physical)
-          : selectUniqueSessionRow(cfg, scope, projection.selectEntries({ key, sortBy: null }));
+      const row = key === "global" ? (hasEntry(physical) ? physical : undefined) : select(key);
       if (
         !row ||
         row.entry.incognito ||
@@ -148,16 +145,16 @@ export async function searchRecallSessionTranscripts(params: {
       ) {
         return false;
       }
-      return guards.every(
-        (guard) => guard.check({ key, agentId: row.agentId, childOwnerSessionKeys }).allowed,
-      );
+      const facts = { key, agentId: row.agentId, childOwnerSessionKeys };
+      return current.check(facts).allowed && requested?.check(facts).allowed !== false;
     });
   };
   const filter = (target: SessionStoreTarget, keys: string[]) =>
     withReadySessionRows(
       projection,
       () => keys.map((key) => ({ ...target, key })),
-      (read) => authorize(target, keys, read),
+      (read) =>
+        projection.withExactEntrySelection((select) => authorize(target, keys, read, select)),
       metadata,
     );
   const limit = params.limit ?? 10;
@@ -192,12 +189,15 @@ export async function searchRecallSessionTranscripts(params: {
         if (revision !== projection.sharingRevision) {
           return false;
         }
-        const current = pages.filter(({ target, page }) =>
-          authorize(
-            target,
-            page.hits.map((hit) => hit.sessionKey),
-            read,
-          ).every(Boolean),
+        const current = projection.withExactEntrySelection((select) =>
+          pages.filter(({ target, page }) =>
+            authorize(
+              target,
+              page.hits.map((hit) => hit.sessionKey),
+              read,
+              select,
+            ).every(Boolean),
+          ),
         );
         if (revision !== projection.sharingRevision) {
           return false;

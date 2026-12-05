@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type, type TSchema } from "typebox";
+import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseVideoGenerationModelRef } from "../../media-generation/model-ref.js";
 import { resolveGeneratedMediaMaxBytes } from "../../media/configured-max-bytes.js";
@@ -333,6 +334,8 @@ export function createVideoGenerateTool(
       status: createVideoGenerateStatusActionResult,
       generate: (args, signal) => {
         const model = readToolStringParam(args, "model");
+        // Generation may finish in a background task; carry the turn's admitted authority to it.
+        const operatorAuthority = readOperatorToolRunAuthority();
         return prepareMediaGenerationTask({
           generationLabel: "video",
           cfg,
@@ -503,7 +506,7 @@ export function createVideoGenerateTool(
                       providerOptions,
                       timeoutMs,
                     },
-                    createCapabilityProviderRuntimeDeps(providers),
+                    createCapabilityProviderRuntimeDeps(providers, operatorAuthority),
                   );
                   videoGenerationTaskLifecycle.recordTaskProgress({
                     handle: taskHandle,

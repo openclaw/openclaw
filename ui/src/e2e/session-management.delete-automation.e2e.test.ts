@@ -60,6 +60,16 @@ suite.define(() => {
             : page.locator('.sidebar-recent-session[data-session-key="' + target.key + '"]');
         const openDelete = async () => {
           await ui.visible(row);
+          // Click Advanced on the first frame, before its parent menu finishes opening.
+          const openingFrame =
+            surface === "sidebar"
+              ? await page.addStyleTag({
+                  content: `openclaw-session-menu .session-menu__panel[data-phase="opening"] {
+                    animation-play-state: paused;
+                    animation-delay: -1ms;
+                  }`,
+                })
+              : null;
           if (surface === "sidebar") {
             await row.click({ button: "right" });
           } else {
@@ -67,6 +77,7 @@ suite.define(() => {
           }
           await ui.menuItem(page, "Advanced").click();
           await gateway.setMethodDelay("users.list", null);
+          await openingFrame?.evaluate((style) => style.parentNode?.removeChild(style));
           await support.activateSelfRemovingControl(
             ui.menuItem(page.locator("openclaw-session-menu"), "Delete…"),
           );

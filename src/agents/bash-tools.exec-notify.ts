@@ -42,6 +42,7 @@ import {
 import {
   appendExecTimeoutRetryGuidance,
   hasExitWake,
+  renderExecDroppedOutputNote,
   renderExecExitLabel,
   renderExecOutputFile,
 } from "./bash-tools.exec-output.js";
@@ -182,12 +183,116 @@ export function openExecYieldResume(chat: ExecChat) {
   };
 }
 
+/** A background command silent this long gets one notice; it never stops the command. */
+const EXEC_STALL_QUIET_MS = 15 * 60_000;
+// One deadline per command, and one "noticed" mark: a command is noticed at most once.
+const execStallDeadlines = new WeakMap<ProcessSession, NodeJS.Timeout>();
+const execStallNoticed = new WeakSet<ProcessSession>();
+
+/**
+ * Arms the one quiet-output deadline of a wake-armed command. The deadline re-arms from the
+ * last output until the command is quiet for the whole interval, then sends one notice.
+ */
+export function armExecStallNotice(session: ProcessSession, subagentSession: boolean) {
+  const sessionKey = session.sessionKey?.trim();
+  // Hidden subagents get passive exit notices only; a yielded run resumes on the exit itself.
+  if (!sessionKey || subagentSession || isSubagentSessionKey(sessionKey)) {
+    return;
+  }
+  const schedule = (delayMs: number) => {
+    const timer = setTimeout(check, delayMs);
+    timer.unref?.();
+    execStallDeadlines.set(session, timer);
+  };
+  const check = () => {
+    execStallDeadlines.delete(session);
+    // A run that can yield on this command (a cron run) is resumed by its exit in place;
+    // a separate notice turn would queue behind that run. A durable command's launchd or
+    // systemd job records no output time, so its silence cannot be measured.
+    if (
+      execStallNoticed.has(session) ||
+      session.durable ||
+      session.exitWakeAfterYield ||
+      session.resumesYieldedRun ||
+      session.exited ||
+      session.exitNotified ||
+      !session.notifyOnExit
+    ) {
+      return;
+    }
+    const lastOutputAt = session.processActivity?.lastOutputAtMs ?? session.startedAt;
+    const quietMs = Date.now() - lastOutputAt;
+    // A command still inside its exec call reports to that call; only a handle is noticed.
+    // The 60 s floor keeps a quiet foreground command from re-checking in a tight loop.
+    if (!session.backgrounded || quietMs < EXEC_STALL_QUIET_MS) {
+      return schedule(Math.max(EXEC_STALL_QUIET_MS - Math.max(quietMs, 0), 60_000));
+    }
+    execStallNoticed.add(session);
+    notifyExecStall(session, sessionKey, quietMs);
+  };
+  schedule(EXEC_STALL_QUIET_MS);
+}
+
+function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: number) {
+  const target = session.notifySessionTarget;
+  const eventSessionKey =
+    target?.sessionKey ?? resolveEventSessionKeyForPolicy(sessionKey, session.eventRouting);
+  const agentId = session.agentId ?? parseAgentSessionKey(eventSessionKey)?.agentId;
+  if (!agentId || !target) {
+    return;
+  }
+  const lastLine = session.tail.trim().split("\n").at(-1)?.slice(0, 200);
+  const text = [
+    `Exec still running with no output for ${formatDurationCompact(quietMs) ?? "15m"} (${session.id}, running ${
+      formatDurationCompact(Date.now() - session.startedAt) ?? "15m"
+    }): ${session.title ?? session.command.slice(0, 140)}`,
+    lastLine ? `Last output: ${lastLine}` : "No output yet.",
+    `Nothing was stopped. Inspect: process poll ${session.id}. Stop: process kill ${session.id}. This notice is sent once per command.`,
+  ].join("\n");
+  const id = `exec-stall:${processSessionInstanceId(session)}`;
+  try {
+    // The notice outlives the turn that started the command, like the exit wake.
+    void runOutsideAsyncWorkScope(() =>
+      runWithoutSessionActorStorage(() =>
+        enqueueSessionEvent(
+          text,
+          withExecRequestOwners(
+            {
+              agentId,
+              sessionKey: eventSessionKey,
+              source: "exec" as const,
+              contextKey: id,
+              sourceTurnId: id,
+              sourceRunId: session.startedByRunId,
+              deliveryContext: session.notifyDeliveryContext,
+              expectedTarget: target,
+            },
+            readExecRequestOwners(session),
+          ),
+        ).settled.then((outcome) => {
+          if (outcome.status === "failed") {
+            logWarn(
+              `exec: stall notice ${session.id} was not delivered (${sessionKind(eventSessionKey)} session; ${outcome.error}).`,
+            );
+          }
+        }),
+      ),
+    );
+  } catch (error) {
+    logWarn(
+      `exec: stall notice ${session.id} was not admitted (${sessionKind(eventSessionKey)} session; ${formatErrorMessage(error)}).`,
+    );
+  }
+}
+
 export async function maybeNotifyOnExit(
   session: ProcessSession,
   status: "completed" | "failed",
   subagentSession: boolean,
 ) {
   const chat = processChat(session);
+  clearTimeout(execStallDeadlines.get(session));
+  execStallDeadlines.delete(session);
   const resume = chat ? execYieldResumes.get(chat) : undefined;
   if (!resume?.awaited.has(session)) {
     return notifyOnExit(session, status, subagentSession);
@@ -227,7 +332,6 @@ function prepareExecExitWake(
   if (session.exitReason === "manual-cancel" && session.finalizationFailed !== true) {
     return undefined;
   }
-  // The retained tail (last 2,000 chars) lets the woken turn act; the output file has the rest.
   const tail = session.tail;
   const output = tail.trim();
   if (
@@ -241,19 +345,18 @@ function prepareExecExitWake(
   const header = `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${
     formatDurationCompact((session.endedAt ?? Date.now()) - session.startedAt) ?? "0s"
   })`;
-  const file = session.outputFile;
-  const summary = !output
-    ? `${header} with no output.`
-    : session.totalOutputChars <= tail.length
-      ? `${header}:\n${output}`
-      : file
-        ? `${header}, last ${tail.length} of ${session.totalOutputChars} output chars:\n${output}\n${renderExecOutputFile(file)}`
-        : // Sandbox, node and durable commands keep no host output file.
-          `${header}, last ${tail.length} of ${session.totalOutputChars} output chars (${
-            session.totalOutputChars > session.aggregated.length
-              ? `process log keeps the last ${session.aggregated.length}; earlier output was discarded`
-              : "process log has the rest"
-          }):\n${output}`;
+  let summary = output ? `${header}:\n${output}` : `${header} with no output.`;
+  if (output && session.totalOutputChars > tail.length) {
+    const preview = `${header}, last ${tail.length} of ${session.totalOutputChars} output chars`;
+    if (session.outputFile) {
+      summary = `${preview}:\n${output}\n${renderExecOutputFile(session.outputFile)}`;
+    } else {
+      const note = renderExecDroppedOutputNote(session);
+      summary = note
+        ? `${preview}:\n${note}${output}`
+        : `${preview} (process log has the rest):\n${output}`;
+    }
+  }
   return appendExecTimeoutRetryGuidance(summary, session.exitReason);
 }
 

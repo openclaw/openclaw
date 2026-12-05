@@ -176,4 +176,51 @@ describe("slack group policy", () => {
       installation.release();
     }
   });
+
+  it.each(["workspace", "enterprise"] as const)(
+    "resolves qualified session policies for %s installs",
+    (kind) => {
+      const installation = registerSlackInstallationState("default", kind);
+      const policyCfg = channelConfig({
+        "team:T11111111:channel:C01234567": channelPolicy,
+        "team:T22222222:channel:C01234567": { tools: { deny: ["process"] } },
+        "*": fallbackPolicy,
+      });
+      try {
+        // Ordinary messages can lose caller group facts; native slash keeps the team.
+        const groupId = "team:t11111111:channel:c01234567";
+        for (const groupSpace of [undefined, "T11111111", "T22222222"]) {
+          expectPolicies({ cfg: policyCfg, groupId, groupSpace }, false, allowed, senderAllowed);
+        }
+        expectPolicies({ cfg: policyCfg, groupId: "team:t22222222:channel:c01234567" }, true, {
+          deny: ["process"],
+        });
+        expectPolicies(
+          { cfg: policyCfg, groupId: "team:t33333333:channel:c01234567" },
+          true,
+          denied,
+        );
+      } finally {
+        installation.release();
+      }
+    },
+  );
+
+  it("keeps qualified policies within their configured account", () => {
+    const primary = registerSlackInstallationState("default", "enterprise");
+    const secondary = registerSlackInstallationState("secondary", "enterprise");
+    const key = "team:T11111111:channel:C01234567";
+    const policyCfg = channelConfig(
+      { [key]: channelPolicy },
+      { accounts: { secondary: { channels: { [key]: fallbackPolicy } } } },
+    );
+    try {
+      const params = { cfg: policyCfg, accountId: "default", groupId: key.toLowerCase() };
+      expectPolicies(params, false, allowed, senderAllowed);
+      expectPolicies({ ...params, accountId: "secondary" }, true, denied);
+    } finally {
+      secondary.release();
+      primary.release();
+    }
+  });
 });

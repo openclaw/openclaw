@@ -1373,6 +1373,10 @@ refresh_gateway_service_if_loaded() {
 
   read -r scope port <<<"$(gateway_service_refresh_scope "$claw" || echo unknown)"
   if [[ "$scope" == inactive ]]; then
+    if ! can_refresh_stopped_gateway "$claw"; then
+      emit_json step name gateway-service status skip reason stage-unavailable
+      return 0
+    fi
     install_args+=(--stage-only)
   elif [[ "$scope" != owned ]]; then
     emit_json step name gateway-service status skip reason "$scope"

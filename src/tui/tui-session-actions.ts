@@ -71,6 +71,7 @@ type SessionActionContext = {
   clearLocalRunIds?: () => void;
   rememberSessionKey?: (sessionKey: string) => void | Promise<void>;
   onSessionSelection?: () => void;
+  switchEditor?: (next: { key: string; agentId: string }) => void;
 };
 
 export function createSessionActions(context: SessionActionContext) {
@@ -107,6 +108,7 @@ export function createSessionActions(context: SessionActionContext) {
       return false;
     }
 
+    context.switchEditor?.(nextSelection);
     client.cancelPendingRequests?.(captureTuiSessionSelection(state));
     // Retire the previous session's runs before history can adopt a new
     // in-flight owner; otherwise its completion can promote an old run.
@@ -130,6 +132,7 @@ export function createSessionActions(context: SessionActionContext) {
     btw.clear();
     updateHeader();
     updateFooter();
+    updateAutocompleteProvider();
     return true;
   };
 
