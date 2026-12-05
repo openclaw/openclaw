@@ -780,7 +780,8 @@ public enum OpenClawChatGatewayRequests {
                     "type": attachment.type,
                     "mimeType": attachment.mimeType,
                     "fileName": attachment.fileName,
-                    "content": attachment.content,
+                    attachment.videoUploadID == nil ? "content" : "videoUploadId": attachment
+                        .videoUploadID ?? attachment.content,
                 ]
             }
             params["attachments"] = AnyCodable(encoded)

@@ -50,7 +50,6 @@ import { getCurrentSessionControllerOwner } from "../../sessions/session-control
 import { finishReplyOperationBackend } from "../../sessions/session-controller.state.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { isCronWithinActiveHours } from "../active-hours.js";
-import { resolveCronConfigurationRefusal } from "../configuration-refusal.js";
 import { isCronExecutionIdle } from "../execution-idle.js";
 import { resolveCronOwnerTransferRecoveryError } from "../human-owner.js";
 import { CronOperatorSourceError } from "../operator-source-error.js";
@@ -602,9 +601,6 @@ async function runCronIsolatedAgentTurnInTrace(
               const errorReason = findErrorProperty(err, (candidate) =>
                 isFailoverError(candidate) ? candidate.reason : undefined,
               );
-              const configurationRefusal = resolveCronConfigurationRefusal(
-                isCronLaneTimeout ? undefined : err,
-              );
               outcome = "error";
               outcomeError = error;
               const admissionDisposition =
@@ -635,8 +631,7 @@ async function runCronIsolatedAgentTurnInTrace(
                 // and we omit the stall detail.
                 failureNotificationDetail: interruptedByRestart
                   ? undefined
-                  : (configurationRefusal?.failureNotificationDetail ??
-                    resolveCronRecoveryFailureDetail(recoveryClassification)),
+                  : resolveCronRecoveryFailureDetail(recoveryClassification),
                 agentTerminal:
                   !isCronLaneTimeout &&
                   !interruptedByRestart &&
@@ -653,11 +648,7 @@ async function runCronIsolatedAgentTurnInTrace(
                       ? { kind: "session-conflict" }
                       : interruptedByRestart || lifecycleAbortController.signal.aborted
                         ? { kind: "aborted" }
-                        : resolveCronAgentErrorClassification(
-                            terminalOutcome,
-                            errorReason,
-                            configurationRefusal?.errorClassification,
-                          ),
+                        : resolveCronAgentErrorClassification(terminalOutcome, errorReason),
                 executionStarted,
                 usage,
                 ...(admissionDisposition ? { admissionDisposition } : {}),

@@ -70,6 +70,7 @@ import { captureCronCreatorSession } from "./cron-input-validation.js";
 import { publishTemplateInstallEvent } from "./templates-add-conversation.js";
 import { captureTemplateAddReceipt, readTemplateAddReceipt } from "./templates-add-receipt.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
+import { preparePersonalModelSelection } from "./users-model-account-access.js";
 import { assertValidParams, defineValidatedGatewayMethod } from "./validation.js";
 
 const log = createSubsystemLogger("gateway/templates-add");
@@ -500,8 +501,12 @@ export async function applyTemplateAddForRequest(
           context.cron,
           context.getRuntimeConfig,
           assertCurrent,
-          (job, cfg) =>
-            captureCronCreatorSession(
+          async (job, cfg) => {
+            const personalSelection = await preparePersonalModelSelection(
+              { client, context, signal },
+              job.payload.kind === "agentTurn" ? job.payload.model : undefined,
+            );
+            const creator = await captureCronCreatorSession(
               job,
               undefined,
               {
@@ -512,7 +517,12 @@ export async function applyTemplateAddForRequest(
                 ...(client ? { captureIndependentOperatorSource: true as const } : {}),
               },
               cfg,
-            ),
+            );
+            return {
+              ...creator,
+              assertPersonalModelSelectionCurrent: () => personalSelection?.assertCurrent(),
+            };
+          },
         ),
         rollbackNewAgent: async (
           agentId: string,

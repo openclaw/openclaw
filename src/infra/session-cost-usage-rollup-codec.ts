@@ -73,8 +73,16 @@ export type UsageCostRollupFacts = Pick<
   "pricingFingerprint" | "checkpoint" | "scannedAt" | "includesTimedUsage"
 >;
 
+/**
+ * Start of the facts text written under the current rollup version and format. SQL readers
+ * compare it before trusting the fact columns: facts of an older version describe usage
+ * counted by older rules, which readers rebuild instead of reporting.
+ */
+export const USAGE_COST_ROLLUP_FACTS_PREFIX = `{"version":${USAGE_COST_ROLLUP_VERSION},"format":${USAGE_COST_ROLLUP_FORMAT_VERSION},`;
+
 /** Facts of one rollup update; `updatedAt` binds them to the rollup row they describe. */
 export function encodeUsageCostRollupFacts(entry: UsageCostRollupEntry, updatedAt: number): string {
+  // Version and format lead the text (`USAGE_COST_ROLLUP_FACTS_PREFIX`).
   return JSON.stringify({
     version: USAGE_COST_ROLLUP_VERSION,
     format: USAGE_COST_ROLLUP_FORMAT_VERSION,

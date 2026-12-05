@@ -76,6 +76,10 @@ it.each([false, true])("retains pinned roots when later admission fails: %s", as
   await fs.rename(p("first"), p("first-old"));
   await fs.mkdir(p("first/missing/notes"), { recursive: true });
   await expect(observe(owner)).rejects.toBeDefined();
+  const recovered = await observe(owner);
+  expect(recovered.flatMap((group) => group.selections.map((s) => s.resolved))).toContain(
+    p("first/missing/notes"),
+  );
 });
 
 it("selects configured patterns and multimodal files while pruning unrelated descendants", async () => {

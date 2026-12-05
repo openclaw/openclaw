@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { sendJsonNoStore } from "../infra/http-json.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { normalizeMessageChannel } from "../utils/message-channel.js";
 import {
@@ -23,6 +24,7 @@ export async function handleToolsInvokeHttpRequest(
   res: ServerResponse,
   opts: GatewayHttpRequestAuthOptions & {
     maxBodyBytes?: number;
+    isStartupPluginRuntimeReady?: () => boolean;
     resolveGatewayContext?: GatewayContextResolver;
   },
 ): Promise<boolean> {
@@ -55,6 +57,14 @@ export async function handleToolsInvokeHttpRequest(
   }
   const { cfg, requestAuth, operatorScopes } = authResult;
   if (req.socket.destroyed || res.destroyed || res.socket?.destroyed) {
+    return true;
+  }
+  if (opts.isStartupPluginRuntimeReady?.() === false) {
+    res.setHeader("Retry-After", "1");
+    sendJsonNoStore(res, 503, {
+      ok: false,
+      error: { type: "unavailable", message: "Tool policies are starting. Please retry." },
+    });
     return true;
   }
   const abortController = new AbortController();

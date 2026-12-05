@@ -14,6 +14,7 @@ import type {
 } from "../../api/types.ts";
 import type { ApplicationGatewayPhase } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { SettingsDrafts, settingsDraftFor } from "../config/settings-drafts.ts";
 import { formatUiError } from "../format-error.ts";
 import {
   formatMissingOperatorReadScopeMessage,
@@ -45,9 +46,9 @@ export type ChannelConfigBase = { path: Array<string | number>; value: unknown }
 export type ChannelsState = {
   /** Unsaved form edits per channel. They stay out of the shared config draft, so
       nothing can autosave them and another page's write cannot carry them along. */
-  configEdits: Readonly<Record<string, readonly ChannelConfigEdit[]>>;
+  configEdits: SettingsDrafts<readonly ChannelConfigEdit[]>["edits"];
   /** What each edited path held when first edited, per channel. */
-  configEditBases: Readonly<Record<string, readonly ChannelConfigBase[]>>;
+  configEditBases: SettingsDrafts<readonly ChannelConfigBase[]>["bases"];
   /** The Gateway those edits were made against. */
   configEditsScope: number | null;
   client: ChannelGatewayClient | null;
@@ -187,9 +188,14 @@ export function createChannelCapability(gateway: {
   subscribeEvents: (listener: GatewayEventListener) => () => void;
 }) {
   const initialSnapshot = gateway.snapshot;
+  const drafts = new SettingsDrafts<readonly ChannelConfigEdit[]>(() => publish());
   const state: ChannelsState = {
-    configEdits: {},
-    configEditBases: {},
+    get configEdits() {
+      return drafts.edits;
+    },
+    get configEditBases() {
+      return drafts.bases;
+    },
     configEditsScope: null,
     client: initialSnapshot.client ?? null,
     connected: initialSnapshot.phase === "connected",
@@ -636,50 +642,43 @@ export function createChannelCapability(gateway: {
       if (state.configEditsScope !== scope) {
         state.configEditsScope = scope;
         if (Object.keys(state.configEdits).length > 0) {
-          state.configEdits = {};
-          state.configEditBases = {};
-          publish();
+          drafts.clear();
         }
       }
     },
     /** The first edit at a path keeps its base: later edits there never saw a newer value. */
     editConfig(channelId: string, edit: ChannelConfigEdit, base?: ChannelConfigBase) {
-      const bases = state.configEditBases[channelId] ?? [];
+      const bases = settingsDraftFor(drafts.bases, channelId);
       const key = base ? JSON.stringify(base.path) : null;
-      state.configEdits = {
-        ...state.configEdits,
-        [channelId]: [...(state.configEdits[channelId] ?? []), edit],
-      };
-      if (base && !bases.some((entry) => JSON.stringify(entry.path) === key)) {
-        state.configEditBases = { ...state.configEditBases, [channelId]: [...bases, base] };
-      }
-      publish();
+      drafts.replace(
+        channelId,
+        [...(settingsDraftFor(drafts.edits, channelId) ?? []), edit],
+        base && !bases?.some((entry) => JSON.stringify(entry.path) === key)
+          ? [...(bases ?? []), base]
+          : bases,
+      );
     },
     replaceConfigEdits(
       channelId: string,
       edits: readonly ChannelConfigEdit[],
       bases: readonly ChannelConfigBase[],
     ) {
-      const { [channelId]: _edits, ...otherEdits } = state.configEdits;
-      const { [channelId]: _bases, ...otherBases } = state.configEditBases;
-      state.configEdits = edits.length > 0 ? { ...otherEdits, [channelId]: edits } : otherEdits;
-      state.configEditBases = edits.length > 0 ? { ...otherBases, [channelId]: bases } : otherBases;
-      publish();
+      drafts.replace(channelId, edits.length ? edits : undefined, edits.length ? bases : undefined);
     },
     /** Drops the edits to one field, leaving what's saved in place. */
     restoreConfigField(channelId: string, path: ChannelConfigEdit["path"]) {
       const key = JSON.stringify(path);
-      const { [channelId]: edits = [], ...others } = state.configEdits;
-      const remaining = edits.filter((edit) => JSON.stringify(edit.path) !== key);
-      state.configEdits = remaining.length > 0 ? { ...others, [channelId]: remaining } : others;
-      publish();
+      const remaining = settingsDraftFor(drafts.edits, channelId)?.filter(
+        (edit) => JSON.stringify(edit.path) !== key,
+      );
+      drafts.replace(
+        channelId,
+        remaining?.length ? remaining : undefined,
+        settingsDraftFor(drafts.bases, channelId),
+      );
     },
     discardConfigEdits(channelId: string) {
-      const { [channelId]: _discarded, ...remaining } = state.configEdits;
-      const { [channelId]: _bases, ...remainingBases } = state.configEditBases;
-      state.configEdits = remaining;
-      state.configEditBases = remainingBases;
-      publish();
+      drafts.replace(channelId);
     },
     refreshPairing: (): Promise<void> => run(() => loadChannelPairing()),
     approvePairing: (params: Extract<ChannelsPairingApproveParams, { requestId: string }>) =>
