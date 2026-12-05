@@ -77,9 +77,13 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
       },
       authority,
     );
-    const source = await SessionManager.openAsync(scope);
-    const retained = await source.appendMessageAsync(makeUserMessage("Earlier turn", 1));
-    await source.appendCompactionAsync("Summary. ".repeat(550), retained!, 10_000);
+    const sessionManager = await SessionManager.openBoundedAsync(scope, {
+      maxBytes: 8_192,
+      maxEvents: 100,
+    });
+    const retained = await sessionManager.appendMessageAsync(makeUserMessage("Earlier turn", 1));
+    // The live turn sees the appended summary; the bounded reload cannot fit it.
+    await sessionManager.appendCompactionAsync("Summary. ".repeat(1_024), retained!, 10_000);
     const input = createBaseInput();
     const pinnedPrompt = "## Skills\nOriginal skills\n## Documentation\nOriginal docs";
     const refreshedPrompt = "## Skills\nUpdated skills\n## Documentation\nUpdated docs";
@@ -87,16 +91,12 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
       state: input.sessionPromptState,
       routeKey: "fixture",
       systemPrompt: pinnedPrompt,
-      entries: source.getBranch(),
+      entries: sessionManager.getBranch(),
     });
     original.commit();
     await persistSessionSystemPrompt(input.sessionPromptState, (kind, data) =>
-      source.appendCustomEntryAsync(kind, data),
+      sessionManager.appendCustomEntryAsync(kind, data),
     );
-    const sessionManager = await SessionManager.openBoundedAsync(scope, {
-      maxBytes: 8_192,
-      maxEvents: 100,
-    });
     expect(sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(true);
     const { session } = await createTestSession({
       sessionManager,
@@ -105,7 +105,7 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
         {
           ...createStubTool("read"),
           execute: async () => ({
-            content: [{ type: "text", text: "x".repeat(5_000) }],
+            content: [{ type: "text", text: "Read complete." }],
             details: {},
           }),
         },
@@ -158,8 +158,6 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
       activeSession: session,
       prependContext: undefined,
       appendContext: undefined,
-      toolResultMaxChars: 20_000,
-      toolResultAggregateMaxChars: 20_000,
       persistToolResultProjections: () =>
         persistSessionSystemPrompt(input.sessionPromptState, (kind, data) =>
           sessionManager.appendCustomEntryAsync(kind, data),
