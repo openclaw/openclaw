@@ -463,7 +463,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
     this.providerKey = this.computeProviderKey();
     this.batch = this.resolveBatchConfig();
     this.vector.semanticAvailable = false;
-    log.warn("memory embeddings: local provider degraded after transport failure", {
+    log.warn("memory embeddings: local provider degraded after an embedding failure", {
       error: message,
     });
   }

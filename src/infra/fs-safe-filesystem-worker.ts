@@ -8,6 +8,8 @@ import type {
 } from "../agents/workspace-filesystem.types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type {
+  FsSafeCanonicalPathsCommand,
+  FsSafeCanonicalPathsReply,
   FsSafeExecCommand,
   FsSafeExecReply,
   FsSafeFilesystemCommand,
@@ -28,6 +30,9 @@ type Runtime = {
 };
 type Options = Pick<WorkerTaskOptions<FsSafeFilesystemCommand>, "onNotification" | "inputBytes">;
 
+export function runFsSafeFilesystemTask(
+  command: FsSafeCanonicalPathsCommand,
+): Promise<FsSafeCanonicalPathsReply | Extract<FsSafeStoreReply, { type: "failed" }>>;
 export function runFsSafeFilesystemTask(
   command: WorkspaceFilesystemReadCommand,
   options?: Options,
@@ -79,6 +84,20 @@ export async function runFsSafeStoreOperation(command: FsSafeStoreOperation): Pr
     nativeMode: getFsSafeNativeConfig().mode,
   });
   assertFsSafeFilesystemSuccess(reply);
+}
+
+export async function resolveFilesystemPathPair(
+  paths: FsSafeCanonicalPathsCommand["paths"],
+  options?: Pick<FsSafeCanonicalPathsCommand, "requireExistingRoot">,
+): Promise<FsSafeCanonicalPathsReply["paths"]> {
+  const reply = await runFsSafeFilesystemTask({
+    type: "canonical-path-pair",
+    paths,
+    ...options,
+    nativeMode: getFsSafeNativeConfig().mode,
+  });
+  assertFsSafeFilesystemSuccess(reply);
+  return reply.paths;
 }
 
 export function assertFsSafeFilesystemSuccess<T extends FsSafeFilesystemReply>(
