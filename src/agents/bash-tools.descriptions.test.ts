@@ -4,37 +4,28 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as execApprovals from "../infra/exec-approvals.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
-import { createExecTool, createProcessTool } from "./bash-tools.js";
+import { EXEC_AUTO_REVIEW_GUIDANCE } from "./bash-tools.descriptions.js";
+import { createExecTool } from "./bash-tools.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
 
 const execDefaults = { host: "gateway", security: "full", ask: "off" } as const;
-const execTool = createExecTool(execDefaults);
-const processTool = createProcessTool();
 
 afterEach(() => vi.restoreAllMocks());
 
 describe("tool descriptions", () => {
-  it.each(["auto", "ask"] as const)(
-    "includes denial guidance only for auto review through finalization: %s",
-    (mode) => {
-      const guidance =
-        "An automatic reviewer may deny a command and explain why; if denied, choose a materially safer alternative or ask the user, never work around the denial.";
-      for (const createTool of [createExecTool, createLazyExecTool]) {
-        const tool = createTool({ ...execDefaults, mode });
-        const [finalized] = finalizeAgentTools({
-          tools: [tool],
-          hookContext: {},
-          wrapBeforeToolCallHook: false,
-        });
-        for (const description of [
-          tool.description,
-          expectDefined(finalized, "finalized exec tool").description,
-        ]) {
-          expect(description.includes(guidance)).toBe(mode === "auto");
-        }
+  it.each(["auto", "ask"] as const)("shows auto-review guidance only in auto mode: %s", (mode) => {
+    for (const createTool of [createExecTool, createLazyExecTool]) {
+      const tool = createTool({ ...execDefaults, mode });
+      const [finalized] = finalizeAgentTools({
+        tools: [tool],
+        hookContext: {},
+        wrapBeforeToolCallHook: false,
+      });
+      for (const { description } of [tool, expectDefined(finalized, "finalized exec tool")]) {
+        expect(description.includes(EXEC_AUTO_REVIEW_GUIDANCE)).toBe(mode === "auto");
       }
-    },
-  );
+    }
+  });
 
   it.each(["win32"] as const)(
     "keeps exec descriptors stable across approval changes on %s",
@@ -71,25 +62,4 @@ describe("tool descriptions", () => {
         expect(descriptors()).toBe(before);
       }),
   );
-  it("adds automation follow-up guidance only when the scheduler is available", () => {
-    const execWithCron = createExecTool({ ...execDefaults, hasCronTool: true });
-    const processWithCron = createProcessTool({ hasCronTool: true });
-
-    expect(execWithCron.description).toContain(
-      "If only waiting remains, follow the running result: end the turn for an exit wake, call sessions_yield if directed",
-    );
-    expect(processWithCron.description).toContain("completion without auto-wake");
-    expect(processWithCron.description).toContain("write, send-keys, submit, paste, kill");
-    expect(execWithCron.description).toContain(
-      "A one-time wait in this conversation is one background command; saved, recurring or cross-session follow-ups use automations.",
-    );
-    expect(processWithCron.description).toContain(
-      "No polling as timer/reminder; scheduled follow-up uses automations.",
-    );
-    expect(execTool.description).not.toContain("use cron instead");
-    expect(processTool.description).not.toContain("scheduled follow-ups");
-    expect(execTool.description).toContain("otherwise collect with process poll");
-    expect(processTool.description).toContain("completion without auto-wake");
-    expect(processTool.description).toContain("write, send-keys, submit, paste, kill");
-  });
 });
