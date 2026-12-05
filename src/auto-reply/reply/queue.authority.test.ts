@@ -760,11 +760,11 @@ describe("followup queue authority", () => {
           split: false,
         },
         { setting: "identical settings", split: false },
-      ].map((row) => ({ ...row, browserTarget })),
+      ].map((policy) => ({ policy, browserTarget })),
     ),
   )(
-    "collects by effective sandbox $setting on the same rows (browser target: $browserTarget)",
-    async ({ browserTarget, off, deny, defaultAllow, rw, split }, { signal }) => {
+    "collects by effective sandbox $policy.setting on the same rows (browser target: $browserTarget)",
+    async ({ browserTarget, policy: { off, deny, defaultAllow, rw, split } }, { signal }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
         const store = state.statePath("collect-mode.sqlite");
         const sessionKey = "agent:main:collect-mode";
