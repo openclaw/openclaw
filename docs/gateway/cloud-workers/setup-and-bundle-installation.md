@@ -59,6 +59,8 @@ Desktop-enabled Windows workers use Crabbox's interactive desktop service; see [
 
 Before enrollment, the Gateway prepares a reusable archive from its current built installation, including the node host and trusted plugins required by the selected execution mode. Codex's plugin and managed binary pin travel with it. The archive contains runtime code and package metadata, not Gateway config, authentication profiles, sessions, or process environment.
 
+Cleanup of temporary worker bundle trees runs in bounded child processes, keeping the Gateway's shared filesystem threadpool available for session reads and writes.
+
 The worker bundle and its standalone GitHub launcher include the pinned Windows permission-inspection helper and the package metadata needed for fallback inspection. These assets are covered by the same archive manifest and content verification.
 
 Portable bundles include the bundled QuickJS Code Mode executor and its WebAssembly assets. You can select `executor: "quickjs"` without installing a plugin on the cloud device. Explicit plugin denials still apply. External executor plugins require local execution. See [Code Mode executors](/tools/code-mode/executors).
