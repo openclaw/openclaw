@@ -12,6 +12,7 @@ import { createBoundedLineFramer } from "openclaw/plugin-sdk/process-runtime";
 import { sanitizeEnvVars } from "openclaw/plugin-sdk/sandbox";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveCodexWorkerAuthHelper } from "../worker-auth-helper-api.js";
 import {
   resolveManagedCodexAppServerStartOptions,
   resolveManagedCodexNativeCommand,
@@ -19,10 +20,7 @@ import {
 } from "./app-server/managed-binary.js";
 import type { CodexStdioChild } from "./app-server/stdio-worker.js";
 import { createStdioTransport } from "./app-server/transport-stdio.js";
-import {
-  deriveCodexWorkerConfigurationVersion,
-  resolveCodexWorkerAuthHelper,
-} from "./node-app-server-command.js";
+import { deriveCodexWorkerConfigurationVersion } from "./node-app-server-command.js";
 import { createCodexNodeAppServerProcessOwner } from "./node-app-server-process-owner.js";
 import { createCodexNodeWorkspaceEnvironment } from "./node-app-server-workspace-environment.js";
 import { createCodexNodeResourceReadiness } from "./node-resource-readiness.js";

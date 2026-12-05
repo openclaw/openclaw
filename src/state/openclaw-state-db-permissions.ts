@@ -12,15 +12,15 @@ import {
   type Stats,
 } from "node:fs";
 import path from "node:path";
+import { readFileDescriptorBoundedSync } from "@openclaw/fs-safe/advanced";
+import { resolveCodexWorkerAuthHelper } from "../../extensions/codex/worker-auth-helper-api.js";
 import { isManagedGitHubProfileId } from "../config/github-identity-profile-id.js";
 import { resolveStateDir } from "../config/state-dir.js";
-import { readFileDescriptorBoundedSync } from "../infra/boundary-file-read.js";
 import { createDedupeCache } from "../infra/dedupe.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { applyPrivateModeSync, applyPrivateModeToFdSync } from "../infra/private-mode.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { loadBundledPluginPublicSurfaceModuleSyncCore } from "../plugin-sdk/facade-loader.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 
 const OPENCLAW_STATE_DIR_MODE = 0o700;
@@ -282,12 +282,9 @@ function resolveEnrolledHelperName(configFd: number, directory: string): string 
   try {
     const bytes = readFileDescriptorBoundedSync(configFd, 16 * 1024);
     const config = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    const { resolveCodexWorkerAuthHelper } = loadBundledPluginPublicSurfaceModuleSyncCore<{
-      resolveCodexWorkerAuthHelper: (config: string, directory: string) => string;
-    }>({ dirName: "codex", artifactBasename: "worker-provisioning-api.js", env: {} });
     return path.basename(resolveCodexWorkerAuthHelper(config, directory));
   } catch {
-    // No usable config or bundled resolver: no evidence that another file belongs to this store.
+    // Without usable config there is no evidence that another file belongs to this store.
     return undefined;
   }
 }
