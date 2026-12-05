@@ -280,7 +280,7 @@ it.each([
         });
         expect(model).toMatchObject({
           agentRuntime: expect.objectContaining({ id: "claude-cli" }),
-          available: !expired,
+          available: !expired || oauth === true,
         });
         expect(model?.unavailableReason).toBe(expired && !oauth ? "auth-failed" : undefined);
       },
@@ -293,9 +293,9 @@ const cli = "claude-cli",
 it.each([
   ["direct ready", cli, cli, cli, false, false, true, undefined],
   ["direct unavailable", cli, cli, cli, true, true, false, "auth-failed"],
-  ["direct refresh-needed", cli, cli, cli, true, false, false, undefined],
+  ["direct refresh-needed", cli, cli, cli, true, false, true, undefined],
   ["canonical pin", api, api, cli, true, false, true, undefined],
-  ["CLI pin", api, cli, api, true, false, false, undefined],
+  ["CLI pin", api, cli, api, true, false, true, undefined],
 ] as const)(
   "uses the selected execution owner for %s",
   async (_name, provider, pinProvider, sharedProvider, expired, noRefresh, available, reason) =>

@@ -151,7 +151,7 @@ it("keeps missing selected profiles terminal despite prepared native CLI authent
 
 it.each([
   { enabled: false, reason: "rejects a disabled CLI plugin" },
-  { enabled: true, reason: "defers to the forwarded CLI account" },
+  { enabled: true, reason: "uses the forwarded CLI account" },
 ])("$reason even when a provider route is ready", ({ enabled }) => {
   const createRoutesResolver = providerModelRoutes.createProviderModelRoutesResolver;
   // Supply an HTTP route artifact as an independent input to the CLI readiness decision.
@@ -196,7 +196,7 @@ it.each([
   });
   expect(resolver.evaluateRuntimeModelAuth("anthropic", cliRoute)).toMatchObject(
     enabled
-      ? { availability: undefined, selectedProfileId: "claude-cli:work" }
+      ? { availability: true, selectedProfileId: "claude-cli:work" }
       : { availability: false, unavailableReason: "missing-auth" },
   );
 });
