@@ -932,6 +932,32 @@ it("keeps colliding tool labels distinct without replacing unique friendly label
   expect(patch).toHaveBeenCalledExactlyOnceWith({ mcpToolsDeny: { docs: ["search-items"] } });
 });
 
+it("describes a failed MCP tool inventory read and keeps Retry available", async () => {
+  const open = vi.fn();
+  const menu = makeMenu({
+    open: true,
+    view: "connectors",
+    capabilityMenu: makeCapabilities({
+      mcpServers: [docsServer(true)],
+      toolsEffectiveError: true,
+      onOpenToolAccess: open,
+    }),
+  });
+  const view = mountSolid(() => <ChatComposerPlusMenu menu={menu} />);
+  await waitForSolid(() =>
+    expect(view.queryByRole("menuitem", { name: "docs", hidden: true })).not.toBeNull(),
+  );
+  view.getByRole("menuitem", { name: "docs", hidden: true }).click();
+  await waitForSolid(() =>
+    expect(view.getByRole("status").textContent).toBe(
+      "Couldn’t load tools for this MCP server. Retry",
+    ),
+  );
+  open.mockClear();
+  view.getByRole("button", { name: "Retry", hidden: true }).click();
+  expect(open).toHaveBeenCalledExactlyOnceWith("docs");
+});
+
 it.each(["mcp-not-yet-connected", "mcp-not-yet-listed", "mcp-stale-catalog"])(
   "shows the Gateway discovery guidance without a failure or Retry (%s)",
   async (id) => {
@@ -957,7 +983,7 @@ it.each(["mcp-not-yet-connected", "mcp-not-yet-listed", "mcp-stale-catalog"])(
     view.getByRole("menuitem", { name: "docs", hidden: true }).click();
     await waitForSolid(() => expect(view.getByRole("status").textContent).toBe(message));
     expect(view.queryByRole("button", { name: "Retry", hidden: true })).toBeNull();
-    expect(view.container.textContent).not.toContain("The server didn’t respond.");
+    expect(view.container.textContent).not.toContain("Couldn’t load tools for this MCP server.");
   },
 );
 

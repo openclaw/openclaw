@@ -31,7 +31,7 @@ const catalog = {
         tools: "Tools",
         turnAllOn: "Turn all on",
         turnAllOff: "Turn all off",
-        serverNoResponse: "The server didn’t respond.",
+        serverNoResponse: "Couldn’t load tools for this MCP server.",
         serverStartFailed: "{name} couldn't start.",
         noServers: "No MCP servers yet. Add one to give the agent new tools.",
         pluginSettingsRestricted: "You need Gateway read access to see configured MCP servers.",
