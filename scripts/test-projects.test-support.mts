@@ -4095,7 +4095,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   ],
   [/^scripts\/docker\/sandbox\/Dockerfile\.common$/u, [dockerCache]],
   [/^scripts\/e2e\/Dockerfile$/u, [dockerCache, dockerDigests, dockerBuild, dockerE2e]],
-  [/^scripts\/e2e\/Dockerfile\.qr-import$/u, [dockerCache, dockerDigests, dockerBuild]],
   [
     /^scripts\/e2e\/plugin-binding-command-escape\.Dockerfile$/u,
     [dockerDigests, dockerBuild, dockerE2e],

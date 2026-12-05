@@ -1253,12 +1253,6 @@ console.log("relocated Bash parser works without native grammar package");
       fs.writeFileSync(path.join(installed, "package.json"), JSON.stringify({ type: "module" }));
       fs.renameSync(outDir, path.join(installed, "dist"));
       const require = createRequire(import.meta.url);
-      // Install only the entity decoder the highlighter keeps external.
-      fs.cpSync(
-        fs.realpathSync(path.resolve("node_modules/entities")),
-        path.join(installed, "node_modules/entities"),
-        { recursive: true },
-      );
       expect(fs.readFileSync(path.join(installed, "dist/highlight.js.LICENSE"))).toEqual(
         fs.readFileSync(
           path.join(path.dirname(require.resolve("highlight.js/package.json")), "LICENSE"),
