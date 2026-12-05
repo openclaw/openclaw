@@ -23131,7 +23131,7 @@ var External = [
     check_99(value.optional) &&
     (value.alwaysLoadedRank === void 0 ||
       !("alwaysLoadedRank" in value) ||
-      check_1394(value.alwaysLoadedRank)) &&
+      check_1396(value.alwaysLoadedRank)) &&
     (value.replaySafe === void 0 || !("replaySafe" in value) || check_64(value.replaySafe)) &&
     (value.sideEffecting === void 0 ||
       !("sideEffecting" in value) ||
