@@ -83,6 +83,7 @@ import {
   buildCodexRingZeroThreadConfigPatch,
   buildThreadResumeParams,
   CODEX_RING_ZERO_BASE_INSTRUCTIONS,
+  CODEX_RING_ZERO_RESTRICTED_FEATURES,
   readCodexInheritedMcpServerNames,
 } from "./thread-requests.js";
 import { mergeCodexNativeShellEnvironment } from "./thread-shell-environment.js";
@@ -595,11 +596,13 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     params.params.scheduledRuntimeAuthority === undefined;
   // A hidden child at its current depth cap cannot delegate through Codex either.
   const leafSubagent = params.nativeExecutionPolicy?.subagentControlScope === "none";
+  // Kept apart so conflict errors name the depth cap rather than a tools.deny entry.
+  const depthLimitedFeatures = leafSubagent ? ["multi_agent", "multi_agent_v2"] : [];
   const additionalDeniedFeatures = [
     ...collectCodexSafeDenyRequiredDisabledFeatures(
       params.params.pluginHarnessToolPolicySafeDeniedTools,
     ),
-    ...(leafSubagent ? ["multi_agent", "multi_agent_v2"] : []),
+    ...depthLimitedFeatures,
   ];
   if (restrictedToolSurface && params.nativeCodeModeEnabled !== false) {
     throw new Error("Codex restricted tool surfaces require native code mode to be disabled");
@@ -636,6 +639,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
           requiredNativeShell: params.nativeCodeModeEnabled !== false,
           additionalDeniedFeatures:
             additionalDeniedFeatures.length > 0 ? additionalDeniedFeatures : undefined,
+          depthLimitedFeatures: depthLimitedFeatures.length > 0 ? depthLimitedFeatures : undefined,
           denyWebSearch: webSearchDenied,
           allowedManagedRequirementsFingerprint:
             params.params.requireWorkspaceOnly === true
@@ -675,6 +679,10 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
   ) {
     assertCodexManagedConfigDoesNotPinDeniedSettings(effectiveConfig, {
       deniedFeatures: additionalDeniedFeatures,
+      depthLimitedFeatures,
+      restrictedSurfaceFeatures: restrictedToolSurface
+        ? CODEX_RING_ZERO_RESTRICTED_FEATURES
+        : undefined,
       askUserDenied,
       webSearchDenied,
     });

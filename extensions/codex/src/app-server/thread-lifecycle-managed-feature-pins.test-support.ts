@@ -111,8 +111,13 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
           featureRequirements: { [feature]: true },
         },
       );
+      // A leaf has no tools.deny entry to remove; its denial comes from the depth cap.
+      const recovery =
+        restriction === "leaf"
+          ? "raise agents.defaults.subagents.maxSpawnDepth so this subagent is below the nesting limit"
+          : "remove the conflicting tool from this agent's tools.deny";
       await expect(result).rejects.toThrow(
-        `Codex tool policy cannot override required feature ${feature}: managed requirements pin features.${feature} on. Ask your administrator to allow disabling features.${feature}, or remove the conflicting tool from this agent's tools.deny; no turn was started.`,
+        `Codex tool policy cannot override required feature ${feature}: managed requirements pin features.${feature} on. Ask your administrator to allow disabling features.${feature}, or ${recovery}; no turn was started.`,
       );
       expect(request.mock.calls.map(([method]) => method)).toEqual([...fixtures.preflightMethods]);
     },
@@ -135,7 +140,7 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
     async (_shape, configRead) => {
       const { request, result } = run("leaf", configRead, {});
       await expect(result).rejects.toThrow(
-        /cannot override managed feature multi_agent.*Ask your administrator to allow disabling features\..*tools\.deny; no turn was started\./,
+        /cannot override managed feature multi_agent.*Ask your administrator to allow disabling features\.[^,]*, or raise agents\.defaults\.subagents\.maxSpawnDepth so this subagent is below the nesting limit; no turn was started\./,
       );
       expect(request.mock.calls.map(([method]) => method)).toEqual([...fixtures.preflightMethods]);
     },

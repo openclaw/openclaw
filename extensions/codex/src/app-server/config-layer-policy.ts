@@ -131,15 +131,38 @@ function codexManagedLayerEnables(
   );
 }
 
+/**
+ * Names the per-agent change that lifts OpenClaw's deny on a Codex feature. Delegation
+ * features denied at the hidden-subagent depth cap have no tools.deny entry to remove.
+ */
+export function describeCodexDeniedFeatureRecovery(
+  feature: string,
+  depthLimitedFeatures: ReadonlySet<string>,
+): string {
+  return depthLimitedFeatures.has(feature)
+    ? "raise agents.defaults.subagents.maxSpawnDepth so this subagent is below the nesting limit"
+    : "remove the conflicting tool from this agent's tools.deny";
+}
+
+/** Joins every change a conflicting turn needs: when two policies deny it, one alone does not admit it. */
+export function joinCodexRecoverySteps(...steps: (string | false)[]): string {
+  return steps.filter(Boolean).join(" and ");
+}
+
 /** Rejects a non-overridable effective setting that enables a safe-denied native capability. */
 export function assertCodexManagedConfigDoesNotPinDeniedSettings(
   effectiveConfig: CodexConfigReadResponse,
   options: {
     deniedFeatures: readonly string[];
+    /** The denied features that come from the hidden-subagent depth cap, not tools.deny. */
+    depthLimitedFeatures?: readonly string[];
+    /** Set only on a restricted tool surface: the features it disables, beside ask_user and web_search. */
+    restrictedSurfaceFeatures?: ReadonlySet<string>;
     askUserDenied?: boolean;
     webSearchDenied?: boolean;
   },
 ): void {
+  const restrictedSurface = options.restrictedSurfaceFeatures !== undefined;
   const { config, origins, layers } = effectiveConfig;
   // Built-in defaults have no origin and remain overridable by session flags, so an
   // origin-less value is managed only when an active managed layer itself enables it.
@@ -157,6 +180,7 @@ export function assertCodexManagedConfigDoesNotPinDeniedSettings(
 
   const features = config.features;
   if (isJsonObject(features)) {
+    const depthLimitedFeatures = new Set(options.depthLimitedFeatures);
     for (const feature of options.deniedFeatures) {
       const keys = [feature, ...(CODEX_LEGACY_FEATURE_ALIASES.get(feature) ?? [])];
       const featureKeys = keys.map((key) => `features.${key}`);
@@ -167,8 +191,13 @@ export function assertCodexManagedConfigDoesNotPinDeniedSettings(
         // Codex reports a table's (and a boolean's) origin on its enabled field.
         const origin = origins?.[`features.${key}.enabled`] ?? origins?.[`features.${key}`];
         if (isNonOverridable(origin, featureKeys, isCodexFeatureEnabled)) {
+          const recovery = joinCodexRecoverySteps(
+            options.restrictedSurfaceFeatures?.has(feature) === true &&
+              "select an agent tool policy that allows this feature",
+            describeCodexDeniedFeatureRecovery(feature, depthLimitedFeatures),
+          );
           throw new Error(
-            `Codex tool policy cannot override managed feature ${feature}: managed configuration pins features.${key} on. Ask your administrator to allow disabling features.${key}, or remove the conflicting tool from this agent's tools.deny; no turn was started.`,
+            `Codex tool policy cannot override managed feature ${feature}: managed configuration pins features.${key} on. Ask your administrator to allow disabling features.${key}, or ${recovery}; no turn was started.`,
           );
         }
       }
@@ -181,8 +210,12 @@ export function assertCodexManagedConfigDoesNotPinDeniedSettings(
       readEffectiveSetting(key) === true &&
       isNonOverridable(origin, [key], (value) => value === true)
     ) {
+      const recovery = joinCodexRecoverySteps(
+        restrictedSurface && "select an agent tool policy that allows ask_user",
+        "remove ask_user from this agent's tools.deny",
+      );
       throw new Error(
-        `Codex tool policy cannot override managed setting ${key}: managed configuration pins ${key} on. Ask your administrator to allow disabling ${key}, or remove ask_user from this agent's tools.deny; no turn was started.`,
+        `Codex tool policy cannot override managed setting ${key}: managed configuration pins ${key} on. Ask your administrator to allow disabling ${key}, or ${recovery}; no turn was started.`,
       );
     }
   }
@@ -192,8 +225,12 @@ export function assertCodexManagedConfigDoesNotPinDeniedSettings(
       enablesSearch(readEffectiveSetting("web_search")) &&
       isNonOverridable(origins?.web_search, ["web_search"], enablesSearch)
     ) {
+      const recovery = joinCodexRecoverySteps(
+        restrictedSurface && "select an agent tool policy that allows web_search",
+        "remove web_search from this agent's tools.deny",
+      );
       throw new Error(
-        'Codex tool policy cannot override managed setting web_search: managed configuration pins web_search to a non-disabled mode. Ask your administrator to allow "disabled", or remove web_search from this agent\'s tools.deny; no turn was started.',
+        `Codex tool policy cannot override managed setting web_search: managed configuration pins web_search to a non-disabled mode. Ask your administrator to allow "disabled", or ${recovery}; no turn was started.`,
       );
     }
   }
