@@ -1,7 +1,6 @@
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-sqlite.js";
 import {
   drainPendingDeliveriesCore,
-  selectPluginRecoverableDeliveries,
   type DeliverFn,
 } from "../infra/outbound/delivery-queue-recovery.js";
 // Delivery queue runtime helpers persist and replay outbound plugin delivery work.
@@ -37,13 +36,10 @@ export async function drainPendingDeliveries(opts: DrainPendingDeliveriesOptions
     const deliver =
       opts.deliver ?? (await loadOutboundDeliverRuntime()).deliverOutboundPayloadsInternal;
     await drainPendingDeliveriesCore(
-      {
-        ...opts,
-        deliver,
-        selectEntry: selectPluginRecoverableDeliveries(opts.selectEntry),
-      },
+      { ...opts, deliver },
       opts.deliver ? undefined : deliver,
       capturedState,
+      "plugin",
     );
   }, "delivery-queue:drain").catch((error: unknown) => {
     // A committed stop or restart leaves unclaimed entries for startup recovery.

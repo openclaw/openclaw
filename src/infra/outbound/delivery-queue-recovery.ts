@@ -1048,14 +1048,6 @@ async function drainQueuedEntry(
 
 type RecoverySelector = (entry: QueuedDelivery, now: number) => DeliveryRecoveryDrainDecision;
 
-/** Never expose Gateway-owned custody to plugin reconnect selectors, including on recheck. */
-export function selectPluginRecoverableDeliveries(select: RecoverySelector): RecoverySelector {
-  return (entry, now) =>
-    preparedCommandText(entry.preparedBatch) || entry.deliveryCompletion?.kind === "conversation"
-      ? { match: false, bypassBackoff: false }
-      : select(entry, now);
-}
-
 type QueuedRecoveryContext =
   | {
       kind: "startup";
@@ -1300,8 +1292,15 @@ export async function drainPendingDeliveriesCore(
   },
   internalDeliver?: InternalRecoveryDeliver,
   stateContext = captureDeliveryQueueStateContext(params.stateDir),
+  selectorOwner: "gateway" | "plugin" = "gateway",
 ): Promise<void> {
-  const opts = { ...params, stateDir: stateContext.stateDir };
+  // Check both the initial row and the claim-time reread before calling a plugin selector.
+  const selectEntry: RecoverySelector = (entry, now) =>
+    selectorOwner === "plugin" &&
+    (preparedCommandText(entry.preparedBatch) || entry.deliveryCompletion?.kind === "conversation")
+      ? { match: false, bypassBackoff: false }
+      : params.selectEntry(entry, now);
+  const opts = { ...params, selectEntry, stateDir: stateContext.stateDir };
   const drained = await recoveryCoordinator.withDrain(opts.drainKey, async () => {
     const now = Date.now();
     const matchingEntries = (await loadUnfinishedDeliveries(opts.stateDir, stateContext)).filter(
