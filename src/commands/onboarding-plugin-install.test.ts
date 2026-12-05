@@ -62,9 +62,7 @@ vi.mock("../plugins/install.js", () => ({
 
 // mock-isolation: beta-channel tag selection reads ClawHub; offline keeps the @beta attempt.
 const fetchClawHubPackageDetail = vi.hoisted(() =>
-  vi.fn(async () => {
-    throw new Error("offline");
-  }),
+  vi.fn(() => Promise.reject(new Error("offline"))),
 );
 vi.mock("../infra/clawhub-packages.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/clawhub-packages.js")>()),
@@ -642,6 +640,17 @@ describe("ensureOnboardingPluginInstalled", () => {
     const result = await runInstall(entry, { select } as never, { cfg });
     expect(result.status).toBe("skipped");
     expect(select).toHaveBeenCalledOnce();
+    expect(fetchClawHubPackageDetail).not.toHaveBeenCalled();
+  });
+
+  it("installs from npm without contacting ClawHub", async () => {
+    installers.npm.mockResolvedValue(installedPlugin({ version: "1.2.3" }));
+    const result = await runInstall(
+      installEntry({ npmSpec: "@demo/plugin@1.2.3", clawhubSpec: "clawhub:demo-plugin" }),
+      { note: vi.fn(), progress: progress() } as never,
+      { cfg: { update: { channel: "beta" as const } }, promptInstall: false },
+    );
+    expect(result.status).toBe("installed");
     expect(fetchClawHubPackageDetail).not.toHaveBeenCalled();
   });
 

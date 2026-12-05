@@ -829,19 +829,9 @@ export async function ensureOnboardingPluginInstalled(
         );
       }
     }
-    // Resolved only once ClawHub is a chosen source: its tag lookup must not delay the menu.
-    const clawhubSpecs =
-      clawhubSpec && sources.some((source) => source.source === "clawhub")
-        ? await resolveClawHubInstallSpecsForUpdateChannel({
-            spec: clawhubSpec,
-            updateChannel,
-            officialPackageName: entry.trustedSourceLinkedOfficialInstall
-              ? parseClawHubPluginSpec(clawhubSpec)?.name
-              : undefined,
-            coreVersion: VERSION,
-            versionBoundToCore: entry.versionBoundToOpenClaw,
-          })
-        : undefined;
+    let clawhubSpecs:
+      | Awaited<ReturnType<typeof resolveClawHubInstallSpecsForUpdateChannel>>
+      | undefined;
     const onFallback = async (message: string) => {
       await prompter.note(message, t("wizard.plugins.installTitle"));
     };
@@ -864,9 +854,19 @@ export async function ensureOnboardingPluginInstalled(
         if (source.source === "npm") {
           return await install(npmSpecs?.installSpec ?? source.spec);
         }
+        // Reads ClawHub's release tags, so only when ClawHub is the source being tried.
+        clawhubSpecs = await resolveClawHubInstallSpecsForUpdateChannel({
+          spec: source.spec,
+          updateChannel,
+          officialPackageName: entry.trustedSourceLinkedOfficialInstall
+            ? parseClawHubPluginSpec(source.spec)?.name
+            : undefined,
+          coreVersion: VERSION,
+          versionBoundToCore: entry.versionBoundToOpenClaw,
+        });
         return await installWithChannelFallback({
-          installSpec: clawhubSpecs?.installSpec ?? source.spec,
-          ...(source.expectedIntegrity ? {} : { fallbackSpec: clawhubSpecs?.fallbackSpec }),
+          installSpec: clawhubSpecs.installSpec,
+          ...(source.expectedIntegrity ? {} : { fallbackSpec: clawhubSpecs.fallbackSpec }),
           install,
           isRetryable: (attempt) =>
             attempt.status === "completed" &&
