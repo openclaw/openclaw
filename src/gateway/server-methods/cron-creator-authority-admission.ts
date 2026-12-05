@@ -6,10 +6,12 @@ import {
   createCronCreatorAuthorityCapability,
   readPersonalCronGrant,
 } from "../../agents/cron-creator-authority-context.js";
+import { participationAllowsTool } from "../../agents/participation-ceiling.js";
 import {
   consumeRequesterCronAuthorityAdmission,
   revokeRequesterCronAuthority,
 } from "../../agents/subagents/requester-cron-authority.js";
+import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { resolvePersonalCronProfileId } from "../../cron/personal-management.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
@@ -273,6 +275,7 @@ export function resolveGatewayChatCronCreatorAuthorityAdmission(
   params: GatewayChatUserTurn,
 ): GatewayCronCreatorAuthorityAdmission | undefined {
   const source = directChatUserSource(params);
+  const ceiling = params.operatorAuthority?.participationCeiling;
   return resolveDirectOperatorAuthority(
     {
       ...source,
@@ -280,10 +283,10 @@ export function resolveGatewayChatCronCreatorAuthorityAdmission(
       personalEditsOnly:
         params.isIncognito ||
         params.hasRestoredCronContinuation ||
-        Boolean(params.operatorAuthority?.participationCeiling),
+        (ceiling && !participationAllowsTool(ceiling, AUTOMATIONS_TOOL_NAME)),
     },
-    // Restoring direct input never gives a handed-off chat global cron management.
-    params.isUncontrolledDashboardChild === true,
+    // Neither an invitation nor a handed-off chat lends global cron management.
+    Boolean(ceiling) || params.isUncontrolledDashboardChild === true,
   );
 }
 
