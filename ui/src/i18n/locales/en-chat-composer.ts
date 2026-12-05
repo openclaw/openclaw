@@ -256,7 +256,7 @@ const catalog = {
       online: "Online",
       invitePending: "Invited · pending",
       inviteNew: "Invite someone new…",
-      unavailable: "Could not load people. Try again.",
+      unavailable: "Couldn’t load people. Try again.",
       accessDenied: "Mention access denied. Sign in or contact an admin.",
       profileUnavailable: "Profile unverified. Reconnect or contact an admin.",
       rejected: "Mention search rejected. Check access or use another session.",
