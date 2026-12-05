@@ -304,7 +304,7 @@ describe("chat pane connection lifecycle", () => {
           retryable: true,
           message:
             cause === "session change"
-              ? "This session changed before OpenClaw could finish checking for updates. Try again."
+              ? "The session changed while OpenClaw was connecting to live updates. Try again."
               : "Couldn’t load the conversation in time. Try again.",
         }),
       );
