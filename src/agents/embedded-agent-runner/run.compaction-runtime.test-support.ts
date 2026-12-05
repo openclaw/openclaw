@@ -17,7 +17,6 @@ import type { PreparedEmbeddedRunInput } from "./run/execution-context.js";
 import { clearEmbeddedSessionPromptStates } from "./session-prompt-state.js";
 import { createUsageAccumulator } from "./usage-accumulator.js";
 
-type RecoveryKind = "overflow" | "timeout";
 type AuthorityLoss = "closed" | "replaced" | "writer-replaced";
 type FixtureOptions = {
   oversized?: boolean;
@@ -53,7 +52,6 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
     await import("../admitted-run-context.js");
   const { getAgentRunLifecycleGeneration } = await import("../../infra/agent-run-registry.js");
   const { recoverEmbeddedRunOverflow } = await import("./run/overflow-context-recovery.js");
-  const { recoverEmbeddedRunTimeout } = await import("./run/timeout-context-recovery.js");
   const { onInternalSessionTranscriptUpdate } = await import("../../sessions/transcript-events.js");
   const { forgetActiveSessionForShutdown } =
     await import("../../gateway/active-sessions-shutdown-tracker.js");
@@ -293,7 +291,7 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
         updates(event);
       }
     });
-    const recover = (kind: RecoveryKind, mixedPreflight = false) => {
+    const recover = () => {
       const promptError = makeOverflowError();
       const input: EmbeddedRunCompactionRecoveryInput = {
         runParams,
@@ -303,18 +301,9 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
         contextTokenBudget: options.contextTokenBudget ?? 4_096,
         genericCompactionRecoveryAllowed: true,
         attempt: makeAttemptResult({
-          ...(kind === "timeout" ? { timedOut: true } : { promptError }),
+          promptError,
           sessionIdUsed: sessionId,
           messagesSnapshot: messages,
-          ...(mixedPreflight
-            ? {
-                preflightRecovery: {
-                  route: "compact_then_truncate",
-                  pressure: "overflow",
-                  source: "mid-turn",
-                },
-              }
-            : {}),
         }),
         runtimeAuthPlan: undefined,
         resolvedSessionKey: target.sessionKey,
@@ -343,17 +332,6 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
         }),
         prepareCompactedTranscriptRetry: sessionPromptState.prepareCompactedTranscriptRetry,
       };
-      if (kind === "timeout") {
-        return recoverEmbeddedRunTimeout({
-          ...input,
-          timedOut: true,
-          signalOwnedInterruption: false,
-          timedOutDuringCompaction: false,
-          timedOutDuringToolExecution: false,
-          timedOutByRunBudget: false,
-          lastRunPromptUsage: { input: 3_100, total: 3_100 },
-        });
-      }
       return recoverEmbeddedRunOverflow({
         ...input,
         aborted: false,
@@ -362,7 +340,6 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
         attemptCompactionCount: 0,
         prepareCurrentTranscriptRetry: sessionPromptState.continueFromCurrentTranscript,
         markOwnedTranscriptRetry: sessionPromptState.markOwnedTranscriptRetry,
-        retryTransientCompactionFailure: async () => false,
       });
     };
     const snapshot = async () => {

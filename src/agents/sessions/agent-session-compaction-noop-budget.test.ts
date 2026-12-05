@@ -63,7 +63,7 @@ it.each([
         model.contextWindow,
       );
     }
-    const outcome = session[agentSessionAutomaticCompaction](undefined, "unresolved", undefined, {
+    const outcome = session[agentSessionAutomaticCompaction](undefined, "unresolved", {
       requestBudget,
     });
     if (blocked) {

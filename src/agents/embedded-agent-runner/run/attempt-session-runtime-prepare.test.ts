@@ -904,7 +904,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(guardInput.getPrePromptMessageCount()).toBe(7);
     expect(guardInput.getPromptCache()).toEqual({ cacheRead: 3 });
     expect(guardInput.getPromptCacheRetention()).toBe("long");
-    expect(guardInput.getCompactionReplayEnabled()).toBe(true);
     expect(guardInput.getSystemPrompt()).toBe("updated prompt");
     guardInput.onCurrentTurnImageFailure(2);
     guardInput.onCurrentTurnImageFailure(1);

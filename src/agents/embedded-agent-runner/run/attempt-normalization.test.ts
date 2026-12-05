@@ -22,7 +22,7 @@ it.each(["safe", "effectful", "opaque", "prior-effect", "refresh"] as const)(
   "retains only positive whole-run replay evidence on caller cancellation: %s",
   async (kind) => {
     const input = makeNormalizationInput(
-      makeAttempt(undefined, {
+      makeAttempt({
         replayMetadata:
           kind === "opaque"
             ? undefined
@@ -92,7 +92,7 @@ it.each([
   "records the native producer's ordered terminal context: %j",
   async ({ available, compactions, tokens }) => {
     const input = makeNormalizationInput(
-      makeAttempt(undefined, {
+      makeAttempt({
         compactionCount: compactions,
         attemptUsage: {
           input: 9000,
@@ -137,7 +137,7 @@ it.each([0, 2])(
     });
     const cancelled = new Error("cancelled while user persistence was pending");
     const input = makeNormalizationInput(
-      makeAttempt(undefined, { compactionCount: 2, compactionTokensAfter: 40.9 }),
+      makeAttempt({ compactionCount: 2, compactionTokensAfter: 40.9 }),
       makePromptState(() => persistence.promise),
     );
     input.runInput.runParams = params;
@@ -325,7 +325,7 @@ function adopt(
   assertCurrent: () => void = vi.fn(),
 ) {
   const input = makeNormalizationInput(
-    makeAttempt(undefined, { sessionIdUsed: "session-after", sessionFileUsed }),
+    makeAttempt({ sessionIdUsed: "session-after", sessionFileUsed }),
     state,
   );
   input.runInput.laneController.throwIfAborted = assertCurrent;
@@ -443,7 +443,7 @@ describe("normalizeEmbeddedRunAttempt session identity", () => {
   it("does not adopt a foreground successor from a detached attempt", async () => {
     const state = promptState();
     const input = makeNormalizationInput(
-      makeAttempt(undefined, {
+      makeAttempt({
         sessionIdUsed: "foreground-session",
         sessionFileUsed: "sqlite:main:foreground-session:/tmp/sessions.json",
       }),

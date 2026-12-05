@@ -1,11 +1,20 @@
+import {
+  createAssistantMessageEventStream,
+  type AssistantMessage,
+  type Model,
+  type StreamFn,
+} from "@openclaw/llm-core";
 import { describe, expect, it, vi } from "vitest";
 import { createFileOps } from "../../../../packages/agent-core/src/harness/compaction/file-operations.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
+import { estimateMessageTokenPressure } from "../context-token-pressure.js";
+import type { SessionEntry } from "../session-manager-types.js";
 import {
   CheckpointSummaryError,
   collectCheckpointMessages,
+  createColdCheckpointRequest,
+  fitColdHistory,
   runCheckpointCompaction,
-  stubOldestToolResults,
   type CheckpointMessage,
   type CheckpointReply,
   type CheckpointRequest,
@@ -100,20 +109,27 @@ describe("checkpoint compaction", () => {
     expect(summary).not.toContain("Child finished");
   });
 
-  it("never shortens human text, cited or recent", async () => {
-    const long = "Keep every detail of this request. ".repeat(350);
+  it("quotes an oversized human message by its head and a pointer, cited or recent", async () => {
+    // A pasted document of ~28k tokens: verbatim, it alone would refill the compacted context.
+    const paste = "Retain this completed history detail for the next turn. ".repeat(2_000);
     const { summary } = await run({
       warm: async () => reply(checkpointText({ "Pending asks": "- the long ask [m:7]" })),
       messages: [
-        { ref: 7, origin: "User", text: long, entryId: "e7" },
-        { ref: 9, origin: "User", text: `${long}again`, entryId: "e9" },
+        { ref: 7, origin: "User", text: paste, entryId: "e7" },
+        { ref: 9, origin: "User", text: `${paste}again`, entryId: "e9" },
       ],
       tools: ["sessions_search", "sessions_history"],
     });
 
-    expect(summary).toContain(`  > [m:7 User] ${long.trimEnd()}`);
-    expect(summary).toContain(`[m:9 User] ${long}again`);
-    expect(summary).not.toContain("…");
+    const head = paste.slice(0, 300);
+    expect(summary).toContain(
+      `  > [m:7 User] ${head}… (full text: sessions_history around message e7)\n`,
+    );
+    expect(summary).toContain(
+      `[m:9 User] ${head}… (full text: sessions_history around message e9)\n`,
+    );
+    expect(summary).not.toContain(paste.slice(0, 301));
+    expect(summary.length).toBeLessThan(10_000);
   });
 
   it.each([
@@ -204,7 +220,82 @@ describe("checkpoint compaction", () => {
   ] as const)("adds the recovery footer only with both tools (%j)", async (tools, footer) => {
     const { summary } = await run({ warm: async () => reply(checkpointText()), tools: [...tools] });
 
-    expect(summary.includes("call `sessions_search`")).toBe(footer);
+    expect(summary.includes("use the `sessions_search` tool")).toBe(footer);
+  });
+
+  it("drops the oldest messages until an all-text cold request fits the window", async () => {
+    const window = 4_000;
+    const outputReserve = 1_000;
+    const pathEntries = Array.from({ length: 12 }, (_, index) => ({
+      type: "message",
+      id: `e${index}`,
+      parentId: index > 0 ? `e${index - 1}` : null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      message: { role: "user", content: `Ask ${index}: ${"detail ".repeat(280)}`, timestamp: 1 },
+    })) as SessionEntry[];
+    let sent: AgentMessage[] = [];
+    const streamFn: StreamFn = (model, context) => {
+      sent = context.messages as AgentMessage[];
+      const stream = createAssistantMessageEventStream();
+      const message = {
+        role: "assistant",
+        content: [{ type: "text", text: checkpointText() }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        stopReason: "stop",
+        timestamp: 1,
+      } as AssistantMessage;
+      stream.push({ type: "done", reason: "stop", message });
+      stream.end(message);
+      return stream;
+    };
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: { api: "openai-completions", provider: "fixture", id: "fixture" } as Model,
+      streamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      promptTokens: window - outputReserve,
+    });
+
+    const result = await run({ cold });
+
+    const estimate = sent.reduce(
+      (total, message) => total + estimateMessageTokenPressure(message),
+      0,
+    );
+    expect(estimate).toBeLessThanOrEqual(window - outputReserve);
+    expect(sent.at(-2)).toMatchObject({ role: "user", content: expect.stringMatching(/^Ask 11:/) });
+    expect(result.details).toMatchObject({ qualityDegraded: true });
+  });
+
+  it("commits nothing when the fixed request leaves no room for any history", async () => {
+    const pathEntries = [
+      {
+        type: "message",
+        id: "e0",
+        parentId: null,
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: { role: "user", content: "The project is Blue Heron.", timestamp: 1 },
+      },
+    ] as SessionEntry[];
+    const streamFn = vi.fn<StreamFn>();
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: { api: "openai-completions", provider: "fixture", id: "fixture" } as Model,
+      streamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      // A system prompt and tools larger than the window leave a negative history budget.
+      promptTokens: -27_000,
+    });
+
+    await expect(run({ cold })).rejects.toThrow(/no room for history/u);
+    expect(streamFn).not.toHaveBeenCalled();
   });
 });
 
@@ -216,15 +307,10 @@ describe("checkpoint inputs", () => {
       ["child result", { kind: "inter_session" }],
       ["cron tick", { kind: "internal_system", sourceTool: "cron" }],
       ["handoff", { kind: "internal_system" }],
-    ].map(
-      ([content, provenance]) =>
-        ({
-          role: "user",
-          content,
-          timestamp: 1,
-          ...(provenance ? { provenance } : {}),
-        }) as AgentMessage,
-    );
+    ].map(([content, provenance]) => {
+      const message = { role: "user", content, timestamp: 1 } as AgentMessage;
+      return provenance ? Object.assign(message, { provenance }) : message;
+    });
     const entries = messages.map((message, index) => ({ id: `e${index}`, message }));
 
     const collected = collectCheckpointMessages(
@@ -253,11 +339,12 @@ describe("checkpoint inputs", () => {
       } as AgentMessage,
     }));
 
-    const messages = stubOldestToolResults(history, 1_500);
+    const { messages, dropped } = fitColdHistory(history, 1_500);
 
     expect(messages[0]).toMatchObject({
       content: [{ type: "text", text: "[tool result omitted: read, message old]" }],
     });
     expect(messages[1]).toBe(history[1]!.message);
+    expect(dropped).toBe(false);
   });
 });

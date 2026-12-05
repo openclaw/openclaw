@@ -103,7 +103,7 @@ it.each([
       model.contextWindow,
     );
   }
-  const result = session[agentSessionAutomaticCompaction](undefined, undefined, undefined, {
+  const result = session[agentSessionAutomaticCompaction](undefined, undefined, {
     requestBudget: processed ? { ...budget, pendingTokens: 0 } : budget,
   });
   if (processed) {

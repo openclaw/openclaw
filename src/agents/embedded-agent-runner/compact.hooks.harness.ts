@@ -31,8 +31,8 @@ import {
   mockCompactHooksPluginMetadata,
   resolveCompactHooksApiKeyMock,
   type CompactHooksQueuedCompaction,
-  wrapCompactHooksEntryPoints,
   type MockResolvedModel,
+  wrapCompactHooksEntryPoints,
 } from "./compact.hooks.metadata.test-support.js";
 import { mockNonDurableCompactionRuntime } from "./compact.hooks.non-durable-mocks.test-support.js";
 import {
@@ -42,7 +42,6 @@ import {
 import { mockCompactionPreparation } from "./compact.preparation.test-support.js";
 import { createCompactionSessionManagerMock } from "./compact.session-manager.test-support.js";
 import type { resolveModelAsync } from "./model.js";
-import type { attemptServerEndpointCompaction } from "./server-endpoint-compaction.js";
 
 export {
   getMemorySearchManagerMock,
@@ -105,9 +104,6 @@ export const resolveBootstrapContextForRunMock = vi.fn<
   bootstrapFiles: [],
   contextFiles: [],
 }));
-export const attemptServerEndpointCompactionMock: Mock<
-  (params: Parameters<typeof attemptServerEndpointCompaction>[0]) => Promise<unknown>
-> = vi.fn(async () => undefined);
 export const triggerInternalHookMock: Mock<(event?: unknown) => void> = vi.fn();
 export const sanitizeSessionHistoryMock = vi.fn(
   async (params: { messages: unknown[] }) => params.messages,
@@ -193,8 +189,8 @@ function createMockCompactionSession() {
       return (await completeCompaction()).result;
     }),
     [agentSessionAutomaticCompaction]: vi.fn<AgentSession[typeof agentSessionAutomaticCompaction]>(
-      async (customInstructions, requestState, summaryOutputPolicy) => {
-        sessionAutomaticCompactionMock(customInstructions, requestState, summaryOutputPolicy);
+      async (customInstructions, requestState, constraints) => {
+        sessionAutomaticCompactionMock(customInstructions, requestState, constraints);
         return { status: "completed" as const, ...(await completeCompaction()) };
       },
     ),
@@ -231,7 +227,6 @@ export const createOpenClawCodingToolsMock = vi.fn<typeof createOpenClawCodingTo
 export const buildEmbeddedExtensionFactoriesMock = vi.fn<
   typeof import("./extensions.js").buildEmbeddedExtensionFactories
 >(() => []);
-export const resolveEffectiveCompactionModeMock = vi.fn(() => "default");
 const guardSessionManagerMock = vi.fn((sessionManager: Record<string, unknown>) => ({
   ...sessionManager,
   flushPendingToolResultsAsync: vi.fn(async () => undefined),
@@ -402,8 +397,6 @@ function resetCompactSessionStateMocks(): void {
     bootstrapFiles: [],
     contextFiles: [],
   });
-  attemptServerEndpointCompactionMock.mockReset();
-  resolveEffectiveCompactionModeMock.mockReset();
   createAgentSessionMock.mockReset();
   resolveEmbeddedAgentStreamMock.mockReset();
   getModelRegistryRuntimeMock.mockReset();
@@ -496,7 +489,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
   // mock-isolation: Keep the real availability owner that fixture tools share across the module reset.
   vi.doMock("../agent-tool-availability.js", () => agentToolAvailability);
   if (options.durableSession) {
-    vi.doUnmock("./server-endpoint-compaction.js");
     vi.doUnmock("../sessions/model-registry-runtime.js");
     vi.doUnmock("../sessions/resource-loader.js");
     vi.doUnmock("../sessions/session-manager.js");
@@ -505,12 +497,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     vi.doUnmock("../session-tool-result-guard-wrapper.js");
     vi.doUnmock("../agent-settings.js");
     vi.doUnmock("../agent-project-settings.js");
-  }
-
-  if (!options.durableSession) {
-    vi.doMock("./server-endpoint-compaction.js", () => ({
-      attemptServerEndpointCompaction: attemptServerEndpointCompactionMock,
-    }));
   }
 
   vi.doMock("../../plugins/hook-runner-global.js", () => ({
@@ -615,10 +601,7 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     }));
 
     vi.doMock("../agent-settings.js", () => ({
-      applyAgentAutoCompactionGuard: vi.fn(() => ({ supported: true, disabled: false })),
       applyAgentCompactionSettingsFromConfig: applyAgentCompactionSettingsFromConfigMock,
-      isSilentOverflowProneModel: vi.fn(() => false),
-      resolveEffectiveCompactionMode: resolveEffectiveCompactionModeMock,
     }));
   }
 

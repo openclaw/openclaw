@@ -1,10 +1,8 @@
-import type { DatabaseSync } from "node:sqlite";
 import { sql, type Expression, type RawBuilder } from "kysely";
 import {
   jsonNativeFieldsValid,
   jsonPathValue,
   jsonRemovePaths,
-  jsonType,
   jsonValid,
 } from "../../infra/database-engine/json-values.js";
 import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
@@ -679,28 +677,6 @@ export function transcriptEventModelBytesSql(database: EngineConnection): RawBui
   return /* kysely-allow-raw: native fallback preserves UTF-16 byte units; metadata excludes the JSONL separator. */ sql<number>`CASE WHEN ${metadata} IS NULL
     THEN octet_length(${projectModelContextEventSql(database, identity, sql.lit(0))})
     ELSE ${jsonPathValue(database, metadata, sql.lit("$.modelBytes"), "number")} END`;
-}
-
-/** A NULL override reuses the normal byte count when the raw model has no replay field. */
-export function transcriptEventRetainedModelBytesSql(
-  database: DatabaseSync,
-): RawBuilder<number | null> {
-  const event =
-    /* kysely-allow-raw: fixed raw transcript column for the SQLite projection. */ sql.ref<string>(
-      "transcript_events.event_json",
-    );
-  const metadata = /* kysely-allow-raw: fixed materialized transcript envelope. */ sql.ref(
-    "transcript_events.navigation_json",
-  );
-  const replayType = jsonType(database, event, sql.lit("$.message.providerReplay"));
-  // Deep JSON uses the existing JavaScript projector. Explicit JSON null still costs bytes.
-  return /* kysely-allow-raw: stored counts and raw replay checks stay inside their SQLite CASE branches. */ sql<
-    number | null
-  >`CASE
-    WHEN ${metadata} IS NOT NULL
-      THEN ${jsonPathValue(database, metadata, sql.lit("$.modelWithoutCheckpointBytes"), "number")}
-    WHEN CASE WHEN ${jsonValid(database, event)} THEN ${replayType} IS NOT NULL ELSE 1 END
-      THEN octet_length(${projectModelContextEventSql(database, event, sql.lit(1))}) END`;
 }
 
 /** Suffix admission can retain opaque custom data without charging or decoding its body. */

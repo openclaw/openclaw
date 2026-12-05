@@ -10,7 +10,6 @@ import {
   extractToolCallsFromAssistant,
   extractToolResultId,
 } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
-import { stripCompactionReplayCheckpoint } from "../../../packages/ai/src/transports/provider-compaction-checkpoint.js";
 import { derivePromptTokens, normalizeUsage } from "../../agents/usage.js";
 import { projectModelContextMessages } from "../../shared/model-context-message.js";
 import { OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER } from "../../shared/transcript-only-openclaw-assistant.js";
@@ -99,14 +98,7 @@ export function estimateParentForkPromptTokens(
     }
     let contextEvent = event;
     if (isRecord(event) && isRecord(event.message)) {
-      const message =
-        context !== "current" &&
-        isIndexedSessionEntry(event) &&
-        event.type === "message" &&
-        event.message.role === "assistant"
-          ? stripCompactionReplayCheckpoint(event.message)
-          : event.message;
-      contextEvent = { ...event, message: projectModelContextMessages([message])[0] };
+      contextEvent = { ...event, message: projectModelContextMessages([event.message])[0] };
     }
     const serializedBytes = Buffer.byteLength(JSON.stringify(contextEvent)) + 1;
     byteEstimate += serializedBytes;

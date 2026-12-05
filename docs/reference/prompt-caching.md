@@ -276,12 +276,10 @@ are the ones the normal request would carry, so the request writes only what tha
 request would have written, such as a new user message. On routes without prompt
 caching the request is still correct and costs ordinary input.
 
-This applies on every built-in route except the native ChatGPT sign-in route,
-which uses its provider checkpoint at the same boundary, and sessions whose
-compaction belongs to a context engine, a registered compaction provider, or a
-separate `agents.defaults.compaction.model`. Manual `/compact` and overflow
-recovery keep their existing paths. See
-[Compaction](/concepts/compaction#warm-request-compaction).
+This applies on every built-in route except sessions whose compaction belongs
+to a context engine, and memory-flush turns. Manual `/compact` and overflow
+recovery send a separate summary request that carries the full history. See
+[Compaction](/concepts/compaction#when-compaction-runs).
 
 <a id="idle-keep-warm" />
 

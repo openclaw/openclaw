@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { parseNonNegativeByteSize } from "../../config/byte-size.js";
 import type { InternalSessionEntry } from "../../config/sessions.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
 import {
@@ -28,7 +27,6 @@ import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
 import { resolveSessionAgentIds } from "../agent-scope.js";
-import { readCompactionTranscriptBytes } from "../compaction-transcript-bytes.js";
 import { maybeCompactAgentHarnessSession } from "../harness/compaction.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import { isAgentRunDirectAbortReason } from "../run-termination.js";
@@ -244,30 +242,6 @@ export async function executeQueuedContextEngineCompaction(input: {
         return createQueuedCompactionAbortedResult();
       }
       assertCallerActive();
-      let preflightCompactionTrigger = params.preflightCompactionTrigger;
-      const compactionConfig = params.config?.agents?.defaults?.compaction;
-      if (
-        params.trigger === "manual" &&
-        preflightCompactionTrigger === undefined &&
-        compactionConfig?.enabled !== false
-      ) {
-        const maxActiveTranscriptBytes = parseNonNegativeByteSize(
-          compactionConfig?.maxActiveTranscriptBytes,
-        );
-        if (maxActiveTranscriptBytes !== null && maxActiveTranscriptBytes > 0) {
-          const pressureBytes = await readCompactionTranscriptBytes({
-            target: runtimeTarget,
-            rawBytes: undefined,
-            maxBytes: maxActiveTranscriptBytes,
-            runtime: preparedParams,
-            signal: params.abortSignal,
-          });
-          assertCallerActive();
-          if (pressureBytes !== undefined && pressureBytes >= maxActiveTranscriptBytes) {
-            preflightCompactionTrigger = "transcript_bytes";
-          }
-        }
-      }
       // Owning engines may delegate to the native compactor. This wrapper owns
       // their plugin lifecycle; the private invocation bridge prevents the
       // delegate from repeating it while retaining native internal events.
@@ -335,9 +309,6 @@ export async function executeQueuedContextEngineCompaction(input: {
                 hostOwnsCompactionLifecycle: engineOwnsCompaction,
                 requestBudget: host.requestBudget,
                 pendingUserEntryId: host.pendingUserEntryId,
-                ...(params.preflightRequired === true
-                  ? { requestRequiresCompaction: true as const }
-                  : {}),
                 preparedSession:
                   contextEngine.info.id === "legacy" ? host.preparedSession : undefined,
                 withCompactionPersistenceAsync:
@@ -380,20 +351,9 @@ export async function executeQueuedContextEngineCompaction(input: {
             currentTokenCount: params.currentTokenCount,
             compactionTarget: params.trigger === "manual" ? "threshold" : "budget",
             customInstructions: params.customInstructions,
-            force:
-              params.force === true ||
-              params.forcePreflight === true ||
-              params.preflightRequired === true ||
-              params.trigger === "manual",
-            ...(params.forcePreflight === true || params.preflightRequired === true
-              ? { reason: "preflight" as const }
-              : params.trigger
-                ? { reason: params.trigger }
-                : {}),
-            runtimeContext: {
-              ...runtimeContext,
-              preflightCompactionTrigger,
-            },
+            force: params.force === true || params.trigger === "manual",
+            ...(params.trigger ? { reason: params.trigger } : {}),
+            runtimeContext,
             runtimeSettings: contextEngineRuntimeSettings,
           },
           resolveCompactionTimeoutMs(params.config),

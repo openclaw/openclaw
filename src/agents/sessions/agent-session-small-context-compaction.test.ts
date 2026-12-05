@@ -1,22 +1,19 @@
-import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
+import type { Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { applyAgentCompactionSettingsFromConfig } from "../agent-settings.js";
 import { buildRuntimeContextCustomMessage } from "../embedded-agent-runner/run/runtime-context-prompt.js";
-import { textStream } from "./agent-session-boundary.test-support.js";
 import { agentSessionAutomaticCompaction } from "./agent-session-compaction.js";
 import {
   createAssistant,
   createAssistantResultStream,
-  collectCompactionEnds,
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
   streamMocks,
   testModel,
 } from "./agent-session-loop-correctness.test-support.js";
 import { createResourceLoader } from "./agent-session-loop-resource-loader.test-support.js";
-import { extractTextContent } from "./agent-session-utils.js";
 import { checkpointText } from "./compaction/checkpoint.test-support.js";
 import { createCompactionRequestBudget } from "./compaction/request-budget.js";
 import { SessionManager } from "./session-manager.js";
@@ -29,15 +26,6 @@ function smallSettings() {
     compaction: { reserveTokens: 1_024, keepRecentTokens: 1 },
     retry: { enabled: false },
   });
-}
-
-function configuredSettings(model: Model) {
-  const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
-  applyAgentCompactionSettingsFromConfig({
-    settingsManager,
-    contextTokenBudget: model.contextWindow,
-  });
-  return settingsManager;
 }
 
 describe("AgentSession small-context compaction", () => {
@@ -97,7 +85,7 @@ describe("AgentSession small-context compaction", () => {
     });
 
     await expect(
-      session[agentSessionAutomaticCompaction](undefined, "unresolved", undefined, {
+      session[agentSessionAutomaticCompaction](undefined, "unresolved", {
         requestBudget: budget,
       }),
     ).rejects.toThrow("No complete recent message fits");
@@ -138,7 +126,7 @@ describe("AgentSession small-context compaction", () => {
     });
 
     await expect(
-      session[agentSessionAutomaticCompaction](undefined, "unresolved", undefined, {
+      session[agentSessionAutomaticCompaction](undefined, "unresolved", {
         requestBudget: budget,
       }),
     ).rejects.toThrow("No complete recent message fits");
@@ -176,7 +164,7 @@ describe("AgentSession small-context compaction", () => {
         }),
       });
       const before = structuredClone(sessionManager.getBranch());
-      const work = session[agentSessionAutomaticCompaction](undefined, undefined, undefined, {
+      const work = session[agentSessionAutomaticCompaction](undefined, undefined, {
         pendingUserEntryId: mode === "missing" ? "unrelated-admission" : pendingId,
       });
       if (mode === "retain") {
@@ -247,7 +235,7 @@ describe("AgentSession small-context compaction", () => {
       pendingUserIdempotencyKey: pendingKey,
     });
 
-    await session[agentSessionAutomaticCompaction](undefined, "unresolved", undefined, {
+    await session[agentSessionAutomaticCompaction](undefined, "unresolved", {
       requestBudget: budget,
     });
 
@@ -262,57 +250,5 @@ describe("AgentSession small-context compaction", () => {
     expect(sessionManager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(
       1,
     );
-  });
-  it("keeps a fresh 32K conversation intact and compacts growing history within summary headroom", async () => {
-    const model = { ...testModel, contextWindow: 32_768, maxTokens: 8_192 };
-    const settingsManager = configuredSettings(model);
-    const sessionManager = SessionManager.inMemory();
-    const { session } = await createTestSession({ model, settingsManager, sessionManager });
-    const summaryBudgets: number[] = [];
-    const firstPrompt = "Remember that the project uses blue buttons.";
-    const secondPrompt = `Review the module results and preserve button contrast.\n${"The module output needs a careful accessibility review.\n".repeat(1_400)}`;
-    const firstAnswer = `Blue buttons are the project decision.\n${"Validated widget: blue buttons remain accessible.\n".repeat(600)}`;
-    let userTurns = 0;
-    streamMocks.streamSimple.mockImplementation(
-      (activeModel: Model, context: Context, options?: SimpleStreamOptions) => {
-        const userMessage = context.messages.findLast((message) => message.role === "user");
-        const userText = userMessage && extractTextContent(userMessage.content);
-        if (userText !== firstPrompt && userText !== secondPrompt) {
-          expect(options?.maxTokens).toBeTypeOf("number");
-          summaryBudgets.push(options!.maxTokens!);
-          return textStream(
-            activeModel,
-            checkpointText({ Decisions: "The project uses blue buttons." }),
-            "stop",
-            100,
-          );
-        }
-        userTurns += 1;
-        return textStream(
-          activeModel,
-          userTurns === 1 ? firstAnswer : "Completed the accessibility review.",
-          "stop",
-          userTurns === 1 ? 12_824 : 24_577,
-        );
-      },
-    );
-    const compactionEvents = collectCompactionEnds(session);
-
-    await session.prompt(firstPrompt);
-    expect(compactionEvents).toHaveLength(0);
-    expect(sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
-
-    await session.prompt(secondPrompt);
-    expect(compactionEvents, JSON.stringify(compactionEvents)).toMatchObject([
-      { outcome: { status: "completed" } },
-    ]);
-    expect(
-      sessionManager.getEntries().filter((entry) => entry.type === "compaction"),
-    ).toMatchObject([{ summary: expect.stringContaining("blue buttons") }]);
-    expect(summaryBudgets.length).toBeGreaterThan(0);
-    expect(summaryBudgets.every((budget) => budget > 0)).toBe(true);
-    expect(
-      session.messages.some((message) => JSON.stringify(message).includes("blue buttons")),
-    ).toBe(true);
   });
 });

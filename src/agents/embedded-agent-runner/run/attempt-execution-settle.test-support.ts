@@ -161,7 +161,7 @@ export function createFixture(mocks: {
     },
     cacheTrace,
     contextGuards: {
-      checkMidTurnPrecheck: vi.fn(),
+      observeRequestPressure: vi.fn(async () => 0),
       getAfterTurnCheckpoint: vi.fn(() => 2),
       takePendingMidTurnPrecheckRequest: vi.fn(() => null),
     },

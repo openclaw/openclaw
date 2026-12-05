@@ -133,7 +133,6 @@ export async function prepareGatewaySessionCompaction(
         sessionTarget: prepared.sessionTarget,
         entry: runtimeEntry,
         primaryConversation,
-        source: prepared.source,
       }
     : undefined;
   return {

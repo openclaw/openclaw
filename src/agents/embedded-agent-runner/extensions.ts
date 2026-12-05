@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { normalizeAcceptedSessionSpawnResult } from "../accepted-session-spawn.js";
-import { runCompactionSafeguard } from "../agent-hooks/compaction-safeguard.js";
-import { resolveEffectiveCompactionMode } from "../agent-settings.js";
 import {
   finalizeToolTerminalPresentation,
   peekAdjustedParamsForToolCall,
@@ -15,32 +11,6 @@ import type { ToolResultEvent } from "../sessions/extensions/types.js";
 import type { ExtensionFactory, SessionManager } from "../sessions/index.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { recordEmbeddedToolReceipt } from "./tool-send-receipts.js";
-
-/** Settings of the prepared (worker) compaction route's summarizer. */
-export function resolveEmbeddedCompactionSafeguard(params: {
-  cfg: OpenClawConfig | undefined;
-  workspaceDir: string;
-  model: ProviderRuntimeModel | undefined;
-}) {
-  if (resolveEffectiveCompactionMode(params.cfg) !== "safeguard") {
-    return undefined;
-  }
-  const compactionCfg = params.cfg?.agents?.defaults?.compaction;
-  const qualityGuardCfg = compactionCfg?.qualityGuard;
-  return {
-    execute: runCompactionSafeguard,
-    runtime: {
-      identifierPolicy: compactionCfg?.identifierPolicy,
-      qualityGuardEnabled: qualityGuardCfg?.enabled ?? true,
-      qualityGuardMaxRetries: qualityGuardCfg?.maxRetries,
-      model: params.model,
-      recentTurnsPreserve: compactionCfg?.recentTurnsPreserve,
-      workspaceDir: params.workspaceDir,
-      postCompactionSections: compactionCfg?.postCompactionSections,
-      provider: compactionCfg?.provider,
-    },
-  };
-}
 
 /** Tool-result bookkeeping; session compaction itself is owned by the session, not an extension. */
 export function buildEmbeddedExtensionFactories(params: {

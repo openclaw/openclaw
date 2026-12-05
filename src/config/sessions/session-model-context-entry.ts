@@ -8,7 +8,7 @@ export function projectSessionModelContextEntry(
     entry,
     omitCheckpoint,
     toolResultOmission,
-  }: { entry: SessionTreeEntry; omitCheckpoint: boolean; toolResultOmission?: string },
+  }: { entry: SessionTreeEntry; omitCheckpoint?: boolean; toolResultOmission?: string },
 ): SessionTreeEntry {
   const event = {
     ...original,

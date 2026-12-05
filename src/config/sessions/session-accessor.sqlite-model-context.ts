@@ -75,7 +75,6 @@ import {
   transcriptEventModelBytesSql,
   transcriptEventModelNavigationSql,
   transcriptEventNavigationSql,
-  transcriptEventRetainedModelBytesSql,
   transcriptPredicateSql,
 } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
@@ -241,12 +240,6 @@ export function validateSessionTranscriptContextInDatabase(
 
 function modelContextBatchSql(requests: readonly ModelContextRequest[]) {
   const bySeq = new Map(requests.map(({ entry }) => [entry.seq, entry]));
-  const omitted = requests.flatMap(({ entry, omitCheckpoint }) =>
-    omitCheckpoint ? [entry.seq] : [],
-  );
-  const omitCheckpoint = omitted.length
-    ? /* kysely-allow-raw: checkpoint omission is scoped to bound row identities in this payload batch. */ sql<number>`CASE WHEN seq IN (${sql.join(omitted)}) THEN 1 ELSE 0 END`
-    : sql.lit(0);
   const omissions = requests.flatMap(({ entry, toolResultOmission }) =>
     toolResultOmission ? [sql`WHEN ${entry.seq} THEN ${toolResultOmission}`] : [],
   );
@@ -255,7 +248,7 @@ function modelContextBatchSql(requests: readonly ModelContextRequest[]) {
         string | null
       >`CASE seq ${sql.join(omissions, sql` `)} ELSE NULL END`
     : undefined;
-  return { bySeq, omitCheckpoint, omission };
+  return { bySeq, omission };
 }
 
 /** Read a transient context without opening the writer lifecycle or copying native evidence. */
@@ -392,7 +385,6 @@ function withTranscriptContextSnapshot<T>(
                     "seq",
                     transcriptEventModelNavigationSql(database.db).as("navigation_json"),
                     transcriptEventModelBytesSql(database.db).as("model_bytes"),
-                    transcriptEventRetainedModelBytesSql(database.db).as("retained_bytes"),
                   ])
                   .orderBy("seq", "asc");
             for (const row of iterateSqliteQuerySync(database.db, query)) {
@@ -400,10 +392,10 @@ function withTranscriptContextSnapshot<T>(
                 "exceptional_json" in row && typeof row.exceptional_json === "string"
                   ? row.exceptional_json
                   : null;
-              const bytes = (native: number, omitCheckpoint: boolean) =>
+              const bytes =
                 raw === null
-                  ? native
-                  : Buffer.byteLength(projectModelContextJson(raw, false, omitCheckpoint), "utf8");
+                  ? row.model_bytes
+                  : Buffer.byteLength(projectModelContextJson(raw, false), "utf8");
               const navigationJson =
                 raw === null ? row.navigation_json : projectModelContextJson(raw, true);
               // SAFETY: SQL preserves entry discriminants; this fresh object has no other owner.
@@ -411,8 +403,7 @@ function withTranscriptContextSnapshot<T>(
               entry.seq = row.seq;
               yield {
                 entry,
-                bytes: bytes(row.model_bytes, false),
-                withoutCheckpointBytes: bytes(row.retained_bytes ?? row.model_bytes, true),
+                bytes,
                 // PostgreSQL rows JSONB cannot decode use the JavaScript projection owner.
                 ...(raw === null ? {} : { exceptional: true as const }),
               };
@@ -540,7 +531,7 @@ function withTranscriptContextSnapshot<T>(
             projectModelContextJson(
               readPayload(request.entry).rows[0]!.event_json,
               false,
-              request.omitCheckpoint,
+              false,
               request.toolResultOmission,
             );
           const readEntry = (entry: ContextEntry) =>
@@ -614,18 +605,14 @@ function withTranscriptContextSnapshot<T>(
                 if (exceptional(request) && request.toolResultOmission) {
                   sizes.set(request.entry, Buffer.byteLength(projectExceptional(request), "utf8"));
                 } else if (!request.toolResultOmission) {
-                  const row = navigation.get(request.entry.seq)!;
-                  sizes.set(
-                    request.entry,
-                    request.omitCheckpoint ? row.withoutCheckpointBytes : row.bytes,
-                  );
+                  sizes.set(request.entry, navigation.get(request.entry.seq)!.bytes);
                 }
               }
               for (const batch of chunkItems(
                 requests.filter((request) => request.toolResultOmission && !exceptional(request)),
                 MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
               )) {
-                const { bySeq, omitCheckpoint, omission } = modelContextBatchSql(batch);
+                const { bySeq, omission } = modelContextBatchSql(batch);
                 const query = base
                   .select((eb) => [
                     "seq",
@@ -634,7 +621,7 @@ function withTranscriptContextSnapshot<T>(
                         projectModelContextEventSql(
                           database.db,
                           transcriptEventJsonSql(database.db),
-                          omitCheckpoint,
+                          sql.lit(0),
                           omission,
                           transcriptPredicateSql(database.db, "message_role"),
                           nativeJsonValid,
@@ -673,7 +660,7 @@ function withTranscriptContextSnapshot<T>(
                 return false;
               });
               for (const batch of chunkItems(native, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
-                const { bySeq, omitCheckpoint, omission } = modelContextBatchSql(batch);
+                const { bySeq, omission } = modelContextBatchSql(batch);
                 // Bound both IN lists while keeping payload selection inside the navigation snapshot.
                 // SQL removes obsolete replay/private fields before they enter JavaScript.
                 const query = base
@@ -682,7 +669,7 @@ function withTranscriptContextSnapshot<T>(
                     projectModelContextEventSql(
                       database.db,
                       transcriptEventJsonSql(database.db),
-                      omitCheckpoint,
+                      sql.lit(0),
                       omission,
                       transcriptPredicateSql(database.db, "message_role"),
                       nativeJsonValid,

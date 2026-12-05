@@ -11,7 +11,6 @@ import {
   estimateTokensFromChars,
 } from "@openclaw/normalization-core/cjk-chars";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { estimateTokens } from "../../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
 import type {
   CompactionPreparation,
   CompactionResult,
@@ -28,6 +27,7 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
 /** Checkpoint budget stated in the request; replies up to 1.5x pass validation. */
@@ -47,13 +47,14 @@ export const CHECKPOINT_SECTIONS = [
 ] as const;
 
 const RECENT_MESSAGES_HEADING = "## Recent messages (verbatim)";
+// Names the tools without assuming they are top-level: a deferred tool catalog serves them too.
 const RECOVERY_FOOTER =
-  'Older messages and tool output are archived in this session. To recover an exact detail, call `sessions_search` (`sessionKey: "current"`), then `sessions_history` with `includeTools: true` around the hit. Do not guess.';
+  'Older messages and tool output are archived in this session. To recover an exact detail, use the `sessions_search` tool (`sessionKey: "current"`), then the `sessions_history` tool with `includeTools: true` around the hit; if they are not listed directly, find them in the tool catalog. Do not guess.';
 const INDEX_PREVIEW_CHARS = 100;
 const QUOTE_PREFIX = "  > ";
-/** Inter-session text above this is cited by its head and a transcript pointer, not verbatim. */
-const INTER_SESSION_QUOTE_MAX_TOKENS = 2_000;
-const INTER_SESSION_HEAD_CHARS = 300;
+/** Quoted text above this is rendered as its head and a transcript pointer, not verbatim. */
+const QUOTE_MAX_TOKENS = 2_000;
+const QUOTE_HEAD_CHARS = 300;
 
 /** Human and inter-session inputs are citable; cron, internal and synthetic inputs are not. */
 const CITABLE_ORIGINS: Record<string, true> = { User: true, "Inter-session input": true };
@@ -74,12 +75,22 @@ export type CheckpointSource = {
   messages: CheckpointMessage[];
   /** The previous compaction summary, as stored. */
   previousSummary?: string;
+  /** The bounded view starts after older history and holds no earlier checkpoint for it. */
+  historyDropped?: boolean;
 };
 
-/** A summary reply; warm and cold variants both resolve to the provider's final message. */
-export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage">;
+/**
+ * A summary reply; warm and cold variants both resolve to the provider's final message.
+ * `historyDropped` marks a cold request that left out the oldest messages to fit the window.
+ */
+export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> & {
+  historyDropped?: boolean;
+};
 /** Sends one summary request carrying `instruction` as its last user item. */
-export type CheckpointRequest = (instruction: string) => Promise<CheckpointReply>;
+export type CheckpointRequest = (
+  instruction: string,
+  signal: AbortSignal,
+) => Promise<CheckpointReply>;
 
 /**
  * Citable messages of the compacted region. `entryOf` maps each prepared message to the
@@ -249,19 +260,20 @@ export function validateCheckpoint(
   return { problems, complete: missing.length === 0 };
 }
 
-function formatQuote(message: CheckpointMessage, historyTools: boolean): string {
-  let text = message.text;
-  if (
-    message.origin !== "User" &&
-    estimateTokensFromChars(estimateStringChars(text)) > INTER_SESSION_QUOTE_MAX_TOKENS
-  ) {
-    const pointer =
-      historyTools && message.entryId
-        ? ` (full text: sessions_history around message ${message.entryId})`
-        : "";
-    text = `${truncateUtf16Safe(text, INTER_SESSION_HEAD_CHARS)}…${pointer}`;
+/** A message's text as quoted: verbatim up to the cap, else its head and a transcript pointer. */
+function quoteText(message: CheckpointMessage, historyTools: boolean): string {
+  if (estimateTokensFromChars(estimateStringChars(message.text)) <= QUOTE_MAX_TOKENS) {
+    return message.text;
   }
-  return text
+  const pointer =
+    historyTools && message.entryId
+      ? ` (full text: sessions_history around message ${message.entryId})`
+      : "";
+  return `${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`;
+}
+
+function formatQuote(message: CheckpointMessage, historyTools: boolean): string {
+  return quoteText(message, historyTools)
     .split("\n")
     .map(
       (line, index) =>
@@ -271,9 +283,9 @@ function formatQuote(message: CheckpointMessage, historyTools: boolean): string 
 }
 
 /**
- * The stored summary: the checkpoint with each cited message after its first citation (long
- * inter-session text as its head and a pointer), every other human message of the region
- * newest first, and the recovery footer when the session can search its own transcript.
+ * The stored summary: the checkpoint with each cited message after its first citation, every
+ * other human message of the region newest first, and the recovery footer when the session can
+ * search its own transcript. Every quote over the cap is its head and a pointer.
  */
 export function renderCheckpointSummary(params: {
   checkpoint: string;
@@ -298,13 +310,13 @@ export function renderCheckpointSummary(params: {
       }
     }
   }
-  // Human text is small and always kept; inter-session text is reachable through citations.
+  // Human text is kept; inter-session text is reachable through citations.
   const rendered = new Set([...quoted].map((ref) => params.messages.get(ref)!.text));
   const recent: string[] = [];
   for (const message of params.region.toReversed()) {
     if (message.origin === "User" && !rendered.has(message.text)) {
       rendered.add(message.text);
-      recent.push(`[m:${message.ref} ${message.origin}] ${message.text}`);
+      recent.push(`[m:${message.ref} ${message.origin}] ${quoteText(message, historyTools)}`);
     }
   }
   const sections = [
@@ -317,13 +329,19 @@ export function renderCheckpointSummary(params: {
   return sections.join("\n\n");
 }
 
-/** Cold pre-pass: the oldest tool results become stubs until the history fits `maxTokens`. */
-export function stubOldestToolResults(
+/**
+ * Cold pre-pass: the oldest tool results become stubs, then the oldest messages are dropped,
+ * until the history fits `maxTokens`. Dropping never leaves a tool result first.
+ */
+export function fitColdHistory(
   history: readonly { id: string; message: AgentMessage }[],
   maxTokens: number,
-): AgentMessage[] {
+): { messages: AgentMessage[]; dropped: boolean } {
   const messages = history.map(({ message }) => message);
-  let tokens = messages.reduce((total, message) => total + estimateTokens(message), 0);
+  let tokens = messages.reduce(
+    (total, message) => total + estimateMessageTokenPressure(message),
+    0,
+  );
   for (let index = 0; index < history.length && tokens > maxTokens; index += 1) {
     const { id, message } = history[index]!;
     if (message.role !== "toolResult") {
@@ -335,15 +353,23 @@ export function stubOldestToolResults(
         { type: "text", text: `[tool result omitted: ${message.toolName}, message ${id}]` },
       ],
     };
-    tokens += estimateTokens(stub) - estimateTokens(message);
+    tokens += estimateMessageTokenPressure(stub) - estimateMessageTokenPressure(message);
     messages[index] = stub;
   }
-  return messages;
+  let start = 0;
+  while (
+    start < messages.length &&
+    (tokens > maxTokens || (start > 0 && messages[start]!.role === "toolResult"))
+  ) {
+    tokens -= estimateMessageTokenPressure(messages[start]!);
+    start += 1;
+  }
+  return { messages: start > 0 ? messages.slice(start) : messages, dropped: start > 0 };
 }
 
 /**
  * The cold variant: the session's system prompt, tools and current context as messages,
- * minus the previous checkpoint (the instruction carries it), after the stub pre-pass.
+ * minus the previous checkpoint (the instruction carries it), fitted by `fitColdHistory`.
  */
 export function createColdCheckpointRequest(params: {
   pathEntries: readonly SessionEntry[];
@@ -353,7 +379,10 @@ export function createColdCheckpointRequest(params: {
   systemPrompt: string;
   tools?: Tool[];
   options: SimpleStreamOptions;
-  /** Estimated tokens the history and instruction may take beside the system prompt and tools. */
+  /**
+   * Request-pressure tokens (`estimateMessageTokenPressure`, before the safety margin) the
+   * history and instruction may take beside the system prompt and tools.
+   */
   promptTokens: number;
   onResponse?: (response: AssistantMessage) => void;
 }): CheckpointRequest {
@@ -365,15 +394,24 @@ export function createColdCheckpointRequest(params: {
         : [];
     },
   );
-  return async (instruction) => {
+  return async (instruction, signal) => {
     const request: AgentMessage = {
       role: "user",
       content: [{ type: "text", text: instruction }],
       timestamp: Date.now(),
     };
-    const messages = stubOldestToolResults(history, params.promptTokens - estimateTokens(request));
+    const { messages, dropped } = fitColdHistory(
+      history,
+      params.promptTokens - estimateMessageTokenPressure(request),
+    );
+    // A checkpoint written from no history would replace the conversation with nothing.
+    if (messages.length === 0 && history.length > 0) {
+      throw new Error(
+        "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
+      );
+    }
     // The summary is never executed; transports that read tool_choice forbid calls.
-    const options = { ...params.options, toolChoice: "none" as const };
+    const options = { ...params.options, signal, toolChoice: "none" as const };
     const response = await consumeAgentCoreStream(
       params.streamFn(
         params.model,
@@ -386,7 +424,7 @@ export function createColdCheckpointRequest(params: {
       ),
     );
     params.onResponse?.(response);
-    return response;
+    return dropped ? { ...response, historyDropped: true } : response;
   };
 }
 
@@ -395,7 +433,7 @@ export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";
 }
 
-type Attempt = { text: string } | { failure: string };
+type Attempt = { text: string; historyDropped: boolean } | { failure: string };
 
 async function ask(
   request: CheckpointRequest,
@@ -404,7 +442,7 @@ async function ask(
 ): Promise<Attempt> {
   let reply: CheckpointReply;
   try {
-    reply = await request(instruction);
+    reply = await request(instruction, signal);
   } catch (error) {
     signal.throwIfAborted();
     return { failure: formatErrorMessage(error) };
@@ -416,7 +454,9 @@ async function ask(
     };
   }
   const text = readCheckpointReplyText(reply);
-  return text ? { text } : { failure: "the reply was empty" };
+  return text
+    ? { text, historyDropped: reply.historyDropped === true }
+    : { failure: "the reply was empty" };
 }
 
 /** The reply's visible text, or undefined when it has none. */
@@ -475,7 +515,7 @@ export async function runCheckpointCompaction(params: {
         ...(preparation.latestUnresolvedUserRequest
           ? { latestUnresolvedUserRequest: preparation.latestUnresolvedUserRequest }
           : {}),
-        ...(qualityDegraded ? { qualityDegraded: true } : {}),
+        ...(qualityDegraded || source.historyDropped ? { qualityDegraded: true } : {}),
       },
     };
   };
@@ -494,7 +534,7 @@ export async function runCheckpointCompaction(params: {
     }
     const first = validateCheckpoint(attempt.text, refs);
     if (first.problems.length === 0) {
-      return finish(attempt.text, false);
+      return finish(attempt.text, attempt.historyDropped);
     }
     attempt = await ask(
       request,
@@ -507,7 +547,7 @@ export async function runCheckpointCompaction(params: {
     }
     const second = validateCheckpoint(attempt.text, refs);
     if (second.complete) {
-      return finish(attempt.text, second.problems.length > 0);
+      return finish(attempt.text, attempt.historyDropped || second.problems.length > 0);
     }
     failures.push(`${variant} summary: ${second.problems.join("; ")}`);
   }

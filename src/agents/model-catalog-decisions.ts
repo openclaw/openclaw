@@ -653,7 +653,6 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
               provider: entry.provider,
               modelId: entry.id,
               requestedRuntime: runtimeId,
-              contextManagement: harness.contextManagement,
               providerOwnership: resolveProviderRefOwnership({
                 provider: entry.provider,
                 config: params.cfg,
