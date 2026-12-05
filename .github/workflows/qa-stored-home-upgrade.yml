@@ -1,0 +1,154 @@
+name: Upgrade release-made homes
+
+on:
+  workflow_call:
+    inputs:
+      tooling_sha:
+        type: string
+        required: true
+      runner_group:
+        type: string
+      candidate_version:
+        type: string
+      candidate_source_sha:
+        type: string
+      prepublish_plugin_registry_json:
+        type: string
+      candidate_sha256:
+        type: string
+      artifact_id:
+        type: string
+      artifact_run_id:
+        type: string
+      warm_only:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  home:
+    name: Upgrade from ${{ matrix.version }} (${{ matrix.row }})
+    runs-on: >-
+      ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
+      toJSON(inputs.runner_group), toJSON('ubuntu-24.04'))) || ('ubuntu-24.04') }}
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: 2026.9.9
+            row: offline
+          - version: 2026.12.2
+            row: upgrade
+    env:
+      NODE_VERSION: 24.22.1
+      ORIGIN_VERSION: ${{ matrix.version }}
+      HOME_SCRIPT: scripts/e2e/stored-home-${{ matrix.row }}.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tooling_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Select forward upgrades only
+        id: plan
+        env:
+          TARGET_VERSION: ${{ inputs.candidate_version }}
+          WARM_ONLY: ${{ inputs.warm_only }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { compareReleaseVersions } from './scripts/lib/release-version.mjs';
+          const warm = process.env.WARM_ONLY === 'true';
+          const order = warm ? -1 : compareReleaseVersions(process.env.ORIGIN_VERSION, process.env.TARGET_VERSION);
+          if (order === null) throw new Error('Invalid upgrade version');
+          if (order >= 0) appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'Not run: the stored home is not older than the candidate.\n');
+          appendFileSync(process.env.GITHUB_OUTPUT, 'selected=' + (order < 0) + '\n');
+          NODE
+      - name: Restore exact release-made home
+        id: restore
+        if: steps.plan.outputs.selected == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/qa-upgrade-home
+          key: qa-home-ubuntu24-${{ runner.arch }}-${{ env.NODE_VERSION }}-${{ matrix.version }}-${{ hashFiles('scripts/e2e/stored-home-*', 'scripts/e2e/lib/stored-home/**', 'scripts/e2e/published-driver-update-docker.sh', 'scripts/e2e/lib/upgrade-survivor/published-driver.mjs', 'scripts/e2e/Dockerfile') }}
+      - name: Generate home with the published release
+        if: steps.plan.outputs.selected == 'true' && steps.restore.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .cache/qa-upgrade-home
+          as=(); [[ "$HOME_SCRIPT" != *-upgrade.sh ]] || as=(sudo env -i PATH="$PATH")
+          "${as[@]}" bash "$HOME_SCRIPT" generate "$ORIGIN_VERSION" "$PWD/.cache/qa-upgrade-home/home.tar.gz"
+      - name: Save seed for future release refs
+        if: inputs.warm_only && github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/qa-upgrade-home
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+      - name: Download canonical package
+        if: "!inputs.warm_only && steps.plan.outputs.selected == 'true'"
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ inputs.artifact_id }}
+          run-id: ${{ inputs.artifact_run_id }}
+          path: .artifacts/package
+          github-token: ${{ github.token }}
+      - name: Validate prerelease plugin registry artifact identity
+        if: steps.plan.outputs.selected == 'true' && !inputs.warm_only && inputs.prepublish_plugin_registry_json != ''
+        env:
+          ARTIFACT_DIGEST: ${{ fromJSON(inputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactDigest || '' }}
+          ARTIFACT_ID: ${{ fromJSON(inputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactId || '' }}
+          ARTIFACT_NAME: ${{ fromJSON(inputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactName || '' }}
+          ARTIFACT_RUN_ATTEMPT: ${{ fromJSON(inputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactRunAttempt || '' }}
+          ARTIFACT_RUN_ID: ${{ fromJSON(inputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactRunId || '' }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/docker/shared-image-artifact.sh \
+            verify-upload "Prerelease plugin registry" \
+            "$ARTIFACT_ID" "$ARTIFACT_NAME" "$ARTIFACT_DIGEST" \
+            "$ARTIFACT_RUN_ID" "$ARTIFACT_RUN_ATTEMPT"
+
+      - name: Download prerelease plugin registry artifact
+        if: steps.plan.outputs.selected == 'true' && !inputs.warm_only && inputs.prepublish_plugin_registry_json != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ fromJSON(inputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactId || '' }}
+          path: .artifacts/prepublish-plugin-registry
+          run-id: ${{ fromJSON(inputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactRunId || '' }}
+          github-token: ${{ github.token }}
+
+      - name: Replay a fresh copy of the stored home
+        if: "!inputs.warm_only && steps.plan.outputs.selected == 'true'"
+        env:
+          SHA256: ${{ inputs.candidate_sha256 }}
+          OPENCLAW_DOCKER_E2E_SELECTED_SHA: ${{ inputs.candidate_source_sha }}
+          OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+          OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: ${{ inputs.prepublish_plugin_registry_json != '' && format('{0}/.artifacts/prepublish-plugin-registry', github.workspace) || '' }}
+          OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256: ${{ fromJSON(inputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryManifestSha256 || '' }}
+        run: |
+          package="$PWD/.artifacts/package/openclaw-current.tgz"
+          [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$SHA256" "$package" | sha256sum --check --status
+          as=()
+          if [[ "$HOME_SCRIPT" == *-upgrade.sh ]]; then
+            as=(sudo env -i PATH="$PATH" OPENCLAW_DOCKER_E2E_SELECTED_SHA="$OPENCLAW_DOCKER_E2E_SELECTED_SHA"
+                OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR="$OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR"
+                OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION="$OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION"
+                OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256="$OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256")
+          fi
+          "${as[@]}" bash "$HOME_SCRIPT" replay "$ORIGIN_VERSION" "$PWD/.cache/qa-upgrade-home/home.tar.gz" "$package" "$PWD/.artifacts/replay"
+          test -s .artifacts/replay/summary.json && test -r .artifacts/replay/summary.json
+      - name: Upload only the replay receipt
+        if: always() && !inputs.warm_only && hashFiles('.artifacts/replay/summary.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-upgrade-home-${{ matrix.version }}-${{ github.run_attempt }}
+          path: .artifacts/replay/summary.json
+          retention-days: 7

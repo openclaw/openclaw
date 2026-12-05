@@ -48,7 +48,12 @@ import { readSqliteStoreFacts } from "./schema-store-facts.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const [candidateArg, artifactsArg, driverTag = "latest", observation] = process.argv.slice(2);
-const differential = observation === "differential";
+const generateHome = observation === "generate-offline-home";
+const replayHome = observation === "replay-offline-home";
+if (generateHome || replayHome) {
+  assert.equal(driverTag, "2026.9.9", "Only the offline 9.9 home is supported");
+}
+const differential = observation === "differential" || replayHome;
 const legacySqlite = process.env.OPENCLAW_PUBLISHED_DRIVER_LEGACY_SQLITE === "1";
 const scopedRestore = process.env.OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE === "1";
 const crashGateway = process.env.OPENCLAW_PUBLISHED_DRIVER_CRASH_GATEWAY === "1";
@@ -72,7 +77,7 @@ assert(
       ["stable", "extended-stable"].includes(classifyReleaseTrain(requestedDriver))),
   "Driver must be a published stable version",
 );
-const candidate = fs.realpathSync(candidateArg);
+const candidate = generateHome ? "" : fs.realpathSync(candidateArg);
 const artifacts = path.resolve(artifactsArg);
 fs.mkdirSync(artifacts, { recursive: true });
 // The caller's absolute deadline includes image preparation. Keep diagnostics
@@ -121,7 +126,12 @@ const env = {
   OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE: path.join(runtime, "service.pid"),
   OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_DAEMON_LOG: path.join(artifacts, "gateway.log"),
 };
-for (const directory of [env.HOME, env.TMPDIR, state, bin]) {
+for (const directory of [
+  env.HOME,
+  env.TMPDIR,
+  ...(generateHome || replayHome ? [] : [state]),
+  bin,
+]) {
   fs.mkdirSync(directory, { recursive: true });
 }
 
@@ -329,6 +339,44 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       ]);
     }
     assert.equal(readJson(path.join(packageRoot, "package.json")).version, driverVersion);
+    if (generateHome || replayHome) {
+      const driverBuild = readJson(path.join(packageRoot, "dist/build-info.json"));
+      assert.equal(driverBuild.buildId, "2026.9.9-release-bcfc88812a35-2026-10-08T06-26-41.967Z");
+      if (generateHome) {
+        // No service, provider account or candidate code participates in the seed.
+        const commands = [
+          ["config", "set", "gateway.mode", "local"],
+          ["config", "set", "gateway.bind", "loopback"],
+        ];
+        for (const args of commands) {
+          await run("seed-" + args[2], path.join(bin, "openclaw"), args, false, env, accountHome);
+        }
+        const { gateway } = readJson(env.OPENCLAW_CONFIG_PATH);
+        assert.equal(gateway.mode, "local");
+        assert.equal(gateway.bind, "loopback");
+        writeJson("provenance", {
+          driverBuild,
+          commands,
+          node: process.version,
+          arch: process.arch,
+        });
+        await run("archive-home", "tar", [
+          "-czf",
+          path.join(artifacts, "home.tgz"),
+          "-C",
+          accountHome,
+          ".openclaw",
+          "-C",
+          artifacts,
+          "provenance.json",
+        ]);
+        return 0;
+      }
+      const archive = "/tmp/published-driver-cache/home.tgz";
+      await run("home-provenance", "tar", ["-xzOf", archive, "provenance.json"]);
+      assert.equal(output("home-provenance").driverBuild.buildId, driverBuild.buildId);
+      await run("restore-home", "tar", ["-xzf", archive, "-C", accountHome, ".openclaw"]);
+    }
     if (linkedRoot) {
       // Proposed layout, not shipped: each release in its own directory behind a linked
       // package path. A downgrade from such a release would leave a published updater on that
@@ -405,10 +453,29 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       };
       const cli = path.join(bin, "openclaw");
       await run("driver-version", cli, ["--version"], false, offlineEnv, accountHome);
-      fs.writeFileSync(
-        env.OPENCLAW_CONFIG_PATH,
-        '{"gateway":{"mode":"local","bind":"loopback"}}\n',
-      );
+      if (!replayHome) {
+        fs.writeFileSync(
+          env.OPENCLAW_CONFIG_PATH,
+          '{"gateway":{"mode":"local","bind":"loopback"}}\n',
+        );
+      }
+      // The mounted registry entrypoint verifies the companion artifact before it starts.
+      // Never pass its npm configuration to the published driver install or the seed CLI.
+      const updateEnv = { ...offlineEnv };
+      if (replayHome && process.env.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR) {
+        assert.equal(process.env.OPENCLAW_DOCKER_E2E_SELECTED_SHA, build.commit);
+        assert.equal(
+          process.env.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION,
+          build.version,
+        );
+        const registry = process.env.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_URL ?? "";
+        assert.match(
+          registry,
+          /^http:\/\/127\.0\.0\.1:\d+$/u,
+          "Verified candidate registry did not start",
+        );
+        Object.assign(updateEnv, { npm_config_registry: registry, NPM_CONFIG_REGISTRY: registry });
+      }
       const updated = await run(
         "update",
         cli,
@@ -423,11 +490,33 @@ process.exitCode = await runCancelableCommand(async (signal) => {
           "--json",
         ],
         true,
-        offlineEnv,
+        updateEnv,
         accountHome,
       );
       const result = output("update");
-      const doctor = result.steps.find((step) => step.name === "openclaw doctor");
+      const doctor = result.steps?.find((step) => step.name === "openclaw doctor");
+      if (replayHome && !Number.isInteger(doctor?.exitCode)) {
+        // Only stock 9.9 identifiers and numeric exits go into the exported receipt.
+        const install = result.steps?.findLast(
+          (step) =>
+            ["global update", "global update (omit optional)"].includes(step.name) &&
+            Number.isInteger(step.exitCode) &&
+            step.exitCode !== 0,
+        );
+        writeJson("differential", {
+          mode: "no-restart",
+          phase: "before-doctor",
+          updateExit: updated.status,
+          doctorExit: null,
+          reason:
+            install || result.reason === "global-install-failed"
+              ? "global-install-failed"
+              : "doctor-not-reached",
+          ...(install ? { failedStep: install.name, stepExit: install.exitCode } : {}),
+          productFailure: true,
+        });
+        return updated.status || 1;
+      }
       assert(doctor && Number.isInteger(doctor.exitCode), "Update did not reach its Doctor child");
       const installedExpectedBuild =
         readJson(path.join(packageRoot, "dist/build-info.json")).buildId === build.buildId;
@@ -443,7 +532,11 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       ) {
         signatures.push("Doctor: exclusive access to shared SQLite blocked by an open connection");
       }
+      const gateway = replayHome ? readJson(env.OPENCLAW_CONFIG_PATH).gateway : undefined;
+      const preservedLocalGateway =
+        !replayHome || (gateway?.mode === "local" && gateway.bind === "loopback");
       const success =
+        preservedLocalGateway &&
         updated.status === 0 &&
         result.status === "ok" &&
         doctor.exitCode === 0 &&
@@ -452,6 +545,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       fs.rmSync(runtime, { recursive: true, force: true });
       writeJson("differential", {
         mode: "no-restart",
+        ...(replayHome ? { preservedLocalGateway } : {}),
         reportedStatus: result.status,
         reason: result.reason ?? null,
         doctorExit: doctor.exitCode,

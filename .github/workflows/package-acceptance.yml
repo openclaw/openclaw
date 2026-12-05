@@ -1221,6 +1221,24 @@ jobs:
             exit 1
           }
 
+  stored_home_upgrade:
+    name: Upgrade release-made homes
+    needs: [resolve_package, package_integrity]
+    if: inputs.suite_profile != 'telegram' && contains(needs.resolve_package.outputs.package_version, '-beta.')
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/qa-stored-home-upgrade.yml
+    with:
+      tooling_sha: ${{ needs.resolve_package.outputs.tooling_sha }}
+      runner_group: ${{ inputs.runner_group }}
+      candidate_version: ${{ needs.resolve_package.outputs.package_version }}
+      candidate_source_sha: ${{ needs.resolve_package.outputs.package_source_sha }}
+      prepublish_plugin_registry_json: ${{ needs.resolve_package.outputs.prepublish_plugin_registry_json }}
+      candidate_sha256: ${{ needs.resolve_package.outputs.package_sha256 }}
+      artifact_id: ${{ needs.resolve_package.outputs.package_artifact_id }}
+      artifact_run_id: ${{ needs.resolve_package.outputs.package_artifact_run_id }}
+
   npm_12_install_sh:
     name: npm 12 install.sh acceptance
     needs: [resolve_package, package_integrity]
@@ -1557,6 +1575,7 @@ jobs:
       [
         resolve_package,
         package_integrity,
+        stored_home_upgrade,
         npm_12_install_sh,
         docker_acceptance,
         docker_acceptance_registry,
@@ -1571,6 +1590,8 @@ jobs:
           DOCKER_ARTIFACT_RESULT: ${{ needs.docker_acceptance.result }}
           DOCKER_REGISTRY_RESULT: ${{ needs.docker_acceptance_registry.result }}
           PACKAGE_INTEGRITY_RESULT: ${{ needs.package_integrity.result }}
+          STORED_HOME_RESULT: ${{ needs.stored_home_upgrade.result }}
+          PACKAGE_VERSION: ${{ needs.resolve_package.outputs.package_version }}
           NPM_12_INSTALL_RESULT: ${{ needs.npm_12_install_sh.result }}
           PACKAGE_TELEGRAM_RESULT: ${{ needs.package_telegram.result }}
           RESOLVE_RESULT: ${{ needs.resolve_package.result }}
@@ -1602,6 +1623,10 @@ jobs:
               echo "::error::No Docker acceptance transport ran; expected exactly one."
               exit 1
             fi
+          fi
+          if [[ "$SUITE_PROFILE" != telegram && "$PACKAGE_VERSION" == *-beta.* && "$STORED_HOME_RESULT" != success ]]; then
+            echo "::error::stored_home_upgrade ended with ${STORED_HOME_RESULT}"
+            exit 1
           fi
           failed=0
           for item in \

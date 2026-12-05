@@ -14,6 +14,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  warm-upgrade-homes:
+    if: github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/qa-stored-home-upgrade.yml
+    with:
+      tooling_sha: ${{ github.sha }}
+      warm_only: true
+
   warm-release-npm:
     # New release-ci refs cannot read a sibling ref's cache. Scheduled main runs
     # publish portable npm downloads without executing package lifecycle hooks.

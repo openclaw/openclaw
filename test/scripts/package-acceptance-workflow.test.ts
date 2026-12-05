@@ -3715,6 +3715,8 @@ function fullReleaseChild(kind: string) {
 }
 
 function runPackageAcceptanceSummary(params: {
+  packageVersion?: string;
+  storedHomeResult?: string;
   dockerArtifactResult?: string;
   dockerRegistryResult?: string;
   npm12InstallResult?: string;
@@ -3732,6 +3734,8 @@ function runPackageAcceptanceSummary(params: {
       DOCKER_ARTIFACT_RESULT: params.dockerArtifactResult ?? "success",
       DOCKER_REGISTRY_RESULT: params.dockerRegistryResult ?? "skipped",
       PACKAGE_INTEGRITY_RESULT: "success",
+      PACKAGE_VERSION: params.packageVersion ?? "2026.12.3",
+      STORED_HOME_RESULT: params.storedHomeResult ?? "skipped",
       NPM_12_INSTALL_RESULT: params.npm12InstallResult ?? "success",
       PACKAGE_TELEGRAM_RESULT: params.telegramResult,
       PATH: process.env.PATH,
@@ -9784,6 +9788,7 @@ describe("package artifact reuse", () => {
     expect(job.if).toBeUndefined();
     expect(job["continue-on-error"]).toBeUndefined();
     for (const name of [
+      "stored_home_upgrade",
       "npm_12_install_sh",
       "docker_acceptance",
       "docker_acceptance_registry",
@@ -13768,6 +13773,12 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
   });
 
   it.each([
+    [
+      "rejects a beta when stored-home replay did not run",
+      "::error::stored_home_upgrade ended with skipped",
+      1,
+      { packageVersion: "2026.12.6-beta.1", telegramEnabled: false, telegramResult: "skipped" },
+    ],
     [
       "accepts Telegram result success when enabled=true",
       undefined,
