@@ -191,7 +191,7 @@ function normalizeBoundaryMessages(
     options?.currentUserTimestampOverride,
   );
   const replay = normalized.map((message, index) => {
-    const transcript = userTranscriptMessages?.[index];
+    const transcript = userTranscriptMessages?.get(index);
     return transcript
       ? annotateCrossSessionMessage(projectRecordedModelPrompt(message, transcript))
       : projectStoredReplayMessage(message);
@@ -226,7 +226,7 @@ function normalizeBoundaryMessages(
     return projectUser(
       message,
       useCurrentUserTimestampOverride ? override.timestamp : undefined,
-      userTranscriptMessages?.[index],
+      userTranscriptMessages?.get(index),
     );
   });
   // Prefix-bound thinking must replay every earlier carrier in its original position.
