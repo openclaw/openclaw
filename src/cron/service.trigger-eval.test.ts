@@ -2,13 +2,22 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../test-utils/gateway-scheduler-clock.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import type { CronEvent } from "./service.js";
 import { CronService } from "./service.js";
-import { setupCronServiceSuite, writeCronStoreSnapshot } from "./service.test-harness.js";
+import {
+  createCronServiceWithStateForTest,
+  setupCronServiceSuite,
+  writeCronStoreSnapshot,
+} from "./service.test-harness.js";
 import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
 import { createCronRunHandle, finishCronRun } from "./service/run-history.js";
+import { waitForCronRunQueue } from "./service/run-queue.js";
+import { captureCronSchedulerWakeForTest } from "./service/scheduler-actor.test-support.js";
 import { createCronServiceState, type CronServiceDeps } from "./service/state.js";
 import { loadCronStore } from "./store.js";
 import { cronStoreKey } from "./store/key.js";
@@ -719,6 +728,154 @@ describe("cron trigger evaluation", () => {
       lastRunStatus: "error",
       lastError: "cron trigger evaluator is unavailable",
     });
+  });
+});
+
+describe("cron trigger save checks", () => {
+  installHarnessCleanup();
+  const ownedWatcher = {
+    owner: { agentId: "main", sessionKey: "agent:main:telegram:direct:owner" },
+    delivery: { mode: "announce" as const, channel: "telegram", to: "19098680" },
+  };
+
+  /** The scheduler wake is captured so the test decides when the host timer fires. */
+  async function startWatchers(deps: Partial<CronServiceDeps>) {
+    const { storePath } = await makeStorePath();
+    const { cron, state } = createCronServiceWithStateForTest({
+      scheduler: createTestGatewayScheduler(createGatewaySchedulerClock(Date.now()).clock),
+      nowMs: () => Date.now(),
+      storePath,
+      cronEnabled: true,
+      log: logger,
+      cronConfig: { triggers: { enabled: true } },
+      enqueueSystemEvent: vi.fn(),
+      runSessionEvent: vi.fn(async () => ({ status: "ok" as const })),
+      runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
+      ...deps,
+    });
+    const { wake } = await captureCronSchedulerWakeForTest(() => cron.start());
+    return {
+      cron,
+      tick: async () => {
+        await wake(state);
+        await waitForCronRunQueue(state);
+      },
+      stop: async () => {
+        cron.stop();
+        await waitForCronRunQueue(state);
+      },
+    };
+  }
+
+  it("evaluates a new every trigger right after the save and sends its failure to the owner", async () => {
+    const evaluateCronTrigger = vi.fn<Evaluator>(async () => ({
+      kind: "error",
+      code: "internal_error",
+      error: "Cannot read properties of undefined (reading 'trim')",
+    }));
+    const runCronFailureRepair = vi.fn<NonNullable<CronServiceDeps["runCronFailureRepair"]>>(
+      async () => undefined,
+    );
+    const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+      async () => undefined,
+    );
+    const s = await startWatchers({
+      evaluateCronTrigger,
+      runCronFailureRepair,
+      sendCronFailureAlert,
+    });
+    try {
+      const savedAt = Date.now();
+      const job = await s.cron.add(
+        watcher({ schedule: { kind: "every", everyMs: 300_000 }, ...ownedWatcher }),
+      );
+      expect(job.state.nextRunAtMs).toBe(savedAt);
+
+      await s.tick();
+      expect(evaluateCronTrigger).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(runCronFailureRepair).toHaveBeenCalledOnce());
+      expect(runCronFailureRepair.mock.calls[0]?.[0]).toMatchObject({
+        sessionKey: ownedWatcher.owner.sessionKey,
+        message: expect.stringContaining("reading 'trim'"),
+      });
+      expect(sendCronFailureAlert).not.toHaveBeenCalled();
+
+      // An edited trigger gets the same first check.
+      const editedAt = Date.now();
+      const edited = await s.cron.update(job.id, { trigger: { script: "return {fire: false}" } });
+      expect(edited.state.nextRunAtMs).toBe(editedAt);
+    } finally {
+      await s.stop();
+    }
+  });
+
+  it.each<[string, Partial<CronJobCreate>]>([
+    ["a cron schedule", { schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" } }],
+    [
+      "an every schedule outside its active hours",
+      {
+        schedule: { kind: "every", everyMs: 300_000 },
+        activeHours: { start: "09:00", end: "10:00", timezone: "UTC" },
+      },
+    ],
+  ])("leaves %s to its own time", async (_name, overrides) => {
+    vi.setSystemTime(new Date("2026-12-06T12:00:00Z"));
+    const evaluateCronTrigger = vi.fn<Evaluator>(async () => evaluated(false));
+    const s = await startWatchers({ evaluateCronTrigger });
+    try {
+      const job = await s.cron.add(watcher(overrides));
+      expect(job.state.nextRunAtMs).toBeGreaterThan(Date.now());
+      await s.tick();
+      expect(evaluateCronTrigger).not.toHaveBeenCalled();
+    } finally {
+      await s.stop();
+    }
+  });
+
+  it.each([
+    [
+      "calls a tool the job cannot reach",
+      "const page = await fetch_page({ url: 'https://example.com' }); return { fire: !page };",
+      "calls fetch_page(), which is not a built-in tool or a tool in this job's payload.toolsAllow",
+    ],
+    [
+      "returns a fire value that is not a boolean",
+      "return { fire: 'yes', message: 'down' };",
+      "returns a fire value that is not a boolean",
+    ],
+    [
+      "reads stdout from an exec() result",
+      "const r = await exec({ command: 'curl -s https://example.com' }); return { fire: r?.stdout === '' };",
+      "reads .stdout from an exec() result",
+    ],
+  ])("refuses a trigger that %s and saves nothing", async (_name, script, reason) => {
+    const h = await createHarness();
+    await expect(
+      h.cron.add(
+        watcher({
+          trigger: { script },
+          payload: { kind: "agentTurn", message: "check", toolsAllow: ["exec", "github__*"] },
+        }),
+      ),
+    ).rejects.toThrow(`cron trigger script would fail on every run: it ${reason}`);
+    expect((await loadCronStore(h.storePath)).jobs).toEqual([]);
+  });
+
+  it("saves a trigger whose calls resolve to its own functions, globals, builtins and tool cap", async () => {
+    const h = await createHarness();
+    const script = [
+      "async function check() { const r = await exec({ command: 'ls' }); return r.aggregated; }",
+      "const prs = await github__list_prs({ state: 'open' });",
+      "const count = parseInt(String(prs.length), 10);",
+      "return { fire: (await check()).length > count, state: { count } };",
+    ].join("\n");
+    const job = await h.cron.add(
+      watcher({
+        trigger: { script },
+        payload: { kind: "agentTurn", message: "check", toolsAllow: ["exec", "github__*"] },
+      }),
+    );
+    expect(h.cron.getJob(job.id)?.trigger?.script).toBe(script);
   });
 });
 
