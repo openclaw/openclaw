@@ -449,9 +449,11 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       rememberBaileysMessage(msg.key?.remoteJid, msg.key?.id, msg.message);
 
       const receiveOrder = nextReceiveOrder++;
+      // A reaction sent by this Gateway is not the account holder's approval.
+      const skipRecentOutboundEcho = shouldSkipRecentOutboundEcho(msg);
       let approvalReactionResolved = false;
       try {
-        approvalReactionResolved = await resolveApprovalReaction(msg);
+        approvalReactionResolved = !skipRecentOutboundEcho && (await resolveApprovalReaction(msg));
       } catch (error) {
         // Admit this reaction for durable replay without aborting its batch siblings.
         inboundLogger.warn(
@@ -465,7 +467,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
 
       const receivedAt = Date.now();
       const skipStaleAppend = shouldSkipStaleAppend(msg, upsert.type);
-      const skipRecentOutboundEcho = shouldSkipRecentOutboundEcho(msg);
       const remoteJid = msg.key?.remoteJid;
       const id = msg.key?.id;
       const durableId =
