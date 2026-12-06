@@ -62,6 +62,7 @@ import {
 } from "../../agents/mcp-app-model-context.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { McpServerConfig } from "../../config/types.mcp.js";
+import type * as SessionResourceToolPolicy from "../session-resource-tool-policy.js";
 
 const policyEntry: SessionEntry = { sessionId: "session-1", updatedAt: 1 };
 let policyServer: McpServerConfig | undefined;
@@ -380,6 +381,36 @@ describe("MCP App gateway bridge", () => {
       gate.resolve();
       expect((await pending).mock.calls[0]?.[0]).toBe(false);
       expect(active.callTool).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { policy: "coding profile", tools: { profile: "coding" }, allowed: true },
+    { policy: "bundle-mcp deny", tools: { profile: "full", deny: ["bundle-mcp"] }, allowed: false },
+    {
+      policy: "group:plugins deny",
+      tools: { profile: "full", deny: ["group:plugins"] },
+      allowed: false,
+    },
+  ])(
+    "follows the agent's $policy for model-view tool calls like chat does",
+    async ({ tools, allowed }) => {
+      const policy = await vi.importActual<typeof SessionResourceToolPolicy>(
+        "../session-resource-tool-policy.js",
+      );
+      mocks.resolveSessionResourceToolPolicy.mockImplementation(
+        policy.resolveSessionResourceToolPolicy,
+      );
+      const active = runtime();
+      mocks.peekSessionMcpRuntime.mockReturnValue(active);
+      const response = await invoke(
+        "mcp.app.callTool",
+        { sessionKey: "agent:main:main", viewId: "cv_app", toolName: "shared" },
+        true,
+        { agents: { entries: { main: { tools } } } },
+      );
+      expect(response.mock.calls[0]?.[0]).toBe(allowed);
+      expect(active.callTool).toHaveBeenCalledTimes(allowed ? 1 : 0);
     },
   );
 
