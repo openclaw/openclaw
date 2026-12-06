@@ -29,7 +29,7 @@ afterEach(() => {
   resetAgentRunRegistryForTest();
 });
 
-function run(runId: string, overrides: Partial<SubagentRunRecord> = {}): SubagentRunRecord {
+function run(runId: string, overrides: Partial<SubagentRunRecord>): SubagentRunRecord {
   return {
     runId,
     childSessionKey: "agent:main:subagent:child",
