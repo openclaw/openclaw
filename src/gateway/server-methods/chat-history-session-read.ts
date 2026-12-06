@@ -236,23 +236,6 @@ export async function prepareChatHistorySessionRead({
     agentIdOverride,
     "read",
   );
-  try {
-    access =
-      requestedAgent.ok && hasOperatorBoundary(client ?? null, accessCfg)
-        ? await prepareSessionMutationFacts({
-            cfg: accessCfg,
-            sessionKey,
-            agentId: requestedAgent.agentId,
-            allowMissing: true,
-          })
-        : undefined;
-  } catch (error) {
-    if (error instanceof SessionMutationFactsUnavailableError) {
-      unavailable(error.message);
-      return undefined;
-    }
-    throw error;
-  }
   const authorizeSharing = (
     current: NonNullable<ReturnType<typeof selectSession>>,
     read: SessionRowReadView,
@@ -275,6 +258,17 @@ export async function prepareChatHistorySessionRead({
   };
   let selectedSession: NonNullable<ReturnType<typeof selectSession>> | undefined;
   try {
+    access =
+      requestedAgent.ok && hasOperatorBoundary(client ?? null, accessCfg)
+        ? await prepareSessionMutationFacts({
+            cfg: accessCfg,
+            sessionKey,
+            agentId: requestedAgent.agentId,
+            allowMissing: true,
+            // Retained reads outlive a successor's rollover; publication rechecks the transcript.
+            followTranscript: Boolean(retainedSessionId),
+          })
+        : undefined;
     selectedSession = await measureDiagnosticsTimelineSpan(
       `gateway.${method}.session_entry`,
       () =>
@@ -287,7 +281,7 @@ export async function prepareChatHistorySessionRead({
           },
           { committedAccess: true },
         ),
-      { config: context.getRuntimeConfig(), phase: method },
+      { config: accessCfg, phase: method },
     );
     signal?.throwIfAborted();
   } catch (error) {
@@ -329,19 +323,6 @@ export async function prepareChatHistorySessionRead({
         : scopeLegacySessionKeyToAgent({ sessionKey: storedKey, agentId: sessionAgentId });
     return ownerKey === canonicalKey;
   };
-  if (requestedSessionId && !(await readTranscriptOwner())) {
-    access?.release();
-    if (retainedSessionId) {
-      unavailable("retained chat history is no longer available");
-    } else {
-      respond(
-        false,
-        undefined,
-        errorShape(ErrorCodes.INVALID_REQUEST, "sessionId does not belong to sessionKey"),
-      );
-    }
-    return undefined;
-  }
   // A row the projection omits may still exist in SQLite; its facts can only refuse.
   let excluded: SessionAccessFacts | undefined;
   const release = () => {
@@ -351,6 +332,19 @@ export async function prepareChatHistorySessionRead({
     }
   };
   try {
+    if (requestedSessionId && !(await readTranscriptOwner())) {
+      release();
+      if (retainedSessionId) {
+        unavailable("retained chat history is no longer available");
+      } else {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, "sessionId does not belong to sessionKey"),
+        );
+      }
+      return undefined;
+    }
     if (!selectedSession.entry && !isIncognitoSessionKey(sessionKey)) {
       excluded =
         access ??
