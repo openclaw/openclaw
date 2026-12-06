@@ -95,8 +95,11 @@ that list is the boundary between two people, so each switch between the owner a
 a participant starts the prompt cache again while every owner turn shares one list.
 
 An isolated cron run is the exception: it has one request series of its own, so
-its turn policy still narrows its list. On-demand promotion of a tool found
-through the catalog is the one way a tool joins a series after its first request.
+its turn policy still narrows its list. On-demand promotion can add a tool found
+through the catalog after the first request. With Tool Search and Code Mode off,
+a change to the requester’s signed-in MCP servers starts a new direct-tool list
+on the next turn: the account tools replace the sign-in action. Token refreshes
+and ordinary tool discovery do not restart the list.
 A memory flush reuses matching session prompts and tools without widening what it
 can execute; overflow recovery and flushes without a usable pin keep their smaller
 request.
