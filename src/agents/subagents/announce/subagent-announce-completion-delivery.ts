@@ -17,6 +17,7 @@ import {
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../../sessions/input-provenance.js";
 import type { SessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
+import { withChannelReadAuthority } from "../../../shared/channel-read-authority.js";
 import type { SubagentCompletion } from "../../../shared/subagent-completion.js";
 import { resolveAgentWorkspaceDir } from "../../agent-scope.js";
 import { hasVisibleAgentPayload } from "../../embedded-agent-runner/message-visibility.js";
@@ -332,30 +333,6 @@ export async function deliverCompletionDirect(params: {
   if (!agentId) {
     return undefined;
   }
-  if (mediaUrls.length > 0) {
-    const sourceSessionKey = completionContent?.sourceSessionKey;
-    const sourceAgentId = sourceSessionKey
-      ? resolveSubagentChildAgentId({
-          childSessionKey: sourceSessionKey,
-          childAgentId:
-            sourceSessionKey === params.sourceSessionKey ? params.sourceAgentId : undefined,
-        })
-      : agentId;
-    // Historical unqualified child keys need their recorded owner; never borrow the requester.
-    if (!sourceAgentId) {
-      return undefined;
-    }
-    const normalized = await createReplyMediaPathNormalizer({
-      cfg: params.cfg,
-      agentId: sourceAgentId,
-      sessionKey: sourceSessionKey ?? params.runtimePolicySessionKey ?? params.requesterSessionKey,
-      workspaceDir: resolveAgentWorkspaceDir(params.cfg, sourceAgentId),
-      messageProvider: params.deliveryTarget.channel,
-      accountId: params.deliveryTarget.accountId,
-    })({ text: content, mediaUrls, audioAsVoice });
-    content = normalized.text;
-    mediaUrls = normalized.mediaUrls ?? [];
-  }
   const idempotencyKey = `${params.directIdempotencyKey}:text-direct`;
   let committedDelivery: SubagentAnnounceDeliveryResult | undefined;
   let deliveryResultReported: Promise<void> | undefined;
@@ -371,6 +348,36 @@ export async function deliverCompletionDirect(params: {
     }
     if (params.signal?.aborted) {
       return { delivered: false, path: "none" };
+    }
+    if (mediaUrls.length > 0) {
+      const sourceSessionKey = completionContent?.sourceSessionKey;
+      const sourceAgentId = sourceSessionKey
+        ? resolveSubagentChildAgentId({
+            childSessionKey: sourceSessionKey,
+            childAgentId:
+              sourceSessionKey === params.sourceSessionKey ? params.sourceAgentId : undefined,
+          })
+        : agentId;
+      // Historical unqualified child keys need their recorded owner; never borrow the requester.
+      if (!sourceAgentId) {
+        return undefined;
+      }
+      const normalized = await withChannelReadAuthority(
+        assertDeliveryCurrent,
+        () =>
+          createReplyMediaPathNormalizer({
+            cfg: params.cfg,
+            agentId: sourceAgentId,
+            sessionKey:
+              sourceSessionKey ?? params.runtimePolicySessionKey ?? params.requesterSessionKey,
+            workspaceDir: resolveAgentWorkspaceDir(params.cfg, sourceAgentId),
+            messageProvider: params.deliveryTarget.channel,
+            accountId: params.deliveryTarget.accountId,
+          })({ text: content, mediaUrls, audioAsVoice }),
+        params.signal,
+      );
+      content = normalized.text;
+      mediaUrls = normalized.mediaUrls ?? [];
     }
     const sendResult = await sendSubagentAnnounceMessage({
       cfg: params.cfg,
