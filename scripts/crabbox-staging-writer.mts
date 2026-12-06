@@ -32,8 +32,11 @@ export async function prepareStagingWriter(
   );
   // A linked worktree can reuse the shim's synchronous package resolution
   // without starting a TSX loader that can reap children concurrently.
-  const resolver = new URL("./lib/tooling-dependencies.mjs", import.meta.url).href + "?";
-  const packageHook = process.execArgv.find((arg) => arg.startsWith(resolver));
+  const packageHook = import.meta.url.endsWith(".mts")
+    ? process.execArgv.find((arg) =>
+        arg.startsWith(import.meta.resolve("./lib/tooling-dependencies.mjs") + "?"),
+      )
+    : undefined;
   const directory = openSync(
     root,
     constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
