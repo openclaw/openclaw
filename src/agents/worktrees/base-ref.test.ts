@@ -180,6 +180,17 @@ describe("worktree default-base preparation", () => {
     });
   });
 
+  it("resolves refs/remotes/origin/<default> next to a tag named origin/<default>", async () => {
+    await createRemote();
+    await git(repo, "fetch", "origin");
+    await git(repo, "remote", "set-head", "origin", "main");
+    const main = await git(repo, "rev-parse", "origin/main");
+    await git(repo, "tag", "origin/main", await createChildCommit(undefined, "tag"));
+    await expect(resolveWorktreeBase(repo, "refs/remotes/origin/main")).resolves.toMatchObject({
+      commit: main,
+    });
+  });
+
   it("confirms an unchanged default from origin's advertisement without fetching", async () => {
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);

@@ -210,7 +210,8 @@ export async function resolveDefaultBranchBase(
   if (base.recordRef !== defaultRef) {
     return undefined;
   }
-  const tip = await resolveNamedBase(repoRoot, defaultRef, signal, assertCurrent);
+  // The full ref stays unambiguous next to a tag or local branch named `origin/<default>`.
+  const tip = await resolveNamedBase(repoRoot, `refs/remotes/${defaultRef}`, signal, assertCurrent);
   if (`origin/${baseRef}` === defaultRef) {
     const local = await runGit(
       repoRoot,
@@ -225,7 +226,7 @@ export async function resolveDefaultBranchBase(
   }
   return tip.commit === base.commit
     ? base
-    : { ...tip, fetchSucceeded: base.fetchSucceeded, warning: base.warning };
+    : { ...tip, recordRef: defaultRef, fetchSucceeded: base.fetchSucceeded, warning: base.warning };
 }
 
 async function resolveNamedBase(
