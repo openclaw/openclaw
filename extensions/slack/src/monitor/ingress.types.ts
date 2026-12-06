@@ -6,7 +6,9 @@ export type SlackIngressTurnLifecycle = Omit<
 > & {
   /** Durable ingress cancellation; without one the message owner keeps its own. */
   abortSignal?: AbortSignal;
-  onSessionRouted?: (sessionKey: string) => Promise<void>;
+  onSessionRouted?: (sessionKey: string, onWaiting?: () => void) => Promise<void>;
+  /** Retain this row for a top-level DM batch; the batch reserves the session once. */
+  onDebounceBuffered?: () => ChannelIngressMonitorLifecycle;
   /** A logical duplicate awaits its existing owner before session routing. */
   onDispatchWaiting?: () => void;
 };

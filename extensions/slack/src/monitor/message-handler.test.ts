@@ -8,6 +8,8 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { draftReplySession } from "../draft-message-boundaries.js";
 import type { SlackMessageEvent } from "../types.js";
+import { resolveSlackIngressTurnLifecycle } from "./ingress.js";
+import { attachBoltIngress, createReceiverEvent, withQueue } from "./ingress.test-support.js";
 import * as dedupe from "./message-dispatch-dedupe.js";
 import { buildSlackDebounceKey } from "./message-handler/debounce-key.js";
 import { createInboundSlackTestContext } from "./message-handler/prepare.test-helpers.js";
@@ -184,6 +186,45 @@ describe("createSlackMessageHandler", () => {
 
   afterEach(clearRuntimeConfigSnapshot);
   afterEach(() => vi.restoreAllMocks());
+
+  it("dispatches consecutive durable DMs as one turn and adopts both rows after deferral", async () => {
+    await withQueue(async (queue) => {
+      useRealDebouncer = true;
+      const handler = testHandler({ cfg: { messages: { inbound: { debounceMs: 250 } } } });
+      const { app, ingress, receive } = attachBoltIngress(queue);
+      app.event("message", async ({ event, context }) => {
+        await handler(event as SlackMessageEvent, {
+          awaitDispatch: true,
+          turnAdoptionLifecycle: resolveSlackIngressTurnLifecycle(context) ?? undefined,
+        });
+      });
+      prepareMock.mockResolvedValueOnce({ ctxPayload: {}, route: { sessionKey: "shared" } });
+      dispatchMock.mockImplementationOnce(async ({ turnAdoptionLifecycle }) => {
+        turnAdoptionLifecycle?.onDeferred?.();
+      });
+      ingress.start();
+      try {
+        for (const [index, text] of ["first", "second"].entries()) {
+          const envelope = createReceiverEvent(text);
+          Object.assign(envelope.body.event, { channel: "D_TEST", ts: `1.${index}`, text });
+          await receive(envelope);
+        }
+        await ingress.waitForIdle();
+        expectPrepared({ text: "first\nsecond" }, { sourceMessageIds: ["1.0", "1.1"] });
+        expect((await queue.listClaims()).map((row) => row.id).toSorted()).toEqual([
+          "first",
+          "second",
+        ]);
+        await dispatchMock.mock.calls[0]![0].turnAdoptionLifecycle!.onAdopted();
+        expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+      } finally {
+        for (const [turn] of dispatchMock.mock.calls) {
+          await turn.turnAdoptionLifecycle?.onAbandoned?.();
+        }
+        await ingress.stop();
+      }
+    });
+  });
 
   it("keeps each in-flight message on its captured config snapshot", async () => {
     const startupConfig = thinkingConfig("max");

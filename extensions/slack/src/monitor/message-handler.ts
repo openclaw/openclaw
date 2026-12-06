@@ -3,6 +3,8 @@ import {
   resolveInboundDebounceMs,
   shouldDebounceTextInbound,
 } from "openclaw/plugin-sdk/channel-inbound";
+import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import type { ChannelIngressMonitorLifecycle } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
@@ -84,6 +86,7 @@ export function createSlackMessageHandler(params: {
     message: SlackMessageEvent;
     opts: QueuedSlackMessageOptions;
     debounceMs: number;
+    bufferedLifecycle?: ChannelIngressMonitorLifecycle;
     replyRootSessionKey?: string;
     retry?: { attempt: number; runtimeContext: SlackMonitorContext };
   }>({
@@ -190,7 +193,14 @@ export function createSlackMessageHandler(params: {
                   guard: dispatchReplayGuard,
                   key: replayKey,
                   onWaiting: () => {
-                    entry.opts.turnAdoptionLifecycle?.onDispatchWaiting?.();
+                    const waiting = entry.bufferedLifecycle ? entries : [entry];
+                    if (waiting.some((other) => other.message.ts !== entry.message.ts)) {
+                      // The twin owns its own order, not the new messages in this batch.
+                      return;
+                    }
+                    for (const twin of waiting) {
+                      twin.opts.turnAdoptionLifecycle?.onDispatchWaiting?.();
+                    }
                     // The logical owner already holds this message's ordering.
                     // Let later input reach the active turn while its twin waits.
                     admissionLifecycle.onDeferred();
@@ -235,9 +245,15 @@ export function createSlackMessageHandler(params: {
               const {
                 dispatchCompletion: _completion,
                 awaitDispatch: _awaitDispatch,
-                turnAdoptionLifecycle,
+                turnAdoptionLifecycle: lastLifecycle,
                 ...lastOpts
               } = last.opts;
+              const batch =
+                entries.length > 1
+                  ? fanInChannelIngressLifecycles(entries.map((entry) => entry.bufferedLifecycle))
+                      .lifecycle
+                  : undefined;
+              const turnAdoptionLifecycle = batch ?? lastLifecycle;
               let visibleDrop = false;
               let settlementHandedOff = false;
               try {
@@ -280,7 +296,19 @@ export function createSlackMessageHandler(params: {
                   releaseClaims();
                   return true;
                 }
-                await turnAdoptionLifecycle?.onSessionRouted?.(prepared.route.sessionKey);
+                if (batch) {
+                  // The last physical row owns the buffering fence, even if its logical
+                  // message was a twin. Never queue batch members behind each other.
+                  await entries
+                    .at(-1)
+                    ?.opts.turnAdoptionLifecycle?.onSessionRouted?.(
+                      prepared.route.sessionKey,
+                      batch.onAdoptionFinalizing,
+                    );
+                } else {
+                  await lastLifecycle?.onSessionRouted?.(prepared.route.sessionKey);
+                }
+                admissionLifecycle.abortSignal.throwIfAborted();
                 const deferredHeartbeatIntervals = [
                   turnAdoptionLifecycle?.deferredHeartbeatIntervalMs,
                   admissionLifecycle.deferredHeartbeatIntervalMs,
@@ -292,7 +320,7 @@ export function createSlackMessageHandler(params: {
                 // deferred turns hand settlement to the reply lane with the claim held.
                 prepared.turnAdoptionLifecycle = {
                   ...turnAdoptionLifecycle,
-                  admission: turnAdoptionLifecycle?.admission ?? "exclusive",
+                  admission: "exclusive",
                   abortSignal: turnAdoptionLifecycle?.abortSignal ?? admissionLifecycle.abortSignal,
                   onAdopted: async () => {
                     settlementHandedOff = true;
@@ -484,6 +512,10 @@ export function createSlackMessageHandler(params: {
     const dispatchCompletion = opts.awaitDispatch ? createDeferred<boolean>() : undefined;
     await debouncer.enqueue({
       debounceMs,
+      bufferedLifecycle:
+        canDebounce && conversationKey
+          ? opts.turnAdoptionLifecycle?.onDebounceBuffered?.()
+          : undefined,
       message: resolvedMessage,
       replyRootSessionKey,
       opts: {
