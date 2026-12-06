@@ -151,6 +151,7 @@ const MEMORY_TRIGGERS = [
   /můj\s+\w+\s+je|je\s+můj/i,
   /my\s+\w+\s+is|is\s+my/i,
   /\bmy\s+(?:[\w-]+\s+)*preferences?\s+(?:is|are|would be)\b/i,
+  /\bi\s+have\s+a\s+(?:[\w-]+\s+)?preference\s+for\b/i,
   /i (like|hate|love|want|need)/i,
   /always|never|important/i,
   /记住|記住|记下|記下|我(喜欢|喜歡|偏好|讨厌|討厭|爱|愛|想要|需要)|我的.*是|以后都用这个|以後都用這個|决定|決定|总是|總是|从不|永远|永遠|重要/i,
@@ -275,13 +276,23 @@ export function shouldCapture(
   if (looksLikePromptInjection(text)) {
     return false;
   }
-  if (/[?？]$/.test(text) && detectCategory(text) === "preference") {
+  if (text.length < 10 && !CJK_TEXT.test(text)) {
     return false;
   }
-  const hasTrigger =
-    MEMORY_TRIGGERS.some((r) => r.test(text)) ||
-    matchesCustomTrigger(text, options?.customTriggers);
-  return hasTrigger && (text.length >= 10 || CJK_TEXT.test(text));
+  const hasTrigger = (candidate: string) =>
+    MEMORY_TRIGGERS.some((r) => r.test(candidate)) ||
+    matchesCustomTrigger(candidate, options?.customTriggers);
+  if (!/[?？]$/.test(text) || detectCategory(text) !== "preference") {
+    return hasTrigger(text);
+  }
+  return text
+    .split(/(?<=[.!?])\s+|(?<=[。！？])\s*/u)
+    .some(
+      (sentence) =>
+        /[.!。！]$/.test(sentence) &&
+        detectCategory(sentence) === "preference" &&
+        hasTrigger(sentence),
+    );
 }
 
 export function detectCategory(text: string): MemoryCategory {

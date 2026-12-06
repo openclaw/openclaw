@@ -260,7 +260,7 @@ queries.
 `customTriggers` adds literal auto-capture phrases without regex. Built-in
 triggers cover common English, Czech, Chinese, Japanese, and Korean memory
 phrases (`remember`, `prefer`, `记住`, `覚えて`, `기억해`, and similar).
-Auto-capture does not save questions ending in `?` or `？` as preferences.
+Auto-capture skips preference questions unless the message also states a preference.
 
 Auto-capture also rejects text that looks like envelope/transport metadata,
 prompt-injection payloads, or already-injected `<relevant-memories>` context,
