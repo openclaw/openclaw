@@ -8,10 +8,8 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import {
-  CHECKPOINT_INSTRUCTION_MARKER,
-  checkpointText,
-} from "../src/agents/sessions/compaction/checkpoint.test-support.js";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../src/agents/sessions/compaction/checkpoint.js";
+import { checkpointText } from "../src/agents/sessions/compaction/checkpoint.test-support.js";
 import { replaceSessionEntrySync } from "../src/config/sessions/session-accessor.sqlite-entry-replace.js";
 import { readSessionEntrySummariesInWorker } from "../src/config/sessions/session-entry-read-runtime.js";
 import { readSessionQueuedInputPage } from "../src/config/sessions/session-pending-input-history.js";

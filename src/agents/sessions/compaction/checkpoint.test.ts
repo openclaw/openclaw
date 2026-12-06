@@ -357,6 +357,28 @@ describe("checkpoint compaction", () => {
     expect(cold).toHaveBeenCalledOnce();
   });
 
+  it("asks the cold variant a second time when there is no warm request", async () => {
+    const cold = vi
+      .fn<CheckpointRequest>()
+      .mockResolvedValueOnce(reply(""))
+      .mockResolvedValueOnce(reply(checkpointText({ Goal: "Rename the flag." })));
+
+    const result = await run({ cold });
+
+    expect(cold).toHaveBeenCalledTimes(2);
+    expect(cold.mock.calls[1]?.[0]).toBe(cold.mock.calls[0]?.[0]);
+    expect(result.summary).toContain("## Goal\nRename the flag.");
+  });
+
+  it("commits nothing when both cold attempts fail", async () => {
+    const cold = vi.fn<CheckpointRequest>(async () => reply(""));
+
+    await expect(run({ cold })).rejects.toThrow(
+      "cold summary: the reply was empty; second cold summary: the reply was empty",
+    );
+    expect(cold).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     [["sessions_search", "sessions_history"], true],
     [["sessions_search"], false],

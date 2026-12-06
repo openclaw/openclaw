@@ -9,10 +9,8 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { afterEach, beforeEach, expect } from "vitest";
-import {
-  CHECKPOINT_INSTRUCTION_MARKER,
-  checkpointText,
-} from "../src/agents/sessions/compaction/checkpoint.test-support.js";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../src/agents/sessions/compaction/checkpoint.js";
+import { checkpointText } from "../src/agents/sessions/compaction/checkpoint.test-support.js";
 import { startGatewayWithClient } from "../src/gateway/test-helpers.e2e.js";
 import { waitForGatewayActiveWork } from "../src/infra/gateway-active-work.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../src/test-utils/env.js";

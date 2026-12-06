@@ -27,7 +27,7 @@ import {
   createResourceLoader,
 } from "./agent-session-loop-resource-loader.test-support.js";
 import type { AgentSessionEvent } from "./agent-session-types.js";
-import { CHECKPOINT_INSTRUCTION_MARKER } from "./compaction/checkpoint.test-support.js";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "./compaction/checkpoint.js";
 import type {
   ExtensionAPI,
   ToolDefinition,

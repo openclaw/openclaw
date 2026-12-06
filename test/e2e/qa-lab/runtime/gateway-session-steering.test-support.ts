@@ -5,10 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { text as readBody } from "node:stream/consumers";
 import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
-import {
-  CHECKPOINT_INSTRUCTION_MARKER,
-  checkpointText,
-} from "../../../../src/agents/sessions/compaction/checkpoint.test-support.js";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../../../../src/agents/sessions/compaction/checkpoint.js";
+import { checkpointText } from "../../../../src/agents/sessions/compaction/checkpoint.test-support.js";
 import type { QueueConfig } from "../../../../src/config/types.messages.js";
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
 import type { GatewayClient } from "../../../../src/gateway/client.js";
