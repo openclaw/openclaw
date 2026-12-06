@@ -1432,11 +1432,26 @@ extension MacNodeModeCoordinator {
                             guard let self, self.openClawIDRoute?.authority === authority else { return }
                             self.enqueueRouteInvalidation(mode: .reconnectRefresh)
                         }
+                    },
+                    onOwnerReset: { [weak self] in
+                        Task { @MainActor [weak self] in await self?.retireOpenClawIDTarget(target) }
                     })
             }
             self.openClawIDRoute = (authority, task)
         }
         return try await self.currentNodeEndpoint()
+    }
+
+    private func retireOpenClawIDTarget(_ target: MacNodeOpenClawIDTarget) async {
+        guard let selected = try? self.openClawIDSelection.get(),
+              selected.enrollmentID == target.enrollmentID, selected.hostname == target.hostname else { return }
+        let devices = MacOpenClawIDDeviceStore.shared
+        if let device = devices.load(), device.nodeEnrollmentID == target.enrollmentID {
+            await devices.remove(device, origin: .elsewhere)
+        } else {
+            self.selectOpenClawIDTarget(nil)
+            try? await OpenClawIDNodeIdentityKeychainStore(enrollmentID: target.enrollmentID, purpose: .node).delete()
+        }
     }
 
     private func currentNodeEndpoint() async throws -> GatewayConnection.EndpointSnapshot {

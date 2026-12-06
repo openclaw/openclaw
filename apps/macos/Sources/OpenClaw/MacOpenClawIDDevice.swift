@@ -234,9 +234,11 @@ final class MacOpenClawIDDeviceStore {
                             session: session,
                             store: store)
                         return (target.serverKey, target.relayURL)
-                    } catch OpenClawIDNodeEnrollmentError.notAdmitted {
+                    } catch let error as OpenClawIDNodeEnrollmentError
+                        where error == .notAdmitted || error == .ownerReset
+                    {
                         await self.remove(device, origin: .elsewhere)
-                        throw OpenClawIDNodeEnrollmentError.notAdmitted
+                        throw error
                     }
                 },
                 close: { await store.close() })
