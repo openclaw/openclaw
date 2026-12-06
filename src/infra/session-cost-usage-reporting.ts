@@ -46,6 +46,7 @@ import { computeUsageTokenTotals } from "./session-cost-usage-pricing.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
 import type {
   DiscoveredSession,
+  ParsedTranscriptEntry,
   SessionCostSummary,
   SessionLogEntry,
   SessionUsageTimePoint,
@@ -167,6 +168,21 @@ export async function loadSessionCostSummary(params: {
   return result.summaries[0] ?? null;
 }
 
+function timePointCost(
+  entry: ParsedTranscriptEntry,
+): Pick<SessionUsageTimePoint, "cost" | "costPartial"> {
+  if (entry.costTotal !== undefined) {
+    return { cost: entry.costTotal };
+  }
+  const parts = entry.costBreakdown;
+  const subtotal =
+    parts?.totalOrigin === "unpriced"
+      ? (parts.total ??
+        (parts.input ?? 0) + (parts.output ?? 0) + (parts.cacheRead ?? 0) + (parts.cacheWrite ?? 0))
+      : 0;
+  return { cost: subtotal, costPartial: true };
+}
+
 export async function loadSessionUsageTimeSeries(
   params: SessionUsageDiagnosticParams & {
     maxPoints?: number;
@@ -200,7 +216,7 @@ export async function loadSessionUsageTimeSeries(
       points.push({
         timestamp,
         ...computeUsageTokenTotals(entry.usage),
-        cost: entry.costTotal ?? 0,
+        ...timePointCost(entry),
       });
     }
 
@@ -231,6 +247,9 @@ export async function loadSessionUsageTimeSeries(
         bucket.cacheWrite += point.cacheWrite;
         bucket.totalTokens += point.totalTokens;
         bucket.cost += point.cost;
+        if (point.costPartial) {
+          bucket.costPartial = true;
+        }
       }
       points = downsampled;
     }
@@ -238,12 +257,18 @@ export async function loadSessionUsageTimeSeries(
     // Accumulate after sampling to preserve the bucket-based floating-point sums.
     let cumulativeTokens = 0;
     let cumulativeCost = 0;
+    let cumulativeCostPartial = false;
     return {
       sessionId: scoped.sessionId,
       points: points.map((point) => {
         cumulativeTokens += point.totalTokens;
         cumulativeCost += point.cost;
-        return Object.assign(point, { cumulativeTokens, cumulativeCost });
+        cumulativeCostPartial ||= point.costPartial === true;
+        return Object.assign(point, {
+          cumulativeTokens,
+          cumulativeCost,
+          ...(cumulativeCostPartial ? { cumulativeCostPartial: true } : {}),
+        });
       }),
     };
   });

@@ -12,12 +12,16 @@ export type SessionUsageTimePoint = {
   cacheWrite: number;
   /** Total billable and cached tokens counted in this sample window. */
   totalTokens: number;
-  /** Estimated cost for this sample window. */
+  /** Known USD subtotal for this sample window; a lower bound when costPartial is true. */
   cost: number;
+  /** Some measured usage in this sample has no price. Zero then does not mean free. */
+  costPartial?: boolean;
   /** Running token total through this sample. */
   cumulativeTokens: number;
-  /** Running cost total through this sample. */
+  /** Running known USD subtotal through this sample. */
   cumulativeCost: number;
+  /** At least one sample through this point has incomplete pricing. */
+  cumulativeCostPartial?: boolean;
 };
 
 /** Downsampled usage series returned for a single session when requested. */

@@ -395,7 +395,10 @@ function normalizeAssistantUsageCost(usage: unknown): AssistantUsageSnapshot["co
   ] = values;
   // Keep authoritative provider billing provenance through replay repair. Dropping it
   // turns a real zero-dollar total back into a local estimate during later accounting.
-  const totalOrigin = cost.totalOrigin === "provider-billed" ? cost.totalOrigin : undefined;
+  const totalOrigin =
+    cost.totalOrigin === "provider-billed" || cost.totalOrigin === "unpriced"
+      ? cost.totalOrigin
+      : undefined;
   return { input, output, cacheRead, cacheWrite, total, ...(totalOrigin ? { totalOrigin } : {}) };
 }
 

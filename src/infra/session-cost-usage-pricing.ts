@@ -28,7 +28,10 @@ const extractCostBreakdown = (usageRaw?: UsageLike): CostBreakdown | undefined =
     output: asFiniteNumber(cost.output),
     cacheRead: asFiniteNumber(cost.cacheRead),
     cacheWrite: asFiniteNumber(cost.cacheWrite),
-    totalOrigin: cost.totalOrigin === "provider-billed" ? cost.totalOrigin : undefined,
+    totalOrigin:
+      cost.totalOrigin === "provider-billed" || cost.totalOrigin === "unpriced"
+        ? cost.totalOrigin
+        : undefined,
   };
 };
 
@@ -140,7 +143,7 @@ export const parseUsageCostTranscriptRecord = (
     timestamp: parseTimestamp(entry),
     durationMs,
     usage,
-    costTotal: costBreakdown?.total,
+    costTotal: costBreakdown?.totalOrigin === "unpriced" ? undefined : costBreakdown?.total,
     costBreakdown,
     provider,
     model,
@@ -179,6 +182,7 @@ export function needsUsageCostEstimate(
   return (
     Boolean(entry?.usage) &&
     !entry?.costBreakdown?.status &&
+    entry?.usage?.costStatus !== "unavailable" &&
     !((entry?.costTotal ?? 0) > 0 || hasRecordedUsageCost(entry?.costBreakdown))
   );
 }
@@ -225,7 +229,8 @@ export function applyUsageCostEstimate(
     entry.costBreakdown = undefined;
   } else if (entry.costTotal === undefined || totalTokens > 0) {
     entry.costBreakdown = cost ? estimateTranscriptUsageCost(entry.usage, cost) : undefined;
-    entry.costTotal = entry.costBreakdown?.total;
+    entry.costTotal =
+      entry.costBreakdown?.totalOrigin === "unpriced" ? undefined : entry.costBreakdown?.total;
   }
   return entry;
 }

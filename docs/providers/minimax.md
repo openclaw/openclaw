@@ -22,6 +22,7 @@ Referral link for MiniMax Coding Plan (10% off): [MiniMax Coding Plan](https://p
 | Model                        | Type             | Description                                                                    |
 | ---------------------------- | ---------------- | ------------------------------------------------------------------------------ |
 | `MiniMax-M3`                 | Chat (reasoning) | Default hosted reasoning model                                                 |
+| `MiniMax-M4`                 | Chat (reasoning) | Adjustable effort, 1M context                                                  |
 | `MiniMax-M3.1-Flash`         | Chat (reasoning) | Adjustable effort, 1M context                                                  |
 | `MiniMax-M3.1-Flash-Preview` | Chat (reasoning) | Legacy Preview id for saved configurations                                     |
 | `MiniMax-VL-01`              | Vision           | Image understanding model                                                      |
@@ -39,11 +40,15 @@ Referral link for MiniMax Coding Plan (10% off): [MiniMax Coding Plan](https://p
 
 Model refs follow the auth path: `minimax/<model>` for API-key setups, `minimax-portal/<model>` for OAuth setups.
 
+`MiniMax-M4` is available as `minimax/MiniMax-M4` or `minimax-portal/MiniMax-M4`. OpenClaw supports text and image input with a 1,000,000-token context window. OpenClaw caps bundled M4 requests at 131,072 output tokens; smaller account limits take precedence. MiniMax's [text-chat reference](https://platform.minimax.io/docs/api-reference/text-chat-anthropic) recommends 131,072 output tokens and documents a 262,144 maximum; disabled capabilities reported by the account also take precedence.
+
+For international pay-as-you-go requests, OpenClaw estimates M4 usage at [MiniMax's published USD rates](https://platform.minimax.io/docs/pricing/overview): $0.80 input, $3.10 output, and $0.05 cache read per million tokens. A separate cache-write rate is not published. Unknown buckets and routes (including China and subscription credentials) retain token counts without implying a zero-dollar charge.
+
 `MiniMax-M3.1-Flash` supports text and image input with a 1,000,000-token context window. It is available with pay-as-you-go API keys as well as Token Plan and MiniMax Code. Its bundled cost fields use MiniMax's published per-token pricing: $0.15 input, $0.60 output, and $0.015 cache read per 1M tokens. `MiniMax-M3` remains the default model.
 
 `MiniMax-M3.1-Flash-Preview` remains recognized for saved configurations, with the same M3.1 capabilities and effort handling. Its legacy Token Plan cost fields remain zero because no per-token Preview pricing was published; this does not mean the service is free. Provider-side availability of the Preview id can change; select `MiniMax-M3.1-Flash` for new configurations.
 
-MiniMax M3 and M3.1 Flash are preferred [Code Mode](/tools/code-mode) models on both API-key and OAuth routes. With no global Code Mode setting, the automatic tier can engage it; explicit agent or model settings still take precedence.
+MiniMax M4, M3.1 Flash, and M3 are preferred [Code Mode](/tools/code-mode) models on both API-key and OAuth routes. With no global Code Mode setting, the automatic tier can engage it; explicit agent or model settings still take precedence.
 
 ## Getting started
 
@@ -350,14 +355,14 @@ See [MiniMax Search](/tools/minimax-search) for full web search configuration an
 
     MiniMax-M3 is exempt: M3 returns an empty `content` array with `stop_reason: "end_turn"` when thinking is disabled, so OpenClaw removes the implicit disabled default for M3 and, when a thinking level is set, forces `thinking: { type: "adaptive" }` instead.
 
-    `MiniMax-M3.1-Flash` and the legacy `MiniMax-M3.1-Flash-Preview` id require adaptive thinking. OpenClaw sends the selected level as `output_config.effort`; `/think low` through `/think max` select their five supported efforts. The default is `max`, and `off` is not offered because MiniMax rejects disabled thinking with HTTP 400. See [MiniMax's Anthropic API contract](https://platform.minimax.io/docs/api-reference/text-anthropic-api).
+    `MiniMax-M4`, `MiniMax-M3.1-Flash`, and the legacy `MiniMax-M3.1-Flash-Preview` id require adaptive thinking. OpenClaw sends the selected level as `output_config.effort`; `/think low` through `/think max` select their five supported efforts. The default is `max`, and `off` is not offered because MiniMax rejects disabled thinking with HTTP 400. See [MiniMax's Anthropic API contract](https://platform.minimax.io/docs/api-reference/text-anthropic-api).
 
     Available thinking levels per model family:
 
     | Model family   | Levels                                   | Default    |
     | -------------- | ----------------------------------------- | ---------- |
     | `MiniMax-M3`   | `off`, `adaptive`                        | `adaptive` |
-    | `MiniMax-M3.1-Flash` | `low`, `medium`, `high`, `xhigh`, `max` | `max` |
+    | `MiniMax-M4`, `MiniMax-M3.1-Flash` | `low`, `medium`, `high`, `xhigh`, `max` | `max` |
     | `MiniMax-M2.x` | `off`, `minimal`, `low`, `medium`, `high` | `off`      |
 
   </Accordion>

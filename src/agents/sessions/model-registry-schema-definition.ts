@@ -139,6 +139,16 @@ const ModelDefinitionSchema = Type.Object({
       output: Type.Number(),
       cacheRead: Type.Number(),
       cacheWrite: Type.Number(),
+      unpriced: Type.Optional(
+        Type.Array(
+          Type.Union([
+            Type.Literal("input"),
+            Type.Literal("output"),
+            Type.Literal("cacheRead"),
+            Type.Literal("cacheWrite"),
+          ]),
+        ),
+      ),
     }),
   ),
   contextWindow: Type.Optional(Type.Number()),

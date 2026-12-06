@@ -20,6 +20,20 @@ export function formatUsd(value?: number): string | undefined {
   return `$${value.toFixed(4)}`;
 }
 
+/** Missing prices make a positive subtotal a lower bound, never a measured zero. */
+export function formatUsageCostTotal(
+  totals: { totalCost: number; missingCostEntries: number } | null | undefined,
+): string | undefined {
+  if (!totals) {
+    return undefined;
+  }
+  const amount = formatUsd(totals.totalCost);
+  if (totals.missingCostEntries > 0) {
+    return totals.totalCost > 0 && amount ? `≥ ${amount} (partial)` : "Unpriced";
+  }
+  return amount;
+}
+
 /** Prefix aggregate totals with their recorded cache-readiness notice. */
 export function formatCostUsageCachePrefix(cacheStatus?: UsageCacheStatus): string {
   return cacheStatus && cacheStatus.status !== "fresh"
@@ -54,11 +68,18 @@ export function estimateUsageCost(params: {
     }
     cost = normalizeResolvedPricing(params.declaredCost);
   }
-  if (!usage || !cost || usage.usageReport?.state === "unavailable") {
+  if (
+    !usage ||
+    !cost ||
+    usage.usageReport?.state === "unavailable" ||
+    usage.costStatus === "unavailable"
+  ) {
     return undefined;
   }
-  const total = calculateUsageCost(usage, cost).total;
-  return Number.isFinite(total) ? total : undefined;
+  const estimated = calculateUsageCost(usage, cost);
+  return estimated.totalOrigin !== "unpriced" && Number.isFinite(estimated.total)
+    ? estimated.total
+    : undefined;
 }
 
 /** Preserve summed per-call costs; aggregate tokens cannot reconstruct request tiers. */

@@ -6,7 +6,7 @@ import { createMsFormatter, formatTimeMs } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { prepareUsageDateRange } from "./helpers.ts";
-import { formatUsageCost, formatUsageTokens } from "./metrics.ts";
+import { formatAnalysisCost, formatUsageCost, formatUsageTokens } from "./metrics.ts";
 import { renderUsageRefreshStatus } from "./page-shell.tsx";
 import { createUsageRead, UsagePending, UsageReadStatus, type UsageRead } from "./read-status.tsx";
 import type { UsageProps, UsageSessionEntry } from "./types.ts";
@@ -24,6 +24,15 @@ type TimeSeriesProps = {
   callbacks: UsageProps["callbacks"]["details"];
   view: ReturnType<typeof deriveTimeSeries>;
 };
+
+export function formatTimeSeriesCost(cost: number, partial: boolean): string {
+  if (!partial) {
+    return formatUsageCost(cost);
+  }
+  return cost > 0
+    ? `${formatAnalysisCost(cost)} (${t("usage.partialShort")})`
+    : t("usage.overview.unpriced");
+}
 
 export function deriveTimeSeries(
   detail: Pick<
@@ -70,12 +79,14 @@ export function deriveTimeSeries(
     cacheWrite: 0,
     totalTokens: 0,
     totalCost: 0,
+    costPartial: false,
   };
   for (const point of selectedPoints) {
     for (const key of ["input", "output", "cacheRead", "cacheWrite", "totalTokens"] as const) {
       filteredTokens[key] += point[key];
     }
     filteredTokens.totalCost += point.cost;
+    filteredTokens.costPartial ||= point.costPartial === true;
   }
   const first = selectedPoints[0];
   const last = selectedPoints.at(-1);
@@ -154,6 +165,9 @@ export function deriveTimeSeries(
   const cursorLeft = Math.max(firstTimestamp, Math.min(lastTimestamp, rangeStartTs));
   const cursorRight = Math.max(firstTimestamp, Math.min(lastTimestamp, rangeEndTs));
 
+  // Cumulative tooltips, like the token bars, only include days in the visible range.
+  let runningCost = 0;
+  let runningCostPartial = false;
   const bars = rangePoints.map((point, index) => {
     const value = barValues[index]!;
     const x = padding.left + index * (barWidth + barGap);
@@ -163,6 +177,11 @@ export function deriveTimeSeries(
       formatTooltipTimestamp(point.timestamp),
       `${formatUsageTokens(value)} ${normalizeLowercaseStringOrEmpty(t("usage.metrics.tokens"))}`,
     ];
+    runningCost += point.cost;
+    runningCostPartial ||= point.costPartial === true;
+    if (isCumulative ? runningCostPartial : point.costPartial) {
+      tooltipLines.push(formatTimeSeriesCost(isCumulative ? runningCost : point.cost, true));
+    }
     if (breakdownByType) {
       tooltipLines.push(
         ...USAGE_TOKEN_CATEGORIES.map(
@@ -581,21 +600,17 @@ function TimeSeriesChart(props: {
             {" · "}
             {model().formatAxisTimestamp(model().rangeStartTs)}–
             {model().formatAxisTimestamp(model().rangeEndTs)}
-            {" · "}
-            {formatUsageTokens(model().filteredTokens.totalTokens)}
-            {" · "}
-            {formatUsageCost(model().filteredTokens.totalCost)}
           </>
         ) : (
           <>
             {" "}
             {model().points.length} {t("usage.overview.messagesAbbrev")}
-            {" · "}
-            {formatUsageTokens(model().filteredTokens.totalTokens)}
-            {" · "}
-            {formatUsageCost(model().filteredTokens.totalCost)}{" "}
           </>
         )}
+        {" · "}
+        {formatUsageTokens(model().filteredTokens.totalTokens)}
+        {" · "}
+        {formatTimeSeriesCost(model().filteredTokens.totalCost, model().filteredTokens.costPartial)}
       </div>
       {model().breakdownByType ? (
         <div class="timeseries-breakdown">

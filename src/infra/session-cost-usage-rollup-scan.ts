@@ -72,10 +72,13 @@ export function usageEntryTotals(entry: ParsedTranscriptEntry): CostUsageTotals 
   if (
     cost?.status === "partial" ||
     cost?.status === "unavailable" ||
+    cost?.totalOrigin === "unpriced" ||
     (cost?.total === undefined && entry.costTotal === undefined)
   ) {
     usageTotals.missingCostEntries = 1;
-    const modelKey = `${normalizeOptionalString(entry.provider) ?? "unknown"}/${cost?.status === "partial" ? "unknown" : (normalizeOptionalString(entry.model) ?? "unknown")}`;
+    const modelKey = `${normalizeOptionalString(entry.provider) ?? "unknown"}/${
+      cost?.status === "partial" ? "unknown" : (normalizeOptionalString(entry.model) ?? "unknown")
+    }`;
     usageTotals.missingCostByModel = { [modelKey]: 1 };
   }
   return usageTotals;

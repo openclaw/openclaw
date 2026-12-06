@@ -142,4 +142,15 @@ describe("live discovery unknown-model gate", () => {
     const ids = buildOpenAICompatibleLiveModels(rows, fallback, () => true).map((m) => m.id);
     expect(ids).toEqual(["brand-new-model", "known-model"]);
   });
+
+  it("retires a row when any retire flag is set behind a defined earlier flag", () => {
+    const listing = [
+      { id: "known-model", object: "model" },
+      { id: "masked-retired", object: "model", archived: false, deprecated: true },
+      { id: "plain-deprecated", object: "model", deprecated: true },
+      { id: "plain-archived", object: "model", archived: true },
+    ];
+    const ids = buildOpenAICompatibleLiveModels(listing, fallback).map((m) => m.id);
+    expect(ids).toEqual(["known-model"]);
+  });
 });

@@ -63,6 +63,43 @@ const tenantHeaders = { "X-Tenant": "acme" };
 const bearerAuth = { mode: "authorization-bearer", token: "secret" } as const;
 
 describe("provider request config", () => {
+  it("fills only missing bucket rates for the selected credential and exact route", () => {
+    const model = {
+      provider: "provider",
+      id: "model",
+      baseUrl: "https://api.example/v1",
+      cost: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        unpriced: ["output", "cacheWrite"] as ("output" | "cacheWrite")[],
+      },
+    };
+    const auth = {
+      fallbackPricing: {
+        provider: model.provider,
+        modelId: model.id,
+        baseUrl: model.baseUrl,
+        rates: { input: 7, output: 3 },
+      },
+    };
+    expect(applyPreparedRuntimeAuthToModel(model, auth).cost).toEqual({
+      ...model.cost,
+      output: 3,
+      unpriced: ["cacheWrite"],
+    });
+    for (const other of [
+      { ...model, baseUrl: "https://proxy.example/v1" },
+      { ...model, id: "other" },
+      { ...model, headers: { "X-API-Key": "fixture" } },
+      attachModelProviderRequestTransport(model, {
+        auth: { mode: "authorization-bearer", token: "fixture" },
+      }),
+    ]) {
+      expect(applyPreparedRuntimeAuthToModel(other, auth).cost).toBe(model.cost);
+    }
+  });
   it("carries lifecycle plugin metadata ownership through model projections", () => {
     const owners = buildProviderMetadataOwners(
       [],

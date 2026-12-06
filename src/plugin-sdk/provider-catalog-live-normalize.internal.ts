@@ -267,7 +267,11 @@ function buildOpenAICompatibleLiveModel(
   if (readLiveModelCatalogBooleanField(record, ["active", "enabled", "available"]) === false) {
     return undefined;
   }
-  if (readLiveModelCatalogBooleanField(record, ["archived", "deprecated"]) === true) {
+  // A defined earlier flag must not mask a later retire signal on the same row.
+  if (
+    readLiveModelCatalogBooleanField(record, "archived") === true ||
+    readLiveModelCatalogBooleanField(record, "deprecated") === true
+  ) {
     return undefined;
   }
   // Retired rows can stay listed after shutdown, but every request to them fails.

@@ -354,8 +354,8 @@ export interface Usage {
     total: number;
     /** A partial total is a measured lower bound, not a price for the entire turn. */
     status?: "complete" | "partial" | "unavailable";
-    /** Provenance for the recorded total cost; provider-billed totals are authoritative. */
-    totalOrigin?: "provider-billed";
+    /** Billed totals are authoritative; unpriced means total is only the known subtotal. */
+    totalOrigin?: "provider-billed" | "unpriced";
   };
 }
 
@@ -370,9 +370,17 @@ export type PricingTier = ModelCostRates & {
 
 export type RawPricingTier = ModelDataRawPricingTier;
 
+type ModelCostCoverage = {
+  /** Numeric transport placeholders for these buckets do not declare a price. */
+  unpriced?: (keyof ModelCostRates)[];
+};
 /** Normalized pricing used by token accounting and usage summaries. */
-export type ModelCostConfig = ModelCostRates & { tieredPricing?: PricingTier[] };
-export type RawModelCostConfig = ModelCostRates & { tieredPricing?: RawPricingTier[] };
+export type ModelCostConfig = ModelCostRates &
+  ModelCostCoverage & { tieredPricing?: PricingTier[] };
+export type RawModelCostConfig = ModelCostRates &
+  ModelCostCoverage & {
+    tieredPricing?: RawPricingTier[];
+  };
 
 export type StopReason = "stop" | "length" | "toolUse" | "error" | "aborted";
 
