@@ -3,10 +3,7 @@ import { resolvePhysicalSessionStorePath } from "../../../config/sessions/sessio
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
 import { updateSwarmCollectorCompletion } from "../swarm/swarm-collector.js";
-import {
-  resolveSubagentChildAgentId,
-  resolveSubagentChildAuthority,
-} from "./subagent-child-owner-match.js";
+import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import {
   SUBAGENT_ENDED_REASON_ERROR,
   SUBAGENT_ENDED_REASON_KILLED,
@@ -56,19 +53,17 @@ export async function restoreSubagentRunMetadata(
         draft.expectsCompletionMessage === false &&
         !draft.requesterTurnRunId &&
         !draft.completionTarget;
-      const selfOwnedAgentId =
-        selfOwned && controllerSessionKey === childSessionKey
-          ? resolveSubagentChildAgentId({
-              childSessionKey,
-              childAgentId: draft.childAgentId,
-            })
-          : undefined;
+      // A legacy row can name both agents without identifying the original child incarnation.
+      // Preserve its recorded requester and both store paths.
       const ownerCorrection =
-        selfOwnedAgentId !== undefined && draft.requesterAgentId !== selfOwnedAgentId;
+        authority.status === "verified" &&
+        selfOwned &&
+        controllerSessionKey === childSessionKey &&
+        draft.requesterAgentId !== authority.childAgentId;
       if (ownerCorrection) {
-        draft.requesterAgentId = selfOwnedAgentId;
+        draft.requesterAgentId = authority.childAgentId;
         const storePath = resolvePhysicalSessionStorePath(
-          { sessionKey: childSessionKey, agentId: selfOwnedAgentId },
+          { sessionKey: childSessionKey, agentId: authority.childAgentId },
           cfg,
         );
         draft.requesterStorePath = storePath;

@@ -163,15 +163,15 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
     // neither can the completion flag: inline acknowledgment of a watched sessions_send
     // run durably writes it false while preserving the requester turn and completion
     // target. Only that bound evidence lets both bound rows survive restore untouched.
-    entries.push(
+    const globalWakeRows = [
+      { runId: "legacy-global-wake", lifecycleRevision: "legacy-global-wake" },
+      { runId: "unverified-global-wake", lifecycleRevision: undefined },
+    ].map(({ runId, lifecycleRevision }) =>
       createSubagentRunRecord({
-        runId: "legacy-global-wake",
+        runId,
         childAgentId: "work",
         childSessionKey: "global",
-        childSessionIdentity: {
-          sessionId: "legacy-global-wake",
-          lifecycleRevision: "legacy-global-wake",
-        },
+        childSessionIdentity: { sessionId: runId, lifecycleRevision },
         controllerSessionKey: "global",
         requesterSessionKey: "global",
         requesterDisplayKey: "global",
@@ -195,6 +195,9 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
           outcome: { status: "ok" },
         },
       }),
+    );
+    entries.push(
+      ...globalWakeRows,
       createSubagentRunRecord({
         runId: "requester-bound-global",
         childAgentId: "work",
@@ -306,6 +309,12 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
         requesterAgentId: "work",
         requesterStorePath: workGlobalStore,
         controllerStorePath: workGlobalStore,
+      });
+      // Matching wake metadata without the original revision cannot move the recorded owner.
+      expect(stored.get("unverified-global-wake")).toMatchObject({
+        requesterAgentId: "main",
+        requesterStorePath: mainGlobalStore,
+        controllerStorePath: mainGlobalStore,
       });
       expect(stored.get("requester-bound-global")).toMatchObject({
         requesterAgentId: "main",
