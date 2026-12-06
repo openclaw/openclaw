@@ -902,6 +902,14 @@ describe("cron trigger save checks", () => {
       "binds its own exec",
       "const exec = async () => ({ stdout: 'ok' }); const r = await exec(); return { fire: r.stdout.trim() === 'ok' };",
     ],
+    [
+      "reassigns an exec() result",
+      "let r = await exec({ command: 'printf ok' }); r = { stdout: 'ok' }; return { fire: r.stdout.trim() === 'ok' };",
+    ],
+    [
+      "calls an absent exec() field optionally or reads it in a branch",
+      "const r = await exec({ command: 'printf ok' }); r.stdout?.(); if (r.exitCode !== 0) { JSON.parse(r.stdout); } return { fire: false };",
+    ],
   ])("saves a trigger that %s", async (_name, script) => {
     const h = await createHarness();
     const job = await h.cron.add(

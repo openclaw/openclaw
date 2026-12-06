@@ -67,6 +67,28 @@ function isExecCall(node: unknown): boolean {
   return isNode(call) && call.type === "CallExpression" && identifierName(call.callee) === "exec";
 }
 
+function mayNotRun(parent: AnyNode, child: AnyNode): boolean {
+  switch (parent.type) {
+    case "TryStatement":
+      return child === parent.block;
+    case "IfStatement":
+    case "ConditionalExpression":
+      return child !== parent.test;
+    case "LogicalExpression":
+      return child === parent.right;
+    case "SwitchStatement":
+      return child !== parent.discriminant;
+    case "WhileStatement":
+    case "DoWhileStatement":
+    case "ForStatement":
+    case "ForInStatement":
+    case "ForOfStatement":
+      return child === parent.body || child === parent.update;
+    default:
+      return false;
+  }
+}
+
 /**
  * Finds a defect that makes a Code Mode automation script fail on every run, when it is
  * visible without running the script. A call resolves when the script declares the name, it is
@@ -99,8 +121,9 @@ export function findCronScriptDefect(
   // Names the script tests with `typeof` before calling them; such calls may be skipped.
   const typeofNames = new Set<string>();
   // The parse source wraps the script in one async arrow; its own returns are the script's result.
-  // Calls and reads inside a try block may be caught, so they are not judged.
-  const visit = (node: AnyNode, scriptScope: boolean, caught: boolean) => {
+  // Calls and reads that may not run (a branch, loop body, right side of a logical, or try block
+  // whose error may be caught) are not judged. A function body is judged as if it runs.
+  const visit = (node: AnyNode, scriptScope: boolean, uncertain: boolean) => {
     switch (node.type) {
       case "VariableDeclarator": {
         patternNames(node.id, declare);
@@ -125,6 +148,14 @@ export function findCronScriptDefect(
       case "CatchClause":
         patternNames(node.param, declare);
         break;
+      case "AssignmentExpression": {
+        // A reassigned name may no longer hold its exec() result.
+        const name = identifierName(node.left);
+        if (name !== undefined) {
+          redeclared.add(name);
+        }
+        break;
+      }
       case "UnaryExpression": {
         const name = node.operator === "typeof" ? identifierName(node.argument) : undefined;
         if (name !== undefined) {
@@ -134,11 +165,13 @@ export function findCronScriptDefect(
       }
       case "CallExpression": {
         const name = identifierName(node.callee);
-        if (name !== undefined && !caught) {
+        if (name !== undefined && !uncertain) {
           calls.push(name);
         }
         if (isNode(node.callee) && node.callee.type === "MemberExpression") {
-          dereferenced.add(node.callee);
+          if (!node.optional) {
+            dereferenced.add(node.callee);
+          }
           if (
             identifierName(node.callee.object) === "JSON" &&
             identifierName(node.callee.property) === "parse"
@@ -155,7 +188,7 @@ export function findCronScriptDefect(
           dereferenced.add(node.object);
         }
         const field = node.computed ? undefined : identifierName(node.property);
-        if (field !== undefined && isNode(node.object) && !caught) {
+        if (field !== undefined && isNode(node.object) && !uncertain) {
           memberReads.push({ node, object: node.object, field });
         }
         break;
@@ -171,11 +204,7 @@ export function findCronScriptDefect(
       node.type === "FunctionExpression" ||
       node.type === "ArrowFunctionExpression";
     for (const child of children(node)) {
-      visit(
-        child,
-        scriptScope && !nested,
-        caught || (node.type === "TryStatement" && child === node.block),
-      );
+      visit(child, scriptScope && !nested, uncertain || mayNotRun(node, child));
     }
   };
   const [wrapper] = nodesOf(program.body);
