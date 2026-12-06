@@ -95,7 +95,6 @@ public enum OpenClawIDAdmission: Sendable {
     case node, owner, member
 }
 
-// periphery:ignore - Verification namespace used through its static members by enrollment and the native trust store.
 /// Strict schema, signature, pin and snapshot verification for the node descriptor response.
 public enum OpenClawIDNodeTrust {
     /// Separates verified nonfuture high-water facts from permission to install a dialable target.
