@@ -338,6 +338,8 @@ A session gets prewarms only when all of these hold:
   does not restart it.
 - The session runs on the embedded OpenClaw runtime (non-embedded harnesses
   such as Codex or Agents API get none).
+- Fast mode is not `auto`: auto mode picks the service tier from each run's own
+  clock, so a prewarm cannot match the tier of the session's last request.
 - The last reply settled on the session's current route, with no compaction,
   reset or model change after it, its prompt was at least 50,000 tokens, and it
   still has headroom below the model's compaction threshold.

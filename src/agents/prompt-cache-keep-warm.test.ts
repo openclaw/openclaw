@@ -212,6 +212,7 @@ describe("keep-warm eligibility and route miss circuit breaker", () => {
     promptTokens: number;
     agentHarnessId?: string;
     agentRuntimeOverride?: string;
+    fastMode?: "auto";
     replyTimestamp: number;
   }) {
     const scope = {
@@ -228,6 +229,7 @@ describe("keep-warm eligibility and route miss circuit breaker", () => {
       model: "gpt-5.6",
       ...(params.agentHarnessId ? { agentHarnessId: params.agentHarnessId } : {}),
       ...(params.agentRuntimeOverride ? { agentRuntimeOverride: params.agentRuntimeOverride } : {}),
+      ...(params.fastMode ? { fastMode: params.fastMode } : {}),
     });
     const manager = SessionManager.open(scope);
     await manager.appendMessageAsync({
@@ -260,7 +262,7 @@ describe("keep-warm eligibility and route miss circuit breaker", () => {
     });
   }
 
-  it("skips non-embedded runtimes and sessions near the compaction threshold", async () => {
+  it("skips non-embedded runtimes, auto fast mode, and sessions near the compaction threshold", async () => {
     await withSessionState("keep-warm-elig", async ({ scope, state: fixtureState }) => {
       const recovered = promptCacheKeepWarmState.recovered;
       promptCacheKeepWarmState.recovered = true;
@@ -285,6 +287,15 @@ describe("keep-warm eligibility and route miss circuit breaker", () => {
           sessionId: "near-limit-sid",
           promptTokens: 190_000,
           agentHarnessId: "openclaw",
+          replyTimestamp: replyTs,
+        });
+        await seedKeepWarmCandidate({
+          storePath: scope.storePath,
+          sessionKey: "agent:main:dashboard:auto-fast-session",
+          sessionId: "auto-fast-sid",
+          promptTokens: 80_000,
+          agentHarnessId: "openclaw",
+          fastMode: "auto",
           replyTimestamp: replyTs,
         });
 

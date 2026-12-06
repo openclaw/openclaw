@@ -23,6 +23,7 @@ import { resolveContextWindowInfo } from "./context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
 import { resolveExtraParams } from "./embedded-agent-runner/extra-params.js";
 import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
+import { resolveFastModeState } from "./fast-mode.js";
 import {
   MAX_WARM_TTL_MS,
   nextPromptCacheKeepWarmDueAtMs as nextDueAtMs,
@@ -244,6 +245,19 @@ async function readPlan(
   const { model } = resolveSessionForkModel({ cfg, agentId: candidate.agentId, entry });
   if (model?.provider !== route.provider || model.model !== route.model) {
     return "route changed";
+  }
+  // Auto mode picks the tier from a run's own clock; a fresh prewarm run cannot recover the
+  // tier the parent's last request used, so it could write a cold cache on the other tier.
+  if (
+    resolveFastModeState({
+      cfg,
+      provider: route.provider,
+      model: route.model,
+      agentId: candidate.agentId,
+      sessionEntry: entry,
+    }).requestMode === "auto"
+  ) {
+    return "fast mode auto";
   }
   const { resolveModelAsync } = await import("./embedded-agent-runner/model.js");
   const resolved = await resolveModelAsync(
