@@ -14,6 +14,33 @@ export function getRenderedMarkdownMathSource(node: Node | null) {
   return node ? renderedSources.get(node) : undefined;
 }
 
+/** Keep selected equations atomic; the caller owns how surrounding prose is read. */
+export function readSelectedMarkdownMath(
+  root: Element,
+  range: Range,
+  readText: (part: Range) => string,
+) {
+  const mathOffsets: number[] = [];
+  let text = "";
+  const part = range.cloneRange();
+  for (const leaf of root.getElementsByTagName("openclaw-markdown-math")) {
+    const math = getRenderedMarkdownMathSource(leaf);
+    if (!math || !range.intersectsNode(leaf)) {
+      continue;
+    }
+    part.setEndBefore(leaf);
+    text += readText(part);
+    mathOffsets.push(text.length, text.length + math.literal.length);
+    text += math.literal;
+    part.setStartAfter(leaf);
+  }
+  if (!mathOffsets.length) {
+    return undefined;
+  }
+  part.setEnd(range.endContainer, range.endOffset);
+  return { text: text + readText(part), mathOffsets };
+}
+
 export function rememberRenderedMarkdownMathSource(
   node: Node,
   source: { source: string; literal: string },
