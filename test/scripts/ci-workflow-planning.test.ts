@@ -3363,17 +3363,17 @@ describe("ci workflow guards", () => {
         for (const row of selectedRows) {
           const inputs = reusable
             ? Object.fromEntries(
-                Object.entries(definition.with ?? {}).map(([name, value]) => [
-                  name,
+                Object.entries(definition.with ?? {}).map(([inputName, value]) => [
+                  inputName,
                   evaluate(value, row),
                 ]),
               )
             : context.inputs;
-          for (const job of jobs) {
-            if (reusable && !isSelected(job.if, row, inputs)) {
+          for (const childJob of jobs) {
+            if (reusable && !isSelected(childJob.if, row, inputs)) {
               continue;
             }
-            const physicalRunner = evaluate(job["runs-on"], row, inputs);
+            const physicalRunner = evaluate(childJob["runs-on"], row, inputs);
             if (rejectBlacksmith) {
               expect(JSON.stringify(physicalRunner), name).not.toContain("blacksmith");
             }
