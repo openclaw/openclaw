@@ -455,6 +455,10 @@ The model picker searches across the full catalog, including models under collap
 providers and **All models**. Use the Up and Down arrow keys in the search field to
 move through results and Enter to select one. Large catalogs keep the same search
 and keyboard behavior while rendering only the visible portion of the list.
+On phones, tap the model in the composer to open the sheet. Browse provider
+icons or tap Search to find a model across providers. The second tab shows the
+current effort and speed when the model supports them. Changes take effect
+without sending a message, and the tab stays available when the keyboard closes.
 
 New Session keeps previously fetched model choices selectable while their catalog
 refreshes in the background. Before the first catalog arrives, it does not turn a

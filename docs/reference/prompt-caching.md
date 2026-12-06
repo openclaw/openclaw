@@ -99,8 +99,9 @@ that list is the boundary between two people, so each switch between the owner a
 a participant starts the prompt cache again while every owner turn shares one list.
 
 An isolated cron run and a Side chat question each start their own request series.
-They list only the tools allowed for that run. On-demand promotion can add a tool
-found through the catalog after the first request.
+They list only the tools allowed for that run. A memory flush reuses matching
+session prompts and tools without widening what it can execute; overflow recovery
+and flushes without a usable pin keep their smaller request.
 
 A change to a requester's MCP listing starts a new series on every tool surface.
 After sign-in, the account tools
@@ -108,10 +109,6 @@ replace the sign-in action; in a shared chat, each person sees their own account
 tool descriptions. Token refreshes and ordinary tool discovery do not restart the
 list. Internal continuations keep the same definitions but cannot use a person's
 account.
-
-A memory flush reuses matching session prompts and tools without widening what it
-can execute; overflow recovery and flushes without a usable pin keep their smaller
-request.
 
 A tool already in the pinned list keeps its pinned definition. A turn that builds
 it with a different description or schema
@@ -172,12 +169,9 @@ channel, scheduled, heartbeat, and senderless wake turns retain the same
 Gateway checks current identity, target access, and full operator write authority
 for privileged PR actions when called. Listing an action does not grant it.
 
-With Tool Search or Code Mode active, `computer` and the yielding
-`github_publish` listing are [on-demand](/tools/tool-search#on-demand-tools):
-they stay out of the provider tool list until the model first looks one up or
-calls it. Loading appends that definition, so the tool list changes once, on
-the next request, and the session pin keeps it fixed for the rest of the
-series.
+With Tool Search or Code Mode active, `computer` and `github_publish` can stay
+deferred for the full prompt series. Looking up or calling them does not add
+their definitions to the provider tool list.
 
 The `message` description and schema use the session's channel, bound account,
 and configured bindings, not the current turn's source. CLI, restart recovery, and subagent
