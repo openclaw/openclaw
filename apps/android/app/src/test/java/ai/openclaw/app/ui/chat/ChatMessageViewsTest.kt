@@ -571,7 +571,7 @@ class ChatMessageViewsTest {
 
     val states =
       listOf(
-        queued to "Queued — sends when reconnected",
+        queued to "Queued",
         queued.copy(status = ChatOutboxStatus.Sending) to "Sending…",
         queued.copy(status = ChatOutboxStatus.Accepted) to "Sent — confirming delivery…",
         queued.copy(status = ChatOutboxStatus.Failed, lastError = "Synthetic delivery failure") to "Failed — Synthetic delivery failure",
@@ -983,7 +983,7 @@ class ChatMessageViewsTest {
     composeRule.onNodeWithText("Photo", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onNodeWithText("Voice note", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onNodeWithText("0:05", useUnmergedTree = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Queued — sends when reconnected", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithText("Queued", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onAllNodesWithText("See attached.", substring = true, useUnmergedTree = true).assertCountEquals(0)
     composeRule.onAllNodesWithText("voice-note-", substring = true, useUnmergedTree = true).assertCountEquals(0)
     composeRule.onAllNodesWithText("📎", substring = true, useUnmergedTree = true).assertCountEquals(0)

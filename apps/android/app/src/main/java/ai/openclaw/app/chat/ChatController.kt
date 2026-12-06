@@ -995,6 +995,22 @@ class ChatController internal constructor(
     return result
   }
 
+  private data class ManualTitle(
+    val owner: ChatComposerOwner,
+    val canonicalKey: String,
+    val label: String?,
+  )
+
+  private data class QueuedRename(
+    val gatewayId: String,
+    val expected: ManualTitle?,
+    val liveIntent: GatewaySession.RequestLease?,
+  )
+
+  // Full live session metadata distinguishes an unlabeled session from a cache-only display name.
+  private var selectedManualTitle: ManualTitle? = null
+  private val queuedRenames = mutableMapOf<String, QueuedRename>()
+
   private val _outboxItems = MutableStateFlow<List<ChatOutboxItem>>(emptyList())
   val outboxItems: StateFlow<List<ChatOutboxItem>> = _outboxItems.asStateFlow()
 
@@ -1240,6 +1256,8 @@ class ChatController internal constructor(
     val gateway = gatewayId.trim().takeIf { it.isNotEmpty() } ?: return
     synchronized(gatewayScopeApplyLock) {
       lastSelectedChatSessionByOwner.keys.removeAll { it.gatewayStableId == gateway }
+      if (selectedManualTitle?.owner?.gatewayStableId == gateway) selectedManualTitle = null
+      queuedRenames.entries.removeAll { it.value.gatewayId == gateway }
     }
     synchronized(defaultAgentPersistenceRevisions) {
       defaultAgentPersistenceRevisions[gateway] = (defaultAgentPersistenceRevisions[gateway] ?: 0L) + 1L
@@ -3394,6 +3412,7 @@ class ChatController internal constructor(
     canAdmit: () -> Boolean = { true },
   ): Boolean {
     val sendCacheScope = currentCacheScope()
+    val sendGatewayId = sendCacheScope?.gatewayId
     val sendSelectionGeneration = chatSelectionGeneration.value
     val trimmed = message.trim()
     if (trimmed.isEmpty() && attachments.isEmpty()) return false
@@ -3412,7 +3431,13 @@ class ChatController internal constructor(
         ?: return false
     if (expectedOwner != null && expectedOwner != routingOwner) return false
     val capturedOwner = expectedOwner ?: routingOwner
-    val gatedEpoch = if (trimmed.startsWith("/")) captureRequestLease(sendCacheScope)?.connectionEpoch ?: OUTBOX_GATED_EPOCH_NEVER else null
+    val rename =
+      if (sendCacheScope != null && queuedRenameTitle(trimmed) != null) {
+        val expected = synchronized(gatewayScopeApplyLock) { selectedManualTitle?.takeIf { it.owner == capturedOwner } }
+        QueuedRename(sendCacheScope.gatewayId, expected, if (_healthOk.value) captureRequestLease(sendCacheScope) else null)
+      } else {
+        null
+      }
     val tracksDefaultAgent = activeSessionTracksDefaultAgent(effectiveSessionKey)
     val sendDefaultAgentRevision = currentDefaultAgentRevision()
 
@@ -3444,7 +3469,7 @@ class ChatController internal constructor(
     val journaled =
       enqueueDurableSend(
         outboxScope = sendCacheScope,
-        gatedEpoch = gatedEpoch,
+        rename = rename,
         sessionKey = normalizeRequestedSessionKey(sessionKey),
         text = text,
         thinkingLevel = thinking,
@@ -3469,6 +3494,7 @@ class ChatController internal constructor(
       return true
     }
     if (
+      (rename != null && rename.liveIntent?.isCurrent() != true) ||
       journaled.outboxScope()?.let { isOutboxBranchReconciled(sendCacheScope, it) } != true
     ) {
       // A remote branch mutation invalidates ownership before its async refresh starts.
@@ -3521,7 +3547,7 @@ class ChatController internal constructor(
       .async {
         dispatchClaimedSend(
           item = journaled.copy(status = ChatOutboxStatus.Sending),
-          gatewayScope = sendCacheScope,
+          gatewayId = sendGatewayId,
           ownerAgentId = capturedOwner.agentId,
           attachments = attachments,
           direct = DirectSendContext(projection, sendCacheScope),
@@ -3549,6 +3575,16 @@ class ChatController internal constructor(
       sessionKey = _sessionKey.value,
       mainSessionKey = appliedMainSessionKey,
     )
+
+  private fun rememberSelectedManualTitle(
+    entry: ChatSessionEntry,
+    sessionKey: String,
+    agentId: String,
+  ) {
+    if (entry.ownerAgentId != null && entry.ownerAgentId != agentId) return
+    if (entry.key != sessionKey && entry.key != "agent:$agentId:$sessionKey") return
+    selectedManualTitle = ManualTitle(ChatComposerOwner(currentCacheScope()?.gatewayId, agentId, sessionKey), entry.key, entry.label)
+  }
 
   private fun currentSelectedSession(): ChatSessionEntry? = _sessions.value.firstOrNull { it.key == _sessionKey.value }
 
@@ -4856,6 +4892,7 @@ class ChatController internal constructor(
                   synchronized(pendingRuns) {
                     pendingRuns.filterNotTo(mutableSetOf()) { it in runIdsOwnedAtRequest }
                   }
+                history.sessionInfo?.takeIf { it.sessionId != null }?.let { rememberSelectedManualTitle(it, sessionKey, requestAgentId) }
                 latestAppliedHistoryRequest = requestSequence
                 val paging = historyWindow?.takeIf { it.owner == windowOwner }?.paging == true
                 historyWindow =
@@ -5253,6 +5290,7 @@ class ChatController internal constructor(
               null
             } else {
               val activeSessionKey = _sessionKey.value
+              result.firstOrNull { it.key == activeSessionKey }?.let { rememberSelectedManualTitle(it, activeSessionKey, requestAgentId) }
               val page = if (append) mergeSessionRosterPages(_sessions.value, result, rosterNavigationOnlyKey) else result
               // Keep an off-page selection for navigation, not as part of the Gateway-ranked prefix.
               val selected =
@@ -5810,7 +5848,7 @@ class ChatController internal constructor(
    */
   private suspend fun enqueueDurableSend(
     outboxScope: ChatCacheScope?,
-    gatedEpoch: Long?,
+    rename: QueuedRename?,
     sessionKey: String,
     text: String,
     thinkingLevel: String,
@@ -5844,17 +5882,25 @@ class ChatController internal constructor(
         historyPublicationMutex.withLock {
           // Recheck the caller and selected attempt after the history wait, immediately before enqueue.
           if (!canAdmit()) return null
-          commandOutbox.enqueue(
-            gatewayId = outboxScope.gatewayId,
-            sessionKey = sessionKey,
-            text = text,
-            thinkingLevel = thinkingLevel,
-            nowMs = System.currentTimeMillis(),
-            attachments = payloads,
-            gatedEpoch = gatedEpoch,
-            ownerAgentId = ownerAgentId,
-            idempotencyKey = idempotencyKey,
-          )
+          commandOutbox
+            .enqueue(
+              gatewayId = outboxScope.gatewayId,
+              sessionKey = sessionKey,
+              text = text,
+              thinkingLevel = thinkingLevel,
+              nowMs = System.currentTimeMillis(),
+              attachments = payloads,
+              gatedEpoch = if (text.startsWith("/")) outboxScope.connectionGeneration else null,
+              ownerAgentId = ownerAgentId,
+              idempotencyKey = idempotencyKey,
+            ).also { queued ->
+              if (queued is ChatOutboxEnqueueResult.Queued && rename != null) {
+                synchronized(gatewayScopeApplyLock) {
+                  queuedRenames[queued.item.id] = rename
+                  outboxPublicationRevision++
+                }
+              }
+            }
         }
       }.getOrElse {
         if (canPublishUi()) updateLocalizedErrorText(chatOutboxQueueFailureText())
@@ -5891,8 +5937,7 @@ class ChatController internal constructor(
   fun retryOutboxCommand(id: String) {
     val outboxScope = currentCacheScope() ?: return
     val row = _outboxItems.value.firstOrNull { it.id == id } ?: return
-    // Bind Retry to the socket at the tap, not a replacement that connects before the coroutine runs.
-    val gatedEpoch = row.gatedEpoch?.let { captureRequestLease(outboxScope)?.connectionEpoch ?: OUTBOX_GATED_EPOCH_NEVER }
+    val renameRetry = if (queuedRenameTitle(row.text) != null) QueuedRename(outboxScope.gatewayId, null, captureRequestLease(outboxScope)) else null
     scope.launch {
       val retryOwnerAgentId =
         row.ownerAgentId ?: resolveAgentIdFromMainSessionKey(row.sessionKey)
@@ -5902,17 +5947,28 @@ class ChatController internal constructor(
       val requeued =
         runCatching {
           historyPublicationMutex.withLock {
-            commandOutbox.requeueForRetryIfCurrent(
-              gatewayId = outboxScope.gatewayId,
-              id = id,
-              expectedAttemptVersion = row.attemptVersion,
-              expectedRetryCount = row.retryCount,
-              expectedLastError = row.lastError,
-              nowMs = System.currentTimeMillis(),
-              gatedEpoch = gatedEpoch,
-              ownerAgentId = retryOwnerAgentId,
-              replacementId = UUID.randomUUID().toString(),
-            )
+            val replacementId = UUID.randomUUID().toString()
+            commandOutbox
+              .requeueForRetryIfCurrent(
+                gatewayId = outboxScope.gatewayId,
+                id = id,
+                expectedAttemptVersion = row.attemptVersion,
+                expectedRetryCount = row.retryCount,
+                expectedLastError = row.lastError,
+                nowMs = System.currentTimeMillis(),
+                gatedEpoch = row.gatedEpoch?.let { outboxScope.connectionGeneration },
+                ownerAgentId = retryOwnerAgentId,
+                replacementId = replacementId,
+              ).also { changed ->
+                if (changed > 0 && renameRetry != null) {
+                  synchronized(gatewayScopeApplyLock) {
+                    // Room chooses whether an ambiguous branch retry needs a new ID. Publication drops the unused key.
+                    queuedRenames[id] = renameRetry
+                    queuedRenames[replacementId] = renameRetry
+                    outboxPublicationRevision++
+                  }
+                }
+              }
           }
         }.getOrDefault(0)
       publishOutbox()
@@ -5945,7 +6001,13 @@ class ChatController internal constructor(
       if (outboxScope == null) emptyList() else runCatching { commandOutbox.load(outboxScope.gatewayId) }.getOrNull()
     synchronized(gatewayScopeApplyLock) {
       if (revision == outboxPublicationRevision && outboxScope == currentCacheScope()) {
-        if (items != null) _outboxItems.value = items
+        if (items != null) {
+          if (queuedRenames.isNotEmpty()) {
+            val pending = items.filter { it.status == ChatOutboxStatus.Queued || it.status == ChatOutboxStatus.Sending }.mapTo(mutableSetOf()) { it.id }
+            queuedRenames.entries.removeAll { it.value.gatewayId == outboxScope?.gatewayId && it.key !in pending }
+          }
+          _outboxItems.value = items
+        }
         _outboxPresentationRestored.value = outboxScope != null && items != null
       }
     }
@@ -6038,10 +6100,6 @@ class ChatController internal constructor(
       publishOutbox()
       while (_healthOk.value && currentCacheScope() == flushScope) {
         val rows = runCatching { commandOutbox.load(flushScope.gatewayId) }.getOrDefault(emptyList())
-        if (parkStaleGatedRows(rows, flushScope)) {
-          publishOutbox()
-          continue
-        }
         val next = nextFlushableRow(rows, flushScope) ?: break
         when (sendOutboxItem(next, flushScope)) {
           OutboxSendOutcome.Sent -> {
@@ -6186,34 +6244,6 @@ class ChatController internal constructor(
       }
     }
     publishOutbox()
-  }
-
-  // Gated command rows enqueued under an older connection epoch park instead of auto-replaying;
-  // returns true when any row changed so the flush loop reloads before selecting.
-  private suspend fun parkStaleGatedRows(
-    rows: List<ChatOutboxItem>,
-    flushScope: ChatCacheScope,
-  ): Boolean {
-    var parked = false
-    for (row in rows) {
-      val stale =
-        row.status == ChatOutboxStatus.Queued &&
-          row.gatedEpoch != null &&
-          row.gatedEpoch != captureRequestLease(flushScope)?.connectionEpoch
-      if (!stale) continue
-      // A park that cannot be persisted must fail closed: reporting it as parked would make
-      // the flush loop reload the same queued row and spin while health stays OK.
-      val persisted = updateOutboxStatusOrNull(row, ChatOutboxStatus.Failed, OUTBOX_CONNECTION_CHANGED_ERROR)
-      if (persisted == null) {
-        // Returning true here re-enters the loop, whose health check now stops the pass;
-        // falling through instead would dispatch the still-queued stale row this pass.
-        rearmOutboxRecovery()
-        _healthOk.value = false
-        return true
-      }
-      parked = true
-    }
-    return parked
   }
 
   /** Reconciles orphaned accepted rows against per-session history; returns how many remain. */
@@ -6371,15 +6401,48 @@ class ChatController internal constructor(
       commandOutbox.claimForSendingIfAttempt(item.id, item.attemptVersion, retryCount, lastError)
     }.getOrNull()
 
+  private suspend fun queuedRenameConflict(
+    item: ChatOutboxItem,
+    desired: String,
+    scope: ChatCacheScope,
+    agentId: String,
+  ): String? {
+    val rename = historyPublicationMutex.withLock { synchronized(gatewayScopeApplyLock) { queuedRenames[item.id] } }
+    if (rename?.liveIntent?.isCurrent() == true) return null
+    val expected = rename?.expected ?: return OUTBOX_RENAME_UNVERIFIED_ERROR
+    val key = normalizeRequestedSessionKey(item.sessionKey)
+    val params = sessionRequestParams(key, agentId) { put("limit", JsonPrimitive(1)) }
+    val info =
+      runCatchingCancellable {
+        val history = requestGatewayJson(scope.gatewayId, "chat.history", params).asObjectOrNull()
+        history?.takeIf { it.nonBlankString("sessionKey")?.let { target -> target != key } != true }?.let { parseSessionEntry(it["sessionInfo"].asObjectOrNull()) }
+      }.getOrNull()
+    if (info?.sessionId == null || info.key != expected.canonicalKey || (info.ownerAgentId ?: resolveAgentIdFromMainSessionKey(info.key)) != agentId) {
+      return OUTBOX_RENAME_UNVERIFIED_ERROR
+    }
+    return if (info.label == expected.label || info.label == desired) null else OUTBOX_RENAME_CHANGED_ERROR
+  }
+
   private suspend fun sendOutboxItem(
     queuedItem: ChatOutboxItem,
     flushScope: ChatCacheScope,
   ): OutboxSendOutcome {
     val ownerAgentId = queuedItem.ownerAgentId ?: resolveAgentIdFromMainSessionKey(queuedItem.sessionKey)
-    if (ownerAgentId == null) {
-      // Pre-v5 unscoped rows have no durable owner. They must stay visible for manual resend;
-      // dispatching now would bind them to whichever default agent happens to be current.
-      val parked = updateOutboxStatusOrNull(queuedItem, ChatOutboxStatus.Failed, OUTBOX_OWNER_CHANGED_ERROR)
+    if (ownerAgentId != null) {
+      // Let earlier settings writes settle before checking the name and claiming this row.
+      val settingsKey = sessionSettingsKey(normalizeRequestedSessionKey(queuedItem.sessionKey), flushScope, ownerAgentId)
+      if (!waitForPendingSessionSettings(settingsKey)) return OutboxSendOutcome.Stop
+    }
+    val parkReason =
+      if (ownerAgentId == null) {
+        OUTBOX_OWNER_CHANGED_ERROR
+      } else {
+        queuedRenameTitle(queuedItem.text)?.let {
+          queuedRenameConflict(queuedItem, it, flushScope, ownerAgentId)
+        }
+      }
+    if (parkReason != null) {
+      val parked = updateOutboxStatusOrNull(queuedItem, ChatOutboxStatus.Failed, parkReason)
       if (parked == null) {
         rearmOutboxRecovery()
         _healthOk.value = false
@@ -6388,18 +6451,7 @@ class ChatController internal constructor(
       publishOutbox()
       return OutboxSendOutcome.Continue
     }
-    // Reconnect flushes share the live-send settings boundary. Claiming before this wait
-    // could durably dispatch a queued turn against the previous model or thinking state. Use
-    // the row's owner because the visible chat may switch while this queued turn is waiting.
-    val settingsKey =
-      sessionSettingsKey(
-        sessionKey = normalizeRequestedSessionKey(queuedItem.sessionKey),
-        gatewayScope = flushScope,
-        ownerAgentId = ownerAgentId,
-      )
-    if (!waitForPendingSessionSettings(settingsKey)) {
-      return OutboxSendOutcome.Stop
-    }
+    checkNotNull(ownerAgentId)
     // Claiming changes Queued to Sending without changing the attempt. Carry both forward so
     // completion's attempt/status check still rejects a later delete, retry, or branch change.
     val claimed = claimOutboxRowOrNull(queuedItem)
@@ -6427,7 +6479,7 @@ class ChatController internal constructor(
           OutboxSendOutcome.Continue
         }
       }
-    return dispatchClaimedSend(item, flushScope, ownerAgentId, attachments)
+    return dispatchClaimedSend(item, flushScope.gatewayId, ownerAgentId, attachments)
   }
 
   private suspend fun loadOutboxAttachmentsForSend(
@@ -6521,13 +6573,11 @@ class ChatController internal constructor(
   /** One network and durable-settlement owner after either lane claims a command. */
   private suspend fun dispatchClaimedSend(
     item: ChatOutboxItem,
-    gatewayScope: ChatCacheScope?,
+    gatewayId: String?,
     ownerAgentId: String,
     attachments: List<OutgoingAttachment>,
     direct: DirectSendContext? = null,
   ): OutboxSendOutcome {
-    val gatewayId = gatewayScope?.gatewayId
-
     fun ownsDirectUi(): Boolean = direct?.projection?.owner?.matches(currentCacheScope(), _sessionKey.value) == true
 
     suspend fun persist(
@@ -6553,16 +6603,7 @@ class ChatController internal constructor(
       val thinking =
         if (direct == null && sessionKey == _sessionKey.value && !shouldSendThinkingLevel()) "off" else item.thinkingLevel
       val params = buildChatSendParams(sessionKey, ownerAgentId, item.text, thinking, item.id, attachments)
-      val response =
-        if (item.gatedEpoch == null) {
-          requestGatewayBound(gatewayId, "chat.send", params)
-        } else {
-          val lease = captureRequestLease(gatewayScope)
-          if (gatewayScope != currentCacheScope() || lease == null || lease.connectionEpoch != item.gatedEpoch) {
-            return OutboxSendResult.Parked(OUTBOX_CONNECTION_CHANGED_ERROR)
-          }
-          lease.request("chat.send", params, timeoutMs = null)
-        }
+      val response = requestGatewayBound(gatewayId, "chat.send", params)
       return OutboxSendResult.Acknowledged(parseChatSendAck(json, response))
     }
 
@@ -7114,6 +7155,7 @@ class ChatController internal constructor(
     val settlesSelectedRun = terminalRunId != null && (terminalWasLocal || terminalWasAdvertised)
     val applied =
       synchronized(gatewayScopeApplyLock) {
+        if (eventKey == _sessionKey.value && "label" in eventObject) rememberSelectedManualTitle(entry, entry.key, eventOwner)
         upsertSessionEntry(
           entry = if (ownedEntry.ownerAgentId == eventOwner) ownedEntry else ownedEntry.copy(ownerAgentId = eventOwner),
           clearedFields = parseExplicitSessionClears(eventObject),

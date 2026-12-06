@@ -353,8 +353,7 @@ class GatewaySession(
     val controlUiCredential: NativeControlUiCredential? = null,
     private val advertisedCapabilities: Set<String> = emptySet(),
     private val reconnectIfCurrentImpl: () -> Unit = {},
-    val connectionEpoch: Long = 0L,
-    private val requestImpl: suspend (method: String, paramsJson: String?, timeoutMs: Long?, withEnqueue: (() -> Unit) -> Unit) -> String,
+    private val requestImpl: suspend (method: String, paramsJson: String?, timeoutMs: Long, withEnqueue: (() -> Unit) -> Unit) -> String,
   ) {
     fun isCurrent(): Boolean = isCurrentImpl()
 
@@ -395,7 +394,7 @@ class GatewaySession(
     suspend fun request(
       method: String,
       paramsJson: String?,
-      timeoutMs: Long? = 15_000,
+      timeoutMs: Long = 15_000,
       withEnqueue: (() -> Unit) -> Unit = { it() },
     ): String = requestImpl(method, paramsJson, timeoutMs, withEnqueue)
 
@@ -873,7 +872,6 @@ class GatewaySession(
       val conn = readyConnection(expectedEndpointStableId) ?: return@synchronized null
       RequestLease(
         endpointStableId = conn.target.endpoint.stableId,
-        connectionEpoch = conn.epoch,
         advertisedMethods = conn.advertisedMethods,
         controlUiCredential = conn.controlUiCredential,
         advertisedCapabilities = conn.advertisedCapabilities,
@@ -1019,8 +1017,6 @@ class GatewaySession(
   private inner class Connection(
     val target: DesiredConnection,
   ) {
-    // Durable outbox entries outlive this process. Never reuse an old attempt counter or the offline sentinel (-1).
-    val epoch = Random.nextLong(Long.MIN_VALUE, -1L)
     var advertisedMethods: Set<String> = emptySet()
       private set
 

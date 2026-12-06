@@ -235,7 +235,7 @@ class ChatControllerOutboxTest {
     val historyAgentIds = mutableListOf<String?>()
     var echoDeliveredSendsInHistory = true
     private val deliveredSends = mutableListOf<DeliveredSend>()
-    private val sessionSettings = mutableMapOf<Pair<String?, String?>, JsonObject>()
+    val sessionSettings = mutableMapOf<Pair<String?, String?>, JsonObject>()
     var historyMessagesJson = "[]"
     val historyMessagesByAgent = mutableMapOf<String, String>()
     var metadataModelsJson = "[]"
@@ -245,7 +245,6 @@ class ChatControllerOutboxTest {
       return GatewaySession.RequestLease(
         endpointStableId = gatewayScope?.gatewayId.orEmpty(),
         isCurrentImpl = { online },
-        connectionEpoch = gatewayScope?.connectionGeneration ?: 0L,
       ) { method, paramsJson, _, withEnqueue ->
         if (!online) throw GatewayRequestNotEnqueued("offline")
         withEnqueue {}
@@ -1853,61 +1852,64 @@ class ChatControllerOutboxTest {
     }
 
   @Test
-  fun gatedCommandRowsParkAcrossReconnectAndSendOnlyOnExplicitRetry() =
+  fun queuedCommandsThatDoNotRenameAutoSendOnReconnect() =
     outboxTest {
       val chat = controller()
       chat.load("main")
       advanceUntilIdle()
+      // Older clients recorded a socket epoch even for plugins and read-only commands.
+      seed(id = "old-command", text = "/help", createdAtMs = System.currentTimeMillis() - 1000L, gatedEpoch = 5L)
+      assertTrue(chat.sendMessageAwaitAcceptance(message = "/name", thinkingLevel = "off", attachments = emptyList()))
 
-      // An offline command has no socket to authorize automatic dispatch.
-      chat.sendMessageAwaitAcceptance(message = "/clear", thinkingLevel = "off", attachments = emptyList())
-      val row = outbox.rows().values.single()
-      assertEquals(OUTBOX_GATED_EPOCH_NEVER, row.gatedEpoch)
-
-      // Health recovery alone must not authorize delivery.
       gateway.online = true
       chat.handleGatewayEvent("health", null)
       advanceUntilIdle()
-      val parked = outbox.rows().values.single()
-      assertEquals(ChatOutboxStatus.Failed, parked.status)
-      assertEquals(OUTBOX_CONNECTION_CHANGED_ERROR, parked.lastError)
-      assertTrue(gateway.sentMessages.isEmpty())
-
-      // An explicit retry while connected re-arms the row for the live epoch and sends it.
-      chat.retryOutboxCommand(parked.id)
-      advanceUntilIdle()
-      assertEquals(listOf("/clear"), gateway.sentMessages)
-      assertTrue(chat.outboxItems.value.isEmpty())
+      assertEquals(listOf("/help", "/name"), gateway.sentMessages)
     }
 
   @Test
-  fun directSlashSendParksWhenReconnectLandsBeforeDispatch() =
+  fun queuedRenameSendsWhenManualNameIsUnchangedOrAlreadyDesired() =
     outboxTest {
-      var generation = 1L
-      val chat = controller(cacheScope = { ChatCacheScope(gatewayId = "gateway-test", connectionGeneration = generation) })
+      val key = "agent:main:rename"
+      val chat = controller()
       gateway.online = true
-      chat.load("main")
+      chat.load(key)
       advanceUntilIdle()
+      for (current in listOf(null, "Wanted")) {
+        gateway.online = false
+        chat.onDisconnected("offline")
+        assertTrue(chat.send("/NAME: Wanted"))
+        assertEquals(
+          ChatOutboxStatus.Queued,
+          outbox
+            .rows()
+            .values
+            .single()
+            .status,
+        )
+        gateway.sessionSettings["main" to key] = buildJsonObject { current?.let { put("label", JsonPrimitive(it)) } }
+        gateway.online = true
+        chat.handleGatewayEvent("health", null)
+        advanceUntilIdle()
+        assertTrue(outbox.rows().isEmpty())
+      }
+      assertEquals(listOf("/NAME: Wanted", "/NAME: Wanted"), gateway.sentMessages)
+    }
 
-      // Hold the direct dispatch at its durable claim, then reconnect underneath it. The
-      // command was captured under epoch 1 and must not auto-send on the new connection.
-      outbox.claimGate = CompletableDeferred()
-      var accepted: Boolean? = null
-      val send =
-        launch {
-          accepted = chat.sendMessageAwaitAcceptance(message = "/clear", thinkingLevel = "off", attachments = emptyList())
-        }
-      runCurrent()
-      generation = 2L
-      outbox.claimGate?.complete(Unit)
-      send.join()
+  @Test
+  fun restoredRenameNeedsRetryEvenWithFreshHistory() =
+    outboxTest {
+      val key = "agent:main:rename"
+      seed(id = "restored", text = "/name Offline", sessionKey = key, createdAtMs = System.currentTimeMillis())
+      val chat = controller()
+      gateway.online = true
+      chat.load(key)
       advanceUntilIdle()
-
-      assertEquals(true, accepted)
+      assertEquals(OUTBOX_RENAME_UNVERIFIED_ERROR, outbox.rows().getValue("restored").lastError)
       assertTrue(gateway.sentMessages.isEmpty())
-      val parked = outbox.rows().values.single()
-      assertEquals(ChatOutboxStatus.Failed, parked.status)
-      assertEquals(OUTBOX_CONNECTION_CHANGED_ERROR, parked.lastError)
+      chat.retryOutboxCommand("restored")
+      advanceUntilIdle()
+      assertEquals(listOf("restored"), gateway.sentIdempotencyKeys)
     }
 
   @Test
@@ -2802,10 +2804,10 @@ class ChatControllerOutboxTest {
     }
 
   @Test
-  fun staleGatedParkFailureFailsClosedInsteadOfSpinning() =
+  fun renameParkWriteFailureFailsClosedInsteadOfSpinning() =
     outboxTest {
       val chat = controller()
-      seed(id = "stale-command", text = "/clear", createdAtMs = System.currentTimeMillis(), gatedEpoch = 5L)
+      seed(id = "stale-command", text = "/name New title", createdAtMs = System.currentTimeMillis(), gatedEpoch = 5L)
       chat.load("main")
       advanceUntilIdle()
 
@@ -2825,7 +2827,7 @@ class ChatControllerOutboxTest {
       advanceUntilIdle()
       val parked = outbox.rows().getValue("stale-command")
       assertEquals(ChatOutboxStatus.Failed, parked.status)
-      assertEquals(OUTBOX_CONNECTION_CHANGED_ERROR, parked.lastError)
+      assertEquals(OUTBOX_RENAME_UNVERIFIED_ERROR, parked.lastError)
       assertTrue(gateway.sentMessages.isEmpty())
     }
 

@@ -526,7 +526,7 @@ class SystemAgentChatControllerTest {
           } else {
             GatewaySession.RequestLease(gatewayId.orEmpty(), { routeCurrent }, commitIfCurrent) { method, paramsJson, timeoutMs, withEnqueue ->
               withEnqueue {}
-              val request = RecordedRequest(method, paramsJson.orEmpty(), checkNotNull(timeoutMs))
+              val request = RecordedRequest(method, paramsJson.orEmpty(), timeoutMs)
               requests += request
               handler(request)
             }

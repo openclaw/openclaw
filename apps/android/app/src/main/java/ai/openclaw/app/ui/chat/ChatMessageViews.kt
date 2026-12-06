@@ -5,6 +5,8 @@ import ai.openclaw.app.chat.ChatOutboxAttachment
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.OUTBOX_BRANCH_CHANGED_ERROR
+import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
+import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
 import ai.openclaw.app.chat.chatOutboxDisplayError
 import ai.openclaw.app.chat.imageLoadKey
 import ai.openclaw.app.chat.normalizeVisibleChatMessageRole
@@ -368,7 +370,7 @@ fun ChatOutboxBubble(
   val statusLabel =
     when (item.status) {
       ChatOutboxStatus.Queued -> {
-        nativeString("Queued — sends when reconnected")
+        nativeString("Queued")
       }
 
       ChatOutboxStatus.Sending -> {
@@ -384,13 +386,12 @@ fun ChatOutboxBubble(
           ?.trim()
           ?.takeIf { it.isNotEmpty() }
           ?.let { error ->
-            val localized =
-              if (error == OUTBOX_BRANCH_CHANGED_ERROR) {
-                nativeString("Session branch changed; review and retry this message.")
-              } else {
-                error
-              }
-            nativeString("Failed — \$it", localized)
+            when (error) {
+              OUTBOX_RENAME_CHANGED_ERROR -> nativeString("Session name changed while offline.")
+              OUTBOX_RENAME_UNVERIFIED_ERROR -> nativeString("Couldn’t verify the previous session name.")
+              OUTBOX_BRANCH_CHANGED_ERROR -> nativeString("Failed — \$it", nativeString("Session branch changed; review and retry this message."))
+              else -> nativeString("Failed — \$it", error)
+            }
           } ?: nativeString("Failed")
       }
     }
