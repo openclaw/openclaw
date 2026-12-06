@@ -593,7 +593,7 @@ export function WorkboardView(
                           label={t("workboard.boardFilter")}
                           onChange={(value) => {
                             state().boardFilter = value;
-                            props.onBoardFilterChange?.(value);
+                            props.onNavigate?.(value);
                             props.onRequestUpdate?.();
                           }}
                         />
