@@ -2180,6 +2180,11 @@ settlement. Running 2026.11.5 and 2026.11.6 Gateways load both only at shutdown,
 so after an in-place replacement such as `openclaw update --no-restart` they can
 fail that shutdown without recording which interrupted sessions to resume.
 
+If a running older Gateway logs `retained npm generation cleanup failed` after
+npm replaces its package, start the updated Gateway through its usual service
+owner. Its idle cleanup reclaims retired plugin files that are no longer in
+use. You don't need to delete plugin directories by hand.
+
 When a writable managed Node Gateway service points at another global installation,
 the update keeps the active CLI's installation as its target and refreshes the
 service through `gateway install --force` before verifying the restarted Gateway.

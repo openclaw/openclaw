@@ -326,7 +326,7 @@ describe("running installation replacement", () => {
     }
     const handoff = registerReplacement();
     await writeIdentity();
-    await owner.checkGatewayInstallationReplacement();
+    expect(await owner.checkGatewayInstallationReplacement()).toBe(true);
     expectPending(handoff);
     expect(store.release(run.lease)).toBe(true);
     await owner.checkGatewayInstallationReplacement();

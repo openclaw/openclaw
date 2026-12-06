@@ -79,7 +79,7 @@ type InstallationObserver = {
   running: InstallationIdentity;
   onReplacement: (fact: GatewayInstallationReplacement) => void;
   replacement?: GatewayInstallationReplacement;
-  check?: Promise<void>;
+  check?: Promise<boolean>;
   readiness?: PreparedReadinessChecker;
   legacyTrial?: LegacyTrial;
   legacyTrialChecked?: boolean;
@@ -266,8 +266,8 @@ function disarmInstallationLegacyTrial(observer: InstallationObserver): Promise<
   return observer.legacyTrialCheck;
 }
 
-/** The existing maintenance tick owns disk reads; requests only consume recorded facts. */
-export async function checkGatewayInstallationReplacement(): Promise<void> {
+/** Maintenance checks the installed build; requests only consume recorded facts. */
+export async function checkGatewayInstallationReplacement(): Promise<boolean> {
   const observer = installationState.observer;
   if (observer?.readiness) {
     await announceGatewayInstallationReady(observer.readiness);
@@ -280,7 +280,7 @@ export async function checkGatewayInstallationReplacement(): Promise<void> {
     observer.replacement ||
     getGatewaySuspendAdmissionPhase() !== "accepting"
   ) {
-    return;
+    return Boolean(observer?.replacement);
   }
   if (observer.check) {
     return observer.check;
@@ -292,14 +292,16 @@ export async function checkGatewayInstallationReplacement(): Promise<void> {
       const buildId = normalizeNullableString(metadata?.buildId);
       // npm can temporarily remove or partially replace metadata. Wait for a complete identity.
       if (!version || version.length > 96 || !buildId || buildId.length > 96) {
-        return;
+        return false;
       }
+      const replaced = version !== observer.running.version || buildId !== observer.running.buildId;
       if (
-        (version !== observer.running.version || buildId !== observer.running.buildId) &&
+        replaced &&
         !(observer.updateKey && (await isInstallationHeldByUpdateRun(observer.updateKey)))
       ) {
         recordReplacement(observer, { version, buildId });
       }
+      return replaced;
     })
     .finally(() => {
       observer.check = undefined;
