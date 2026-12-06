@@ -188,6 +188,7 @@ For other acceleration backends, run a compatible server yourself and choose
 **Existing llama-server**. On Linux, [llmman](/providers/llmman#advanced-configuration)
 can serve on an NVIDIA (CUDA, llmman 0.1.694 or newer), AMD (ROCm), or Vulkan GPU.
 It downloads a matching `llama-server` and checks it against the release digest.
+Run `llmman serve --runtime bin` to use that download directly.
 
 Runtime validation allows up to two minutes per executable version check so
 macOS security assessment and Metal initialization can finish after installation
