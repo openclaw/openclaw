@@ -89,6 +89,8 @@ export type SessionFileState = Pick<
 export type SessionEntryPage = {
   startLine: number;
   lines: string[];
+  /** Memory text at page offsets where it differs from the original ingestion receipt line. */
+  corpusLines?: Record<number, string>;
   /** 1-indexed JSONL source line per exported line. */
   lineMap: number[];
   /** Original transcript entry ID for each line, when present on the record. */
@@ -123,6 +125,8 @@ export type SessionEntryStream = {
 export type { SessionEntrySnapshot } from "./openclaw-runtime-session.js";
 
 export type BuildSessionEntryOptions = {
+  /** Preserve released checkpoints and receipt coordinates when scanning for new corpus lines. */
+  forIngestion?: boolean;
   /** Optional preclassification from a caller-managed dreaming transcript lookup. */
   generatedByDreamingNarrative?: boolean;
   /** Optional preclassification from a caller-managed cron transcript lookup. */

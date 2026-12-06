@@ -184,15 +184,7 @@ function sanitizeSessionText(text: string, role: "user" | "assistant"): string |
   if (isExecCompletionEvent(withoutSystemEnvelope)) {
     return null;
   }
-  if (role === "user" && strippedInternal.includes("[Audio")) {
-    const lines = strippedInternal.split("\n").map((line) => {
-      const payload = readAudioTranscriptPayload(line);
-      const speech = payload === undefined ? undefined : safeParseJson(payload);
-      return typeof speech === "string" ? speech : line;
-    });
-    return normalizeSessionText(lines.join(" ")) || null;
-  }
-  return normalized;
+  return strippedInternal;
 }
 
 function resolveSessionEntryParseYieldLines(opts: BuildSessionEntryOptions): number {
@@ -396,6 +388,7 @@ export async function renderSessionEntry(
       nextLine = 0;
       if (page) {
         page.lines.length = 0;
+        delete page.corpusLines;
         page.lineMap.length = 0;
         page.entryIds.length = 0;
         page.messageTimestampsMs.length = 0;
@@ -464,7 +457,18 @@ export async function renderSessionEntry(
       continue;
     }
     const label = message.role === "user" ? "User" : "Assistant";
-    const renderedLines = renderSessionExportLines(label, text);
+    const receiptLines = renderSessionExportLines(label, normalizeSessionText(text));
+    let memoryLines = receiptLines;
+    if (message.role === "user" && text.includes("[Audio")) {
+      const speech = text.split("\n").map((line) => {
+        const payload = readAudioTranscriptPayload(line);
+        const decoded = payload === undefined ? undefined : safeParseJson(payload);
+        return typeof decoded === "string" ? decoded : line;
+      });
+      memoryLines = renderSessionExportLines(label, normalizeSessionText(speech.join(" ")));
+    }
+    // Ingestion checkpoints and both released receipt formats use the original wrapped lines.
+    const renderedLines = opts.forIngestion ? receiptLines : memoryLines;
     const facts = {
       sourceLine: jsonlIdx + 1,
       timestampMs,
@@ -478,8 +482,13 @@ export async function renderSessionEntry(
     if (renderedLines.length > 0) {
       originClasses.add(facts.provenance.originClass);
     }
-    for (const line of renderedLines) {
+    for (const [index, line] of renderedLines.entries()) {
       const current = openPage();
+      if (opts.forIngestion && memoryLines !== receiptLines) {
+        const projected = memoryLines[index] ?? "";
+        (current.corpusLines ??= {})[current.lines.length] = projected;
+        pageChars += projected.length;
+      }
       current.lines.push(line);
       current.lineMap.push(facts.sourceLine);
       current.entryIds.push(typeof candidate.id === "string" && candidate.id ? candidate.id : null);
