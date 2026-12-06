@@ -266,7 +266,8 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   let modelWaitLine = "";
   let snapshotBaseText = "";
   let pendingSnapshotBoundary = false;
-  let lastVisibleSnapshotText = "";
+  let assistantMessageGeneration = 0;
+  let lastVisibleSnapshotMessageGeneration: number | undefined;
   // Partial previews are replaceable; only committed final text may precede an error notice.
   let hasStreamingFinalText = false;
   const deliveredFinalTexts = new Set<string>();
@@ -355,7 +356,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         pendingSnapshotBoundary = false;
       }
       previewText = nextText;
-      lastVisibleSnapshotText = nextText;
+      lastVisibleSnapshotMessageGeneration = assistantMessageGeneration;
       streamText = `${snapshotBaseText}${nextText}`;
     }
     lastPartial = nextText;
@@ -433,7 +434,8 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     modelWaitLine = "";
     snapshotBaseText = "";
     pendingSnapshotBoundary = false;
-    lastVisibleSnapshotText = "";
+    assistantMessageGeneration = 0;
+    lastVisibleSnapshotMessageGeneration = undefined;
     hasStreamingFinalText = false;
   };
 
@@ -1110,16 +1112,18 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       ) {
         if (pendingSnapshotBoundary) {
           const isRetainedPreviousAnswer =
-            lastVisibleSnapshotText.length > 0 &&
-            (reply.text === lastVisibleSnapshotText ||
-              reply.text.startsWith(lastVisibleSnapshotText));
+            info.assistantMessageIndex !== undefined &&
+            lastVisibleSnapshotMessageGeneration !== undefined &&
+            info.assistantMessageIndex < assistantMessageGeneration &&
+            info.assistantMessageIndex === lastVisibleSnapshotMessageGeneration;
           if (!isRetainedPreviousAnswer) {
             snapshotBaseText = streamText ? `${streamText}\n\n` : "";
             finalSnapshotBaseText = snapshotBaseText;
           }
           pendingSnapshotBoundary = false;
         }
-        lastVisibleSnapshotText = reply.text;
+        lastVisibleSnapshotMessageGeneration =
+          info.assistantMessageIndex ?? assistantMessageGeneration;
       }
       const text =
         info?.kind === "final" && !hasIndependentPresentation
@@ -1424,8 +1428,9 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       onAssistantMessageStart: previewStreamingEnabled
         ? () => {
             // Snapshots cover one assistant message. Defer freezing earlier prose until
-            // this message emits visible text or a distinct final so silent continuations
+            // this message emits visible text or a non-retained final so silent continuations
             // (e.g. NO_REPLY) keep a retained answer's original prefix.
+            assistantMessageGeneration += 1;
             pendingSnapshotBoundary = streamText.length > 0;
             lastPartial = "";
             previewText = "";

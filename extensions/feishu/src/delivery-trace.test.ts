@@ -559,7 +559,10 @@ describe("feishu delivery trace goldens", () => {
             // Silent continuation (e.g. completion check ending in NO_REPLY): emits a new
             // assistant boundary with no visible text, then core delivers the retained answer.
             created.replyOptions.onAssistantMessageStart?.();
-            await created.delivery.deliver({ text: "Found the answer." }, { kind: "final" });
+            await created.delivery.deliver(
+              { text: "Found the answer." },
+              { kind: "final", assistantMessageIndex: 2 },
+            );
             await created.dispatcherOptions.onIdle?.();
             created.dispatcherOptions.onCleanup?.();
           };
@@ -573,6 +576,69 @@ describe("feishu delivery trace goldens", () => {
               config: {
                 streaming_mode: false,
                 summary: { content: "I will check.  Found the answer." },
+              },
+            },
+          },
+        },
+      });
+      const lastWrite = events.findLast((event) =>
+        /\/elements\/content(?:\/content)?$/.test(event.kind),
+      );
+      expect(lastWrite).toMatchObject({
+        data: {
+          payload: lastWrite?.kind.endsWith("/content/content")
+            ? { content: expected }
+            : { element: { content: expected } },
+        },
+      });
+      expect(events.filter((event) => event.kind === "im.message.create")).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    {
+      name: "with assistantMessageIndex",
+      finalInfo: { kind: "final" as const, assistantMessageIndex: 2 },
+    },
+    { name: "without assistantMessageIndex", finalInfo: { kind: "final" as const } },
+  ])(
+    "preserves earlier prose when a new final-only message shares the previous preview prefix ($name)",
+    async ({ finalInfo }) => {
+      const expected = "Checking status.\n\nChecking status. All checks passed.";
+      const events = await runDeliveryTraceScenario({
+        scenario: { name: "feishu-final-only-shared-prefix", steps: [{ kind: "final" }] },
+        setup: (recorder) => {
+          setupFeishuTrace(recorder, "final-only");
+          const created = createTraceDispatcher(undefined, { log: () => {}, error: () => {} });
+          return async () => {
+            await created.dispatcherOptions.onReplyStart?.();
+            created.replyOptions.onAssistantMessageStart?.();
+            created.replyOptions.onPartialReply?.({ text: "Checking status." });
+            await created.replyOptions.onItemEvent?.({
+              itemId: "tool:status",
+              kind: "tool",
+              name: "web_search",
+              phase: "end",
+              status: "completed",
+            });
+            created.replyOptions.onAssistantMessageStart?.();
+            await created.delivery.deliver(
+              { text: "Checking status. All checks passed." },
+              finalInfo,
+            );
+            await created.dispatcherOptions.onIdle?.();
+            created.dispatcherOptions.onCleanup?.();
+          };
+        },
+      });
+      const close = events.find((event) => event.kind.endsWith("/settings"));
+      expect(close).toMatchObject({
+        data: {
+          payload: {
+            settings: {
+              config: {
+                streaming_mode: false,
+                summary: { content: "Checking status.  Checking status. All checks p..." },
               },
             },
           },
