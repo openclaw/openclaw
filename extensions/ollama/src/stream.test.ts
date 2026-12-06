@@ -487,7 +487,7 @@ describe("createOllamaStreamFn thinking events", () => {
 
   it("redacts reflected request headers from streamed Ollama errors", async () => {
     const bearer = "review-test-value";
-    const custom = "custom-test-value";
+    const custom = "custom-test-value-with-tail";
     await withNativeServer(
       (req, res) => {
         const proxyAuth = req.headers["x-proxy-auth"];
@@ -496,17 +496,19 @@ describe("createOllamaStreamFn thinking events", () => {
           return;
         }
         res.writeHead(200, { "content-type": "application/x-ndjson" });
-        const error = `stream echoed ${req.headers.authorization} ${proxyAuth}`;
-        res.end(`${JSON.stringify({ error })}\n`);
+        const encoded = Buffer.from(bearer).toString("base64");
+        const error = `stream echoed ${req.headers.authorization} ${proxyAuth}: ${encoded} (${proxyAuth.slice(0, 18)}...)`;
+        res.end(`${JSON.stringify({ error, status: 503 })}\n`);
       },
       async (streamFn) => {
         const events = await requestEvents(streamFn, { apiKey: bearer });
+        const error = "stream echoed *** ***: *** (***...)";
         expect(events).toMatchObject([
           {
             type: "error",
             error: {
-              errorMessage: expect.stringContaining("stream echoed"),
-              errorBody: expect.stringContaining("stream echoed"),
+              errorMessage: `503: ${error}`,
+              errorBody: JSON.stringify({ error, status: 503 }),
             },
           },
         ]);
