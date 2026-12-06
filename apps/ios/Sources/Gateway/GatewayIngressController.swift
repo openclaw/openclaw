@@ -238,6 +238,7 @@ final class GatewayIngressController {
         let customHeaders = self.customHeaders(route.stableID)
         let ordinaryChallenge = try await client.discover(
             gatewayURL: route.url,
+            gatewayDirectory: basicLogin != nil,
             customHeaders: basicLogin?.headers(for: route.url, customHeaders: customHeaders) ?? customHeaders)
         try self.checkRegistration(registration)
         guard let ordinaryChallenge else {
@@ -802,7 +803,12 @@ final class GatewayIngressController {
     {
         try self.checkRegistration(registration)
         guard let url = response.url, login.contains(url) else { throw GatewayProxyLoginError.invalidDestination }
-        if let error = GatewayProxyLoginError.rejection(response, hasLogin: true) { throw error }
+        if let error = GatewayProxyLoginError.rejection(response, hasLogin: true) {
+            // HTTP resources have their own Gateway credential verifier. Only an
+            // explicit Basic challenge belongs to the proxy-login owner.
+            if case .httpRejected = error { return }
+            throw error
+        }
     }
 
     private func authorization(

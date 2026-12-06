@@ -15,8 +15,8 @@ struct GatewayBasicProxySettingsTests {
             hasStoredOperatorToken: false, hasBasicProxyLogin: true))
     }
 
-    @Test(.timeLimit(.minutes(1)))
-    func `source resources retain Basic authentication and videos use the WebSocket path`() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func `source resources retain Basic authentication and qualify the video transport`(dedicated: Bool) async throws {
         let owner = "resource-proxy-\(UUID().uuidString)"
         let url = try #require(URL(string: "wss://127.0.0.1:1/claw"))
         let login = try GatewayBasicProxyLogin(url: url, username: "alice", password: "fixture")
@@ -30,7 +30,9 @@ struct GatewayBasicProxySettingsTests {
                 let requestURL = try #require(request.url)
                 let response = try #require(HTTPURLResponse(
                     url: requestURL, statusCode: 200, httpVersion: nil,
-                    headerFields: ["Content-Type": "image/png"]))
+                    headerFields: ["Content-Type": "image/png"].merging(
+                        dedicated ? ["X-OpenClaw-Gateway-Authorization-Accepted": "v1"] : [:],
+                        uniquingKeysWith: { _, new in new })))
                 return (Data("png".utf8), response)
             }, basicLogin: login)
         let socket = GatewayTestWebSocketSession(taskFactory: {
@@ -49,7 +51,8 @@ struct GatewayBasicProxySettingsTests {
             }, receiveHook: { task, index in
                 if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
                 return .data(GatewayWebSocketTestSupport.connectOkData(
-                    id: task.snapshotConnectRequestID() ?? "connect", methods: ["config.get"]))
+                    id: task.snapshotConnectRequestID() ?? "connect", methods: ["config.get"],
+                    capabilities: dedicated ? ["gateway-http-authorization-v1"] : []))
             })
         })
         var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
@@ -68,12 +71,17 @@ struct GatewayBasicProxySettingsTests {
             .init(config: config, gatewayID: owner, customHeaders: [:])
         })
         let usesTicketedUpload = await loader.supportsVideoUpload(route)
-        if usesTicketedUpload { await gateway.disconnect() }
-        try #require(usesTicketedUpload == false)
+        if usesTicketedUpload != dedicated { await gateway.disconnect() }
+        try #require(usesTicketedUpload == dedicated)
         #expect(await loader.loadFavicon(host: "docs.example.com", ifCurrentRoute: route) == Data("png".utf8))
         #expect(requests.withLock { requests in
-            requests.count == 1 && requests[0].url?.path == "/claw/__openclaw__/link-favicon/docs.example.com" &&
-                requests[0].value(forHTTPHeaderField: "Authorization") == "Basic YWxpY2U6Zml4dHVyZQ=="
+            requests.count == (dedicated ? 2 : 1) &&
+                requests.last?.url?.path == "/claw/__openclaw__/link-favicon/docs.example.com" &&
+                requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Basic YWxpY2U6Zml4dHVyZQ==" } &&
+                requests.allSatisfy {
+                    $0.value(forHTTPHeaderField: "X-OpenClaw-Gateway-Authorization") ==
+                        (dedicated ? "Bearer synthetic-gateway-bearer" : nil)
+                }
         })
         let ordinary = GatewayConnectConfig(url: url, stableID: owner, nodeOptions: options)
         let ordinaryLoader = IOSSourceResourceLoader(gateway: gateway, connectionProvider: {
@@ -83,10 +91,12 @@ struct GatewayBasicProxySettingsTests {
         await gateway.disconnect()
     }
 
-    @Test func `disabled login permits an ordinary connection and retains its account binding`() async throws {
+    @Test(arguments: [false, true])
+    func `proxy preflight preserves disabled login and directly probes an enabled mount`(enabled: Bool) async throws {
         let owner = "disabled-proxy-\(UUID().uuidString)"
         let url = try #require(URL(string: "https://gateway.example/claw"))
-        let saved = try GatewayBasicProxyLogin(url: url, username: "alice", password: nil)
+        let expectedURL = enabled ? try #require(URL(string: "https://gateway.example/claw/")) : url
+        let saved = try GatewayBasicProxyLogin(url: url, username: "alice", password: enabled ? "fixture" : nil)
         defer { GatewaySettingsStore.clearGatewayCustomHeaders(gatewayStableID: owner) }
         try GatewaySettingsStore.saveGatewayBasicProxyLogin(saved, gatewayStableID: owner)
         let requests = OSAllocatedUnfairLock(initialState: [URLRequest]())
@@ -97,7 +107,8 @@ struct GatewayBasicProxySettingsTests {
                     requests.withLock { $0.append(request) }
                     let requestURL = try #require(request.url)
                     let response = try #require(HTTPURLResponse(
-                        url: requestURL, statusCode: 200, httpVersion: nil, headerFields: nil))
+                        url: requestURL, statusCode: requestURL == expectedURL ? 200 : 301,
+                        httpVersion: nil, headerFields: ["Location": expectedURL.absoluteString]))
                     return (Data(), response)
                 }
             },
@@ -105,8 +116,12 @@ struct GatewayBasicProxySettingsTests {
         let grant = try await ingress.prepare(
             route: .init(url: url, stableID: owner, tls: nil), userInitiated: true,
             admissionCheckpoint: ingress.admissionCheckpoint())
-        #expect(grant == nil)
-        #expect(requests.withLock { $0.count == 1 && $0[0].value(forHTTPHeaderField: "Authorization") == nil })
+        #expect(enabled ? grant?.basicLogin == saved : grant == nil)
+        #expect(requests.withLock {
+            $0.count == 1 && $0[0].url == expectedURL &&
+                $0[0].value(forHTTPHeaderField: "Authorization") ==
+                (enabled ? "Basic YWxpY2U6Zml4dHVyZQ==" : nil)
+        })
         #expect(GatewaySettingsStore.loadGatewayBasicProxyLogin(gatewayStableID: owner) == saved)
     }
 

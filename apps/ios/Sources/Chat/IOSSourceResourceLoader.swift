@@ -3,6 +3,7 @@ import OpenClawChatUI
 import OpenClawKit
 
 actor IOSSourceResourceLoader {
+    private var qualifiedDedicatedRoute: GatewayNodeSessionRoute?
     private let gateway: GatewayNodeSession
     private let connectionProvider: IOSMediaArtifactLoader.ConnectionProvider
     private var cached: (
@@ -18,6 +19,7 @@ actor IOSSourceResourceLoader {
     func invalidate() async {
         let previous = self.cached?.loader
         self.cached = nil
+        self.qualifiedDedicatedRoute = nil
         await previous?.invalidate()
     }
 
@@ -121,8 +123,26 @@ actor IOSSourceResourceLoader {
     func supportsVideoUpload(_ route: GatewayNodeSessionRoute) async -> Bool {
         guard let connection = await connectionProvider(),
               connection.config.url.scheme?.lowercased() == "wss",
-              // The ticketed PUT also needs Authorization. Use the existing WebSocket attachment path.
-              connection.config.ingressAuthorization?.basicLogin == nil else { return false }
+              await self.isCurrent(connection: connection, route: route),
+              let url = AuthenticatedControlUI.pageURL(
+                  config: connection.config, path: "control-ui-config.json", queryItems: [])
+        else { return false }
+        let headers = if let ingress = connection.config.ingressAuthorization {
+            try? await ingress.headers(url)
+        } else {
+            GatewayCustomHeaders.sanitized(connection.customHeaders)
+        }
+        guard let headers else { return false }
+        var request = URLRequest(url: url)
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        guard GatewayHTTPAuthorization.needsDedicatedHeader(request) else { return true }
+        guard await self.gateway.supportsServerCapability(.gatewayHTTPAuthorization, ifCurrentRoute: route) == true
+        else { return false }
+        if self.qualifiedDedicatedRoute == route { return true }
+        _ = try? await self.request(url: url, maximumBytes: 1024 * 1024, connection: connection, route: route)
+        guard self.qualifiedDedicatedRoute == route else { return false }
         return await self.isCurrent(connection: connection, route: route)
     }
 
@@ -201,13 +221,15 @@ actor IOSSourceResourceLoader {
             for (name, value) in headers {
                 request.setValue(value, forHTTPHeaderField: name)
             }
-            request.setValue("Bearer " + ticket, forHTTPHeaderField: "Authorization")
+            request = try GatewayHTTPAuthorization.authorize(
+                request, credential: ticket, dedicatedHeaderAvailable: self.qualifiedDedicatedRoute == route)
             let session = GatewayTLSPinningSession(
                 params: GatewayTLSParams(
                     required: url.scheme == "https",
                     expectedFingerprint: tls.tlsFingerprint ?? connection.config.tls?.expectedFingerprint,
                     allowTOFU: false,
-                    storeKey: connection.config.tls?.storeKey),
+                    storeKey: connection.config.tls?.storeKey,
+                    requiresSystemTrust: connection.config.tls?.requiresSystemTrust == true),
                 allowsRedirects: false,
                 allowsStoredCredentials: false)
             defer { session.finishTasksAndInvalidate() }
@@ -313,8 +335,13 @@ actor IOSSourceResourceLoader {
         let session = GatewayTLSPinningSession(
             params: tls, allowsRedirects: false, allowsStoredCredentials: false)
         defer { session.finishTasksAndInvalidate() }
-        return try await OpenClawChatSourceResources.performAuthenticatedRequest(
-            request, bearer: ingress?.basicLogin == nil ? authorization.bearer : nil)
+        let supportsDedicated = await self.gateway.supportsServerCapability(
+            .gatewayHTTPAuthorization, ifCurrentRoute: route) == true
+        let result = try await GatewayHTTPAuthorization.performRead(
+            request,
+            bearer: authorization.bearer,
+            dedicatedHeaderAvailable: supportsDedicated,
+            preserveProxyAuthorization: ingress?.basicLogin != nil)
         { request in
             guard await self.isCurrent(connection: connection, route: route) else {
                 throw CancellationError()
@@ -335,5 +362,12 @@ actor IOSSourceResourceLoader {
             }
             return response
         }
+        if supportsDedicated, let response = result.1 as? HTTPURLResponse,
+           GatewayHTTPAuthorization.accepted(response),
+           await self.isCurrent(connection: connection, route: route)
+        {
+            self.qualifiedDedicatedRoute = route
+        }
+        return result
     }
 }

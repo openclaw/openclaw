@@ -13,6 +13,7 @@ struct CloudflareAccessClient: Sendable {
     /// Check ordinary ingress first: the metadata endpoint returns 200 even before authentication.
     func discover(
         gatewayURL: URL,
+        gatewayDirectory: Bool = false,
         session: CloudflareAccessSession? = nil,
         customHeaders: [String: String] = [:]) async throws
         -> CloudflareAccessApplication?
@@ -24,6 +25,10 @@ struct CloudflareAccessClient: Sendable {
         components.scheme = "https"
         if components.path.isEmpty {
             components.path = "/"
+        } else if gatewayDirectory, !components.percentEncodedPath.hasSuffix("/") {
+            // Dedicated proxy login confirms a Gateway mount. Probe its directory
+            // directly so it does not require following the Gateway's slash redirect.
+            components.percentEncodedPath += "/"
         }
         guard let url = components.url else { throw CloudflareAccessError.invalidGateway }
         var probe = URLRequest(url: url)

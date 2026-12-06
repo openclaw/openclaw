@@ -79,9 +79,12 @@ struct GatewayProxyLoginSettingsView: View {
                 } header: {
                     Text("HTTP Basic").font(OpenClawType.captionSemiBold)
                 } footer: {
-                    Text(
-                        "Password changes preserve pairing. To change usernames, forget and re-add this Gateway.")
-                        .font(OpenClawType.footnote)
+                    Text("""
+                    Password changes preserve pairing. To change usernames, forget and re-add this Gateway. \
+                    If chat works but images do not load, update the Gateway and ask the administrator to \
+                    forward X-OpenClaw-Gateway-Authorization.
+                    """)
+                    .font(OpenClawType.footnote)
                 }
             }
 

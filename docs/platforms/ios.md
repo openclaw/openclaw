@@ -188,18 +188,19 @@ a saved Gateway, open its connection details to edit the proxy login.
 The login is stored in the Keychain separately from Gateway credentials and
 is limited to the confirmed HTTPS authority and mount. iOS must trust the
 certificate and hostname; an existing certificate pin must also match.
-The reverse proxy must authenticate Basic and strip its Authorization header
-before forwarding to the Gateway.
+The reverse proxy must authenticate Basic and forward the separate Gateway
+authentication header. See [HTTP authentication behind a proxy](/gateway/config-gateway#http-authentication-behind-a-proxy).
 Changing the password preserves device pairing. To change the proxy username,
 forget the Gateway and add it again. Turning off proxy login removes its password
 but keeps that username binding.
 
-Image and source-preview requests retain the proxy login. The proxy must also
-authenticate those HTTP routes to the Gateway, for example with
-[trusted-proxy identity forwarding](/gateway/trusted-proxy-auth). A proxy that
-only admits the WebSocket connection can leave those resources unavailable.
-Videos use the regular WebSocket attachment size limit because the separate
-HTTP video upload needs its own Authorization header.
+Image and source-preview requests retain the proxy login while newer Gateways
+verify their own credential separately. Ticketed video uploads use that transport
+after the app verifies it works. With an older Gateway, existing
+[trusted-proxy identity forwarding](/gateway/trusted-proxy-auth) keeps working;
+independent Gateway authentication may leave HTTP resources unavailable, and
+videos retain the regular WebSocket attachment size limit. Update the Gateway
+to enable the separate transport.
 
 Existing custom headers keep working. If you already use an
 `Authorization: Basic …` header, **Convert existing Basic header** moves it
