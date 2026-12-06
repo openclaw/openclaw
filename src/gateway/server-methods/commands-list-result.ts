@@ -151,7 +151,7 @@ export async function buildCommandsListResult(params: {
       ...(skill
         ? {
             skillDisplayName: truncateUtf16Safe(
-              skill.displayName ?? skill.name,
+              skill.displayName ?? textAliases?.[0] ?? skill.name,
               COMMAND_NAME_MAX_LENGTH,
             ),
             skillModelVisible: skill.modelVisible !== false,
