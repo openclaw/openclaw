@@ -498,9 +498,10 @@ describe("createOllamaStreamFn thinking events", () => {
         res.writeHead(200, { "content-type": "application/x-ndjson" });
         const encoded = Buffer.from(bearer).toString("base64");
         const twice = encodeURIComponent(encodeURIComponent(proxyAuth)).replace("%252F", "%252f");
-        const escaped = [...bearer]
-          .map((c) => `\\u${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}`)
-          .join("");
+        let escaped = "";
+        for (let i = 0; i < bearer.length; i++) {
+          escaped += `\\u${bearer.charCodeAt(i).toString(16).toUpperCase().padStart(4, "0")}`;
+        }
         const error = `stream echoed ${req.headers.authorization} ${proxyAuth}: ${encoded} (${proxyAuth.slice(0, 18)}...) ${twice} ${escaped}; retry id%252f7 \\u004a`;
         res.end(`${JSON.stringify({ error, status: 503 })}\n`);
       },
