@@ -273,10 +273,11 @@ export async function admitScheduledOccurrence(
     async mint(run) {
       let result: ScheduledExecutionContextResult;
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
+      let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
       try {
         // Stored operator sources carry the owner from their run admission's grant.
         // Other requesters are admitted now: run settings can predate a slot wait.
-        const requesterGrant =
+        const requesterAdmission =
           !operatorSourceRequester &&
           (requester?.kind === "channel" || requester?.kind === "profile")
             ? await admitScheduledRequesterGrant(
@@ -299,8 +300,9 @@ export async function admitScheduledOccurrence(
           parentRow,
           operatorSourceRequester
             ? run.operatorAuthority?.grant.owner === true
-            : requesterGrant?.owner,
+            : requesterAdmission?.grant.owner,
         );
+        requesterCeiling = requesterAdmission?.ceiling;
         result = buildScheduledExecutionContext(job, facts);
         if (
           result.status === "ready" &&
@@ -341,6 +343,7 @@ export async function admitScheduledOccurrence(
           context = {
             ...result.facts,
             telegramPostingRestrictions,
+            ...(requesterCeiling ? { requesterCeiling } : {}),
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
           };
