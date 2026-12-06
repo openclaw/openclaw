@@ -27,6 +27,7 @@ import {
   buildTopLevelSlackConversationKey,
 } from "./message-handler/debounce-key.js";
 import type { PreparedSlackMessage, SlackMessageSourceOptions } from "./message-handler/types.js";
+import { getSlackThreadReplySessionKey } from "./session-run-targets.js";
 import { createSlackThreadTsResolver } from "./thread-resolution.js";
 
 const loadSlackMessagePipeline = createLazyRuntimeModule(
@@ -90,6 +91,7 @@ export function createSlackMessageHandler(params: {
     channel: "slack",
     serializeImmediate: true,
     resolveDebounceMs: (entry) => entry.debounceMs,
+    canAppend: (entry, pending) => entry.replyRootSessionKey === pending[0]?.replyRootSessionKey,
     buildKey: (entry) =>
       buildSlackDebounceKey(entry.message, ctx.accountId, entry.opts.eventScope?.teamId),
     // A tap's button acknowledgement belongs to its own flush, so taps never join a batch.
@@ -225,9 +227,7 @@ export function createSlackMessageHandler(params: {
               const syntheticMessage = {
                 ...last.message,
                 text: combinedText,
-                // Entries in this batch share a sender and thread. The preview may already be gone.
-                [draftReplySession]: surviving.find((entry) => entry.replyRootSessionKey)
-                  ?.replyRootSessionKey,
+                [draftReplySession]: last.replyRootSessionKey,
               };
               const sourceMessageIds = surviving.flatMap((entry) =>
                 entry.message.ts ? [entry.message.ts] : [],
@@ -439,7 +439,21 @@ export function createSlackMessageHandler(params: {
       ...(opts.turnAdoptionLifecycle ? { turnAdoptionLifecycle: opts.turnAdoptionLifecycle } : {}),
     });
     const teamId = opts.eventScope?.teamId;
-    const replyRootSessionKey = noteSlackDraftReply(ctx, resolvedMessage, teamId);
+    let replyRootSessionKey = noteSlackDraftReply(ctx, resolvedMessage, teamId);
+    const { channel, channel_type, thread_ts, ts } = resolvedMessage;
+    if (
+      !replyRootSessionKey &&
+      thread_ts &&
+      thread_ts !== ts &&
+      (channel_type ?? ctx.recallSlackChannelType(channel, opts.eventScope)) === "mpim"
+    ) {
+      // Capture the active turn before debounce: it can finish before this reply flushes.
+      replyRootSessionKey = getSlackThreadReplySessionKey(ctx, {
+        channelId: channel,
+        threadTs: thread_ts,
+        eventScope: opts.eventScope,
+      });
+    }
     const debounceKey = buildSlackDebounceKey(resolvedMessage, ctx.accountId, teamId);
     const conversationKey = buildTopLevelSlackConversationKey(
       resolvedMessage,

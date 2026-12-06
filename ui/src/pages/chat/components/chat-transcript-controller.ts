@@ -83,6 +83,9 @@ export function createChatTranscript(
     ): void {
       sessionVirtualizer?.restoreScrollOffset(offset, onSettled);
     },
+    rememberTablePan(viewport: Element, before: number): void {
+      sessionVirtualizer?.prependAnchor.rememberTablePan(viewport, before);
+    },
     revealMessage(target: TranscriptMessageTarget): boolean {
       return sessionVirtualizer?.revealMessage(target) ?? false;
     },

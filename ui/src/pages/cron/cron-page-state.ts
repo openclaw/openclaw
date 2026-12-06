@@ -11,6 +11,7 @@ import { currentDisplayConfig } from "../../lib/config/config-state-model.ts";
 import { hasCronFormErrors, validateCronForm } from "../../lib/cron/form.ts";
 import { canManageCronJob } from "../../lib/cron/human-owner.ts";
 import {
+  acceptCronHandoff,
   addCronJob,
   cancelCronEdit,
   createInitialCronState,
@@ -21,6 +22,7 @@ import {
   runCronJob,
   startCronClone,
   startCronEdit,
+  switchCronJobToScript,
   toggleCronJob,
 } from "../../lib/cron/index.ts";
 import { isCronInventoryInvalidation } from "../../lib/cron/inventory-connection.ts";
@@ -714,12 +716,28 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       return refreshCron({ refresh: true });
     },
     onSubmit: submitForm,
+    onAcceptTransfer: (job: CronJob): void => {
+      const identity = context().gateway.snapshot.selfUser?.identity;
+      if (
+        identity?.type !== "profile" ||
+        !job.pendingOwnerProfileId ||
+        (job.pendingOwnerProfileId !== identity.id && job.ownerProfileId !== identity.id)
+      ) {
+        return;
+      }
+      const view = presentation.capture();
+      void presentation
+        .runTask((c) => acceptCronHandoff(c, job, identity.id))
+        .catch((err: unknown) => presentation.reportError(view, err));
+    },
     onSelectJob: selectJob,
     onOpenCreate: openCreate,
     onClosePanel: closePanel,
     onClone: cloneJob,
     onToggle: (job: CronJob, enabled: boolean) => toggle(job, enabled),
     onRun: (job: CronJob) => runCronAdminTask(job, (cronState) => runCronJob(cronState, job.id)),
+    onSwitchToScript: (job: CronJob, script: string) =>
+      runCronAdminTask(job, (cronState) => switchCronJobToScript(cronState, job, script)),
     onRemove: (job: CronJob) => {
       const view = presentation.capture();
       return removeJob(job).catch((error: unknown) => presentation.reportError(view, error));

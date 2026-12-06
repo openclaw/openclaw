@@ -56,8 +56,8 @@ export async function loadUsageOverviewSqlAgents(params: {
   agentId?: string;
   startMs: number;
   endMs: number;
-  includeUntimestamped?: boolean;
   dayBucket?: UsageDailyBucket;
+  grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
 }): Promise<AgentOverview[] | undefined> {
   return readWithSessionStoreTopology(async () => {
@@ -163,7 +163,8 @@ export function summarizeUsageOverviewSql(params: {
       attribution.byAgent.push({ agentId: agent.agentId, totals: usage });
     }
     summary.population += report.population;
-    summary.cachedFiles += report.population - report.pending;
+    // Every transcript is summarized here: pending and stale ones keep the per-session path.
+    summary.cachedFiles += report.instances;
     summary.refreshedAt = Math.max(summary.refreshedAt, report.refreshedAt);
     summary.tableTotals.tokens += report.tableTotals.tokens;
     summary.tableTotals.cost += report.tableTotals.cost;

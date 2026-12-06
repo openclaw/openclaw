@@ -4,6 +4,24 @@ import XCTest
 @testable import OpenClaw
 
 final class NativeToolSettingsModelsTests: XCTestCase {
+    func testCatalogSearchSkipsBlankQueriesAndChecksEachNameOnceOtherwise() {
+        let names = ["Notes", "Café", "Café au lait"]
+        var reads = 0
+        func name(_ item: String) -> String {
+            reads += 1
+            return item
+        }
+        for query in ["", "  \t\n"] {
+            XCTAssertEqual(NativeToolSearch(query: query).filter(names, name: name), names)
+            XCTAssertEqual(reads, 0)
+        }
+        XCTAssertEqual(NativeToolSearch(query: " missing ").filter(names, name: name), [])
+        XCTAssertEqual(reads, names.count)
+        reads = 0
+        XCTAssertEqual(NativeToolSearch(query: " cafe ").filter(names, name: name), ["Café", "Café au lait"])
+        XCTAssertEqual(reads, names.count)
+    }
+
     func testPluginsGroupByStateWithAttentionFirst() throws {
         let plugins = try Self.plugins([
             ["id": "anthropic", "enabled": true, "state": "enabled", "runtime": ["state": "active"]],

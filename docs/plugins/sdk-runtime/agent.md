@@ -54,6 +54,17 @@ snapshots; OpenClaw owns all persistence and lifecycle coordination.
 
 Opted-in authorized commands may also use [command-scoped native children](/plugins/sdk-runtime/background-work#command-scoped-native-children) through `ctx.runtimeContext?.subagents`.
 
+Commands that declare `requiredScopes: ["operator.pairing"]` can use
+`ctx.runtimeContext?.devicePairingV1` for manual device pairing. Its `list()`,
+`approve(requestId)`, and `reject(requestId)` methods use the Gateway's
+manual-pairing authorization and lifecycle. The host captures the admitted
+scopes and authenticated device identity; callers cannot supply replacements.
+The list is filtered for a non-admin device-token caller, and approval cannot
+grant operator scopes above the caller's ceiling. A verified channel command
+owner retains the existing node-pairing flow with an `operator.pairing` ceiling.
+The capability expires when the command finishes. If it is absent, report that
+manual device pairing is unavailable; do not fall back to raw pairing storage.
+
 ## Auth-profile resolution
 
 The experimental `openclaw/plugin-sdk/agent-runtime` entrypoint exports

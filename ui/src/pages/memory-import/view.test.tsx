@@ -155,6 +155,19 @@ describe("renderMemoryImport", () => {
     vi.unstubAllGlobals();
   });
 
+  it("shows why a memory file conflicts without changing a ready row", () => {
+    const plan = createPlan();
+    Object.assign(plan.providers[0]!.items[0]!, {
+      status: "conflict",
+      reason: "target is not a regular file",
+    });
+    const rows = renderView({ plan }).querySelectorAll(".memory-import__files li");
+    expect(rows[0]?.textContent).toContain(
+      "Something else with this name is already there and can't be replaced.",
+    );
+    expect(rows[1]?.textContent).toBe("memory_summary.mdReady");
+  });
+
   it("groups memory files and toggles the exact collection without an unnecessary agent picker", () => {
     const onToggleCollection = vi.fn();
     const container = renderView({ onToggleCollection });

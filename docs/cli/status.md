@@ -213,7 +213,8 @@ the workspace shown in the Skills row. Missing prerequisites use the same catego
 `openclaw skills check`: intentionally disabled skills and skills blocked by the
 bundled allowlist are excluded; agent allowlist exclusions remain independent.
 Unmet OS requirements are included in this count, although Doctor does not disable
-skills for OS incompatibility.
+skills for OS incompatibility. On a node-only host without a local agent workspace,
+`status --all` omits the Skills row.
 Use `openclaw skills check --agent <id>` to inspect the missing requirements.
 
 ## Session and model resolution

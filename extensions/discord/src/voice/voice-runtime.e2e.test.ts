@@ -5,13 +5,19 @@ import { PassThrough } from "node:stream";
 import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
+import { vi } from "vitest";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
+
+const { sendMessageDiscord } = vi.hoisted(() => ({ sendMessageDiscord: vi.fn() }));
+vi.mock("../send.outbound.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../send.outbound.js")>()),
+  sendMessageDiscord,
+}));
 
 defineDiscordVoiceTests(
   ({
     expect,
     it,
-    vi,
     ChannelType,
     createDefaultVoiceStates,
     createConnectionMock,
@@ -92,6 +98,53 @@ defineDiscordVoiceTests(
       expect((await manager.leave({ guildId: "g1" })).ok).toBe(true);
       expect(manager.status()).toEqual([]);
     });
+
+    it.each(["stt-tts", "agent-proxy"] as const)(
+      "explains a destination identity failure without starting a %s turn",
+      async (mode) => {
+        sendMessageDiscord.mockReset().mockImplementation(async (_to, _text, options) => {
+          options.assertPlatformSendAuthorized();
+        });
+        const client = createClient();
+        client.fetchChannel.mockImplementation(async (channelId) => ({
+          id: channelId,
+          guildId: channelId === "2002" ? "g2" : "g1",
+          guild: { id: channelId === "2002" ? "g2" : "g1", name: "Guild" },
+          type: ChannelType.GuildVoice,
+        }));
+        client.fetchMember.mockImplementation(async (guildId: string, userId: string) => {
+          if (guildId === "g2") {
+            throw new Error("Missing Access");
+          }
+          return { user: { id: userId, username: userId }, roles: [] };
+        });
+        const manager = createManager(
+          makeVoiceConfig(
+            {
+              mode,
+              realtime: { provider: "openai" },
+              agentSession: { mode: "target", target: "channel:2002" },
+            },
+            { groupPolicy: "open", allowFrom: ["discord:100000000000000011"] },
+          ),
+          client,
+        );
+        expect((await manager.join({ guildId: "g1", channelId: "1001" })).ok).toBe(true);
+        await receiveRecordedSpeech(
+          manager,
+          undefined,
+          getSessionEntry(manager),
+          "100000000000000011",
+        );
+        expect(client.fetchMember).toHaveBeenCalledWith("g2", "100000000000000011");
+        expect(agentCommandMock).not.toHaveBeenCalled();
+        expect(sendMessageDiscord).toHaveBeenCalledExactlyOnceWith(
+          "channel:1001",
+          expect.stringContaining("couldn’t verify your Discord identity"),
+          expect.objectContaining({ accountId: "default" }),
+        );
+      },
+    );
 
     it.each([
       {
@@ -203,7 +256,9 @@ defineDiscordVoiceTests(
           expect(agentCommandMock).not.toHaveBeenCalled();
         } else if (scenario.expectedOwner !== undefined) {
           expect(agentCommandMock).toHaveBeenCalledWith(
-            expect.objectContaining({ runContext: { senderId: scenario.userId } }),
+            expect.objectContaining({
+              runContext: expect.objectContaining({ senderId: scenario.userId }),
+            }),
             expect.anything(),
           );
         }
