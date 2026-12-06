@@ -6617,9 +6617,7 @@ class ChatController internal constructor(
       val error: String,
     ) : OutboxSendResult
 
-    data class Parked(
-      val error: String,
-    ) : OutboxSendResult
+    data object OwnerChanged : OutboxSendResult
   }
 
   /** One network and durable-settlement owner after either lane claims a command. */
@@ -6644,7 +6642,7 @@ class ChatController internal constructor(
       val sessionKey = if (direct == null) normalizeRequestedSessionKey(item.sessionKey) else item.sessionKey
       if (direct == null) {
         val canonicalAgentId = resolveAgentIdFromMainSessionKey(sessionKey)
-        if (canonicalAgentId != null && canonicalAgentId != ownerAgentId) return OutboxSendResult.Parked(OUTBOX_OWNER_CHANGED_ERROR)
+        if (canonicalAgentId != null && canonicalAgentId != ownerAgentId) return OutboxSendResult.OwnerChanged
         if (sessionKey != item.sessionKey) {
           // A pre-hello alias resolves once; a failed durable pin must prevent dispatch.
           runCatchingCancellable {
@@ -6672,9 +6670,8 @@ class ChatController internal constructor(
 
     suspend fun settle(result: OutboxSendResult): OutboxSendOutcome {
       when (result) {
-        is OutboxSendResult.Parked -> {
-          direct?.let { settleDirectSendRun(it, item.id) }
-          if (persist(ChatOutboxStatus.Failed, result.error) != null) return OutboxSendOutcome.Continue
+        OutboxSendResult.OwnerChanged -> {
+          if (persist(ChatOutboxStatus.Failed, OUTBOX_OWNER_CHANGED_ERROR) != null) return OutboxSendOutcome.Continue
           _healthOk.value = false
           return OutboxSendOutcome.Stop
         }
