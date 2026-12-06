@@ -1396,11 +1396,6 @@ jobs:
           set -euo pipefail
           node scripts/check-openclaw-installed-package-budget.mts "$RUNNER_TEMP/openclaw-npm12-prefix/lib/node_modules/openclaw"
 
-      - name: Check headless cron script background child
-        run: |
-          env -i PATH="$PATH" TMPDIR="$RUNNER_TEMP" bash scripts/e2e/cron-script-child-outlives-job.sh \
-            "$RUNNER_TEMP/openclaw-npm12-prefix/bin/openclaw"
-
       - name: Upload npm 12 installed tree inventory
         if: always() && steps.npm12_install.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1413,6 +1408,11 @@ jobs:
       - name: Check packaged 1Password SecretRef resolver in managed layout
         shell: bash
         run: node scripts/check-managed-onepassword-resolver.mjs "$RUNNER_TEMP/openclaw-npm12-prefix"
+
+      - name: Check headless cron script background child
+        run: |
+          env -i PATH="$PATH" TMPDIR="$RUNNER_TEMP" bash scripts/e2e/cron-script-child-outlives-job.sh \
+            "$RUNNER_TEMP/openclaw-npm12-prefix/bin/openclaw"
 
   docker_acceptance:
     name: Docker product acceptance (artifact-only)
