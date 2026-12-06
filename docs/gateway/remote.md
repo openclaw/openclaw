@@ -216,10 +216,12 @@ one, set `gateway.remote.remotePort`.
 
 When the configured loopback remote URL has `gateway.remote.sshTarget` and the
 transport is not `direct`, CLI clients own the SSH tunnel, just as the macOS app does. They
-cache paired-device credentials for the selected SSH target and remote Gateway
-port, independently of the allocated local port. Set `gateway.remote.remotePort`
-when the remote Gateway port differs from the port in the URL. TUI/RPC clients
-and diagnostic checks share that credential scope; after pairing, diagnostics
+cache paired-device credentials for the selected SSH target, remote Gateway port,
+and exact URL path, independently of the allocated local port. Existing root-path
+pairings still work. For a previously paired non-root path, connect once with its
+Gateway token or password: the old pairing did not record which path it belonged to.
+Set `gateway.remote.remotePort` when the remote Gateway port differs from the port
+in the URL. TUI/RPC clients and diagnostic checks share that credential scope; after pairing, diagnostics
 do not require a shared token or password on every connection. The client closes
 its tunnel on shutdown and cannot reconnect through a released forwarding port.
 Existing configurations with `sshTarget` adopt this client-managed route on

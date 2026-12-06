@@ -88,9 +88,10 @@ export function resolveGatewayDeviceAuthRoute(params: {
   const sshRoute = params.sshRoute ?? configuredSshRoute;
   if (sshRoute) {
     const sshTunnel = { ...sshRoute, target: sshRoute.target.trim() };
-    // Match native selected-route ownership. The client must own this SSH
-    // transport; the selected alias alone does not authenticate a local listener.
-    const route = `${sshTunnel.target}:gateway-port:${sshTunnel.remotePort}`;
+    // Only the client-owned tunnel authenticates this route, not the local listener.
+    // Preserve root pairings; a path can select another Gateway on the same port.
+    const path = parsed.pathname === "/" ? "" : parsed.pathname;
+    const route = `${sshTunnel.target}:gateway-port:${sshTunnel.remotePort}${path}`;
     return {
       deviceAuthScope: `remote:ssh:${createHash("sha256").update(route).digest("hex")}`,
       sshTunnel,
