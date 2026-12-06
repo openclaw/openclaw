@@ -289,18 +289,17 @@
   padding: 9px 0;
 }
 
-.subagents-desktop__row:is([data-has-children], :not([data-depth="0"])) > .subagents-desktop__open {
+.subagents-desktop__row[data-family] > .subagents-desktop__open {
   min-height: 44px;
   padding-block: 6px;
 }
 
 /* Keep the outer edges of a compact family aligned with standalone rows. */
-.subagents-desktop__row[data-depth="0"][data-has-children] {
+.subagents-desktop__row[data-family="first"] {
   margin-block-start: 9px;
 }
 
-.subagents-desktop__row:not([data-depth="0"]):last-child,
-.subagents-desktop__row:not([data-depth="0"]):has(+ [data-depth="0"]) {
+.subagents-desktop__row[data-family="last"] {
   margin-block-end: 9px;
 
   &::after {
