@@ -124,11 +124,13 @@ export function createAcpReplyProjector(params: {
     if (!bufferedText) {
       return false;
     }
+    const idleText = reason === "idle" ? bufferedText.trimEnd() : "";
+    const endsWithSentence = /[.!?][)"'`]*$/.test(idleText);
     if (
       reason === "idle" &&
       !(
         bufferedText.length >= ACP_LIVE_IDLE_MIN_CHARS ||
-        /[.!?][)"'`]*$/.test(bufferedText.trimEnd()) ||
+        endsWithSentence ||
         bufferedText.includes("\n")
       )
     ) {
@@ -145,8 +147,15 @@ export function createAcpReplyProjector(params: {
         end - (code.fenceState.pendingLine?.text.length ?? 0),
         streaming.chunking.maxChars,
       );
-      while (end > 0 && (!/[ \t\n]/.test(bufferedText.charAt(end - 1)) || code.isInside(end - 1))) {
-        end--;
+      const completeIdleSentence =
+        endsWithSentence && end === bufferedText.length && !code.isInside(idleText.length - 1);
+      if (!completeIdleSentence) {
+        while (
+          end > 0 &&
+          (!/[ \t\n]/.test(bufferedText.charAt(end - 1)) || code.isInside(end - 1))
+        ) {
+          end--;
+        }
       }
     }
     const text = bufferedText.slice(0, end);
