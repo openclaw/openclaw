@@ -58,10 +58,7 @@ function timedTurns(
         .coalesce(
           field("$.message.durationMs"),
           field("$.durationMs"),
-          eb.fn<number | null>("max", [
-            eb.val(0),
-            eb(eb.ref("event.created_at"), "-", previousUser),
-          ]),
+          engineGreatest(db, [eb.val(0), eb(eb.ref("event.created_at"), "-", previousUser)]),
         )
         .as("ms");
     })

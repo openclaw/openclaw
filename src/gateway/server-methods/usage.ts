@@ -95,11 +95,11 @@ import { assertValidParams } from "./validation.js";
 export type { SessionUsageEntry, SessionsUsageAggregates, SessionsUsageResult };
 
 // p95 reads of the current transcripts; a transcript or session row write starts a new set.
-let latencyReads = {
-  config: undefined as object | undefined,
-  revision: "",
-  reads: new Map<string, ReturnType<typeof loadUsageLatencyFromCache>>(),
-};
+let latencyReads: {
+  config?: object;
+  revision: string;
+  reads: Map<string, ReturnType<typeof loadUsageLatencyFromCache>>;
+} = { revision: "", reads: new Map() };
 
 export const usageHandlers: GatewayRequestHandlers = {
   "usage.status": async ({ respond, context, client }) => {
@@ -707,9 +707,11 @@ export const usageHandlers: GatewayRequestHandlers = {
       }
       // p95 comes from the transcript at read time: the range from its most recently active
       // sessions' timed turns, each row from all of its own. A session selection narrows the
-      // range to the selected sessions; other filters do not.
+      // range to the selected sessions, and a restricted viewer's range to its visible
+      // sessions; other filters do not.
       const selection = p.selectedSessions?.length ? new Set(p.selectedSessions) : undefined;
-      const explicit = specificKey !== null || selection !== undefined;
+      const explicit =
+        specificKey !== null || selection !== undefined || visibilityFilter !== undefined;
       const latencyAgents = new Map<
         string,
         { population?: string[]; rows: string[][]; positions: number[] }
@@ -725,7 +727,7 @@ export const usageHandlers: GatewayRequestHandlers = {
       const sessionIdsOf = (source: UsageSessionSelection) =>
         source.instances.map((instance) => instance.sessionId);
       if (explicit) {
-        for (const row of selected) {
+        for (const row of selection ? selected : visible) {
           const source = sourceFor(row);
           if (source && (!selection || selection.has(row.key))) {
             latencyAgent(source.agentId).population!.push(...sessionIdsOf(source));
