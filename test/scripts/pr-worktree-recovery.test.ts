@@ -1,4 +1,10 @@
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import {
+  execFileSync,
+  spawn,
+  spawnSync,
+  type SpawnOptions,
+  type SpawnSyncOptionsWithStringEncoding,
+} from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -39,6 +45,12 @@ async function fixture(
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
   };
+  // The native lock probes -$$, so each fixture shell must own its process group.
+  const ownedShellOptions = {
+    env,
+    encoding: "utf8",
+    detached: true,
+  } satisfies SpawnOptions & SpawnSyncOptionsWithStringEncoding;
   const git = (args: string[], cwd = root) =>
     execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
   git(["init", "-qb", "main"]);
@@ -130,7 +142,7 @@ async function fixture(
       root,
       JSON.stringify(record),
     ],
-    { env, encoding: "utf8" },
+    ownedShellOptions,
   );
   expect(produced.status, produced.stdout + produced.stderr).toBe(0);
   const outcome = git(["rev-parse", "refs/openclaw/pr-merge-outcomes/42"]);
@@ -227,7 +239,7 @@ async function fixture(
         root,
         worktree,
       ],
-      { env, encoding: "utf8" },
+      ownedShellOptions,
     );
   // A real registered checkout loses only this subtree. Its original index,
   // surviving file, gitfile and administrative directory remain in place.
