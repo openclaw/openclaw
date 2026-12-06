@@ -109,7 +109,7 @@ export async function withAuthProfileUsage<T>(
       const target = { path: databasePath, agentId: reader.agentId, env };
       const identity = reader.databaseIdentity;
       if (!identity) {
-        throw createNonRegularDatabasePathError(databasePath);
+        throw await createNonRegularDatabasePathError(databasePath);
       }
       executions.set(
         databasePath,

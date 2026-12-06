@@ -226,7 +226,10 @@ export async function prepareSqliteWorkerDatabaseAdmission(options: PreparedSqli
     },
   });
   if (!identity) {
-    throw createNonRegularDatabasePathError(databasePath);
+    const error = await createNonRegularDatabasePathError(databasePath);
+    options.signal?.throwIfAborted();
+    options.assertCurrent?.();
+    throw error;
   }
   options.assertCurrent?.();
   return { databasePath, inputHash, identity, key: identity.key };

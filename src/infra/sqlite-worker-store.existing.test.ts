@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { copyFileSync, renameSync, unlinkSync } from "node:fs";
-import { link, readFile, readdir, writeFile } from "node:fs/promises";
+import fs, { copyFileSync, renameSync, unlinkSync } from "node:fs";
+import { link, mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
@@ -58,6 +59,38 @@ it("returns missing without dispatch, filesystem creation, or retained capacity"
     requests.mockRestore();
   }
   await seed(file, "ordinary creation remains available");
+});
+
+it("diagnoses a directory and its alias without synchronous filesystem inspection", async () => {
+  const directory = databasePath();
+  const alias = sibling(directory, "linked.sqlite");
+  await mkdir(directory);
+  await symlink(directory, alias, "dir");
+  const watchedPaths = new Set([directory, alias]);
+  const statSync = fs.statSync;
+  const lstatSync = fs.lstatSync;
+  const synchronousStat = vi.spyOn(fs, "statSync").mockImplementation((...args) => {
+    expect(watchedPaths.has(String(args[0])), "statSync on a rejected database path").toBe(false);
+    return Reflect.apply(statSync, fs, args);
+  });
+  const synchronousLstat = vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+    expect(watchedPaths.has(String(args[0])), "lstatSync on a rejected database path").toBe(false);
+    return Reflect.apply(lstatSync, fs, args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await expect(open(directory)).rejects.toThrow(
+      `SQLite worker database path must identify a regular file: ${directory} (found directory)`,
+    );
+    await expect(open(alias)).rejects.toThrow(
+      `SQLite worker database path must identify a regular file: ${alias} (found symbolic link to directory)`,
+    );
+    await seed(sibling(directory, "healthy.sqlite"), "healthy worker remains available");
+  } finally {
+    synchronousStat.mockRestore();
+    synchronousLstat.mockRestore();
+    syncBuiltinESMExports();
+  }
 });
 
 it.each(["unsupported", "identity changed"] as const)(

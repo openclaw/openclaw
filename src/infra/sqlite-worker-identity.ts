@@ -6,7 +6,7 @@ import fs, {
   type BigIntStats,
   type Stats,
 } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { hasErrnoCode } from "./errno.js";
 import { normalizeWindowsPathPreservingCase } from "./path-guards.js";
@@ -14,7 +14,7 @@ import { normalizeWindowsPathPreservingCase } from "./path-guards.js";
 const NON_REGULAR_DATABASE_PATH_MESSAGE =
   "SQLite worker database path must identify a regular file";
 
-function describeEntryKind(entry: Stats): string {
+function describeEntryKind(entry: Stats | BigIntStats): string {
   if (entry.isDirectory()) {
     return "directory";
   }
@@ -33,7 +33,7 @@ function describeEntryKind(entry: Stats): string {
   return entry.isFile() ? "regular file" : "unknown entry";
 }
 
-function describeDatabasePathEntry(databasePath: string): string {
+function describeDatabasePathEntrySync(databasePath: string): string {
   try {
     const entry = lstatSync(databasePath);
     if (!entry.isSymbolicLink()) {
@@ -49,10 +49,25 @@ function describeDatabasePathEntry(databasePath: string): string {
   }
 }
 
-/** Names the offending path and what occupies it; the stable prefix stays first for matchers. */
-export function createNonRegularDatabasePathError(databasePath: string): Error {
-  return new Error(
-    `${NON_REGULAR_DATABASE_PATH_MESSAGE}: ${databasePath} (found ${describeDatabasePathEntry(databasePath)})`,
+function formatNonRegularDatabasePathError(databasePath: string, entry: string): Error {
+  return new Error(`${NON_REGULAR_DATABASE_PATH_MESSAGE}: ${databasePath} (found ${entry})`);
+}
+
+/** Inspect rejected paths asynchronously, even when following a symbolic link. */
+export async function createNonRegularDatabasePathError(databasePath: string): Promise<Error> {
+  const entry = await lstat(databasePath).catch(() => undefined);
+  if (!entry) {
+    return formatNonRegularDatabasePathError(databasePath, "an entry that is no longer readable");
+  }
+  if (!entry.isSymbolicLink()) {
+    return formatNonRegularDatabasePathError(databasePath, describeEntryKind(entry));
+  }
+  const target = await stat(databasePath).catch(() => undefined);
+  return formatNonRegularDatabasePathError(
+    databasePath,
+    target
+      ? `symbolic link to ${describeEntryKind(target)}`
+      : "symbolic link to an unreadable target",
   );
 }
 
@@ -130,7 +145,7 @@ function existingIdentity(
   canonicalPath: string,
 ): DatabasePathIdentity {
   if (!file.isFile()) {
-    throw createNonRegularDatabasePathError(canonicalPath);
+    throw formatNonRegularDatabasePathError(canonicalPath, describeEntryKind(file));
   }
   if (
     file.dev !== canonicalFile.dev ||
@@ -199,7 +214,11 @@ export function inspectDatabasePathIdentitySync(
 export function readDatabasePathIdentitySync(databasePath: string): DatabasePathIdentity {
   const identity = inspectDatabasePathIdentitySync(databasePath);
   if (!identity) {
-    throw createNonRegularDatabasePathError(path.resolve(databasePath));
+    const resolvedPath = path.resolve(databasePath);
+    throw formatNonRegularDatabasePathError(
+      resolvedPath,
+      describeDatabasePathEntrySync(resolvedPath),
+    );
   }
   return identity;
 }
@@ -219,7 +238,7 @@ export async function readDatabasePathIdentity(
 ): Promise<DatabasePathIdentity> {
   const identity = await inspectDatabasePathIdentity(databasePath);
   if (!identity) {
-    throw createNonRegularDatabasePathError(path.resolve(databasePath));
+    throw await createNonRegularDatabasePathError(path.resolve(databasePath));
   }
   return identity;
 }
