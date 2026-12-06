@@ -70,7 +70,7 @@ function withoutThinking<T, B>(
  * bind the replaced prompt prefix, so every request replays those turns without thinking,
  * including the in-flight tool turn; a turn's replay never changes after it was sent.
  */
-export function dropStaleThinkingWithAdapter<T, B>(
+function dropStaleThinkingWithAdapter<T, B>(
   messages: T[],
   adapter: ThinkingReplayAdapter<T, B>,
   timestamp: (message: T) => number | undefined,
