@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { NodeWorkerPreparedWorkspaceRuntime } from "../../node-host/node-worker-prepared-workspace.js";
 import type { WorkerProvider } from "../../plugins/types.js";
@@ -227,6 +228,65 @@ describe("ready reserve refresh during dispatch", () => {
       mode: "refreshed",
       elapsedMs: expect.any(Number),
     });
+  });
+
+  it("refreshes an idle reserve before dispatch so adoption is exact", async () => {
+    const f = await refreshFixture();
+    await f.workerService.refreshPreparedEnvironment({
+      environmentId: f.ready.environmentId,
+      ownerEpoch: f.ready.ownerEpoch,
+      intent: f.intentB,
+      idle: true,
+      assertCurrent: () => {},
+    });
+    expect(f.refresh).toHaveBeenCalledOnce();
+    expect(f.store.get(f.ready.environmentId)).toMatchObject({
+      state: "ready",
+      preparation: { consumedAtMs: null },
+      profileSnapshot: { project: { baseCommit: f.projectB.baseCommit } },
+    });
+    const info = vi.spyOn(sessionLog, "info").mockImplementation(() => {});
+    await f.harness.service.dispatch(f.request);
+    expect(f.refresh).toHaveBeenCalledOnce();
+    expect(f.provision).not.toHaveBeenCalled();
+    expect(info).toHaveBeenCalledWith("Prepared worker adopted", {
+      mode: "exact",
+      elapsedMs: expect.any(Number),
+    });
+    expect(await f.runtime.store!.find(f.ready.environmentId)).toMatchObject({
+      state: "bound",
+      session_id: f.request.sessionId,
+    });
+  });
+
+  it("retires an interrupted refresh after restart without waiting for repository admission", async () => {
+    const f = await refreshFixture();
+    await f.store.refreshIdlePreparedProject({
+      environmentId: f.ready.environmentId,
+      ownerEpoch: f.ready.ownerEpoch,
+      preparationKey: identityFor(f.projectB).key,
+      profileSnapshot: f.intentB.profileSnapshot,
+      phase: "begin",
+    });
+    await support.reopenWorkerEnvironmentStore();
+    const demand = createDeferred<undefined>();
+    const recovered = support.createService(f.provider, {
+      presenceDemandStore: {
+        read: () => demand.promise,
+        write: async () => undefined,
+      },
+    });
+    try {
+      await recovered.reconcileOnce();
+      expect(support.testState.store.get(f.ready.environmentId)).toMatchObject({
+        state: "destroyed",
+      });
+      expect(recovered.getPreparedCandidates(f.intentB)).toEqual([]);
+      expect(f.refresh).not.toHaveBeenCalled();
+    } finally {
+      demand.resolve(undefined);
+      await recovered.stop();
+    }
   });
 
   it("retains profile, recipe, runtime and repository isolation and prefers exact commits", async () => {

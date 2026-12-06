@@ -500,6 +500,22 @@ export function createWorkerProviderLifecycle(
       : options.ownerSignal;
     workSignal.throwIfAborted();
     let record = initialRecord;
+    if (
+      record.state === "idle" &&
+      record.preparation?.purpose === "reserve" &&
+      record.preparation.consumedAtMs === null
+    ) {
+      // Only the refresh owner can return this reserve to ready. Once its queue
+      // has settled (or the Gateway restarted), uncertainty retires the lease.
+      record =
+        (await store.requestPreparedDestroy({
+          environmentId: record.environmentId,
+          ownerEpoch: record.ownerEpoch,
+          preparationKey: record.preparation.key,
+          reason: "invalidated",
+          assertCurrent: () => requireCurrentOwner(record),
+        })) ?? record;
+    }
     if (record.state === "requested" && record.destroyRequestedAtMs !== null) {
       return void (await finishDestroy(record));
     }
