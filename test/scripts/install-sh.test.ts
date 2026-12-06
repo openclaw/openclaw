@@ -1060,10 +1060,41 @@ CLI
       expect(result.status, result.stderr + result.stdout).toBe(0);
       expect(result.stdout).toMatch(/^2\.0\.0$/m);
       expect(result.stdout + result.stderr).toContain(
-        "has not started the installed OpenClaw release",
+        "Could not verify that the Gateway is running the installed OpenClaw release",
       );
     },
   );
+
+  it("requires a legacy Gateway listener to belong to the replacement service", () => {
+    const root = tempDirs.make("openclaw-legacy-listener-");
+    const { dev, ino } = statSync(root, { bigint: true });
+    const status = (ppid: number) =>
+      JSON.stringify({
+        rpc: { ok: true, url: "ws://127.0.0.1:18789" },
+        service: {
+          loaded: true,
+          targetRole: "target",
+          runtime: { status: "running", pid: 202 },
+          layout: { packageRootReal: root },
+        },
+        port: { port: 18789, listeners: [{ pid: 303, ppid }] },
+      });
+    const result = runInstallShell(
+      `
+      source "${SCRIPT_PATH}"
+      VERIFY_INSTALL=1; OPENCLAW_BIN=claw; NPM_GATEWAY_RELEASE="$EXPECTED"
+      claw() { if [[ "$1" == --version ]]; then echo 2.0.0; else echo "$ANSWER"; fi; }
+      if ANSWER="$FOREIGN" verify_installation true; then exit 9; fi
+      ANSWER="$MANAGED" verify_installation true
+    `,
+      {
+        EXPECTED: JSON.stringify({ directory: `${dev}:${ino}`, pid: 100, listeners: [101] }),
+        FOREIGN: status(1),
+        MANAGED: status(202),
+      },
+    );
+    expect(result.status, result.stderr + result.stdout).toBe(0);
+  });
 
   it("publishes a complete directory without swap support and restores it on a failed rename", () => {
     const result = runInstallShell(`

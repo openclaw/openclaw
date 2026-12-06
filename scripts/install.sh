@@ -1071,7 +1071,7 @@ const fs = require("node:fs"), path = require("node:path");
 const [statusFile, live, candidate] = process.argv.slice(1);
 let service, port;
 try { ({service, port} = JSON.parse(fs.readFileSync(statusFile, "utf8"))); } catch {}
-if (service?.loaded && service.runtime?.status === "running" &&
+if (service?.loaded && service.targetRole !== "diagnostic-only" && service.runtime?.status === "running" &&
     service.layout?.packageRootReal === fs.realpathSync(live)) {
   let buildId;
   try {
@@ -1080,12 +1080,12 @@ if (service?.loaded && service.runtime?.status === "running" &&
   } catch {}
   if (buildId) {
     process.stdout.write(JSON.stringify({buildId}));
-  } else {
-    const stat = fs.statSync(candidate, {bigint: true});
-    const listeners = (port?.listeners ?? []).map(l => l.pid).filter(p => Number.isSafeInteger(p) && p > 1);
-    if (service.runtime.pid > 1 || listeners.length) {
-      process.stdout.write(JSON.stringify({root: live, directory: `${stat.dev}:${stat.ino}`, pid: service.runtime.pid, listeners}));
-    }
+  } else if (Number.isSafeInteger(service.runtime.pid) && service.runtime.pid > 1) {
+    const stat = fs.statSync(candidate, {bigint: true}), pid = service.runtime.pid;
+    const sockets = port?.listeners ?? [];
+    const owned = sockets.every(l => Number.isSafeInteger(l.pid) && l.pid > 1 && (l.pid === pid || l.ppid === pid));
+    const listeners = owned ? sockets.map(l => l.pid) : [];
+    process.stdout.write(JSON.stringify({directory: `${stat.dev}:${stat.ino}`, pid, listeners}));
   }
 }' "$before" "$live" "$candidate")" || return 1
     fi
@@ -3435,23 +3435,48 @@ refresh_gateway_service_if_loaded() {
 verify_npm_gateway_release() {
     "$1" gateway status --deep --require-rpc --json | node -e '
 const fs = require("node:fs");
-const { rpc, service, port } = JSON.parse(fs.readFileSync(0, "utf8"));
+const {execFileSync} = require("node:child_process");
+const {rpc, service, port, gateway} = JSON.parse(fs.readFileSync(0, "utf8"));
 const expected = JSON.parse(process.argv[1]);
-let matchesRelease = rpc?.server?.buildId === expected.buildId;
-if (!expected.buildId) {
-  // The advertised version can be overridden. Bind a replacement process to the published directory.
-  const stat = fs.statSync(service?.layout?.packageRootReal ?? expected.root, {bigint: true});
-  const listeners = (port?.listeners ?? []).map(l => l.pid).filter(p => Number.isSafeInteger(p) && p > 1);
-  const pid = service?.runtime?.pid;
-  const replaced = listeners.length && expected.listeners.length
-    ? listeners.every(p => !expected.listeners.includes(p))
-    : pid > 1 && expected.pid > 1 && pid !== expected.pid;
-  matchesRelease = replaced && `${stat.dev}:${stat.ino}` === expected.directory;
+const validPid = p => Number.isSafeInteger(p) && p > 1;
+function servingLegacyRelease() {
+  const job = service?.runtime?.pid, root = service?.layout?.packageRootReal;
+  if (!service?.loaded || !validPid(job) || service.runtime?.status !== "running" || !root) return false;
+  const stat = fs.statSync(root, {bigint: true});
+  if (`${stat.dev}:${stat.ino}` !== expected.directory) return false;
+
+  const servicePort = port?.port ?? gateway?.port;
+  if (service.targetRole !== "target") {
+    const endpoint = new URL(rpc.url);
+    if (!["ws:", "wss:"].includes(endpoint.protocol) || !["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname) ||
+        Number(endpoint.port || (endpoint.protocol === "wss:" ? 443 : 80)) !== servicePort) return false;
+  }
+
+  const sockets = port?.listeners ?? [];
+  const observed = sockets.filter(l => validPid(l.pid));
+  const read = (file, args) => execFileSync(file, args, {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]}).trim();
+  if (!observed.length || observed.length !== sockets.length) {
+    // With incomplete listener data, ask the same endpoint which process answered.
+    if (!rpc.url || !Number.isInteger(servicePort)) return false;
+    const info = read(process.argv[2], ["gateway", "call", "system.info", "--port", String(servicePort),
+      "--expect-url", rpc.url, "--json"]);
+    const {pid} = JSON.parse(info);
+    if (!validPid(pid)) return false;
+    observed.push({pid});
+  }
+  if (!observed.every(l => l.pid === job ||
+      (l.ppid ?? Number(read("/bin/ps", ["-o", "ppid=", "-p", String(l.pid)]))) === job)) return false;
+  return expected.listeners.length ? observed.every(l => !expected.listeners.includes(l.pid)) :
+    validPid(expected.pid) && job !== expected.pid;
 }
-if (!rpc?.ok || !matchesRelease) {
-  console.error("The Gateway has not started the installed OpenClaw release.");
+let matches = false;
+try {
+  matches = rpc?.ok && service?.targetRole !== "diagnostic-only" && (expected.buildId ? rpc.server?.buildId === expected.buildId : servingLegacyRelease());
+} catch {}
+if (!matches) {
+  console.error("Could not verify that the Gateway is running the installed OpenClaw release.");
   process.exitCode = 1;
-}' "$NPM_GATEWAY_RELEASE"
+}' "$NPM_GATEWAY_RELEASE" "$1"
 }
 
 verify_installation() {
