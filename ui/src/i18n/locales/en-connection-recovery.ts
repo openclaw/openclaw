@@ -12,6 +12,8 @@ const enConnectionRecovery = {
       unavailable: "Couldn’t verify access. Check your connection and try again.",
       gatewayAuthorizationUnavailable:
         "The Gateway could not verify separate HTTP authentication. Check that the proxy forwards X-OpenClaw-Gateway-Authorization.",
+      gatewayAuthorizationRejected:
+        "HTTP authentication failed for this request. Check your Gateway secret and make sure the proxy forwards X-OpenClaw-Gateway-Authorization on every Gateway route.",
     },
     switchGateway: {
       title: "Switch to a different Gateway?",

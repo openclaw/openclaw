@@ -260,9 +260,15 @@ credential in `X-OpenClaw-Gateway-Authorization: Bearer …`. Ordinary
 `Authorization: Bearer …` remains supported. Supplying two different Gateway
 Bearer credentials is rejected.
 
-Keep the separate header intact through the proxy. Caddy and nginx normally
-forward it; an explicit request-header allowlist must include it. This does not
-change the configured Gateway auth mode, operator scopes, origin checks, rate
+Forward the separate header unchanged on every Gateway-owned route and method,
+including upload routes and APIs outside the Control UI mount path. Caddy and
+nginx normally forward it. Include it in every applicable request-header
+allowlist before updating the Gateway or clients. A route that strips this
+header may reject a request that previously worked with ordinary Bearer
+authentication. The Control UI reports the failure without automatically
+replaying a write.
+
+This does not change the configured Gateway auth mode, operator scopes, origin checks, rate
 limits, or [trusted-proxy identity rules](/gateway/trusted-proxy-auth). Proxy
 login alone does not establish a Gateway user identity. Upload endpoints that
 require an upload ticket still require that ticket, rather than a Gateway token.

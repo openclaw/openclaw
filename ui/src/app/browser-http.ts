@@ -120,6 +120,10 @@ async function fetchWithGatewayHttpAuthorization(
     throw new DOMException("Gateway request is no longer current", "AbortError");
   }
   const response = await fetch(url, dedicated ? dedicatedAuthorization(init) : init);
+  if (dedicated && response.status === 401 && !acceptedDedicatedAuthorization(response)) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error(t("connection.browserSignIn.gatewayAuthorizationRejected"));
+  }
   if (!readOnly || !requiresBasicAuthorization(response)) {
     return response;
   }

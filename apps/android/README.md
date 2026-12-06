@@ -39,7 +39,7 @@ Newer Gateways advertise support for independent HTTP credentials. Android then
 retains the proxy login while authenticating image and source-preview requests
 to the Gateway. Older Gateways keep their existing behavior. If chat connects
 but images fail, update the Gateway and check that the proxy forwards
-`X-OpenClaw-Gateway-Authorization`.
+`X-OpenClaw-Gateway-Authorization` unchanged on every Gateway-owned route.
 
 Once connected or paired, the proxy username is locked. Password changes and
 **Remove** preserve Gateway pairing; changing usernames requires **Forget Gateway**
