@@ -393,7 +393,8 @@ final class RootSidebarModel {
     func isPreparingDrawerSessions(appModel: NodeAppModel) -> Bool {
         guard !appModel.isLocalChatFixtureEnabled else { return false }
         if let owner = self.liveDrawerOwner { return owner != appModel.sidebarOwner }
-        if appModel.chatTranscriptCacheGatewayID != nil,
+        // Only a cold launch with nothing on screen yet should wait on the disk read.
+        if self.sessions.isEmpty, appModel.chatTranscriptCacheGatewayID != nil,
            self.cachedDrawerAttempt?.identity != appModel.chatViewModelIdentityID
         { return false }
         switch appModel.connection.operator {

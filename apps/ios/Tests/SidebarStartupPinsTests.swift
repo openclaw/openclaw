@@ -592,9 +592,8 @@ final class SidebarStartupPinsTests: XCTestCase {
         let expected: Set = ["Atlas", "Almanac", "Drafts", "Inbox", "Notes", "Plans", "Recipes"]
         XCTAssertTrue(titles.isSuperset(of: expected), "\(titles)")
         // The loading state shows the same headings in the same places, so nothing above a row moves.
-        for (title, before) in [("Pinned", pinnedHeading), ("Sessions", sessionsHeading)] {
-            let after = try XCTUnwrap(Self.heading(title, in: readyLabels))
-            XCTAssertEqual(after.midY, before.midY, accuracy: 0.002, title)
+        for (title, box) in [("Pinned", pinnedHeading), ("Sessions", sessionsHeading)] {
+            XCTAssertEqual(try Self.band(around: box, in: ready), try Self.band(around: box, in: opening), title)
         }
         XCTAssertTrue(try Self.shortcuts(ready) == openingShortcuts, "Page controls must not move when sessions appear")
         app.apply(.dropped, to: .operator, route: nil)
@@ -634,6 +633,22 @@ final class SidebarStartupPinsTests: XCTestCase {
         let source = try XCTUnwrap(image.cgImage)
         let scale = image.scale
         let crop = CGRect(x: 8 * scale, y: 135 * scale, width: 220 * scale, height: 227 * scale)
+        let pixels = try XCTUnwrap(source.cropping(to: crop))
+        return try XCTUnwrap(UIImage(cgImage: pixels).pngData())
+    }
+
+    /// The full-width row of pixels around a heading OCR found. OCR's box shifts with the content
+    /// below the heading (skeleton bars or titles), which says nothing about whether it moved.
+    private static func band(around box: CGRect, in image: UIImage) throws -> Data {
+        let source = try XCTUnwrap(image.cgImage)
+        let height = CGFloat(source.height)
+        let inset = 4 * image.scale
+        // Vision boxes are normalized from the bottom left; image rows start at the top.
+        let crop = CGRect(
+            x: 0,
+            y: (1 - box.maxY) * height - inset,
+            width: CGFloat(source.width),
+            height: box.height * height + 2 * inset).integral
         let pixels = try XCTUnwrap(source.cropping(to: crop))
         return try XCTUnwrap(UIImage(cgImage: pixels).pngData())
     }
