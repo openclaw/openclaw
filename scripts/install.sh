@@ -3259,13 +3259,16 @@ gateway_service_refresh_plan() {
     if [[ "$INSTALL_RUNTIME" == "bun" ]]; then
         status_runtime="$BUN_PATH"
     fi
-    { bounded_probe_output "openclaw daemon status --json" "$claw" daemon status --json || true; } | "$status_runtime" -e '
+    { bounded_probe_output "openclaw daemon status --no-probe --json" "$claw" daemon status --no-probe --json || true; } | "$status_runtime" -e '
 try {
   const { service, gateway } = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const port = gateway?.portSource === "service args" ? " " + gateway.port : "";
   const state = service?.runtime?.state;
-  if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
+  const autoRestarting = state === "activating" && service.runtime.subState === "auto-restart";
+  if (process.platform === "linux" && service?.loaded === false && (state === "active" || autoRestarting)) console.log("verify");
+  else if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
   else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart" + port);
+  else if (autoRestarting) console.log("verify");
   else console.log(state === "inactive" ? "stage" + port : "unknown");
 } catch {
   console.log("unknown");
@@ -3331,7 +3334,7 @@ verify_installation() {
     if [[ "${VERIFY_INSTALL}" != "1" ]]; then
         return 0
     fi
-    local verify_gateway="${1:-true}"
+    local verify_gateway="${1:-true}" mode
 
     ui_stage "Verifying installation"
     local claw="${OPENCLAW_BIN:-}"
@@ -3348,7 +3351,7 @@ verify_installation() {
 
     if [[ "$verify_gateway" != "true" ]]; then
         ui_info "Setup not complete; skipping gateway service check"
-    elif gateway_service_should_restart "$claw"; then
+    elif read -r mode _ < <(gateway_service_refresh_plan "$claw") && [[ "$mode" == restart || "$mode" == verify ]]; then
         run_quiet_step "Checking gateway service" "$claw" gateway status --deep --require-rpc || {
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
@@ -3811,8 +3814,10 @@ install_with_bun() {
         run_quiet_step "Pinning existing Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}"
     elif [[ "$mode" == unknown ]]; then
         ui_warn "Could not check whether the Gateway was running; leaving it unchanged"
-    elif [[ "$NO_ONBOARD" != 1 ]] && ! has_openclaw_config; then
-        if is_promptable; then
+    elif [[ "$NO_ONBOARD" != 1 && ( "$mode" == unloaded || "$mode" == verify ) ]] && ! has_openclaw_config; then
+        if [[ "$mode" == verify ]]; then
+            ui_info "Run: $(openclaw_command_for_user "$OPENCLAW_BIN") onboard --skip-daemon"
+        elif is_promptable; then
             "$OPENCLAW_BIN" onboard --install-daemon --daemon-runtime bun <"$(controlling_tty_path)"
             # Onboarding has no runtime-path option; record the exact fork now.
             "$OPENCLAW_BIN" gateway install --runtime bun --runtime-path "$BUN_PATH" --force
@@ -3822,7 +3827,7 @@ install_with_bun() {
         fi
     fi
     ui_success "OpenClaw installed with Bun: ${output}"
-    [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation
+    [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation "$(has_openclaw_config && echo true || echo false)"
 }
 
 # Main installation flow

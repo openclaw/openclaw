@@ -4,12 +4,14 @@ import {
   MessageInjectionRequesterMismatchError,
   withQuestionInputAssertion,
 } from "../../auto-reply/reply/message-injection-authority.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ReplyToolAuthorityOverlay } from "../../sessions/session-controller.contracts.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
 import { log } from "../embedded-agent-runner/logger.js";
 import { reserveMcpFormQuestion } from "../mcp-form-resource-context.js";
+import { resolveRequesterPrincipalKey } from "../requester-origin.js";
 import { getGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
 import {
   createQuestionPromptLifetime,
@@ -208,6 +210,61 @@ export function registerPendingAgentQuestion(params: {
       }
     },
   };
+}
+
+/** Verified native-channel facts; absence of a stable sender is explicit. */
+export type ChannelQuestionCaller = Readonly<{
+  channelId: string;
+  accountId: string;
+  senderId: string | null;
+}>;
+
+/** Apply the creator's frozen strict-collaboration choice at native input admission. */
+export async function authorizePendingAgentQuestionChannelAnswer(params: {
+  cfg: OpenClawConfig;
+  questionId: string;
+  sessionKey?: string;
+  caller: ChannelQuestionCaller;
+}): Promise<boolean> {
+  const state = params.sessionKey ? pendingAgentQuestions.get(params.sessionKey.trim()) : undefined;
+  if (!state || state.kind !== "gateway" || state.questionId !== params.questionId) {
+    // Standalone/client questions have no run binding. The Gateway question
+    // manager still owns terminal state after an agent run releases its binding.
+    return true;
+  }
+  const authority = state.answerAuthority;
+  const principalKey = authority?.questionAnswerPrincipalKey;
+  if (principalKey === undefined) {
+    return true;
+  }
+  authority?.assertActive();
+  const senderId = params.caller.senderId?.trim();
+  if (!principalKey || !senderId) {
+    return false;
+  }
+  const sender = { ...params.caller, senderId };
+  const { prepareChannelSenderAdmission, decideChannelOwnerPrincipal } =
+    await import("../../gateway/operator-admission.js");
+  const admitted = await prepareChannelSenderAdmission(
+    { ...sender, authentication: "verified" },
+    () => params.cfg,
+  );
+  const operatorProfileId =
+    decideChannelOwnerPrincipal(params.cfg, sender)?.profileId ??
+    (admitted.operatorAuthority?.state === "linked"
+      ? admitted.operatorAuthority.operatorProfile.profileId
+      : undefined);
+  authority?.assertActive();
+  return (
+    pendingAgentQuestions.get(state.sessionKey) === state &&
+    principalKey ===
+      resolveRequesterPrincipalKey({
+        messageProvider: sender.channelId,
+        accountId: sender.accountId,
+        senderId,
+        operatorProfileId,
+      })
+  );
 }
 
 /** Core ingress claims require the question creator's policy, not an answering-turn owner. */

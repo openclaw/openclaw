@@ -820,6 +820,14 @@ export async function installPluginFromClawHub(
       ),
       integrity: archive.integrity,
     });
+    const sourceRecord = {
+      source: "clawhub" as const,
+      spec: params.spec,
+      clawhubUrl: clawhubRegistry,
+      clawhubPackage: canonicalPackageName,
+      clawhubChannel: detail.package!.channel,
+      integrity: archive.integrity,
+    };
     const installResult =
       retainedResult ??
       (await installPluginFromArchive<ClawHubInstallFailure>(
@@ -838,20 +846,12 @@ export async function installPluginFromClawHub(
           expectedPluginId,
           beforePersistentApply: params.beforePersistentApply,
           onPluginArtifactInspect: params.onPluginArtifactInspect,
-          onBeforePluginArtifactCommit: params.onBeforePluginArtifactCommit
-            ? (artifact) =>
-                params.onBeforePluginArtifactCommit!({
-                  ...artifact,
-                  sourceRecord: {
-                    source: "clawhub",
-                    spec: params.spec,
-                    clawhubUrl: clawhubRegistry,
-                    clawhubPackage: canonicalPackageName,
-                    clawhubChannel: detail.package!.channel,
-                    integrity: archive.integrity,
-                  },
-                })
-            : undefined,
+          onPluginArtifactAccept:
+            params.onPluginArtifactAccept &&
+            ((artifact) => params.onPluginArtifactAccept!({ ...artifact, sourceRecord })),
+          onBeforePluginArtifactCommit:
+            params.onBeforePluginArtifactCommit &&
+            ((artifact) => params.onBeforePluginArtifactCommit!({ ...artifact, sourceRecord })),
           installPolicyRequest,
         }),
       ));

@@ -6,6 +6,7 @@ import type {
   NodeWorkerSupervisorNodeProof,
   NodeWorkerSupervisorTransport,
 } from "../node-registry-private.js";
+import type { ArtifactTransferProgress } from "./artifact-transfer-service.js";
 import { createGatewayNodeWorkerBundleInstaller } from "./node-worker-bundle-installer.js";
 import { createNodeWorkerBundleTransferService } from "./node-worker-bundle-transfer-service.js";
 import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-support.js";
@@ -121,8 +122,15 @@ function observedInstaller() {
       }
       return {
         pending,
-        progress: capability.onProgress,
-        interrupt: capability.onInterrupted,
+        progress: (
+          bytes: number,
+          details: ArtifactTransferProgress = { representation: "archive", totalBytes: 4_000_000 },
+        ) => capability.onProgress?.(bytes, details),
+        interrupt: (
+          bytes: number,
+          interruptionReason: string,
+          details: ArtifactTransferProgress = { representation: "archive", totalBytes: 4_000_000 },
+        ) => capability.onInterrupted?.(bytes, interruptionReason, details),
         succeed: () => result.resolve({ ok: true, payload: receipt }),
         fail: (error: Error) => result.reject(error),
       };
@@ -206,6 +214,31 @@ describe("Gateway node worker bundle installer", () => {
     expect(h.changed).toHaveBeenLastCalledWith(node.nodeId, ["environment-1"]);
     expect(h.ensure.version()).toBe(7);
     h.expectLastInfo("installed in 31.0s");
+  });
+
+  it("reports delta transfer completion using payload bytes and ignores inventory progress", async () => {
+    const h = observedInstaller();
+    const call = await h.start();
+    const initial = h.ensure.readInstall(node.nodeId);
+    call.progress(900_000, { representation: "manifest", totalBytes: 900_000 });
+    expect(h.ensure.readInstall(node.nodeId)).toEqual(initial);
+    h.advance(1_000);
+    call.progress(500_000, { representation: "files", totalBytes: 1_000_000 });
+    expect(h.ensure.readInstall(node.nodeId)).toMatchObject({
+      totalBytes: 1_000_000,
+      transferredBytes: 500_000,
+      phase: "transferring",
+    });
+    h.advance(500);
+    call.progress(1_000_000, { representation: "files", totalBytes: 1_000_000 });
+    expect(h.ensure.readInstall(node.nodeId)).toMatchObject({
+      totalBytes: 1_000_000,
+      transferredBytes: 1_000_000,
+      phase: "installing",
+    });
+    h.expectLastInfo("transfer complete after 0.5s; node is installing");
+    call.succeed();
+    await call.pending;
   });
 
   it("refcounts each environment sharing an install until its callers settle", async () => {

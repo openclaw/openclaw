@@ -59,7 +59,6 @@ export async function runEmbeddedAttemptSettledPhase(
   const { nestedToolActivityState } = toolBase;
   const promptState: EmbeddedAttemptPromptState = {
     contextBudgetStatus: undefined,
-    preflightRecovery: undefined,
     yieldAborted: false,
   };
   const preparedStreamRuntime = input.preparedStreamRuntime;
@@ -244,7 +243,6 @@ export async function runEmbeddedAttemptSettledPhase(
       currentAttemptAssistant: settledStream.currentAttemptAssistant,
       currentAttemptCompletedAssistant: settledStream.currentAttemptCompletedAssistant,
       messagesSnapshot,
-      preflightRecovery: promptState.preflightRecovery,
       subscription,
       yieldDetected: input.lifecycle.readYieldState().yieldDetected,
       hasClientToolCalls: sessionRuntime.agentSession.clientToolCallSlots.some(

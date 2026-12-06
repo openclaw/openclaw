@@ -383,6 +383,7 @@ describe("processMessage inbound context", () => {
   it.each([
     ["a command reply", "/help", { commandReply: true }],
     ["a full queue", "@bot follow up", { queueCapRejected: true }],
+    ["a refused steer", "@bot follow up", { collaborativeSteeringRefused: true }],
   ] as const)(
     "keeps pending messages for the next agent turn after %s",
     async (_case, body, result) => {

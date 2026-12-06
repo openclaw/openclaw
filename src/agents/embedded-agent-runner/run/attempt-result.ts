@@ -159,7 +159,8 @@ export function completeEmbeddedAttemptResult(
   const state = {
     agentTerminal: input.state.agentTerminal,
     terminal: input.state.terminal,
-    preflightRecovery: prompt.preflightRecovery,
+    requestBoundaryCompacted: prompt.requestBoundaryCompacted,
+    engineCompactionRequested: prompt.engineCompactionRequested,
     sessionIdUsed: prompt.sessionIdUsed,
     sessionFileUsed: prompt.sessionFileUsed,
     diagnosticTrace: input.diagnostics.diagnosticTrace,
@@ -193,7 +194,6 @@ export function completeEmbeddedAttemptResult(
     currentAttemptAssistant: state.currentAttemptAssistant,
     currentAttemptCompletedAssistant: state.currentAttemptCompletedAssistant,
     messagesSnapshot: state.messagesSnapshot,
-    preflightRecovery: state.preflightRecovery,
     subscription,
     yieldDetected: state.yieldDetected,
     hasClientToolCalls: clientToolCallSlots.some((slot) => slot.completed && Boolean(slot.params)),

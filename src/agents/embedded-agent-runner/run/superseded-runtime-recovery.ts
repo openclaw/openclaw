@@ -30,7 +30,6 @@ export function canRecoverSupersededPreparedRuntimeAttempt(input: {
   terminalInterrupted: boolean;
   signalOwnedInterruption: boolean;
   attemptAssistant: AssistantHistoryMessage | undefined;
-  preflightRecovery?: EmbeddedRunAttemptResult["preflightRecovery"];
   currentAttemptReplaySafe: boolean;
   allToolsProvenSettled: boolean;
   toolsAllowContinuation: boolean;
@@ -51,8 +50,6 @@ export function canRecoverSupersededPreparedRuntimeAttempt(input: {
     timedOutDuringCompaction,
     timedOutDuringToolExecution,
   } = projectAgentRunAttemptTerminal(input.terminal);
-  const boundaryMaintenance =
-    promptErrorSource === "precheck" && input.preflightRecovery?.pressure === "maintenance";
   const supersededPreparedRuntime = promptError
     ? isPreparedModelRuntimePublicationSupersededError(promptError)
     : isPreparedModelRuntimePublicationSupersededAssistantError(input.attemptAssistant);
@@ -60,7 +57,6 @@ export function canRecoverSupersededPreparedRuntimeAttempt(input: {
   return (
     supersededPreparedRuntime &&
     input.supersededRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES &&
-    !boundaryMaintenance &&
     !externalAbort &&
     !input.signalOwnedInterruption &&
     !input.terminalInterrupted &&
@@ -91,7 +87,6 @@ export function shouldDeferHooksForSupersededPreparedRuntime(input: {
   currentAttemptAssistant: EmbeddedRunAttemptResult["currentAttemptAssistant"];
   currentAttemptCompletedAssistant: EmbeddedRunAttemptResult["currentAttemptCompletedAssistant"];
   messagesSnapshot: EmbeddedRunAttemptResult["messagesSnapshot"];
-  preflightRecovery?: EmbeddedRunAttemptResult["preflightRecovery"];
   subscription: Parameters<typeof readSubscriptionCompletionEvidence>[0] & {
     getItemLifecycle(): EmbeddedRunAttemptResult["itemLifecycle"];
     didSendDeterministicApprovalPrompt(): boolean;
@@ -119,26 +114,20 @@ export function shouldDeferHooksForSupersededPreparedRuntime(input: {
   const evidence = readSubscriptionCompletionEvidence(input.subscription);
   const currentReplay = buildAttemptReplayMetadata(evidence);
   const itemLifecycle = input.subscription.getItemLifecycle();
-  const { promptErrorSource } = projectAgentRunAttemptTerminal(input.terminal);
-  const midTurnPrecheck =
-    promptErrorSource === "precheck" && input.preflightRecovery?.source === "mid-turn";
-  const settledEvidence = resolveSettledToolBatchEvidence(
-    {
-      terminal: input.terminal,
-      assistantTexts: [],
-      messagesSnapshot: input.messagesSnapshot,
-      toolMetas: evidence.toolMetas,
-      itemLifecycle,
-      didSendViaMessagingTool: evidence.didSendViaMessagingTool,
-      messagingToolSentTexts: evidence.messagingToolSentTexts,
-      messagingToolSentMediaUrls: evidence.messagingToolSentMediaUrls,
-      messagingToolSentTargets: evidence.messagingToolSentTargets,
-      didDeliverSourceReplyViaMessageTool: false,
-      didSendDeterministicApprovalPrompt: input.subscription.didSendDeterministicApprovalPrompt(),
-      replayMetadata: currentReplay,
-    },
-    { midTurn: midTurnPrecheck },
-  );
+  const settledEvidence = resolveSettledToolBatchEvidence({
+    terminal: input.terminal,
+    assistantTexts: [],
+    messagesSnapshot: input.messagesSnapshot,
+    toolMetas: evidence.toolMetas,
+    itemLifecycle,
+    didSendViaMessagingTool: evidence.didSendViaMessagingTool,
+    messagingToolSentTexts: evidence.messagingToolSentTexts,
+    messagingToolSentMediaUrls: evidence.messagingToolSentMediaUrls,
+    messagingToolSentTargets: evidence.messagingToolSentTargets,
+    didDeliverSourceReplyViaMessageTool: false,
+    didSendDeterministicApprovalPrompt: input.subscription.didSendDeterministicApprovalPrompt(),
+    replayMetadata: currentReplay,
+  });
   const toolsAllowContinuation =
     !settledEvidence.intentionalTermination &&
     !hasAsyncActivity(evidence.toolMetas) &&
@@ -149,7 +138,6 @@ export function shouldDeferHooksForSupersededPreparedRuntime(input: {
     terminalInterrupted: isEmbeddedRunTerminalInterrupted(terminalState.outcome),
     signalOwnedInterruption: terminalState.signalOwnedInterruption,
     attemptAssistant,
-    preflightRecovery: input.preflightRecovery,
     currentAttemptReplaySafe: currentReplay.replaySafe && !currentReplay.hadPotentialSideEffects,
     allToolsProvenSettled: settledEvidence.allToolsProvenSettled,
     toolsAllowContinuation,

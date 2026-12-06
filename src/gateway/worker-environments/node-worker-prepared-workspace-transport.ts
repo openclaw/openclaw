@@ -1,5 +1,6 @@
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { NODE_WORKER_WORKSPACE_PREPARE_COMMAND } from "../../infra/node-commands.js";
+import { pathEntryExists } from "../../infra/path-existence.js";
 import {
   parseNodeWorkerPreparedWorkspaceResult,
   type NodeWorkerPreparedWorkspaceInput,
@@ -8,7 +9,11 @@ import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js"
 import type { NodeWorkspaceTransferService } from "./node-workspace-transfer-service.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
-import { prepareRepositoryCheckpoint } from "./prepared-repository-checkpoint.js";
+import {
+  prepareRepositoryCheckpoint,
+  preparedRepositoryArtifactPath,
+  readPreparedRepositoryCheckpoint,
+} from "./prepared-repository-checkpoint.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { WorkerProviderLifecycleInputOptions } from "./provider-lifecycle.types.js";
 import type { WorkerEnvironmentStore } from "./store.js";
@@ -49,7 +54,7 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
     if (!node || !transport.isCurrent(node)) {
       throw new Error("Prepared workspace node protocol is unavailable");
     }
-    // Registration and first binding verify completed contents; exact bind replay preserves edits.
+    // Registration may capture initial artifacts; first binding verifies contents and replay preserves edits.
     const timeoutMs = input.action === "register" ? 10 * 60_000 + 5_000 : 30_000;
     const result = await transport.invoke({
       node,
@@ -90,7 +95,14 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
     return registered;
   };
   return {
-    registerPreparedWorkspace: async ({ record, deviceId, workspace, assertCurrent, signal }) => {
+    registerPreparedWorkspace: async ({
+      record,
+      checkpointSnapshot: snapshot,
+      deviceId,
+      workspace,
+      assertCurrent,
+      signal,
+    }) => {
       const enrollment = options.store.get(record.environmentId);
       const assertRegistrationCurrent = () => {
         signal?.throwIfAborted();
@@ -101,6 +113,7 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
         if (
           !(
             current?.state === "provisioning" ||
+            (current?.state === "idle" && current.preparation?.consumedAtMs === null) ||
             (current?.state === "ready" && current.preparation?.consumedAtMs != null)
           ) ||
           current.ownerEpoch !== record.ownerEpoch ||
@@ -134,15 +147,36 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
         });
       const project = readWorkerProjectSnapshot(record.profileSnapshot.project);
       if (
-        !record.preparation ||
         !project ||
         !("source" in project) ||
-        record.preparation.consumedAtMs != null
+        (!snapshot && (!record.preparation || record.preparation.consumedAtMs != null))
       ) {
         await register();
         return;
       }
+      if (snapshot) {
+        const root = preparedRepositoryArtifactPath(
+          record.environmentId,
+          { baseCommit: project.baseCommit, ...workspace },
+          snapshot,
+        );
+        if (await pathEntryExists(root)) {
+          // Admit immutable Gateway artifacts alongside the serving node's
+          // mutable-tree witness, before this reserve reports READY.
+          await Promise.all([
+            register(),
+            readPreparedRepositoryCheckpoint({
+              environmentId: record.environmentId,
+              baseCommit: project.baseCommit,
+              ...workspace,
+              snapshot,
+            }),
+          ]);
+          return;
+        }
+      }
       await prepareRepositoryCheckpoint({
+        snapshot,
         environmentId: record.environmentId,
         ownerEpoch: record.ownerEpoch,
         provisionOperationId: record.provisionOperationId,
