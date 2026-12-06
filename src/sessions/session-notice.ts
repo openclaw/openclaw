@@ -7,6 +7,7 @@ import { buildOutboundSessionContext } from "../infra/outbound/session-context.j
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../infra/system-events.js";
 import type { MessagePresentation } from "../interactive/payload.js";
+import { isPluginInlineViewVersion } from "../shared/plugin-inline-view.js";
 import type { PluginNotice } from "../shared/plugin-notice.js";
 import { PLUGIN_NOTICE_KIND } from "../shared/transcript-only-openclaw-assistant.js";
 import { isDeliverableMessageChannel, normalizeMessageChannel } from "../utils/message-channel.js";
@@ -34,6 +35,8 @@ export type SessionNotice = {
   /** Plain text every client and channel shows. */
   text: string;
   data: Record<string, unknown>;
+  /** Native notice renderer version. Keep data safe for all transcript readers. */
+  viewVersion?: number;
   /** Buttons or other blocks for channels that render them; plain-text channels get the text. */
   presentation?: MessagePresentation;
 };
@@ -117,6 +120,9 @@ export async function postSessionNotice(
   },
 ): Promise<PostSessionNoticeResult> {
   const { config, generation, notice, idempotencyKey } = params;
+  if (notice.viewVersion !== undefined && !isPluginInlineViewVersion(notice.viewVersion)) {
+    throw new Error("Plugin notice viewVersion must be an integer from 1 to 65535.");
+  }
   // Keep the first authority failure so it is thrown, never reported as a delivery failure.
   let revoked: { error: unknown } | undefined;
   const assertCurrent = () => {
@@ -223,6 +229,7 @@ export async function postSessionNotice(
     pluginId: params.pluginId,
     type: notice.type,
     data: notice.data,
+    ...(notice.viewVersion === undefined ? {} : { viewVersion: notice.viewVersion }),
   };
   assertCurrent();
   try {

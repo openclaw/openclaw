@@ -580,7 +580,6 @@ export class ComposedGatewayHarness {
 
   private createService(): workerEnv.WorkerEnvironmentService {
     const committer = createWorkerTranscriptCommitter({
-      getConfig: () => this.cfg,
       store: createWorkerTranscriptCommitStore({ database: this.database }),
     });
     return workerEnv.createWorkerEnvironmentService({

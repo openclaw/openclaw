@@ -54,6 +54,9 @@ const openDraft = async (page: Page, description = false) => {
   await page.goto(`${suite.server.baseUrl}new?agent=main`);
   await waitForControlUiRoute(page, { routeId: "new-session", pathname: "/new" });
   await page.locator(".new-session-page__message").waitFor();
+  if (description) {
+    await page.getByText("Tracks project decisions.", { exact: true }).waitFor();
+  }
 };
 
 suite.define(() => {

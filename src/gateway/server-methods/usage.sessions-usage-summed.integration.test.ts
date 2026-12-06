@@ -276,14 +276,14 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
         { name: "read", count: 4 },
       ]);
       const { projection: _projection, ...costRequest } = request;
-      // Rows released builds wrote at version 13 (here with an older count of Code Mode
+      // Rows development builds wrote at version 14 (here with an older count of Code Mode
       // wrappers) are summed as stored by every reader, never hidden until a rescan.
       for (const agentId of ["main", "opus"]) {
         openOpenClawAgentDatabase({ agentId }).db.exec(`
           UPDATE session_usage_sources
-            SET rollup_facts = replace(rollup_facts, '"version":${USAGE_COST_ROLLUP_VERSION},', '"version":13,');
+            SET rollup_facts = replace(rollup_facts, '"version":${USAGE_COST_ROLLUP_VERSION},', '"version":14,');
           UPDATE cache_entries
-            SET value_json = replace(value_json, '{"version":${USAGE_COST_ROLLUP_VERSION},', '{"version":13,')
+            SET value_json = replace(value_json, '{"version":${USAGE_COST_ROLLUP_VERSION},', '{"version":14,')
             WHERE scope = 'session-cost-usage-rollup-v3';
           INSERT INTO session_usage_tools SELECT source_id, quarter_time, 'wait', calls
             FROM session_usage_tools WHERE tool = 'read';`);
@@ -312,7 +312,7 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
       for (const agentId of ["main", "opus"]) {
         openOpenClawAgentDatabase({ agentId }).db.exec(`
           UPDATE session_usage_sources
-            SET rollup_facts = replace(rollup_facts, '"version":13,', '"version":12,');`);
+            SET rollup_facts = replace(rollup_facts, '"version":14,', '"version":12,');`);
       }
       const uncached = vi
         .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")

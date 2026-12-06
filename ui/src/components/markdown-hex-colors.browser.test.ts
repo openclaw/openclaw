@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { handleMarkdownTableInteraction, releaseMarkdownTables } from "./markdown-tables.ts";
 import { htmlFragment, toStreamingMarkdownParts } from "./markdown.test-support.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
+import "../styles/chat/text.css";
 
 function swatches(fragment: HTMLElement) {
   return [...fragment.querySelectorAll<HTMLImageElement>(".markdown-hex-color__swatch")];
@@ -22,7 +24,7 @@ describe("Markdown hex colors", () => {
       const svg = decodeURIComponent(image.getAttribute("src")!.split(",")[1]!);
       expect(svg).toContain(`fill="${image.parentElement?.textContent}"`);
     }
-    expect(fragment.querySelector("[style], button, a")).toBeNull();
+    expect(fragment.querySelector("[style], [tabindex], button, a")).toBeNull();
   });
 
   it("leaves invalid tokens, literal code, links, images, and HTML untouched", () => {
@@ -54,18 +56,45 @@ describe("Markdown hex colors", () => {
     ).toHaveLength(0);
   });
 
-  it("keeps unresolved item references plain while preserving numeric colors", () => {
-    const source = "PR #126; issue **#1234**; pull request #123456; fixes #12345678; hex #126126.";
-    for (const fragment of [
-      htmlFragment(toSanitizedMarkdownHtml(source)),
-      htmlFragment(toStreamingMarkdownParts(source).join("")),
+  it.each(["", "#aabbcc"])("decides visible swatches across paragraphs with %s", (accent) => {
+    const source = `PR #126; issue **#1234**; pull request #123456; fixes #12345678; hex #126126.\n\nAccent: ${accent}`;
+    for (const html of [
+      toSanitizedMarkdownHtml(source),
+      toStreamingMarkdownParts(source).join(""),
     ]) {
-      expect(fragment.querySelector("a")).toBeNull();
-      expect(swatches(fragment).map((image) => image.parentElement?.textContent)).toEqual([
-        "#126126",
-      ]);
-      expect(fragment.textContent?.trim()).toBe(source.replaceAll("**", ""));
+      const message = htmlFragment(html);
+      message.className = "chat-text";
+      document.body.append(message);
+      onTestFinished(() => message.remove());
+      expect(message.querySelector("a")).toBeNull();
+      const visible = swatches(message).filter((image) => image.checkVisibility());
+      expect(visible.map((image) => image.parentElement?.textContent)).toEqual(
+        accent ? ["#126126", accent] : [],
+      );
+      expect(message.textContent?.trim()).toBe(
+        source.replaceAll("**", "").replace("\n\n", "\n").trim(),
+      );
     }
+  });
+
+  it("keeps a live table's swatches when expanded without the rest of the palette", async () => {
+    const source = "Accent #aabbcc.\n\n| Shade |\n| --- |\n| #178969 |\n\n";
+    const html = toStreamingMarkdownParts(source, { tableInteractions: "enabled" }).join("");
+    const owner = htmlFragment('<div class="chat-text">' + html + "</div>");
+    document.body.append(owner);
+    onTestFinished(() => {
+      releaseMarkdownTables(owner);
+      owner.remove();
+    });
+    owner.addEventListener("click", handleMarkdownTableInteraction);
+    owner.querySelector<HTMLButtonElement>(".markdown-table__expand")!.click();
+    await expect
+      .poll(() =>
+        owner
+          .querySelector(".markdown-table-dialog .markdown-hex-color__swatch")
+          ?.checkVisibility(),
+      )
+      .toBe(true);
   });
 
   it("replaces partial streaming colors without retaining invalid prefixes", () => {

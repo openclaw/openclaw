@@ -489,7 +489,7 @@ const enPluginManagement = {
     disabled: "Disabled",
     enabling: "Enabling",
     disabling: "Disabling",
-    needsAttention: "Needs attention",
+    needsAttention: en.pluginsPage.needsAttention,
     needsSetup: "Needs setup",
     included: "Included",
     global: "Global",

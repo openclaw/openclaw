@@ -13,6 +13,7 @@ type SubagentAnnounceDeliveryFailureReason =
   | "completion_handoff_pending"
   | "completion_handoff_unavailable"
   | "delivery_suppressed"
+  | "gateway_restarting"
   | "requester_abandoned"
   | "requester_turn_pending"
   | "source_owner_changed";
@@ -62,6 +63,7 @@ export type SubagentAnnounceDirectParams = {
   directOrigin?: DeliveryContext;
   requesterSessionOrigin?: DeliveryContext;
   sourceSessionKey?: string;
+  oneShotSourceRevision?: string;
   sourceTool?: string;
   settleWakeSourceSessionKeys?: readonly string[];
   isSourceSessionEffectsAllowed?: () => boolean;
