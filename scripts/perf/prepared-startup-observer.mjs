@@ -3,7 +3,7 @@ import { channel } from "node:diagnostics_channel";
 // Task-local timing receipts from the real computation workers and Node children.
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { DatabaseSync } from "node:sqlite";
+import sqlite, { DatabaseSync as NativeDatabaseSync } from "node:sqlite";
 import { threadId } from "node:worker_threads";
 
 const output = process.env.OPENCLAW_PREPARED_STARTUP_TRACE;
@@ -57,18 +57,16 @@ function sql(database, text, run) {
     }
   }
 }
-// oxlint-disable-next-line typescript/unbound-method -- Reflect.apply restores each database receiver below.
-const prepare = DatabaseSync.prototype.prepare;
-DatabaseSync.prototype.prepare = function (text, ...args) {
-  const statement = Reflect.apply(prepare, this, [text, ...args]);
-  const run = statement.run.bind(statement);
-  statement.run = (...values) => sql(this, text, () => run(...values));
-  return statement;
-};
-// oxlint-disable-next-line typescript/unbound-method -- Reflect.apply restores each database receiver below.
-const exec = DatabaseSync.prototype.exec;
-DatabaseSync.prototype.exec = function (text) {
-  return sql(this, text, () => Reflect.apply(exec, this, [text]));
+sqlite.DatabaseSync = class DatabaseSync extends NativeDatabaseSync {
+  prepare(text, ...args) {
+    const statement = super.prepare(text, ...args);
+    const run = statement.run.bind(statement);
+    statement.run = (...values) => sql(this, text, () => run(...values));
+    return statement;
+  }
+  exec(text) {
+    return sql(this, text, () => super.exec(text));
+  }
 };
 const spawnSync = childProcess.spawnSync;
 childProcess.spawnSync = new Proxy(spawnSync, {
