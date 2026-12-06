@@ -86,6 +86,18 @@ export function runServiceChildGroupAnchor(): void {
   };
 
   const finish = (code: number) => finishAnchorTransport(control, code);
+  // A group signal misses descendants that left the group (setsid, GNU timeout).
+  // Signal them too while the tree still links them to the command; a double
+  // fork that reparented away is not found.
+  const signalEscapedDescendants = (signal: "SIGTERM" | "SIGKILL") => {
+    for (const { pid } of describeReleasedProcesses(command?.pid) ?? []) {
+      try {
+        process.kill(pid, signal);
+      } catch {
+        // Already gone.
+      }
+    }
+  };
 
   const closeAuthority = async (
     reason: Extract<ServiceChildAnchorMessage, { type: "closing" }>["reason"],
@@ -300,6 +312,7 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     if (!forceCleanup) {
+      signalEscapedDescendants("SIGTERM");
       // The anchor catches its own signal while every command-group member receives it.
       process.kill(0, "SIGTERM");
       await Promise.race([lineageDone.promise, termGraceDone, forceCleanupRequested.promise]);
@@ -346,6 +359,7 @@ export function runServiceChildGroupAnchor(): void {
     }
     // Forced retirement needs the same bounded receipt join, even after TERM
     // grace expires. Only the outside-group host can certify extinction after KILL.
+    signalEscapedDescendants("SIGKILL");
     await closeAuthority(reason, true);
   };
 
