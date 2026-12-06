@@ -429,6 +429,7 @@ async function runPreparedCliAgentOwned(
         ? {
             promptImages,
             forkImages,
+            freshForkImageContext: options?.freshForkImageContext,
             ...(turnSideEffectsDisabled ? {} : nativeReplies.callbacks),
             ...(diagnosticLifecycle
               ? {

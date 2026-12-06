@@ -1656,6 +1656,7 @@ async function prepareCliRunContextWithinReadFence(
       claudeSkillsPlugin,
       ...(cliHistoryAdmission ? { cliHistoryAdmission } : {}),
       resumeContext: sessionPromptContext?.resumeContext,
+      freshForkImageContext: sessionPromptContext?.freshForkImageContext,
       forkReplay: sessionPromptContext?.forkReplay,
       forkImages: sessionPromptContext?.forkImages,
       forkImageSources: sessionPromptContext?.forkImageSources,

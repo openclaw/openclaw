@@ -7,6 +7,7 @@ import { cliBackendLog } from "./log.js";
 import type { CliReusableSession, PreparedCliRunContext } from "./types.js";
 
 export type CliRecoveryOptions = {
+  freshForkImageContext?: string;
   timeoutMs?: number;
   forkCliSessionOnResume?: boolean;
   resumeAt?: string;
@@ -188,6 +189,11 @@ export async function runCliRecovery<TAttempt>(params: {
           await params.executeAttempt(forkResume ? retryableSessionId : undefined, {
             timeoutMs: retryTimeoutMs,
             forkCliSessionOnResume: forkResume,
+            ...(!forkResume &&
+            runParams.forkCliSessionOnResume &&
+            recoveryError.code === "cli_resume_at_unsupported"
+              ? { freshForkImageContext: context.freshForkImageContext }
+              : {}),
             ...(forkResume ? { resumeAt: resumeCheckpointId, onForkSuccessorPersisted } : {}),
           }),
         );
