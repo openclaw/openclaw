@@ -109,7 +109,7 @@ function discovered(installStatus: UpdateCheckResult) {
 }
 function installAt(
   installKind: UpdateCheckResult["installKind"],
-  root: string | null = "/openclaw",
+  root: string | null,
   extra: Partial<UpdateCheckResult> = {},
 ) {
   return discovered({ root, installKind, packageManager: "unknown", ...extra });
