@@ -231,6 +231,7 @@ export class WorkerTaskPoolCore<Input, Output> {
       input,
       options: { ...options },
       abort: () => {
+        const error = toErrorObject(task.options.signal?.reason, "worker task aborted");
         if (
           task.owner &&
           task.slot?.worker &&
@@ -238,9 +239,15 @@ export class WorkerTaskPoolCore<Input, Output> {
           !task.options.onRequestSync &&
           !task.options.onNotification
         ) {
-          this.host.sharedReader?.(task.slot.worker)?.service();
+          const reader = this.host.sharedReader?.(task.slot.worker);
+          reader?.service();
+          if (reader && task.preparation) {
+            // Preparation clears before dispatch. Finishing now prevents its late input from posting.
+            this.finish(task, error);
+            return;
+          }
         }
-        this.cancel(task, toErrorObject(task.options.signal?.reason, "worker task aborted"));
+        this.cancel(task, error);
       },
       done: false,
       admitted: false,

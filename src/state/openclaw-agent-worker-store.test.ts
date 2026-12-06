@@ -2,7 +2,7 @@ import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { Worker } from "node:worker_threads";
+import { MessagePort, Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
@@ -626,7 +626,7 @@ it.each(["standalone", "pinned reader", "external reader"] as const)(
   },
 );
 
-it("keeps the agent writer when an aborted shared-state read already posted its reply", async () => {
+it.each(["preparing", "replied"])("keeps the agent writer on read abort: %s", async (phase) => {
   const profile = getResourceProfile();
   initializeGatewayResourceProfile({ profile: "lean" });
   const readUrl = resolveRuntimeProcessEntrypointUrl("stateRead");
@@ -654,13 +654,25 @@ it("keeps the agent writer when an aborted shared-state read already posted its 
     ).toBe(false);
     const controller = new AbortController();
     const progress = new Int32Array(new SharedArrayBuffer(4));
-    const task = pool.runTask(request, { signal: controller.signal, progressSignal: progress });
-    // A noninteractive read only signals after posting its terminal reply. Keep port delivery queued.
-    expect(Atomics.wait(progress, 0, 0, 5_000)).not.toBe("timed-out");
+    using posts = vi.spyOn(MessagePort.prototype, "postMessage");
+    const prepare = vi.fn(() => Promise.resolve(request));
+    const task = pool.runTask(phase === "preparing" ? prepare : request, {
+      signal: controller.signal,
+      progressSignal: progress,
+    });
+    if (phase === "preparing") {
+      // The slot is assigned, but the input factory's promise cannot deliver until we yield.
+      expect(prepare).toHaveBeenCalledOnce();
+    } else {
+      // A noninteractive read only signals after posting its terminal reply. Keep port delivery queued.
+      expect(Atomics.wait(progress, 0, 0, 5_000)).not.toBe("timed-out");
+    }
     const reason = new Error("reader stopped");
     controller.abort(reason);
     await expect(task.result).rejects.toBe(reason);
     await task.close({ retire: true });
+    const sent = posts.mock.calls.some(([msg]) => isRecord(msg) && msg.input === request);
+    expect(sent).toBe(phase === "replied");
     expect(await writer.execute(append("after abort"), allow)).toBe(thread);
     await writer.close();
     await closeOpenClawAgentDatabasesAsync(root);
