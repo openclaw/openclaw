@@ -22,7 +22,7 @@ async function expectComposerControlsToFit(
               const model = input.querySelector('[data-chat-model-select="true"]');
               const effort = input.querySelector('[data-chat-thinking-select="true"]');
               const actions = input.querySelector(".agent-chat__composer-actions");
-              if (!model || !actions || (expected.unified ? effort !== null : effort === null)) {
+              if (!model || !actions) {
                 return null;
               }
               const composerBox = input.getBoundingClientRect();
@@ -33,6 +33,7 @@ async function expectComposerControlsToFit(
                 ? [modelBox, effortBox, actionsBox]
                 : [modelBox, actionsBox];
               return {
+                standaloneEffort: effort !== null,
                 visible: [model, actions, ...(effort ? [effort] : [])].every((control) =>
                   control.checkVisibility({ visibilityProperty: true }),
                 ),
@@ -53,12 +54,13 @@ async function expectComposerControlsToFit(
                 rectangles: [composerBox, ...controls].map((box) => box.toJSON()),
               };
             }),
-          { unified, minimumPickerWidth },
+          { minimumPickerWidth },
         ),
       { message },
     )
     .toMatchObject(
       Array.from({ length: count }, () => ({
+        standaloneEffort: !unified,
         visible: true,
         targetSizes: true,
         inside: true,
@@ -668,12 +670,16 @@ suite.define(() => {
         const model = composer.locator('[data-chat-model-select="true"]');
         const effort = composer.locator('[data-chat-thinking-select="true"]');
         await expect.poll(() => model.getAttribute("aria-label")).toContain(longName);
-        for (const width of [320, 375, 393, 430, 560, 768, 1280]) {
+        const mobileWidths = [320, 375, 393, 430, 560, 768];
+        const desktopWidth = 1280;
+        for (const { width, unified } of [
+          ...mobileWidths.map((mobileWidth) => ({ width: mobileWidth, unified: true })),
+          { width: desktopWidth, unified: false },
+        ]) {
           await page.setViewportSize({ width, height: 900 });
           await composer.locator("textarea").click();
-          const phone = !(await effort.isVisible());
           await expectComposerControlsToFit(composer, {
-            unified: phone,
+            unified,
             message: `nonoverlapping ${route} controls at ${width}px`,
           });
           const label = await model
@@ -698,7 +704,7 @@ suite.define(() => {
           expect(
             await menu.locator("[data-chat-thinking-slider], [data-chat-speed-option]").count(),
           ).toBe(0);
-          if (phone) {
+          if (unified) {
             const preferences = menu.locator('[data-tab-value="preferences"]');
             await preferences.click();
             await expect.poll(() => menu.getByRole("slider").isVisible()).toBe(true);
