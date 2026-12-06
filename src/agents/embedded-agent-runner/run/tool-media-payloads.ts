@@ -34,7 +34,9 @@ type ToolMediaMergeParams = ToolMediaBatch & {
 function selectToolMedia(params: ToolMediaMergeParams) {
   let mediaUrls = normalizeUniqueTrimmedStringList(params.toolMediaUrls);
   const payloads = params.payloads?.length ? [...params.payloads] : [];
-  const payloadIndex = payloads.findIndex((payload) => !payload.isReasoning && !payload.isError);
+  const payloadIndex = payloads.findIndex(
+    (payload) => !payload.isReasoning && !payload.isCommentary && !payload.isError,
+  );
   const visiblePayload = payloads[payloadIndex];
   const isSourceReplyTranscriptMirror =
     params.sourceReplyDeliveryMode === "message_tool_only" &&

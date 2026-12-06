@@ -80,6 +80,7 @@ describe("mergeAttemptToolMediaPayloads", () => {
   it.each([
     { kind: "tool-error", flags: { isError: true } },
     { kind: "reasoning", flags: { isReasoning: true } },
+    { kind: "commentary", flags: { isCommentary: true } },
   ])("keeps all generated media separate from a $kind payload", ({ flags }) => {
     const payload = { text: "Referenced ![image](/tmp/generated.png)", ...flags };
     const urls = ["/tmp/generated.png", "/tmp/alternate.png"];
