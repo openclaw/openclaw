@@ -139,6 +139,14 @@ it("admits the actual plugin RPC through ambient run authority", async () => {
     "authenticated operator or admitted agent run",
   );
   await runAsCaller(async () => {
+    const oversized = createRpc({ minMemoryMiB: 2_147_483_648 });
+    await oversized.invoke();
+    expectReply(
+      oversized.respond,
+      { message: "Resource minimums must not exceed 2147483647" },
+      false,
+    );
+    expect(provision).not.toHaveBeenCalled();
     const caller = await resolveSessionEnvironmentCaller(options);
     await expect(
       resolveSessionEnvironmentCaller(options, { sessionKey: "agent:main:other" }),

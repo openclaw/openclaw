@@ -24,6 +24,8 @@ import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./typ
 import { dispatchUiCommandToRequester } from "./ui-command.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
 
+const MAX_CRABBOX_RESOURCE_MINIMUM = 2_147_483_647;
+
 /** Binds machine effects to the authenticated conversation and its current incarnation. */
 export async function resolveSessionEnvironmentCaller(
   options: GatewayRequestHandlerOptions,
@@ -159,6 +161,14 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
     validateEnvironmentsSessionCreateParams,
     async (options) => {
       const { params, respond, context } = options;
+      if (Math.max(params.minMemoryMiB ?? 0, params.minVCPUs ?? 0) > MAX_CRABBOX_RESOURCE_MINIMUM) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, "Resource minimums must not exceed 2147483647"),
+        );
+        return;
+      }
       const caller = await resolveSessionEnvironmentCaller(options, params);
       try {
         const { presentation, ...request } = params;
