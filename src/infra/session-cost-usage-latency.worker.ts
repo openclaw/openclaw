@@ -65,6 +65,10 @@ function timedTurns(
     })
     .whereRef("event.session_id", "=", "w.session_id")
     .where("event.message_role", "=", "assistant")
+    // Cold archival keeps the row but drops its body; such turns are outside p95.
+    .where((eb) =>
+      eb.or([eb("event.event_json", "is not", null), eb("event.event_zstd", "is not", null)]),
+    )
     .where(
       /* kysely-allow-raw: the overview's internal-session predicate. */ sql<boolean>`NOT ${internalKey()}`,
     );

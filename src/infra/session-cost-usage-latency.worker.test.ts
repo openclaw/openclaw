@@ -52,6 +52,23 @@ it("samples the range p95 from the most recently active sessions; rows stay exac
       END - 1,
       "assistant",
     );
+    // Cold archival keeps the row and its role but drops the body: outside p95, never read.
+    session("cold", END);
+    db.prepare(
+      "INSERT INTO transcript_events (session_id, seq, created_at, message_role, event_utf8_bytes, navigation_json) VALUES ('cold', 0, ?, 'assistant', 64, ?)",
+    ).run(
+      END - 1,
+      JSON.stringify({
+        version: 1,
+        report: { kind: "ignored" },
+        navigation: {},
+        reset: {},
+        model: {},
+        modelBytes: 0,
+        modelWithoutCheckpointBytes: 0,
+        withoutCustomDataBytes: 0,
+      }),
+    );
     db.exec("COMMIT");
 
     const result = readUsageLatencyInDatabase(db, {
@@ -73,15 +90,15 @@ it("samples the range p95 from the most recently active sessions; rows stay exac
         rows: [],
       }),
     ).toEqual({ kind: "latency", range: 25_699, rows: [] });
-    // Sessions without transcript events (deleted or cold-stored) are outside p95.
+    // Sessions without transcript events (deleted) or bodies (cold-stored) are outside p95.
     expect(
       readUsageLatencyInDatabase(db, {
         kind: "latency",
         startMs: START,
         endMs: END,
-        population: ["gone"],
-        rows: [["gone"]],
+        population: ["gone", "cold"],
+        rows: [["gone"], ["cold"]],
       }),
-    ).toEqual({ kind: "latency", rows: [undefined] });
+    ).toEqual({ kind: "latency", rows: [undefined, undefined] });
   });
 });
