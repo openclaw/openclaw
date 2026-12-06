@@ -156,6 +156,7 @@ it("starts a new App thread after the session resets under the same key", async 
   await first!.runtime.joinCleanup?.();
   // A reset keeps the sessionKey and starts a new session generation.
   app.params.sessionId = "session-after-reset";
+  await seedRunSessionOwnerForTest(app.params.sessionId, app.params.sessionKey!);
   registerCodexTestSessionIdentity(
     app.params.sessionFile,
     app.params.sessionId,
