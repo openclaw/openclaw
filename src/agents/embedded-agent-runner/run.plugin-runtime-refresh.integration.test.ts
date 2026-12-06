@@ -767,7 +767,6 @@ it("refreshes the prepared model runtime generation and continues a settled mid-
     stopReason: "error",
     content: [],
     errorMessage: `prepared model runtime publication was superseded for ${state.agentDir()}`,
-    usage: tokenUsage(0, 0),
   });
   const firstMessages = [
     userMessage("finish the migration"),
@@ -815,7 +814,6 @@ it("bounds prepared model runtime supersession refreshes", async () => {
     stopReason: "error",
     content: [],
     errorMessage: `prepared model runtime publication was superseded for ${state.agentDir()}`,
-    usage: tokenUsage(0, 0),
   });
   attempt.mockImplementation(async (params) => {
     params.onUserMessagePersisted?.({ role: "user", content: params.prompt } as never);
