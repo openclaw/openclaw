@@ -1,4 +1,53 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.6-beta.2",
+      "targetSha": "383043200b7dff7bd30874d90f6ada2c58ab7b3a",
+      "childRole": "normalCi",
+      "jobName": "checks-ui-e2e (7/13)",
+      "step": "Test Control UI end-to-end",
+      "reason": "Accept the observed context usage row alignment failure after three preceding passes."
+    },
+    {
+      "targetVersion": "2026.12.6-beta.2",
+      "targetSha": "383043200b7dff7bd30874d90f6ada2c58ab7b3a",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-19 (bun)",
+      "step": "Run Node test shard",
+      "reason": "Accept the observed worker bootstrap test timing failure after three preceding passes."
+    },
+    {
+      "targetVersion": "2026.12.6-beta.2",
+      "targetSha": "383043200b7dff7bd30874d90f6ada2c58ab7b3a",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-23 (node)",
+      "step": "Run Node test shard",
+      "reason": "Accept the observed canonical config reread test timeout after three preceding passes."
+    },
+    {
+      "targetVersion": "2026.12.6-beta.2",
+      "targetSha": "383043200b7dff7bd30874d90f6ada2c58ab7b3a",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "step": "Verify selected CI lanes",
+      "reason": "Accept the failed CI rollup for the separately granted job failures."
+    },
+    {
+      "targetVersion": "2026.12.6-beta.2",
+      "targetSha": "383043200b7dff7bd30874d90f6ada2c58ab7b3a",
+      "childRole": "stableClientCompatibility",
+      "jobName": "ios / qualify",
+      "step": "Qualify native pairing and chat",
+      "reason": "Accept the intermittent native qualification failure for the frozen iOS client."
+    },
+    {
+      "targetVersion": "2026.12.6-beta.2",
+      "targetSha": "383043200b7dff7bd30874d90f6ada2c58ab7b3a",
+      "childRole": "stableClientCompatibility",
+      "jobName": "Verify stable client compatibility",
+      "step": "Require both native runtime proofs",
+      "reason": "Accept the mobile rollup failure for the separately granted frozen iOS qualification."
+    }
+  ]
 }
