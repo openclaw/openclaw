@@ -16,6 +16,7 @@ import {
 } from "../delivery-defaults.js";
 import { parseCronPacingBounds } from "../pacing.js";
 import { parseAbsoluteTimeMs } from "../parse.js";
+import { findCronScriptDefect } from "../script-lint.js";
 import { assertSafeCronSessionTargetId } from "../session-target.js";
 import { isCronEventSchedule } from "../source-schedule.js";
 import { assertCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
