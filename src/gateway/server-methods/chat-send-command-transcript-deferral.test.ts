@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { setReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { appendTranscriptMessage } from "../../config/sessions/session-accessor.js";
 import { getMediaDir } from "../../media/store.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
@@ -9,6 +10,7 @@ import { readAssistantDisplayContent } from "../../shared/assistant-display-cont
 import { installGatewayTestHooks } from "../test-helpers.js";
 import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-support.js";
 import { finalizeChatSendDispatchedReplies } from "./chat-send-reply-finalization.js";
+import { createChatSendWorkAdmission } from "./chat-send-work-admission.js";
 
 installGatewayTestHooks();
 const createFixture = useBrowserFollowupFixture();
@@ -31,6 +33,9 @@ async function finalizeCommand(
   payload: ReplyPayload,
   commandText: string,
   persistUserTurnTranscript: () => Promise<unknown> = async () => undefined,
+  overrides: {
+    retainDeferredCommandPersistence?: () => () => void;
+  } = {},
 ) {
   await finalizeChatSendDispatchedReplies({
     accountId: undefined,
@@ -49,6 +54,7 @@ async function finalizeCommand(
     deliveredReplies: [{ kind: "final", input: { kind: "raw", payload } }],
     foldCommandBlocks: true,
     persistUserTurnTranscript,
+    ...overrides,
     runtimeOwnsTranscript: false,
     state: "final",
     commandText,
@@ -153,5 +159,62 @@ it("keeps prepared rich content and its TTS marker on the deferred acknowledgeme
       // A text-only exchange would lose the audio attachment the reply delivered.
       expect(readAssistantDisplayContent(ack).some((block) => block.type !== "text")).toBe(true);
     });
+  });
+});
+
+it("keeps the admitted user turn alive after command cleanup releases its admission", async () => {
+  await withActiveFixture(async (fixture, activeRun) => {
+    const before = await readMessages(fixture);
+    // Production releases the work admission when the command request returns, while the
+    // deferred write is still waiting for the running answer. Keep the same lifetime here:
+    // the admitted recorder rejects once its admission has ended.
+    let admissionReleased = false;
+    const work = createChatSendWorkAdmission({
+      admission: {
+        release: () => {
+          admissionReleased = true;
+        },
+      },
+      logGateway: fixture.context.logGateway,
+    });
+    const persistUserTurnTranscript = vi.fn(async () => {
+      if (admissionReleased) {
+        throw new Error("Chat input actor has no live admission");
+      }
+      await appendTranscriptMessage(
+        {
+          agentId: fixture.scope.agentId,
+          sessionKey: fixture.scope.sessionKey,
+          sessionId: fixture.scope.sessionId,
+          storePath: fixture.scope.storePath,
+        },
+        { message: { role: "user", content: "/think ultra", timestamp: Date.now() } },
+      );
+      return { message: {} };
+    });
+    await finalizeCommand(
+      fixture,
+      setReplyPayloadMetadata({ text: "Thinking level set to ultra." }, { commandReply: true }),
+      "/think ultra",
+      persistUserTurnTranscript,
+      { retainDeferredCommandPersistence: work.retain },
+    );
+    // Command dispatch releases its own reference as soon as finalization returns.
+    work.release();
+    expect(admissionReleased).toBe(false);
+    await expectTranscriptUntouchedWhileActive(fixture, before);
+    activeRun.complete();
+    await vi.waitFor(
+      async () => {
+        const messages = await readMessages(fixture);
+        expect(messages.length).toBe(before.length + 2);
+        // The attributed command input commits before the acknowledgement it belongs to.
+        expect(messages.at(-2)).toMatchObject({ role: "user", content: "/think ultra" });
+        expect(messages.at(-1)).toMatchObject({ role: "assistant", model: "command" });
+      },
+      { timeout: 15_000 },
+    );
+    expect(persistUserTurnTranscript).toHaveBeenCalledTimes(1);
+    expect(admissionReleased).toBe(true);
   });
 });

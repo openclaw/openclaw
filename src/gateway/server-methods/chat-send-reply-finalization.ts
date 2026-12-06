@@ -145,6 +145,11 @@ export async function finalizeChatSendDispatchedReplies(
     /** Delivered command input, retained so a deferred exchange records both rows. */
     commandText?: string;
     requesterConnId?: string;
+    /**
+     * Retains the caller's work admission until a deferred command exchange settles; the
+     * deferred admitted input must commit before command cleanup releases that admission.
+     */
+    retainDeferredCommandPersistence?: () => () => void;
   },
 ): Promise<void> {
   const {
@@ -351,34 +356,43 @@ export async function finalizeChatSendDispatchedReplies(
       // append share it; connection-owned private display survives history refresh by id.
       const deferredReplyEventId = randomUUID();
       if (authorizeDelivery("transcript append")) {
-        // Deferring through the recorder keeps the prepared content, TTS marker, and media
-        // retention callback: the acknowledgement persists exactly as it would have inline.
-        await recordDeliveredCommandExchange({
-          sessionKey: transcriptSessionKey,
-          agentId: transcriptAgentId,
-          storePath: latestStorePath,
-          expectedSessionId: sessionId,
-          eventId: deferredReplyEventId,
-          commandText,
-          commandId: clientRunId,
-          replyId: "gateway-ack",
-          replyText: transcriptReply,
-          // The admitted user turn keeps its authenticated sender when it is committed
-          // after the active turn settles; the recorder writes only the acknowledgement.
-          commandInputCommitted: true,
-          commandReplyOnly: true,
-          persistDeferredInput: () => persistUserTurnTranscript(),
-          ...(persistedContentForAppend?.length
-            ? {
-                content: retainAssistantModelContent(persistedContentForAppend),
-                displayContent: persistedContentForAppend,
-              }
-            : {}),
-          ...(ttsSupplementMarker ? { ttsSupplement: ttsSupplementMarker } : {}),
-          stopReason,
-          config: cfg,
-          onMessageCommitted: retainCommittedChatReplyMedia,
-        });
+        // The admitted input commits after the command request returns and cleanup releases
+        // its admission, so retain that admission until the deferred exchange settles.
+        const releaseDeferredPersistence = params.retainDeferredCommandPersistence?.();
+        try {
+          // Deferring through the recorder keeps the prepared content, TTS marker, and media
+          // retention callback: the acknowledgement persists exactly as it would have inline.
+          await recordDeliveredCommandExchange({
+            sessionKey: transcriptSessionKey,
+            agentId: transcriptAgentId,
+            storePath: latestStorePath,
+            expectedSessionId: sessionId,
+            eventId: deferredReplyEventId,
+            commandText,
+            commandId: clientRunId,
+            replyId: "gateway-ack",
+            replyText: transcriptReply,
+            // The admitted user turn keeps its authenticated sender when it is committed
+            // after the active turn settles; the recorder writes only the acknowledgement.
+            commandInputCommitted: true,
+            commandReplyOnly: true,
+            persistDeferredInput: () => persistUserTurnTranscript(),
+            onDeferredSettled: releaseDeferredPersistence,
+            ...(persistedContentForAppend?.length
+              ? {
+                  content: retainAssistantModelContent(persistedContentForAppend),
+                  displayContent: persistedContentForAppend,
+                }
+              : {}),
+            ...(ttsSupplementMarker ? { ttsSupplement: ttsSupplementMarker } : {}),
+            stopReason,
+            config: cfg,
+            onMessageCommitted: retainCommittedChatReplyMedia,
+          });
+        } catch (error) {
+          releaseDeferredPersistence?.();
+          throw error;
+        }
         message = {
           role: "assistant",
           ...(assistantContent?.length ? { content: assistantContent } : {}),

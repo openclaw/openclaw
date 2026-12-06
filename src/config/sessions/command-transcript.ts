@@ -139,6 +139,11 @@ type CommandExchangeParams = CommandExchangeOwnerParams &
     stopReason?: "stop" | "aborted";
     /** Persists the admitted user turn once the deferred exchange is ready to commit. */
     persistDeferredInput?: () => Promise<unknown>;
+    /**
+     * Releases the caller's admission custody after the exchange (and its admitted input)
+     * has settled. Deferred persistence needs that custody alive past command cleanup.
+     */
+    onDeferredSettled?: () => void;
     /** Keeps the command row model when the admitted user turn is persisted separately. */
     commandReplyOnly?: boolean;
     /** Retains committed reply media after the deferred append commits. */
@@ -213,16 +218,20 @@ async function recordAfterActiveTurnSettles(
   params: CommandExchangeParams,
   target: SessionTarget | undefined,
 ) {
-  for (let attempt = 0; attempt < MAX_DEFERRED_COMMAND_EXCHANGE_WAITS; attempt += 1) {
-    // Only the receiving physical session's turn gates this write.
-    await waitForSessionRunIdle(params.sessionKey, undefined, target ? { target } : undefined);
-    if (!shouldDeferUntilActiveTurnSettles(params, target)) {
-      await params.persistDeferredInput?.();
-      return await recordDeliveredCommandExchangeNow(params);
+  try {
+    for (let attempt = 0; attempt < MAX_DEFERRED_COMMAND_EXCHANGE_WAITS; attempt += 1) {
+      // Only the receiving physical session's turn gates this write.
+      await waitForSessionRunIdle(params.sessionKey, undefined, target ? { target } : undefined);
+      if (!shouldDeferUntilActiveTurnSettles(params, target)) {
+        await params.persistDeferredInput?.();
+        return await recordDeliveredCommandExchangeNow(params);
+      }
     }
+    logVerbose("Command transcript recording skipped: session stayed busy after delivery");
+    return { ok: false as const, reason: "session stayed busy" };
+  } finally {
+    params.onDeferredSettled?.();
   }
-  logVerbose("Command transcript recording skipped: session stayed busy after delivery");
-  return { ok: false as const, reason: "session stayed busy" };
 }
 
 /**
@@ -247,7 +256,14 @@ export async function recordDeliveredCommandExchange(params: CommandExchangePara
     });
     return { ok: false as const, reason: "deferred until the active turn settles" };
   }
-  return await recordDeliveredCommandExchangeNow(params);
+  try {
+    // The caller chose to defer this exchange, so its admitted input still commits first
+    // when the turn settled between that check and this write.
+    await params.persistDeferredInput?.();
+    return await recordDeliveredCommandExchangeNow(params);
+  } finally {
+    params.onDeferredSettled?.();
+  }
 }
 
 async function recordCommandExchange(params: CommandExchangeParams) {
