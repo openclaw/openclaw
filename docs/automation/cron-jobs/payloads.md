@@ -464,6 +464,13 @@ Gateway restart. The completed run still retains its history.
 
 ## Authoring recurring jobs
 
+Choose the payload first. If a machine can tell whether anything changed (an HTTP
+status, a file, a command's output, a count), gate the job with a condition trigger
+and spend a model turn only when it fires. If every step is mechanical, use a
+[script payload](#script-payloads). Use a plain `agentTurn` only for work that needs
+judgment on every run, such as a summary or triage. The `automations` tool states
+this rule first and shows a trigger as its worked example.
+
 A recurring job re-runs the same instructions on every fire, so anything the model
 works out from scratch costs the same time and tokens each run. Keep the model for
 judgment and move the repeatable parts into code:

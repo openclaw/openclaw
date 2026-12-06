@@ -164,15 +164,12 @@ export async function wake(
       } as const;
     }
     opts.commitGuard?.();
-    if (opts.captureImmediateTarget) {
+    if (opts.captureWakeTarget) {
       const target = state.deps.resolveSessionEventTarget?.({ sessionKey, agentId });
       if (!target?.agentId || !target.sessionKey) {
         throw new Error("Session event has no configured destination");
       }
-      enqueueOpts.expectedTarget = await opts.captureImmediateTarget(
-        target.agentId,
-        target.sessionKey,
-      );
+      enqueueOpts.expectedTarget = await opts.captureWakeTarget(target.agentId, target.sessionKey);
     }
     const pending = state.deps.enqueueSessionEvent(text, enqueueOpts);
     return pending
@@ -253,9 +250,10 @@ export async function wake(
       uncertainAtMs = Math.min(uncertainAtMs, runAtMs);
     }
   }
-  if (inWindow && receiver !== inWindow) {
+  if (receiver && receiver !== inWindow && (inWindow || waiting.size > 1)) {
     let best = inWindow;
-    let bestAtMs = best.runAtMs;
+    // Without an in-window slot, allow the next daily opening to cross a skipped DST hour.
+    let bestAtMs = inWindow?.runAtMs ?? Math.max(nowMs, receiver.runAtMs) + 48 * 3_600_000;
     for (const slot of [...waiting.values(), ...closedCron]) {
       const { job, runAtMs } = slot;
       const pendingMs = Math.max(nowMs, runAtMs);
@@ -281,11 +279,18 @@ export async function wake(
         bestAtMs = at;
       }
     }
-    if (bestAtMs < uncertainAtMs || receiver?.job.schedule.kind === "at") {
+    if (best && (bestAtMs < uncertainAtMs || receiver.job.schedule.kind === "at")) {
       receiver = best;
     }
   }
-  if (!state.deps.cronEnabled || state.stopped || !receiver || !state.deps.deferSessionEvent) {
+  if (
+    !state.deps.cronEnabled ||
+    state.stopped ||
+    !receiver ||
+    !state.deps.deferSessionEvent ||
+    !target?.agentId ||
+    !target.sessionKey
+  ) {
     return {
       ok: false,
       reason:
@@ -331,7 +336,9 @@ export async function wake(
   const pending = state.deps.deferSessionEvent(
     text,
     job,
-    opts.expectedTarget,
+    opts.captureWakeTarget
+      ? await opts.captureWakeTarget(target.agentId, target.sessionKey)
+      : opts.expectedTarget,
     assertCurrent,
     runAtMs,
     opts.coalescing

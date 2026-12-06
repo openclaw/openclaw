@@ -116,6 +116,22 @@ imported sessions), which reads usage per session and counts a deleted session
 only through its archived transcript, and the `usage.cost` summary on any agent.
 Neither counts deleted spend twice.
 
+On SQLite agent databases, the report's turn latency p95 (`aggregates.latency.p95Ms`
+in the `sessions.usage` reply) is the p95 of 10,000 timed turns from the most recently
+active sessions in the range: sessions newest first, each session's newest turns first.
+When the range has 10,000 or fewer timed turns, it is exact. A session selection narrows
+it to the selected sessions; other filters do not. With more than one agent, the report
+shows the highest per-agent p95. Each session row's p95 is exact for its turns in the range.
+Like spend, p95 leaves out history a fork copied from its source session and rewritten
+copies of a turn.
+Turns of deleted or cold-stored sessions have no transcript to read and are outside p95;
+the count, average, minimum and maximum still include them. When none of a range's (or
+a session row's) timed turns has a transcript, the p95 is the largest stored
+per-quarter p95, as before. Turns recorded as each turn is saved store no p95, so a
+range whose timed turns are all cold-stored and were recorded that way reports 0.
+Daily latency entries no longer carry `p95Ms`. Agent databases on PostgreSQL keep the
+stored per-quarter value.
+
 A recorded zero-dollar cost is valid cost data. If the selected usage has no
 known price, the cost total and the cost per minute under **Throughput** show
 **Unpriced** instead of `$0.00`. Token throughput still appears when turn timing

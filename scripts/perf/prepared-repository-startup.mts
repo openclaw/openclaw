@@ -8,6 +8,8 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createPreparedStartupTrace } from "./prepared-startup-trace.mjs";
 
 assert.ok(process.argv[2], "Supply a new fixture directory");
 const root = path.resolve(process.argv[2]);
@@ -24,6 +26,12 @@ process.env.OPENCLAW_STATE_DIR = path.join(root, "gateway-state");
 process.env.OPENCLAW_CONFIG_PATH = path.join(root, "openclaw.json");
 process.env.GIT_CONFIG_GLOBAL = os.devNull;
 process.env.GIT_CONFIG_NOSYSTEM = "1";
+process.env.OPENCLAW_PREPARED_STARTUP_TRACE = path.join(root, "steps.jsonl");
+const observer = new URL("./prepared-startup-observer.mjs", import.meta.url);
+process.env.NODE_OPTIONS =
+  `${process.env.NODE_OPTIONS ?? ""} --import=${fileURLToPath(observer)}`.trim();
+await import(observer.href);
+const trace = createPreparedStartupTrace();
 const { createProjectSetupScript } =
   await import("../../src/gateway/worker-environments/project-setup-script.js");
 const { NodeWorkerWorkspaceRuntime } = await import("../../src/node-host/node-worker-workspace.js");
@@ -49,11 +57,18 @@ const { captureWorkspaceManifest } =
 const { serializeWorkerWorkspaceManifest } =
   await import("../../src/gateway/worker-environments/workspace-manifest.js");
 const rows: Array<Record<string, unknown>> = [];
+const { NodeWorkerPreparedWorkspaceStore } =
+  await import("../../src/node-host/node-worker-prepared-workspace-store.js");
+for (const method of ["find", "register", "bind"] as const) {
+  trace.wrap(NodeWorkerPreparedWorkspaceStore.prototype, method, `node DB ${method}`);
+}
 const gitAuthor = { name: "Synthetic Benchmark", email: "synthetic@example.invalid" };
 const url = "https://github.com/example/synthetic.git";
 const assertCurrent = () => {};
 try {
   for (let sample = 0; sample < sampleCount; sample++) {
+    trace.reset();
+    const sampleStartedAt = performance.timeOrigin + performance.now();
     const sampleRoot = path.join(root, String(sample));
     const nodeHome = path.join(sampleRoot, "node");
     const snapshot =
@@ -123,12 +138,16 @@ try {
       HOME: nodeHome,
       OPENCLAW_STATE_DIR: path.join(nodeHome, "state"),
     };
-    let runtime = new NodeWorkerWorkspaceRuntime({ env, ephemeral: true });
+    let runtime = new NodeWorkerWorkspaceRuntime({
+      env,
+      ephemeral: true,
+      filesystemIsolation: process.platform === "linux",
+    });
     const phases: Record<string, number> = {};
     const timed = async <T,>(name: string, operation: () => Promise<T>) => {
       const start = performance.now();
       try {
-        return await operation();
+        return await trace.measure(name, operation);
       } finally {
         phases[name] = performance.now() - start;
       }
@@ -276,6 +295,7 @@ try {
         runtime = new NodeWorkerWorkspaceRuntime({
           env: { ...env, OPENCLAW_STATE_DIR: path.join(nodeHome, "fork-state") },
           ephemeral: true,
+          filesystemIsolation: process.platform === "linux",
         });
         await timed("forkRegistration", () => runtime.prepare(registration));
       }
@@ -302,22 +322,25 @@ try {
         supportsNativeQuiescence: async () => true,
         supportsGitResults: async () => true,
         runWorkspaceCommand: (command) =>
-          runtime.exec(
-            {
-              ...identity,
-              sessionId: session.sessionId,
-              sessionKey: command.sessionKey,
-              generation: 1,
-              argv: [...command.argv],
-              input: command.input,
-              timeoutMs: command.timeoutMs,
-              resetWorkspace: command.resetWorkspace,
-              seed: command.seed,
-              transfer: command.transfer,
-              quiescence: command.quiescence,
-            },
-            command.signal,
-            { url: `ws://127.0.0.1:${address.port}` },
+          trace.measure("node RPC workspace.exec", () =>
+            runtime.exec(
+              {
+                ...identity,
+                sessionId: session.sessionId,
+                sessionKey: command.sessionKey,
+                generation: 1,
+                nativeProcessOwner: true,
+                argv: [...command.argv],
+                input: command.input,
+                timeoutMs: command.timeoutMs,
+                resetWorkspace: command.resetWorkspace,
+                seed: command.seed,
+                transfer: command.transfer,
+                quiescence: command.quiescence,
+              },
+              command.signal,
+              { url: `ws://127.0.0.1:${address.port}` },
+            ),
           ),
       });
       const store = getSessionRepositoryWorkspaceStore();
@@ -393,10 +416,19 @@ try {
           assert.equal(checkpoint.gitHistory.unavailableReason, undefined);
         },
       );
-      rows.push({ sample, phasesMs: phases });
+      const receiptRaw = await fs.readFile(process.env.OPENCLAW_PREPARED_STARTUP_TRACE, "utf8");
+      const receipts: Array<{ name: string; startMs: number; elapsedMs: number }> = receiptRaw
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      trace.includeReceipts(receipts.filter((receipt) => receipt.startMs >= sampleStartedAt));
+      rows.push({ sample, phasesMs: phases, timingTree: trace.snapshot() });
+      trace.print();
       console.log(JSON.stringify(rows.at(-1)));
     } finally {
       await runtime.quiescence.close();
+      await runtime.processes.close();
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
@@ -406,6 +438,7 @@ try {
   }
 } finally {
   await closeOpenClawStateDatabaseAsync();
+  trace.close();
 }
 console.log(
   JSON.stringify(
@@ -413,6 +446,14 @@ console.log(
       fileCount,
       sampleCount,
       mode,
+      scope:
+        "Node bind and repository startup bodies, with authenticated loopback artifact transfer",
+      omitted: [
+        "Dispatch admission/source HTTP, placement attachment and credential writes",
+        "Node RPC transport latency",
+        ...(process.platform === "linux" ? [] : ["Linux filesystem isolation"]),
+        "AWS lazy storage reads and production repository content sizes",
+      ],
       platform: process.platform,
       node: process.version,
       loadAverage: os.loadavg(),
