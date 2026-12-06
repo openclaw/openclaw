@@ -3,7 +3,9 @@ import {
   readSessionRuntimeOwnershipAsync,
   SessionRuntimeOwnershipChanged,
 } from "../agents/harness/session-runtime-ownership.js";
+import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import { readSessionActorRowFacts } from "../config/sessions/session-actor-replica.js";
+import { hasSameSessionRowFactsOwner } from "../config/sessions/session-row-facts-owner.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabases } from "../config/sessions/session-transcript-worker-runtime.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
@@ -29,7 +31,7 @@ export async function withSessionRowDatabaseFacts(
   owner: {
     rows: ReadonlyMap<string, Row>;
     stores: ReadonlyMap<string, SessionRowStore>;
-    dirty: ReadonlySet<string>;
+    dirty: Set<string>;
     isActive: () => boolean;
     prepareRegistryFacts: () => Promise<void> | undefined;
     cfg: OpenClawConfig;
@@ -73,6 +75,7 @@ export async function withSessionRowDatabaseFacts(
   }
   const rows = ids.flatMap((id) => owner.rows.get(id) ?? []);
   const rowRevisions = new Map(rows.map((row) => [identity(row), row.databaseFactsRevision]));
+  const rowEntries = new Map(rows.map((row) => [identity(row), row.storedEntry]));
   const env = owner.env;
   const shared = captureOpenClawStateReadWorkerContext({
     env,
@@ -206,19 +209,53 @@ export async function withSessionRowDatabaseFacts(
         }
         sharedRead?.assertCurrent();
         if (owner.isActive()) {
-          const currentIds = rows
-            .filter(
-              (row) =>
-                (owner.dirty.has(identity(row)) ||
-                  (owner.selected?.has(identity(row)) &&
-                    isColdArchivedSessionRow(owner.rows.get(identity(row)) ?? row))) &&
-                isCurrentGeneration(row, owner.rows.get(identity(row))) &&
-                owner.rows.get(identity(row))?.databaseFactsRevision ===
-                  rowRevisions.get(identity(row)) &&
-                (ownershipReads.get(identity(row))?.isCurrent() ?? true),
-            )
-            .map(identity);
+          const currentIds: string[] = [];
+          const republished: string[] = [];
+          for (const row of rows) {
+            const id = identity(row);
+            const live = owner.rows.get(id);
+            if (
+              !live ||
+              !(
+                owner.dirty.has(id) ||
+                (owner.selected?.has(id) && isColdArchivedSessionRow(live))
+              ) ||
+              !isCurrentGeneration(row, live) ||
+              !(ownershipReads.get(id)?.isCurrent() ?? true)
+            ) {
+              continue;
+            }
+            if (live.databaseFactsRevision !== rowRevisions.get(id)) {
+              // A publication during the read wins with its committed entry. This request still
+              // serves the facets the read derived for the same session and runtime owner, but
+              // they are not retained: facets such as the transcript preview may have changed
+              // meanwhile, so the next request reads again. Without a published entry
+              // (uncertain facts), the row stays dirty for the next read.
+              const read = preparedFacts.get(id);
+              const entry = live.storedEntry;
+              if (
+                !read ||
+                !entry ||
+                entry === rowEntries.get(id) ||
+                !hasSameSessionRowFactsOwner(read.entry, entry) ||
+                // As at publication: a summary needs the watermark its read prepared.
+                (readSessionActivitySummary(entry) && !read.activitySummaryWatermark)
+              ) {
+                continue;
+              }
+              preparedFacts.set(id, { ...read, entry });
+              republished.push(id);
+            }
+            currentIds.push(id);
+          }
           consume.accept(currentIds, preparedFacts);
+          for (const id of republished) {
+            const live = owner.rows.get(id);
+            if (live && !live.pendingDatabaseFacts) {
+              live.retainedDatabaseFacts = undefined;
+              owner.dirty.add(id);
+            }
+          }
         }
       },
       sessionStoreLane,

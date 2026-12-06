@@ -63,6 +63,7 @@ const dependencies = [
         "commander",
         "croner",
         "dotenv",
+        "entities",
         "execa",
         "hosted-git-info",
         "import-meta-resolve",
