@@ -311,12 +311,13 @@ export const pluginsHandlers: GatewayRequestHandlers = {
   "plugins.catalog.browse": defineValidatedGatewayHandler(
     "plugins.catalog.browse",
     validatePluginsCatalogBrowseParams,
-    async ({ params, respond, context, client }) => {
+    async ({ params, respond, context, client, signal }) => {
       if (params.archivedApp) {
         const archivedApp = await readArchivedApp(
           context.getRuntimeConfig(),
           params.archivedApp,
           hasGatewayAdminScope(client) && !resolveIsConfigReadOnly(),
+          signal,
         ).catch(() => undefined);
         respond(true, { items: [], ...(archivedApp ? { archivedApp } : {}) }, undefined);
         return;

@@ -23,6 +23,7 @@ export async function readArchivedApp(
   config: OpenClawConfig,
   { pluginId, slug }: NonNullable<PluginsCatalogBrowseParams["archivedApp"]>,
   showReinstallTarget: boolean,
+  requestSignal?: AbortSignal,
 ): Promise<PluginsCatalogBrowseResult["archivedApp"]> {
   // Read the managed installed index, not a viewer-filtered UI registry or an enriched catalog.
   // Even the cached catalog presenter can start unrelated hosted-feed/publisher requests.
@@ -51,7 +52,11 @@ export async function readArchivedApp(
   }
 
   // Registry outages cannot undo an authoritative local absence, only withhold the action.
+  // Bound the two optional reads together: registry retries can outlast the browse RPC.
+  const deadline = AbortSignal.timeout(5_000);
+  const signal = requestSignal ? AbortSignal.any([requestSignal, deadline]) : deadline;
   const catalog = await fetchClawHubPluginCatalog({
+    signal,
     query: slug,
     intent: "official",
     limit: 1,
@@ -66,9 +71,10 @@ export async function readArchivedApp(
   if (!connection || !connector) {
     return { installed: false };
   }
-  const detail = await fetchClawHubPluginDetail({ packageName: connector.packageName }).catch(
-    () => undefined,
-  );
+  const detail = await fetchClawHubPluginDetail({
+    packageName: connector.packageName,
+    signal,
+  }).catch(() => undefined);
   // The detail reader already verifies the exact requested package and installable family.
   if (!detail?.isOfficial || detail.runtimeId !== pluginId) {
     return { installed: false };
@@ -81,10 +87,11 @@ export async function readArchivedApp(
   return {
     installed: false,
     pluginName: connector.name,
-    ...(showReinstallTarget && {
-      catalogId: pluginCatalogId({ id: pluginId, clawhubPackage: detail.packageName }),
-      packageName: detail.packageName,
-    }),
+    ...(showReinstallTarget &&
+      detail.downloadability.status !== "unavailable" && {
+        catalogId: pluginCatalogId({ id: pluginId, clawhubPackage: detail.packageName }),
+        packageName: detail.packageName,
+      }),
     ...(iconUrl ? { iconUrl } : {}),
     ...(pluginIconUrl ? { pluginIconUrl } : {}),
   };

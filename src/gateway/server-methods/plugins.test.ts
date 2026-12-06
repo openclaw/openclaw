@@ -294,6 +294,7 @@ describe("plugin management Gateway handlers", () => {
       packageName: connector.packageName,
       runtimeId: connector.id,
       isOfficial: true,
+      downloadability: { status: "unknown" },
       iconUrl: "https://icons.example/bridge.png",
     };
     const absent = { items: [], archivedApp: { installed: false } };
@@ -356,11 +357,13 @@ describe("plugin management Gateway handlers", () => {
         },
       });
       expect(catalogMocks.browse).toHaveBeenCalledExactlyOnceWith({
+        signal: expect.any(AbortSignal),
         query: "Mail_V2",
         intent: "official",
         limit: 1,
       });
       expect(catalogMocks.detail).toHaveBeenCalledExactlyOnceWith({
+        signal: expect.any(AbortSignal),
         packageName: connector.packageName,
       });
       expect(resolveClawHubCatalogIconUrl(app.iconUrl)).toBe(app.iconUrl);
@@ -428,29 +431,35 @@ describe("plugin management Gateway handlers", () => {
     });
 
     it.each([
-      { scope: "operator.admin", readOnlyGateway: true },
-      { scope: "operator.read", readOnlyGateway: false },
-    ])("keeps identity but withholds reinstall: %j", async ({ scope, readOnlyGateway }) => {
-      vi.stubEnv("OPENCLAW_CONFIG_READONLY", readOnlyGateway ? "1" : undefined);
-      try {
-        catalogMocks.browse.mockResolvedValue({
-          items: [],
-          connections: [{ app, connectors: [connector] }],
-        });
-        catalogMocks.detail.mockResolvedValue(detail);
-        expect(await lookup(scope)).toEqual({
-          items: [],
-          archivedApp: {
-            installed: false,
-            pluginName: connector.name,
-            iconUrl: app.iconUrl,
-            pluginIconUrl: detail.iconUrl,
-          },
-        });
-      } finally {
-        vi.unstubAllEnvs();
-      }
-    });
+      { scope: "operator.admin", readOnlyGateway: true, unavailable: false },
+      { scope: "operator.read", readOnlyGateway: false, unavailable: false },
+      { scope: "operator.admin", readOnlyGateway: false, unavailable: true },
+    ])(
+      "keeps identity but withholds reinstall: %j",
+      async ({ scope, readOnlyGateway, unavailable }) => {
+        vi.stubEnv("OPENCLAW_CONFIG_READONLY", readOnlyGateway ? "1" : undefined);
+        try {
+          catalogMocks.browse.mockResolvedValue({
+            items: [],
+            connections: [{ app, connectors: [connector] }],
+          });
+          catalogMocks.detail.mockResolvedValue(
+            unavailable ? { ...detail, downloadability: { status: "unavailable" } } : detail,
+          );
+          expect(await lookup(scope)).toEqual({
+            items: [],
+            archivedApp: {
+              installed: false,
+              pluginName: connector.name,
+              iconUrl: app.iconUrl,
+              pluginIconUrl: detail.iconUrl,
+            },
+          });
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      },
+    );
 
     it("rejects archived artwork in the request", async () => {
       const result = await callHandler("plugins.catalog.browse", {
