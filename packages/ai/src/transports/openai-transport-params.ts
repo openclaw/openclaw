@@ -14,7 +14,7 @@ import {
 } from "./openai-completions-compat.js";
 import { resolveOpenAIReasoningEffortMap } from "./openai-reasoning-compat.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
-import type { OpenAIModeModel } from "./openai-transport-shared.js";
+import { addCortecsCostUnitHeader, type OpenAIModeModel } from "./openai-transport-shared.js";
 import { resolveOpencodeSessionHeaders } from "./session-affinity.js";
 import { isCodeModeModelVisibleToolName } from "./transport-utils.js";
 
@@ -249,6 +249,8 @@ export function buildOpenAIClientHeaders(
   cacheRetention?: CacheRetention,
 ): ModelRequestHeaders {
   const providerHeaders = { ...model.headers };
+  const callerHeaders = { ...optionHeaders, ...turnHeaders };
+  addCortecsCostUnitHeader(model, providerHeaders, callerHeaders);
   if (model.provider === "github-copilot") {
     Object.assign(
       providerHeaders,
@@ -273,7 +275,6 @@ export function buildOpenAIClientHeaders(
       }
     }
   }
-  const callerHeaders = { ...optionHeaders, ...turnHeaders };
   const headers = getAiTransportHost().resolveProviderRequestHeaders({
     provider: model.provider,
     api: model.api,

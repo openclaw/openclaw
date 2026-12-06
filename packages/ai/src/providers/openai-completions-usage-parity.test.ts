@@ -243,9 +243,14 @@ function installUsageChunk(
 
 const createManagedStream = createOpenAICompletionsTransportStreamFn();
 
-function createFixtureStream(requestModel: Model<"openai-completions">, managed = true) {
+function createFixtureStream(
+  requestModel: Model<"openai-completions">,
+  managed = true,
+  headers?: Record<string, string | null>,
+) {
   const options = {
     apiKey: "fixture-token",
+    ...(headers ? { headers } : {}),
     ...(managed ? { reasoning: "medium" as const } : { reasoningEffort: "medium" as const }),
   };
   const provider = managed ? createManagedStream : streamOpenAICompletions;
@@ -344,4 +349,63 @@ describe.each(["package", "managed"])("%s Chat Completions usage", (name) => {
       expect(result.usage.cost.total).toBeCloseTo(scenario.expectedCost, 10);
     }
   });
+});
+
+describe.each(["package", "managed"])("%s Cortecs usage cost unit", (name) => {
+  it.each([
+    { sentUnit: "USD", reportedCost: 0.0009, expectedCost: 0.0009 },
+    { modelUnit: "usd", sentUnit: "usd", reportedCost: 0.0009, expectedCost: 0.0009 },
+    // 13,674 credits is EUR 0.013674; it must not become a USD total.
+    { modelUnit: "CREDITS", sentUnit: "CREDITS", reportedCost: 13_674, expectedCost: 0.00007 },
+    // Request headers override provider headers, so the request unit decides.
+    {
+      modelUnit: "CREDITS",
+      requestUnit: "USD",
+      sentUnit: "USD",
+      reportedCost: 0.0009,
+      expectedCost: 0.0009,
+    },
+    { requestUnit: "CREDITS", sentUnit: "CREDITS", reportedCost: 13_674, expectedCost: 0.00007 },
+    {
+      modelUnit: "USD",
+      requestUnit: null,
+      sentUnit: null,
+      reportedCost: 13_674,
+      expectedCost: 0.00007,
+    },
+  ])(
+    "records $reportedCost with provider unit $modelUnit and request unit $requestUnit",
+    async (scenario) => {
+      installUsageChunk({ usage: wireUsage(30, 20, { cost: scenario.reportedCost }) });
+      const sentUnits: (string | null)[] = [];
+      const fetchFixture = getAiTransportHost().buildModelFetch(model);
+      if (!fetchFixture) {
+        throw new Error("usage fixture fetch is not installed");
+      }
+      configureAiTransportHost({
+        buildModelFetch: () => async (input, init) => {
+          sentUnits.push(new Headers(init?.headers).get("x-cortecs-cost-unit"));
+          return fetchFixture(input, init);
+        },
+      });
+      const result = await createFixtureStream(
+        {
+          ...model,
+          provider: "cortecs",
+          baseUrl: "https://api.cortecs.ai/v1",
+          ...(scenario.modelUnit ? { headers: { "X-Cortecs-Cost-Unit": scenario.modelUnit } } : {}),
+        },
+        name === "managed",
+        scenario.requestUnit === undefined
+          ? undefined
+          : { "X-Cortecs-Cost-Unit": scenario.requestUnit },
+      ).result();
+
+      expect(sentUnits).toEqual([scenario.sentUnit]);
+      expect(result.usage.cost.total).toBeCloseTo(scenario.expectedCost, 10);
+      expect(result.usage.cost.totalOrigin).toBe(
+        scenario.expectedCost === scenario.reportedCost ? "provider-billed" : undefined,
+      );
+    },
+  );
 });

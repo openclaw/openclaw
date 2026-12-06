@@ -1,6 +1,7 @@
 import type {
   AssistantMessage,
   Model,
+  ModelRequestHeaders,
   OpenAICompletionsCompat,
   TextContent,
   ThinkingContent,
@@ -360,7 +361,11 @@ export function parseOpenAICompletionsUsage(
     prompt_tokens_details?: { cache_creation_input_tokens?: number };
   },
   model: Model,
-  options?: { includeReasoningTokens?: boolean },
+  options?: {
+    includeReasoningTokens?: boolean;
+    /** Effective `x-cortecs-cost-unit` sent with the request, after caller overrides. */
+    cortecsCostUnit?: string | null;
+  },
 ): MutableAssistantOutput["usage"] {
   const reportedCacheRead =
     rawUsage.prompt_tokens_details?.cached_tokens ??
@@ -411,13 +416,59 @@ export function parseOpenAICompletionsUsage(
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   };
   calculateCost(model, usage);
-  applyProviderReportedUsageCost(usage, resolveBilledUsageCost(rawUsage));
+  applyProviderReportedUsageCost(
+    usage,
+    resolveBilledUsageCost(rawUsage, model, options?.cortecsCostUnit),
+  );
   return usage;
+}
+
+// Cortecs reports `usage.cost` in credits (1,000,000 credits = EUR 1) unless the request selects
+// a unit with this header: https://docs.cortecs.ai/api/chat-completions
+const CORTECS_COST_UNIT_HEADER = "x-cortecs-cost-unit";
+
+function isCortecsEndpoint(model: Pick<Model, "baseUrl">): boolean {
+  return URL.parse(model.baseUrl?.trim() ?? "")?.hostname.toLowerCase() === "api.cortecs.ai";
+}
+
+/** Returns the last Cortecs cost unit across header sets, in the order they are merged. */
+export function readCortecsCostUnit(
+  ...headerSets: (ModelRequestHeaders | undefined)[]
+): string | null | undefined {
+  let unit: string | null | undefined;
+  for (const headers of headerSets) {
+    for (const [name, value] of Object.entries(headers ?? {})) {
+      if (name.toLowerCase() === CORTECS_COST_UNIT_HEADER) {
+        unit = value;
+      }
+    }
+  }
+  return unit;
+}
+
+/** Requests USD usage costs from Cortecs unless provider or caller headers choose a unit. */
+export function addCortecsCostUnitHeader(
+  model: Pick<Model, "baseUrl">,
+  headers: ModelRequestHeaders,
+  callerHeaders?: ModelRequestHeaders,
+): void {
+  if (isCortecsEndpoint(model) && readCortecsCostUnit(headers, callerHeaders) === undefined) {
+    headers[CORTECS_COST_UNIT_HEADER] = "USD";
+  }
 }
 
 // OpenRouter BYOK `cost` is only its fee; the upstream provider bills inference to the user's key.
 // Without the upstream amount the fee would understate spend, so keep the catalog estimate.
-function resolveBilledUsageCost(rawUsage: Parameters<typeof parseOpenAICompletionsUsage>[0]) {
+function resolveBilledUsageCost(
+  rawUsage: Parameters<typeof parseOpenAICompletionsUsage>[0],
+  model: Model,
+  cortecsCostUnit: string | null | undefined,
+) {
+  // Cortecs costs are USD only when the sent request selected USD; credits, EUR, and an omitted
+  // header are not USD totals, so keep the catalog estimate.
+  if (isCortecsEndpoint(model) && cortecsCostUnit?.trim().toUpperCase() !== "USD") {
+    return undefined;
+  }
   if (rawUsage.is_byok !== true) {
     return rawUsage.cost;
   }
