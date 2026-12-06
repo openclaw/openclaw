@@ -1,20 +1,22 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { getCliSessionBinding } from "../../config/sessions/cli-session-binding.js";
 import { matchesSessionTranscriptRef } from "../../config/sessions/transcript-store-identity.js";
 import type { SessionEntry, SessionSystemPromptReport } from "../../config/sessions/types.js";
 import type { AcceptedSessionSpawn } from "../accepted-session-spawn.js";
-import { getCliSessionBinding } from "../cli-session.js";
 import type { TrustedSubagentCompletionHandoff } from "../subagents/announce/subagent-announce-handoff.js";
+import { resolveSubagentChildAuthority } from "../subagents/registry/subagent-child-owner-match.js";
 import {
   getSubagentChildSessionCandidates,
   subagentRuns,
 } from "../subagents/registry/subagent-registry-memory.js";
+import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
 import {
   getSubagentRunRuntimeKey,
   latestSubagentRun,
 } from "../subagents/registry/subagent-run-generation.js";
 import type { CliMcpStartup, PreparedCliRunContext } from "./types.js";
 
-const byChild = new WeakMap<object, CliMcpStartup>();
+const byChild = new WeakMap<object, CliMcpStartup & { toolsAllow: string[] }>();
 
 // Bind the advertised names to their native session, not just the latest report at this session key.
 export function cliMcpCatalogDigest(
@@ -30,10 +32,10 @@ export function captureCliMcpStartup(
   tools: unknown,
   sessionId?: string,
 ) {
-  const { cliMcpSchemaHash, systemPromptReport: report } = ctx;
+  const { cliMcpCatalog, systemPromptReport: report } = ctx;
   if (
     !sessionId ||
-    !cliMcpSchemaHash ||
+    !cliMcpCatalog ||
     ctx.executionTarget.kind !== "process" ||
     ctx.params.cliToolAvailability?.native.length ||
     ctx.params.cliToolAvailability?.discovery?.length ||
@@ -51,7 +53,7 @@ export function captureCliMcpStartup(
   }
   const stamp = {
     digest: cliMcpCatalogDigest(sessionId, report),
-    schemaHash: cliMcpSchemaHash,
+    ...cliMcpCatalog,
     implicit: ctx.params.cliMcpStartup?.implicit ?? ctx.params.cliToolAvailability === undefined,
   };
   return (spawn: AcceptedSessionSpawn) => {
@@ -64,6 +66,24 @@ export function captureCliMcpStartup(
       byChild.set(getSubagentRunRuntimeKey(child), stamp);
     }
   };
+}
+
+/** Only a committed continuation of the original child task inherits its startup observation. */
+export function adoptCliMcpStartup(
+  previous: SubagentRunRecord,
+  next: SubagentRunRecord,
+  admitted: SubagentRunRecord["childSessionIdentity"],
+) {
+  const key = getSubagentRunRuntimeKey(previous);
+  const stamp = byChild.get(key);
+  if (
+    stamp &&
+    admitted &&
+    resolveSubagentChildAuthority(previous, admitted).status === "verified"
+  ) {
+    byChild.delete(key);
+    byChild.set(getSubagentRunRuntimeKey(next), stamp);
+  }
 }
 
 export function readCliMcpReplay(
@@ -94,7 +114,7 @@ export function readCliMcpReplay(
     cliMcpCatalogDigest(getCliSessionBinding(entry, backend)?.sessionId, report) === stamp.digest
     ? {
         cliMcpStartup: stamp,
-        cliToolAvailability: { native: [], openClaw: report.tools.entries.map(({ name }) => name) },
+        cliToolAvailability: { native: [], openClaw: stamp.toolsAllow },
       }
     : undefined;
 }

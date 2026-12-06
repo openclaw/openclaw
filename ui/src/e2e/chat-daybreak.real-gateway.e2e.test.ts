@@ -222,7 +222,7 @@ globalThis.__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__ = { ...undici, fetch: globalThi
             models: {
               "openai/gpt-6.1-sol": {
                 agentRuntime: { id: "openclaw" },
-                params: { transport: "sse", responsesServerCompaction: false },
+                params: { transport: "sse" },
               },
             },
           },
@@ -480,18 +480,19 @@ suite.define(() => {
         expect.objectContaining({ credential: "configured", access: { cyber: "daybreak_blue" } }),
       ]);
       const trace = [];
+      const rejection = "not advertised for the current account";
       for (const phase of ["before-admission", "during-preparation"] as const) {
         await configureKey("sk-synthetic-configured-fixture");
         const key = "agent:main:dispatch-" + phase;
         await create(key);
         expect(await catalog(key)).toEqual(["standard", "daybreak_blue"]);
-        const before = receipts.length;
+        const before = inferenceRequests;
         let runId: string;
         if (phase === "during-preparation") {
           preparationGate = undefined;
           runId = (await send(key, "DAYBREAK_REPLACEMENT_BARRIER")).runId;
           await expect.poll(() => Boolean(preparationGate)).toBe(true);
-          expect(receipts).toHaveLength(before);
+          expect(inferenceRequests).toBe(before);
         }
         await configureKey(unentitledKey);
         const selectedPrograms = await catalog(key);
@@ -505,15 +506,12 @@ suite.define(() => {
           runId = (await send(key, "Reject the unentitled configured credential.")).runId;
         }
         const terminal = await wait(runId!);
-        expect(["ok", "error"]).toContain(terminal.status);
-        const history = await call("chat.history", { sessionKey: key, limit: 20 });
-        // Replacement retires the prepared runtime before transport; a fresh run reaches Access.
-        const rejection =
-          phase === "during-preparation"
-            ? "prepared model runtime publication was superseded"
-            : "not advertised for the current account";
-        expect(JSON.stringify({ terminal, history })).toContain(rejection);
-        expect(receipts).toHaveLength(before);
+        expect(inferenceRequests).toBe(before);
+        // A safe retry after replacement must still check the new credential before dispatch.
+        expect(terminal).toMatchObject({
+          status: "error",
+          error: expect.stringContaining(rejection),
+        });
         trace.push({
           phase,
           selectedPrograms,
@@ -521,7 +519,7 @@ suite.define(() => {
           terminal: terminal.status,
           rejection,
           preparationBarrierObserved: phase === "during-preparation",
-          outboundResponsesRequests: receipts.length - before,
+          outboundResponsesRequests: inferenceRequests - before,
         });
       }
       proof.directCredentialAuthority = { complete: true, positiveRequests: 1, cases: trace };

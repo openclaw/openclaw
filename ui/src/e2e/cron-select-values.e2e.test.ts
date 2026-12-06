@@ -52,6 +52,7 @@ suite.define(() => {
       const key = "agent:main:dashboard:synthetic-garden-planning";
       const name = "Garden planning";
       const job = gardenJob({ sessionTarget: `session:${key}` });
+      const notes = "Review the spring planting checklist.";
       const held = createControlUiSessionRow(key, name, Date.now());
       const other = createControlUiSessionRow(
         "agent:main:dashboard:synthetic-garden-notes",
@@ -63,7 +64,14 @@ suite.define(() => {
         sessions: [held, other],
         methodResponses: {
           ...cronResponses([job], "garden-target"),
-          "cron.update": job,
+          "cron.update": { ...job, name: "Garden handoff" },
+          "cron.scratch.get": { scratch: null, currentRevision: 0, maxBytes: 262144 },
+          "cron.scratch.set": {
+            ok: true,
+            scratch: { content: notes, revision: 1, updatedAtMs: 1 },
+            currentRevision: 1,
+            maxBytes: 262144,
+          },
           "sessions.list": {
             cases: [
               { match: { limit: 50, includeDerivedTitles: true }, response: { sessions: [other] } },
@@ -94,6 +102,20 @@ suite.define(() => {
       await captureUiProof(suite, page, "automation-editor.png");
       await expect.poll(() => option.textContent(), { timeout: 3_000 }).toBe(name);
       await option.click();
+      expect(await page.locator(".cron-detail-title").textContent()).toBe("Edit automation");
+      expect(await page.locator("#cron-name").inputValue()).toBe(job.name);
+      const scratch = page.locator("openclaw-cron-scratch-editor");
+      await scratch.getByText("Automation scratch", { exact: true }).click();
+      await scratch.getByRole("button", { name: "Load scratch" }).click();
+      expect((await gateway.waitForRequest("cron.scratch.get")).params).toEqual({ id: job.id });
+      await scratch.getByRole("textbox", { name: "Scratch content" }).fill(notes);
+      await scratch.getByRole("button", { name: "Save scratch" }).click();
+      expect((await gateway.waitForRequest("cron.scratch.set")).params).toEqual({
+        id: job.id,
+        content: notes,
+        expectedRevision: 0,
+      });
+      await scratch.getByText("Scratch saved.", { exact: true }).waitFor();
       await page.locator("#cron-name").fill("Garden handoff");
       await page.locator('[data-test-id="cron-submit"]').click();
       const request = await gateway.waitForRequest("cron.update");

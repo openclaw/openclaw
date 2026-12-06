@@ -21,6 +21,7 @@ import {
   publishSqliteDatabaseFact,
   admitSqliteDatabaseFactValue,
   revokeSqliteDatabaseAdmissionFacts,
+  isSqliteDatabaseAdmissionFactCurrent,
   isSqliteDatabaseAdmissionRetired as isRetired,
   type Admission,
   type AdmissionFactValue,
@@ -561,8 +562,28 @@ export function revokeSqliteDatabaseAdmissions(database: DatabaseSync): void {
   state.local.delete(database);
 }
 
-export function revokeSqliteDatabaseAdmissionsForPath(location: string): void {
-  revoke(pathAdmission(location), location);
+/** A transactional schema owner may keep a live full verification; it checks what it changes. */
+export function revokeSqliteDatabaseAdmissionsForPath(
+  location: string,
+  options: { keepFullVerification?: boolean } = {},
+): void {
+  const record = pathAdmission(location);
+  const verified = options.keepFullVerification
+    ? record?.facts.get(integrityVerificationKey.name)
+    : undefined;
+  const verifiedAt =
+    record && verified && isSqliteDatabaseAdmissionFactCurrent(record, verified)
+      ? verified.value
+      : undefined;
+  revoke(record, location);
+  if (record && verifiedAt !== undefined) {
+    publishFact(
+      record,
+      integrityVerificationKey,
+      { value: verifiedAt },
+      readSqliteDatabaseFactRevision(record, false),
+    );
+  }
 }
 
 /** Closed connections can lose their published admission while the host still owns the file. */

@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
+import { traceDoctorMaintenancePending } from "../commands/doctor-maintenance-pending.js";
 import type { CommandOptions } from "../process/exec.js";
 import { createUpdateDoctorSectionTiming } from "./update-doctor-section-timing.js";
 import { UPDATE_RUN_TEXT_LIMIT } from "./update-run-limits.js";
@@ -20,6 +22,36 @@ async function replayDoctorStderr(stderr: string, parentEnv: NodeJS.ProcessEnv =
 }
 
 describe("Doctor sections diagnostic", () => {
+  it.each([false, true])(
+    "times the candidate repair with a full trace only when requested (%s)",
+    async (full) => {
+      const timing = createUpdateDoctorSectionTiming(
+        full ? { OPENCLAW_GATEWAY_STARTUP_TRACE: "1" } : {},
+        undefined,
+        true,
+      );
+      const check = vi.fn(() => "none" as const);
+      const trace = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+        timing.observeLine(String(chunk));
+        return true;
+      });
+      try {
+        for (const [name, value] of Object.entries(timing.env)) {
+          vi.stubEnv(name, value);
+        }
+        await expect(traceDoctorMaintenancePending("config-flow", check)).resolves.toBe(!full);
+        expect(check).toHaveBeenCalledTimes(full ? 1 : 0);
+        await measureGatewayBootstrapStep("doctor.config-flow", () => {});
+        expect(timing.annotate({ diagnostics: [] as string[] }).diagnostics[0]).toContain(
+          "Doctor sections: config-flow ",
+        );
+      } finally {
+        trace.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   // Order and names follow a captured `doctor --fix` trace: every step is preceded by its
   // `doctor.pending.<step>` decision, so decisions outnumber timed sections.
   const sections = [

@@ -387,16 +387,23 @@ async function sendSubagentAnnounceDirectlyBound(
       : isSubagentCompletion
         ? requesterSessionId
         : undefined;
-    if (boundRequesterSessionId) {
-      directAgentParams = bindInProcessSessionRun(directAgentParams, {
-        sessionKey: canonicalRequesterSessionKey,
-        sessionId: boundRequesterSessionId,
-        lifecycleRevision: requesterLifecycleRevision ?? null,
-        runId: params.directIdempotencyKey,
-      });
+    const requesterRun = boundRequesterSessionId
+      ? {
+          sessionKey: canonicalRequesterSessionKey,
+          sessionId: boundRequesterSessionId,
+          lifecycleRevision: requesterLifecycleRevision ?? null,
+          runId: params.directIdempotencyKey,
+        }
+      : undefined;
+    if (requesterRun) {
+      directAgentParams = bindInProcessSessionRun(directAgentParams, requesterRun);
     }
     const classifyResponse = createDirectAnnounceResponseClassifier({
       params,
+      boundReview:
+        params.requesterIsSubagent && trustedCompletionEvent?.status === "ok"
+          ? requesterRun
+          : undefined,
       parentOnly,
       requesterSessionBound,
       replyExpectation,
@@ -454,6 +461,7 @@ async function sendSubagentAnnounceDirectlyBound(
                   : {}),
                 targetSessionKey: canonicalRequesterSessionKey,
                 targetSessionId: requesterActivity.sessionId,
+                oneShotSourceRevision: params.oneShotSourceRevision,
                 idempotencyKey: params.directIdempotencyKey,
                 ...(sourceToolId === "subagent_settle" && params.settleWakeSourceSessionKeys
                   ? {

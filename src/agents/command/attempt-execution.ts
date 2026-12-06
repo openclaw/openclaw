@@ -403,7 +403,10 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
         const cliPrompt =
           params.opts.inputProvenance?.kind === "inter_session"
             ? cliEffectivePrompt
-            : injectTimestamp(cliEffectivePrompt, timestampOptsFromConfig(params.cfg));
+            : injectTimestamp(
+                cliEffectivePrompt,
+                timestampOptsFromConfig(params.cfg, params.userTurnTranscriptRecorder?.message),
+              );
         const mutableCliSessionStore =
           params.sessionKey && params.sessionStore && params.storePath
             ? {
@@ -646,8 +649,12 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     );
   }
 
+  const commonRunParams = buildCommonCommandRunParams(params, {
+    disableTools,
+    bootstrapPromptWarningSignaturesSeen,
+  });
   const embeddedRunParams: RunEmbeddedAgentInternalParams = {
-    ...buildCommonCommandRunParams(params, { disableTools, bootstrapPromptWarningSignaturesSeen }),
+    ...commonRunParams,
     ...buildCommandAttemptToolContext(params),
     messageTo: params.opts.replyTo ?? params.opts.to,
     hasRepliedRef: params.runContext.hasRepliedRef,
@@ -716,10 +723,10 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     assistantErrorTranscript: params.assistantErrorTranscript,
     authProfileFailurePolicy: params.authProfileFailurePolicy,
     onCompactionAccounting: params.onCompactionAccounting,
-    onCompactionRequestBudget: params.onCompactionRequestBudget,
     onSuccessfulAuthProfile: createCommandSuccessfulAuthProfileCallback(params, {
       authProfileId,
       authProfileIdSource: harnessAuthSelection.authProfileIdSource,
+      sessionUserProfileId: commonRunParams.sessionUserProfileId,
     }),
     onExecutionStarted: async (info) => {
       await params.opts.onExecutionStarted?.();

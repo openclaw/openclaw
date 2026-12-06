@@ -76,6 +76,7 @@ import { resolveScheduledToolCallerContext } from "./scheduled-tool-policy.js";
 import { resolveSessionPlacementComputer } from "./session-placement-computer.js";
 import { subagentAttachmentRootForRun } from "./subagents/subagent-attachment-paths.js";
 import { applySwarmCollectorToolContract } from "./subagents/swarm/swarm-collector-capability.js";
+import { toolPolicyNames } from "./tool-operation-identity.js";
 import { buildDeclaredToolAllowlistContext } from "./tool-policy-declared-context.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 import {
@@ -416,18 +417,6 @@ export function* assembleOpenClawCodingTools(
       options?.swarmCollector || (options?.disableMessageTool === true && !fixedListing),
     requesterAgentIdOverride: executionAgentId,
   };
-  const pluginToolsOnly = gateToolsByClientCaps(
-    skipOrdinaryToolConstruction || includeOpenClawTools || !includePluginTools
-      ? []
-      : yield {
-          pluginTools: {
-            options: pluginToolOptions,
-            resolvedConfig: options?.config,
-          },
-        },
-    options?.clientCaps,
-    fixedListing ? undefined : (listingClientCaps ?? []),
-  );
   // Neither flush arm may regain execution tools outside its persistence projection.
   const ringZeroTools =
     includeOpenClawTools && !isMemoryFlushRun ? getActiveAgentRingZeroTools() : [];
@@ -449,6 +438,28 @@ export function* assembleOpenClawCodingTools(
           : tool,
       )
     : coreTools;
+  const channelTools =
+    !skipOrdinaryToolConstruction && includeChannelTools
+      ? yield { channelTools: { cfg: options?.config } }
+      : [];
+  const existingToolNames = new Set(
+    [...scheduledCoreTools, ...channelTools, ...ringZeroTools, ...toolSearchTools].map(
+      (tool) => tool.name,
+    ),
+  );
+  const pluginToolsOnly = gateToolsByClientCaps(
+    skipOrdinaryToolConstruction || includeOpenClawTools || !includePluginTools
+      ? []
+      : yield {
+          pluginTools: {
+            options: pluginToolOptions,
+            resolvedConfig: options?.config,
+            existingToolNames,
+          },
+        },
+    options?.clientCaps,
+    fixedListing ? undefined : (listingClientCaps ?? []),
+  );
   const messageInvocationPolicy = createEmbeddedMessageInvocationPolicy({
     config: options?.config,
     capabilityProfile,
@@ -465,14 +476,13 @@ export function* assembleOpenClawCodingTools(
   });
   const assembledTools: AnyAgentTool[] = [
     ...scheduledCoreTools,
-    ...(!skipOrdinaryToolConstruction && includeChannelTools
-      ? yield { channelTools: { cfg: options?.config } }
-      : []),
+    ...channelTools,
     ...(!skipOrdinaryToolConstruction && includeOpenClawTools
       ? mergeAgentRingZeroTools(
           ringZeroTools,
           yield {
             ...pluginToolOptions,
+            existingToolNames,
             // The planning receipt belongs to a user conversation, not to scheduler or SDK calls.
             requireCronCreationPlan:
               options?.trigger === "user" && Boolean(options.sessionKey) && !options.jobId,
@@ -619,20 +629,27 @@ export function* assembleOpenClawCodingTools(
   const turnTools = completeTurnTools(
     messageInvocationPolicy.filter(capabilityProfile, onPolicyFilter),
   );
-  const participatingTools = new Set(
-    filterParticipationTools(turnTools, participationCeiling, getPluginToolMeta),
+  const participatingTools = filterParticipationTools(
+    turnTools,
+    participationCeiling,
+    getPluginToolMeta,
   );
+  if (
+    options?.swarmCollector &&
+    swarmStructuredOutputTool &&
+    turnTools.includes(swarmStructuredOutputTool) &&
+    !participatingTools.includes(swarmStructuredOutputTool)
+  ) {
+    participatingTools.push(swarmStructuredOutputTool);
+  }
   const {
     tools: authorizedTools,
     turnAuthorized,
     callableTools,
     exportedTools,
   } = resolveTurnToolSurface({
-    turnTools: turnTools.filter(
-      (tool) =>
-        (tool.name !== "message" || options?.disableMessageTool !== true) &&
-        (participatingTools.has(tool) ||
-          (options?.swarmCollector && tool === swarmStructuredOutputTool)),
+    turnTools: participatingTools.filter(
+      (tool) => tool.name !== "message" || options?.disableMessageTool !== true,
     ),
     // Participation narrows the provider schema as well as executable authority.
     sessionTools:
@@ -736,7 +753,7 @@ export function* assembleOpenClawCodingTools(
       tools: finalizedTools,
       sessionEventSourcePolicy: options?.sessionEventSourcePolicy ?? {
         toolsAllow: [
-          ...finalizedTools.filter(turnAuthorized).map((tool) => tool.name),
+          ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
           // Provider-hosted search has no function tool; keep this turn's decision for it.
           ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
           isConversationToolAllowed(capabilityProfile, "web_search")

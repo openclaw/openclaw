@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
@@ -14,10 +15,13 @@ import { createCronServiceState } from "../cron/service/state.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
+import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
+import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import {
   installRequesterCronAuthorityTestHooks,
   SESSION,
+  SESSION_ID,
 } from "./server-methods/requester-cron-authority.test-support.js";
 
 installRequesterCronAuthorityTestHooks();
@@ -212,3 +216,62 @@ it.each(["disable", "remove", "replace conversation"] as const)(
     expect(await occurrenceNotices(job, slot + 1)).toEqual([]);
   },
 );
+
+it.each([false, true])("refuses a historical notice across compaction: %s", async (compact) => {
+  const job = cronTestJob({ ...receiver, id: "historical-reminder" });
+  const slot = Date.now() + 60_000;
+  await gateway().deferSessionEvent("Old saved request", job, undefined, () => {}, slot);
+  const store = createCorePluginStateKeyedStore<{ custody?: unknown; [key: string]: unknown }>({
+    ownerId: "core:cron-deferred-notices",
+    namespace: sha256Hex(JSON.stringify([resolveDefaultCronStorePath(process.env), job.id])),
+    retention: "retained",
+    env: process.env,
+  });
+  const rows = await store.entries();
+  expect(rows).toHaveLength(1);
+  const { key, value } = rows[0]!;
+  const { custody: _custody, ...historical } = value;
+  await store.register(key, historical);
+  const notices = await import("../sessions/session-notice.js");
+  const post = notices.postSessionNotice;
+  let transcriptSessionId = SESSION_ID;
+  using posting = vi.spyOn(notices, "postSessionNotice").mockImplementation(async (params) => {
+    if (compact && transcriptSessionId === SESSION_ID) {
+      const successorId = randomUUID();
+      const successor = await acceptCompactionSuccessor({
+        currentTarget: params.generation,
+        expectedEntry: {
+          sessionId: params.generation.sessionId,
+          lifecycleRevision: params.generation.lifecycleRevision ?? undefined,
+          activeWriterRunId: undefined,
+        },
+        assertActive: () => {},
+        result: {
+          ok: true,
+          compacted: true,
+          result: { tokensBefore: 1, sessionTarget: { sessionId: successorId } },
+        },
+      });
+      transcriptSessionId = successor.entry.sessionId;
+    }
+    return await post(params);
+  });
+  resetSystemEventsForTest();
+  expect(await occurrenceNotices(job, slot)).toEqual([]);
+  expect(await store.entries()).toEqual([]);
+  expect(await occurrenceNotices(job, slot + 1)).toEqual([]);
+  const { projectChatDisplayMessages } = await import("./chat-display-projection.core.js");
+  const entries = await readVisibleSessionTranscriptMessageEntries({
+    agentId: "main",
+    sessionKey: SESSION,
+    sessionId: transcriptSessionId,
+  });
+  const shown = projectChatDisplayMessages(entries.map(({ message }) => message));
+  const refusals = shown.filter((message) =>
+    JSON.stringify(message).includes("original sign-in could not be authorized"),
+  );
+  expect(refusals).toHaveLength(1);
+  expect(refusals[0]?.role).toBe("assistant");
+  expect(JSON.stringify(shown)).not.toContain("Old saved request");
+  expect(posting).toHaveBeenCalledTimes(compact ? 2 : 1);
+});

@@ -32,7 +32,6 @@ import { recordSessionToolActionFact } from "./sessions-access.js";
 import { resolveSessionsSendReply, sendReplyResult } from "./sessions-send-helpers.js";
 import { runSessionsSendA2AFlow } from "./sessions-send-tool.a2a.js";
 import type { SessionsSendStart } from "./sessions-send-tool.delivery.js";
-import type { AgentStepSession } from "./sessions-send-tool.types.js";
 import { jsonResult } from "./tool-results.js";
 const log = createSubsystemLogger("agents/sessions-send");
 
@@ -48,7 +47,7 @@ export function startSessionsSendReplyFlow(
   }
   const { completion } = params;
   const continueOwned = async <T>(run: () => Promise<T>) =>
-    params.replyMode === "peer"
+    params.replyMode === "self"
       ? runWithGatewayToolContinuationContext(run, {
           retainRequester: true,
           agentId: params.requesterAgentId,
@@ -58,7 +57,7 @@ export function startSessionsSendReplyFlow(
         : runWithGatewayToolContinuationContext(run, { agentId: params.requesterAgentId });
   const run = async () => {
     const settledReply = params.reply ?? (await completion?.take());
-    const requesterCompletion = params.replyMode === "peer" ? undefined : completion;
+    const requesterCompletion = params.replyMode === "self" ? undefined : completion;
     const deliverRequesterReply: Parameters<
       typeof runSessionsSendA2AFlow
     >[0]["deliverRequesterReply"] = requesterCompletion
@@ -235,14 +234,13 @@ export function prepareSessionsSendReplyContext(params: {
   targetIsSubagent: boolean;
   targetAcpMode?: SessionAcpMeta["mode"];
   requesterSessionKey: string;
-  targetSession:
-    | (AgentStepSession & Pick<SessionEntry, "spawnedBy" | "parentSessionKey">)
-    | undefined;
+  sameSession: boolean;
+  targetSession: Pick<SessionEntry, "spawnedBy" | "parentSessionKey"> | undefined;
   requesterTarget: GatewaySessionStoreTargetWithStore;
   requesterSessionId?: string;
   context: Omit<
     SessionsSendReplyContext,
-    "replyMode" | "requesterSession" | "requesterDeliveryGeneration" | "targetSession"
+    "replyMode" | "requesterSession" | "requesterDeliveryGeneration"
   >;
 }): SessionsSendReplyContext {
   const caller = getGatewayToolCallerIdentity();
@@ -287,13 +285,14 @@ export function prepareSessionsSendReplyContext(params: {
     requester,
     requesterSession,
     requesterDeliveryGeneration,
-    targetSession: params.targetSession
-      ? {
-          sessionId: params.targetSession.sessionId,
-          lifecycleRevision: params.targetSession.lifecycleRevision,
-        }
-      : undefined,
-    replyMode: taskOwned ? undefined : params.targetIsSubagent ? "one-way" : "peer",
+    // Peer replies are not copied back: the sender reads them inline or with sessions_history.
+    replyMode: taskOwned
+      ? undefined
+      : params.targetIsSubagent
+        ? "one-way"
+        : params.sameSession
+          ? "self"
+          : undefined,
   };
 }
 
@@ -333,10 +332,13 @@ export async function finishSessionsSendReply(params: {
     return start.result;
   }
   const acceptedTargetSessionKey = start.a2aSessionKey ?? replyContext.targetSessionKey;
-  // Steering and registered completion owners retain their delivery obligation.
+  // Pending only while an owner will deliver: a registered completion, a self-send's own
+  // chat post, or a child's requester completion. Anything else is read with sessions_history.
   const delayedDelivery = {
     status:
-      registryCompletion || (replyContext.replyMode && start.targetDisposition === "queued")
+      registryCompletion ||
+      (start.targetDisposition === "queued" &&
+        (replyContext.replyMode === "self" || (replyContext.replyMode && completion)))
         ? "pending"
         : "skipped",
   } as const;
@@ -390,8 +392,6 @@ export async function finishSessionsSendReply(params: {
       reply,
       skip: registryCompletion || delayedDelivery.status === "skipped",
       targetSessionKey: acceptedTargetSessionKey,
-      targetSession: start.a2aSession ?? replyContext.targetSession,
-      replyAdmission: start.replyAdmission,
       displayKey: start.a2aSessionKey ?? replyContext.displayKey,
       notifyRequesterOnWaitFailure: notifyRequesterOnWaitFailure && !isIsolatedCronRequester,
     });
@@ -462,6 +462,24 @@ export async function finishSessionsSendReply(params: {
       requesterAgentId,
       requesterTurnRunId: params.requesterTurnRunId,
     });
+  }
+  if (result.missingScope) {
+    // The target accepted the message; only observing its run is out of this caller's reach.
+    return finishInline(
+      jsonResult({
+        runId,
+        status: "accepted",
+        sessionKey: replyContext.displayKey,
+        targetDisposition: start.targetDisposition,
+        delivery: { status: "skipped" },
+        replyWait: {
+          status: "unavailable",
+          reason:
+            "The message was delivered, but this session cannot wait for the target's reply. Do not send it again; read the reply later with sessions_history for this sessionKey.",
+        },
+        ...watchField,
+      }),
+    );
   }
   if (result.status === "timeout" || result.status === "error") {
     return finishInline(

@@ -819,14 +819,11 @@ suite.define(() => {
           lane = lane.parentElement;
         }
         return {
-          bottomInset: lane
-            ? Math.round(window.innerHeight - lane.getBoundingClientRect().bottom)
-            : null,
+          bottomGap: lane ? window.innerHeight - lane.getBoundingClientRect().bottom : null,
           placement: node.dataset.toastPlacement,
         };
       });
-      // Drawer arrivals clear the footer by 20px; shell placement below still clears chat chrome.
-      expect(drawerToastGeometry).toEqual({ placement: "overlay", bottomInset: 20 });
+      expect(drawerToastGeometry).toEqual({ placement: "overlay", bottomGap: 20 });
       const dismiss = toast.getByRole("button", { name: "Dismiss" });
       await dismiss.click({ trial: true });
 

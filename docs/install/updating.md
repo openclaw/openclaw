@@ -406,11 +406,17 @@ it (see [Rollback and recovery](/install/updating/rollback-and-recovery)).
 
 ## Local packaged-code overrides
 
-Prepared-release updates currently refuse `--reapply-local-overrides` instead of
-silently discarding trusted local `dist` edits or using a second activation path.
-Save your edits outside the installation, run `openclaw update` without the flag,
-then reapply the overrides by hand to the selected release. Keep the saved edits
-until you have verified the updated Gateway; automatic rollback restores the
+On the first forward switch from a global package to dev, pass
+`--reapply-local-overrides` to save trusted local `dist` edits in a recovery bundle
+and replay them on the built Git worktree before it is checked and selected.
+If an edit conflicts with the build, no edits are replayed. The update reports
+the recovery bundle and leaves your original package intact. A package without
+a content inventory can be saved but its edits cannot be safely replayed.
+
+Other prepared-release updates refuse the flag. Save your edits outside the
+installation, update without the flag, then reapply them by hand to the selected
+release. Keep the saved edits until you have verified the updated Gateway;
+automatic rollback restores the
 previous release, not manual edits made to the new one.
 
 ## Update implementation contract
@@ -449,6 +455,11 @@ keep these invariants. Implementation details and rationale are
 - **Let the launcher settle trials.** Commit only when the selected target
   reports ready with its recorded build identity; exit 78 during a trial,
   two failed starts, or an exhausted trial budget triggers launcher rollback.
+  The rollback reason lists the last startup phase the launcher observed for each
+  candidate attempt, or `unknown` if it saw no matching phase. When available,
+  it includes the child PID, elapsed time, and exit code or signal. Find these
+  details in the launcher log, `openclaw update status`, or `openclaw doctor`.
+  The app alert explains the rollback and how to retry instead.
   State preparation and startup share the twenty-minute ceiling, with at most
   ten minutes after state preparation. Owners: `src/update/launcher.ts`,
   `src/update/launcher.test.ts`.
@@ -745,8 +756,10 @@ rollback; successful checks defer migration to the fresh post-core updater.
 Managed-service inspection is best effort. If the service manager is unavailable,
 including Linux hosts without systemd, the update continues and records a warning.
 It leaves unverified service definitions unchanged and skips their automatic
-restart. Restart the Gateway you launched manually after the update, or use its
-actual supervisor. Doctor still checks for active state writers before migrations.
+restart. If an update rolls back and leaves your terminal Gateway stopped, retry
+the same update before starting it again with `openclaw gateway`. For a supervised
+Gateway, use its actual supervisor. Doctor still checks for active state writers
+before migrations.
 
 Git updates also check persisted Gateway ownership before replacing checkout or
 runtime files. When native service discovery misses a live or unverifiable owner,
@@ -892,6 +905,11 @@ The retained shutdown code includes restart-marker persistence and subagent
 settlement. Running 2026.11.5 and 2026.11.6 Gateways load both only at shutdown,
 so after an in-place replacement such as `openclaw update --no-restart` they can
 fail that shutdown without recording which interrupted sessions to resume.
+
+If a running older Gateway logs `retained npm generation cleanup failed` after
+npm replaces its package, start the updated Gateway through its usual service
+owner. Its idle cleanup reclaims retired plugin files that are no longer in
+use. You don't need to delete plugin directories by hand.
 
 When a writable managed Node Gateway service points at another global installation,
 the update keeps the active CLI's installation as its target and refreshes the
@@ -1946,7 +1964,10 @@ still applies to that operation.
 package installs and existing Git checkouts. Package
 installs reject the `--tag main` shorthand because the workspace checkout is
 not a self-contained package artifact. Use `openclaw update --channel dev` to
-switch to the supported checkout and build flow. Other explicit package specs
+switch to the supported checkout and build flow. On the first switch to a newer
+dev build, OpenClaw starts the Git worktree it already built as a trial. If that
+build fails to start after migrating state, the launcher restores the previous
+npm installation and only the data backed up for the trial. Other explicit package specs
 keep their package-manager behavior. Dev target inspection fetches only the selected
 upstream source, respecting the repository's ref mappings and exclusions. It does
 not download unrelated branches or change the repository's shallow boundary.

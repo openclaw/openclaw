@@ -397,7 +397,7 @@ describe("prepared config recovery", () => {
         valid: true,
         config: {
           gateway: { mode: "local", port: 18720 },
-          agents: { defaults: { compaction: { mode: "safeguard" } } },
+          messages: { ackReactionScope: "group-mentions" },
         },
       });
       expect(env).not.toHaveProperty("RECOVERY_MARKER");

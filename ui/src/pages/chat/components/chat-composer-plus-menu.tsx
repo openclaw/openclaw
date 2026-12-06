@@ -91,6 +91,9 @@ function PlusMenuSurface(props: { menu: ChatComposerPlusMenuProps }) {
   });
   const view = createMemo(() => {
     const current = props.menu.view;
+    if (current === "microphone") {
+      return props.menu.microphoneOptions ? current : "root";
+    }
     if (current === "resources") {
       return props.menu.resourceCatalog ? current : "root";
     }
@@ -221,6 +224,7 @@ export function ChatComposerPlusMenu(props: { menu: ChatComposerPlusMenuProps })
     Boolean(
       props.menu.pluginActions?.length ||
       props.menu.capabilityMenu ||
+      props.menu.microphoneOptions ||
       props.menu.rootToggles?.length ||
       uploadsEnabled(props.menu.attachments.uploadConfig),
     ),

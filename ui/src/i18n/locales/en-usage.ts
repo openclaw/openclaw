@@ -27,6 +27,8 @@ const enUsage = {
     },
     moreActions: "More actions",
     partialShort: "Partial results",
+    refreshingNotice:
+      "Some usage is still being summarized. Totals may be incomplete and update automatically.",
     presets: {
       today: "Today",
       last7d: "7d",

@@ -215,16 +215,6 @@
   mask-repeat: no-repeat;
 }
 
-.side-panel__header .tabstrip-tab__label-tooltip {
-  display: inline-flex !important;
-  width: max-content;
-  max-width: 100%;
-  min-width: 24px;
-  align-self: center;
-  align-items: center;
-  flex: 1 1 auto;
-}
-
 .side-panel__header .tabstrip-tab__close {
   width: 28px;
   min-width: 28px;
