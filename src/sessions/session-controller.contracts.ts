@@ -169,6 +169,7 @@ export type ReplyOperation = {
   /** Immutable tool authority accepted by the active backend for steered user turns. */
   readonly toolAuthorityFingerprint?: string;
   readonly requesterPrincipalKey?: string;
+  readonly questionAnswerPrincipalKey?: string | null;
   /** Initial selected model; a concrete attempt must not replace user intent. */
   readonly requestedToolAuthorityRoute?: ReplyToolAuthorityRoute;
   /** Current candidate proven automatic by the fallback owner; identity marks its attempt. */
@@ -655,6 +656,8 @@ export type SessionControllerMailbox = {
 };
 
 export type SessionControllerSourceAdapter = {
+  /** Exact admitted input source before runtime tool participants are bound. */
+  admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
   /** Original personal ingress, bound at admission; identity evidence, not an execution grant. */
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
   readonly scope?: string;

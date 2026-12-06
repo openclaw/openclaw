@@ -520,6 +520,7 @@ class WearGatewayRepositoryTest {
       )
 
       tracker.markSucceeded(retry)
+      tracker.markDisconnected("phone-1")
       assertEquals("wear-second", tracker.begin("session-1", "hello", "phone-1").idempotencyKey)
     }
 

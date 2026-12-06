@@ -387,6 +387,71 @@ it.each(["appended", "hydrated"])(
   },
 );
 
+it.each(["cohort", "detached read"])(
+  "does not re-inspect tool history from a %s",
+  async (source) => {
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    const result = {
+      role: "toolResult" as const,
+      toolCallId: "call_read",
+      toolName: "read",
+      content: [{ type: "text" as const, text: "original" }],
+      details: { path: "private.txt" },
+      isError: false,
+      timestamp: 1,
+    };
+    const events = [
+      {
+        type: "message" as const,
+        id: "tool-result",
+        parentId: null,
+        timestamp: new Date(0).toISOString(),
+        message: result,
+      },
+    ];
+    const { messages } =
+      source === "cohort"
+        ? buildInitialContext(
+            freezeTranscriptSnapshot({
+              events,
+              version: { generation: "hydrated", rawSeq: 1, updatedAt: 1 },
+            }).events,
+          )
+        : buildInitialContext(events, new Map());
+    fixture.agent.state.messages = messages;
+    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    const published = fixture.agent.state.messages[0]!;
+
+    // Unrelated histories can rotate the generic memo between attempts.
+    freezeJsonSnapshot(Array.from({ length: 300_000 }, () => ({})));
+    fixture.agent.state.messages = messages;
+    const ownKeys = vi.spyOn(Reflect, "ownKeys");
+    try {
+      await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+      const sealed = new Set<unknown>([
+        result,
+        messages[0],
+        published,
+        result.content,
+        result.content[0],
+      ]);
+      expect(ownKeys.mock.calls.filter(([value]) => sealed.has(value))).toHaveLength(0);
+    } finally {
+      ownKeys.mockRestore();
+    }
+    expect(fixture.agent.state.messages[0]).toBe(published);
+    expect(published).not.toHaveProperty("details");
+    assert(published.role === "toolResult");
+    expect(published.content).toBe(result.content);
+    expect(Reflect.set(published.content[0]!, "text", "changed")).toBe(false);
+    expect(result).toMatchObject({
+      content: [{ text: "original" }],
+      details: { path: "private.txt" },
+    });
+  },
+);
+
 it.each([
   [
     false,

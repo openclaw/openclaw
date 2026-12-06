@@ -172,6 +172,20 @@ it(
           expect(nodeInvokes()).toEqual([]);
         };
         const first = await startExecutor(gateway, "first");
+        if (process.platform === "linux") {
+          for (const pty of [true, false]) {
+            const result = await exec.execute("terminal-settings", {
+              host: "node",
+              node: first.nodeId,
+              command: "stty -a",
+              pty,
+            });
+            expect(result.details).toMatchObject({ exitCode: pty ? 0 : 1, nodeId: first.nodeId });
+            const output = result.content.find((item) => item.type === "text")?.text;
+            expect(output).toMatch(pty ? /speed \d+ baud/ : /stty:.*standard input/);
+            expect(result.details).not.toHaveProperty("warningText");
+          }
+        }
         const inventory = (await gateway.call("node.list", {})) as {
           nodes: Array<{ nodeId: string; caps: string[]; commands: string[] }>;
         };

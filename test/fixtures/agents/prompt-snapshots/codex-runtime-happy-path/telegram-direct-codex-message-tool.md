@@ -59,7 +59,6 @@
   "approvalsReviewer": "user",
   "baseInstructions": "<see Reconstructed Model-Bound Prompt Layers>",
   "config": {
-    "agents.enabled": false,
     "features.apply_patch_streaming_events": true,
     "features.code_mode": {
       "direct_only_tool_namespaces": ["openclaw_direct"],
@@ -67,8 +66,6 @@
     },
     "features.code_mode_only": false,
     "features.goals": false,
-    "features.multi_agent": false,
-    "features.multi_agent_v2": false,
     "features.reasoning_effort_override": true,
     "features.recommended_plugins": false,
     "features.shell_tool": true,
@@ -117,13 +114,10 @@
   "approvalsReviewer": "user",
   "baseInstructions": "<see Reconstructed Model-Bound Prompt Layers>",
   "config": {
-    "agents.enabled": false,
     "features.apply_patch_streaming_events": true,
     "features.code_mode": true,
     "features.code_mode_only": false,
     "features.goals": false,
-    "features.multi_agent": false,
-    "features.multi_agent_v2": false,
     "features.reasoning_effort_override": true,
     "features.recommended_plugins": false,
     "features.shell_tool": true,
@@ -253,12 +247,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "dynamicToolsJson": {
-    "chars": 108302,
-    "roughTokens": 27076
+    "chars": 103819,
+    "roughTokens": 25955
   },
   "openClawBaseInstructions": {
-    "chars": 6267,
-    "roughTokens": 1567
+    "chars": 6286,
+    "roughTokens": 1572
   },
   "openClawDeveloperInstructions": {
     "chars": 3366,
@@ -269,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11800,
-    "roughTokens": 2950
+    "chars": 11819,
+    "roughTokens": 2955
   },
   "totalWithDynamicToolsJson": {
-    "chars": 120104,
-    "roughTokens": 30026
+    "chars": 115640,
+    "roughTokens": 28910
   },
   "userInputText": {
     "chars": 879,
@@ -306,7 +300,7 @@ Follow each spawn's accepted completion mode: collectors need explicit result co
 Treat subagent outputs as reports to synthesize.
 
 ## Tool Call Style
-- Run routine low-risk calls silently; narrate only complex, sensitive/destructive, or requested steps.
+- Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").
 - Prefer first-class tools over asking the user to run equivalent CLI/slash commands.
 - `/approve` is user-only (never via shell/tool); `allow-once` covers only that exact command. Keep exact full command previews (chains/multiline included) apart from `/approve`; never use a script as an approval id.
 

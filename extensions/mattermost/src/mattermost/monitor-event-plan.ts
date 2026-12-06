@@ -25,7 +25,7 @@ export function planMattermostEventRoute(
   params: MattermostEventRouteParams & { channelType: string },
 ) {
   const kind = resolveMattermostTrustedChatKind({ channelType: params.channelType });
-  const teamId = params.teamId ?? params.channelInfo?.team_id ?? undefined;
+  const teamId = (params.teamId ?? params.channelInfo?.team_id) || undefined;
   const channelName = params.channelName ?? params.channelInfo?.name ?? "";
   const channelDisplay = params.channelDisplay ?? params.channelInfo?.display_name ?? channelName;
   const roomLabel = channelName ? `#${channelName}` : channelDisplay || `#${params.channelId}`;

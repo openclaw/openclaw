@@ -10,6 +10,7 @@ import { resolveSandboxContext } from "../../agents/sandbox/context.js";
 import { isUnboundProjectSession } from "../../config/sessions/session-project-eligibility.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { parseProjectGitUrl } from "../../projects/project-git-url.js";
+import { projectRequesterForClient } from "../project-access.js";
 import type { GatewaySessionAccessAuthority } from "../session-access-authority.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import {
@@ -20,19 +21,10 @@ import { moveSessionIntoProject } from "../session-project-move.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { listCarryCheckouts, type CarrySource } from "../session-workspace-carry.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
-import type { GatewayClient, GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
+import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
 type MoveTarget = { access: GatewaySessionAccessAuthority; assertCurrent: () => void };
-
-function requester(client: GatewayClient | null) {
-  return client
-    ? {
-        profileId: client.authenticatedUserProfile?.profileId,
-        scopes: [...(client.connect.scopes ?? [])],
-      }
-    : undefined;
-}
 
 /**
  * Where an unbound conversation's files live: its sandbox, or the agent workspace on
@@ -115,7 +107,10 @@ export const projectsSessionMoveHandlers: GatewayRequestHandlers = {
       }
       using carrySource = resolved;
       const [projects, checkouts] = await Promise.all([
-        listSessionProjects(context.getRuntimeConfig(), requester(client)),
+        listSessionProjects(
+          context.getRuntimeConfig(),
+          projectRequesterForClient(client, context.getRuntimeConfig()),
+        ),
         listCarryCheckouts(carrySource.source, signal),
       ]);
       target.assertCurrent();
@@ -159,7 +154,7 @@ export const projectsSessionMoveHandlers: GatewayRequestHandlers = {
           carrySource: carrySource.source,
           projectId: params.projectId,
           ...(params.checkout ? { checkout: params.checkout } : {}),
-          requester: requester(client),
+          requester: projectRequesterForClient(client, context.getRuntimeConfig()),
           assertCurrent: () => {
             authority.assertCurrent();
             target.assertCurrent();

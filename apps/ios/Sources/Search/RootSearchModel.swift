@@ -146,8 +146,6 @@ enum RootSearchRanking {
             let snippet = hit.snippet.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             return RootSearchMessage(session: session, snippet: snippet)
         }
-        .prefix(self.messageLimit)
-        .map(\.self)
     }
 
     /// A tab shows a number only when it is above zero and its search has returned.
@@ -182,6 +180,17 @@ final class RootSearchModel {
 
     private(set) var archived: [OpenClawChatSessionEntry] = []
     private(set) var archivedPhase: Phase = .idle
+    var sessionKeys: [String] = [] {
+        didSet {
+            if self.asksServer, oldValue.contains(where: { !self.sessionKeys.contains($0) }) {
+                // The active list cannot tell whether a missing chat was archived or deleted.
+                self.refreshServerSearch()
+            } else {
+                self.messages.removeAll { self.sessionKeys.contains($0.id) }
+            }
+        }
+    }
+
     private(set) var messages: [RootSearchMessage] = []
     private(set) var messagePhase: Phase = .idle
     private(set) var skills: [RootSearchPage] = []
@@ -219,7 +228,7 @@ final class RootSearchModel {
         self.retryNonce += 1
     }
 
-    func serverScopeChanged() {
+    func refreshServerSearch() {
         self.resetServerResults()
         self.retryNonce += 1
     }
@@ -234,18 +243,18 @@ final class RootSearchModel {
 
     typealias Request = @Sendable (OpenClawChatGatewayRequest) async throws -> Data
 
-    func runServerSearch(appModel: NodeAppModel, titleMatches: @escaping () -> Set<String>) async {
+    func runServerSearch(appModel: NodeAppModel) async {
         guard self.asksServer else { return }
         let agentID = appModel.chatDeliveryAgentId
         let session = appModel.operatorSession
         let route = await session.currentRoute()
-        await self.runServerSearch(agentID: agentID, titleMatches: titleMatches) { request in
+        await self.runServerSearch(agentID: agentID) { request in
             guard let route else { throw CancellationError() }
             return try await session.request(request, ifCurrentRoute: route)
         }
     }
 
-    func runServerSearch(agentID: String?, titleMatches: () -> Set<String>, request: Request) async {
+    func runServerSearch(agentID: String?, request: Request) async {
         guard self.asksServer else { return }
         let query = self.normalizedQuery
         let searchID = self.serverSearchID
@@ -271,7 +280,7 @@ final class RootSearchModel {
                 hits: found.results,
                 sessions: CommandCenterTab.listedSessions(found.sessions ?? [])
                     .filter { !ChatSessionSidebarModel.isHiddenInternalSession($0.key) },
-                excluding: titleMatches().union(self.archived.map(\.key)))
+                excluding: Set(self.sessionKeys).union(self.archived.map(\.key)))
             self.messagePhase = .done
         case .failure:
             self.messages = []
@@ -284,10 +293,14 @@ final class RootSearchModel {
         let session = appModel.operatorSession
         guard let route = await session.currentRoute() else { return }
         let agentID = appModel.chatAgentId
+        let namesOnly = await session.supportsServerCapability(.skillPluginCatalogNames, ifCurrentRoute: route) == true
+        let projection: [String: AnyCodable] = namesOnly ? ["projection": AnyCodable("names")] : [:]
+        var skillParams = projection
+        skillParams["agentId"] = AnyCodable(agentID)
         if await session.supportsServerMethod("skills.status", ifCurrentRoute: route) == true,
            let data = try? await session.request(
                method: "skills.status",
-               params: ["agentId": AnyCodable(agentID)],
+               params: skillParams,
                ifCurrentRoute: route),
            let report = try? JSONDecoder().decode(NamedReport.self, from: data)
         {
@@ -302,7 +315,7 @@ final class RootSearchModel {
         }
         guard !Task.isCancelled else { return }
         if await session.supportsServerMethod("plugins.list", ifCurrentRoute: route) == true,
-           let data = try? await session.request(method: "plugins.list", params: [:], ifCurrentRoute: route),
+           let data = try? await session.request(method: "plugins.list", params: projection, ifCurrentRoute: route),
            let report = try? JSONDecoder().decode(NamedReport.self, from: data)
         {
             self.plugins = (report.plugins ?? []).map {

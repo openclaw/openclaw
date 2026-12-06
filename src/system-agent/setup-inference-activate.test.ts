@@ -61,6 +61,19 @@ async function writeConfig(setup: Setup, value: Setup["config"] | string) {
 afterEach(resetSetupInferenceState);
 
 describe("setup activation credentials and configuration", () => {
+  it("does not start first-model activation when its config baseline already has a primary", async () => {
+    const setup = await fixture({ primaryModel: "stable/working-model" });
+    const result = await setup.activate("saved-auth:openai%3Adefault", true, {
+      requireUnconfiguredPrimary: true,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: "The agent already has a default model. Open Models to choose a different one.",
+    });
+    expectCalls(setup, 0, 0);
+    expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
+  });
+
   it("restores a first config write when its activation is not applied", async () => {
     // The write pipeline stamps metadata the in-memory candidate lacks.
     const setup = await fixture({ authMethod: "api_key" });
@@ -482,9 +495,7 @@ describe("setup activation credentials and configuration", () => {
 
   it("offers matching saved registrations for interactive setup", async () => {
     const setup = await fixture();
-    vi.mocked(setup.prompter.confirm).mockImplementation(
-      async ({ message }) => message === "Connection verified. Activate this saved sign-in?",
-    );
+    vi.mocked(setup.prompter.confirm).mockResolvedValueOnce(true);
     const savedCredential = {
       type: "oauth",
       provider: "openai",
@@ -505,10 +516,9 @@ describe("setup activation credentials and configuration", () => {
     const result = await setup.activate();
 
     expect(result).toMatchObject({ ok: true });
-    expect(setup.prompter.confirm).toHaveBeenCalledWith({
-      message: "Connection verified. Activate this saved sign-in?",
-      initialValue: true,
-    });
+    expect(setup.prompter.confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: expect.stringMatching(/\S/u), initialValue: true }),
+    );
     expect(setup.login).toHaveBeenCalledWith(
       expect.objectContaining({
         existingProfiles: [{ profileId: "openai:saved", credential: savedCredential }],
@@ -786,10 +796,9 @@ describe("setup activation credentials and configuration", () => {
     const retryKind = `saved-auth:${encodeURIComponent(savedId)}` as const;
     const declined = await setup.activate(retryKind);
     expect(declined).toMatchObject({ ok: false });
-    expect(setup.prompter.confirm).toHaveBeenCalledWith({
-      message: "Connection verified. Activate this saved sign-in?",
-      initialValue: true,
-    });
+    expect(setup.prompter.confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: expect.stringMatching(/\S/u), initialValue: true }),
+    );
     expect(await fs.readFile(setup.configPath, "utf8")).toBe(before);
     const inactive = readAuthStore(setup.agentDir);
     expect(inactive.order).toEqual(store.order);

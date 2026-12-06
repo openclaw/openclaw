@@ -12,7 +12,7 @@ import {
   extractProviderWrappedHttpStatus,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
-import { classifyFailoverReasonFromCode, isRefusedProviderRoute } from "./classification-rules.js";
+import { classifyFailoverReasonFromCode } from "./classification-rules.js";
 import {
   INCOMPLETE_ASSISTANT_STREAM_RE,
   MALFORMED_SSE_MESSAGE_RE,
@@ -190,14 +190,11 @@ export function classifyRateLimitWindow(
 /** Apply the intra-attempt replay policy to one already-classified failover signal. */
 export function shouldRetryFailoverSignal(params: {
   classification: FailoverClassification | null;
-  signal: FailoverSignal;
+  signal: Pick<FailoverSignal, "code" | "message" | "status">;
 }): boolean {
   const reason =
     params.classification?.kind === "reason" ? params.classification.reason : undefined;
-  if (
-    (reason === "route_unavailable" && !isRefusedProviderRoute(reason, params.signal)) ||
-    !hasTransientRetryEvidence(params.signal)
-  ) {
+  if (reason === "route_unavailable" || !hasTransientRetryEvidence(params.signal)) {
     return false;
   }
   const status = resolveRetrySignalStatus(params.signal);

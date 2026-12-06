@@ -85,8 +85,12 @@ export type SessionListSnapshot = Pick<
 > & {
   /** Outcome of the latest settled managed-list read, including suppressed availability errors. */
   readSucceeded?: boolean;
+  /** A typed temporary list failure leaves the sibling child window usable. */
+  retryableError?: boolean;
   /** Accepted server-window membership before local visibility and generation filters. */
   pagination?: Pick<SessionsListResult, "totalCount" | "hasMore" | "nextOffset"> & {
+    /** Gateway sample time when this read covered the prefix from offset zero. */
+    prefixSampledAt?: number;
     count: number;
   };
 };

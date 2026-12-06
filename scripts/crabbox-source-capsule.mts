@@ -1076,6 +1076,9 @@ export function prepareCrabboxSourceCapsule(options: {
       git(directory, ["update-ref", "--no-deref", "HEAD", baseSha], privateEnv);
     }
     if (cache) {
+      // Native SSH sync writes the final index tree, bundle entry included, into
+      // this repository. Write it before sealing so that sync adds no object.
+      git(directory, ["write-tree"], privateEnv);
       copyFileSync(
         join(directory, ".git", "index"),
         join(directory, ".git", "mirror-candidate-index"),
