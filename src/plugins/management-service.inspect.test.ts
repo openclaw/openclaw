@@ -7,7 +7,7 @@ import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/run
 import type { McpServerConfig } from "../config/types.mcp.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as bundleMcp from "./bundle-mcp.js";
-import { computeDeclaredSurfaceHash } from "./capability-summary.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import {
   emptyMetadataSnapshot,
   hostedFeedDiffsEntry,

@@ -17,6 +17,7 @@ export function createModelPickerWindow(
   rows: () => readonly string[],
   highlighted: () => string | undefined,
   shortcuts: () => readonly string[],
+  pinHeading: () => boolean,
 ) {
   let viewport: HTMLDivElement;
   const [window, setWindow] = createSignal<{ items: VirtualItem[]; height: number }>({
@@ -26,7 +27,7 @@ export function createModelPickerWindow(
   // Only the leading provider heading sticks; later sections keep their virtual offset.
   const stickyHeading = () => {
     const first = rows()[0];
-    return first?.startsWith("heading:") ? first : undefined;
+    return pinHeading() && first?.startsWith("heading:") ? first : undefined;
   };
   const itemKey = createMemo(() => {
     const source = rows();

@@ -240,6 +240,27 @@ export class SqliteDatabaseCleanCloseSeals {
             : policyChanged
               ? "policy-mismatch"
               : "feature-mismatch";
+          // A version migration checks every relation it changes. The seal reader already
+          // matched this descriptor's file, empty journals and expiry, so the untouched pages
+          // keep their full verification time. Same-version catalog changes do not.
+          const catalog = facts.find(([name]) => name === "sqlite-schema")?.[2];
+          if (
+            !policyChanged &&
+            !featuresChanged &&
+            expected.version !== undefined &&
+            catalog.userVersion < expected.version &&
+            facts.some(
+              ([name, , value]) =>
+                name === integrityVerificationKey.name && value === seal.verifiedAt,
+            )
+          ) {
+            this.publishFact(
+              record,
+              integrityVerificationKey,
+              { value: seal.verifiedAt },
+              readSqliteDatabaseFactRevision(record, false),
+            );
+          }
           return;
         }
       } else if (seal.schemaIdentity !== expected.schemaIdentity) {

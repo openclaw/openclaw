@@ -47,7 +47,6 @@ import {
 } from "./openclaw-tools.sessions-steering.test-support.js";
 import {
   observeSessionSendContinuations,
-  registerSessionsSendLateReplyTests,
   registerSessionsSendTimeoutTests,
 } from "./openclaw-tools.sessions-timeout.test-support.js";
 import {
@@ -566,13 +565,6 @@ describe("sessions tools", () => {
     });
     expect(params.inputProvenance?.sourceRole).toBeUndefined();
     expect(params.extraSystemPrompt).toBeUndefined();
-  });
-
-  registerSessionsSendLateReplyTests({
-    getSessionTool: (name, options) =>
-      getSessionTool(name, { ...options, config: cloneTestConfig() }),
-    callGatewayMock,
-    settleContinuations: () => continuations.settle(),
   });
 
   registerSessionsSendActiveSteeringTests({

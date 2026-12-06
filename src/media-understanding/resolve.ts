@@ -1,5 +1,6 @@
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import {
+  clampPositiveTimerTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
@@ -97,6 +98,7 @@ type MediaEntryRunParams = {
   entry: MediaUnderstandingModelConfig;
   cfg: OpenClawConfig;
   config?: MediaUnderstandingConfig;
+  request?: { timeoutMs?: number };
 };
 
 export type ResolveImageModelHeaders = (
@@ -160,12 +162,14 @@ export function resolveEntryRunOptions(params: MediaEntryRunParams): {
   const { capability, entry, cfg } = params;
   const maxBytes = resolveMaxBytes(params);
   const maxChars = resolveMaxChars(params);
-  const timeoutMs = resolveTimeoutMs(
-    entry.timeoutSeconds ??
-      params.config?.timeoutSeconds ??
-      cfg.tools?.media?.[capability]?.timeoutSeconds,
-    MEDIA_CAPABILITY_DEFAULTS[capability].timeoutSeconds,
-  );
+  const timeoutMs =
+    clampPositiveTimerTimeoutMs(params.request?.timeoutMs) ??
+    resolveTimeoutMs(
+      entry.timeoutSeconds ??
+        params.config?.timeoutSeconds ??
+        cfg.tools?.media?.[capability]?.timeoutSeconds,
+      MEDIA_CAPABILITY_DEFAULTS[capability].timeoutSeconds,
+    );
   const configuredPrompt = (
     entry.prompt ??
     params.config?.prompt ??

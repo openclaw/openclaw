@@ -1,11 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { runMemoryFlushIfNeeded } from "../auto-reply/reply/agent-runner-memory.js";
 import { createTestFollowupRun } from "../auto-reply/reply/agent-runner.test-fixtures.js";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
-import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
@@ -14,14 +15,28 @@ import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import { bindSessionMcpRuntimeTestScheduler } from "./agent-bundle-mcp-manager.test-support.js";
 import { runEmbeddedAgent } from "./embedded-agent-runner.js";
 import { cacheRunnerConfig, providerResponse } from "./embedded-agent-runner.wire.test-support.js";
+import { waitForSessionMaintenance } from "./session-maintenance/coordinator.js";
+import {
+  createSessionMaintenanceFollowup,
+  prepareSessionMaintenanceRequest,
+  scheduleSessionMaintenance,
+} from "./session-maintenance/run.js";
 import { writeTempPlugin } from "./test-helpers/temp-plugin-extension-fixtures.js";
 
-it.each(["file", "write-only", "plugin", "overflow", "different-model"] as const)(
+it.each([
+  "file",
+  "scheduled-personal-plugin",
+  "scheduled-unprofiled-write-only",
+  "scheduled-different-profile",
+  "overflow",
+  "different-model",
+] as const)(
   "selects the cache-eligible prefix without widening the %s flush",
   { timeout: 180_000 },
   async (arm) => {
-    const pluginPlan = arm === "plugin";
-    const cold = arm === "overflow" || arm === "different-model";
+    const pluginPlan = arm === "scheduled-personal-plugin";
+    const cold =
+      arm === "overflow" || arm === "different-model" || arm === "scheduled-different-profile";
     await withOpenClawTestState({ label: "flush-wire" }, async (state) => {
       await bindSessionMcpRuntimeTestScheduler();
       const model = "flush-wire-model";
@@ -77,8 +92,10 @@ it.each(["file", "write-only", "plugin", "overflow", "different-model"] as const
         const models = config.models!.providers!.openai!.models;
         models.push({ ...models[0]!, id: "other-flush-model", name: "Other" });
       }
-      delete config.tools!.toolSearch; // Use the built-in profile, not the direct-schema opt-out.
-      if (arm === "write-only") {
+      if (arm !== "overflow") {
+        delete config.tools!.toolSearch; // Use the built-in discovery profile.
+      }
+      if (arm === "scheduled-unprofiled-write-only") {
         config.tools!.deny = ["read"];
       }
       config.plugins!.slots = { memory: pluginId };
@@ -97,7 +114,7 @@ it.each(["file", "write-only", "plugin", "overflow", "different-model"] as const
         agentId: "main",
         storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
       };
-      const entry = { sessionId, updatedAt: 1 };
+      const entry = { sessionId, updatedAt: 1, lifecycleRevision: "source-revision" };
       await upsertSessionEntryCore(target, entry);
       const host = getAiTransportHost();
       const requests: Array<{
@@ -112,7 +129,9 @@ it.each(["file", "write-only", "plugin", "overflow", "different-model"] as const
           requests.push(payload);
           const index = requests.length;
           const calls = [
-            { name: "tool_search", args: { query: "read file" } },
+            arm === "overflow"
+              ? { name: "read", args: { path: "USER.md" } }
+              : { name: "tool_search", args: { query: "read file" } },
             undefined,
             cold
               ? undefined
@@ -148,6 +167,11 @@ it.each(["file", "write-only", "plugin", "overflow", "different-model"] as const
         config,
         provider,
         model,
+        operatorProfileId: "wire-operator",
+        sessionUserProfileId:
+          pluginPlan || arm === "scheduled-different-profile" || arm === "overflow"
+            ? "wire-session-user"
+            : undefined,
         thinkLevel: "off" as const,
         senderIsOwner: true,
         timeoutMs: 90000,
@@ -166,45 +190,81 @@ it.each(["file", "write-only", "plugin", "overflow", "different-model"] as const
           prompt: "Please remember Cedar.",
         });
         expect(requests).toHaveLength(2);
-        const outcome = await runMemoryFlushIfNeeded({
-          cfg: config,
-          ...(arm === "overflow" ? { recoveryContextTokenBudget: 64_000 } : {}),
-          defaultModel: provider + "/" + model,
-          sessionEntry: entry,
-          sessionStore: { [sessionKey]: entry },
-          sessionKey,
-          storePath: target.storePath,
-          resolvedVerboseLevel: "off",
-          followupRun: createTestFollowupRun({
-            ...common,
-            ...(arm === "different-model"
-              ? { model: "other-flush-model", modelSelectionLocked: true }
-              : {}),
-            sessionFile: sessionKey,
-            messageProvider: undefined,
-          }),
+        const followupRun = createTestFollowupRun({
+          ...common,
+          ...(arm === "scheduled-different-profile" ? { sessionUserProfileId: "other-user" } : {}),
+          ...(arm === "different-model"
+            ? { model: "other-flush-model", modelSelectionLocked: true }
+            : {}),
+          sessionFile: sessionKey,
+          messageProvider: undefined,
         });
-        expect(requests, outcome.outcome).toHaveLength(cold ? 3 : 5);
+        if (arm.startsWith("scheduled-")) {
+          const request = await prepareSessionMaintenanceRequest({
+            prepared: {
+              cfg: config,
+              sessionKey,
+              storePath: target.storePath,
+              timeoutMs: common.timeoutMs,
+            },
+            followupRun: createSessionMaintenanceFollowup({
+              run: followupRun.run,
+              sessionEntry: entry,
+              cfg: config,
+              sessionKey,
+              provider,
+              model,
+              auth: followupRun.run,
+            }),
+            sessionId,
+            lifecycleRevision: entry.lifecycleRevision,
+            lifecycleGeneration: getAgentEventLifecycleGeneration(),
+            startedAt: Date.now(),
+          });
+          assert.isDefined(request);
+          scheduleSessionMaintenance(request);
+          await waitForSessionMaintenance(sessionKey);
+          expect(loadSessionEntry(target)?.memoryFlush?.kind).toBe("succeeded");
+        } else {
+          const result = await runMemoryFlushIfNeeded({
+            cfg: config,
+            ...(arm === "overflow" ? { recoveryContextTokenBudget: 64_000 } : {}),
+            defaultModel: provider + "/" + model,
+            sessionEntry: entry,
+            sessionStore: { [sessionKey]: entry },
+            sessionKey,
+            storePath: target.storePath,
+            resolvedVerboseLevel: "off",
+            followupRun,
+          });
+          expect(result.outcome).toBe("completed");
+        }
         const [, source, flush, refusal] = requests;
+        assert.isDefined(flush, "expected a first memory-flush provider request");
         expect(source!.messages.some((m) => m.role === "tool")).toBe(true);
-        expect(source!.tools.map((t) => t.function.name)).toContain("dispatch_action");
-        expect(source!.tools.map((t) => t.function.name)).not.toContain("note_save");
+        const sourceToolNames = source!.tools.map((tool) => tool.function.name);
+        if (arm === "overflow") {
+          expect(sourceToolNames).toContain("exec");
+        } else {
+          expect(sourceToolNames).toContain("dispatch_action");
+          expect(sourceToolNames).not.toContain("note_save");
+        }
         if (cold) {
-          expect(flush!.tools.map((t) => t.function.name)).toEqual(["read", "write"]);
-          expect(flush!.messages[0]).not.toEqual(source!.messages[0]);
-          expect(outcome.outcome).toBe("completed");
+          expect(flush.tools.map((t) => t.function.name)).toEqual(["read", "write"]);
+          expect(flush.messages[0]).not.toEqual(source!.messages[0]);
+          expect(requests).toHaveLength(3);
           return;
         }
         expect(source!.prompt_cache_key).toBe(sessionId + ":0");
-        expect(flush!.prompt_cache_key).toBe(source!.prompt_cache_key);
-        expect(JSON.stringify(flush!.tools)).toBe(JSON.stringify(source!.tools));
-        expect(JSON.stringify(flush!.messages.slice(0, source!.messages.length))).toBe(
+        expect(flush.prompt_cache_key).toBe(source!.prompt_cache_key);
+        expect(JSON.stringify(flush.tools)).toBe(JSON.stringify(source!.tools));
+        expect(JSON.stringify(flush.messages.slice(0, source!.messages.length))).toBe(
           JSON.stringify(source!.messages),
         );
-        expect(JSON.stringify(flush!.messages.slice(source!.messages.length))).toContain(
+        expect(JSON.stringify(flush.messages.slice(source!.messages.length))).toContain(
           plan.systemPrompt,
         );
-        expect(outcome.outcome).toBe("completed");
+        expect(requests).toHaveLength(5);
         expect(JSON.stringify(refusal!.messages.findLast((m) => m.role === "tool"))).toMatch(
           !pluginPlan ? /not available/ : /[Uu]nknown|not found|not available/,
         );
