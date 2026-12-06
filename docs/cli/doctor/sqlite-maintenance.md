@@ -20,20 +20,21 @@ with the Gateway stopped: it also enables `auto_vacuum=INCREMENTAL`, so routine
 maintenance can reclaim pages from later deletes. Compaction preserves retained
 data; it does not change session or transcript retention settings.
 
-Normal updates now perform this conversion once for existing shared-state and
-agent databases after Doctor finishes schema repairs, while maintenance still
-owns the stopped Gateway. Databases already using `FULL` or `INCREMENTAL` are
-left alone. The conversion needs temporary disk space and can add maintenance
-time for a large database. Insufficient or unmeasurable free space, unsafe file
-aliases, and an active SQLite reader defer this optional cleanup with the
-matching manual command. Failed integrity checks or an unverified conversion
-keep the update failed rather than restarting against uncertain state.
+[Prepared-release updates](/install/updating) apply schema migrations at
+Gateway startup without running Doctor. They don't perform this conversion.
 
-The automatic check conservatively measures possible SQLite temporary volumes.
-Low or unmeasurable space on an unused fallback volume can defer conversion too,
-because the runtime cannot reliably report SQLite's selected temporary directory.
-This deferral does not stop the normal update; use the reported offline Doctor
-command after checking the available space.
+Older update flows that run Doctor with the Gateway stopped can convert existing
+shared-state and agent databases once, after schema repairs. They leave databases
+using `FULL` or `INCREMENTAL` alone. The conversion needs temporary disk space and
+can add maintenance time for a large database.
+
+Doctor defers this optional cleanup for unsafe file aliases or an active SQLite
+reader. It also defers when space is low or can't be measured on any volume
+SQLite might use for temporary files, even if SQLite doesn't use that volume.
+
+A deferral doesn't stop the update. Use the reported offline Doctor command after
+checking the available space. Failed integrity checks or an unverified conversion
+stop the update rather than allowing a restart against uncertain state.
 
 After conversion, normal bounded incremental reclamation can return pages freed
 by later deletes. It does not repack partially filled pages, so explicit offline
