@@ -27,6 +27,7 @@ async function startFixtureServer(signal: AbortSignal) {
         if (
           request.method !== "GET" ||
           (!plugins && url.pathname !== "/api/v1/search") ||
+          (plugins && query === "unsupported") ||
           url.searchParams.has("family")
         ) {
           response.writeHead(404).end();
@@ -111,6 +112,10 @@ it("keeps plugin discovery separate from skills and surfaces empty and failed lo
   const empty = await search("empty");
   expect(empty.exit).not.toHaveBeenCalled();
   expect(empty.log.mock.calls).toEqual([["No ClawHub plugins found."]]);
+
+  await expect(search("unsupported")).rejects.toThrow(
+    "This registry does not support plugin search.",
+  );
 
   const unavailable = await search("unavailable");
   expect(unavailable.exit).toHaveBeenLastCalledWith(1);
