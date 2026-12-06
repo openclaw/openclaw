@@ -483,6 +483,10 @@ describe("subagent announce formatting", () => {
         expect(message).toContain(
           "Convert the reviewed outcome into a concise internal orchestration update for your parent agent",
         );
+      } else {
+        expect(message).toContain(
+          "Your reply to this event is delivered to the user of this conversation, so address them directly in second person",
+        );
       }
     },
   );
