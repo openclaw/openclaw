@@ -17,11 +17,15 @@ import {
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js";
+import { t } from "../wizard/i18n/index.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 import { listOpenClawPluginManifestMetadata } from "./manifest-metadata-scan.js";
 import { applyAuthProfileConfig } from "./provider-auth-helpers.js";
 import type { ProviderNonInteractiveApiKeyResult } from "./provider-auth-types.js";
-import { isSelfHostedReasoningModelId } from "./provider-self-hosted-discovery.js";
+import {
+  discoverOpenAICompatibleLocalModels,
+  isSelfHostedReasoningModelId,
+} from "./provider-self-hosted-discovery.js";
 import type { ProviderAuthMethodNonInteractiveContext, ProviderAuthResult } from "./types.js";
 
 export {
@@ -62,6 +66,11 @@ function buildOpenAICompatibleSelfHostedProviderConfig(
     providerId: string;
     baseUrl: string;
     providerApiKey: string;
+    /**
+     * Interactive setup redeclares the endpoint's auth: true writes keyless `auth: "none"`,
+     * false clears a previous keyless mode. Undefined keeps any authored mode.
+     */
+    noAuth?: boolean;
     modelId: string;
   },
 ): { config: OpenClawConfig; modelRef: string; profileId: string } {
@@ -107,7 +116,13 @@ function buildOpenAICompatibleSelfHostedProviderConfig(
             ...savedProvider,
             baseUrl: params.baseUrl,
             api: "openai-completions",
-            apiKey: params.providerApiKey,
+            // Undefined deletes the field when the Gateway merges this patch into its config.
+            ...(params.noAuth
+              ? { apiKey: undefined, auth: "none" as const }
+              : {
+                  apiKey: params.providerApiKey,
+                  ...(params.noAuth === false ? { auth: undefined } : {}),
+                }),
             models,
           },
         },
@@ -128,6 +143,37 @@ type OpenAICompatibleSelfHostedProviderSetupParams = OpenAICompatibleSelfHostedP
   modelPlaceholder: string;
 };
 
+/** Model IDs the endpoint lists at GET <baseUrl>/models; undefined when none could be listed. */
+async function discoverSelfHostedModelIds(params: {
+  baseUrl: string;
+  apiKey: string;
+  label: string;
+}): Promise<string[] | undefined> {
+  try {
+    const result = await discoverOpenAICompatibleLocalModels({
+      baseUrl: params.baseUrl,
+      apiKey: params.apiKey || undefined,
+      label: params.label,
+      rawResult: true,
+      discoverRuntimeContext: false,
+    });
+    if (result.kind !== "success") {
+      return undefined;
+    }
+    const ids = [
+      ...new Set(
+        result.rows.flatMap(({ model }) => {
+          const id = normalizeStringifiedOptionalString(model.id);
+          return id ? [id] : [];
+        }),
+      ),
+    ];
+    return ids.length > 0 ? ids : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function promptAndConfigureOpenAICompatibleSelfHostedProviderAuth(
   params: OpenAICompatibleSelfHostedProviderSetupParams,
 ): Promise<ProviderAuthResult> {
@@ -142,30 +188,51 @@ export async function promptAndConfigureOpenAICompatibleSelfHostedProviderAuth(
   });
   const apiKeyRaw = await params.prompter.text({
     message: `${params.providerLabel} API key`,
-    placeholder: "sk-... (or any non-empty string)",
-    validate: (value) => (value?.trim() ? undefined : "Required"),
+    placeholder: "Leave blank if the server does not require a key",
     sensitive: true,
   });
-  const modelIdRaw = await params.prompter.text({
-    message: `${params.providerLabel} model`,
-    placeholder: params.modelPlaceholder,
-    validate: (value) => (value?.trim() ? undefined : "Required"),
-  });
-
   const baseUrl = normalizeBaseUrl(baseUrlRaw, configuredBaseUrl || params.defaultBaseUrl);
   const apiKey = normalizeStringifiedOptionalString(apiKeyRaw) ?? "";
-  const modelId = normalizeStringifiedOptionalString(modelIdRaw) ?? "";
+  const discoveredModelIds = await discoverSelfHostedModelIds({
+    baseUrl,
+    apiKey,
+    label: params.providerLabel,
+  });
+  let modelId = "";
+  if (discoveredModelIds) {
+    const selected = await params.prompter.select({
+      message: `${params.providerLabel} model`,
+      options: [
+        ...discoveredModelIds.map((id) => ({ value: id, label: id })),
+        { value: "", label: t("wizard.customProvider.modelIdManual") },
+      ],
+    });
+    modelId = normalizeStringifiedOptionalString(selected) ?? "";
+  }
+  if (!modelId) {
+    const modelIdRaw = await params.prompter.text({
+      message: `${params.providerLabel} model`,
+      placeholder: params.modelPlaceholder,
+      validate: (value) => (value?.trim() ? undefined : "Required"),
+    });
+    modelId = normalizeStringifiedOptionalString(modelIdRaw) ?? "";
+  }
+  const configured = buildOpenAICompatibleSelfHostedProviderConfig({
+    ...params,
+    baseUrl,
+    providerApiKey: params.defaultApiKeyEnvVar,
+    noAuth: !apiKey,
+    modelId,
+  });
+  if (!apiKey) {
+    // A keyless server has no credential to store; auth: "none" is the Gateway's keyless contract.
+    return { profiles: [], configPatch: configured.config, defaultModel: configured.modelRef };
+  }
   const credential: AuthProfileCredential = {
     type: "api_key",
     provider: params.providerId,
     key: apiKey,
   };
-  const configured = buildOpenAICompatibleSelfHostedProviderConfig({
-    ...params,
-    baseUrl,
-    providerApiKey: params.defaultApiKeyEnvVar,
-    modelId,
-  });
 
   return {
     profiles: [{ profileId: configured.profileId, credential }],

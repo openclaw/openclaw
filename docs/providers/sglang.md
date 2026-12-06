@@ -46,6 +46,11 @@ OpenClaw also **auto-discovers** available models from SGLang when you opt in wi
     openclaw onboard --auth-choice sglang
     ```
 
+    Onboarding asks for the base URL, an API key, and a model. Leave the API key
+    blank when your server does not enforce auth; setup saves the provider with
+    `auth: "none"`. When the server lists its models at `/models`, onboarding
+    offers them to pick from.
+
     Or configure the model manually:
 
     ```json5
