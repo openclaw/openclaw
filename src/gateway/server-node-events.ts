@@ -421,9 +421,6 @@ async function handlePreparedNodeEvent(
           content?: unknown;
         }> | null;
         receipt?: boolean;
-        receiptText?: string | null;
-        to?: string | null;
-        channel?: string | null;
         timeoutSeconds?: number | null;
         key?: string | null;
       };
@@ -514,14 +511,8 @@ async function handlePreparedNodeEvent(
         return { ok: true, event: evt.event, handled: false, reason: "empty_message" };
       }
 
-      const channelRaw = normalizeOptionalString(link?.channel) ?? "";
-      let channel = normalizeChannelId(channelRaw) ?? undefined;
-      let to = normalizeOptionalString(link?.to);
       const deliverRequested = Boolean(link?.deliver);
       const wantsReceipt = Boolean(link?.receipt);
-      const receiptText =
-        normalizeOptionalString(link?.receiptText) ||
-        "Just received your iOS share + request, working on it.";
 
       const now = Date.now();
       const sessionId = entry?.sessionId ?? randomUUID();
@@ -541,22 +532,18 @@ async function handlePreparedNodeEvent(
         return pairingChangedResult(evt.event);
       }
 
-      if (deliverRequested && (!channel || !to)) {
-        const entryContext = deliveryContextFromSession(entry);
-        const entryChannel = entryContext?.channel
-          ? normalizeChannelId(entryContext.channel)
-          : undefined;
-        const entryTo = normalizeOptionalString(entryContext?.to) ?? "";
-        if (!channel && entryChannel) {
-          channel = entryChannel;
-        }
-        if (!to && entryTo) {
-          to = entryTo;
-        }
-      }
+      // Node requests may reuse the session's route, but choosing an outbound
+      // recipient or message text requires the operator send surface.
+      const entryContext = deliverRequested ? deliveryContextFromSession(entry) : undefined;
+      const channel = entryContext?.channel
+        ? (normalizeChannelId(entryContext.channel) ?? undefined)
+        : undefined;
+      const to = normalizeOptionalString(entryContext?.to);
       const deliver = deliverRequested && Boolean(channel && to);
       const deliveryChannel = deliver ? channel : undefined;
       const deliveryTo = deliver ? to : undefined;
+      const deliveryAccountId = deliver ? entryContext?.accountId : undefined;
+      const deliveryThreadId = deliver ? entryContext?.threadId : undefined;
       if (deliverRequested && !deliver) {
         ctx.logGateway.warn(
           `agent delivery disabled node=${nodeId}: missing session delivery route (channel=${channel ?? "-"} to=${to ?? "-"})`,
@@ -596,6 +583,7 @@ async function handlePreparedNodeEvent(
             channel: deliveryChannel,
             to: deliveryTo,
             cfg,
+            accountId: deliveryAccountId,
             mode: "explicit",
           });
           if (!resolved.ok) {
@@ -609,7 +597,9 @@ async function handlePreparedNodeEvent(
             cfg,
             channel: deliveryChannel,
             to: resolved.to,
-            payloads: [{ text: receiptText }],
+            accountId: deliveryAccountId,
+            threadId: deliveryThreadId,
+            payloads: [{ text: "Just received your iOS share + request, working on it." }],
             session,
             bestEffort: true,
             durability: "best_effort",
@@ -645,6 +635,8 @@ async function handlePreparedNodeEvent(
         deliver,
         to: deliveryTo,
         channel: deliveryChannel,
+        accountId: deliveryAccountId,
+        threadId: deliveryThreadId,
         timeout:
           typeof link?.timeoutSeconds === "number" ? link.timeoutSeconds.toString() : undefined,
         messageChannel: "node",
