@@ -196,7 +196,8 @@ export function ClawHubSkillPage(props: { view: SkillsProps; installLocked: bool
                             ? t("skillLibrary.import")
                             : inventoryUnknown()
                               ? t(
-                                  props.view.state.skillsLoading
+                                  props.view.state.skillsLoading ||
+                                    props.view.workspaceInventoryVisibilityPending
                                     ? "common.loading"
                                     : "skillsPage.installStatusUnavailable",
                                 )

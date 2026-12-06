@@ -87,6 +87,7 @@ suite.define(() => {
         await card.getByText("Installed", { exact: true }).waitFor();
         const priorStatusReads = (await gateway.getRequests("skills.status")).length;
         await gateway.deferNext("skills.status");
+        await gateway.deferNext("skills.library.list");
         await card.getByRole("button", { name: /Field Notebook/ }).click();
         await page.getByRole("heading", { name, exact: true }).waitFor();
         expect(new URL(page.url()).searchParams.get("agent")).toBe(agentId);
@@ -110,15 +111,19 @@ suite.define(() => {
         await loading.waitFor();
         expect(await loading.isDisabled()).toBe(true);
         await gateway.resolveDeferred("skills.status", createReport([workspaceSkill]));
+        await gateway.waitForRequest("skills.library.list");
+        expect(await loading.isVisible()).toBe(true);
+        await gateway.resolveDeferred("skills.library.list");
         const installed = actions.getByRole("button", { name: "Installed", exact: true });
         await installed.waitFor();
         expect(await installed.isDisabled()).toBe(true);
         expect(await actions.getByRole("switch").count()).toBe(0);
 
-        // A cold detail URL for another agent must not reuse Research's installation.
-        const mainDetail = new URL(page.url());
-        mainDetail.searchParams.set("agent", "main");
-        await page.goto(mainDetail.href);
+        // The same recommendation in another agent's chat uses that agent's inventory.
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
+        await card.getByRole("button", { name: "Install", exact: true }).waitFor();
+        await card.getByRole("button", { name: /Field Notebook/ }).click();
+        expect(new URL(page.url()).searchParams.get("agent")).toBe("main");
         const add = actions.getByRole("button", { name: "Add Field Notebook", exact: true });
         await add.waitFor();
         await expect.poll(() => add.isEnabled()).toBe(true);
