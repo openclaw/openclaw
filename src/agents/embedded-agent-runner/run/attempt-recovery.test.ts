@@ -21,7 +21,7 @@ import type { PreparedProviderFailoverOwner } from "../../failover/provider-patt
 import {
   PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE,
   PreparedModelRuntimePublicationSupersededError,
-} from "../../prepared-model-runtime.errors.js";
+} from "../../prepared-model-runtime-admission-errors.js";
 import {
   buildEmbeddedRunnerAssistant,
   createMockUsage,
@@ -29,10 +29,7 @@ import {
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { normalizeUsage } from "../../usage.js";
 import { createUsageAccumulator } from "../usage-accumulator.js";
-import {
-  MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES,
-  recoverEmbeddedRunAttempt,
-} from "./attempt-recovery.js";
+import { recoverEmbeddedRunAttempt } from "./attempt-recovery.js";
 import {
   disabledCompactionRuntime,
   emptyLengthScenario,
@@ -46,6 +43,7 @@ import {
 import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import { buildEmbeddedRunPayloads } from "./payloads.js";
 import { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
+import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./superseded-runtime-recovery.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
 vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
