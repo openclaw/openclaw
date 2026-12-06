@@ -376,12 +376,16 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
                 keys.forEach(publishMembership);
               }
               // Publications during the read may postdate the snapshot; reapply them per key.
+              // Each was accepted on arrival, so replay skips the store-wide revision filter.
+              const accepted = store.publishedSource;
+              store.publishedSource = undefined;
               const readKeys = keys && new Set(keys);
               for (const change of read.changes) {
                 if (!readKeys || readKeys.has(change.sessionKey)) {
                   invalidate(change);
                 }
               }
+              store.publishedSource = accepted;
             }
           },
           sessionStoreLane,
