@@ -25,6 +25,7 @@ import {
   technicalDetailsData,
 } from "./view-card-detail-records.tsx";
 import { CardDiscardDialog } from "./view-card-modal.tsx";
+import { cardReadingPosition } from "./view-card-reading.ts";
 import { CardSessionHeading } from "./view-card-session-heading.tsx";
 import {
   formatEventLabel,
@@ -88,17 +89,42 @@ export function getVisibleDetailCard(state: WorkboardUiState): WorkboardCard | n
   return card;
 }
 
-export function CardDetailsPanel(props: WorkboardProps) {
+type DetailProps = WorkboardProps & { cardRow: (id: string) => HTMLElement | undefined };
+
+export function CardDetailsPanel(props: DetailProps) {
   const card = () => {
     void props.revision;
     return getVisibleDetailCard(getWorkboardState(props.host));
   };
   return (
-    <Show when={card()}>{(visible) => <CardDetailsContent {...props} card={visible()} />}</Show>
+    <Show when={card()}>
+      {(visible) => (
+        <Show
+          when={JSON.stringify([
+            props.scopeAgentId,
+            getWorkboardState(props.host).boardFilter,
+            workboardCardBoardId(visible()),
+            visible().id,
+          ])}
+          keyed
+        >
+          {(scope) => {
+            const reading = cardReadingPosition(
+              props.getRecoveryStorage,
+              scope,
+              getWorkboardState(props.host),
+            );
+            return <CardDetailsContent {...props} card={visible()} reading={reading} />;
+          }}
+        </Show>
+      )}
+    </Show>
   );
 }
 
-function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
+function CardDetailsContent(
+  props: DetailProps & { card: WorkboardCard; reading: ReturnType<typeof cardReadingPosition> },
+) {
   const initialActiveElement = document.activeElement;
   const initialReturnFocusTarget =
     initialActiveElement instanceof HTMLElement && initialActiveElement !== document.body
@@ -141,7 +167,11 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
     transition();
     return true;
   };
-  const dismissDetails = () => requestTransition(() => selectCardDetails(props, null));
+  const dismissDetails = () =>
+    requestTransition(() => {
+      props.reading.clear();
+      selectCardDetails(props, null);
+    });
   const navigateAutomation = (event: MouseEvent) => {
     if (
       event.defaultPrevented ||
@@ -182,6 +212,9 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
       }
     }
     state().detailTab = tab;
+    if (body) {
+      props.reading.update(body, props.cardRow(card().id), tab, card().status);
+    }
     props.onRequestUpdate?.();
   };
   const lifecycle = createMemo(() =>
@@ -345,7 +378,14 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
             <div
               class="workboard-detail__body"
               ref={[
-                workboardScrollFadeRef(),
+                workboardScrollFadeRef((element) =>
+                  props.reading.update(
+                    element,
+                    props.cardRow(card().id),
+                    activeTab(),
+                    card().status,
+                  ),
+                ),
                 (element) => {
                   body = element;
                 },

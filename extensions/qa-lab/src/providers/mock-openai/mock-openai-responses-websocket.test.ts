@@ -1,4 +1,5 @@
 import { on, once } from "node:events";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "openclaw/plugin-sdk/qa-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { expect, it, describe } from "vitest";
 import { WebSocket } from "ws";
@@ -269,9 +270,7 @@ describe("QA held continuation", () => {
       expect((await post(continuation, "other-session")).status).toBe(200);
       const summary = await postJson(server, "/v1/responses", {
         client_metadata: { session_id: sessionId },
-        instructions:
-          "You are a context summarization assistant. Produce a structured summary. Do not continue.",
-        input: continuation,
+        input: [...continuation, ...userInputs(CHECKPOINT_INSTRUCTION_MARKER)],
       });
       expect(summary.status).toBe(200);
       let completed = false;
