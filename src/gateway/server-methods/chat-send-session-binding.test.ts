@@ -33,6 +33,7 @@ import {
 import { setSessionReactionAsync } from "../../config/sessions/session-reaction-store.js";
 import { listSessionReactions } from "../../config/sessions/session-reaction-store.test-support.js";
 import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
+import { computeNextRunAtMs } from "../../cron/schedule.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../../infra/device-identity-async.js";
@@ -520,6 +521,103 @@ it("grants skill authoring to the first message typed after a Control UI reconne
     }
   });
 });
+
+it.each([
+  { sender: "owner", grant: "none", device: "America/Los_Angeles", utcHour: 14 },
+  { sender: "owner", grant: "read", device: "America/Los_Angeles", utcHour: 14 },
+  { sender: "owner", grant: "draft", device: "America/Los_Angeles", utcHour: 14 },
+  { sender: "owner", grant: "legacy", device: "America/Los_Angeles", utcHour: 17 },
+  { sender: "invitee", grant: "send", device: "Pacific/Kiritimati", utcHour: 19 },
+] as const)(
+  "uses the right clock for the first webchat reminder ($sender, grant=$grant)",
+  async ({ sender, grant, device, utcHour }) => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      await loadOrCreateProcessDeviceIdentityAsync();
+      setRuntimeConfigSnapshot({
+        agents: { defaults: { userTimezone: "America/New_York" } },
+        ...(grant === "read" || grant === "send"
+          ? {
+              gateway: {
+                roles: {
+                  default: "invited",
+                  definitions: {
+                    invited: {
+                      scopes:
+                        grant === "send" ? ["operator.read"] : ["operator.read", "operator.write"],
+                      agents: "*",
+                      sessions: { others: "invited", maxInvitedAccess: "send" },
+                    },
+                  },
+                },
+              },
+            }
+          : {}),
+      });
+      const owner = ensureProfileForEmail("reminder-owner@example.test");
+      const guest = ensureProfileForEmail("reminder-guest@example.test");
+      const scope = { agentId: "main", sessionKey: "agent:main:reminders" };
+      const runId = "first-reminder";
+      await upsertSessionEntryCore(scope, {
+        sessionId: "reminder-session",
+        updatedAt: 1,
+        visibility: grant === "draft" ? "draft" : "shared",
+        createdActor: { type: "human", source: "profile", id: owner.id },
+      });
+      if (grant !== "none") {
+        addSessionMember(scope, {
+          identityId: guest.id,
+          addedBy: owner.id,
+          access: grant === "legacy" || grant === "draft" ? undefined : grant,
+        });
+      }
+      const client = createBindingClient({
+        profileId: sender === "owner" ? owner.id : guest.id,
+        signal: new AbortController().signal,
+        dashboard: true,
+        scopes: grant === "send" ? ["operator.read"] : ["operator.write"],
+      });
+      client.internal = { ...client.internal, authenticatedOperator: true };
+      client.connect.client.timeZone = device;
+      const request = await prepareBindingRequest(
+        {
+          sessionKey: scope.sessionKey,
+          message: "Remind me tomorrow at 9 a.m.",
+          idempotencyKey: runId,
+        },
+        client,
+        createBindingContext(),
+      );
+      const { entered, release, observe, hold } = holdProjectedChatDispatch();
+      let options: DispatchOptions | undefined;
+      try {
+        await handleDirectExternalChatSend(request);
+        expect(request.respond.mock.calls[0]?.[0], JSON.stringify(request.respond.mock.calls)).toBe(
+          true,
+        );
+        options = await entered.promise;
+        expect(options.ctx.SenderTimeZone).toBe(
+          grant === "send" || grant === "legacy" ? device : undefined,
+        );
+        const tz = options.ctx.SenderTimeZone ?? options.cfg.agents?.defaults?.userTimezone;
+        expect(
+          computeNextRunAtMs({ kind: "cron", expr: "0 9 * * *", tz }, Date.UTC(2026, 11, 5)),
+        ).toBe(Date.UTC(2026, 11, 5, utcHour));
+      } finally {
+        release.resolve();
+        await options?.replyOptions?.turnAdoptionLifecycle?.onSettled?.();
+        const owned = observe.mock.calls.at(-1)?.[0];
+        if (owned) {
+          await owned.admission.sourceRef.input.settlement.promise;
+          owned.admission.cleanupAdmittedRun();
+          clearAgentRunContext(runId, owned.admission.lifecycleGeneration);
+        }
+        request.sessionMutationAuthorization?.release?.();
+        hold.mockRestore();
+        observe.mockRestore();
+      }
+    });
+  },
+);
 
 const reactionSourceScenarios = ["allowed", "credential-revoked"] as const;
 

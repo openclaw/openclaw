@@ -210,8 +210,6 @@ export type CronFailureNotificationDetail =
       source: "payload" | "trigger";
       code: CronTriggerFailureCode;
     }
-  /** A deterministic setup refusal: the operator must record the intended account. */
-  | { kind: "inference-account-unrecorded" }
   | { kind: "human-owner-unavailable"; catalogUnavailable: boolean }
   /** A stuck-session recovery aborted the run for a known semantic cause (e.g. `blocked_tool_call`). */
   | { kind: "agent-stall"; classification: string };
@@ -278,7 +276,17 @@ export type CronJobExecutionResult = CronRunOutcome &
     scriptStateChanged?: boolean;
     scriptState?: unknown;
     triggerEval?: CronTriggerEvalOutcome;
+    scriptEvidence?: CronScriptEvidence;
   };
+
+/**
+ * What one agent run showed the script comparison: the instructions and tools it ran with and,
+ * when its whole tool use was one `exec`, that call's arguments and the numbers it printed.
+ */
+export type CronScriptEvidence = {
+  definition: string;
+  reading?: { args: Record<string, unknown>; value: number };
+};
 
 /** One run's requested delay before the same paced job or one-shot continuation runs again. */
 export type CronNextCheckProposal = {
@@ -431,6 +439,8 @@ export type CronJob = CronJobBase<
   payloadSource?: CronJobWire["payloadSource"];
   /** Human allowed to manage this automation; separate from its execution envelope. */
   ownerProfileId?: string;
+  /** An offered handoff. It grants no right to run, edit, or use the recipient’s account. */
+  pendingOwnerProfileId?: string;
   owner?: {
     agentId?: string;
     sessionKey?: string;
@@ -480,6 +490,8 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
   };
   /** A human transfer retired inference authority; only fresh capture clears this marker. */
   ownerTransferPending?: true;
+  /** An accepted transfer resolves credentials in the receiving human's authorized context. */
+  useTransferredOwnerAccount?: true;
   /** Captured inference owner; private and independent of scheduled tool authority. */
   inferenceBinding?: import("./inference-binding.js").CronInferenceBinding;
   /** New main-session events follow the chat; an absent source leaves legacy account repair in charge. */
@@ -518,6 +530,7 @@ type CronJobStateInput = Partial<
   Omit<
     CronJobState,
     | "lastMeaningfulResult"
+    | "scriptOffer"
     | "autoDisabled"
     | "admissionDeferred"
     | "scheduleActivatedAtMs"
@@ -544,6 +557,7 @@ export type CronJobCreate = Omit<
   | "state"
   | "scheduledToolPolicy"
   | "ownerProfileId"
+  | "pendingOwnerProfileId"
   | "streamExecutionHost"
   | "payloadSource"
 > & {
@@ -567,6 +581,7 @@ export type CronJobPatch = Partial<
     | "declarationKey"
     | "displayName"
     | "owner"
+    | "pendingOwnerProfileId"
     | "scheduledToolPolicy"
     | "streamExecutionHost"
     | "payloadSource"

@@ -623,7 +623,10 @@ export class CronStreamJobOwner {
       throw toErrorObject(stopError, "stream source failed to stop");
     }
     this.state = "stopped";
-    await this.persistState(stoppedSourceState(reason, this.restartExhausted, this.restartFailure));
+    const settledReason = reason === "shutdown" && !this.job.enabled ? "disabled" : reason;
+    await this.persistState(
+      stoppedSourceState(settledReason, this.restartExhausted, this.restartFailure),
+    );
     if (retirementError !== undefined) {
       throw toErrorObject(retirementError, "stream source retirement failed");
     }

@@ -152,7 +152,7 @@ describe("qa scenario catalog causality", () => {
     const fixture = createRestartFlowFixture();
     await expect(fixture.run()).resolves.toMatchObject({ status: "pass" });
     expect(fixture.events).toEqual([
-      "inbound",
+      "chat.send",
       ...[1, 2, 3].flatMap((n) => [`pending:CHECKPOINT-${n}`, `restart:${n}`, `resume:${n}`]),
       "delivery",
       "quiet:3000:1",

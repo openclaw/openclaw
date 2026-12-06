@@ -286,15 +286,16 @@ export async function resolveEmbeddedRunTerminal(input: {
       !attempt.lastToolError
         ? MISSING_REPLY_NOTICE_TEXT
         : null));
-  const incompleteTurnReplaySafe = Boolean(
-    incompleteTurnText &&
+  // Both fallback-safe rules (incomplete turn here, failed terminal in completeEmbeddedRun)
+  // read this one list, so a new exclusion cannot miss either.
+  const attemptReplaySafe =
     !terminalInterrupted &&
     !promptError &&
     !attempt.lastToolError &&
     !hasAttemptTerminalState(attempt) &&
     !terminalAssistantError &&
-    !input.replayState.hadPotentialSideEffects,
-  );
+    !input.replayState.hadPotentialSideEffects;
+  const incompleteTurnReplaySafe = Boolean(incompleteTurnText && attemptReplaySafe);
   // Replay safety alone is not a model-capability failure; explicit harness failures retain fallback.
   const incompleteTurnFallbackSafe =
     incompleteTurnReplaySafe &&
@@ -336,6 +337,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     return completeEmbeddedRun({
       ...input,
       continuationPending,
+      attemptReplaySafe,
       incompleteTurnText: MISSING_REPLY_NOTICE_TEXT,
       payloadCount: 0,
       incompleteTurnFallbackSafe,
@@ -368,6 +370,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     return completeEmbeddedRun({
       ...input,
       continuationPending,
+      attemptReplaySafe,
       incompleteTurnText,
       payloadCount: terminalFacts.payloadCount,
       incompleteTurnFallbackSafe,
@@ -402,6 +405,7 @@ export async function resolveEmbeddedRunTerminal(input: {
   return completeEmbeddedRun({
     ...input,
     continuationPending,
+    attemptReplaySafe,
     payloadCount: terminalFacts.payloadCount,
     payloadsForTerminalPath,
     emptyAssistantReplyIsSilent,
@@ -412,6 +416,7 @@ export async function resolveEmbeddedRunTerminal(input: {
 async function completeEmbeddedRun(
   input: Parameters<typeof resolveEmbeddedRunTerminal>[0] & {
     continuationPending: boolean;
+    attemptReplaySafe: boolean;
     payloadCount: number;
     payloadsForTerminalPath?: EmbeddedAgentRunResult["payloads"];
     emptyAssistantReplyIsSilent?: boolean;
@@ -447,7 +452,16 @@ async function completeEmbeddedRun(
             renderAssistantRequestFailureCopy({ code: errorCode }) ??
             formatErrorMessage(terminalFailure),
           code: errorCode,
-          fallbackSafe: input.incompleteTurnFallbackSafe ?? false,
+          fallbackSafe:
+            input.incompleteTurnFallbackSafe === true ||
+            // A provider failure after partial text is not an answer; another model may
+            // still give one when nothing in this attempt can be repeated or was delivered.
+            (terminalFailed &&
+              input.attemptReplaySafe &&
+              !storageFailureText &&
+              terminalOutcome.stopReason !== "length" &&
+              input.settledTurnFinalizationOutcome === "not-attempted" &&
+              !input.prepared.terminalToolFailure),
           terminalPresentation: input.terminalToolPresentation !== undefined,
         }
       : undefined;

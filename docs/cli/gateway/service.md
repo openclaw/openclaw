@@ -66,6 +66,8 @@ problems as warnings with `openclaw doctor --fix` guidance. Stop and uninstall d
 not rewrite configuration. Restart preserves the installed service definition when
 config needs repair; its health check still reports whether the Gateway came back.
 `gateway start` continues to validate configuration before starting the Gateway.
+If a startup check fails unexpectedly, the CLI prints the reason. Use
+`OPENCLAW_DEBUG=1` to include the stack trace.
 
 Restart warns when a recorded managed environment value differs from its
 current durable configuration, naming only affected keys. Run
@@ -226,6 +228,12 @@ When no runtime option is supplied, forced reinstall retains a supported Node or
 Bun executable recorded in an unpinned service without a wrapper. Update refresh
 does the same without creating a pin. Doctor also defaults to the recorded runtime
 when no runtime migration is needed, including an existing but unloaded service.
+On macOS, if you remove an nvm version and its global copy of OpenClaw while the
+Gateway is stopped, run `gateway start` or `gateway restart` from the new global
+npm installation. The Gateway uses the new installation's script and keeps its
+recorded Node if it still exists. If the recorded Node is missing, the Gateway
+uses a supported replacement. An existing script, runtime pin, or custom launcher
+is kept.
 A missing, non-executable, or unsupported recorded Bun falls back to automatic
 Node selection. An explicit `--runtime node` or `--runtime bun` requests automatic
 selection of that runtime.
@@ -320,6 +328,7 @@ openclaw gateway restart
   </Accordion>
   <Accordion title="Lifecycle behavior">
     - When the managed service is already running, `gateway start` reports the running process and leaves it untouched. A loaded but stopped service is started as before.
+    - On macOS, starting an unloaded Gateway keeps its explicit `RunAtLoad` and `KeepAlive` settings. With both set to false, the Gateway starts now without enabling login startup or automatic respawn.
     - On Windows, an explicit `gateway start` re-enables a disabled Scheduled Task after verifying its selected profile and command. It preserves the registered launcher and trigger settings. If enablement succeeds but launch fails, the Task may remain enabled; inspect the same profile with `gateway status --deep` before retrying. `update repair` leaves a Gateway that was already stopped offline; run `gateway start` afterward when you intend to bring it online.
     - If no managed service is installed, `gateway start` prints install hints and exits nonzero. `gateway restart` can first recover an installed-but-unloaded LaunchAgent or a verified unmanaged Gateway; if neither a managed service nor recovery handles the action, it prints the same hints and exits nonzero. Stopping an absent service remains a successful no-op.
     - If `gateway start` or `gateway restart` needs to repair a stale service definition, the command refuses when the invoking shell resolves a different state directory, config path, or port than the installed service. Match or unset the conflicting environment overrides, or use `openclaw gateway install --force` to retarget the service intentionally.

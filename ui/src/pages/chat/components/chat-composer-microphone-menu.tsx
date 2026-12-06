@@ -3,18 +3,21 @@ import { createMemo, onSettled } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
-import type { MenuEntry } from "../../../components/solid/menu.tsx";
+import type { MenuEntry, MenuHandle } from "../../../components/solid/menu.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
 import { type RealtimeTalkDeviceIssue, realtimeTalkDeviceIssueMessage } from "../talk/input.ts";
 import { voiceApiKeyMessage } from "../voice-api-key-notice.tsx";
 
+export type MicrophoneMenuActions = { items: () => MenuEntry[]; select: (id: string) => void };
+
 export function MicrophoneMenu(props: {
   picker: MicrophonePickerProps;
   renderItems: (items: () => readonly MenuEntry[]) => JSX.Element;
-  onReady: (items: (() => MenuEntry[]) | undefined) => void;
-  onDevicePointer: (pointer: boolean) => void;
+  readTrigger: () => { host: HTMLDivElement; handle?: MenuHandle; openingFocus?: "first" | "last" };
+  onReady: (actions: MicrophoneMenuActions | undefined) => void;
 }) {
+  let pointerDeviceSelection = false;
   const items = createMemo(
     () => {
       const keyed = props.picker.apiKeyProviders ?? {};
@@ -144,7 +147,7 @@ export function MicrophoneMenu(props: {
               "data-chat-talk-device": "",
               value: option.deviceId,
               onClick: (event) => {
-                props.onDevicePointer(event.detail > 0);
+                pointerDeviceSelection = event.detail > 0;
               },
             },
             icon: (
@@ -242,7 +245,44 @@ export function MicrophoneMenu(props: {
     { lazy: true },
   );
   onSettled(() => {
-    props.onReady(items);
+    props.onReady({
+      items,
+      select(id) {
+        if (id === "start-talk") {
+          props.picker.onStartTalk?.();
+        } else if (id.startsWith("device:")) {
+          const pointer = pointerDeviceSelection;
+          pointerDeviceSelection = false;
+          props.picker.onSelect(id.slice("device:".length));
+          // Pointer selection should not leave the hover-revealed microphone expanded.
+          if (pointer) {
+            const trigger = props.readTrigger().handle?.overlay.trigger;
+            queueMicrotask(() => trigger?.blur());
+          }
+        } else if (id === "capability:realtime") {
+          props.picker.onOpenTalkSettings?.();
+        } else if (id === "capability:dictation") {
+          props.picker.onOpenDictationSettings?.();
+        } else if (id === "speech-api-key") {
+          props.picker.onConfigureApiKey?.(undefined);
+        } else if (id.startsWith("api-key:")) {
+          props.picker.onConfigureApiKey?.(id.slice("api-key:".length));
+        }
+      },
+    });
+    if (props.readTrigger().openingFocus) {
+      onSettled(() => {
+        const { host, handle, openingFocus } = props.readTrigger();
+        const active = host.ownerDocument.activeElement;
+        if (handle?.overlay.open && (active === handle.overlay.surface || host.contains(active))) {
+          if (openingFocus === "last") {
+            handle.itemElements().at(-1)?.focus({ preventScroll: true });
+          } else {
+            handle.focusFirst();
+          }
+        }
+      });
+    }
     return () => props.onReady(undefined);
   });
   return <>{props.renderItems(items)}</>;

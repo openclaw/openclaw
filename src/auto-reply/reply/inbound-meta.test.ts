@@ -287,6 +287,19 @@ describe("buildInboundUserContext", () => {
       expected: { source_modality: "document" },
     },
     {
+      name: "anchors a sender-relative date to their local day at message arrival",
+      context: { SenderTimeZone: "America/Los_Angeles", Timestamp: Date.UTC(2026, 0, 2, 3) },
+      expected: {
+        sender_time_zone: "America/Los_Angeles",
+        timestamp: "Thu 2026-01-01 19:00:00 PST",
+      },
+    },
+    {
+      name: "distinguishes an unknown shared sender zone from the ordinary direct clock",
+      context: { SenderTimeZone: null },
+      expected: { sender_time_zone: null },
+    },
+    {
       name: "omits invalid timestamps instead of throwing",
       context: { ChatType: "group", MessageSid: "msg-with-bad-ts", Timestamp: 1e20 },
       expected: { timestamp: undefined },
