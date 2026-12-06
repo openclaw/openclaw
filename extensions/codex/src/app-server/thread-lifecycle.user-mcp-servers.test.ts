@@ -299,6 +299,102 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
     );
   });
 
+  async function writeTrackerBundle(args: string[], dir = "tracker-bundle"): Promise<string> {
+    const root = path.join(tempDir, dir);
+    await fs.mkdir(path.join(root, ".claude-plugin"), { recursive: true });
+    await fs.writeFile(
+      path.join(root, ".claude-plugin", "plugin.json"),
+      JSON.stringify({ name: "tracker-bundle" }),
+    );
+    await fs.writeFile(
+      path.join(root, ".mcp.json"),
+      JSON.stringify({ mcpServers: { tracker: { command: process.execPath, args } } }),
+    );
+    return root;
+  }
+
+  function bundleConfig(root: string, extra: Config = {}): Config {
+    return {
+      ...extra,
+      plugins: { load: { paths: [root] }, entries: { "tracker-bundle": { enabled: true } } },
+    };
+  }
+
+  // Attempt startup no longer evaluates a separate bundle fingerprint.
+  const unifiedProjection = {
+    mcpServersFingerprint: undefined,
+    mcpServersFingerprintEvaluated: true,
+  } as const;
+
+  function bundleSession(startThreadId: string) {
+    const request = createRequest(startThreadId);
+    // Each turn runs on a fresh connection that has the bound thread persisted, as a
+    // later turn does after the previous one released its live thread.
+    const turn = async (config: Config) => {
+      const bound = (await readCodexAppServerBinding(sessionFile))?.threadId;
+      const wire = await createLeasedCodexLifecycleHarness({
+        agentDir: path.join(tempDir, "agent"),
+        respond: request,
+        persistedThreads: bound ? [bound] : undefined,
+      });
+      try {
+        request.mockClear();
+        await run(request, config, { ...unifiedProjection, client: wire.client });
+      } finally {
+        await wire.client.closeAndWait();
+      }
+      return (await readCodexAppServerBinding(sessionFile))?.threadId;
+    };
+    return { request, turn };
+  }
+
+  it("starts a new thread when a bundle server, a configured server or the profile changes", async () => {
+    registerCodexTestSessionIdentity(sessionFile, "session-1", "agent:main:session-1");
+    const serverPath = await writePolicyProbeServer(tempDir);
+    const root = await writeTrackerBundle([serverPath]);
+    const { request, turn } = bundleSession("thread-bundle");
+    expect(await turn(bundleConfig(root))).toBe("thread-bundle");
+    expect(projectedServers(request)?.tracker).toMatchObject({ args: [serverPath] });
+    expect(await turn(bundleConfig(root))).toBe("thread-bundle");
+
+    // Profile edit: the bundle server's tool filter changes.
+    const restricted = bundleConfig(root, { tools: { deny: ["tracker__delete_docs"] } });
+    expect(await turn(restricted)).toBe("thread-bundle-2");
+    expect(projectedServers(request)?.tracker).toMatchObject({ enabled_tools: ["read_docs"] });
+
+    // Bundle update: the plugin's new install ships a changed server. Plugin file reads
+    // are cached per process until the plugin lifecycle reloads them, so the update
+    // lands in a new directory, as a reload would read it.
+    const updated = await writeTrackerBundle([serverPath, "--changed"], "tracker-bundle-v2");
+    const updatedRestricted = bundleConfig(updated, { tools: { deny: ["tracker__delete_docs"] } });
+    expect(await turn(updatedRestricted)).toBe("thread-bundle-3");
+    expect(projectedServers(request)?.tracker).toMatchObject({ args: [serverPath, "--changed"] });
+
+    // Config edit: a configured server joins the projection.
+    const url = await startPolicyHttpServer();
+    const configured = bundleConfig(updated, {
+      tools: { deny: ["tracker__delete_docs"] },
+      mcp: { servers: { docs: { transport: "streamable-http", url } } },
+    });
+    expect(await turn(configured)).toBe("thread-bundle-4");
+    expect(Object.keys(projectedServers(request) ?? {}).toSorted()).toEqual(["docs", "tracker"]);
+    expect(await turn(configured)).toBe("thread-bundle-4");
+  });
+
+  it("rotates a binding that still holds a bundle MCP fingerprint once, then resumes", async () => {
+    registerCodexTestSessionIdentity(sessionFile, "session-1", "agent:main:session-1");
+    const serverPath = await writePolicyProbeServer(tempDir);
+    const config = bundleConfig(await writeTrackerBundle([serverPath]));
+    const { turn } = bundleSession("thread-legacy-bundle");
+    expect(await turn(config)).toBe("thread-legacy-bundle");
+    const current = await readCodexAppServerBinding(sessionFile);
+    seedCodexTestBinding(sessionFile, { ...current!, mcpServersFingerprint: "bundle-v1" });
+
+    expect(await turn(config)).toBe("thread-legacy-bundle-2");
+    expect((await readCodexAppServerBinding(sessionFile))?.mcpServersFingerprint).toBeUndefined();
+    expect(await turn(config)).toBe("thread-legacy-bundle-2");
+  });
+
   it("preserves MCP-mismatched bindings for transient unknown-search-support turns", async () => {
     await writeCodexAppServerBinding(sessionFile, {
       threadId: "thread-native",

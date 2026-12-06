@@ -122,7 +122,7 @@ describe("loadCodexBundleMcpThreadConfigCore", () => {
     ]);
   });
 
-  it("projects typed args and bounded timeouts into the fingerprinted thread config", async () => {
+  it("projects typed args and bounded timeouts into the thread config", async () => {
     const args = ["", " --flag "];
     const search = {
       url: "https://mcp.example.com/mcp",
@@ -156,17 +156,7 @@ describe("loadCodexBundleMcpThreadConfigCore", () => {
       invalid: { command: "mcp" },
     });
     expect(loaded.configPatch?.mcp_servers.valid?.args).not.toBe(args);
-    expect(loaded.fingerprint).toMatch(/^[a-f0-9]{64}$/);
     expect(loaded.staticServerNames).toEqual(["bounded", "defaults", "invalid", "search", "valid"]);
-    for (const changedControls of [
-      { connectionTimeoutMs: 25_000 },
-      { requestTimeoutMs: 45_000 },
-      { supportsParallelToolCalls: false },
-    ]) {
-      setServers({ ...servers, search: { ...search, ...changedControls } });
-      const changed = await load();
-      expect(changed.fingerprint).not.toBe(loaded.fingerprint);
-    }
   });
 
   it("applies session server and tool denials to bundled Codex MCP config", async () => {
@@ -222,7 +212,7 @@ describe("loadCodexBundleMcpThreadConfigCore", () => {
     expect(loaded.staticServerNames).toEqual(["gbrain", "notes"]);
   });
 
-  it("returns an evaluated empty MCP config when no bundle MCP runtime is needed", async () => {
+  it("returns an empty MCP config when no bundle MCP runtime is needed", async () => {
     const cfg = configured({
       search: { transport: "streamable-http", url: "https://mcp.example.com/mcp" },
     });
@@ -236,13 +226,11 @@ describe("loadCodexBundleMcpThreadConfigCore", () => {
       const loaded = await load({ cfg, ...params });
 
       expect(loaded.configPatch).toBeUndefined();
-      expect(loaded.fingerprint).toBeUndefined();
-      expect(loaded.evaluated).toBe(true);
       expect(loaded.staticServerNames).toEqual([]);
     }
   });
 
-  it("excludes requester-scoped servers from projection and fingerprint", async () => {
+  it("excludes requester-scoped servers from projection", async () => {
     const resolverRegistry = createMcpProofPluginRegistry();
     await withPluginRuntimeRegistryScope(resolverRegistry.registry, async () => {
       const resolverApi = resolverRegistry.apiFor("test-plugin");
@@ -259,7 +247,6 @@ describe("loadCodexBundleMcpThreadConfigCore", () => {
 
       expectServers(loaded, { search: { url: "https://mcp.example.com/mcp" } });
       expect(loaded.configPatch).toEqual(withoutScopedConfig.configPatch);
-      expect(loaded.fingerprint).toBe(withoutScopedConfig.fingerprint);
       expect(loaded.staticServerNames).toEqual(["search"]);
     });
   });

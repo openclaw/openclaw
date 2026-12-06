@@ -262,7 +262,6 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
     ![run.toolsAllow, ...policyAllowlists].every((toolsAllow) =>
       shouldCreateBundleMcpRuntimeForAttempt({
         toolsEnabled: true,
-        disableTools: run.disableTools,
         toolsAllow,
         resolveConfiguredMcpNamespaces: () => mcpNamespaces,
       }),
