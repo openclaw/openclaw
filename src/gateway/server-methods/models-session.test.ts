@@ -21,6 +21,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
+import * as profileAuthority from "../../state/user-channel-identity-operations.js";
 import {
   clearUserProfileAuthLink,
   listUserProfileAuthLinks,
@@ -410,6 +411,21 @@ it.each(["git co-author preference", "role"] as const)(
     }
   },
 );
+
+it("reports a requester disconnect during preparation, not a profile change", async (f) => {
+  const connection = new AbortController();
+  const prepare = profileAuthority.prepareUserProfileRoleAuthority;
+  using _ = vi
+    .spyOn(profileAuthority, "prepareUserProfileRoleAuthority")
+    .mockImplementation(async (profileId, options) => {
+      connection.abort();
+      return prepare(profileId, options);
+    });
+  const client = { ...f.client, connectionSignal: connection.signal };
+  await expect(f.request({ agentId: "main", view: "configured" }, { client })).rejects.toThrow(
+    "Gateway requester disconnected",
+  );
+});
 
 it("retains session pins independently of viewer defaults", async (f) => {
   f.config.agents = {
