@@ -255,6 +255,7 @@ suite.define(() => {
         },
       );
       const url = `${suite.server.baseUrl}cron?job=${initial.id}`;
+      const editorUrl = `${suite.server.baseUrl}automations?job=${initial.id}&tab=settings`;
       await page.goto(url);
       const edit = page.getByRole("button", { name: "Edit", exact: true });
       const name = page.locator("#cron-name");
@@ -267,7 +268,7 @@ suite.define(() => {
       await name.fill(draft);
       await save.click();
       await error.waitFor();
-      expect(page.url()).toBe(url);
+      expect(page.url()).toBe(editorUrl);
       await gateway.waitForRequest("cron.get", { match, after: earlierReads });
       expect(updates).toEqual([
         expect.objectContaining({
@@ -282,8 +283,7 @@ suite.define(() => {
         // The next exact read can succeed once the Gateway responds again.
         readsUnavailable = false;
         await page.reload();
-        await page.waitForURL(url);
-        await edit.click();
+        await page.waitForURL(editorUrl);
         await gateway.waitForRequest("cron.get", { match });
       }
       await expect.poll(() => name.inputValue()).toBe(latest.name);
