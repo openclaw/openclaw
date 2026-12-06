@@ -24,7 +24,12 @@ import {
   listCoreToolFactoryDescriptors,
 } from "../agents/tool-catalog.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
-import { normalizeToolPolicyName, toolPolicyRestrictsTools } from "../agents/tool-policy.js";
+import {
+  normalizeToolPolicyName,
+  resolveRuntimeMessageProfileAllowlist,
+  toolPolicyRestrictsTools,
+} from "../agents/tool-policy.js";
+import { listsFixedToolSet } from "../agents/tool-search-config.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
 import { hasSessionControlAuthority } from "../agents/tools/sessions-operator-authority.js";
@@ -352,6 +357,11 @@ async function constructMcpLoopbackTools(
   }
   const scopeOptions: Parameters<typeof resolveGatewayScopedTools>[0] = {
     ...context,
+    // A turn grant may expand an isolated job's profile, but not the definitions of a fixed session.
+    gatewayRequestedTools:
+      !params.admittedRunContext || !listsFixedToolSet(context.sessionKey)
+        ? resolveRuntimeMessageProfileAllowlist(toolsAllow)
+        : undefined,
     messageActionTurnCapability: params.messageActionTurnCapability,
     memoryAudience: params.memoryAudience,
     toolsAllow,
