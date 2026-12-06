@@ -17,6 +17,7 @@ import type {
   ChannelApprovalCapability,
   ChannelOutboundPayloadHint,
 } from "openclaw/plugin-sdk/channel-contract";
+import { channelRouteTargetsShareConversation } from "openclaw/plugin-sdk/channel-route";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import {
@@ -144,6 +145,10 @@ const resolveGoogleChatOriginTarget = createChannelNativeOriginTargetResolverAsy
   shouldHandleRequest: shouldHandleGoogleChatNativeApprovalRequest,
   resolveTurnSourceTarget: resolveTurnSourceGoogleChatOriginTarget,
   resolveSessionTarget: resolveSessionGoogleChatOriginTarget,
+  // The session route is per space, without thread; a threaded turn is its child. The account
+  // is settled before this check, and the turn's own target (account, thread) is delivered.
+  targetsMatch: (left: GoogleChatApprovalTarget, right: GoogleChatApprovalTarget) =>
+    channelRouteTargetsShareConversation({ left, right }),
 });
 
 const resolveGoogleChatApproverDmTargets = createChannelApproverDmTargetResolverAsync({
