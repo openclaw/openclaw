@@ -67,13 +67,12 @@ export async function inspectPhysicalStoreInProcess<T>(
       return inspected.value;
     }
   } catch (error) {
-    // Ordinary backup inspection can use a committed private image under offline custody.
+    // Offline custody allows a private image even when it excludes a native open.
     // A busy preserving metadata read should report the lock without copying the store.
     if (
-      preserveSourceArtifacts ||
-      (!(error instanceof StateDatabaseAdmissionPendingError) &&
-        !(error instanceof StateDatabaseOfflineMaintenanceError) &&
-        !isSqliteLockError(error))
+      !(error instanceof StateDatabaseAdmissionPendingError) &&
+      !(error instanceof StateDatabaseOfflineMaintenanceError) &&
+      (preserveSourceArtifacts || !isSqliteLockError(error))
     ) {
       throw error;
     }
