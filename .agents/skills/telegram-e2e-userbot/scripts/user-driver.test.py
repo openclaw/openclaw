@@ -1429,6 +1429,11 @@ class TextQuoteTest(unittest.TestCase):
         self.assertEqual(quote["text"]["entities"][0]["type"], {"@type": "textEntityTypeBold"})
         self.assertNotIn("rich_texts", quote)
 
+    def test_plain_quote_bold_offsets_are_utf16_units(self):
+        quote = driver.UserDriver.input_text_quote("\U0001F600Linen", 0, [(1, 5)], False)
+        self.assertEqual(quote["text"]["entities"][0]["offset"], 2)
+        self.assertEqual(quote["text"]["entities"][0]["length"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()

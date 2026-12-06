@@ -160,6 +160,7 @@ test("replyToSut quotes a SUT message and excludes replyToPrevious", () => {
   rejects({ ...send, replyToSut: { text: "Drop", quoteBold: ["Linen"] } }, /quoteBold/);
   rejects({ ...send, replyToSut: { ...replyToSut, quoteBold: "Linen" } }, /quoteBold/);
   rejects({ ...send, replyToSut: { ...replyToSut, extra: 1 } }, /extra/);
+  rejects({ ...send, photo: "/tmp/a.png" }, /text sends only/);
 });
 
 test("album sends normalize photos with an optional caption and enforce Telegram bounds", () => {

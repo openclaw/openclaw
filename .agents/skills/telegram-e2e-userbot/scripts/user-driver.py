@@ -839,7 +839,8 @@ class UserDriver:
         source; a rich-message source takes the selection as rich_texts (TDLib 1.8.71+)."""
         bold = sorted(bold)
         if not rich:
-            entities = [{"@type": "textEntity", "offset": offset, "length": length, "type": {"@type": "textEntityTypeBold"}} for offset, length in bold]
+            # Python indices in, TDLib UTF-16 units out.
+            entities = [UserDriver.text_entity(None, text, offset, offset + length, "textEntityTypeBold") for offset, length in bold]
             return {"@type": "inputTextQuote", "text": {"@type": "formattedText", "text": text, "entities": entities}, "position": int(position)}
         parts, cursor = [], 0
         for offset, length in bold:

@@ -150,6 +150,9 @@ export function parseScenario(value) {
         if (action.replyToPrevious !== undefined) {
           throw new Error(`${label} must use replyToPrevious or replyToSut, not both.`);
         }
+        if (action.photo !== undefined || action.photos !== undefined) {
+          throw new Error(`${label}.replyToSut supports text sends only.`);
+        }
         assertObject(action.replyToSut, `${label}.replyToSut`);
         assertKnownKeys(
           action.replyToSut,

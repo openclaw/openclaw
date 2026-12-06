@@ -471,6 +471,8 @@ def run_scenario(recorder, driver_obj, sut, actions, seconds, barrier_dir=""):
                             position = target["text"].find(reply_to_sut["quote"])
                             if position < 0:
                                 raise driver.DriverError("replyToSut.quote is not in the target message")
+                            # Telegram positions are UTF-16 units.
+                            position = len(target["text"][:position].encode("utf-16-le")) // 2
                             bold = [
                                 (reply_to_sut["quote"].find(span), len(span))
                                 for span in reply_to_sut.get("quoteBold", [])
