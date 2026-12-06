@@ -1,4 +1,4 @@
-import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 const TLS_FINGERPRINT = "ab".repeat(32);
@@ -173,7 +173,9 @@ it("does not use one Gateway's pairing for a different path on the same SSH forw
   const url = "ws://127.0.0.1:18789";
   setGateway(remote(`${url}/a`, ssh));
   const { deviceAuthScope } = await connect({ token: "bootstrap" });
-  assert.isString(deviceAuthScope);
+  if (!deviceAuthScope) {
+    throw new Error("Expected a paired SSH route for Gateway A");
+  }
   pairOrigin(deviceAuthScope);
   await expectConnection({}, noAuth);
   setGateway(remote(`${url}/b`, ssh));
