@@ -6,13 +6,12 @@ import { listAgentEntries } from "../agents/agent-scope-config.js";
 import { getConfiguredDecisionProviderIds } from "../agents/decision-model-setting.js";
 import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
-import { normalizePluginsConfig } from "../plugins/config-state.js";
+import { hasPluginOwnedToolConfig, normalizePluginsConfig } from "../plugins/config-state.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginDiscoveryResult } from "../plugins/discovery.js";
 import { collectConfiguredSpeechProviderIds } from "../plugins/gateway-startup-speech-providers.js";
 import { resolveInstalledPluginIndexPolicyHash } from "../plugins/installed-plugin-index-policy.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
-import { isNativeSessionCatalogOptOutOnly } from "../plugins/native-session-catalog-config.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { resolveOwningPluginIdsForModelRef } from "../plugins/providers.js";
 import {
@@ -78,21 +77,6 @@ function collectConfiguredProviderIds(cfg: OpenClawConfig, modelRefs: ReadonlySe
     }
   }
   return ids;
-}
-
-function hasPluginOwnedToolConfig(cfg: OpenClawConfig, plugin: PluginManifestRecord): boolean {
-  const entry = cfg.plugins?.entries?.[plugin.id];
-  const pluginConfig = entry?.config;
-  if (isNativeSessionCatalogOptOutOnly(plugin.id, entry) || !isRecord(pluginConfig)) {
-    return false;
-  }
-  const properties = isRecord(plugin.configSchema) ? plugin.configSchema.properties : undefined;
-  return (
-    isRecord(properties) &&
-    Object.keys(properties).some(
-      (key) => key !== "webSearch" && key !== "webFetch" && pluginConfig[key] !== undefined,
-    )
-  );
 }
 
 function resolvePluginIdForConfiguredWebProvider(
@@ -434,10 +418,11 @@ export function resolveConfiguredPluginAutoEnableCandidates(
         ) {
           continue;
         }
-        const config = params.config.plugins?.entries?.[plugin.id]?.config;
+        const entry = params.config.plugins?.entries?.[plugin.id];
+        const config = entry?.config;
         const configured = configKey
           ? isRecord(config) && isRecord(config[configKey])
-          : hasPluginOwnedToolConfig(params.config, plugin);
+          : hasPluginOwnedToolConfig(plugin.id, entry, plugin.configSchema);
         if (configured) {
           changes.push({ pluginId: plugin.id, kind });
         }

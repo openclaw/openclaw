@@ -1,6 +1,7 @@
 import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
 import type { ReadonlyOpenClawConfig } from "../config/types.openclaw.js";
 import {
+  hasPluginOwnedToolConfig,
   normalizePluginsConfig,
   resolveEffectivePluginActivationState,
   snapshotPluginConfigBlock,
@@ -22,16 +23,31 @@ export function selectCurrentPluginConfig(config: ReadonlyOpenClawConfig | undef
   const rootConfig = publication?.config === config ? (publication.captured ?? config) : config;
   const plugins = normalizePluginsConfig(rootConfig.plugins);
   const id = normalizePluginPolicyId(authority.pluginId);
-  const { origin, channelIds } = authority.record;
+  const entry = plugins.entries[id];
+  if (!entry?.config) {
+    return undefined;
+  }
+  const { origin, channelIds, contracts, configJsonSchema } = authority.record;
+  const authored = rootConfig.plugins?.entries?.[id];
   return resolveEffectivePluginActivationState({
     id,
     origin,
     channelIds,
     enabledByDefault: authority.enabledByDefault,
+    autoEnabledReason:
+      entry.enabled === undefined &&
+      contracts?.tools?.length &&
+      hasPluginOwnedToolConfig(
+        id,
+        authored?.config === entry.config ? authored : { config: entry.config },
+        configJsonSchema,
+      )
+        ? `${id} tool configured`
+        : undefined,
     config: plugins,
     rootConfig,
   }).enabled
-    ? snapshotPluginConfigBlock(plugins.entries[id]?.config)
+    ? snapshotPluginConfigBlock(entry.config)
     : undefined;
 }
 

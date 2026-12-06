@@ -19,6 +19,7 @@ import {
 } from "./config-normalization-shared.js";
 import type { InstalledPluginIndexRecord } from "./installed-plugin-index-types.js";
 import { resolvePluginRegistrationConfigKey } from "./loader-registration-config.js";
+import { isNativeSessionCatalogOptOutOnly } from "./native-session-catalog-config.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { defaultSlotIdForKey } from "./slots.js";
@@ -53,6 +54,28 @@ export function isRetiredPluginId(id: string): boolean {
 /** Identifies the credential-free marker that records an explicit plugin disable decision. */
 export function isExplicitPluginDisableMarker(value: unknown): boolean {
   return isRecord(value) && value.enabled === false && Object.keys(value).length === 1;
+}
+
+/** Whether this authored entry configures a tool declared by the owning manifest. */
+export function hasPluginOwnedToolConfig(
+  pluginId: string,
+  entry: { config?: unknown } | undefined,
+  configSchema: unknown,
+): boolean {
+  const pluginConfig = entry?.config;
+  if (isNativeSessionCatalogOptOutOnly(pluginId, entry) || !isRecord(pluginConfig)) {
+    return false;
+  }
+  const properties = isRecord(configSchema) ? configSchema.properties : undefined;
+  return (
+    isRecord(properties) &&
+    Object.keys(properties).some(
+      (key) =>
+        key !== "webSearch" &&
+        key !== "webFetch" &&
+        Object.getOwnPropertyDescriptor(pluginConfig, key)?.value !== undefined,
+    )
+  );
 }
 
 /** Builds caller-owned policy without exposing the host's prepared objects. */

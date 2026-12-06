@@ -59,6 +59,20 @@ it("selects only the active instance’s immutable block from the supplied gener
   expect(() => select(configFor({ alpha: { config: { date: new Date(0) } } }))).toThrow(TypeError);
 });
 
+it("selects configured tool settings without activating on an unknown key or a catalog opt-out", () => {
+  const codex = createOwnedTestInstance("codex", "bundled");
+  const record = codex.owner!.record;
+  record.contracts = { tools: ["codex_threads"] };
+  record.configJsonSchema = { properties: { appServer: {}, sessionCatalog: {} } };
+  const select = (entry: { config: Record<string, unknown>; enabled?: boolean }) =>
+    codex.run(() => selectCurrentPluginConfig(configFor({ codex: entry })));
+  const config = { appServer: { homeScope: "user" } };
+  expect(select({ config })).toEqual(config);
+  expect(select({ enabled: false, config })).toBeUndefined();
+  expect(select({ config: { unrelated: true } })).toBeUndefined();
+  expect(select({ config: { sessionCatalog: { enabled: false } } })).toBeUndefined();
+});
+
 it("does not grant a legacy alias the canonical plugin's settings", () => {
   const alias = createOwnedTestInstance("google-gemini-cli", "global");
   const google = createOwnedTestInstance("google", "global");

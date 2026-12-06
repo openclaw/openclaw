@@ -308,7 +308,7 @@ describe("Codex agent harness supports()", () => {
     const transport = (port: number) => ({
       appServer: { transport: "websocket", url: `ws://127.0.0.1:${port}` },
     });
-    const harness = makeHarness({ resolvePluginConfig: () => transport(4502) });
+    const usageHarness = makeHarness({ resolvePluginConfig: () => transport(4502) });
     const expected = new Error("usage transport reached");
     using readUsage = vi
       .spyOn(await import("./src/app-server/request.js"), "readCodexAppServerUsage")
@@ -322,9 +322,9 @@ describe("Codex agent harness supports()", () => {
       timeoutMs: 1000,
       fetchFn: fetch,
     };
-    await expect(harness.fetchUsageSnapshot?.(request)).rejects.toBe(expected);
+    await expect(usageHarness.fetchUsageSnapshot?.(request)).rejects.toBe(expected);
     await expect(
-      harness.fetchUsageSnapshot?.({
+      usageHarness.fetchUsageSnapshot?.({
         ...request,
         config: { plugins: { ...config.plugins, deny: ["codex"] } },
       }),

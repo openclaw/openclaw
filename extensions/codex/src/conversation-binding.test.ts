@@ -464,7 +464,7 @@ function prepareBinding({
 }: {
   bindingStore?: Parameters<typeof prepareCodexConversationBinding>[0]["bindingStore"];
   config?: Parameters<typeof prepareCodexConversationBinding>[0]["config"];
-  pluginConfig?: unknown;
+  pluginConfig?: Parameters<typeof prepareCodexConversationBinding>[0]["pluginConfig"];
   sessionFile: string;
   workspaceDir?: string;
   sessionKey?: string;
