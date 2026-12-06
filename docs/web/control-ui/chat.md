@@ -409,8 +409,11 @@ The Control UI renders inline LaTeX written as `\(x^2\)`. Single-dollar
 expressions like `$x^2$` and prices like `$5 or $10` follow ordinary Markdown.
 Use `$$...$$` or `\[...\]` for display equations. Wide display equations
 scroll horizontally inside the message instead of widening the page. Focus a
-display equation to scroll it with the keyboard. Chat Find scrolls a matching
-label into view. You can still search for TeX commands that aren’t shown literally.
+display equation to scroll it with the keyboard. To copy an equation as LaTeX,
+select it with any surrounding text, then right-click and choose **Copy**.
+
+Chat Find scrolls a matching label into view. You can still search for TeX
+commands that aren’t shown literally.
 
 The math engine and fonts load only when a supported expression is displayed.
 The source stays readable while they load. If loading fails, readable source
