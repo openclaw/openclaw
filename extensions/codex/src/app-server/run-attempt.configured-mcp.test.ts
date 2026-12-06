@@ -338,6 +338,7 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
             },
           },
           diagnostics: [],
+          evaluated: true,
           staticServerNames: ["bundled", "unannotated"],
           userStaticServerNames: ["unannotated"],
         });
@@ -349,6 +350,7 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
             },
           },
           diagnostics: [],
+          evaluated: true,
           staticServerNames: ["fake", "unannotated"],
           userStaticServerNames: ["fake", "unannotated"],
         });

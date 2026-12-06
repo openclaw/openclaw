@@ -247,6 +247,8 @@ it("keeps worker refresh outside host auth after attempt startup without losing 
       bundleMcpThreadConfig: {
         configPatch: undefined,
         diagnostics: [],
+        evaluated: false,
+        fingerprint: undefined,
         staticServerNames: [],
         userStaticServerNames: [],
       },
