@@ -72,7 +72,8 @@ vi.mock("../projects/project-clone.js", async (importOriginal) => ({
   materializeProjectClone: cloneWork.materializeProjectClone,
   refreshProjectClone: cloneWork.refreshProjectClone,
 }));
-vi.mock("./project-github-identity.js", () => ({
+vi.mock("./project-github-identity.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./project-github-identity.js")>()),
   prepareGatewayProjectGitHubIdentity: cloneWork.prepareGatewayProjectGitHubIdentity,
 }));
 
@@ -727,6 +728,19 @@ test("project URLs name only the registered repository on its default endpoint",
   ]) {
     expect(await resolveRequesterProjectByGitUrl(cfg, url, requester), url).toBeUndefined();
   }
+
+  // A second checkout of the same private origin, granted alone, opens by URL.
+  const granted = await initializeRepository(tempDirs.make("openclaw-project-url-copy-"), "copy");
+  await publishOrigin(granted, "openclaw/url-hidden");
+  const grantedProject = await registerProjectRegistry({ path: granted, name: "zz hidden copy" });
+  stubRepositoryVisibility({ "openclaw/url-public": "public", "openclaw/url-hidden": "private" }, [
+    "openclaw/url-hidden:4301",
+  ]);
+  const grantee = { ...requester, projects: [grantedProject.id], githubAccountIds: [4301] };
+  expect(
+    (await resolveRequesterProjectByGitUrl(cfg, "https://github.com/openclaw/url-hidden", grantee))
+      ?.id,
+  ).toBe(grantedProject.id);
 
   // A registered repository the caller cannot open reads exactly like an unregistered one.
   const create = (repository: string) =>

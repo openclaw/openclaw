@@ -6,7 +6,7 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseProjectGitUrl } from "../projects/project-git-url.js";
 import {
-  findProjectByCanonicalGitUrl,
+  findProjectsByCanonicalGitUrl,
   resolveProjectRegistry,
 } from "../projects/project-registry.js";
 import type {
@@ -430,10 +430,9 @@ export async function resolveRequesterProjectByGitUrl(
     return undefined;
   }
   const parsed = parseProjectGitUrl(gitUrl, resolveConfiguredGitHubHost(cfg));
-  const project = parsed ? await findProjectByCanonicalGitUrl(cfg, parsed.url) : undefined;
-  return project && (await canRequesterUseProject(cfg, project, requester, { fresh: true }))
-    ? project
-    : undefined;
+  // Separate checkouts may register the same origin under different grants.
+  const projects = parsed ? await findProjectsByCanonicalGitUrl(cfg, parsed.url) : [];
+  return (await filterProjectsForRequester(cfg, projects, requester, { fresh: true }))[0];
 }
 
 export async function filterProjectsForRequester<T extends ProjectAccessTarget>(

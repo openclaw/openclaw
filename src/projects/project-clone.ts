@@ -32,7 +32,7 @@ import {
   prepareProjectRegistration,
   registerPreparedProjectRegistry,
 } from "./project-registration.js";
-import { findProjectByCanonicalGitUrl } from "./project-registry.js";
+import { findProjectsByCanonicalGitUrl } from "./project-registry.js";
 import type { ProjectRegistryIdentity, ProjectRegistryRecord } from "./project-registry.types.js";
 
 const PROJECT_CLONE_LEASE_MS = 30_000;
@@ -108,7 +108,9 @@ export async function materializeProjectClone(
       // Keep clone as the outer lease and take one candidate checkout lease at a time. A row that
       // moves roots while we wait must be retried under its new root instead of returned stale.
       while (true) {
-        const candidate = await findProjectByCanonicalGitUrl(cfg, parsed.url, databaseOptions);
+        const candidate = (
+          await findProjectsByCanonicalGitUrl(cfg, parsed.url, databaseOptions)
+        )[0];
         assertCloneCurrent();
         if (!candidate) {
           break;
@@ -117,7 +119,9 @@ export async function materializeProjectClone(
           candidate.repoRoot,
           { context, signal: lease.signal },
           async (checkoutLease) => {
-            const current = await findProjectByCanonicalGitUrl(cfg, parsed.url, databaseOptions);
+            const current = (
+              await findProjectsByCanonicalGitUrl(cfg, parsed.url, databaseOptions)
+            )[0];
             assertCloneCurrent();
             await checkoutLease.assertOwned();
             if (current?.repoRoot !== candidate.repoRoot) {

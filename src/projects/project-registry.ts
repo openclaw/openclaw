@@ -83,14 +83,14 @@ export async function listProjectRegistry(
   return [...workspaces, ...(stored?.projects ?? [])].toSorted(compareProjects);
 }
 
-/** The registered project whose origin is this canonical GitHub clone URL. */
-export async function findProjectByCanonicalGitUrl(
+/** Registered projects whose origin is this canonical GitHub clone URL, in list order. */
+export async function findProjectsByCanonicalGitUrl(
   cfg: OpenClawConfig,
   canonicalUrl: string,
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},
-): Promise<ProjectRegistryRecord | undefined> {
+): Promise<ProjectRegistryRecord[]> {
   const githubHost = resolveConfiguredGitHubHost(cfg);
-  return (await listProjectRegistry(cfg, options)).find(
+  return (await listProjectRegistry(cfg, options)).filter(
     (project) =>
       project.originUrl !== undefined &&
       parseProjectGitUrl(project.originUrl, githubHost)?.url === canonicalUrl,
