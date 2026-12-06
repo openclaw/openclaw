@@ -86,13 +86,19 @@ async function assertReleaseUpdateAdmission(
   }
 }
 
-function assertReleaseOptions(opts: UpdateCommandOptions) {
-  if (opts.reapplyLocalOverrides) {
+function assertReleaseOptions(opts: UpdateCommandOptions, firstDevSwitch = false) {
+  if (opts.reapplyLocalOverrides && !firstDevSwitch) {
     throw new Error(
       "--reapply-local-overrides is not supported by prepared-release updates. Save your local dist edits, update without this flag, then reapply the overrides by hand. See https://docs.openclaw.ai/install/updating#local-packaged-code-overrides",
     );
   }
   if (opts.fullIntegrityCheck) {
+    if (firstDevSwitch) {
+      const keep = opts.reapplyLocalOverrides ? "; keep --reapply-local-overrides" : "";
+      throw new Error(
+        `The first switch to dev cannot run full migration checks. Retry without --full-integrity-check${keep}. After the dev Gateway starts, run \`openclaw doctor --fix --full-integrity-check\` for any remaining migrations. Doctor does not recheck completed migrations or scan an already-current database.`,
+      );
+    }
     throw new Error(
       "--full-integrity-check is not supported by prepared-release updates. Run openclaw doctor --fix --full-integrity-check separately for full checks during migrations, then update without this flag. Doctor does not scan an already-current database as a separate verification job.",
     );
@@ -191,7 +197,11 @@ export async function tryRunReleaseUpdateCommand(
       runningRoot: prepared.discoveredRoot,
       operatorEnv,
       firstDevSwitch: switching
-        ? { devTarget, assertOptions: () => assertReleaseOptions(opts) }
+        ? {
+            devTarget,
+            reapplyLocalOverrides: opts.reapplyLocalOverrides,
+            assertOptions: () => assertReleaseOptions(opts, true),
+          }
         : undefined,
       channel: prepared.requestedChannel ?? undefined,
       storedChannel: channelConfig.storedChannel ?? undefined,

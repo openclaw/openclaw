@@ -749,12 +749,17 @@ caller under the default spawned-only session
 tool clamp stays limited to its spawn subtree, with one exception for reads: when
 a signed-in person, other than the Gateway owner or an admin, asks from a Draft
 session, `sessions_list`, `sessions_history`, `sessions_search`, and read-only
-`session_status` also reach other Draft sessions that person created, outside group
-and channel chats, under the configured visibility and `tools.agentToAgent` policy.
-Shared sessions, including the agent-wide session, stay out. Assigned ownership alone grants
-nothing, and a model change keeps the spawn subtree limit. In a shared, group,
-or channel session the tools do not copy those sessions into the conversation;
-they tell the person to ask again in a Draft session. Incognito sessions remain hidden
+`session_status` also reach other sessions that person created, Draft or shared,
+under the configured visibility and `tools.agentToAgent` policy. Sessions created
+on the person's behalf count as theirs: forks, spawned children, and cron and
+automation sessions. Sessions where many people write stay out, whoever created
+them: the agent's main session, the `global` session under `session.scope: "global"`,
+and group and channel chats. Assigned ownership alone grants nothing, and a model
+change keeps the spawn subtree limit. In a shared, group, or channel session the
+tools do not copy those sessions into the conversation; they tell the person to
+ask again in a Draft session. Your shared sessions and the sessions created on
+your behalf can hold text that other people wrote, or that tools fetched from
+outside, and that text can reach the sandboxed run. Incognito sessions remain hidden
 from every cross-session tool. Ambient group watches still add activity notices
 and prompt hints; they do not grant access.
 

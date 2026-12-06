@@ -62,6 +62,7 @@ import {
 import type { CodexContextEngineThreadBootstrapProjection } from "./thread-context-engine.js";
 import { CodexThreadClientReplacementError } from "./thread-lifecycle-errors.js";
 import { startOrResumeThread } from "./thread-lifecycle-run.js";
+import { CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG } from "./thread-requests.js";
 import { getCodexAppServerTurnRouter, type CodexThreadRouteReservation } from "./turn-router.js";
 import type { CodexNativeWebSearchSupport } from "./web-search.js";
 
@@ -120,6 +121,8 @@ export async function startCodexAttemptThread(params: {
   /** OpenClaw owns configured MCP dynamically for this scheduled turn. */
   configuredMcpOwnershipVersion?: 1;
   nativeToolSurfaceEnabled: boolean;
+  /** A matched endpoint requests direct schemas without disabling the native shell. */
+  directToolEndpoint?: boolean;
   nativeProviderWebSearchSupport: CodexNativeWebSearchSupport;
   sandboxExecServerEnabled: boolean;
   sandbox: CodexSandboxContext;
@@ -197,6 +200,7 @@ export async function startCodexAttemptThread(params: {
           params.configuredMcpDynamicSurface
             ? undefined
             : (params.bundleMcpThreadConfig?.configPatch as JsonObject | undefined),
+          params.directToolEndpoint ? CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG : undefined,
         );
         const pluginStartupPolicy = resolveCodexPluginThreadConfigStartupPolicy({
           pluginConfig: params.pluginConfig,
@@ -310,8 +314,12 @@ export async function startCodexAttemptThread(params: {
             // Computer Use plugin for this thread; shell, view_image and browser stay.
             const computerUseDenied =
               attemptParams.pluginHarnessToolPolicySafeDeniedTools?.includes("computer") === true;
+            // Computer Use readiness also follows the native tool surface decision. Turns
+            // without that surface (an active OpenClaw sandbox, restricted turns) skip it so
+            // Computer Use setup cannot block them; this does not unload an installed plugin.
+            const computerUseProvisioned = params.nativeToolSurfaceEnabled && !computerUseDenied;
             let lifecycleThreadConfig = threadConfig;
-            if (!computerUseDenied) {
+            if (computerUseProvisioned) {
               try {
                 enterStartupStage("computer-use");
                 const computerUseStatus = await ensureCodexComputerUse({
@@ -567,7 +575,8 @@ export async function startCodexAttemptThread(params: {
                 throw new Error("codex app-server startup did not reserve its thread route");
               }
               startupSandboxEnvironmentAcquired = false;
-              if (!computerUseDenied) {
+              // The monitor belongs to the client; a turn that skipped provisioning leaves it alone.
+              if (computerUseProvisioned) {
                 startCodexComputerUseHealthMonitor({
                   client: activeStartupClient,
                   config: computerUseConfig,

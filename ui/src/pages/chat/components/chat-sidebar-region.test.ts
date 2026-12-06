@@ -449,6 +449,7 @@ describe("chat sidebar region", () => {
         accessories: new Map(),
         widgets: new Map(),
         inlineViews: new Map(),
+        noticeViews: new Map(),
       },
       selections: new Map(),
     };

@@ -203,6 +203,27 @@ export function writeSessionUsageRowsInDatabase(
   const sourceIds: number[] = [];
   for (const write of params) {
     const factColumns = sourceFactColumns(write.rollupId, write.facts, write.updatedAt);
+    const stored = executeSqliteQuerySync(
+      db,
+      kysely
+        .selectFrom("session_usage_sources")
+        .select(["applied_seq", "checkpoint_generation", "pricing_fingerprint"])
+        .where("rollup_key", "=", write.rollupId),
+    ).rows[0];
+    // Transcript appends keep these rows current past this refresh's checkpoint
+    // (`applyTranscriptEventUsageInTransaction`); the scanner replaces them only once that
+    // chain breaks: a rewrite, an older build's append, or a change of prices.
+    const ownedAppliedSeq =
+      stored?.applied_seq != null &&
+      factColumns.applied_seq !== null &&
+      stored.applied_seq >= factColumns.applied_seq &&
+      stored.checkpoint_generation === factColumns.checkpoint_generation &&
+      stored.pricing_fingerprint === write.pricingFingerprint
+        ? stored.applied_seq
+        : undefined;
+    if (ownedAppliedSeq !== undefined) {
+      factColumns.applied_seq = ownedAppliedSeq;
+    }
     const sourceId = executeSqliteQuerySync(
       db,
       kysely
@@ -231,6 +252,9 @@ export function writeSessionUsageRowsInDatabase(
         .returning("source_id"),
     ).rows[0]!.source_id;
     sourceIds.push(sourceId);
+    if (ownedAppliedSeq !== undefined) {
+      continue;
+    }
     const ranges: Array<[number, number]> = write.replace
       ? [[Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]]
       : [

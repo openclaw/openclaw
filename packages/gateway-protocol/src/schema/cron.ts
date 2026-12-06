@@ -508,6 +508,8 @@ export const CronJobSchema = closedObject({
   declarationKey: Type.Optional(CronDeclarationKeySchema),
   displayName: Type.Optional(CronDisplayNameSchema),
   ownerProfileId: Type.Optional(NonEmptyString),
+  // Read only: only the Gateway can offer an ownership handoff.
+  pendingOwnerProfileId: Type.Optional(NonEmptyString),
   owner: Type.Optional(CronOwnerSchema),
   scheduledToolPolicy: Type.Optional(CronScheduledToolPolicySchema),
   streamExecutionHost: Type.Optional(

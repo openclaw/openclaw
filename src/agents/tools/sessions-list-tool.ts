@@ -357,7 +357,6 @@ export function createSessionsListTool(opts?: {
             parentSessionKey: readStringValue(entry.parentSessionKey),
             childOwnerSessionKeys: entry.childOwnerSessionKeys,
             requesterCreated: entry.sharingRole === "owner",
-            visibility: entry.visibility,
             chatType: entry.chatType,
           });
           creatorReadRefused ||=

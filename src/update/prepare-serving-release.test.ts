@@ -1,9 +1,11 @@
+import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.ts";
 import * as shared from "../cli/update-cli/shared.js";
 import { tryRunReleaseUpdateCommand } from "../cli/update-cli/update-command-admission-report.js";
 import { prepareUpdateCommand } from "../cli/update-cli/update-command-run.js";
@@ -11,7 +13,10 @@ import * as nodeService from "../daemon/node-service.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
-import { getUpdateRunAsync } from "../infra/update-run-reader.js";
+import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
+import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
+import { toPublicUpdateRun } from "../infra/update-run-record.js";
+import { settleTrialHistory } from "../infra/update-run-trial.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { buildUpdateCommandRunner } from "../infra/update-runner-command.js";
 import {
@@ -85,7 +90,7 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
 });
 
-it.each(["admitted", "refused", "published-before-error"] as const)(
+it.each(["admitted", "refused", "no-inventory", "published-before-error"] as const)(
   "retains only an admitted first dev worktree under the original run (%s)",
   async (publication) => {
     const admit = publication !== "refused";
@@ -108,6 +113,19 @@ it.each(["admitted", "refused", "published-before-error"] as const)(
       path.join(serving, "package.json"),
       JSON.stringify({ name: "openclaw", version: servingVersion }),
     );
+    const overridden = "dist/operator.cjs";
+    const added = "dist/operator-extra.cjs";
+    const shippedBytes = "module.exports = 'shipped';\n";
+    const localBytes = "module.exports = require('./operator-extra.cjs');\n";
+    const candidateBytes =
+      publication === "published-before-error" ? "module.exports = 'upstream';\n" : shippedBytes;
+    await fs.mkdir(path.join(serving, "dist"));
+    await fs.writeFile(path.join(serving, overridden), shippedBytes);
+    if (publication !== "no-inventory") {
+      await writePackageDistInventory(serving);
+    }
+    await fs.writeFile(path.join(serving, overridden), localBytes);
+    await fs.writeFile(path.join(serving, added), "module.exports = 'local';\n");
     const prefix = resolvePrefix();
     const releaseRoot = path.join(prefix, "releases", "walker-winner", "openclaw");
     const git = (...args: string[]) => exec("git", ["-C", checkout, ...args]);
@@ -123,6 +141,8 @@ it.each(["admitted", "refused", "published-before-error"] as const)(
       await params.checkCandidate({ kind: "git", checkout, sha, version: targetVersion });
       await fs.mkdir(path.dirname(releaseRoot), { recursive: true });
       await git("worktree", "add", "--detach", releaseRoot, sha);
+      await fs.mkdir(path.join(releaseRoot, "dist"));
+      await fs.writeFile(path.join(releaseRoot, overridden), candidateBytes);
       return {
         ok: true,
         kind: "git",
@@ -138,7 +158,7 @@ it.each(["admitted", "refused", "published-before-error"] as const)(
       runningRoot: serving,
       runningVersion: servingVersion,
       channel: "dev",
-      firstDevSwitch: { start },
+      firstDevSwitch: { start, reapplyLocalOverrides: true },
       node,
     });
     expect(built).toHaveBeenCalledOnce();
@@ -161,6 +181,38 @@ it.each(["admitted", "refused", "published-before-error"] as const)(
         buildId: "walker-build",
       });
       expect(record?.after).toMatchObject({ sha, version: targetVersion, buildId: "walker-build" });
+      assert(trial, "Missing pending trial");
+      const selected = path.resolve(prefix, trial.target);
+      expect(await fs.readFile(path.join(selected, overridden), "utf8")).toBe(
+        publication === "admitted" ? localBytes : candidateBytes,
+      );
+      if (publication === "published-before-error" || publication === "no-inventory") {
+        const settled = await settleTrialHistory({
+          ...trial,
+          phase: "committed",
+          outcome: { status: "succeeded", at: Date.now() },
+        });
+        expect(settled?.status).toBe("succeeded");
+        assert(settled, "Missing settled run");
+        const summary = renderUpdateRunSummary(toPublicUpdateRun(settled));
+        expect(summary).toContain(
+          publication === "no-inventory" ? "no content inventory" : overridden,
+        );
+        expect(summary).toContain("Recovery bundle:");
+        await expect(fs.stat(path.join(selected, added))).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        const { stdout } = await exec(node, ["-p", "require('./dist/operator.cjs')"], {
+          cwd: selected,
+        });
+        expect(stdout.trim()).toBe("local");
+      }
+      expect(await fs.readFile(path.join(serving, overridden), "utf8")).toBe(localBytes);
+      const recovery = path.join(root, "state", "update-recovery");
+      const [bundle] = await fs.readdir(recovery);
+      assert(bundle, "Missing recovery bundle");
+      expect(await fs.readFile(path.join(recovery, bundle, "files", overridden), "utf8")).toBe(
+        localBytes,
+      );
       expect(registered).toContain(`worktree ${releaseRoot}\n`);
     } else {
       expect(outcome).toMatchObject({ status: "failed", reason: "release-check-failed" });
@@ -170,6 +222,74 @@ it.each(["admitted", "refused", "published-before-error"] as const)(
     }
   },
 );
+
+it("refuses full integrity on a forward switch without publishing or replaying edits", async () => {
+  const serving = path.join(root, "npm-package");
+  const state = path.join(root, "state");
+  const config = path.join(root, "openclaw.json");
+  const savedConfig = JSON.stringify({ update: { channel: "stable" } });
+  vi.stubEnv("OPENCLAW_STATE_DIR", state);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
+  await fs.writeFile(config, savedConfig);
+  await fs.mkdir(path.join(serving, "dist"), { recursive: true });
+  await writeFixtureFiles(serving, {
+    "package.json": JSON.stringify({ name: "openclaw", version: servingVersion }),
+    "dist/local.cjs": "trusted edit",
+  });
+  const service = createMockGatewayService({ hasInstalledDefinition: async () => false });
+  vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(service);
+  vi.spyOn(nodeService, "resolveNodeService").mockReturnValue(service);
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(serving);
+  const { checkout, sha } = await repository(false, ">=1", true);
+  const releaseRoot = path.join(resolvePrefix(), "releases", "winner", "openclaw");
+  vi.spyOn(devSwitch, "buildDevSwitch").mockImplementation(async () => {
+    await fs.mkdir(path.dirname(releaseRoot), { recursive: true });
+    await exec("git", ["-C", checkout, "worktree", "add", "--detach", releaseRoot, sha]);
+    return {
+      ok: true,
+      kind: "git",
+      checkout,
+      sha,
+      releaseRoot,
+      version: targetVersion,
+      buildId: "winner",
+    };
+  });
+  openOpenClawStateDatabase({ env: process.env });
+  const before = await listUpdateRunsAsync();
+  for (const reapplyLocalOverrides of [false, true]) {
+    const opts = {
+      channel: "dev",
+      yes: true,
+      restart: false,
+      fullIntegrityCheck: true,
+      reapplyLocalOverrides,
+    };
+    const error = await tryRunReleaseUpdateCommand(opts, await prepareUpdateCommand(opts)).catch(
+      (cause: unknown) => cause,
+    );
+    assert(error instanceof Error, "Expected the forward switch to refuse full integrity");
+    expect(error.message).toContain("Retry without --full-integrity-check");
+    if (reapplyLocalOverrides) {
+      expect(error.message).toContain("keep --reapply-local-overrides");
+    }
+    expect(error.message).toMatch(
+      /after the dev Gateway starts.*openclaw doctor --fix --full-integrity-check.*remaining migrations/is,
+    );
+    expect(error.message).toContain("already-current database");
+    expect(await listUpdateRunsAsync()).toEqual(before);
+    expect(await fs.readFile(config, "utf8")).toBe(savedConfig);
+    expect(await fs.readFile(path.join(serving, "dist/local.cjs"), "utf8")).toBe("trusted edit");
+    expect(await readTrial()).toBeNull();
+    for (const absent of [
+      releaseRoot,
+      path.join(state, "update-recovery"),
+      path.join(resolvePrefix(), "openclaw"),
+    ]) {
+      await expect(fs.stat(absent)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  }
+});
 
 it("continues an implicit historical switch past a failed build without dropping local commits", async () => {
   const { source, checkout } = await repository();
