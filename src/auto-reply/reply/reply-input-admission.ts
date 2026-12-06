@@ -10,6 +10,7 @@ import {
   assertAgentRunLifecycleGenerationCurrent,
   getAgentEventLifecycleGeneration,
 } from "../../infra/agent-events.js";
+import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import {
   bindSessionControllerSourceTurnId,
   type ReplyOperation,
@@ -89,8 +90,11 @@ export function createReplyInputAdmission(params: {
         bindSource();
         return;
       }
+      const deferToBeforeAgentRun = getGlobalHookRunner()?.hasHooks("before_agent_run") === true;
       if (!sessionKey || !storePath) {
-        await recorder.persistApproved();
+        if (!deferToBeforeAgentRun) {
+          await recorder.persistApproved();
+        }
         bindSource();
         return;
       }
@@ -112,41 +116,73 @@ export function createReplyInputAdmission(params: {
           recorder.getPendingInputMessage?.()
         )
       ) {
-        bindUserTurnInputActor(recorder, { phase: "adoptRun", acquire });
-        const persisted = await recorder.persistApproved({
-          target: {
-            agentId: followupRun.run.agentId,
-            sessionId: entry.sessionId,
-            sessionKey,
-            sessionEntry: entry,
-            storePath: target?.readSource?.path ?? target?.storePath ?? storePath,
-            cwd: followupRun.run.workspaceDir,
-            config: followupRun.run.config,
-          },
-          expectedSessionId: entry.sessionId,
-          expectedSessionState: buildSessionTranscriptTurnExpectedState(entry),
-          // Consuming queued custody must not precede the durable run fact used
-          // by restart recovery, even if execution dies before source adoption.
-          // Like fresh chat input, this run also takes the writer claim here:
-          // runtimes that do not claim it themselves (such as Claude CLI) would
-          // otherwise leave the previous run's claim in place, and Stop would
-          // refuse to save this run's partial reply.
-          sessionLifecyclePatch: {
-            ...derivePersistedSessionLifecyclePatch({
-              entry,
-              currentLifecycleGeneration:
-                replyOperation.lifecycleGeneration ?? getAgentEventLifecycleGeneration(),
-              event: {
-                runId: params.runId,
-                ts: Date.now(),
-                data: { phase: "start", startedAt: replyOperation.startedAtMs },
-              },
-            }),
-            activeWriterRunId: params.runId,
-          },
+        const buildSessionLifecyclePatch = (current: SessionEntry) => ({
+          ...derivePersistedSessionLifecyclePatch({
+            entry: current,
+            currentLifecycleGeneration:
+              replyOperation.lifecycleGeneration ?? getAgentEventLifecycleGeneration(),
+            event: {
+              runId: params.runId,
+              ts: Date.now(),
+              data: { phase: "start", startedAt: replyOperation.startedAtMs },
+            },
+          }),
+          activeWriterRunId: params.runId,
         });
-        if (persisted?.sessionEntry) {
-          params.setEntry(persisted.sessionEntry);
+        bindUserTurnInputActor(recorder, { phase: "adoptRun", acquire });
+        if (deferToBeforeAgentRun) {
+          // Defer original user-turn transcript commitment until before_agent_run approves
+          // the turn, while still recording durable run-start and writer-claim facts.
+          if (target) {
+            const updated = await patchSessionEntryTarget(
+              target,
+              (current) => {
+                assertCurrent();
+                if (
+                  !current ||
+                  current.sessionId !== entry.sessionId ||
+                  current.abortedLastRun !== entry.abortedLastRun ||
+                  current.status !== entry.status
+                ) {
+                  throw new Error("session changed before durable user-turn admission");
+                }
+                return buildSessionLifecyclePatch(current);
+              },
+              {
+                skipMaintenance: true,
+                takeCacheOwnership: true,
+                preserveActivity: true,
+                workerGuard: { assertCurrent },
+              },
+            );
+            if (updated) {
+              params.setEntry(updated);
+            }
+          }
+        } else {
+          const persisted = await recorder.persistApproved({
+            target: {
+              agentId: followupRun.run.agentId,
+              sessionId: entry.sessionId,
+              sessionKey,
+              sessionEntry: entry,
+              storePath: target?.readSource?.path ?? target?.storePath ?? storePath,
+              cwd: followupRun.run.workspaceDir,
+              config: followupRun.run.config,
+            },
+            expectedSessionId: entry.sessionId,
+            expectedSessionState: buildSessionTranscriptTurnExpectedState(entry),
+            // Consuming queued custody must not precede the durable run fact used
+            // by restart recovery, even if execution dies before source adoption.
+            // Like fresh chat input, this run also takes the writer claim here:
+            // runtimes that do not claim it themselves (such as Claude CLI) would
+            // otherwise leave the previous run's claim in place, and Stop would
+            // refuse to save this run's partial reply.
+            sessionLifecyclePatch: buildSessionLifecyclePatch(entry),
+          });
+          if (persisted?.sessionEntry) {
+            params.setEntry(persisted.sessionEntry);
+          }
         }
       }
       bindSource();
