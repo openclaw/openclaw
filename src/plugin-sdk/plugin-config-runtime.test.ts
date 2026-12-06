@@ -5,9 +5,8 @@ import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import * as normalization from "../plugins/config-normalization-shared.js";
 import { normalizePluginsConfig as readNormalizedPluginsConfig } from "../plugins/config-state.js";
 import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
-import type { OpenClawConfig } from "./config-contracts.js";
+import { createPluginConfigReader, type OpenClawConfig } from "./config-contracts.js";
 import * as runtime from "./plugin-config-runtime.js";
-import { createPluginConfigReader } from "./runtime-config-snapshot.js";
 
 afterEach(() => snapshots.clearRuntimeConfigSnapshot());
 const configFor = (entries: NonNullable<OpenClawConfig["plugins"]>["entries"]): OpenClawConfig => ({

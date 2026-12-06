@@ -1,4 +1,5 @@
 export { resolveGatewayPublicOrigin } from "../config/gateway-public-origin.js";
+export { createPluginConfigReader } from "../plugins/config-snapshot-reader.js";
 
 export type { ChannelGroupPolicy } from "../config/group-policy.js";
 export type { SessionScope } from "../config/sessions/types.js";

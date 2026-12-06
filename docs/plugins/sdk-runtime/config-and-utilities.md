@@ -37,7 +37,7 @@ Use `current()`, a passed-in `cfg`, `mutateConfigFile(...)`, or
 
 For direct SDK imports, use `config-contracts` for types, `runtime-config-snapshot` for current process snapshots, and `config-mutation` for writes. The broad `openclaw/plugin-sdk/config-runtime` compatibility barrel has been removed. Read entry-scoped values from `api.pluginConfig`; use a supplied tool context only for its runtime-wide config snapshot, and keep plugin-specific merging at that boundary. Bundled plugin tests should mock these focused subpaths directly.
 
-Use `createPluginConfigReader(parse)` from `openclaw/plugin-sdk/runtime-config-snapshot`
+Use `createPluginConfigReader(parse)` from `openclaw/plugin-sdk/config-contracts`
 to parse your plugin’s settings. Inside a registered tool, hook, command, or service,
 `reader.entry(cfg)` parses only the calling plugin’s normalized entry from the supplied
 snapshot. It returns `undefined` outside a host-managed invocation or when that entry
