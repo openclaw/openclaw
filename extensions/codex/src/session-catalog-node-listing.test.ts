@@ -1,6 +1,7 @@
 /* oxlint-disable typescript/unbound-method -- assertions inspect vi.fn-backed object methods, not unbound class methods. */
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { useCodexInvocationScope } from "./config-reader.test-support.js";
 import {
   nodeHostMocks,
   CODEX_APP_SERVER_THREADS_LIST_COMMAND,
@@ -575,96 +576,103 @@ it("rejects malformed terminal resume thread ids before spawning", async () => {
   ).rejects.toThrow("threadId must be a UUID");
 });
 
-it.each([
-  { transport: "stdio", reload: false },
-  { transport: "stdio", reload: true },
-  { transport: "unix", reload: false },
-  { transport: "websocket", reload: false },
-] as const)(
-  "resolves node terminal eligibility from $transport with config reload $reload",
-  async ({ transport, reload }) => {
-    const threadId = "123e4567-e89b-12d3-a456-426614174000";
-    const binDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-codex-node-terminal-"));
-    tempDirs.push(binDir);
-    const executable = path.join(binDir, process.platform === "win32" ? "codex.cmd" : "codex");
-    if (process.platform === "win32") {
-      await fs.writeFile(path.join(binDir, "codex"), "#!/bin/sh\n");
-    }
-    await fs.writeFile(executable, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n");
-    if (process.platform !== "win32") {
-      await fs.chmod(executable, 0o755);
-    }
-    process.env.PATH = binDir;
-    const codexHome = await fs.realpath(binDir);
-    let runtimeConfig: OpenClawConfig = {
-      agents: { ownership: "explicit", entries: { beta: {} } },
-    };
-    const factory = createCodexSessionCatalogControlFactory({
-      env: { CODEX_HOME: codexHome, OPENCLAW_STATE_DIR: binDir },
-      getRuntimeConfig: () => runtimeConfig,
-      getPluginConfig: () => ({
-        appServer: {
-          transport,
-          homeScope: transport === "websocket" ? "agent" : "user",
-          ...(transport === "websocket" ? { url: "ws://127.0.0.1:1234" } : {}),
-        },
-      }),
-    });
-    const command = terminalCommand(
-      createCodexSessionCatalogNodeHostCommands({
-        ...factory,
-        forNode: async (agentId) => {
-          const source = await factory.forNode(agentId);
-          vi.spyOn(source.control, "requireEligibleThread").mockImplementation(async () => {
-            vi.stubEnv("CODEX_HOME", "/changed/after/eligibility");
-            if (reload) {
-              runtimeConfig = { ...runtimeConfig };
-            }
-            return idleThread({
-              id: threadId,
-              source: { custom: "atlas" },
-              cwd: "/node/catalog/cwd",
-            });
-          });
-          return source;
-        },
-      }),
-    );
+describe("direct node terminal callbacks", () => {
+  useCodexInvocationScope();
 
-    expect(
-      command.isAvailable?.({
-        config: { plugins: { entries: { codex: { config: { appServer: { transport } } } } } },
-        env: process.env,
-      }),
-    ).toBe(transport === "stdio");
-    const invocation = command.handle(
-      JSON.stringify({ agentId: "beta", threadId, cwd: "/caller/cwd", cols: 80, rows: 24 }),
-      duplexIO(),
-    );
-    if (transport !== "stdio" || reload) {
-      await expect(invocation).rejects.toThrow(
-        transport !== "stdio"
-          ? "Native terminal requires a local Codex source"
-          : "configuration changed",
+  it.each([
+    { transport: "stdio", reload: false },
+    { transport: "stdio", reload: true },
+    { transport: "unix", reload: false },
+    { transport: "websocket", reload: false },
+  ] as const)(
+    "resolves node terminal eligibility from $transport with config reload $reload",
+    async ({ transport, reload }) => {
+      const threadId = "123e4567-e89b-12d3-a456-426614174000";
+      const binDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-codex-node-terminal-"));
+      tempDirs.push(binDir);
+      const executable = path.join(binDir, process.platform === "win32" ? "codex.cmd" : "codex");
+      if (process.platform === "win32") {
+        await fs.writeFile(path.join(binDir, "codex"), "#!/bin/sh\n");
+      }
+      await fs.writeFile(
+        executable,
+        process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n",
       );
-      expect(nodeHostMocks.runNodePtyCommand).not.toHaveBeenCalled();
-      return;
-    }
-    await invocation;
+      if (process.platform !== "win32") {
+        await fs.chmod(executable, 0o755);
+      }
+      process.env.PATH = binDir;
+      const codexHome = await fs.realpath(binDir);
+      let runtimeConfig: OpenClawConfig = {
+        agents: { ownership: "explicit", entries: { beta: {} } },
+      };
+      const factory = createCodexSessionCatalogControlFactory({
+        env: { CODEX_HOME: codexHome, OPENCLAW_STATE_DIR: binDir },
+        getRuntimeConfig: () => runtimeConfig,
+        getPluginConfig: () => ({
+          appServer: {
+            transport,
+            homeScope: transport === "websocket" ? "agent" : "user",
+            ...(transport === "websocket" ? { url: "ws://127.0.0.1:1234" } : {}),
+          },
+        }),
+      });
+      const command = terminalCommand(
+        createCodexSessionCatalogNodeHostCommands({
+          ...factory,
+          forNode: async (agentId) => {
+            const source = await factory.forNode(agentId);
+            vi.spyOn(source.control, "requireEligibleThread").mockImplementation(async () => {
+              vi.stubEnv("CODEX_HOME", "/changed/after/eligibility");
+              if (reload) {
+                runtimeConfig = { ...runtimeConfig };
+              }
+              return idleThread({
+                id: threadId,
+                source: { custom: "atlas" },
+                cwd: "/node/catalog/cwd",
+              });
+            });
+            return source;
+          },
+        }),
+      );
 
-    expect(command.dangerous).toBe(false);
-    expect(nodeHostMocks.runNodePtyCommand).toHaveBeenCalledWith(
-      expect.objectContaining({
-        file: executable,
-        cwd: "/node/catalog/cwd",
-        env: {
-          CODEX_HOME: codexHome,
-        },
-      }),
-      expect.any(Object),
-    );
-  },
-);
+      expect(
+        command.isAvailable?.({
+          config: { plugins: { entries: { codex: { config: { appServer: { transport } } } } } },
+          env: process.env,
+        }),
+      ).toBe(transport === "stdio");
+      const invocation = command.handle(
+        JSON.stringify({ agentId: "beta", threadId, cwd: "/caller/cwd", cols: 80, rows: 24 }),
+        duplexIO(),
+      );
+      if (transport !== "stdio" || reload) {
+        await expect(invocation).rejects.toThrow(
+          transport !== "stdio"
+            ? "Native terminal requires a local Codex source"
+            : "configuration changed",
+        );
+        expect(nodeHostMocks.runNodePtyCommand).not.toHaveBeenCalled();
+        return;
+      }
+      await invocation;
+
+      expect(command.dangerous).toBe(false);
+      expect(nodeHostMocks.runNodePtyCommand).toHaveBeenCalledWith(
+        expect.objectContaining({
+          file: executable,
+          cwd: "/node/catalog/cwd",
+          env: {
+            CODEX_HOME: codexHome,
+          },
+        }),
+        expect.any(Object),
+      );
+    },
+  );
+});
 
 it("rejects an oversized transcript page before returning it over node.invoke", async () => {
   const control = createEligibleControl({

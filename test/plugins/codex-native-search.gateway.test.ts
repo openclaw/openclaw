@@ -17,7 +17,11 @@ import {
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { withToolsInvokeTestState } from "../../src/gateway/tools-invoke-http.test-support.js";
 import { invokeGatewayTool } from "../../src/gateway/tools-invoke-shared.js";
-import { createEmptyPluginRegistry } from "../../src/plugins/registry-empty.js";
+import {
+  createPluginRegistryFixture,
+  registerVirtualTestPlugin,
+} from "../../src/plugin-sdk/plugin-test-contracts.js";
+import { disposePluginRegistryInstances } from "../../src/plugins/runtime.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../src/plugins/runtime/gateway-request-scope.js";
 import { prepareUserProfileCatalog } from "../../src/state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../src/state/user-profiles.js";
@@ -291,15 +295,23 @@ it.skipIf(process.platform === "win32")(
           });
           await addSessionMember(scope, { identityId: member.id, addedBy: owner.id });
           // Register the actual extension provider at its production seam.
-          const registry = createEmptyPluginRegistry();
-          registry.webSearchProviders.push({
-            pluginId: "codex",
-            source: "test",
-            provider: createCodexWebSearchProvider(),
+          const { registry } = createPluginRegistryFixture(cfg);
+          await using pluginScope = {
+            async [Symbol.asyncDispose]() {
+              await disposePluginRegistryInstances(registry.registry);
+            },
+          };
+          registerVirtualTestPlugin({
+            registry,
+            config: cfg,
+            id: "codex",
+            name: "Codex",
+            contracts: { webSearchProviders: ["codex"] },
+            register: (api) => api.registerWebSearchProvider(createCodexWebSearchProvider()),
           });
           const invoke = (profile: typeof member, query: string) =>
             withPluginRuntimeGatewayRequestScope(
-              { pluginRegistry: registry, isWebchatConnect: () => false },
+              { pluginRegistry: registry.registry, isWebchatConnect: () => false },
               () =>
                 invokeGatewayTool({
                   cfg,

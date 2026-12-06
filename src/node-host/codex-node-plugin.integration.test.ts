@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
@@ -43,6 +44,39 @@ describe("Codex node command availability", () => {
         const manifest = listRegisteredNodeHostCapsAndCommands({ config, env: process.env });
         expect(manifest.commands.includes("codex.exec-server.stdio.v1")).toBe(state === "enabled");
         expect(manifest.caps.includes("codex.exec-server")).toBe(state === "enabled");
+        if (state !== "enabled") {
+          return;
+        }
+
+        const command = "codex.terminal.resume.v1";
+        const executable = process.platform === "win32" ? "codex.cmd" : "codex";
+        await fs.writeFile(path.join(home, executable), "", { mode: 0o755 });
+        const env = { ...process.env, PATH: home };
+        const nodeConfig = (
+          transport: "stdio" | "unix" | "websocket",
+          enabled = true,
+        ): OpenClawConfig => ({
+          plugins: {
+            entries: {
+              codex: {
+                enabled: true,
+                config: { sessionCatalog: { enabled }, appServer: { transport } },
+              },
+            },
+          },
+        });
+        const advertised = (cfg: OpenClawConfig) =>
+          listRegisteredNodeHostCapsAndCommands(
+            { config: cfg, env },
+            { commandAllowlist: new Set([command]) },
+          ).commands;
+        const stdio = nodeConfig("stdio");
+        setRuntimeConfigSnapshot(stdio);
+        expect(advertised(stdio)).toEqual([command]);
+        expect(advertised(nodeConfig("unix"))).toEqual([]);
+        expect(advertised(nodeConfig("websocket"))).toEqual([]);
+        setRuntimeConfigSnapshot(nodeConfig("stdio", false));
+        expect(advertised(stdio)).toEqual([]);
       });
     },
   );
