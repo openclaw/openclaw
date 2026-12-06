@@ -83,7 +83,9 @@ export function ChatModelProviderRail(props: {
         const icon = tab.getBoundingClientRect();
         const offset =
           icon.left < rail.left ? icon.left - rail.left : Math.max(0, icon.right - rail.right);
-        if (offset) root.scrollBy({ left: offset });
+        if (offset) {
+          root.scrollBy({ left: offset });
+        }
       },
     },
   );

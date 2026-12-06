@@ -17,6 +17,7 @@ import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import type { ChatModelCatalogState as ModelCatalogState } from "../../../lib/model-catalog-store.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { createMediaQuery } from "../../../lib/reactive/platform.ts";
 import type { ChatContextWindowControlParams } from "./chat-context-window-control.tsx";
 import type { ChatEffortPickerParams } from "./chat-effort-picker.tsx";
 import type { ChatModelAccountSection } from "./chat-model-account-control.ts";
@@ -111,6 +112,8 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
 }
 
 function ModelPickerPopover(params: ChatModelPickerParams) {
+  // Narrow hosts without merged chrome still use the existing phone-sized picker.
+  const narrow = createMediaQuery("(max-width: 640px)");
   const search = createChatModelSearch();
   // Retain the panel after first use so expanded model lists survive dismissal.
   const [choicesMounted, mountChoices] = createSignal(false);
@@ -204,6 +207,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
         }}
         onToggle={pickerOverlay.onToggle}
         class="chat-controls__inline-select chat-controls__model-picker"
+        data-sheet-layout={params.mobileSheet || narrow() ? "" : undefined}
         data-chat-autotype-shortcuts
         prop:open={params.open === true}
         onKeyDown={handleModelPickerKeydown}

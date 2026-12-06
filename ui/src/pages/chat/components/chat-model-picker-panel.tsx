@@ -795,7 +795,9 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
               active={preferencesActive() ? "preferences" : "models"}
               onSelect={(value) => {
                 setSheetTab(value);
-                if (value === "preferences") closeSearch();
+                if (value === "preferences") {
+                  closeSearch();
+                }
               }}
               items={[
                 {
