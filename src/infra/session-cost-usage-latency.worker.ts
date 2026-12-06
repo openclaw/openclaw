@@ -9,7 +9,7 @@ import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection
 type LatencyDatabase = Pick<DB, "transcript_events" | "session_windows">;
 
 /** Timed turns a range p95 reads at most; a range with fewer is exact. */
-export const USAGE_LATENCY_P95_SAMPLE = 10_000;
+const USAGE_LATENCY_P95_SAMPLE = 10_000;
 
 export type UsageLatencyOperation = {
   kind: "latency";
@@ -39,8 +39,10 @@ function timedTurns(
     return [];
   }
   const payload = transcriptEventJsonSql(db, "event");
+  // CROSS JOIN keeps windows outer: the walk follows the window index, never every event.
   let query = getNodeSqliteKysely<LatencyDatabase>(db)
-    .selectFrom("transcript_events as event")
+    .selectFrom("session_windows as w")
+    .crossJoin("transcript_events as event")
     .select((eb) => {
       const field = (path: string) => eb.fn<number | null>("json_extract", [payload, eb.val(path)]);
       const previousUser = eb
@@ -63,7 +65,7 @@ function timedTurns(
         )
         .as("ms");
     })
-    .innerJoin("session_windows as w", "w.session_id", "event.session_id")
+    .whereRef("event.session_id", "=", "w.session_id")
     .where("event.message_role", "=", "assistant")
     .where(
       /* kysely-allow-raw: the overview's internal-session predicate. */ sql<boolean>`NOT ${internalKey()}`,
