@@ -119,6 +119,7 @@ function timedTurns(
         .orderBy("parent.seq", "desc")
         .limit(1);
       // `coalesce` stops at the first value: the user lookup runs only for untimed replies.
+      // The lookup takes the previous user row in stored order, not the reply's branch ancestor.
       return eb.fn
         .coalesce(
           field("$.message.durationMs"),
@@ -129,6 +130,9 @@ function timedTurns(
     })
     .whereRef("event.session_id", "=", "w.session_id")
     .where("event.message_role", "=", "assistant")
+    // Accepted edge: the sample can include turns on branches left by in-session branch
+    // navigation, and on branches displaced by controls written before 2026-11-15; billing
+    // excludes those. History a fork inherited and rewrite copies are excluded from both.
     // Cold archival keeps the row but drops its body; such turns are outside p95.
     .where((eb) =>
       eb.or([eb("event.event_json", "is not", null), eb("event.event_zstd", "is not", null)]),
