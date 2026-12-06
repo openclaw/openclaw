@@ -19,7 +19,10 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
-import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import {
+  createGatewayRequestMock,
+  createTestGatewayClient,
+} from "../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { createControlUiPluginHost } from "./control-ui-host.ts";
 import { type ControlUiPluginOwner, ControlUiPluginRuntime } from "./control-ui-runtime.ts";
@@ -147,31 +150,44 @@ async function observeGlobal(
 }
 
 describe("native UI roster refresh", () => {
-  it("forwards dock conversation creation through the host to the Gateway", async () => {
-    const key = "agent:main:board-agent";
-    const request = vi.fn(async (method: string) => {
-      if (method === "sessions.create") {
-        return { key, entry: { sessionId: "board-agent", createdSurface: "plugin-dock" } };
-      }
-      if (method === "sessions.list") {
-        return sessionsResult([], 1);
-      }
-      throw new Error(`Unexpected request: ${method}`);
-    });
-    const client = createTestGatewayClient(request);
-    const fixture = createRosterHost(client.request.bind(client));
-    const params = { agentId: "main", displayName: "Board agent", surface: "plugin-dock" } as const;
-    await expect(fixture.host.sessions.create(params)).resolves.toBe(key);
-    expect(request).toHaveBeenCalledWith("sessions.create", params, {
-      timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
-      signal: fixture.host.signal,
-      retainSentResultOnAbort: true,
-    });
-    expect(request).toHaveBeenCalledWith(
-      "sessions.list",
-      expect.objectContaining({ excludeDock: true }),
-    );
-  });
+  it.each(["activation", "transport"] as const)(
+    "forwards dock creation and cancels its request when the %s ends",
+    async (end) => {
+      const key = "agent:main:board-agent";
+      const request = createGatewayRequestMock(async (method) => {
+        if (method === "sessions.create") {
+          return { key, entry: { sessionId: "board-agent", createdSurface: "plugin-dock" } };
+        }
+        if (method === "sessions.list") {
+          return sessionsResult([], 1);
+        }
+        throw new Error(`Unexpected request: ${method}`);
+      });
+      const client = createTestGatewayClient(request);
+      const fixture = createRosterHost(client.request.bind(client));
+      const transport = new AbortController();
+      fixture.activation.owner.transport = transport.signal;
+      const params = {
+        agentId: "main",
+        displayName: "Board agent",
+        surface: "plugin-dock",
+      } as const;
+      await expect(fixture.host.sessions.create(params)).resolves.toBe(key);
+      const signal = expectDefined(request.mock.calls[0]?.[2]?.signal, "creation lifetime");
+      expect(request).toHaveBeenCalledWith("sessions.create", params, {
+        timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        signal,
+        retainSentResultOnAbort: true,
+      });
+      expect(request).toHaveBeenCalledWith(
+        "sessions.list",
+        expect.objectContaining({ excludeDock: true }),
+      );
+      expect(signal.aborted).toBe(false);
+      (end === "transport" ? transport : fixture.activation.abort).abort();
+      expect(signal.aborted).toBe(true);
+    },
+  );
 
   it("observes independent session windows without replacing or exposing the application roster", async () => {
     const primary = sessionList("agent:main:current");
