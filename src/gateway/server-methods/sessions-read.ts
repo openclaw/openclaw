@@ -511,7 +511,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
             sessionId: record.entry.sessionId,
             lifecycleRevision: record.entry.lifecycleRevision,
           });
-          preview.items = await readSessionPreviewItemsFromTranscriptAsync(
+          const result = await readSessionPreviewItemsFromTranscriptAsync(
             {
               agentId: record.agentId,
               sessionEntry: record.entry,
@@ -522,7 +522,11 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
             limit,
             maxChars,
           );
-          preview.status = preview.items.length > 0 ? "ok" : "empty";
+          preview.items = result.items;
+          preview.status = result.items.length > 0 ? "ok" : "empty";
+          if (result.truncated) {
+            preview.truncated = true;
+          }
         } catch (error) {
           if (error instanceof SessionMutationAuthorizationChangedError) {
             throw error;
@@ -570,6 +574,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
             ) {
               previous.preview.status = "missing";
               previous.preview.items = [];
+              delete previous.preview.truncated;
             }
           }
           respond(true, { ts: Date.now(), previews } satisfies SessionsPreviewResult, undefined);

@@ -195,8 +195,14 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
     assertTargetCurrent();
     if (resolution.provider.createBrowserSession) {
       await restoreTalkSessionTarget(request, target, replacement?.source(target).assertCurrent);
-      const initialItems = await readTalkRealtimeInitialItems(target, assertTargetCurrent);
+      const initial = await readTalkRealtimeInitialItems(target, assertTargetCurrent);
       assertTargetCurrent();
+      if (initial.truncated) {
+        context.logGateway.warn(
+          "talk realtime context: shared-session history exceeded the bounded preview scan",
+        );
+      }
+      const initialItems = initial.items;
       const tools =
         effectiveBrain === "none" || providerCapabilities?.supportsToolCalls === false
           ? []
