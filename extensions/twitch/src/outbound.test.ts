@@ -80,6 +80,23 @@ describe("outbound", () => {
       twitchOutbound.resolveTarget!({ to, mode: "implicit", allowFrom: ["#primary"] }),
     ).toMatchObject({ ok: false, error: expect.any(Error) });
   });
+  it.each(["implicit", "heartbeat"] as const)(
+    "denies %s delivery when allowFrom has only direct-message entries",
+    (mode) => {
+      expect(
+        twitchOutbound.resolveTarget!({
+          to: "#anychannel",
+          mode,
+          allowFrom: ["user:alice", "dm:bob"],
+        }),
+      ).toEqual({
+        ok: false,
+        error: expect.objectContaining({
+          message: 'Twitch allowFrom has no valid channel entries. Use a channel name or "*".',
+        }),
+      });
+    },
+  );
   it.each(
     ["", "TwItCh:", "TwItCh-ChAt:"].flatMap((provider) =>
       ["", "ChAnNeL:", "GrOuP:", "CoNvErSaTiOn:", "RoOm:"].flatMap((kind) =>
