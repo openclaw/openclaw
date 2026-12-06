@@ -33,7 +33,7 @@ import {
   type ScheduledExecutionContextResult,
   type ScheduledRequesterRef,
 } from "./execution-context.js";
-import { cronExecutionActor, hasTransferredCronOwner } from "./human-owner.js";
+import { cronExecutionActor } from "./human-owner.js";
 import { readCronOperatorSnapshot } from "./operator-source-snapshot.js";
 import { type ParentResetWatch, watchParentReset } from "./parent-reset-watch.js";
 import {
@@ -197,7 +197,8 @@ export async function admitScheduledOccurrence(
   let childParent: ScheduledOccurrence["childParent"];
   let parentWatch: ParentResetWatch | undefined;
   try {
-    if (params.trigger === "cron" && hasTransferredCronOwner(job) && !job.operatorSource) {
+    // Every source-less requester is admitted at mint, even where its check decides nothing.
+    if (params.trigger === "cron" && !job.operatorSource) {
       requester = resolveScheduledRequester(job);
     }
     // Child and detached runs; `main` and `session:<key>` run inside their session.
@@ -210,9 +211,6 @@ export async function admitScheduledOccurrence(
         (parent) => parent.row,
         () => undefined,
       );
-      if (parentRow) {
-        requester ??= resolveScheduledRequester(job);
-      }
     }
     if (!("error" in principal) && principal.kind === "parent") {
       const parent = await readParent(params.cfg, principal.parent);
