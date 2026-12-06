@@ -525,11 +525,12 @@ it("scales the handoff cap with the target window, narrowed by the configured li
 
 it("hands off a user switch once as a marked boundary that keeps the current turn whole", async () => {
   const manager = opusSession(30);
-  // The switch turn's tool loop is in flight; it must stay intact after the boundary.
+  // The previous model stopped mid tool loop on the current turn; the switch retries that
+  // turn, so its loop must stay intact after the boundary.
   await manager.appendMessageAsync(
     makeAssistantMessageFixture({
-      provider: GPT.provider,
-      model: GPT.modelId,
+      provider: OPUS.provider,
+      model: OPUS.modelId,
       content: [{ type: "toolCall", id: "call-live", name: "exec", arguments: {} }],
       stopReason: "toolUse",
     }),

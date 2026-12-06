@@ -291,7 +291,10 @@ function createFixture() {
     toolCatalog: {
       installToolListingPin: vi.fn(async () => false),
       effectiveTools: [],
-      toolSearchRunPlan: { replayAllowedToolNames: new Set(["read"]) },
+      toolSearchRunPlan: {
+        capabilityToolNames: new Set(["read"]),
+        replayAllowedToolNames: new Set(["read"]),
+      },
     },
     bundleTools: { clientTools: [], uncompactedEffectiveTools: [] },
     prepareSystemPrompt: async () => ({ systemPromptText: "initial prompt" }),
