@@ -356,13 +356,160 @@ it("captures the initial checkpoint normally when first-claim artifacts are miss
   expect(f.resume).toHaveBeenCalledOnce();
 });
 
+it("registers a snapshot fork after artifact capture fails and completes ordinary repository startup", async () => {
+  const f = await fixture(true, true);
+  await fs.writeFile(path.join(f.remote, "setup.txt"), "snapshot setup\n");
+  const completed = await captureWorkspaceManifest({ root: f.remote, baseCommit: f.baseCommit });
+  const homeDir = path.join(path.dirname(f.remote), "home");
+  const manifests = path.join(homeDir, ".openclaw-worker", "manifests");
+  await fs.mkdir(manifests, { recursive: true, mode: 0o700 });
+  for (const captured of [f.base, completed]) {
+    await fs.writeFile(
+      path.join(manifests, `${captured.manifestRef.slice(7)}.json`),
+      serializeWorkerWorkspaceManifest(captured.manifest),
+    );
+  }
+  await requireWorkspaceResultGit(f.remote, ["checkout", "--detach", f.baseCommit]);
+  await requireWorkspaceResultGit(f.remote, ["remote", "add", "origin", f.repository.url]);
+  const env = {
+    ...state!.env,
+    HOME: f.nodeHome,
+    OPENCLAW_STATE_DIR: path.join(f.nodeHome, "state"),
+  };
+  nodeDatabasePath = resolveOpenClawStateSqlitePath(env);
+  const runtime = new NodeWorkerWorkspaceRuntime({ env, ephemeral: true });
+  const identity = {
+    gatewayNamespace: "gateway-prepared",
+    environmentId: "snapshot-fork",
+    preparationKey: "a".repeat(64),
+    cacheKey: "c".repeat(64),
+  };
+  let attached = false;
+  const transfer = createNodeWorkspaceTransferService({
+    temporaryRoot: path.join(f.nodeHome, "transfers"),
+    getOwner: () => ({
+      credential: attached
+        ? { ownerEpoch: session.generation, sessionId: session.sessionId }
+        : undefined,
+      environment: {
+        ownerEpoch: session.generation,
+        provisionOperationId: "fork-preparation",
+        attachedSessionIds: attached ? [session.sessionId] : [],
+        destroyRequestedAtMs: null,
+        state: attached ? "attached" : "provisioning",
+      },
+    }),
+  });
+  const server = await startNodeWorkspaceTransferTestServer(transfer);
+  const preparedRepository = {
+    baseCommit: f.baseCommit,
+    workspaceDir: f.remote,
+    sourceManifestRef: f.base.manifestRef,
+    preparedManifestRef: completed.manifestRef,
+    initialCheckpoint: {
+      environmentId: identity.environmentId,
+      snapshot: { providerId: "synthetic", snapshotId: "older-snapshot-without-artifacts" },
+    },
+  };
+  vi.spyOn(transfer, "prepareUpload").mockImplementationOnce(() => {
+    throw new Error("snapshot artifact capture unavailable");
+  });
+  try {
+    expect(
+      await prepareRepositoryCheckpoint({
+        ...preparedRepository,
+        environmentId: identity.environmentId,
+        snapshot: preparedRepository.initialCheckpoint.snapshot,
+        ownerEpoch: session.generation,
+        provisionOperationId: "fork-preparation",
+        transfer,
+        assertCurrent: f.assertCurrent,
+        capture: (initialCheckpointCapture) =>
+          runtime.prepare(
+            {
+              action: "register",
+              ...identity,
+              ...preparedRepository,
+              homeDir,
+              initialCheckpointCapture,
+            },
+            undefined,
+            { url: server.gatewayUrl },
+          ),
+      }),
+    ).toBeUndefined();
+    attached = true;
+    expect(
+      await runtime.prepare({
+        action: "bind",
+        ...identity,
+        ...session,
+        ownerEpoch: session.generation,
+      }),
+    ).toMatchObject({ verifiedInitialState: true });
+    const actions = createNodeWorkerWorkspaceActions({
+      environmentId: identity.environmentId,
+      ownerEpoch: session.generation,
+      sessionId: session.sessionId,
+      ownerSignal: new AbortController().signal,
+      isOwnerCurrent: () => true,
+      supportsNativeQuiescence: async () => true,
+      supportsGitResults: async () => true,
+      workspaceTransfer: transfer,
+      runWorkspaceCommand: (command) =>
+        runtime.exec(
+          {
+            ...identity,
+            ...session,
+            ...command,
+            argv: [...command.argv],
+          },
+          command.signal,
+          { url: server.gatewayUrl },
+        ),
+    });
+    f.syncWorkspace.mockImplementation(actions.syncWorkspace);
+    f.quiesceWorkspace.mockImplementation(actions.quiesceWorkspace);
+    f.reconcileWorkspace.mockImplementation(actions.reconcileWorkspace);
+    await f.start({ preparedRepository });
+    expect(f.reconcileWorkspace).toHaveBeenCalledOnce();
+    expect(await f.store.get(f.repository.workspaceId)).toMatchObject({
+      manifestHash: completed.manifestRef,
+      checkpointRef: expect.any(String),
+    });
+    await withSessionRepositoryPublicationCheckpoint(
+      { workspaceId: f.repository.workspaceId },
+      async (checkpoint) => {
+        expect(checkpoint.publicationDigest).toMatch(/^sha256:/u);
+      },
+    );
+    expect(
+      await actions.runWorkspaceCommand({
+        argv: ["node", "-e", "process.stdout.write(require('node:fs').readFileSync('setup.txt'))"],
+        transportRetry: "never",
+      }),
+    ).toMatchObject({ code: 0, stdout: "snapshot setup\n" });
+  } finally {
+    await runtime.quiescence.close();
+    await server.close();
+    await transfer.closeAll();
+  }
+});
+
 it.each(["reserve", "snapshot"] as const)(
   "adopts completed $0 setup, restores accepted repository edits, and retains the bound workspace on restart",
   async (kind) => {
     const f = await fixture(true, true);
     await fs.writeFile(path.join(f.remote, "setup.txt"), "already prepared\n");
     // Installed-package layout and ignored setup output, absent from the pristine receipt.
-    const dependency = path.join(f.remote, "node_modules", ".pnpm", "tool@1", "node_modules", "tool");
+    const dependency = path.join(
+      f.remote,
+      "node_modules",
+      ".pnpm",
+      "tool@1",
+      "node_modules",
+      "tool",
+    );
     await fs.mkdir(dependency, { recursive: true });
     await fs.writeFile(path.join(dependency, "cli.js"), "#!/usr/bin/env node\n", { mode: 0o755 });
     await fs.mkdir(path.join(f.remote, "node_modules", ".bin"));
@@ -371,7 +518,10 @@ it.each(["reserve", "snapshot"] as const)(
     await fs.mkdir(path.join(f.remote, ".artifacts", "setup", "empty"), { recursive: true });
     await fs.writeFile(path.join(f.remote, ".artifacts", "setup", "report.html"), "setup report\n");
     if (process.platform !== "win32") {
-      await fs.symlink(".pnpm/tool@1/node_modules/tool", path.join(f.remote, "node_modules", "tool"));
+      await fs.symlink(
+        ".pnpm/tool@1/node_modules/tool",
+        path.join(f.remote, "node_modules", "tool"),
+      );
       await fs.symlink("../tool/cli.js", path.join(f.remote, "node_modules", ".bin", "tool"));
       await fs.symlink("missing", path.join(f.remote, ".artifacts", "setup", "broken"));
     }
@@ -530,9 +680,9 @@ it.each(["reserve", "snapshot"] as const)(
       expect(initialCheckpoint.checkpointRef).toBe(initialCheckpointRef);
       await withSessionRepositoryCheckpoint(
         { workspaceId: f.repository.workspaceId },
-        async (snapshot) => {
-          expect(snapshot.changedEntries.map((entry) => entry.path)).toEqual(["setup.txt"]);
-          expect(await fs.readFile(path.join(snapshot.stagingRoot, "setup.txt"), "utf8")).toBe(
+        async (checkpoint) => {
+          expect(checkpoint.changedEntries.map((entry) => entry.path)).toEqual(["setup.txt"]);
+          expect(await fs.readFile(path.join(checkpoint.stagingRoot, "setup.txt"), "utf8")).toBe(
             "already prepared\n",
           );
         },
@@ -571,7 +721,10 @@ it.each(["reserve", "snapshot"] as const)(
         baseManifestRef: f.base.manifestRef,
         isAuthorized: () => true,
       });
-      const uploadToken = workspaceTransfer.prepareUpload(identity.environmentId, f.base.manifestRef);
+      const uploadToken = workspaceTransfer.prepareUpload(
+        identity.environmentId,
+        f.base.manifestRef,
+      );
       await runtime.exec(
         {
           ...identity,
