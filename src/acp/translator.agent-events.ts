@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { GatewayClient } from "../gateway/client.js";
+import type { ExecApprovalRequest } from "../infra/exec-approvals-core.js";
 import {
   extractToolCallContent,
   extractToolCallLocations,
@@ -208,9 +209,8 @@ export class AcpTranslatorAgentEvents {
     });
   }
 
-  handleExecApprovalRequestEvent(evt: EventFrame): void {
-    const payload = evt.payload as Record<string, unknown> | undefined;
-    if (!payload) {
+  handleExecApprovalRequest(payload: unknown): void {
+    if (!isRecord(payload)) {
       return;
     }
     const approvalEvent = parseGatewayExecApprovalRequestEventPayload(payload);
@@ -357,9 +357,26 @@ export class AcpTranslatorAgentEvents {
     relay.state = "completed";
   }
 
-  async replayApprovalDecisionsOnReconnect(): Promise<void> {
+  async recoverApprovalsOnReconnect(): Promise<void> {
     for (const relay of this.approvalRelays.values()) {
       await this.retryApprovalRelayDecision(relay);
+    }
+    if (!this.pendingPrompts.size) {
+      return;
+    }
+    try {
+      const pending = await this.gateway.request<ExecApprovalRequest[]>("exec.approval.list", {});
+      for (const approval of pending) {
+        // A snapshot can contain older requests from the same session. Only recover a bound run.
+        if (
+          normalizeOptionalString(approval.request.runId) &&
+          !this.approvalRelays.has(approval.id)
+        ) {
+          this.handleExecApprovalRequest(approval);
+        }
+      }
+    } catch (err) {
+      this.log(`approval recovery failed: ${String(err)}`);
     }
   }
 
