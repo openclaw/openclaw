@@ -59,8 +59,13 @@ export function startBrowserAuthRecovery(
   const root = new URL(`${normalizeBasePath(resourceBasePath)}/`, window.location.origin);
   const probeUrl = new URL(CONTROL_UI_BOOTSTRAP_CONFIG_PATH.slice(1), root);
   const lifetime = new AbortController();
-  const stopHttpAuthorization = bindBrowserHttpAuthorization(root, () =>
-    resolveControlUiAuthCandidates(getAuth()),
+  const stopHttpAuthorization = bindBrowserHttpAuthorization(
+    root,
+    () => resolveControlUiAuthCandidates(getAuth()),
+    () => {
+      const source = getAuth();
+      return `${source.connectionRevision ?? 0}:${source.hello?.server?.connId ?? ""}`;
+    },
   );
   // Load the modal host while access is still valid; the dialog cannot fetch it
   // later. Opening the dialog retries a failed preload.

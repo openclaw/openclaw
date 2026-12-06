@@ -6,7 +6,11 @@ import { registerSettingsEnglish } from "../i18n/locales/en-settings.ts";
 import { getRenderedModalDialog, installDialogPolyfill } from "../test-helpers/modal-dialog.ts";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { startBrowserAuthRecovery } from "./browser-auth-recovery.tsx";
-import { fetchControlUiResource, subscribeBrowserAuthRestored } from "./browser-http.ts";
+import {
+  fetchControlUiResource,
+  notifyBrowserAuthRestored,
+  subscribeBrowserAuthRestored,
+} from "./browser-http.ts";
 import { fetchWithControlUiAuth } from "./control-ui-auth.ts";
 import { dispatchPreloadError } from "./stale-chunk-reload.test-support.ts";
 import { installStaleChunkReloadListener, scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
@@ -245,24 +249,107 @@ describe("browser sign-in recovery", () => {
       if (init.method === "HEAD") {
         init.signal?.throwIfAborted();
         return await new Promise<Response>((_resolve, reject) => {
-          init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+          init.signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Probe timed out", "TimeoutError")),
+            { once: true },
+          );
         });
       }
       writes.push(new Headers(init.headers).get("Authorization"));
-      return new Response(null, { status: 204 });
+      return new Response(null, {
+        status: new Headers(init.headers).get("Authorization") === "Bearer expired" ? 401 : 204,
+      });
     });
-    const request = fetchControlUiResource("/nested/upload", {
-      method: "PUT",
-      body: "bytes",
-      headers: { Authorization: "Bearer secret" },
-      signal: caller.signal,
-    }).then(
+    const write = () =>
+      fetchWithControlUiAuth(
+        "/nested/upload",
+        {
+          method: "PUT",
+          body: "bytes",
+          signal: caller.signal,
+        },
+        ["expired", "secret", "backup"],
+        () => true,
+      );
+    const request = write().then(
       (response) => response.status,
       () => "aborted",
     );
     await vi.advanceTimersByTimeAsync(5_000);
     expect(await Promise.race([request, Promise.resolve("pending")])).toBe(204);
-    expect(writes).toEqual(["Bearer secret"]);
+    expect(writes).toEqual(["Bearer expired", "Bearer secret"]);
+    expect((await write()).status).toBe(204);
+    expect(writes).toEqual(["Bearer expired", "Bearer secret", "Bearer expired", "Bearer secret"]);
+  });
+
+  it("shares cold qualification, preserves waiter cancellation, and retires connection facts", async () => {
+    let connId = "first";
+    let token = "secret";
+    getAuth = () => ({ hello: { server: { connId } }, settings: { token } });
+    const first = createDeferred<Response>();
+    let heads = 0;
+    let writes = 0;
+    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit) => {
+      if (init.method === "HEAD") {
+        heads++;
+        return heads === 1
+          ? first.promise
+          : new Response(null, { headers: { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" } });
+      }
+      writes++;
+      return new Response(null, {
+        status: 204,
+        headers: { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" },
+      });
+    });
+    const write = (signal = new AbortController().signal) =>
+      fetchWithControlUiAuth("/nested/upload", { method: "PUT", signal }, [token], () => true);
+    const cancelled = new AbortController();
+    const abandoned = write(cancelled.signal);
+    const retained = write();
+    cancelled.abort();
+    await expect(abandoned).rejects.toMatchObject({ name: "AbortError" });
+    first.resolve(
+      new Response(null, { headers: { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" } }),
+    );
+    expect((await retained).status).toBe(204);
+    expect((await write()).status).toBe(204);
+    expect({ heads, writes }).toEqual({ heads: 1, writes: 2 });
+    connId = "reconnected";
+    await write();
+    token = "replacement";
+    await write();
+    notifyBrowserAuthRestored();
+    await write();
+    expect({ heads, writes }).toEqual({ heads: 4, writes: 5 });
+  });
+
+  it("rechecks a formerly accepted credential before legitimate fallback", async () => {
+    getAuth = () => ({ settings: { token: "secret" }, password: "backup" });
+    let expired = false;
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit) => {
+      const value = new Headers(init.headers).get("X-OpenClaw-Gateway-Authorization");
+      requests.push(`${init.method}:${value}`);
+      const accepted = value === "Bearer backup" || (!expired && value === "Bearer secret");
+      return new Response(null, {
+        status: accepted ? 204 : 401,
+        headers: accepted ? { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" } : {},
+      });
+    });
+    const write = () =>
+      fetchWithControlUiAuth(
+        "/nested/upload",
+        { method: "PUT", signal: new AbortController().signal },
+        ["secret", "backup"],
+        () => true,
+      );
+    expect((await write()).status).toBe(204);
+    requests.length = 0;
+    expired = true;
+    expect((await write()).status).toBe(204);
+    expect(requests).toEqual(["PUT:Bearer secret", "HEAD:Bearer secret", "PUT:Bearer backup"]);
   });
 
   it("keeps an explicit Basic challenge authoritative after an inconclusive bootstrap probe", async () => {

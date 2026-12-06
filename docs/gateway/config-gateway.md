@@ -268,6 +268,17 @@ header may reject a request that previously worked with ordinary Bearer
 authentication. The Control UI reports the failure without automatically
 replaying a write.
 
+The Control UI verifies this transport once for the current connection and
+credentials. Warm writes then send their actual request without a preliminary
+HTTP request. A reconnect, Gateway selection, credential replacement, or renewed
+proxy login clears that result. Gateway upgrades and rollbacks are covered by
+the new connection. An explicit authentication rejection also clears the
+affected result. Failed or timed-out probes preserve ordinary Bearer access,
+and one logical action shares a five-second probe budget across credential
+recovery. Changing proxy forwarding rules without reconnecting can therefore
+produce one visible authentication failure before the next action verifies
+the transport again.
+
 This does not change the configured Gateway auth mode, operator scopes, origin checks, rate
 limits, or [trusted-proxy identity rules](/gateway/trusted-proxy-auth). Proxy
 login alone does not establish a Gateway user identity. Upload endpoints that
