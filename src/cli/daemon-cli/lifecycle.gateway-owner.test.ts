@@ -232,3 +232,26 @@ it("hands the update restart to the native service after its startup maintenance
   await expect(runDaemonRestart({ json: true })).resolves.toBe(true);
   expect(service.restart).toHaveBeenCalledOnce();
 });
+
+it("waits if Windows update startup maintenance begins before the restart intent is written", async () => {
+  vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+  service.readRuntime.mockResolvedValue({ status: "running", pid: owner.pid });
+  service.restart.mockResolvedValue({ outcome: "scheduled" });
+  mocks.readOwner.mockReturnValue(undefined);
+  mocks.writeIntent.mockImplementationOnce(() => {
+    throw new StateDatabaseOfflineMaintenanceError(
+      "gateway.sqlite",
+      "startup maintenance",
+      owner.pid,
+      true,
+    );
+  });
+  service.restart.mockImplementationOnce(async () => {
+    expect(mocks.writeIntent).toHaveBeenCalledTimes(2);
+    return { outcome: "scheduled" };
+  });
+
+  const { runDaemonRestart } = await import("./lifecycle.js");
+  await expect(runDaemonRestart({ json: true })).resolves.toBe(true);
+  expect(service.restart).toHaveBeenCalledOnce();
+});

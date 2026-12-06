@@ -578,8 +578,6 @@ its existing service-refresh behavior.
   <Step title="Post-install tasks">
     - Adds needed bin directory to user PATH when possible
     - Refreshes a loaded Gateway service and attempts to restart it, keeping the `--port` recorded in the Scheduled Task
-||||||| parent of 9067bfbb60bee (fix: let Windows upgrades finish after Gateway startup maintenance)
-    - Refreshes a loaded gateway service best-effort (`openclaw gateway install --force`, then restart)
     - On upgrades, waits for the running Gateway to finish its own startup database maintenance before restarting it or running Doctor
     - Runs `openclaw doctor --fix --non-interactive` on upgrades and git installs; failure prevents an upgrade-success result
 

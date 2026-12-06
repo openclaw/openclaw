@@ -28,6 +28,7 @@ import { sleep } from "../utils/sleep.js";
 import { readLockPayloadSync, resolveGatewayLockPaths } from "./gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "./gateway-owner-lease.js";
 import { readGatewayOwnerLeaseFromDatabase } from "./gateway-owner-lease.read.js";
+import { StateDatabaseOfflineMaintenanceError } from "./gateway-state-owner-errors.js";
 import { tryAcquireGatewayStateOwner } from "./gateway-state-owner.js";
 import {
   executeSqliteQuerySync,
@@ -72,6 +73,7 @@ export function writeGatewayRestartIntentSync(opts: {
   targetPid?: number;
   intent?: GatewayRestartIntent;
   reason?: string;
+  propagateOfflineMaintenance?: boolean;
   onRecorded?: (clear: () => void) => void;
 }): boolean {
   const targetPid = asPositiveSafeInteger(opts.targetPid) ?? null;
@@ -447,7 +449,10 @@ function writeGatewayRestartIntentForTargetSync(
   } catch (err) {
     // Revoked native control authority must not become a best-effort storage warning.
     assertCurrent?.();
-    if (err instanceof GatewayRestartPreparationError) {
+    if (
+      err instanceof GatewayRestartPreparationError ||
+      (opts.propagateOfflineMaintenance && err instanceof StateDatabaseOfflineMaintenanceError)
+    ) {
       throw err;
     }
     restartLog.warn(`failed to write gateway restart intent: ${String(err)}`);
