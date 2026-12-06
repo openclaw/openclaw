@@ -21,15 +21,16 @@ import { OPENAI_DEFAULT_AUDIO_TRANSCRIPTION_MODEL } from "./default-models.js";
 
 export async function transcribeOpenAiAudio(params: AudioTranscriptionRequest) {
   const model = params.model?.trim() || OPENAI_DEFAULT_AUDIO_TRANSCRIPTION_MODEL;
+  const isGptTranscribe = /(?:^|\/)gpt-transcribe(?:-[^/]*)?$/.test(model);
   return await transcribeOpenAiCompatibleAudio({
     ...params,
     provider: "openai",
     defaultBaseUrl: OPENAI_API_BASE_URL,
     defaultModel: OPENAI_DEFAULT_AUDIO_TRANSCRIPTION_MODEL,
     // gpt-transcribe replaces the single `language` hint with a `languages` list.
-    languageField: /^gpt-transcribe(?:-|$)/.test(model) ? "languages[]" : "language",
+    languageField: isGptTranscribe ? "languages[]" : "language",
     // Proxies such as LiteLLM can default to verbose_json, which gpt-transcribe rejects.
-    responseFormat: /(?:^|\/)gpt-transcribe(?:-[^/]*)?$/.test(model) ? "json" : undefined,
+    responseFormat: isGptTranscribe ? "json" : undefined,
   });
 }
 

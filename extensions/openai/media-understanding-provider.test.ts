@@ -71,6 +71,8 @@ describe("provider-owned audio transcription", () => {
         expect(request.url).toBe(`${baseUrl}/audio/transcriptions`);
         const form = await request.formData();
         expect(form.get("model")).toBe(model);
+        expect(form.getAll("languages[]")).toEqual(["yue"]);
+        expect(form.has("language")).toBe(false);
         expect(form.get("file")).toMatchObject({ name: "voice.wav" });
         if (form.get("response_format") !== "json") {
           return Response.json(
@@ -90,6 +92,7 @@ describe("provider-owned audio transcription", () => {
           cfg: makeConfig("fixture-proxy-key", baseUrl, []),
           baseUrl,
           model,
+          language: "yue",
           fetchFn,
         }),
       ).resolves.toEqual({ ok: true, value: { model, text: "Hello from the proxy" } });
