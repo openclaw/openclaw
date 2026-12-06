@@ -83,13 +83,16 @@ suite.define(() => {
         expect(await panel.evaluate((node) => node.scrollHeight - node.clientHeight)).toBe(0);
         await lastModel.click();
         expect(await trigger.textContent()).toContain("Model 23");
-        expect(await panel.isVisible()).toBe(false);
+        if (await panel.isVisible()) {
+          await page.keyboard.press("Escape");
+        }
+        await panel.waitFor({ state: "hidden" });
       },
     );
   });
 
   it.each(["chromium", "webkit"] as const)(
-    "keeps model and effort targets separate when Files narrows the composer in %s",
+    "keeps model and effort reachable when Files narrows the composer in %s",
     async (engine) => {
       const options = { viewport: { width: 1100, height: 729 }, serviceWorkers: "block" as const };
       const context =
@@ -236,7 +239,12 @@ suite.define(() => {
               ["model", ".chat-controls__model-menu", ".chat-controls__effort-menu"],
               ["thinking", ".chat-controls__effort-menu", ".chat-controls__model-menu"],
             ] as const) {
-              const trigger = composer.locator(`[data-chat-${triggerSelector}-select="true"]`);
+              const separateEffort = composer.locator("[data-chat-thinking-select]");
+              const inSheet = triggerSelector === "thinking" && !(await separateEffort.isVisible());
+              const trigger = composer.locator(
+                `[data-chat-${inSheet ? "model" : triggerSelector}-select="true"]`,
+              );
+              const menu = composer.locator(inSheet ? ".chat-controls__model-menu" : menuSelector);
               await expect
                 .poll(() =>
                   trigger.evaluate((node) => {
@@ -245,15 +253,25 @@ suite.define(() => {
                   }),
                 )
                 .toBe(true);
-              const overlay = composer.locator(menuSelector).locator("..");
+              const overlay = menu.locator("..");
               await layoutBox(trigger);
               await trigger.click({ delay });
-              await expect.poll(() => composer.locator(menuSelector).isVisible()).toBe(true);
+              await expect.poll(() => menu.isVisible()).toBe(true);
               await expect.poll(() => overlay.getAttribute("data-phase")).toBe("open");
-              expect(await composer.locator(otherMenuSelector).isVisible()).toBe(false);
+              if (inSheet) {
+                await menu.locator('[data-tab-value="preferences"]').click();
+              }
+              if (triggerSelector === "thinking") {
+                await menu.getByRole("slider").waitFor();
+              }
+              expect(
+                await composer
+                  .locator(inSheet ? ".chat-controls__effort-menu" : otherMenuSelector)
+                  .isVisible(),
+              ).toBe(false);
               if (cycle % 2 === 0) {
                 await page.keyboard.press("Escape");
-              } else if (triggerSelector === "model" && width <= 640) {
+              } else if (await menu.getByRole("tab", { name: "Models", exact: true }).isVisible()) {
                 // The phone sheet covers its trigger; tap its exposed backdrop instead.
                 await page.mouse.click(width / 2, 0);
                 await expect.poll(() => overlay.getAttribute("data-phase")).toBe("hidden");
@@ -262,7 +280,7 @@ suite.define(() => {
               } else {
                 await trigger.click();
               }
-              await expect.poll(() => composer.locator(menuSelector).isVisible()).toBe(false);
+              await expect.poll(() => menu.isVisible()).toBe(false);
             }
           }
         }

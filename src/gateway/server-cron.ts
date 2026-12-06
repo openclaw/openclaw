@@ -439,6 +439,7 @@ export function buildGatewayCronService(params: {
       const base = {
         status: "ok" as const,
         notify,
+        result: execution.result,
         wake: execution.wake,
         stateChanged: execution.stateChanged,
         ...(execution.stateChanged ? { state: execution.state } : {}),
@@ -448,6 +449,7 @@ export function buildGatewayCronService(params: {
         deliveryAttemptFence,
         job,
         text: job.sessionTarget === "main" ? undefined : notify,
+        runSessionKey: execution.sessionKey,
         suppressionReason:
           preparedNotify.terminalReply.disposition === "silent" ? "silent" : undefined,
         runStartedAtMs: job.state.runningAtMs,

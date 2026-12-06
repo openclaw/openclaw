@@ -361,6 +361,7 @@ internal fun ChatScreen(
   features: List<DisplayFeature> = emptyList(),
 ) {
   val messages by viewModel.chatMessages.collectAsState()
+  val sideAnswers by viewModel.chatSideAnswers.collectAsState()
   val messageReactions by viewModel.chatMessageReactions.collectAsState()
   val canReact by viewModel.chatCanReact.collectAsState()
   val reactionViewerId by viewModel.chatReactionViewerId.collectAsState()
@@ -985,6 +986,7 @@ internal fun ChatScreen(
     prepareFullMessageRead = { message -> viewModel.prepareFullMessageRead(composerOwner, selectionGeneration, gatewayCatalogRevision, message) },
     session = activeSession,
     messages = messages,
+    sideAnswers = sideAnswers,
     messageReactions = messageReactions,
     reactionViewerId = reactionViewerId,
     onReact =
@@ -1031,15 +1033,7 @@ internal fun ChatScreen(
         outboxPresentationRestored &&
         currentSessionOutboxItems.none { it.status != ChatOutboxStatus.Failed },
     onRewindMessage = { entryId -> viewModel.rewindChatAtEntry(entryId, composerOwner) },
-    onForkMessage = { entryId ->
-      scope.launch {
-        val result = viewModel.forkChatAtEntry(entryId) ?: return@launch
-        val newOwner = composerOwner.copy(sessionKey = result.sessionKey)
-        val expectedInput = inputDrafts.captureForRestore(newOwner)
-        viewModel.switchChatSession(result.sessionKey, composerOwner.agentId)
-        composerState.restoreSessionEditor(expectedInput, result.editorText, result.editorAttachments)
-      }
-    },
+    onForkMessage = { entryId -> viewModel.forkChatAtEntry(entryId, composerOwner, selectionGeneration) },
     speechState = messageSpeechState,
     onToggleListen = viewModel::toggleChatMessageSpeech,
     inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
@@ -1733,6 +1727,7 @@ private fun ChatMessageList(
   prepareFullMessageRead: (ChatMessage) -> ChatController.FullMessageRead?,
   session: ChatSessionEntry?,
   messages: List<ChatMessage>,
+  sideAnswers: Map<String, String>,
   messageReactions: Map<String, List<ChatReactionSummary>>,
   reactionViewerId: String?,
   onReact: ((String, String, Boolean) -> Unit)?,
@@ -1886,7 +1881,7 @@ private fun ChatMessageList(
                 ChatReaderItem(chatTimelineItemKey(item)) {
                   when (item) {
                     is ChatTimelineItem.Message -> {
-                      key(fullMessageOwner, selectionGeneration) {
+                      val messageBubble: @Composable () -> Unit = {
                         ChatBubble(
                           codeReaders = codeReaderFor(item),
                           messageId = item.message.id,
@@ -1927,6 +1922,25 @@ private fun ChatMessageList(
                           senderLabel = item.message.senderLabel,
                           disclosure = { disclosure(item.message) },
                         )
+                      }
+                      key(fullMessageOwner, selectionGeneration) {
+                        val answer = sideAnswers[item.message.id]
+                        if (answer == null) {
+                          messageBubble()
+                        } else {
+                          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            messageBubble()
+                            val label = nativeString("Side answer")
+                            ChatBubbleContainer(
+                              user = false,
+                              speaker = label,
+                              messageActions = { modifier, body -> ChatMessageActionHost(answer, onReplyMessage, modifier, content = body) },
+                            ) {
+                              Text(label, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+                              ChatMarkdown(text = answer, textColor = ClawTheme.colors.text)
+                            }
+                          }
+                        }
                       }
                     }
 

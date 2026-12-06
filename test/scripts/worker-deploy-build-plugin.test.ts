@@ -165,6 +165,23 @@ describe("worker deploy build plugin", () => {
         clean: false,
         dts: false,
         logLevel: "silent",
+        inputOptions: async (...args) => {
+          const options =
+            (typeof config.inputOptions === "function"
+              ? await config.inputOptions(...args)
+              : config.inputOptions) ?? args[0];
+          return {
+            ...options,
+            onLog(level, log, defaultHandler) {
+              expect(log.code).not.toBe("INEFFECTIVE_DYNAMIC_IMPORT");
+              if (options.onLog) {
+                options.onLog(level, log, defaultHandler);
+              } else {
+                defaultHandler(level, log);
+              }
+            },
+          };
+        },
         plugins: [
           config.plugins,
           {
@@ -242,6 +259,36 @@ export { clearToolSearchCatalog, createToolSearchCatalogRef } from "../agents/to
           await bundle[Symbol.asyncDispose]();
         }
       }
+    });
+
+    it("loads the prewarmed turn without thousands of module requests", async () => {
+      const root = tempDirs.make("openclaw-worker-loader-");
+      const result = await runNodeScript(
+        [
+          "--input-type=module",
+          "--eval",
+          `
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { pathToFileURL } from "node:url";
+const entry = process.argv[1];
+process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
+let loads = 0;
+const hook = registerHooks({ load(url, context, next) { loads++; return next(url, context); } });
+await import(pathToFileURL(entry).href);
+hook.deregister();
+assert.ok(loads < 1000, "first-turn module load budget: " + loads);
+console.log("first-turn module loads: " + loads);
+`,
+          path.join(preparedDist, "worker/worker.mjs"),
+        ],
+        workerEnv(root),
+        30_000,
+        { cwd: root },
+      );
+      expect(result.error, result.stderr).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+      console.log(result.stdout.trim());
     });
 
     it("persists logs through the file worker in a relocated archive", async () => {

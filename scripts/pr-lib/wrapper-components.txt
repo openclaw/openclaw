@@ -20,7 +20,6 @@ package.json
 packages/acp-core/package.json
 packages/acp-core/src/structured-auth-redaction.ts
 packages/agent-core/package.json
-packages/agent-core/src/harness/compaction/conversation-serialization.ts
 packages/agent-core/src/harness/compaction/file-operations.ts
 packages/agent-core/src/harness/env/kill-tree.ts
 packages/agent-core/src/harness/messages.ts
@@ -334,10 +333,14 @@ src/agents/glob-pattern.ts
 src/agents/github-host-runtime.ts
 src/agents/github-host.ts
 src/agents/internal-runtime-context.ts
+src/agents/mcp-config-shared.ts
 src/agents/mcp-connect-action.ts
+src/agents/mcp-http.ts
 src/agents/mcp-oauth-identity.ts
 src/agents/mcp-oauth-store-error.ts
 src/agents/mcp-startup-backoff.ts
+src/agents/mcp-stdio.ts
+src/agents/mcp-transport-config.ts
 src/agents/model-auth-policy.ts
 src/agents/model-catalog-entry.ts
 src/agents/model-catalog-lookup.ts
@@ -385,6 +388,7 @@ src/agents/tool-catalog.ts
 src/agents/tool-description-presets.ts
 src/agents/tool-display-call.ts
 src/agents/tool-input-error.ts
+src/agents/tool-operation-identity.ts
 src/agents/tool-policy-match.ts
 src/agents/tool-policy-shared.ts
 src/agents/tool-policy.ts
@@ -1211,6 +1215,7 @@ src/infra/net/fetch-request-authority.ts
 src/infra/net/form-data.ts
 src/infra/net/guarded-body-stream.ts
 src/infra/net/hostname.ts
+src/infra/net/outbound-http-body-metrics.ts
 src/infra/net/pinned-dispatcher-pool.ts
 src/infra/net/proxy-env.ts
 src/infra/net/proxy/active-managed-proxy-tls.ts
@@ -1671,7 +1676,9 @@ src/plugin-state/plugin-state-error.ts
 src/plugin-state/plugin-state-worker-contract.ts
 src/plugins/activation-planner.ts
 src/plugins/activation-source-config.ts
+src/plugins/bundle-config-shared.ts
 src/plugins/bundle-manifest.ts
+src/plugins/bundle-mcp.ts
 src/plugins/bundled-channel-runtime.ts
 src/plugins/bundled-compat.ts
 src/plugins/bundled-dir.ts
@@ -1724,6 +1731,7 @@ src/plugins/control-ui-assets.ts
 src/plugins/control-ui-build-manifest.ts
 src/plugins/current-plugin-metadata-snapshot.ts
 src/plugins/current-plugin-metadata-state.ts
+src/plugins/declared-surface-hash.ts
 src/plugins/default-enablement.ts
 src/plugins/dev-source-root.ts
 src/plugins/discovery-availability.ts
@@ -2124,6 +2132,7 @@ src/shared/gateway-edge-auth-headers.ts
 src/shared/gateway-tailscale-auth-policy.ts
 src/shared/environment-key.ts
 src/shared/global-singleton.ts
+src/shared/html-entities.ts
 src/shared/http-error-response.ts
 src/shared/immutable-data.ts
 src/shared/import-specifier.ts
@@ -2551,7 +2560,6 @@ scripts/github/dependency-manifests.mjs
 scripts/github/guard-review.mjs
 scripts/github/guard-shared.mjs
 scripts/github/security-review-policy.mjs
-scripts/github/security-review-rollout.mjs
 scripts/github/security-review.mjs
 scripts/github/security-sensitive-guard.mjs
 scripts/lib/bounded-response.mjs
@@ -2600,7 +2608,6 @@ src/config/sessions/session-participant-identity.ts
 src/config/sessions/session-participant-prepared-read.ts
 src/config/sessions/session-participation-source.ts
 packages/agent-core/src/harness/session/session.ts
-packages/ai/src/transports/provider-compaction-checkpoint.ts
 src/config/sessions/session-accessor.sqlite-delete-snapshot.ts
 src/config/sessions/session-accessor.sqlite-export-slices.ts
 src/config/sessions/session-accessor.sqlite-entry-cache-projection.ts

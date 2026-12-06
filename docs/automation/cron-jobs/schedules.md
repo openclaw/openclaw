@@ -92,6 +92,8 @@ opens. If you edit its active hours, or change `agents.defaults.userTimezone`
 while the job is waiting on a `user` window, the scheduler checks the new window
 without waiting for the old retry time. Recurring `every` and `cron`
 schedules skip an out-of-window occurrence and advance to the next scheduled time.
+If nothing started, the job shows **Skipped** as its last result without adding a
+run to history. An explicit **Run now** attempt still appears in history.
 
 ```bash
 openclaw automations add \
@@ -349,6 +351,10 @@ explicitly requested recurring report or digest: that job should deliver at its
 requested cadence even if the observations are unchanged.
 
 Manual runs evaluate this gate like a scheduled run: `openclaw automations run <job-id>` and the `automations` tool with `action: "run"` run `trigger.script` first and execute the payload only when it returns `fire: true`. A quiet result is recorded as a skipped run (`trigger condition not met`). `runMode: "force"` runs the check now; the default `runMode: "due"` runs it only when the job is due.
+
+Saving a condition or script payload checks the script for mistakes that would fail every run and refuses the save with the reason: a call to a tool the job cannot reach (not a built-in tool and not matched by the job's `toolsAllow`, read the same way as at run time: globs, any letter case), a `fire` value that is not `true` or `false`, or code that parses, calls or reads into `.stdout`, `.stderr`, `.output` or `.text` of an `exec()` result, which has no such fields (use `aggregated`). Only code that runs every time is checked: a call or read inside an `if` or `switch` branch, a loop, the right side of `&&`, `||` or `??`, or a `try` or `catch` block saves, and so does a read with a fallback such as `r.stdout ?? r.aggregated` or a call to a name tested with `typeof`. Code in a function body is checked as if the function runs. A job whose `toolsAllow` can grant plugin tools (`*`, a plugin tool group, or a plugin id) skips the tool-name check.
+
+When you add an enabled `every` watcher, or change the condition of one, inside its active hours, its first check runs right after the save instead of one interval later. A failure of that first check goes to the conversation that owns the job, like any other failure, while its creator can still fix it. A `cron` schedule, or an `every` schedule outside its active hours, waits for its own first time. Conditions are read-only by contract; a condition that writes anyway runs that write once at save time, and a first check that fires runs the payload.
 
 `openclaw doctor --fix` converts persisted trigger scripts that call `tools.call('exec', args)` and read the `.result.details` envelope. Doctor leaves custom or ambiguous scripts unchanged and identifies each affected job for manual conversion; standalone script payloads are not converted.
 

@@ -166,20 +166,23 @@ export async function createEmbeddedRunSessionPromptState(input: {
       markCurrentUserMessagePersisted();
       return;
     }
+    if (blockedBeforeAgentRun !== undefined) {
+      // The policy gate already appended the redacted message under the runtime writer.
+      recorder.markBlocked();
+      markCurrentUserMessagePersisted();
+      return;
+    }
     const markWhenPersisted = (persisted: { message?: unknown } | undefined) => {
       if (persisted?.message || recorder.hasPersisted()) {
         markCurrentUserMessagePersisted();
       }
     };
-    const canonicalPersistence =
-      blockedBeforeAgentRun !== undefined
-        ? recorder.persistBlocked(message)
-        : recorder.persistApproved();
-    const observedPersistence = canonicalPersistence
+    const observedPersistence = recorder
+      .persistApproved()
       .then(markWhenPersisted)
       .catch((persistError: unknown) => {
         log.warn(
-          `failed to persist canonical ${blockedBeforeAgentRun !== undefined ? "blocked " : ""}embedded user turn transcript: ${formatErrorMessage(persistError)}`,
+          `failed to persist canonical embedded user turn transcript: ${formatErrorMessage(persistError)}`,
         );
       });
     recorder.markRuntimePersistencePending(observedPersistence);
