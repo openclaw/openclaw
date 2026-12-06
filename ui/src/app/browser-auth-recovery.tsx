@@ -225,12 +225,15 @@ export function startBrowserAuthRecovery(
     return pending;
   }
 
-  const stopFailures = bindBrowserHttpFailures((url) => {
-    const request = url === null ? root : URL.parse(url, window.location.href);
-    if (request?.origin === root.origin && request.pathname.startsWith(root.pathname)) {
-      void check();
-    }
-  });
+  const stopFailures = bindBrowserHttpFailures(
+    (url) => {
+      const request = url === null ? root : URL.parse(url, window.location.href);
+      if (request?.origin === root.origin && request.pathname.startsWith(root.pathname)) {
+        void check();
+      }
+    },
+    () => pending,
+  );
   const serviceWorker = navigator.serviceWorker;
   const onWorkerMessage = (event: MessageEvent) => {
     if (
