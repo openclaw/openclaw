@@ -312,7 +312,8 @@ export function registerModelCapabilityCommands(capability: Command): void {
                     });
                     const text = collectTextContentBlocks(result.content).join("").trim();
                     const detail = result.errorMessage?.trim();
-                    const target = `for provider "${prepared.selection.provider}" model "${prepared.selection.modelId}"${detail ? `: ${detail}` : ""}.`;
+                    const punctuation = detail && /[.!?]$/u.test(detail) ? "" : ".";
+                    const target = `for provider "${prepared.selection.provider}" model "${prepared.selection.modelId}"${detail ? `: ${detail}` : ""}${punctuation}`;
                     if (!text) {
                       // Keep AI runtime imports out of command registration and help loading.
                       const {

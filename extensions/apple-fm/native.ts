@@ -112,8 +112,9 @@ export function createAppleFmNative(pluginRoot: string) {
     });
     options.signal?.throwIfAborted();
     if (result.termination === "timeout") {
+      const seconds = timeoutMs / 1_000;
       throw new Error(
-        `Apple Foundation Models helper timed out and stopped after ${timeoutMs / 1_000} seconds.`,
+        `Apple Foundation Models helper timed out and stopped after ${seconds} ${seconds === 1 ? "second" : "seconds"}.`,
       );
     }
     if (result.code !== 0 || result.termination !== "exit") {

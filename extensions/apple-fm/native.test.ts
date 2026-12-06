@@ -179,6 +179,17 @@ it("reports missing developer tools without starting an installer", async () => 
   expect(await fs.readdir(directory)).toEqual([]);
 });
 
+it.each([
+  [1_000, "1 second."],
+  [2_000, "2 seconds."],
+] as const)("reports the native timeout at %i ms", async (timeoutMs, duration) => {
+  await native.prepare();
+  command.mockResolvedValue({ ...success(), code: null, termination: "timeout" });
+  await expect(native.run({ messages: [] }, { timeoutMs })).rejects.toMatchObject({
+    message: `Apple Foundation Models helper timed out and stopped after ${duration}`,
+  });
+});
+
 for (const hook of ["createStreamFn", "wrapSimpleCompletionStreamFn"] as const) {
   it.each([
     [600, 600_000],
