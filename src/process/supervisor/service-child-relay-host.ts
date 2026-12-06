@@ -61,7 +61,10 @@ export async function createServiceChildRelayAdapter(
     onSpawnCleanup: params.onSpawnCleanup,
   });
   if (params.ownedWorker) {
-    logWorkerStartupPhase("wrapper-spawn", { childPid: child.pid });
+    logWorkerStartupPhase("wrapper-spawn", {
+      turnId: params.cleanupBinding.launchId,
+      childPid: child.pid,
+    });
   }
   if (transportReady) {
     await transportReady;
@@ -482,7 +485,10 @@ export async function createServiceChildRelayAdapter(
       commandPid = message.commandPid;
       anchorPid = useLinuxSubreaper && !retainNativeCustody ? child.pid : message.anchorPid;
       if (params.ownedWorker) {
-        logWorkerStartupPhase("relay-spawn-observed", { childPid: message.anchorPid });
+        logWorkerStartupPhase("relay-spawn-observed", {
+          turnId: params.cleanupBinding.launchId,
+          childPid: message.anchorPid,
+        });
       }
       state = "active";
       startup.resolve();
