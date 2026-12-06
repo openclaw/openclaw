@@ -420,7 +420,11 @@ HEAD, the index, workflow binding, merge outcome, and surviving files stay uncha
 This is a new repair operation, not a reconstructed cleanup or review journal.
 
 After interruption, keep the plan, staging, and journal. The same command resumes
-only publications with matching durable inode/content receipts. A torn receipt,
+only publications with matching durable inode/content receipts. An unrelated main
+advance is allowed when the recorded workflow is an ancestor of the current
+authenticated workflow and their complete wrapper and dependency inputs match.
+Changed workflow inputs refuse further writes without modifying the sealed plan.
+A torn receipt,
 an unreceipted appearing file, or any changed witness refuses further writes;
 inspect that state before selecting another recovery. Never edit the journal to
 make it pass. After successful restoration and independent verification, the

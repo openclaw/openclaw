@@ -947,6 +947,31 @@ process.stdout.write(JSON.stringify({ error, code, callbacks, attempts, inspecti
 }
 
 describePosix("frozen PR dependency identity", () => {
+  it("imports the shared input projection without entering either materializer CLI", () => {
+    const moduleUrl = pathToFileURL(resolve("scripts/pr-lib/materialize-dependencies.mjs")).href;
+    const result = spawnSync(
+      requireNodeTool("node"),
+      [
+        "--input-type=module",
+        "-e",
+        `process.argv = [process.execPath, 'projection-import', '--recover'];
+process.env.OPENCLAW_PR_DEFER_CACHE_COLLECTION = 'invalid-for-lifetime-import';
+const { projectDependencyInputs } = await import(${JSON.stringify(moduleUrl)});
+console.log(JSON.stringify(projectDependencyInputs([
+  '100644 blob fixture\\tpnpm-lock.yaml',
+  '100644 blob fixture\\tsrc/unrelated.ts',
+], { files: [], directories: [], presence: ['src'] })));`,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      inputs: ["100644 blob fixture\tpnpm-lock.yaml"],
+      presence: [true],
+      hasDist: false,
+    });
+  });
+
   it("reuses installs across source heads, invalidates inputs, and isolates unaudited hooks", () => {
     const { root, files, write, key } = dependencyIdentityFixture();
     const first = key();

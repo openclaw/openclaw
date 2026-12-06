@@ -42,6 +42,7 @@ async function fixture(
     profile?: "present" | "missing";
     bulk?: boolean;
     comment?: "confirmed" | "uncertain";
+    workflowInputs?: boolean;
   } = {},
 ) {
   const directory = realpathSync(temps.make("pr-worktree-recovery-"));
@@ -99,6 +100,32 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
   } satisfies SpawnOptions & SpawnSyncOptionsWithStringEncoding;
   const git = (args: string[], cwd = root) =>
     execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
+  const assertOperationReleased = (
+    operation: string,
+    result: { status: number | null; signal: NodeJS.Signals | null; stderr: string },
+  ) => {
+    const lock = spawnSync(
+      "git",
+      [
+        "-C",
+        root,
+        "for-each-ref",
+        "--format=%(objectname) %(symref)",
+        "--",
+        "refs/openclaw/pr-operation-locks/42",
+      ],
+      { env, encoding: "utf8" },
+    );
+    const diagnostic = JSON.stringify({
+      operation,
+      ...result,
+      lock: lock.stdout,
+      lockError: lock.stderr,
+    });
+    expect(lock.status, diagnostic).toBe(0);
+    expect(lock.stderr, diagnostic).toBe("");
+    expect(lock.stdout.trim(), diagnostic).toBe("");
+  };
   git(["init", "-qb", "main"]);
   git(["config", "user.name", "Recovery Fixture"]);
   git(["config", "user.email", "recovery@example.invalid"]);
@@ -118,6 +145,34 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
   }
   if (options.bulk) {
     writeFileSync(path.join(root, "removed/bulk.bin"), Buffer.alloc(2 * 1024 * 1024));
+  }
+  if (options.workflowInputs) {
+    // These committed files are input data for the real workflow comparison.
+    // Every recovery operation still executes the actual native helper.
+    const files = {
+      "scripts/pr": "#!/bin/bash\n",
+      "scripts/pr-lib/wrapper-components.txt": "scripts/dependency-hook.mjs\n",
+      "scripts/pr-lib/dependency-inputs.json": JSON.stringify({
+        files: ["scripts/dependency-hook.mjs"],
+        directories: ["packages/native/src"],
+        presence: ["optional"],
+        auditSha256: "stale-cache-audit",
+      }),
+      "scripts/pr-lib/owner.mjs": "export const owner = 1;\n",
+      "scripts/dependency-hook.mjs": "export const hook = 1;\n",
+      "package.json": "{}\n",
+      "packages/native/package.json": "{}\n",
+      "packages/café/package.json": "{}\n",
+      "packages/native/src/native.ts": "export const native = 1;\n",
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      "pnpm-workspace.yaml": "packages: []\n",
+      ".npmrc": "node-linker=isolated\n",
+      "patches/native.patch": "original patch\n",
+    };
+    for (const [name, contents] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+      writeFileSync(path.join(root, name), contents);
+    }
   }
   git(["add", "."]);
   git(["commit", "-qm", "recovery source"]);
@@ -201,6 +256,7 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
   expect(produced.status, produced.stdout + produced.stderr).toBe(
     options.comment === "uncertain" ? 1 : 0,
   );
+  assertOperationReleased("outcome producer", produced);
   const outcome = git(["rev-parse", "refs/openclaw/pr-merge-outcomes/42"]);
   const preserved = () => ({
     head: git(["rev-parse", "HEAD"], worktree),
@@ -217,6 +273,7 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
     preload = "",
     releaseLock = false,
     throughAdapter = false,
+    selectedWorkflow = head,
   ) => {
     const child = spawn(
       bash,
@@ -253,7 +310,7 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
         mode,
         plan,
         selectedSeal,
-        head,
+        selectedWorkflow,
         binding,
         outcome,
         common,
@@ -280,10 +337,11 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
       stderr += String(chunk);
     });
     await once(child, "close");
+    assertOperationReleased(mode, { status: child.exitCode, signal: child.signalCode, stderr });
     return { status: child.exitCode, stdout, stderr };
   };
-  const cleanup = () =>
-    spawnSync(
+  const cleanup = () => {
+    const result = spawnSync(
       bash,
       [
         "-c",
@@ -308,6 +366,9 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
       ],
       ownedShellOptions,
     );
+    assertOperationReleased("cleanup", result);
+    return result;
+  };
   // A real registered checkout loses only this subtree. Its original index,
   // surviving file, gitfile and administrative directory remain in place.
   rmSync(path.join(worktree, "removed"), { recursive: true });
@@ -350,6 +411,26 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
     outcome,
     githubCalls,
   };
+}
+
+function advanceWorkflow(f: Awaited<ReturnType<typeof fixture>>, name: string, contents: string) {
+  mkdirSync(path.dirname(path.join(f.root, name)), { recursive: true });
+  writeFileSync(path.join(f.root, name), contents);
+  f.git(["add", "--", name]);
+  f.git(["commit", "-qm", "advance current workflow"]);
+  const current = f.git(["rev-parse", "HEAD"]);
+  f.git(["update-ref", "refs/remotes/origin/main", current]);
+  f.git([
+    "config",
+    "--add",
+    `url.file://${f.root}.insteadOf`,
+    "https://github.com/openclaw/openclaw",
+  ]);
+  f.git(["remote", "set-url", "origin", "https://github.com/openclaw/openclaw"]);
+  const selected = f.selectCurrent();
+  expect(selected.status, selected.stderr).toBe(0);
+  expect(selected.stdout.trim()).toBe(`${f.binding}\t${current}`);
+  return current;
 }
 
 describe.skipIf(process.platform === "win32")("interrupted PR cleanup recovery", () => {
@@ -682,4 +763,117 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture post-receipt 
     expect(refused.status).not.toBe(0);
     expect(refused.stderr).toContain("Torn recovery publication receipt");
   });
+
+  it("resumes the same sealed partial recovery after an unrelated main advance", async () => {
+    const f = await fixture({ workflowInputs: true });
+    const planned = await f.run("plan");
+    expect(planned.status, planned.stderr).toBe(0);
+    const plan = readFileSync(f.plan);
+    const seal = sha(plan);
+    expect(JSON.parse(plan.toString()).workflow).toBe(f.head);
+    const preload = path.join(f.directory, "workflow-interruption.cjs");
+    writeFileSync(
+      preload,
+      `const fs=require('node:fs'); const sync=fs.fsyncSync; let written=false;
+const write=fs.writeFileSync; fs.writeFileSync=(fd,data,...args)=>{const result=write(fd,data,...args); if(typeof fd==='number' && String(data).includes('"identity"') && String(data).includes('"path"')) written=true; return result;};
+fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow interruption');};`,
+    );
+    const interrupted = await f.run("apply", seal, preload);
+    expect(interrupted.status).not.toBe(0);
+    expect(interrupted.stderr).toContain("fixture workflow interruption");
+    const journal = path.join(f.worktree, `.local/worktree-recovery.${seal}/published.jsonl`);
+    const receipt = readFileSync(journal);
+    expect(receipt.toString().trim().split("\n")).toHaveLength(1);
+    const first = JSON.parse(receipt.toString());
+    const published = lstatSync(path.join(f.worktree, first.path));
+    const current = advanceWorkflow(f, "unrelated.md", "unrelated main change\n");
+    expect(current).not.toBe(f.head);
+    const restored = await f.run("apply", seal, "", false, false, current);
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(readFileSync(f.plan)).toEqual(plan);
+    expect(readFileSync(journal).subarray(0, receipt.length)).toEqual(receipt);
+    expect(lstatSync(path.join(f.worktree, first.path)).ino).toBe(published.ino);
+    expect(f.git(["status", "--porcelain", "--untracked-files=no"], f.worktree)).toBe("");
+  });
+
+  it.each([
+    "scripts/pr-lib/owner.mjs",
+    "scripts/dependency-hook.mjs",
+    "package.json",
+    "packages/café/package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    ".npmrc",
+    "patches/native.patch",
+    "packages/native/src/native.ts",
+    "optional/presence.txt",
+  ])("refuses a sealed plan after current workflow input changes: %s", async (name) => {
+    const f = await fixture({ workflowInputs: true });
+    expect((await f.run("plan")).status).toBe(0);
+    const plan = readFileSync(f.plan);
+    const before = f.preserved();
+    const current = advanceWorkflow(f, name, "changed input\n");
+    const result = await f.run("apply", sha(plan), "", false, false, current);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/Recovery workflow (code|dependencies) changed since planning/);
+    expect(readFileSync(f.plan)).toEqual(plan);
+    expect(f.preserved()).toEqual(before);
+    expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
+  });
+
+  it("refuses a changed target behind an unchanged selected dependency symlink", async () => {
+    const f = await fixture({ workflowInputs: true });
+    const input = path.join(f.root, "packages/native/src/native.ts");
+    rmSync(input);
+    symlinkSync("../../../unselected.ts", input);
+    f.git(["add", "--", "packages/native/src/native.ts"]);
+    const source = advanceWorkflow(f, "unselected.ts", "export const input = 1;\n");
+    const planned = await f.run("plan", "", "", false, false, source);
+    expect(planned.status, planned.stderr).toBe(0);
+    const plan = readFileSync(f.plan);
+    const before = f.preserved();
+    const link = f.git(["rev-parse", `${source}:packages/native/src/native.ts`]);
+    const current = advanceWorkflow(f, "unselected.ts", "export const input = 2;\n");
+    expect(f.git(["rev-parse", `${current}:packages/native/src/native.ts`])).toBe(link);
+    const result = await f.run("apply", sha(plan), "", false, false, current);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("Recovery workflow indirect inputs changed since planning");
+    expect(readFileSync(f.plan)).toEqual(plan);
+    expect(f.preserved()).toEqual(before);
+    expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
+  });
+
+  it("refuses a workflow outside the sealed plan's ancestry", async () => {
+    const f = await fixture({ workflowInputs: true });
+    expect((await f.run("plan")).status).toBe(0);
+    const plan = readFileSync(f.plan);
+    const before = f.preserved();
+    f.git(["checkout", "--orphan", "unrelated-workflow"]);
+    f.git(["commit", "-qm", "unrelated workflow root"]);
+    const unrelated = f.git(["rev-parse", "HEAD"]);
+    const result = await f.run("apply", sha(plan), "", false, false, unrelated);
+    expect(result.status).not.toBe(0);
+    expect(readFileSync(f.plan)).toEqual(plan);
+    expect(f.preserved()).toEqual(before);
+    expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
+  });
+
+  it.each(["unavailable", "non-commit"] as const)(
+    "refuses a sealed workflow that is %s",
+    async (kind) => {
+      const f = await fixture({ workflowInputs: true });
+      expect((await f.run("plan")).status).toBe(0);
+      const before = f.preserved();
+      const plan = JSON.parse(readFileSync(f.plan, "utf8"));
+      plan.workflow =
+        kind === "unavailable" ? "0".repeat(40) : f.git(["rev-parse", "HEAD:package.json"]);
+      const bytes = Buffer.from(JSON.stringify(plan) + "\n");
+      writeFileSync(f.plan, bytes);
+      const result = await f.run("apply", sha(bytes));
+      expect(result.status).not.toBe(0);
+      expect(readFileSync(f.plan)).toEqual(bytes);
+      expect(f.preserved()).toEqual(before);
+      expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
+    },
+  );
 });

@@ -5,6 +5,7 @@ import path from "node:path";
 import { configureFsSafeNative, getFsSafeNativeStatus } from "@openclaw/fs-safe/config";
 import { root as openRoot } from "@openclaw/fs-safe/root";
 import { isDirectRunUrl } from "../lib/direct-run.mjs";
+import { projectDependencyInputs } from "./materialize-dependencies.mjs";
 import { readRegular, requireOperationOwner } from "./preparation-state.mjs";
 
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -614,6 +615,66 @@ async function createPlan(c, output) {
   );
 }
 
+function requireCompatibleWorkflow(c, planned) {
+  assert(oid.test(planned), "Invalid recovery workflow");
+  if (planned === c.workflow) {
+    return;
+  }
+  for (const revision of [planned, c.workflow]) {
+    same(c.text(["cat-file", "-t", revision]), "commit", "Recovery workflow is not a commit");
+  }
+  c.git(["merge-base", "--is-ancestor", planned, c.workflow]);
+  const inputs = (revision) => {
+    const inventory = c
+      .text(["show", `${revision}:scripts/pr-lib/wrapper-components.txt`])
+      .split("\n");
+    assert(
+      inventory.every(
+        (name) =>
+          name &&
+          !name.startsWith("/") &&
+          !name.split("/").some((part) => !part || part === "." || part === ".."),
+      ),
+      "Invalid recovery workflow inventory",
+    );
+    const wrapper = c.git([
+      "ls-tree",
+      "-r",
+      "-z",
+      "--full-tree",
+      revision,
+      "--",
+      "scripts/pr",
+      "scripts/pr-lib",
+      ...inventory,
+    ]);
+    const rows = decoder
+      .decode(c.git(["ls-tree", "-r", "-z", "--full-tree", revision, "--"]))
+      .split("\0");
+    assert(rows.pop() === "", "Invalid recovery workflow tree");
+    const audit = JSON.parse(c.git(["show", `${revision}:scripts/pr-lib/dependency-inputs.json`]));
+    return { wrapper, rows, dependencies: projectDependencyInputs(rows, audit) };
+  };
+  const before = inputs(planned);
+  const after = inputs(c.workflow);
+  // Main may advance while a sealed recovery is interrupted. Keep its original
+  // plan and receipts only when current authenticated code has identical inputs.
+  same(before.wrapper, after.wrapper, "Recovery workflow code changed since planning");
+  same(
+    before.dependencies,
+    after.dependencies,
+    "Recovery workflow dependencies changed since planning",
+  );
+  if (
+    before.dependencies.hasDist ||
+    before.dependencies.inputs.some((row) => row.startsWith("120000 "))
+  ) {
+    // A selected symlink can read outside the selected paths. Match the cache's
+    // conservative tree boundary instead of assuming unchanged link text is enough.
+    same(before.rows, after.rows, "Recovery workflow indirect inputs changed since planning");
+  }
+}
+
 function validatePlan(c, plan, bytes, expected) {
   assert(
     seal.test(expected) && digest(bytes) === expected && bytes.length <= MAX_PLAN_BYTES,
@@ -627,7 +688,6 @@ function validatePlan(c, plan, bytes, expected) {
       plan.worktree === c.cwd &&
       plan.binding === c.binding &&
       plan.outcome === c.outcome &&
-      plan.workflow === c.workflow &&
       plan.snapshot.missing.length > 0 &&
       plan.snapshot.missing.length <= MAX_FILES &&
       plan.limits.entries === plan.snapshot.missing.length &&
@@ -636,6 +696,7 @@ function validatePlan(c, plan, bytes, expected) {
       plan.limits.reserve === RESERVE_BYTES,
     "Invalid recovery plan",
   );
+  requireCompatibleWorkflow(c, plan.workflow);
   for (const entry of plan.snapshot.missing) {
     trackedPath(entry.path);
   }

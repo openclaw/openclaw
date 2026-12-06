@@ -1169,29 +1169,18 @@ function repository(url, root) {
 
 const { claimCreatedAnchor, dependencyCacheRoot, holdDependencyCache, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
 const { bindGitInvocation } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "git-invocation.mjs")));
+const { projectDependencyInputs } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
 
 function dependencyKey(rows, tree, audit) {
   let identity = tree;
   if (audit && audit.runtime.platform === process.platform && audit.runtime.arch === process.arch &&
       audit.runtime.modules === process.versions.modules) {
-    const names = rows.map((row) => row.slice(row.indexOf("\t") + 1));
-    const codeInputs = [...audit.files, ...audit.directories];
-    const inputs = rows.filter((row, index) => {
-      const name = names[index];
-      return audit.files.includes(name) ||
-        name === "pnpm-lock.yaml" || name.startsWith("patches/") ||
-        /(?:^|\/)(?:package\.json|\.npmrc|\.pnpmfile\.[cm]js|pnpm-workspace\.yaml)$/.test(name) ||
-        (name.endsWith("/tsconfig.json") && codeInputs.some((input) =>
-          input.startsWith(name.slice(0, -"tsconfig.json".length)))) ||
-        (audit.directories.some((directory) => name.startsWith(`${directory}/`)) &&
-          /\.(?:ts|mts|mjs|js|json)$/.test(name) && !/\.(?:test|spec)\./.test(name));
-    });
+    const { inputs, presence, hasDist } = projectDependencyInputs(rows, audit);
     // Changed executable inputs may read new source paths. Keep the original
     // full-tree contract until their read set (including dependency hooks) is audited.
     const digest = createHash("sha256").update(inputs.join("\0")).digest("hex");
-    if (digest === audit.auditSha256 && !names.some((name) => name.startsWith("dist/"))) {
-      identity = [inputs, audit.presence.map((path) =>
-        names.some((name) => name === path || name.startsWith(`${path}/`)))];
+    if (digest === audit.auditSha256 && !hasDist) {
+      identity = [inputs, presence];
     }
   }
   return createHash("sha256").update(JSON.stringify([
