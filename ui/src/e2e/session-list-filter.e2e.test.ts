@@ -26,7 +26,8 @@ async function newPage(recordVideo = false) {
   onTestFinished(() => context.close().catch(() => {}));
   return context.newPage();
 }
-function sessionList(sessions: ReturnType<typeof row>[], ts = 1) {
+type SessionListFixtureRow = ReturnType<typeof row> & { archived?: boolean };
+function sessionList(sessions: SessionListFixtureRow[], ts = 1) {
   return {
     count: sessions.length,
     defaults: { contextTokens: null, model: null, modelProvider: null },
@@ -198,6 +199,67 @@ suite.define(() => {
     expect(await exactPageQueries()).toHaveLength(1);
   });
 
+  it("clears a no-match search without leaving Archived", async () => {
+    const sessionLabel = "December inventory checklist";
+    const query = "warehouse returns";
+    const archivedPageQuery = { source: "sessions-page", archived: true };
+    const page = await newPage();
+    const gateway = await installMockGateway(page, {
+      methodResponses: {
+        "sessions.list": {
+          cases: [
+            { match: { ...archivedPageQuery, search: query }, response: sessionList([]) },
+            {
+              match: archivedPageQuery,
+              response: sessionList([
+                { ...row("agent:main:inventory-checklist", sessionLabel), archived: true },
+              ]),
+            },
+            { response: sessionList([]) },
+          ],
+        },
+      },
+    });
+
+    const lastPageQuery = async () =>
+      (await gateway.getRequests("sessions.list"))
+        .map(({ params }) => params as Record<string, unknown> | undefined)
+        .findLast((params) => params?.source === "sessions-page");
+
+    await page.goto(`${suite.server.baseUrl}sessions?status=archived`);
+    const sessionsPage = page.locator("openclaw-sessions-page");
+    const archivedRow = sessionsPage.getByText(sessionLabel, { exact: true });
+    await archivedRow.waitFor();
+    await openSessionFilters(page);
+    const popover = page.locator(".sessions-filter-popover:popover-open");
+    const search = popover.getByRole("searchbox", { name: "Search sessions…" });
+    await search.fill(query);
+    await expect.poll(lastPageQuery).toMatchObject({ ...archivedPageQuery, search: query });
+    await sessionsPage.getByRole("button", { name: "Filters", exact: true }).click();
+    await popover.waitFor({ state: "hidden" });
+    await sessionsPage.getByText("No sessions match your filters.", { exact: true }).waitFor();
+    const reset = sessionsPage.getByRole("button", { name: "Clear filters", exact: true });
+    expect(await reset.count()).toBe(1);
+    await reset.click();
+
+    await archivedRow.waitFor();
+    const resetParams = await lastPageQuery();
+    expect(resetParams).toMatchObject(archivedPageQuery);
+    expect(resetParams).not.toHaveProperty("search");
+    expect(new URL(page.url()).search).toBe("?status=archived");
+    await openSessionFilters(page);
+    expect(await search.inputValue()).toBe("");
+  });
+
+  it("omits the filter reset when Archived is genuinely empty", async () => {
+    const page = await newPage();
+    await installMockGateway(page, { methodResponses: { "sessions.list": sessionList([]) } });
+    await page.goto(`${suite.server.baseUrl}sessions?status=archived`);
+    const emptyState = page.locator(".data-table-empty-state");
+    await emptyState.getByText("No archived sessions.", { exact: true }).waitFor();
+    await expectCount(emptyState.getByRole("button"), 0);
+  });
+
   it("keeps older Gateway sessions consistent between the sidebar and Sessions page", async () => {
     const sessionKey = "agent:main:older-stored";
     const sessionLabel = "Older stored session";
@@ -245,7 +307,7 @@ suite.define(() => {
     await expectCount(sessionsPage.getByText(sessionLabel, { exact: true }), 0);
 
     requestCount = (await gateway.getRequests("sessions.list")).length;
-    await sessionsPage.getByRole("button", { name: "Show all" }).click();
+    await sessionsPage.getByRole("button", { name: "Clear filters", exact: true }).click();
     await waitForList(gateway, requestCount);
     await sessionsPage.getByText(sessionLabel, { exact: true }).waitFor();
     const resetParams = await lastParams(gateway);

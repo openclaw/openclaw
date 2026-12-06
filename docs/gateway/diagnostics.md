@@ -211,9 +211,11 @@ known task segment from RPC handlers, scheduled jobs, diagnostic phases, timelin
 worker message handling, with elapsed and task milliseconds. Time awaiting I/O
 does not count as task execution. Prepared session-row reads carry the enclosing
 operation across waits and append `session-rows:select`, `session-rows:prepare`, or
-`session-rows:consume`; roster fact batches preserve their caller's task label. For example,
+`session-rows:consume`. Roster fact batches preserve their caller's task label. For example,
 `gateway:rpc:sessions.list:session-rows:select` identifies list selection, and
-scheduled work retains its `scheduler:<lane>:<task>` prefix. Labels contain only
+scheduled work retains its `scheduler:<lane>:<task>` prefix. Session event fan-out
+uses `gateway:session-event:publish`. Local workspace bootstrap evidence reads
+use `workspace:bootstrap:read-evidence`. Labels contain only
 code-owned operation names, never session keys or request content. Host exec
 preparation uses `exec:spawn-prepare`; detached terminal-upload expiration uses
 `terminal-upload:cleanup`. Labels cover the synchronous portion of explicit task

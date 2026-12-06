@@ -85,6 +85,27 @@ export {
   restorePreparedUserTurnOperationalMetaForRuntime,
 };
 
+export type DeferredUserTurnAdmission = {
+  target: UserTurnTranscriptTarget;
+  sessionLifecyclePatch?: NonNullable<
+    Parameters<UserTurnTranscriptRecorder["persistApproved"]>[0]
+  >["sessionLifecyclePatch"];
+  onPersisted?: (entry: NonNullable<UserTurnTranscriptPersistResult["sessionEntry"]>) => void;
+};
+
+const deferredAdmissionBinders = new WeakMap<
+  UserTurnTranscriptRecorder,
+  (admission: DeferredUserTurnAdmission) => void
+>();
+
+/** Internal handoff: commit deferred lifecycle/writer facts together with post-gate transcript persistence. */
+export function bindDeferredUserTurnAdmission(
+  recorder: UserTurnTranscriptRecorder,
+  admission: DeferredUserTurnAdmission,
+): void {
+  deferredAdmissionBinders.get(recorder)?.(admission);
+}
+
 export function createUserTurnTranscriptRecorder(
   params: CreateUserTurnTranscriptRecorderParams,
 ): UserTurnTranscriptRecorder {
@@ -345,10 +366,12 @@ export function createUserTurnTranscriptRecorder(
   };
 
   let inputActorBinding: SessionInputActorBinding | undefined;
+  let deferredAdmission: DeferredUserTurnAdmission | undefined;
   const persistPreparedWithoutActor = async (
     options: NonNullable<Parameters<UserTurnTranscriptRecorder["persistApproved"]>[0]> & {
       waitForRuntime: boolean;
       skipWhenBlocked: boolean;
+      excludeFromContext?: true;
       message?: PersistedUserTurnMessage;
     },
   ): Promise<UserTurnTranscriptPersistResult | undefined> => {
@@ -393,11 +416,17 @@ export function createUserTurnTranscriptRecorder(
         }
         return result;
       }
-      const resolvedMessage = options.message ?? (await resolveMessageForPersistence());
-      if (!resolvedMessage) {
+      const messageToPersist = options.message ?? (await resolveMessageForPersistence());
+      if (!messageToPersist) {
         return undefined;
       }
-      const target = await resolveUserTurnTranscriptTarget(options.target ?? params.target);
+      const resolvedMessage = options.excludeFromContext
+        ? { ...messageToPersist, excludeFromContext: true as const }
+        : messageToPersist;
+      const activeDeferredAdmission = deferredAdmission;
+      const target = await resolveUserTurnTranscriptTarget(
+        options.target ?? activeDeferredAdmission?.target ?? params.target,
+      );
       if (!target) {
         return undefined;
       }
@@ -431,8 +460,14 @@ export function createUserTurnTranscriptRecorder(
             message: projectUserTurnRequesterOrigin(candidate, requesterOrigin),
             // Rejection records an audit message, not an admitted Goal.
             sessionTurnMutation: blocked ? undefined : params.sessionTurnMutation,
-            expectedSessionId: options.expectedSessionId || resolvedTarget.expectedSessionId,
-            sessionLifecyclePatch: options.sessionLifecyclePatch ?? params.sessionLifecyclePatch,
+            expectedSessionId:
+              options.expectedSessionId ||
+              activeDeferredAdmission?.target.sessionId ||
+              resolvedTarget.expectedSessionId,
+            sessionLifecyclePatch:
+              options.sessionLifecyclePatch ??
+              (blocked ? undefined : activeDeferredAdmission?.sessionLifecyclePatch) ??
+              params.sessionLifecyclePatch,
             expectedSessionState: options.expectedSessionState ?? params.expectedSessionState,
             updateMode: candidateUpdateMode,
             beforeMessageWrite: params.beforeMessageWrite ?? resolvedTarget.beforeMessageWrite,
@@ -500,6 +535,9 @@ export function createUserTurnTranscriptRecorder(
       const result = await persistMessage(resolvedMessage, updateMode);
       if (result) {
         persistedResult = result;
+        if (result.sessionEntry && !blocked) {
+          activeDeferredAdmission?.onPersisted?.(result.sessionEntry);
+        }
         await recordAdmission(result.admission, result.message);
         notifyMessagePersisted(result.message);
       }
@@ -701,6 +739,14 @@ export function createUserTurnTranscriptRecorder(
         waitForRuntime: false,
         skipWhenBlocked: true,
       }),
+    persistHandledReply: async () =>
+      deferredAdmission && !recorder.hasPersisted()
+        ? await persistPrepared({
+            waitForRuntime: false,
+            skipWhenBlocked: true,
+            excludeFromContext: true,
+          })
+        : undefined,
     persistBlocked: async (blockedMessage, options) => {
       blocked = true;
       return await persistPrepared({
@@ -720,6 +766,9 @@ export function createUserTurnTranscriptRecorder(
 
   registerUserTurnInputActor(recorder, (binding) => {
     inputActorBinding = binding;
+  });
+  deferredAdmissionBinders.set(recorder, (admission) => {
+    deferredAdmission = admission;
   });
   const admissionOwner = registerUserTurnTranscriptAdmissionOwner(recorder, params, {
     markInputAccepted: () => {

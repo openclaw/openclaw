@@ -114,6 +114,7 @@ export const CRABBOX_RUNTIME_DELTA_SOURCE = `
     // npm still consumes a tarball and the existing exact dependency lock. Only its local
     // package's compressed-byte integrity changes; the pinned payload was verified above.
     if (bootstrap.install !== "npm") return { root: packageRoot };
+    setPhase("runtime package preparation");
     await runTar(["-czf", archive, "-C", stage, "package"]);
     const hash = crypto.createHash("sha512");
     for await (const chunk of fs.createReadStream(archive, { signal: downloadAbort.signal })) hash.update(chunk);

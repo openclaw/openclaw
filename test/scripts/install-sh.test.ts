@@ -3123,6 +3123,7 @@ esac
   it.runIf(process.platform === "linux").each([
     { loaded: false, runtime: { state: "active" } },
     { loaded: true, runtime: { state: "activating", subState: "auto-restart" } },
+    { loaded: false, runtime: { state: "activating", subState: "auto-restart" } },
   ])("verifies the Gateway without activating it: %j", (service) => {
     const result = runInstallShell(`
       source "${SCRIPT_PATH}"

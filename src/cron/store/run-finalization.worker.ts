@@ -211,10 +211,21 @@ export function finalizeCronRunsInWorker(
                 outcome.upsertedJobs.push(job);
               }
             }
-            recordCronRunInDatabase(
-              db,
-              cronRunResultHistory(input.storeKey, job, completed, policy.defaultAgentId),
-            );
+            const skippedOutsideActiveHours =
+              !completed.request &&
+              (completed.job.schedule.kind === "every" || completed.job.schedule.kind === "cron") &&
+              completed.status === "skipped" &&
+              completed.admissionDeferredReason === "active-hours" &&
+              completed.executionStarted === false &&
+              !completed.triggerEval &&
+              !completed.deliveryAttempted &&
+              !completed.delivered;
+            if (!skippedOutsideActiveHours) {
+              recordCronRunInDatabase(
+                db,
+                cronRunResultHistory(input.storeKey, job, completed, policy.defaultAgentId),
+              );
+            }
             if (currentJob && ownsRunningMarker && job.payload.kind === "agentTurn") {
               // The newest runs, this one included, decide whether the Inbox offers a script.
               const recent = selectCronRunHistoryPage(

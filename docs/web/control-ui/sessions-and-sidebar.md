@@ -65,6 +65,8 @@ choose an agent from its menu first. Command-palette search sits below the three
 Search failures show **Couldn’t search sessions. Try again.**, rather than an empty result.
 Choose a message excerpt in **Search chats** or the command palette to open its original message, even outside the current chat window. If the match is in a hidden progress update, chat temporarily shows that update without changing **Keep commentary**. A match that spans two updates can reveal both. If search can identify only the message, chat shows the whole entry instead of guessing which update matched. Choosing a chat by title still opens its preferred view.
 
+If earlier history temporarily fails to load, choose **Retry earlier messages** to return to the selected match.
+
 If the chat shows only a shortened copy of a long message, selecting its search result opens the original in **Review**. Messages sent before you cleared the chat also open in **Review** without being added back to the conversation.
 If message search is unavailable, the palette still shows matching session titles and details.
 Message matches in the command palette and in **Sessions** show the chat's name
@@ -452,13 +454,13 @@ device running a session, and unavailable measurements are not shown as zero.
 sessions** shows a name when exactly one current session in the loaded list
 matches the attachment on that worker. Otherwise, it shows the recorded
 session ID.
-The telemetry and backup overview reserves its space while those readings load,
-so the desktop and Backups stay in place. It summarizes the three volumes with
-the highest used percentage and reserves unused rows for devices with fewer
-volumes. **+N more volumes in Details** opens every volume and its history.
-**Backup details** opens the complete backup outcomes, schedules, and storage
-locations, even when no device is selected. The overview does not scroll;
-turning off statistics keeps a compact backup area.
+The telemetry overview reserves its space while those readings load, so the
+desktop stays in place. It summarizes the three volumes with the highest used
+percentage and reserves unused rows for devices with fewer volumes. **+N more
+volumes in Details** opens every volume and its history. The overview does not
+scroll; turning off statistics hides it unless a notice needs to stay visible.
+Backup health lives in **Settings → Agent Defaults → Session**; see
+[backups](/install/backups).
 See [Cloud Worker Desktop](/gateway/cloud-workers/desktop) for worker desktop
 enablement and sizing.
 
@@ -1109,7 +1111,7 @@ An expired Incognito link shows an expiration notice instead of an ordinary new 
 
 On multi-user gateways, only admin-scope connections can create or view incognito threads, and other sessions cannot reach them through agent session tools or transcript search. Incognito protects against storage and other gateway-mediated users, not against the gateway owner or process operator, who can always observe live sessions.
 
-**Browse folders** opens the Place picker's inline Gateway directory browser through `fs.listDir`. Typing in the path field filters the current folder's subfolders as you type (exact and prefix matches first, and hidden folders match only when the text starts with a dot); typing a new directory prefix lists that directory. Up/Down highlight a folder, Enter opens it, and Tab completes its name. Write-scope browsing starts at the configured agent workspace and cannot navigate above it; realpath checks also reject symlinks that escape the workspace. Admin connections can browse arbitrary Gateway paths. Recent places restore only Gateway folders the current connection can submit; New Session does not browse or remember node filesystem paths. Local submission can call `sessions.create` with the first message in the same round-trip. Remote submission uses the create, dispatch, then send sequence described above. If the Gateway creates the session but rejects that first send, the chat preserves the prompt and error across reloads; **Retry** sends it through the already-created session instead of creating another one.
+**Browse folders** opens the Place picker's inline Gateway directory browser through `fs.listDir`. Typing in the path field filters the current folder's subfolders as you type (exact and prefix matches first, and hidden folders match only when the text starts with a dot); typing a new directory prefix lists that directory. Up/Down highlight a folder, Enter opens it, and Tab completes its name. After you select a local project, **Browse folders** opens its checkout if you can browse that location. Otherwise it opens the current folder or agent workspace. Write-scope browsing stays inside the configured agent workspace; realpath checks also reject symlinks that escape the workspace. Admin connections can browse arbitrary Gateway paths. Recent places restore only Gateway folders the current connection can submit; New Session does not browse or remember node filesystem paths. Local submission can call `sessions.create` with the first message in the same round-trip. Remote submission uses the create, dispatch, then send sequence described above. If the Gateway creates the session but rejects that first send, the chat preserves the prompt and error across reloads; **Retry** sends it through the already-created session instead of creating another one.
 
 ### GitHub read freshness
 

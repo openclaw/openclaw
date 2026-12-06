@@ -10,7 +10,7 @@ import { classifyPortListener } from "../../infra/ports-format.js";
 import { STARTUP_MIGRATION_LEASE_TTL_MS } from "../../infra/startup-migration-checkpoint.js";
 import { ignoreNonCleanupCommandError } from "../../process/exec-result.js";
 import { resolveCommandProcessSignal } from "../../process/exec-spawn.js";
-import { isPidAlive } from "../../shared/pid-alive.js";
+import { isPidAlive, isPidDefinitelyDead } from "../../shared/pid-alive.js";
 import { sleep } from "../../utils.js";
 import {
   GatewayRestartDeadlineError,
@@ -97,6 +97,8 @@ type GatewayRestartWaitOptions = {
   /** Diagnostics can report absence immediately; start/restart callers wait for installation. */
   waitForMissingService?: boolean;
   supervisorKeepsAlive?: boolean;
+  /** A start may repair this missing installation once its original Gateway exits. */
+  watchReplacedPid?: number;
   probeHosts?: readonly string[];
   probeContext?: GatewayRestartProbeContext;
   onProgress?: (phase: string) => void;
@@ -178,6 +180,7 @@ export async function waitForGatewayHealthyRestart(
     Math.ceil(stoppedFreeGraceMs / delayMs),
     Math.floor(attempts / 2),
   );
+  let installationReplaced: boolean | undefined;
   let observedRunning = false;
   let observedListener = false;
   let startupPhasePid: number | undefined;
@@ -334,6 +337,39 @@ export async function waitForGatewayHealthyRestart(
       }
       if (healthy) {
         return withWaitContext(snapshot, "healthy", elapsedMs);
+      }
+      const pid = params.watchReplacedPid;
+      if (pid) {
+        if (
+          snapshot.staleConnection === "installation-replaced" &&
+          snapshot.runtime.pid === pid &&
+          allListenersOwnedByRuntimePid(snapshot.portUsage.listeners, pid)
+        ) {
+          installationReplaced = true;
+        }
+        if (
+          snapshot.runtime.status === "stopped" &&
+          snapshot.portUsage.status === "free" &&
+          isPidDefinitelyDead(pid)
+        ) {
+          // If it exited before the first observation, its own shutdown record can identify it.
+          installationReplaced ??= await read("last-shutdown", async () => {
+            const { didGatewayExitForReplacedInstallation } =
+              await import("../../infra/gateway-boot-lifecycle.js");
+            return (
+              (await didGatewayExitForReplacedInstallation(pid, params.env).catch(
+                ignoreNonCleanupCommandError,
+              )) === true
+            );
+          });
+          if (installationReplaced) {
+            return withWaitContext(
+              { ...snapshot, staleConnection: "installation-replaced" },
+              "stopped-free",
+              elapsedMs,
+            );
+          }
+        }
       }
       snapshot.healthy = false;
       if (params.requireChannelHealth !== false && snapshot.channelProbeErrors?.length) {

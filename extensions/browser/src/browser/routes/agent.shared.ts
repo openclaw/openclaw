@@ -101,6 +101,7 @@ export type RouteTabContext = {
   cdpPolicy: InteractionTargetOptions["cdpPolicy"];
   signal: AbortSignal;
   assertCurrent?: InteractionTargetOptions["assertCurrent"];
+  assertCurrentUrlAllowed?: (url: string, signal?: AbortSignal) => Promise<void>;
   resolveTabUrl: (fallbackUrl?: string) => Promise<string | undefined>;
 };
 
@@ -149,13 +150,16 @@ export async function withRouteTabContext<T>(
           ...(params.preserveWarmup ? { preserveWarmup: true } : {}),
           ...operatorPages,
         });
-        if (params.enforceCurrentUrlAllowed) {
-          await assertBrowserNavigationResultAllowed({
-            url: tab.url,
-            signal,
-            ...browserNavigationPolicyForProfile(params.ctx, profileCtx),
-          });
-        }
+        const navigationPolicy = browserNavigationPolicyForProfile(params.ctx, profileCtx);
+        const assertCurrentUrlAllowed = params.enforceCurrentUrlAllowed
+          ? (url: string, operationSignal = signal) =>
+              assertBrowserNavigationResultAllowed({
+                url,
+                signal: operationSignal,
+                ...navigationPolicy,
+              })
+          : undefined;
+        await assertCurrentUrlAllowed?.(tab.url);
         if (assertCurrent) {
           await assertCurrent();
         }
@@ -169,6 +173,7 @@ export async function withRouteTabContext<T>(
           ),
           signal,
           ...(assertCurrent ? { assertCurrent } : {}),
+          ...(assertCurrentUrlAllowed ? { assertCurrentUrlAllowed } : {}),
           resolveTabUrl: (fallbackUrl?: string) =>
             resolveSafeRouteTabUrl({
               ctx: params.ctx,

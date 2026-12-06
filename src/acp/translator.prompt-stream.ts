@@ -152,30 +152,27 @@ export class AcpTranslatorPromptStream {
         }
         throw err;
       });
-      if (pending.toolCalls?.size) {
-        const openCalls = new Map(pending.toolCalls);
-        pending.recoverToolResults = snapshot
-          .then(async ({ inFlightRun: run }) => {
-            if (!run || this.getPendingPrompt(pending.sessionId, run.runId) !== pending) {
-              return;
+      pending.recoverToolResults = snapshot
+        .then(async ({ inFlightRun: run }) => {
+          if (!run || this.getPendingPrompt(pending.sessionId, run.runId) !== pending) {
+            return;
+          }
+          for (const event of run.events ?? []) {
+            const { phase, toolCallId, isError, result } = event.data;
+            if (
+              event.stream === "tool" &&
+              this.getPendingPrompt(pending.sessionId, event.runId) === pending &&
+              typeof toolCallId === "string" &&
+              (phase === "start" ||
+                (phase === "result" &&
+                  pending.toolCalls?.has(toolCallId) &&
+                  (typeof isError === "boolean" || result !== undefined)))
+            ) {
+              await this.agentEvents.handleAgentEvent(event);
             }
-            for (const event of run.events ?? []) {
-              const { phase, toolCallId, isError, result } = event.data;
-              if (
-                event.stream === "tool" &&
-                this.getPendingPrompt(pending.sessionId, event.runId) === pending &&
-                phase === "result" &&
-                typeof toolCallId === "string" &&
-                openCalls.has(toolCallId) &&
-                openCalls.get(toolCallId) === pending.toolCalls?.get(toolCallId) &&
-                (typeof isError === "boolean" || result !== undefined)
-              ) {
-                await this.agentEvents.handleAgentEvent(event);
-              }
-            }
-          })
-          .catch((err: unknown) => this.log(`tool result recovery failed: ${String(err)}`));
-      }
+          }
+        })
+        .catch((err: unknown) => this.log(`tool recovery failed: ${String(err)}`));
       pending.textLengthBeforeTool = snapshot
         .then(({ inFlightRun: run }) => {
           if (

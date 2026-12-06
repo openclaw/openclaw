@@ -259,7 +259,7 @@ export function registerBrowserAgentSnapshotRoutes(
       targetId,
       preserveWarmup: toBoolean(req.query.operatorInput) === false,
       enforceCurrentUrlAllowed: true,
-      run: async ({ profileCtx, tab, cdpUrl, cdpPolicy, signal }) => {
+      run: async ({ profileCtx, tab, cdpUrl, cdpPolicy, signal, assertCurrentUrlAllowed }) => {
         await snapshotTarget.assertTabNotCrashed(ctx, profileCtx.profile.name, tab, signal);
         const jsonScreenshot = (image: Awaited<ReturnType<typeof saveBrowserScreenshot>>) => {
           const { imagePath, imageType: _imageType, ...details } = image;
@@ -272,14 +272,8 @@ export function registerBrowserAgentSnapshotRoutes(
             targetId: tab.targetId,
             timeoutMs,
             signal,
+            assertCurrentUrlAllowed,
           };
-          const ssrfPolicyOpts = browserNavigationPolicyForProfile(ctx, profileCtx);
-          if (ssrfPolicyOpts.ssrfPolicy) {
-            await assertBrowserNavigationResultAllowed({
-              url: tab.url,
-              ...ssrfPolicyOpts,
-            });
-          }
           if (element) {
             return jsonError(res, 400, EXISTING_SESSION_LIMITS.snapshot.screenshotElement);
           }
@@ -404,12 +398,16 @@ export function registerBrowserAgentSnapshotRoutes(
             timeoutMs: plan.timeoutMs,
           });
           const ssrfPolicyOpts = browserNavigationPolicyForProfile(ctx, profileCtx);
-          if (ssrfPolicyOpts.ssrfPolicy) {
-            await assertBrowserNavigationResultAllowed({
-              url: tab.url,
-              ...ssrfPolicyOpts,
-            });
-          }
+          const assertCurrentUrlAllowed =
+            ssrfPolicyOpts.ssrfPolicy || ssrfPolicyOpts.browserProxyMode
+              ? (url: string, operationSignal = signal) =>
+                  assertBrowserNavigationResultAllowed({
+                    url,
+                    signal: operationSignal,
+                    ...ssrfPolicyOpts,
+                  })
+              : undefined;
+          await assertCurrentUrlAllowed?.(tab.url);
           await req.assertCurrent?.(profileCtx.profile);
           await snapshotTarget.assertTabNotCrashed(ctx, profileCtx.profile.name, tab, signal);
           const jsonSnapshot = (snapshot: Record<string, unknown>) => {
@@ -458,6 +456,7 @@ export function registerBrowserAgentSnapshotRoutes(
               targetId: tab.targetId,
               timeoutMs: plan.timeoutMs,
               signal,
+              assertCurrentUrlAllowed,
             };
             const snapshot = await takeChromeMcpSnapshot(operation);
             if (plan.format === "aria") {

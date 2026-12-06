@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { createReplyMediaPathNormalizer } from "../../auto-reply/reply/reply-media-paths.js";
@@ -7,6 +9,7 @@ import { getToolResult, runMessageAction } from "../../infra/outbound/message-ac
 import { setLoggerOverride } from "../../logging/logger.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import {
   extractMessagingToolSend,
@@ -226,6 +229,48 @@ describe("deliverAgentCommandResult payload normalization", () => {
 
   afterEach(() => {
     setActivePluginRegistry(emptyRegistry);
+  });
+
+  it("keeps command reply media inside the producing run's sandbox", async () => {
+    const state = await createOpenClawTestState({ layout: "state-only" });
+    try {
+      const { createReplyMediaPathNormalizer: normalize } = await vi.importActual<
+        typeof import("../../auto-reply/reply/reply-media-paths.js")
+      >("../../auto-reply/reply/reply-media-paths.js");
+      normalizerMock.mockImplementation(normalize);
+      const hostFile = path.join(state.workspaceDir, "notes.txt");
+      await fs.writeFile(hostFile, "host workspace bytes");
+      const cfg: OpenClawConfig = {
+        agents: {
+          defaults: {
+            sandbox: {
+              mode: "non-main",
+              workspaceAccess: "none",
+              workspaceRoot: state.path("sandboxes"),
+            },
+          },
+          entries: { main: { workspace: state.workspaceDir } },
+        },
+      };
+      const params = {
+        cfg,
+        outboundSession: { key: "agent:main:main", agentId: "main" },
+        payloads: [{ text: "Here it is.", mediaUrls: [hostFile] }],
+      };
+      const blocked = await deliverMediaReplyForTest({
+        ...params,
+        opts: { runtimePolicySessionKey: "agent:main:slack:default:direct:guest" },
+      });
+      expect(blocked.payloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([]);
+      expect(blocked.payloads.some((payload) => Boolean(payload.mediaUrl))).toBe(false);
+
+      const allowed = await deliverMediaReplyForTest(params);
+      const media = allowed.payloads.flatMap((payload) => payload.mediaUrls ?? [])[0];
+      expect(media).toBeDefined();
+      expect(await fs.readFile(media!, "utf8")).toBe("host workspace bytes");
+    } finally {
+      await state.cleanup();
+    }
   });
 
   it("points local errors to the operator's log without sending its path to the channel", async () => {

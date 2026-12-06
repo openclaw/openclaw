@@ -1411,6 +1411,27 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     },
   );
 
+  it("uses the configured fallback account for the command attempt", async () => {
+    state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) => {
+      const provider = "anthropic";
+      const model = "claude";
+      const result = await params.run(provider, model, {
+        modelRoutingProvenance: {
+          requestedProvider: params.provider,
+          requestedModel: params.model,
+          stage: "fallback",
+        },
+        configuredFallbackProfileId: "anthropic:backup",
+      });
+      return { result, provider, model, attempts: [] };
+    });
+    mockSuccessfulModelAttempts();
+
+    await runBasicAgentCommand();
+
+    expectAttempt({ providerOverride: "anthropic", configuredAuthProfileId: "anthropic:backup" });
+  });
+
   it("rejects live model switches for locked sessions without retrying", async () => {
     setupModelSwitchRetry({
       provider: "openai",

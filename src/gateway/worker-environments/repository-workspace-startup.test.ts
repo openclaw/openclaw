@@ -23,6 +23,8 @@ import { removeNodeWorkspaceUpload } from "./node-workspace-upload-reader.js";
 import {
   prepareRepositoryCheckpoint,
   preparedRepositoryArtifactPath,
+  readPreparedRepositoryCheckpoint,
+  removePreparedRepositoryArtifacts,
 } from "./prepared-repository-checkpoint.js";
 import { prepareRepositoryGitHubIdentity } from "./repository-github-identity.js";
 import { syncSessionRepositoryWorkspace } from "./repository-workspace-startup.js";
@@ -39,6 +41,7 @@ import type {
 import { captureWorkspaceManifest } from "./workspace-manifest-worker.js";
 import { serializeWorkerWorkspaceManifest } from "./workspace-manifest.js";
 import { requireWorkspaceResultGit } from "./workspace-result-git.js";
+import * as workspaceResults from "./workspace-result-staging.js";
 
 // mock-isolation: Workspace startup supplies a synthetic identity without credential discovery.
 vi.mock("./repository-github-identity.js", () => ({ prepareRepositoryGitHubIdentity: vi.fn() }));
@@ -359,67 +362,70 @@ it("captures the initial checkpoint normally when first-claim artifacts are miss
   expect(f.resume).toHaveBeenCalledOnce();
 });
 
-it("registers a snapshot fork after artifact capture fails and completes ordinary repository startup", async () => {
-  const f = await fixture(true, true);
-  await fs.writeFile(path.join(f.remote, "setup.txt"), "snapshot setup\n");
-  const completed = await captureWorkspaceManifest({ root: f.remote, baseCommit: f.baseCommit });
-  const homeDir = path.join(path.dirname(f.remote), "home");
-  const manifests = path.join(homeDir, ".openclaw-worker", "manifests");
-  await fs.mkdir(manifests, { recursive: true, mode: 0o700 });
-  for (const captured of [f.base, completed]) {
-    await fs.writeFile(
-      path.join(manifests, `${captured.manifestRef.slice(7)}.json`),
-      serializeWorkerWorkspaceManifest(captured.manifest),
-    );
-  }
-  await requireWorkspaceResultGit(f.remote, ["checkout", "--detach", f.baseCommit]);
-  await requireWorkspaceResultGit(f.remote, ["remote", "add", "origin", f.repository.url]);
-  const env = {
-    ...state!.env,
-    HOME: f.nodeHome,
-    OPENCLAW_STATE_DIR: path.join(f.nodeHome, "state"),
-  };
-  nodeDatabasePath = resolveOpenClawStateSqlitePath(env);
-  const runtime = new NodeWorkerWorkspaceRuntime({ env, ephemeral: true });
-  const identity = {
-    gatewayNamespace: "gateway-prepared",
-    environmentId: "snapshot-fork",
-    preparationKey: "a".repeat(64),
-    cacheKey: "c".repeat(64),
-  };
-  let attached = false;
-  const transfer = createNodeWorkspaceTransferService({
-    temporaryRoot: path.join(f.nodeHome, "transfers"),
-    getOwner: () => ({
-      credential: attached
-        ? { ownerEpoch: session.generation, sessionId: session.sessionId }
-        : undefined,
-      environment: {
-        ownerEpoch: session.generation,
-        provisionOperationId: "fork-preparation",
-        attachedSessionIds: attached ? [session.sessionId] : [],
-        destroyRequestedAtMs: null,
-        state: attached ? "attached" : "provisioning",
+it.each([false, true])(
+  "completes ordinary snapshot startup when artifacts are unavailable (saved then removed: %s)",
+  async (savedThenRemoved) => {
+    const f = await fixture(true, true);
+    await fs.writeFile(path.join(f.remote, "setup.txt"), "snapshot setup\n");
+    const completed = await captureWorkspaceManifest({ root: f.remote, baseCommit: f.baseCommit });
+    const homeDir = path.join(path.dirname(f.remote), "home");
+    const manifests = path.join(homeDir, ".openclaw-worker", "manifests");
+    await fs.mkdir(manifests, { recursive: true, mode: 0o700 });
+    for (const captured of [f.base, completed]) {
+      await fs.writeFile(
+        path.join(manifests, `${captured.manifestRef.slice(7)}.json`),
+        serializeWorkerWorkspaceManifest(captured.manifest),
+      );
+    }
+    await requireWorkspaceResultGit(f.remote, ["checkout", "--detach", f.baseCommit]);
+    await requireWorkspaceResultGit(f.remote, ["remote", "add", "origin", f.repository.url]);
+    const env = {
+      ...state!.env,
+      HOME: f.nodeHome,
+      OPENCLAW_STATE_DIR: path.join(f.nodeHome, "state"),
+    };
+    nodeDatabasePath = resolveOpenClawStateSqlitePath(env);
+    const runtime = new NodeWorkerWorkspaceRuntime({ env, ephemeral: true });
+    const identity = {
+      gatewayNamespace: "gateway-prepared",
+      environmentId: "snapshot-fork",
+      preparationKey: "a".repeat(64),
+      cacheKey: "c".repeat(64),
+    };
+    let attached = false;
+    const transfer = createNodeWorkspaceTransferService({
+      temporaryRoot: path.join(f.nodeHome, "transfers"),
+      getOwner: () => ({
+        credential: attached
+          ? { ownerEpoch: session.generation, sessionId: session.sessionId }
+          : undefined,
+        environment: {
+          ownerEpoch: session.generation,
+          provisionOperationId: "fork-preparation",
+          attachedSessionIds: attached ? [session.sessionId] : [],
+          destroyRequestedAtMs: null,
+          state: attached ? "attached" : "provisioning",
+        },
+      }),
+    });
+    const server = await startNodeWorkspaceTransferTestServer(transfer);
+    const preparedRepository = {
+      baseCommit: f.baseCommit,
+      workspaceDir: f.remote,
+      sourceManifestRef: f.base.manifestRef,
+      preparedManifestRef: completed.manifestRef,
+      initialCheckpoint: {
+        environmentId: identity.environmentId,
+        snapshot: { providerId: "synthetic", snapshotId: "older-snapshot-without-artifacts" },
       },
-    }),
-  });
-  const server = await startNodeWorkspaceTransferTestServer(transfer);
-  const preparedRepository = {
-    baseCommit: f.baseCommit,
-    workspaceDir: f.remote,
-    sourceManifestRef: f.base.manifestRef,
-    preparedManifestRef: completed.manifestRef,
-    initialCheckpoint: {
-      environmentId: identity.environmentId,
-      snapshot: { providerId: "synthetic", snapshotId: "older-snapshot-without-artifacts" },
-    },
-  };
-  vi.spyOn(transfer, "prepareUpload").mockImplementationOnce(() => {
-    throw new Error("snapshot artifact capture unavailable");
-  });
-  try {
-    expect(
-      await prepareRepositoryCheckpoint({
+    };
+    if (!savedThenRemoved) {
+      vi.spyOn(transfer, "prepareUpload").mockImplementationOnce(() => {
+        throw new Error("snapshot artifact capture unavailable");
+      });
+    }
+    try {
+      const initialCheckpoint = await prepareRepositoryCheckpoint({
         ...preparedRepository,
         environmentId: identity.environmentId,
         snapshot: preparedRepository.initialCheckpoint.snapshot,
@@ -439,65 +445,83 @@ it("registers a snapshot fork after artifact capture fails and completes ordinar
             undefined,
             { url: server.gatewayUrl },
           ),
-      }),
-    ).toBeUndefined();
-    attached = true;
-    expect(
-      await runtime.prepare({
-        action: "bind",
-        ...identity,
-        ...session,
+      });
+      if (savedThenRemoved) {
+        expect(initialCheckpoint).toBeDefined();
+        // Simulate losing admitted artifact files without an owner cleanup receipt.
+        await fs.rm(
+          preparedRepositoryArtifactPath(
+            identity.environmentId,
+            preparedRepository,
+            preparedRepository.initialCheckpoint.snapshot,
+          ),
+          { recursive: true },
+        );
+      } else {
+        expect(initialCheckpoint).toBeUndefined();
+      }
+      attached = true;
+      expect(
+        await runtime.prepare({
+          action: "bind",
+          ...identity,
+          ...session,
+          ownerEpoch: session.generation,
+        }),
+      ).toMatchObject({ verifiedInitialState: true });
+      const actions = createNodeWorkerWorkspaceActions({
+        environmentId: identity.environmentId,
         ownerEpoch: session.generation,
-      }),
-    ).toMatchObject({ verifiedInitialState: true });
-    const actions = createNodeWorkerWorkspaceActions({
-      environmentId: identity.environmentId,
-      ownerEpoch: session.generation,
-      sessionId: session.sessionId,
-      ownerSignal: new AbortController().signal,
-      isOwnerCurrent: () => true,
-      supportsNativeQuiescence: async () => true,
-      supportsGitResults: async () => true,
-      workspaceTransfer: transfer,
-      runWorkspaceCommand: (command) =>
-        runtime.exec(
-          {
-            ...identity,
-            ...session,
-            ...command,
-            argv: [...command.argv],
-          },
-          command.signal,
-          { url: server.gatewayUrl },
-        ),
-    });
-    f.syncWorkspace.mockImplementation(actions.syncWorkspace);
-    f.quiesceWorkspace.mockImplementation(actions.quiesceWorkspace);
-    f.reconcileWorkspace.mockImplementation(actions.reconcileWorkspace);
-    await f.start({ preparedRepository });
-    expect(f.reconcileWorkspace).toHaveBeenCalledOnce();
-    expect(await f.store.get(f.repository.workspaceId)).toMatchObject({
-      manifestHash: completed.manifestRef,
-      checkpointRef: expect.any(String),
-    });
-    await withSessionRepositoryPublicationCheckpoint(
-      { workspaceId: f.repository.workspaceId },
-      async (checkpoint) => {
-        expect(checkpoint.publicationDigest).toMatch(/^sha256:/u);
-      },
-    );
-    expect(
-      await actions.runWorkspaceCommand({
-        argv: ["node", "-e", "process.stdout.write(require('node:fs').readFileSync('setup.txt'))"],
-        transportRetry: "never",
-      }),
-    ).toMatchObject({ code: 0, stdout: "snapshot setup\n" });
-  } finally {
-    await runtime.quiescence.close();
-    await server.close();
-    await transfer.closeAll();
-  }
-});
+        sessionId: session.sessionId,
+        ownerSignal: new AbortController().signal,
+        isOwnerCurrent: () => true,
+        supportsNativeQuiescence: async () => true,
+        supportsGitResults: async () => true,
+        workspaceTransfer: transfer,
+        runWorkspaceCommand: (command) =>
+          runtime.exec(
+            {
+              ...identity,
+              ...session,
+              ...command,
+              argv: [...command.argv],
+            },
+            command.signal,
+            { url: server.gatewayUrl },
+          ),
+      });
+      f.syncWorkspace.mockImplementation(actions.syncWorkspace);
+      f.quiesceWorkspace.mockImplementation(actions.quiesceWorkspace);
+      f.reconcileWorkspace.mockImplementation(actions.reconcileWorkspace);
+      await f.start({ preparedRepository });
+      expect(f.reconcileWorkspace).toHaveBeenCalledOnce();
+      expect(await f.store.get(f.repository.workspaceId)).toMatchObject({
+        manifestHash: completed.manifestRef,
+        checkpointRef: expect.any(String),
+      });
+      await withSessionRepositoryPublicationCheckpoint(
+        { workspaceId: f.repository.workspaceId },
+        async (checkpoint) => {
+          expect(checkpoint.publicationDigest).toMatch(/^sha256:/u);
+        },
+      );
+      expect(
+        await actions.runWorkspaceCommand({
+          argv: [
+            "node",
+            "-e",
+            "process.stdout.write(require('node:fs').readFileSync('setup.txt'))",
+          ],
+          transportRetry: "never",
+        }),
+      ).toMatchObject({ code: 0, stdout: "snapshot setup\n" });
+    } finally {
+      await runtime.quiescence.close();
+      await server.close();
+      await transfer.closeAll();
+    }
+  },
+);
 
 it.each(["reserve", "snapshot"] as const)(
   "adopts completed $0 setup, restores accepted repository edits, and retains the bound workspace on restart",
@@ -670,7 +694,16 @@ it.each(["reserve", "snapshot"] as const)(
     try {
       // A cancelled binding can create the branch before switching HEAD.
       await requireWorkspaceResultGit(f.remote, ["branch", f.repository.branch, f.baseCommit]);
+      const manifestReads = vi.spyOn(workspaceResults, "readStagedWorkerWorkspaceResult");
+      f.syncWorkspace.mockImplementationOnce(async (request) => {
+        const synced = await actions.syncWorkspace(request);
+        expect((await f.store.get(f.repository.workspaceId))?.checkpointRef).toBeNull();
+        return synced;
+      });
       const initial = await f.start({ preparedRepository });
+      // The preparation owner has already admitted this exact immutable pair.
+      expect(manifestReads).not.toHaveBeenCalled();
+      manifestReads.mockRestore();
       expect(initial.manifestRef).toBe(completed.manifestRef);
       expect(await requireWorkspaceResultGit(f.remote, ["config", "--local", "user.name"])).toBe(
         gitAuthor.name,
@@ -691,6 +724,34 @@ it.each(["reserve", "snapshot"] as const)(
         },
       );
       if (snapshot) {
+        // A restored pair has no process receipt. Interleave its first read with
+        // the original pair, then prove that only the restored pair is admitted.
+        const restoredSnapshot = { ...snapshot, snapshotId: "restored-artifact-pair" };
+        const restoredIdentity = {
+          ...preparedRepository,
+          environmentId: identity.environmentId,
+          snapshot: restoredSnapshot,
+        };
+        const originalRoot = preparedRepositoryArtifactPath(
+          identity.environmentId,
+          preparedRepository,
+          snapshot,
+        );
+        const restoredRoot = preparedRepositoryArtifactPath(
+          identity.environmentId,
+          preparedRepository,
+          restoredSnapshot,
+        );
+        await fs.mkdir(path.dirname(restoredRoot), { recursive: true });
+        await fs.cp(originalRoot, restoredRoot, { recursive: true });
+        const restoredReads = vi.spyOn(workspaceResults, "readStagedWorkerWorkspaceResult");
+        expect((await readPreparedRepositoryCheckpoint(restoredIdentity))?.root).toBe(restoredRoot);
+        expect(
+          (await readPreparedRepositoryCheckpoint({ ...restoredIdentity, snapshot }))?.root,
+        ).toBe(originalRoot);
+        expect((await readPreparedRepositoryCheckpoint(restoredIdentity))?.objects.size).toBe(2);
+        expect(restoredReads).toHaveBeenCalledOnce();
+        restoredReads.mockRestore();
         const { collectPreparedRepositorySnapshots } =
           await import("./prepared-repository-checkpoint.js");
         await collectPreparedRepositorySnapshots(
@@ -699,6 +760,7 @@ it.each(["reserve", "snapshot"] as const)(
           () => {},
         );
         await fs.stat(preparedRepositoryArtifactPath("", undefined, snapshot));
+        expect(await readPreparedRepositoryCheckpoint(restoredIdentity)).toBeUndefined();
         await collectPreparedRepositorySnapshots(
           snapshot.providerId,
           async () => [],
@@ -708,8 +770,15 @@ it.each(["reserve", "snapshot"] as const)(
           fs.stat(preparedRepositoryArtifactPath("", undefined, snapshot)),
         ).rejects.toMatchObject({ code: "ENOENT" });
       } else {
-        await fs.rm(preparedRepositoryArtifactPath(identity.environmentId), { recursive: true });
+        await removePreparedRepositoryArtifacts(identity.environmentId);
       }
+      expect(
+        await readPreparedRepositoryCheckpoint({
+          ...preparedRepository,
+          environmentId: identity.environmentId,
+          snapshot,
+        }),
+      ).toBeUndefined();
       await withSessionRepositoryPublicationCheckpoint(
         { workspaceId: f.repository.workspaceId },
         async (checkpoint) => {

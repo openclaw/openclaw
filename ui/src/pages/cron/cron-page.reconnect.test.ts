@@ -179,6 +179,8 @@ it.each([
   expect(page.querySelector(".cron-run-entry--highlighted")?.textContent ?? null).toEqual(
     intent === "keep" ? expect.stringContaining("Linked run") : null,
   );
-  // The original link remains in the URL even after a newer local selection.
-  expect(page.routeSearch).toBe("?job=linked&run=target");
+  // Reconnection does not overwrite the destination chosen with Show all activity.
+  expect(page.routeSearch).toBe(
+    intent === "show all runs" ? "?job=linked" : "?job=linked&run=target",
+  );
 });
