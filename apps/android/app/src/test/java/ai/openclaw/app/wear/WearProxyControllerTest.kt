@@ -52,6 +52,20 @@ class WearProxyControllerTest {
     }
 
   @Test
+  fun historyIdentifiesOnlyInactiveFailedRuns() =
+    runTest {
+      for (active in listOf(true, false)) {
+        val controller =
+          controller { _, _ ->
+            json.parseToJsonElement("""{"sessionInfo":{"status":"failed","hasActiveRun":$active,"lastRunId":"failed-run"}}""")
+          }
+        val response = controller.handle(request(WearRpcMethod.ChatHistory, buildJsonObject { put("sessionKey", "main") }))
+        val history = checkNotNull(response.result).jsonObject
+        assertEquals(if (active) null else "failed-run", history["failedRunId"]?.jsonPrimitive?.content)
+      }
+    }
+
+  @Test
   fun statusDoesNotTouchGateway() =
     runTest {
       var gatewayCalls = 0

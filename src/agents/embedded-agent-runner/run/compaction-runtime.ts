@@ -124,7 +124,13 @@ export async function compactEmbeddedRunForRecovery(
   };
   let end: Parameters<typeof emitProgress>[1] = { completed: false };
   emitProgress("start");
+  let releaseParentWindow: (() => void) | undefined;
   try {
+    if (recovery.trigger === "timeout_recovery") {
+      releaseParentWindow = input.runParams.onRecoveryCompactionWindow?.(
+        resolveCompactionTimeoutMs(input.runParams.config),
+      );
+    }
     if (recovery.trigger === "overflow") {
       // The detached flush needs its own capacity ticket, while this source keeps custody.
       let outcome: string;
@@ -159,6 +165,7 @@ export async function compactEmbeddedRunForRecovery(
     }
     return result;
   } finally {
+    releaseParentWindow?.();
     emitProgress("end", end);
   }
 }

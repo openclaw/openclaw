@@ -4959,6 +4959,7 @@
     "native.apple.ccc00528d93d0664": "占詞元數的 %@ · 定價未知",
     "native.apple.cced3f1dba867c36": "（\\(command) pid \\(pid)）",
     "native.apple.ccfa2446b23d96b2": "語音沒有已就緒的網路位址。",
+    "native.apple.ccffc84c12c641cc": "更新後的 Gateway 無法啟動，因此 OpenClaw 已切換回先前的版本。請結束並重新開啟 OpenClaw，然後再試一次。",
     "native.apple.cd0a3051d699b98a": "即時轉錄",
     "native.apple.cd0d41d2c20a48ff": "\\(self.fixture.responsePrefix) 我可以協助處理 \\(subject)、摘要目前的專案內容、準備代理程式動作，並讓行動工作流程保持與 Gateway 連線。",
     "native.apple.cd0f84f421fa43de": "登入未完成。",

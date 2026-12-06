@@ -777,8 +777,7 @@ export async function runMemoryFlushIfNeeded(
           ...runBaseParams,
           awaitSessionDiffBaseline: params.followupRun.runObservers?.awaitSessionDiffBaseline,
           ...memorySession,
-          onMemoryFlushModelProgress:
-            stallGuard && (() => stallGuard.progress(deferredLifecycle.signal)),
+          ...stallGuard?.runObservers(deferredLifecycle.signal),
           agentHarnessId: resolveSessionPinnedHarnessId(entry),
           agentHarnessRuntimeOverride: sessionRuntimeOverride,
           sandboxSessionKey: sourcePolicySessionKey,

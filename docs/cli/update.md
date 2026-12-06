@@ -878,9 +878,12 @@ checks of rewritten or re-indexed tables, and foreign-key checks by default. Age
 database version steps check only the schema catalog and the tables they declare.
 Prepared-release updates (Git and npm, pnpm or Bun installs) refuse
 `--full-integrity-check` before creating a run; they do not support this selection.
-Run `openclaw doctor --fix --full-integrity-check` separately for full checks
-during Doctor migrations, then update without the flag. This does not scan an
-already-current database as a separate verification job. See
+On the first forward switch to dev, retry without this flag. Keep
+`--reapply-local-overrides` if you requested it. After the dev Gateway starts,
+run `openclaw doctor --fix --full-integrity-check` for any remaining migrations.
+Doctor does not recheck migrations the switch completed or scan an already-current
+database. On other prepared updates, run Doctor separately if you need full
+checks during Doctor migrations, then update without the flag. See
 [migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
 
 Legacy in-place updates also preserve each store's physical engine. Before
@@ -1098,9 +1101,9 @@ Use `openclaw update status` and Doctor for recovery guidance.
 | `--timeout <seconds>`                            | Overall update budget in seconds, including target resolution, preparation, and following the restart. Without it, release preparation has a 45-minute deadline; checks and the launcher trial retain their own bounds.                                                                                                                                                                          |
 | `--drain-timeout <seconds>`                      | Immutable installations only: override the drain budget before interruption, independently of candidate check and readiness deadlines. Also accepted by `update recover`; healthy recovery never stops the process.                                                                                                                                                                              |
 | `--yes`                                          | Skip confirmation prompts (for example downgrade confirmation).                                                                                                                                                                                                                                                                                                                                  |
-| `--reapply-local-overrides`                      | Currently refused by prepared-release updates. Save edits, update without the flag, then [reapply overrides manually](/install/updating#local-packaged-code-overrides).                                                                                                                                                                                                                          |
+| `--reapply-local-overrides`                      | Replay trusted packaged code edits on the first forward package-to-dev switch. Other prepared-release updates require [manual replay](/install/updating#local-packaged-code-overrides).                                                                                                                                                                                                          |
 | `--accept-capabilities`                          | Accept each plugin's reviewed capability changes during post-update sync. This acknowledges the exact staged capability surface; it does not disable capability checks or establish future trust.                                                                                                                                                                                                |
-| `--full-integrity-check`                         | Refused by prepared-release updates. Use `openclaw doctor --fix --full-integrity-check` separately for full migration checks. Still accepted by `update repair`; `update wizard` follows the selected update path.                                                                                                                                                                               |
+| `--full-integrity-check`                         | Refused by prepared-release updates. After switching to dev, run `openclaw doctor --fix --full-integrity-check` for remaining migrations only. Still accepted by `update repair`; `update wizard` follows the selected update path.                                                                                                                                                              |
 
 Invalid `--channel` values are quoted as JSON strings in diagnostics, including
 escaped quotes, newlines, and control characters. This applies to `update`,

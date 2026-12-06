@@ -9,6 +9,7 @@ import { ANTHROPIC_HAIKU_55_MODEL_PROFILE } from "./anthropic-haiku-5-5.generate
 import { ANTHROPIC_OPUS_55_MODEL_PROFILE } from "./anthropic-opus-5-5.generated.js";
 import { ANTHROPIC_SONNET_55_MODEL_PROFILE } from "./anthropic-sonnet-5-5.generated.js";
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
+import { DEEPSEEK_V4_FLASH_MODEL_PROFILE } from "./deepseek-v4-flash.generated.js";
 import { GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE } from "./google-gemini-3-5-flash.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 import { META_MUSE_SPARK_1_3_MODEL_PROFILE } from "./meta-muse-spark-1-3.generated.js";
@@ -37,6 +38,7 @@ const profiles = [
   QWEN_38_FLASH_MODEL_PROFILE,
   QWEN_38_MAX_MODEL_PROFILE,
   QWEN_4_MAX_MODEL_PROFILE,
+  DEEPSEEK_V4_FLASH_MODEL_PROFILE,
 ];
 const profilesWithReasoningDefault = profiles.filter(
   (profile) => profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
@@ -86,6 +88,10 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
         selector: { canonicalModelId: "muse-spark-1.3" },
         profileId: "openclaw/meta-muse-spark-1-3",
       },
+      {
+        selector: { canonicalModelId: "deepseek-v4-flash" },
+        profileId: "openclaw/deepseek-v4-flash",
+      },
     ],
   },
   {
@@ -106,6 +112,7 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
       "openclaw/qwen-3-8-flash": "openclaw/built-in",
       "openclaw/qwen-3-8-max": "openclaw/built-in",
       "openclaw/qwen-4-max": "openclaw/built-in",
+      "openclaw/deepseek-v4-flash": "openclaw/built-in",
     },
   },
 );

@@ -2,9 +2,11 @@ import path from "node:path";
 import { detectMime } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeImageGenerationResolution } from "../../image-generation/resolution.js";
 import { resolveFilesystemPath } from "../../infra/home-dir.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { createEnumOptionParser } from "../../shared/enum-option.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { parseOptionalPositiveInteger } from "../parse-positive-integer.js";
@@ -19,6 +21,39 @@ const IMAGE_BACKGROUNDS = ["transparent", "opaque", "auto"] as const;
 const IMAGE_QUALITIES = ["low", "medium", "high", "xhigh", "max", "auto"] as const;
 const IMAGE_MODERATIONS = ["low", "auto"] as const;
 const parseImageOption = createEnumOptionParser();
+
+async function resolveImageModelHeaderConfig(
+  cfg: OpenClawConfig,
+  commandName: string,
+  modelOverride: { provider: string; model: string },
+): Promise<OpenClawConfig> {
+  const models = cfg.tools?.media?.models;
+  if (!models?.some((entry) => entry.request?.headers)) {
+    return cfg;
+  }
+  const { resolveModelEntries } = await import("../../media-understanding/resolve.js");
+  const { buildMediaUnderstandingRegistry } =
+    await import("../../media-understanding/provider-registry.js");
+  const [selected] = resolveModelEntries({
+    cfg,
+    capability: "image",
+    modelOverride,
+    providerRegistry: buildMediaUnderstandingRegistry(undefined, cfg),
+  });
+  const headers = selected?.entry.request?.headers;
+  if (!headers || Object.values(headers).every((value) => typeof value === "string")) {
+    return cfg;
+  }
+  const { resolveCommandConfigWithSecrets } = await import("../command-config-resolution.js");
+  const prefix = `tools.media.models[${models.indexOf(selected.entry)}].request.headers`;
+  const { resolvedConfig } = await resolveCommandConfigWithSecrets({
+    config: cfg,
+    commandName,
+    targetIds: new Set(["tools.media.models[].request.headers.*"]),
+    allowedPaths: new Set(Object.keys(headers).map((key) => appendConfigPathSegment(prefix, key))),
+  });
+  return resolvedConfig;
+}
 
 export function registerImageCapabilityCommands(capabilityCommand: Command): void {
   const imageCommand = capabilityCommand
@@ -107,7 +142,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           const { getImageMetadata } = await import("../../media/media-services.js");
           const { writeOutputAsset } = await import("../media-output.js");
           requireProviderModelOverride(model);
-          const { cfg, agentDir } = await resolveLocalCapabilityAgent({
+          const { cfg, agentDir, agentId } = await resolveLocalCapabilityAgent({
             commandName: `infer ${capability}`,
             targetIds: getModelsCommandSecretTargetIds(),
             agent,
@@ -134,6 +169,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           signal?.throwIfAborted();
           const result = await generateImage({
             cfg,
+            agentId,
             agentDir,
             prompt,
             modelOverride: model,
@@ -278,7 +314,10 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
                         const described = await describePreparedImageWithModel(
                           {
                             image: preparedImage,
-                            cfg,
+                            cfg: await resolveImageModelHeaderConfig(cfg, `infer ${capability}`, {
+                              provider,
+                              model,
+                            }),
                             agentId,
                             agentDir,
                             provider,

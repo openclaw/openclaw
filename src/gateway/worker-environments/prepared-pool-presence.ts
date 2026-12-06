@@ -8,9 +8,11 @@ import {
   workerPreparationSourceKey,
 } from "./preparation-identity.schema.js";
 import type { PreparedPoolPresenceDemand } from "./prepared-pool-presence.types.js";
+import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { RepositoryWorkerProjectSnapshot } from "./repository-project-source.schema.js";
 import { deriveEnvironmentIntent } from "./service-contract.js";
 import type { WorkerEnvironmentRecord, WorkerEnvironmentStore } from "./store.js";
+import type { WorkerProjectSnapshot } from "./workspace-git-base.js";
 
 const HUMAN_PRESENCE_RETIRE_AFTER_MS = 15 * 60 * 1_000;
 const REPOSITORY_REF_REFRESH_INTERVAL_MS = 60_000;
@@ -71,6 +73,11 @@ export type PreparedPoolPresenceOptions = {
     },
   ) => Promise<WorkerProviderPreparedIntent>;
   assertIntentCurrent: (profileId: string, intent: WorkerProviderPreparedIntent) => void;
+  refreshIdle?: (
+    record: WorkerEnvironmentRecord,
+    intent: WorkerProviderPreparedIntent,
+    assertCurrent: () => void,
+  ) => Promise<void>;
   resolveHumanPresenceDemand?: () =>
     | {
         profileId: string;
@@ -90,7 +97,10 @@ export type PreparedPoolPresenceOptions = {
   schedule: () => Promise<void>;
 };
 
-export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions) {
+export function createPreparedPoolPresence(
+  options: PreparedPoolPresenceOptions,
+  refillProjects: ReadonlyMap<string, WorkerProjectSnapshot>,
+) {
   const { store, signal, now } = options;
   let humanPresent = false;
   let humanPresenceObserved = false;
@@ -189,6 +199,11 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
     limits: { target: number; maxTotal: number },
     assertDemandCurrent: () => void,
   ) => {
+    // Consumption already queued this generation at its dispatch-admitted commit.
+    // Let the pool admit that source instead of filling the vacancy at an older ref.
+    if (refillProjects.has(active.preparationKey)) {
+      return;
+    }
     const sourceKey = preparedDemandSourceKey(active);
     const slots = store.preparedCapacity({
       profileId: active.profileId,
@@ -369,6 +384,28 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
         throw new Error("Authenticated human presence changed before reserve admission");
       }
     });
+    const active = state;
+    for (const record of store.list()) {
+      if (!humanPresent) {
+        break;
+      }
+      if (
+        options.refreshIdle &&
+        limits.target > 0 &&
+        limits.maxTotal > 0 &&
+        record.state === "ready" &&
+        record.preparation?.purpose === "reserve" &&
+        record.preparation.consumedAtMs === null &&
+        record.destroyRequestedAtMs === null &&
+        matchingPreparedPoolPresenceDemand(record, active) &&
+        readWorkerProjectSnapshot(record.profileSnapshot.project)?.baseCommit !== project.baseCommit
+      ) {
+        await options.refreshIdle(record, intent, () => {
+          current();
+          options.assertIntentCurrent(active.profileId, intent);
+        });
+      }
+    }
     return state;
   };
 

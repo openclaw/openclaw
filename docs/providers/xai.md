@@ -635,7 +635,7 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     | `baseUrl`         | string  | -                         | xAI Responses base URL override                  |
     | `inlineCitations` | boolean | -                         | Include inline citations in results              |
     | `maxTurns`        | number  | -                         | Maximum conversation turns                       |
-    | `timeoutSeconds`  | number  | `30`                      | Request timeout in seconds                       |
+    | `timeoutSeconds`  | number  | `60`                      | Request timeout in seconds                       |
     | `cacheTtlMinutes` | number  | `15`                      | Cache time-to-live in minutes                    |
 
     ```json5
@@ -670,7 +670,7 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     | `enabled`        | boolean | Automatic for xAI models | Disable, or opt in for a known non-xAI provider |
     | `model`          | string  | `grok-4.7`               | Model used for code execution requests           |
     | `maxTurns`       | number  | -                        | Maximum conversation turns                       |
-    | `timeoutSeconds` | number  | `30`                     | Request timeout in seconds                       |
+    | `timeoutSeconds` | number  | `60`                     | Request timeout in seconds                       |
 
     <Note>
     This is remote xAI sandbox execution, not local [`exec`](/tools/exec).
