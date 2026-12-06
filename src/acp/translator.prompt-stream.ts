@@ -175,7 +175,7 @@ export class AcpTranslatorPromptStream {
         })
         .catch(() => previous);
     }
-    void this.agentEvents.replayApprovalDecisionsOnReconnect();
+    void this.agentEvents.recoverApprovalsOnReconnect();
     this.disconnects.handleGatewayReconnect();
   }
 
@@ -301,7 +301,7 @@ export class AcpTranslatorPromptStream {
       return;
     }
     if (evt.event === "exec.approval.requested") {
-      this.agentEvents.handleExecApprovalRequestEvent(evt);
+      this.agentEvents.handleExecApprovalRequest(evt.payload);
       return;
     }
     if (evt.event === "agent") {
