@@ -50,11 +50,11 @@ messages waits for you to scroll up or select **Show earlier**. Hidden panes and
 background tabs don't fill automatically. An incomplete history page doesn't
 show the new-chat welcome screen.
 
-Scroll up or select **Show earlier** to load more. One action can check up to
-three pages to get past hidden or overlapping messages. If the browser needs
-to check where saved messages end, that check uses one of the three reads.
-Repeat the action if older history remains. Programmatic scrolling doesn't
-count as reader input.
+Scroll up or select **Show earlier** to load more. One action can take up to
+three paging steps to get past hidden or overlapping messages. If the browser
+saved only part of the history and needs to check where it ends, that check
+uses one step without adding a message. Repeat the action if older history
+remains. Programmatic scrolling doesn't count as reader input.
 
 Hidden history rows do not end pagination while older source rows remain. The
 Gateway continues from the consumed source boundary, including hidden rows, and
@@ -438,9 +438,12 @@ Tap an image to open the zoomable viewer. For images with bounded previews,
 the preview stays visible while the viewer loads a screen-sized rendition for
 the selected image. It doesn't load the rest of the gallery in advance.
 Reopening can reuse a cached rendition. A managed image can also reuse an
-already-cached original, without fetching it just to open the viewer. If the
-rendition fails to load, **Retry** tries again without replacing the preview or
-opening another tab.
+already-cached original, without fetching it just to open the viewer.
+
+If the sharper rendition for the open image fails to load, select **Retry** to
+try sharpening that preview again. If moving to another gallery image fails,
+the viewer keeps the current image visible. Select the same direction again
+to retry.
 Hover over a managed image, or focus it with the keyboard, to reveal **Copy image**
 and **Download image** inside its lower-right corner. Devices without hover keep
 these controls visible. Selecting the image itself still opens the viewer.
