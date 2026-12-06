@@ -1,4 +1,13 @@
-import { Errored, For, lazy, Loading, onSettled, Show, type Accessor } from "solid-js";
+import {
+  createSignal,
+  Errored,
+  For,
+  lazy,
+  Loading,
+  onSettled,
+  Show,
+  type Accessor,
+} from "solid-js";
 import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
 import {
   cancelStaleChunkRecovery,
@@ -6,7 +15,7 @@ import {
   retryStaleChunkReloadWhenReachable,
 } from "../app/stale-chunk-reload.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { createMediaQuery } from "../lib/reactive/platform.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import type { JSX } from "../types/solid-elements.d.ts";
 import type { AssistantPanelOwner } from "./assistant-panel-controller.ts";
 import { AssistantPanelLoading } from "./assistant-panel-loading.tsx";
@@ -26,7 +35,11 @@ export function AssistantPanelView(props: {
   const state = () => props.state();
   const visible = () => state().available() && state().dockLayout.open;
   const dock = () => state().dockLayout.dock;
-  const phone = createMediaQuery("(max-width: 640px)");
+  // Matches the sheet layout in assistant-panel.css. Importing createMediaQuery here
+  // pushes chat boot JS over its size budget.
+  const media = matchMedia("(max-width: 640px)");
+  const [phone, setPhone] = createSignal(media.matches);
+  onSettled(() => listen(media, "change", () => setPhone(media.matches)));
   const waitingForHome = () => state().destination() === "home" && !state().homeStarted();
   const contentActive = () => visible() && !waitingForHome();
   const session = () => {
