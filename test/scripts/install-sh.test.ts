@@ -1013,6 +1013,56 @@ NODE
     expect(tool.stdout).toBe(expected ? "--allow-scripts=pnpm@12.0.0" : "");
   });
 
+  it.runIf(process.platform === "darwin")(
+    "keeps the old npm package intact until the replacement finishes installing",
+    () => {
+      const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      OS=macos
+      export npm_config_offline=true npm_config_cache="$HOME/cache" npm_config_prefix="$HOME/prefix"
+      export LIVE="$npm_config_prefix/lib/node_modules/openclaw"
+      mkdir -p "$LIVE" "$HOME/package/dist" "$npm_config_prefix/bin"
+      ln -s "$HOME/removed-command" "$npm_config_prefix/bin/openclaw"
+      echo '{"buildId":"candidate-build"}' > "$HOME/package/dist/build-info.json"
+      echo '{"name":"openclaw","version":"1.0.0"}' > "$LIVE/package.json"
+      touch "$LIVE/previous-release"
+      cat > "$LIVE/openclaw.mjs" <<'CLI'
+#!/usr/bin/env node
+import fs from "node:fs";
+console.log(JSON.stringify({ service: { loaded: true, runtime: { status: "running" }, layout: { packageRootReal: fs.realpathSync(process.env.LIVE) } } }));
+CLI
+      chmod +x "$LIVE/openclaw.mjs"
+      cat > "$HOME/package/package.json" <<'JSON'
+{"name":"openclaw","version":"2.0.0","bin":{"openclaw":"openclaw.mjs"},"scripts":{"postinstall":"node check.cjs"}}
+JSON
+      echo 'require("node:fs").accessSync(process.env.LIVE + "/previous-release")' > "$HOME/package/check.cjs"
+      cat > "$HOME/package/openclaw.mjs" <<'CLI'
+#!/bin/sh
+case "$1" in
+  --version) echo 2.0.0 ;;
+  gateway) printf '{"rpc":{"ok":true,"server":{"version":"display-override","buildId":"%s"}}}' "$SERVING_BUILD" ;;
+esac
+CLI
+      chmod +x "$HOME/package/openclaw.mjs"
+      cd "$HOME" && tar -czf candidate.tgz package
+      OPENCLAW_VERSION=candidate.tgz
+      install_openclaw || exit 1
+      OPENCLAW_BIN="$npm_config_prefix/bin/openclaw"
+      "$OPENCLAW_BIN" --version
+      export SERVING_BUILD=previous-build
+      if verify_installation true; then exit 1; fi
+      SERVING_BUILD=candidate-build verify_installation true || exit 1
+      commit_openclaw_bin_backup
+      [[ "$(readlink "$npm_config_prefix"/bin/openclaw.openclaw-backup.*)" == "$HOME/removed-command" ]]
+    `);
+      expect(result.status, result.stderr + result.stdout).toBe(0);
+      expect(result.stdout).toMatch(/^2\.0\.0$/m);
+      expect(result.stdout + result.stderr).toContain(
+        "has not started the installed OpenClaw release",
+      );
+    },
+  );
+
   it("fails before npm mutation on invalid versions and rejects a remaining guard", () => {
     const tmp = tempDirs.make("openclaw-install-lifecycle-fail-");
     const npm = join(tmp, "npm");

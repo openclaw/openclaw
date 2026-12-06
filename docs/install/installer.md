@@ -165,7 +165,7 @@ checks also default to five minutes.
     Installs Git if missing using the detected package manager, including Homebrew on macOS and apk on Alpine.
   </Step>
   <Step title="Install OpenClaw">
-    - `npm` method (default): global npm install
+    - `npm` method (default): global npm install. On macOS, upgrades finish installing the new package in a temporary directory before replacing the old package, so the running Gateway can keep using it during installation.
     - `git` method: clone/update repo, install deps with pnpm, build, then install wrapper at `~/.local/bin/openclaw`
 
   </Step>

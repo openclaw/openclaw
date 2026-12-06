@@ -317,16 +317,25 @@ describe("launchd uninstall", () => {
 
 describe("launchd install", () => {
   it("rebinds a running demand-only Gateway without enabling login startup or respawn", async () => {
-    setLegacyGatewayLaunchAgentPlist(PLIST, [
-      "<key>RunAtLoad</key><false/>",
-      "<key>KeepAlive</key><false/>",
-    ]);
-    state.bootstrapStartsService = false;
+    const programArguments = ["/usr/bin/node", "/openclaw/dist/index.js", "gateway"];
+    setLegacyGatewayLaunchAgentPlist(
+      PLIST,
+      ["<key>RunAtLoad</key><false/>", "<key>KeepAlive</key><false/>"],
+      programArguments,
+    );
+    Object.assign(state, {
+      bootstrapStartsService: false,
+      bootstrapCode: 5,
+      bootstrapError: "Bootstrap failed: 5: Input/output error",
+      bootstrapLoadsServiceOnFailure: true,
+      bootstrapTransient: true,
+    });
 
-    await install();
+    await installLaunchAgent({ ...defaultLaunchAgentFixture(ENV), programArguments });
 
+    expect(launchctlCommandNames().filter((name) => name === "bootstrap")).toHaveLength(1);
     await expect(decodeLaunchdPlistMetadata(await fs.readFile(PLIST))).resolves.toMatchObject({
-      ProgramArguments: defaultProgramArguments,
+      ProgramArguments: programArguments,
       RunAtLoad: false,
       KeepAlive: false,
     });

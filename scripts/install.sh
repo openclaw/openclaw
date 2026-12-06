@@ -90,6 +90,7 @@ OPENCLAW_BIN_BACKUP_TARGET=""
 OPENCLAW_BIN_BACKUP_PATH=""
 OPENCLAW_BIN_BACKUP_CANDIDATE=""
 OPENCLAW_BIN_BACKUP_DISCARD=0
+NPM_GATEWAY_RELEASE=""
 cleanup_tmpfiles() {
     if [[ "$(type -t restore_openclaw_bin_backup 2>/dev/null || true)" == "function" ]]; then
         restore_openclaw_bin_backup || true
@@ -950,7 +951,8 @@ auto_install_build_tools_for_npm_failure() {
 
 verify_npm_lifecycle_completed() {
     local npm_cmd="$1" npm_root=""
-    npm_root="$("$npm_cmd" root -g 2>/dev/null | awk 'NF { value = $0 } END { print value }')" || true
+    shift
+    npm_root="$("$npm_cmd" root -g "$@" 2>/dev/null | awk 'NF { value = $0 } END { print value }')" || true
     [[ -n "$npm_root" ]] || { echo "Unable to resolve npm global root after install." >&2; return 1; }
     [[ ! -e "${npm_root%/}/openclaw/.openclaw-lifecycle-pending" && ! -e "${npm_root%/}/openclaw/dist/openclaw-install-guard" ]] || {
       echo "OpenClaw lifecycle scripts did not complete; refusing installer success." >&2
@@ -961,6 +963,7 @@ verify_npm_lifecycle_completed() {
 run_npm_global_install() {
     local spec="$1"
     local log="$2"
+    shift 2
     local npm_cmd="" lifecycle_arg=""
     npm_cmd="$(npm_command_path npm)" || { echo "npm not found on PATH; no package changes were made." >&2; return 1; }
     local npm_cwd="$PWD"
@@ -971,7 +974,7 @@ run_npm_global_install() {
 
     local -a cmd
     cmd=(env -u NPM_CONFIG_BEFORE -u npm_config_before -u NPM_CONFIG_MIN_RELEASE_AGE -u npm_config_min_release_age -u npm_config_min-release-age "$npm_cmd" --loglevel "$NPM_LOGLEVEL")
-    cmd+=(--no-fund --no-audit "$freshness_flag" install -g)
+    cmd+=(--no-fund --no-audit "$freshness_flag" install -g "$@")
     [[ -z "$lifecycle_arg" ]] || cmd+=("$lifecycle_arg")
     cmd+=("$spec")
     local cmd_display=""
@@ -995,9 +998,59 @@ run_npm_global_install() {
 }
 
 run_verified_npm_global_install() {
-    local npm_cmd=""
+    local npm_cmd="" npm_root="" live="" stage="" candidate="" globalconfig=""
     npm_cmd="$(npm_command_path npm)" || return 1
-    run_npm_global_install "$1" "$2" && verify_npm_lifecycle_completed "$npm_cmd"
+    if [[ "${OS:-}" == macos ]]; then
+        npm_root="$("$npm_cmd" root -g)" || return 1
+        [[ "$npm_root" == /* ]] || return 1
+        live="${npm_root%/}/openclaw"
+    fi
+    if [[ -z "$live" || ! -d "$live" ]]; then
+        run_npm_global_install "$1" "$2" && verify_npm_lifecycle_completed "$npm_cmd"
+        return $?
+    fi
+
+    # npm retires the live tree before extracting its replacement. Prepare on the
+    # same volume, using the original npmrc and the caller's package selector.
+    globalconfig="$("$npm_cmd" config get globalconfig --global)" || return 1
+    stage="$(mktemp -d "${npm_root%/}/.openclaw.install.XXXXXXXX")" || return 1
+    TMPFILES+=("$stage")
+    local -a destination=(--prefix "$stage" --globalconfig "$globalconfig")
+    run_npm_global_install "$1" "$2" "${destination[@]}" || return 1
+    verify_npm_lifecycle_completed "$npm_cmd" "${destination[@]}" || return 1
+    candidate="$stage/lib/node_modules/openclaw"
+    if [[ -L "$candidate" ]]; then
+        # npm links local directories relative to the install prefix.
+        node -e 'const fs=require("node:fs"), path=require("node:path"), link=process.argv[1];
+const target=path.resolve(path.dirname(link), fs.readlinkSync(link));
+fs.unlinkSync(link); fs.symlinkSync(target, link);' "$candidate" || return 1
+    fi
+    local before release=""
+    mktempfile before
+    if [[ -x "$live/openclaw.mjs" ]] && bounded_probe_output "openclaw daemon status" "$live/openclaw.mjs" daemon status --no-probe --json >"$before"; then
+        release="$(node -e '
+const fs = require("node:fs"), path = require("node:path");
+const [statusFile, live, candidate] = process.argv.slice(1);
+let service;
+try { ({service} = JSON.parse(fs.readFileSync(statusFile, "utf8"))); } catch {}
+if (service?.loaded && service.runtime?.status === "running" &&
+    service.layout?.packageRootReal === fs.realpathSync(live)) {
+  const {version} = require(path.join(candidate, "package.json"));
+  const info = path.join(candidate, "dist/build-info.json");
+  const buildId = fs.existsSync(info) ? require(info).buildId : undefined;
+  process.stdout.write(JSON.stringify({version, buildId}));
+}' "$before" "$live" "$candidate")" || return 1
+    fi
+    ensure_openclaw_bin_link "$candidate/openclaw.mjs" || return 1
+    /usr/bin/osascript -l JavaScript -e '
+function run(paths) {
+    ObjC.bindFunction("renamex_np", ["int", ["char *", "char *", "unsigned int"]]);
+    if ($.renamex_np(paths[0], paths[1], 2) !== 0) throw Error("Could not exchange the installed packages");
+}' "$candidate" "$live" || return 1
+    if [[ -n "$release" ]]; then
+        NPM_GATEWAY_RELEASE="$release"
+        VERIFY_INSTALL=1
+    fi
 }
 
 extract_npm_debug_log_path() {
@@ -2435,10 +2488,11 @@ fix_npm_permissions() {
 }
 
 ensure_openclaw_bin_link() {
-    local npm_root=""
+    local npm_root="" staged_launcher="${1:-}"
     npm_root="$(npm root -g 2>/dev/null || true)"
     local launcher="${npm_root}/openclaw/openclaw.mjs"
-    if [[ -z "$npm_root" || ! -x "$launcher" ]] || ! "$launcher" --version >/dev/null 2>&1; then
+    local check_launcher="${staged_launcher:-$launcher}"
+    if [[ -z "$npm_root" || ! -x "$check_launcher" ]] || ! "$check_launcher" --version >/dev/null 2>&1; then
         return 1
     fi
     local npm_bin=""
@@ -2448,16 +2502,20 @@ ensure_openclaw_bin_link() {
     fi
     mkdir -p "$npm_bin" || return 1
     local target="${npm_bin}/openclaw" temp=""
-    if [[ -e "$target" || -L "$target" ]]; then
-        is_npm_openclaw_shim "$target" "$launcher" || return 1
+    if [[ ! -L "$target" || "$(readlink "$target")" != "$launcher" ]]; then
+        if [[ -e "$target" || -L "$target" ]] && ! is_npm_openclaw_shim "$target" "$launcher"; then
+            [[ -n "$staged_launcher" ]] && cleanup_openclaw_bin_conflict "$target" || return 1
+            [[ ! -e "$target" && ! -L "$target" ]] || return 1
+        fi
+        temp="$(mktemp "${npm_bin}/.openclaw-link.XXXXXX")" || return 1
+        TMPFILES+=("$temp")
+        rm -f "$temp" || return 1
+        ln -s "$launcher" "$temp" || return 1
+        mv -f "$temp" "$target" || return 1
+        ui_info "Published openclaw bin link at ${target}"
     fi
-    temp="$(mktemp "${npm_bin}/.openclaw-link.XXXXXX")" || return 1
-    TMPFILES+=("$temp")
-    rm -f "$temp" || return 1
-    ln -s "$launcher" "$temp" || return 1
-    mv -f "$temp" "$target" || return 1
-    ui_info "Published openclaw bin link at ${target}"
-    "$target" --version >/dev/null 2>&1
+    # While staging, the link still selects the old package until the atomic exchange.
+    [[ -n "$staged_launcher" ]] || "$target" --version >/dev/null 2>&1
 }
 
 # Check for existing OpenClaw installation
@@ -3330,6 +3388,19 @@ refresh_gateway_service_if_loaded() {
     fi
 }
 
+verify_npm_gateway_release() {
+    "$1" gateway status --deep --require-rpc --json | node -e '
+const fs = require("node:fs");
+const { rpc } = JSON.parse(fs.readFileSync(0, "utf8"));
+const expected = JSON.parse(process.argv[1]);
+const server = rpc?.server;
+const matchesRelease = expected.buildId ? server?.buildId === expected.buildId : server?.version === expected.version;
+if (!rpc?.ok || !matchesRelease) {
+  console.error("The Gateway has not started the installed OpenClaw release.");
+  process.exitCode = 1;
+}' "$NPM_GATEWAY_RELEASE"
+}
+
 verify_installation() {
     if [[ "${VERIFY_INSTALL}" != "1" ]]; then
         return 0
@@ -3349,10 +3420,12 @@ verify_installation() {
 
     run_quiet_step "Checking OpenClaw version" "$claw" --version || return 1
 
-    if [[ "$verify_gateway" != "true" ]]; then
+    if [[ "$verify_gateway" != "true" && -z "$NPM_GATEWAY_RELEASE" ]]; then
         ui_info "Setup not complete; skipping gateway service check"
-    elif read -r mode _ < <(gateway_service_refresh_plan "$claw") && [[ "$mode" == restart || "$mode" == verify ]]; then
-        run_quiet_step "Checking gateway service" "$claw" gateway status --deep --require-rpc || {
+    elif [[ -n "$NPM_GATEWAY_RELEASE" ]] || { read -r mode _ < <(gateway_service_refresh_plan "$claw") && [[ "$mode" == restart || "$mode" == verify ]]; }; then
+        local -a probe=("$claw" gateway status --deep --require-rpc)
+        if [[ -n "$NPM_GATEWAY_RELEASE" ]]; then probe=(verify_npm_gateway_release "$claw"); fi
+        run_quiet_step "Checking gateway service" "${probe[@]}" || {
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
             ui_error "Install verify failed: gateway service unhealthy"
