@@ -171,20 +171,26 @@ it("keeps a title-search cursor chain on its initial App Server configuration", 
     })
     .mockResolvedValueOnce({
       data: [idleThread({ id: "match", name: "Match", source: "cli" })],
+    })
+    .mockResolvedValueOnce({
+      data: [idleThread({ id: "new-match", name: "Match", source: "cli" })],
     });
-  const control = makeControl({
-    getPluginConfig: () => pluginConfig,
-  });
+  const control = makeControl({ getPluginConfig: () => pluginConfig });
 
   await control.initialize();
   await expect(control.listPage({ limit: 1, searchTerm: "match" })).resolves.toMatchObject({
-    sessions: [{ threadId: "match" }],
+    sessions: [{ threadId: "new-match" }],
   });
   expect(
-    commandRpcMocks.codexControlRequest.mock.calls.map(
-      (call) => (call[3]?.startOptions as { command?: string } | undefined)?.command,
-    ),
-  ).toEqual(["codex-initial", "codex-initial"]);
+    commandRpcMocks.codexControlRequest.mock.calls.map(([, , request, options]) => [
+      options.startOptions.command,
+      request.cursor,
+    ]),
+  ).toEqual([
+    ["codex-initial", undefined],
+    ["codex-initial", "page-2"],
+    ["codex-reconfigured", undefined],
+  ]);
 });
 
 it("keeps every Codex interactive source while omitting other custom sources", async () => {
