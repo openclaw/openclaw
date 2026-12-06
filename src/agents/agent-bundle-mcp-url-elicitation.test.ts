@@ -62,7 +62,7 @@ async function callTracker(mode: "request" | "error", chatType: "direct" | "grou
   });
   const tools = await materializeBundleMcpToolsForRun({
     runtime,
-    operatorConnect: { cfg, senderIsOwner: true, chatType, isTurnTainted: () => false },
+    operatorConnect: { cfg, senderIsOwner: true, chatType },
   });
   cleanup.push(async () => {
     await tools.dispose();

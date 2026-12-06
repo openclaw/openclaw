@@ -39,7 +39,11 @@ import {
   resolveAgentHarnessPreparedAuthSupport,
   resolveAgentHarnessPreparedRouteSupport,
 } from "./harness/support.js";
-import type { AgentHarness, AgentHarnessSideQuestionParamsV2 } from "./harness/types.js";
+import type {
+  AgentHarness,
+  AgentHarnessImplementation,
+  AgentHarnessSideQuestionParamsV2,
+} from "./harness/types.js";
 import { applySecretRefHeaderSentinels, requireApiKey } from "./model-auth.js";
 import {
   isCliRuntimeAliasForProvider,
@@ -52,6 +56,7 @@ import { protectPreparedProviderRuntimeAuth } from "./provider-runtime-auth-prot
 import { unwrapSecretSentinelsForProviderEgress } from "./provider-secret-egress.js";
 import { scopeAuthProfileStoreToPreparedPlan } from "./runtime-plan/resolve-auth.js";
 import { resolveSandboxContext } from "./sandbox/context.js";
+import { resolveSandboxRuntimeStatusAsync } from "./sandbox/runtime-status.js";
 import { resolveSessionModelRef } from "./session-model-ref.js";
 import { prepareSessionPlacementSandbox } from "./session-placement-admission.js";
 import { resolveSessionRuntimeOverrideForProvider } from "./session-runtime-compat.js";
@@ -121,12 +126,12 @@ export async function runBtwSideQuestion(
       provider: preparedModelRef.provider,
       model: preparedModelRef.model,
     };
-    const preparedHarnesses = new Map<string, AgentHarness>();
+    const preparedHarnesses = new Map<string, AgentHarnessImplementation>();
     const prepareHarness = async (
       provider: string,
       modelId: string,
       modelProvider?: AgentHarnessPreparedModelProvider,
-    ): Promise<AgentHarness> => {
+    ): Promise<AgentHarnessImplementation> => {
       const agentHarnessId = isModelSelectionLocked(params.sessionEntry)
         ? params.sessionEntry.agentHarnessId
         : undefined;
@@ -194,7 +199,7 @@ export async function runBtwSideQuestion(
       | { kind: "handled"; payload: ReplyPayload }
       | {
           kind: "openclaw";
-          harness: AgentHarness;
+          harness: AgentHarnessImplementation;
           runtime: Awaited<ReturnType<typeof resolveRuntimeModel>>;
           resolvedAttempt: Awaited<ReturnType<typeof resolveBtwPreparedRuntimeAuth>>;
         };
@@ -214,7 +219,7 @@ export async function runBtwSideQuestion(
         abortSignal: params.opts?.abortSignal,
       }));
     const runHarnessSideQuestion = async (
-      selectedHarness: AgentHarness,
+      selectedHarness: AgentHarnessImplementation,
       runtime: Awaited<ReturnType<typeof resolveRuntimeModel>>,
       routeFinalized = false,
     ): Promise<BtwHarnessSideQuestionDispatch> => {
@@ -319,6 +324,7 @@ export async function runBtwSideQuestion(
         workspaceDir,
       });
       placement.assertCurrent();
+      const sandboxSessionKey = params.sandboxSessionKey ?? params.sessionKey ?? sessionId;
       const sandbox =
         placement.sandbox ??
         (await resolveSandboxContext({
@@ -328,8 +334,15 @@ export async function runBtwSideQuestion(
             !params.sandboxSessionKey || params.sandboxSessionKey === params.sessionKey
               ? sessionAgentId
               : undefined,
-          sessionKey: params.sandboxSessionKey ?? params.sessionKey ?? sessionId,
+          sessionKey: sandboxSessionKey,
           workspaceDir,
+          // The policy key classifies the mode; the session's own row keeps its required sandbox.
+          preparedRuntimeStatus: await resolveSandboxRuntimeStatusAsync({
+            cfg: params.cfg,
+            agentId: sessionAgentId,
+            sessionKey: params.sessionKey ?? sessionId,
+            classificationSessionKey: sandboxSessionKey,
+          }),
         }));
       using sandboxLifetime = {
         [Symbol.dispose]: () => {

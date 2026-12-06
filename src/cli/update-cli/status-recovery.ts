@@ -1,5 +1,5 @@
-import { formatErrorMessage } from "../../infra/errors.js";
 import type { getUpdateRunAsync } from "../../infra/update-run-reader.js";
+import { formatUpdateStatusInspectionError } from "../../infra/update-run-status.js";
 
 export async function readUpdateRecoverySetStatus(readRun?: typeof getUpdateRunAsync) {
   try {
@@ -24,6 +24,6 @@ export async function readUpdateRecoverySetStatus(readRun?: typeof getUpdateRunA
       ),
     };
   } catch (error) {
-    return { recoverySetsError: formatErrorMessage(error) };
+    return { recoverySetsError: formatUpdateStatusInspectionError(error) };
   }
 }

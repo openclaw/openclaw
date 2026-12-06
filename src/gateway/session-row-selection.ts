@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionRevision } from "../infra/gateway-work-metrics.js";
 import {
   projectSessionOwner,
+  projectSessionPersonalProfileIds,
   projectSessionRelatedProfileIds,
   projectSessionProfileInvolvements,
 } from "./session-identity-projection.js";
@@ -15,16 +16,18 @@ import {
   type SelectionRow as SelectionTarget,
   type SelectionChange,
 } from "./session-row-projection-record.js";
-import type { prepareSessionRowScopes } from "./session-row-scope.js";
 import { sameSelectionFacts } from "./session-row-selection-facts.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
 import { matchesSessionArchiveFilter } from "./session-utils-core.js";
 
 const sentinel = (key: string) => key === "global" || key === "unknown";
-type SelectionScope = Omit<
-  ReturnType<ReturnType<typeof prepareSessionRowScopes>["select"]>,
-  "targets"
->;
+type SelectionScope = {
+  path: string;
+  paths: ReadonlyMap<string, number>;
+  agentId?: string;
+  configuredAgentIds?: ReadonlySet<string>;
+  ownerAgentIds: ReadonlySet<string>;
+};
 const EMPTY_KEYS: ReadonlySet<string> = Object.freeze(new Set<string>());
 type IndexedTarget = { row: SelectionTarget; pair: SessionEntryPair };
 type SessionRowSelectionSource = {
@@ -32,7 +35,11 @@ type SessionRowSelectionSource = {
   onMembershipChange(listener: (sessionKey?: string) => void): void;
 };
 
-function isSelectionRowInScope(cfg: OpenClawConfig, scope: SelectionScope, row: SelectionTarget) {
+export function isSelectionRowInScope(
+  cfg: OpenClawConfig,
+  scope: SelectionScope,
+  row: SelectionTarget,
+) {
   return (
     scope.paths.has(row.storeTarget.storePath) &&
     (!scope.agentId || row.agentId === scope.agentId) &&
@@ -228,26 +235,10 @@ export function createSessionRowSelection(
         identities,
       );
       const related = projectSessionRelatedProfileIds(entry, identities, owner, states);
-      // Most rows have identical facets; copy only when a personal override changes membership.
-      let personal = related;
-      for (const [profileId, state] of states) {
-        if (state.hidden) {
-          if (personal?.has(profileId)) {
-            if (personal === related) {
-              personal = new Set(related);
-            }
-            personal.delete(profileId);
-          }
-        } else if (!personal?.has(profileId)) {
-          if (personal === related) {
-            personal = new Set(related);
-          }
-          (personal ??= new Set()).add(profileId);
-        }
-      }
+      const personal = projectSessionPersonalProfileIds(related, states);
       for (const [profiles, index] of [
-        [personal ?? EMPTY_KEYS, personalInvolvements],
-        [related ?? EMPTY_KEYS, relatedInvolvements],
+        [personal, personalInvolvements],
+        [related, relatedInvolvements],
       ] as const) {
         for (const profileId of profiles) {
           const keys = index.get(profileId) ?? new Set<string>();
@@ -255,10 +246,10 @@ export function createSessionRowSelection(
           index.set(profileId, keys);
         }
       }
-      if (personal?.size || related?.size) {
+      if (personal.size || related.size) {
         rowInvolvements.set(key, {
-          personal: personal?.size ? personal : EMPTY_KEYS,
-          related: related ?? EMPTY_KEYS,
+          personal: personal.size ? personal : EMPTY_KEYS,
+          related,
         });
       }
     }

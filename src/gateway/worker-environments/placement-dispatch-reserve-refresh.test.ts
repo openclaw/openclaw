@@ -148,6 +148,48 @@ async function refreshFixture(failRefresh = false) {
 describe("ready reserve refresh during dispatch", () => {
   support.setupWorkerEnvironmentServiceSuite();
 
+  it("confirms custody again when a ready reserve's provider instance changes", async () => {
+    const observed = vi.fn(async () => ({ status: "active" as const, sharedHost: false }));
+    const replaced = vi.fn(async () => ({ status: "active" as const, sharedHost: false }));
+    const createProvider = (inspect: WorkerProvider["inspect"]) =>
+      support.createProvider({
+        requiresNodeEnrollment: true,
+        supportedExecutionModes: ["worker-turn"],
+        inspect,
+      });
+    let provider = createProvider(observed);
+    const f = await preparedHarness({
+      provider,
+      serviceOptions: { resolveProvider: () => provider },
+    });
+    await f.workerService.reconcileEnvironment(f.ready.environmentId);
+    expect(observed).toHaveBeenCalledOnce();
+    provider = createProvider(replaced);
+    f.harness.environments.refreshPreparedEnvironment = f.workerService.refreshPreparedEnvironment;
+
+    const active = await f.harness.service.dispatch(f.request);
+
+    expect(active).toMatchObject({ state: "active", environmentId: f.ready.environmentId });
+    expect(replaced).toHaveBeenCalledOnce();
+    expect(f.harness.environments.createWithRequest).not.toHaveBeenCalled();
+  });
+
+  it("replaces an exact-match reserve whose lease disappeared before adoption", async () => {
+    const { harness, ready, request, workerService, store } = await preparedHarness({
+      provider: support.createProvider({ inspect: async () => ({ status: "unknown" }) }),
+    });
+    harness.environments.refreshPreparedEnvironment = workerService.refreshPreparedEnvironment;
+
+    const placement = await harness.service.dispatch({
+      ...request,
+      idempotencyKey: `session-dispatch:${request.sessionId}:1`,
+    });
+
+    expect(placement.state).toBe("active");
+    expect(placement.environmentId).not.toBe(ready.environmentId);
+    expect(store.get(ready.environmentId)?.state).toBe("destroyed");
+  });
+
   it("adopts A for B without allocating and republishes B before the node binds", async () => {
     const f = await refreshFixture();
     const info = vi.spyOn(sessionLog, "info").mockImplementation(() => {});

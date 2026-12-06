@@ -1,24 +1,21 @@
-import path from "node:path";
-import { FsSafeError } from "@openclaw/fs-safe/errors";
-import { root as openRoot } from "@openclaw/fs-safe/root";
-import { hasErrnoCode } from "../infra/errno.js";
-import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
+import { resolveStateDir } from "../config/state-dir.js";
+import {
+  assertFsSafeFilesystemSuccess,
+  runFsSafeFilesystemTask,
+} from "../infra/fs-safe-filesystem-worker.js";
+import { DEFAULT_POSIX_TMP_ROOT } from "../infra/tmp-openclaw-dir.js";
 
 /** Prefer workspace-owned scratch; read-only workspaces use the private temp owner. */
 export async function prepareAgentExecScratch(workspaceDir: string) {
-  const root = await openRoot(workspaceDir, { symlinks: "reject" });
-  let directory = path.join(root.rootReal, ".openclaw", "tmp");
-  try {
-    await root.mkdir(".openclaw/tmp");
-  } catch (error) {
-    if (error instanceof FsSafeError && error.code !== "path-alias") {
-      throw error;
-    }
-    const cause = error instanceof FsSafeError ? error.cause : error;
-    if (!hasErrnoCode(cause, "EACCES") && !hasErrnoCode(cause, "EROFS")) {
-      throw error;
-    }
-    directory = resolvePreferredOpenClawTmpDir();
-  }
+  const reply = await runFsSafeFilesystemTask({
+    type: "exec-scratch",
+    workspaceDir,
+    stateDir: resolveStateDir(),
+    preferredDir: process.env.OPENCLAW_INTERNAL_WORKER_TMPDIR ?? DEFAULT_POSIX_TMP_ROOT,
+    nativeMode: getFsSafeNativeConfig().mode,
+  });
+  assertFsSafeFilesystemSuccess(reply);
+  const { directory } = reply;
   return { TMPDIR: directory, TMP: directory, TEMP: directory };
 }

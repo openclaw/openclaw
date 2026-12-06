@@ -1,5 +1,4 @@
 import {
-  buildChannelInboundEventContext,
   createCommandTurnContext,
   formatInboundEnvelope,
   formatInboundMediaUnavailableText,
@@ -33,10 +32,7 @@ import {
   buildDiscordInboundAccessContext,
   createDiscordSupplementalContextAccessChecker,
 } from "./inbound-context.js";
-import {
-  resolveDiscordMessageStickers,
-  resolveDiscordReferencedReplyMessageId,
-} from "./message-forwarded.js";
+import { resolveDiscordReferencedReplyMessageId } from "./message-forwarded.js";
 import {
   createDiscordHistorySenderProvenance,
   filterDiscordHistoryEntriesForContext,
@@ -46,9 +42,9 @@ import {
 import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
 import { recoverDiscordChannelHistory } from "./message-handler.recent-history.js";
 import { removeDiscordReplayHistoryEntry } from "./message-handler.retry.js";
-import { formatDiscordMediaText, resolveReferencedReplyMediaList } from "./message-media.js";
+import { resolveReferencedReplyMediaList } from "./message-media.js";
 import type { DiscordMediaInfo } from "./message-media.js";
-import { resolveDiscordMessageText } from "./message-text.js";
+import { formatDiscordMessageHistoryText, resolveDiscordMessageText } from "./message-text.js";
 import { buildDirectLabel, buildGuildLabel, resolveReplyContext } from "./reply-context.js";
 import { buildDiscordRoutePeer } from "./route-resolution.js";
 import { resolveDiscordAutoThreadReplyPlan, resolveDiscordThreadStarter } from "./threading.js";
@@ -217,7 +213,7 @@ export async function buildDiscordMessageProcessContext(params: {
       : body;
   const bodyWithMediaNotice = appendMediaUnavailableNotice(text) ?? text;
   // Keep prepared message content separate from command provenance; machine
-  // transcriptions are always labeled untrusted for the model.
+  // transcriptions always carry the audio label for the model.
   const agentFacingBody =
     preflightAudioTranscript !== undefined
       ? formatAudioTranscriptForAgent(preflightAudioTranscript)
@@ -438,7 +434,7 @@ export async function buildDiscordMessageProcessContext(params: {
     return null;
   }
 
-  const ctxPayload = await (ctx.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = await ctx.buildContext({
     channelIngress,
     channel: "discord",
     resolveSupplementalMedia: true,
@@ -579,11 +575,7 @@ export async function buildDiscordMessageProcessContext(params: {
   }
   const persistedSessionKey = ctxPayload.SessionKey ?? route.sessionKey;
   if (ctx.inboundEventKind === "room_event" && shouldIncludeChannelHistory) {
-    const nativeMediaText = formatDiscordMediaText({
-      attachments: message.attachments,
-      stickers: resolveDiscordMessageStickers(message),
-    });
-    const historyText = [text, nativeMediaText].filter(Boolean).join("\n");
+    const historyText = formatDiscordMessageHistoryText(message, text);
     await channelHistory.recordWithMedia({
       historyKey: messageChannelId,
       limit: historyLimit,
@@ -598,7 +590,10 @@ export async function buildDiscordMessageProcessContext(params: {
           memberRoleIds,
         }),
       },
-      media: toHistoryMediaEntries(mediaList, { messageId: message.id }),
+      media: toHistoryMediaEntries(
+        mediaList.filter((media) => media.messageId == null || media.messageId === message.id),
+        { messageId: message.id },
+      ),
       messageId: message.id,
     });
   }

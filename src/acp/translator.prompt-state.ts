@@ -13,12 +13,14 @@ export type AcpPendingPrompt = {
   ledgerSessionId?: string;
   idempotencyKey: string;
   sendAccepted?: boolean;
+  confirmAcceptance?: () => Promise<void>;
   restoreSubscription?: () => Promise<void>;
   subscriptionError?: Error;
   disconnectContext?: AcpDisconnectContext;
   resolve: (response: PromptResponse) => void;
   reject: (err: Error) => void;
   sentText?: string;
+  textLengthBeforeTool?: number | Promise<number | string | undefined>;
   sentPreambles?: Map<string, string>;
   preambleNeedsSeparator?: boolean;
   preamblePreview?: { itemId: string; text: string; sent: string };

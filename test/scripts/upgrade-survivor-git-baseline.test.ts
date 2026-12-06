@@ -45,8 +45,8 @@ it.skipIf(process.platform === "win32").each(["commit", "tag"])(
         git(remote, "commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", version),
       );
     }
-    const [, baseline, remoteCandidate] = commits;
-    if (!baseline || !remoteCandidate) {
+    const [ancestor, baseline, remoteCandidate] = commits;
+    if (!ancestor || !baseline || !remoteCandidate) {
       throw new Error("Git survivor fixture did not produce baseline and candidate commits");
     }
     git(remote, "update-ref", "refs/heads/main", remoteCandidate);
@@ -101,7 +101,9 @@ it.skipIf(process.platform === "win32").each(["commit", "tag"])(
         "-euc",
         `${source.slice(start, end)}
 ${containerCheckout}
-git_release_checkout "$baseline_sha"`,
+OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA="$baseline_sha"
+git_release_checkout "$baseline_sha"
+git -C "$git_upstream" update-ref refs/heads/main "$CANDIDATE_SPEC"`,
       ],
       {
         env: {
@@ -109,6 +111,7 @@ git_release_checkout "$baseline_sha"`,
           ROOT_DIR: checkout,
           source_git: path.join(checkout, ".git"),
           CANDIDATE_SPEC: candidate,
+          baseline_version: "2026.11.5",
           git_upstream: path.join(root, "upstream.git"),
           git_checkout: path.join(root, "consumer"),
           ARTIFACT_ROOT: root,
@@ -124,6 +127,15 @@ git_release_checkout "$baseline_sha"`,
     expect(git(checkout, "rev-parse", "HEAD")).toBe(candidate);
     expect(git(checkout, "merge-base", baseline, candidate)).toBe(baseline);
     expect(git(path.join(root, "consumer"), "rev-parse", "HEAD")).toBe(baseline);
+    expect(
+      git(checkout, "ls-remote", path.join(root, "upstream.git"), "refs/tags/v2026.11.5"),
+    ).toBe(`${baseline}\trefs/tags/v2026.11.5`);
+    const ancestorBlob = git(remote, "rev-parse", `${ancestor}:package.json`);
+    expect(
+      spawnSync("git", ["-C", checkout, "cat-file", "-e", ancestorBlob], {
+        env: { ...env, GIT_NO_LAZY_FETCH: "1" },
+      }).status,
+    ).toBe(0);
   },
 );
 

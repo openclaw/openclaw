@@ -168,6 +168,7 @@ if [ "$UPGRADE_TARGET_TRAIN" = extended-stable ]; then
   chmod 0755 "$UPGRADE_SCENARIO_STAGE"
   UPGRADE_SCENARIO_ARGS+=(
     -v "$UPGRADE_SCENARIO_STAGE:/app/scripts/e2e/lib/upgrade-survivor:ro"
+    -v "$HARNESS_ROOT_DIR/extensions/qa-lab/update-oracle.ts:/tmp/openclaw-release-harness/extensions/qa-lab/update-oracle.ts:ro"
     -v "$UPGRADE_NPM_REGISTRY_SERVER:/app/scripts/e2e/lib/plugins/npm-registry-server.mjs:ro"
     -v "$UPGRADE_NPM_PUBLISH_PLAN:/app/scripts/lib/npm-publish-plan.mjs:ro"
     -v "$UPGRADE_BOUNDED_RESPONSE:/app/scripts/lib/bounded-response.mjs:ro"
@@ -187,8 +188,8 @@ SURVIVOR_RUNTIME_ROOT="${OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT:-/tmp/openclaw-u
 UPDATE_RESTART_MODE="${OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE:-manual}"
 if [ "$SCENARIO" = "git-release" ]; then
   export OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1
-  # The lane's package label; the Git baseline is OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA.
-  BASELINE_SPEC="${BASELINE_SPEC:-openclaw@2026.11.5}"
+  # Each published package label selects its corresponding published Git tag.
+  BASELINE_SPEC="${BASELINE_SPEC:-openclaw@2026.11.12}"
   # Every candidate update builds a release, and the kill points rerun their updates.
   DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-14400s}"
   COMMAND_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT:-1800s}"
@@ -198,7 +199,7 @@ if [ "$SCENARIO" = "git-release" ]; then
   export OPENCLAW_DOCKER_E2E_MEMORY="${OPENCLAW_DOCKER_E2E_MEMORY:-12g}"
 elif [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = 1 ] &&
   { [ "$SCENARIO" = legacy-operator-state ] || [ "$SCENARIO" = plugin-deps-cleanup ]; }; then
-  # Direct replays need the measured update-migration budgets too (#188684).
+  # Direct replays need the measured update-migration budgets too.
   DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-2700s}"
   COMMAND_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT:-1500s}"
 fi
@@ -420,16 +421,15 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
   CANDIDATE_SPEC=""
 
   if [ "$SCENARIO" = "git-release" ]; then
-    if [ "$BASELINE_SPEC" != "openclaw@2026.11.5" ] || [ "$CANDIDATE_RAW" != current ] ||
+    if [ "$CANDIDATE_RAW" != current ] ||
       [ "$UPDATE_RESTART_MODE" != manual ] || [ "$LIVE_ENABLED" != 0 ]; then
-      echo "git-release requires the 2026.11.5 lane label, candidate current, manual restart, and no live models" >&2
+      echo "git-release requires candidate current, manual restart, and no live models" >&2
       exit 2
     fi
     CANDIDATE_KIND="git"
     CANDIDATE_SPEC="$(git -C "$ROOT_DIR" rev-parse HEAD)"
     source_git="$(git -C "$ROOT_DIR" rev-parse --path-format=absolute --git-common-dir)"
-    # A tag (v2026.11.5), a commit (7db69bedeab6, the default), or main (origin/main).
-    git_baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA:-7db69bedeab658dd83749dd3c45fe0239701632a}"
+    git_baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA:-v${BASELINE_SPEC#openclaw@}}"
     git_baseline_ref="$git_baseline_label"
     [ "$git_baseline_ref" != main ] || git_baseline_ref=origin/main
     git_baseline_fetch_args=()
@@ -452,7 +452,15 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     fi
     # The container shares this repository's objects read-only. A partial clone lacks
     # blobs it never checked out, which the container cannot fetch; fetch them here.
-    for git_tree in "$baseline_sha" "$CANDIDATE_SPEC"; do
+    # Match DEV_UPDATE_CANDIDATE_LIMIT in src/infra/update-runner-git-replay.ts.
+    git_preflight_max_commits=10
+    git_hydration_commits="$(
+      {
+        printf '%s\n' "$baseline_sha" "$(git -C "$ROOT_DIR" merge-base "$baseline_sha" "$CANDIDATE_SPEC")"
+        git -C "$ROOT_DIR" rev-list --max-count="$git_preflight_max_commits" "$CANDIDATE_SPEC"
+      } | sort -u
+    )"
+    while IFS= read -r git_tree; do
       git_missing="$(git -C "$ROOT_DIR" ls-tree -r "$git_tree" | awk '$2 == "blob" { print $3 }' |
         GIT_NO_LAZY_FETCH=1 git -C "$ROOT_DIR" cat-file --batch-check | awk '$2 == "missing" { print $1 }')"
       if [ -n "$git_missing" ]; then
@@ -460,7 +468,7 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
         git -C "$ROOT_DIR" -c fetch.negotiationAlgorithm=noop fetch --no-tags --no-write-fetch-head \
           --recurse-submodules=no --filter=blob:none origin $git_missing
       fi
-    done
+    done <<<"$git_hydration_commits"
     git_package_spec="${OPENCLAW_UPGRADE_SURVIVOR_GIT_PACKAGE_SPEC:-openclaw@latest}"
     # `current` installs this checkout's packed package, so its own updater runs the switch.
     if [ "$git_package_spec" = current ]; then
@@ -569,6 +577,7 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     -e OPENCLAW_TEST_STATE_FUNCTION_B64="$OPENCLAW_TEST_STATE_FUNCTION_B64" \
     -e OPENCLAW_UPGRADE_SURVIVOR_BASELINE="$BASELINE_SPEC" \
+    -e OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 \
     -e OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_KIND="$CANDIDATE_KIND" \
     -e OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_SPEC="$CANDIDATE_SPEC" \
     -e OPENCLAW_DOCKER_E2E_SELECTED_SHA="${OPENCLAW_DOCKER_E2E_SELECTED_SHA:-}" \
@@ -979,6 +988,10 @@ fi
 echo "Running package update against the mounted tarball..."
 TRUSTED_DIAGNOSTICS="${OPENCLAW_UPGRADE_SURVIVOR_TRUSTED_DIAGNOSTICS:-$PWD/scripts/e2e/lib/upgrade-survivor/diagnostics.mjs}"
 CURRENT_PHASE="update-candidate"
+trial_file="$OPENCLAW_STATE_DIR/git-install/releases/.trial"
+[ ! -e "$trial_file" ] || { echo "Unexpected release trial before the fresh-state update" >&2; exit 1; }
+candidate_identity="$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/candidate-build.json"
+tar -xOf "$OPENCLAW_CURRENT_PACKAGE_TGZ" package/dist/build-info.json >"$candidate_identity"
 update_args=(update --tag "${OPENCLAW_CURRENT_PACKAGE_TGZ:?missing OPENCLAW_CURRENT_PACKAGE_TGZ}" --yes --json)
 if [ "$UPDATE_RESTART_MODE" != "auto-auth" ]; then
   update_args+=(--no-restart)
@@ -1069,7 +1082,8 @@ if [ "$status_seconds" -gt "$STATUS_BUDGET" ]; then
     exit 1
   fi
 fi
-node scripts/e2e/lib/upgrade-survivor/assertions.mjs assert-status-json "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/status.json"
+node "$TRUSTED_ASSERTIONS" assert-status-json "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/status.json" \
+  "$candidate_identity" "$trial_file" "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.json"
 
 echo "Upgrade survivor Docker E2E passed scenario=${OPENCLAW_UPGRADE_SURVIVOR_SCENARIO:-base} updateRestartMode=${UPDATE_RESTART_MODE} startup=${startup_summary} status=${status_seconds}s."
 run_completed="1"

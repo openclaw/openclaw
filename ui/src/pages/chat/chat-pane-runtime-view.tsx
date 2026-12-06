@@ -93,6 +93,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     "dashboardControls",
     "replyNavigationSessionKey",
     "replyNavigationId",
+    "revealedMessage",
   ]);
   const [ready, setReady] = createSignal(false);
   let preparedInlineCommands: InlineCommandPresentation | undefined;
@@ -380,7 +381,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       const minutePoll = useVisiblePoll(60_000, () => setRelativeTime(Date.now()));
       const catalogPoll = useVisiblePoll(5_000, () => void runtime.pollCatalogSession());
       const [providerReview, setProviderReview] = createSignal<ChatProviderReviewOwner>();
-      const frame = createParkedProjection(
+      const sessionFrame = createParkedProjection(
         () => {
           relativeTime();
           gateway.read();
@@ -404,14 +405,19 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         },
         () => runtime.presented && runtime.presentation.documentVisible,
       );
+      const frame = createParkedProjection(
+        () => ({ layout: sessionFrame().layout }),
+        () => runtime.presented && runtime.presentation.documentVisible,
+      );
       // Keep an admitted review alive after its row clears or its dialog closes.
       const reviewVisited = createMemo<boolean>((previous) => {
-        const source = frame().providerReviewSource;
+        const source = sessionFrame().providerReviewSource;
         return previous || Boolean(source && selectedChatSessionRow(source.state)?.providerReview);
       });
       const questions = createComposerQuestions(
         runtime.presentationId,
-        () => frame().layout?.primary.chat ?? null,
+        () => sessionFrame().sessionChat ?? null,
+        () => frame().layout?.primary.chat.transcriptVisible,
       );
       // Only cold boot already exposes a loading frame. Restored panes keep their
       // synchronous construction even after the warm-frame deadline expires.
@@ -483,7 +489,11 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
             prop:agentId={runtime.agentId ?? parseAgentSessionKey(runtime.sessionKey)?.agentId}
             prop:sessionKey={runtime.sessionKey}
           >
-            <PaneLayout layout={frame().layout} questions={questions} />
+            <PaneLayout
+              layout={frame().layout}
+              sessionChat={sessionFrame().sessionChat ?? undefined}
+              questions={questions}
+            />
             <Show when={reviewVisited()}>
               <Errored
                 fallback={(error, reset) => (
@@ -497,14 +507,14 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
               >
                 <Loading>
                   <ChatProviderReviewHost
-                    source={() => frame().providerReviewSource}
+                    source={() => sessionFrame().providerReviewSource}
                     readState={() => runtime.state}
                     onReady={(owner) => setProviderReview(owner)}
                   />
                 </Loading>
               </Errored>
             </Show>
-            <Show when={frame().capabilityDialogs}>
+            <Show when={sessionFrame().capabilityDialogs}>
               {(dialogs) => (
                 <ChatLazyBoundary>
                   <ChatComposerCapabilityDialogs {...dialogs()} />

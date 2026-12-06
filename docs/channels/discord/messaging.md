@@ -26,6 +26,8 @@ How inbound and outbound Discord messages are routed, formatted, acknowledged, a
 
 Messages in the same channel continue reaching the [reply queue](/concepts/queue) while an earlier message waits for its turn. Discord messages use durable ingress admission, so `collect` keeps queued messages as separate followup turns, like `followup`. This prevents one message from committing before another rejects a combined turn. Deferring a message preserves its durable recovery state.
 
+If the bot creates a thread on the message it is answering, its automatic reply goes into that thread, even when the request was queued.
+
 During recovery, native bot mentions sent within the last 15 minutes take priority
 over other pending messages. An active claim or retry backoff can still delay them.
 Ambient messages remain queued and pass through normal preflight and history recording.
@@ -53,7 +55,7 @@ Ambient messages remain queued and pass through normal preflight and history rec
     - `off` (default): no implicit reply threading; explicit `[[reply_to_*]]` tags are still honored
     - `first`: attaches the implicit native reply reference to the first outbound Discord message of the turn
     - `all`: attaches it to every outbound message
-    - `batched`: attaches it only when the inbound event was a debounced batch of multiple messages — useful when you want native replies mainly for ambiguous bursty chats, not every single-message turn
+    - `batched`: when several inbound messages are debounced into one turn, only the first outbound message quotes the last message in that batch. This also applies when the answer is queued. Single-message turns get no implicit quote.
 
     Message IDs are surfaced in context/history so agents can target specific messages. Replies to bot messages, including automation alerts, retain the referenced text as untrusted context when context visibility allows it. The bot's own inbound events are still ignored, and referenced self-authored media is not downloaded again.
     Reply anchors use native Discord message IDs (snowflakes). Internal IDs, such as those of session-event turns, are not reply anchors; those replies post without a native reply reference.

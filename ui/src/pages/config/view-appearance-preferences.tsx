@@ -416,12 +416,6 @@ export function MediaDevicesSection(props: ConfigProps) {
           setting="local.realtimeTalkInputDeviceId"
         />
         <MediaDeviceField config={props} kind="camera" setting="local.realtimeTalkVideoDeviceId" />
-        <LocalToggleRow
-          config={props}
-          preference="composerHoldToRecord"
-          title={t("chat.composer.holdToRecordSetting")}
-          hint={t("chat.composer.holdToRecordSettingDescription")}
-        />
       </div>
     </section>
   );

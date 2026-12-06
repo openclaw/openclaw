@@ -104,8 +104,13 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
   try {
     assertCurrent();
     const owner = placement?.placement;
-    if (placement?.move || placement?.pendingResult) {
+    if (placement?.move) {
       throw new Error("Session execution is moving; retry after the move completes.");
+    }
+    if (placement?.pendingResult) {
+      throw new Error(
+        "The worker's workspace result is pending. Retry after it is saved or recovered.",
+      );
     }
     let result: SessionsProcessesListResult | SessionsProcessesStopResult;
     if (owner && owner.state !== "local" && owner.state !== "reclaimed") {
@@ -118,7 +123,7 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
           "This session's remote process owner is unavailable. Reconnect its worker and retry.",
         );
       }
-      result = await context.workerEnvironmentService.observeProcesses(
+      const observed = await context.workerEnvironmentService.observeProcesses(
         {
           environmentId: owner.environmentId,
           ownerEpoch: owner.activeOwnerEpoch,
@@ -130,6 +135,10 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
         options.signal,
       );
       assertCurrent();
+      if ("requesters" in observed) {
+        throw new Error("Unexpected private worker process response");
+      }
+      result = observed;
     } else {
       const canonicalKey = resolveSessionStoreKey({
         cfg: context.getRuntimeConfig(),

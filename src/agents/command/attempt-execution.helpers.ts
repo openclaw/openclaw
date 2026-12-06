@@ -21,6 +21,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import {
   type ClaudeCliFallbackSeed,
   readClaudeCliFallbackSeed,
+  resolveClaudeCliHistoryBinding,
 } from "../../gateway/cli-session-history.claude.js";
 import { sleep } from "../../utils/sleep.js";
 import {
@@ -34,6 +35,7 @@ import {
   isClaudeToolResultBlockType,
   isClaudeToolUseBlockType,
 } from "../cli-output-records.js";
+import { readCliMcpReplay } from "../cli-runner/completion-mcp-startup.js";
 import { cliBackendLog } from "../cli-runner/log.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "./claude-cli-project-dir.js";
 import type { AgentCommandOpts } from "./types.js";
@@ -265,7 +267,7 @@ export function resolveFallbackRetryPrompt(params: {
   if (!params.sessionHasHistory && !prelude) {
     return params.body;
   }
-  // Retain the original task: failed history may not contain enough context to reconstruct it. (#65760)
+  // Retain the original task: failed history may not contain enough context to reconstruct it.
   const retryMarked = `[Retry after the previous model attempt failed or timed out]\n\n${params.body}`;
   return prelude ? `${prelude}\n\n${retryMarked}` : retryMarked;
 }
@@ -348,14 +350,14 @@ function formatFallbackTurns(
 }
 
 /** Prefer the harvested summary, then retain recent turns within the fallback prompt budget. */
-export async function buildClaudeCliFallbackContextPrelude(params: {
-  cliSessionId: string | undefined;
-}): Promise<string> {
-  const sessionId = params.cliSessionId?.trim();
-  if (!sessionId) {
+export async function buildClaudeCliFallbackContextPrelude(
+  entry: Parameters<typeof resolveClaudeCliHistoryBinding>[0],
+): Promise<string> {
+  const binding = resolveClaudeCliHistoryBinding(entry);
+  if (!binding) {
     return "";
   }
-  const seed = await readClaudeCliFallbackSeed({ cliSessionId: sessionId });
+  const seed = await readClaudeCliFallbackSeed(binding);
   if (!seed) {
     return "";
   }
@@ -468,11 +470,23 @@ export function resolveCompletionToolPolicy(params: {
   completionNeedsMessageDelivery: boolean;
 }) {
   const { run, completionNeedsMessageDelivery, isSubagentAnnounceHandoff } = params;
+  const cliMcpReplay =
+    params.trustedSubagentAnnounceHandoff &&
+    params.isCliExecutionProvider &&
+    run.opts.privateCompletion &&
+    run.opts.toolsAllow === undefined &&
+    run.opts.trustedInternalHandoff
+      ? readCliMcpReplay(
+          run.opts.trustedInternalHandoff,
+          run.sessionEntry,
+          params.cliExecutionProvider,
+        )
+      : undefined;
   const completionRetainsRequesterTools =
     params.trustedSubagentAnnounceHandoff &&
     !params.isRawModelRun &&
     (!params.isCliExecutionProvider ||
-      (isClaudeCliProvider(params.cliExecutionProvider) &&
+      ((isClaudeCliProvider(params.cliExecutionProvider) || cliMcpReplay !== undefined) &&
         run.sessionEntry?.execHost !== "node" &&
         !run.opts.trustedInternalHandoff?.settleBatch &&
         !messageToolOwnsVisibleReply(run.opts))) &&
@@ -491,5 +505,10 @@ export function resolveCompletionToolPolicy(params: {
     (isSubagentAnnounceHandoff &&
       !completionRetainsRequesterTools &&
       !completionNeedsMessageDelivery);
-  return { completionRetainsRequesterTools, runtimeToolsAllow, disableTools };
+  return {
+    completionRetainsRequesterTools,
+    runtimeToolsAllow,
+    disableTools,
+    cliMcpReplay: completionRetainsRequesterTools ? cliMcpReplay : undefined,
+  };
 }

@@ -5,11 +5,11 @@ import {
   classifyAgentHarnessTerminalOutcome,
   prepareAgentRunTerminalReply,
   type AgentMessage,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AgentHarnessToolResultTelemetry } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { resolveCodexTtsProvenanceTransfer } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   attemptTerminal,
   type AttemptFailureSource,
@@ -54,11 +54,11 @@ export type CodexAppServerToolTelemetry = Partial<
     >;
   } & Pick<EmbeddedRunAttemptResult, "acceptedSessionSpawns">;
 
-class CodexProjectionSettlement extends AgentHarnessProjectionSettlement<EmbeddedRunAttemptParams> {
+class CodexProjectionSettlement extends AgentHarnessProjectionSettlement<CodexRunAttemptParams> {
   terminalReceipt: CodexTurn | undefined;
   turnTainted = false;
 
-  constructor(params: EmbeddedRunAttemptParams, isActive: () => boolean) {
+  constructor(params: CodexRunAttemptParams, isActive: () => boolean) {
     super(params, isActive, { label: "codex app-server" });
   }
 
@@ -110,6 +110,8 @@ export abstract class CodexTurnProjection {
   protected readonly usageProjection = new CodexUsageProjection();
   protected completedCompactionCount = 0;
 
+  readonly rawToolName = (callId: string) => this.toolTranscriptProjection.rawToolName(callId);
+
   /** Materialize terminal native-tool gaps while the durable checkpoint is still open. */
   prepareTerminalToolResultCheckpoint(
     toolTelemetry: CodexAppServerToolTelemetry,
@@ -158,7 +160,7 @@ export abstract class CodexTurnProjection {
   }
 
   constructor(
-    protected readonly params: EmbeddedRunAttemptParams,
+    protected readonly params: CodexRunAttemptParams,
     protected readonly threadId: string,
     protected readonly turnId: string,
     protected readonly options: CodexAppServerEventProjectorOptions = {},
@@ -404,7 +406,10 @@ export abstract class CodexTurnProjection {
       Boolean(toolTelemetry.successfulCronAdds || toolTelemetry.acceptedSessionSpawns?.length) ||
       this.generatedMediaProjection.hasGeneratedMedia() ||
       this.toolProgressProjection.hasPotentialSideEffects;
-    const mediaDelivery = this.generatedMediaProjection.projectDelivery(toolTelemetry);
+    const mediaDelivery = this.generatedMediaProjection.projectDelivery({
+      ...toolTelemetry,
+      silentReply: preparedTerminalReply.terminalReply.disposition === "silent",
+    });
     const sentMediaUrls = new Set(
       mediaDelivery.messagingToolSentMediaUrls.map((url) => url.trim()),
     );
@@ -444,6 +449,9 @@ export abstract class CodexTurnProjection {
       toolAudioAsVoice: toolTelemetry.toolAudioAsVoice,
       successfulCronAdds: toolTelemetry.successfulCronAdds,
       acceptedSessionSpawns: toolTelemetry.acceptedSessionSpawns,
+      ...(toolTelemetry.latestMcpConnectAction
+        ? { latestMcpConnectAction: toolTelemetry.latestMcpConnectAction }
+        : {}),
       cloudCodeAssistFormatError: false,
       contextTokens,
       contextTokensSource,
@@ -529,7 +537,7 @@ export abstract class CodexTurnProjection {
   }
 
   protected emitAgentEvent(
-    event: Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0],
+    event: Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0],
   ): void {
     if (!this.projectionClosed) {
       emitCodexAgentEvent(this.params, event);

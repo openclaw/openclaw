@@ -1,7 +1,7 @@
 import { collectUpdateCaptureInventory } from "../commands/update-capture-cleanup.js";
 import { resolveStateDir } from "../config/paths.js";
 import { withOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
-import { formatErrorMessage } from "./errors.js";
+import { StateDatabaseOfflineMaintenanceError } from "./gateway-state-owner-errors.js";
 import {
   type UpdateRecoveryBackupRead,
   type UpdateRecoveryCaptureFault,
@@ -11,6 +11,7 @@ import {
 import { isNeverActivatedFailedUpdate } from "./update-run-activation.js";
 import { getUpdateRunAsync } from "./update-run-reader.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
+import { formatUpdateStatusInspectionError } from "./update-run-status.js";
 
 function resolveUpdateRecoveryTerminalOutcome(
   run: UpdateRunRecord | undefined,
@@ -31,19 +32,21 @@ function resolveUpdateRecoveryTerminalOutcome(
 
 function unreadableCapture(
   directory: string,
-  error: string,
+  error: unknown,
   isCapture = true,
   fault?: UpdateRecoveryCaptureFault,
-  detail?: string,
+  faultDetail?: string,
 ) {
-  const reason = error.replace(/\.+$/u, "");
+  const maintenance = error instanceof StateDatabaseOfflineMaintenanceError;
+  const inspection = formatUpdateStatusInspectionError(error);
+  const detail = inspection.replace(/\.+$/u, "");
   if (fault === "foreign") {
     // The capture was read; it records another state directory or run, so it is not damaged.
     return {
       directory,
       status: "foreign" as const,
       nextAction: "openclaw update cleanup --dry-run",
-      message: `Update capture at ${directory} belongs to another state or update run: ${detail ?? reason}. It is not used for recovery here. \`openclaw update cleanup --dry-run\` shows whether cleanup would retire it and why; nothing is removed without confirmation.`,
+      message: `Update capture at ${directory} belongs to another state or update run: ${faultDetail ?? detail}. It is not used for recovery here. \`openclaw update cleanup --dry-run\` shows whether cleanup would retire it and why; nothing is removed without confirmation.`,
     };
   }
   if (fault === "unverified") {
@@ -52,7 +55,7 @@ function unreadableCapture(
       directory,
       status: "unverified" as const,
       nextAction: "openclaw update status",
-      message: `Update capture at ${directory} could not be verified: ${reason}. This may be temporary; run \`openclaw update status\` again. Retained files are unverified evidence for manual inspection.`,
+      message: `Update capture at ${directory} could not be verified: ${detail}. This may be temporary; run \`openclaw update status\` again. Retained files are unverified evidence for manual inspection.`,
     };
   }
   const subject = isCapture ? "Update capture" : "Update capture root";
@@ -62,9 +65,12 @@ function unreadableCapture(
   return {
     directory,
     status: "unreadable" as const,
-    nextAction:
-      "Preserve this capture and current state; inspect with openclaw update status --json before manual recovery.",
-    message: `${subject} at ${directory} is unreadable: ${reason}. ${retained}`,
+    nextAction: maintenance
+      ? inspection
+      : "Preserve this capture and current state; inspect with openclaw update status --json before manual recovery.",
+    message: maintenance
+      ? `${subject} at ${directory}: update history is temporarily unavailable. ${retained}`
+      : `${subject} at ${directory} is unreadable: ${detail}. ${retained}`,
   };
 }
 
@@ -155,7 +161,7 @@ export async function inspectUpdateRecoveryBackups(readRun = getUpdateRunAsync) 
       try {
         forwardResolved = await hasUpdateRecoveryForwardResolution(ref, run);
       } catch (error) {
-        return unreadableCapture(ref.directory, formatErrorMessage(error));
+        return unreadableCapture(ref.directory, error);
       }
       if (forwardResolved) {
         return {

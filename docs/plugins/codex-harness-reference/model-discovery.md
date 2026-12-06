@@ -117,6 +117,9 @@ reject arbitrary model overrides, so the broker must enforce allowed selectors
 on every request. Disable native session discovery with
 `sessionCatalog.enabled: false` when no native history should be imported.
 
+A model missing from the catalog keeps the normal native tool settings. If a specific
+Responses endpoint rejects grammar-format tools, see [Direct tools for a strict endpoint](/plugins/codex-harness-reference/dynamic-tools#direct-tools-for-a-strict-endpoint).
+
 A custom endpoint is not automatically a supported Codex route. Explicit
 `agentRuntime.id: "codex"` does not bypass prepared-route compatibility or the
 trusted-endpoint requirement for model-backed approval review. A workload API
@@ -140,8 +143,8 @@ response remains authoritative even if it contains no visible models; HTTP
 `401` and `403` return an empty catalog rather than exposing fallback models.
 
 <Note>
-The bundled harness is `@openai/codex` `0.172.0`, which exceeds the reported
-GPT-6.2 minimum version. On November 25, 2026, an unauthenticated `model/list`
+The bundled harness is `@openai/codex` `0.174.0`, which exceeds the reported
+GPT-6.2 minimum version. On December 4, 2026, an unauthenticated `model/list`
 check with this version returned 11 visible entries and one default. Authenticated
 catalogs can differ. Run `/codex models` after starting or upgrading the Gateway
 to see the picker for your account. OpenClaw does not change existing configured

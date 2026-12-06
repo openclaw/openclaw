@@ -103,6 +103,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
 
 type ReplyMessageAccess = {
   revision: number;
+  revealedMessageKeys?: ReadonlySet<string>;
   navigationId: string | null;
   read: (messageId: string) => unknown;
   /** How the Gateway answered a lookup without a message. */
@@ -175,6 +176,7 @@ export type ChatThreadProps = Omit<
     queue: ChatQueueItem[];
     initialTurnId?: string;
     pendingInputs?: ChatPendingInputsPage["items"];
+    canResend?: boolean;
     chatBubbleMode?: boolean;
     showThinking: boolean;
     showToolCalls: boolean;
@@ -378,7 +380,7 @@ function toggleTouchMessageMeta(event: PointerEvent, messageElements: Iterable<H
   ) {
     return;
   }
-  const group = target.closest(".chat-group--with-footer");
+  const group = target.closest(".chat-inter-session-message, .chat-group--with-footer");
   if (
     !(group instanceof HTMLElement) ||
     !transcript.contains(group) ||

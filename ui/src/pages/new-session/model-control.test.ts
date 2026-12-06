@@ -14,12 +14,21 @@ import {
   thinkingLevels as levels,
 } from "./model-control-view-queries.test-support.ts";
 import { contextWith, renderControl } from "./model-control.test-support.ts";
-import type { NewSessionModelLoadOptions } from "./model-selection.ts";
+import type { ModelSelectionChange, NewSessionModelLoadOptions } from "./model-selection.ts";
 import * as modelTarget from "./model-target.ts";
 import { loadNewSessionPreference, replaceBrowserPreference } from "./preferences.ts";
 
 const luna = { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", provider: "openai" };
 const sol = { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", provider: "openai", reasoning: true };
+
+// The trigger shows the OpenAI mark, so its visible name drops "GPT"; its accessible name stays full.
+function expectCompactTrigger(trigger: Element | null | undefined, full: string, visible: string) {
+  expect(trigger?.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
+  expect(trigger?.querySelector(".chat-controls__inline-select-label")?.textContent?.trim()).toBe(
+    visible,
+  );
+  expect(trigger?.getAttribute("aria-label")).toContain(full);
+}
 const effortAgent = {
   id: "main",
   model: { primary: "openai/gpt-5.6-sol" },
@@ -52,6 +61,77 @@ afterEach(() => {
   managed.reset();
   vi.restoreAllMocks();
 });
+
+it("submits the literal namespaced model ID chosen in the picker", async () => {
+  const agent = { id: "main", model: { primary: "acme/other/bar-1" } };
+  const { control, context, draw } = setup(
+    [
+      { id: "other/bar-1", name: "Bar 1", provider: "acme" },
+      { id: "acme/foo-1", name: "Foo 1", provider: "acme" },
+    ],
+    [],
+    agent,
+  );
+  control.load(context, "main", true, { agent });
+  const findFoo = () =>
+    [...draw().querySelectorAll<HTMLButtonElement>("[data-chat-model-option]")].find(
+      (option) =>
+        option.querySelector(".chat-controls__model-option-name")?.textContent === "Foo 1",
+    );
+  await vi.waitFor(() => expect(findFoo()).toBeDefined());
+  findFoo()!.click();
+  expect(control.modelForSubmission()).toBe("acme/acme/foo-1");
+});
+
+it.each([
+  ["shortened legacy value", "acme/foo-1", false, "acme/acme/foo-1"],
+  ["exact short value in a collision", "acme/foo-1", true, "acme/foo-1"],
+  ["exact qualified value in a collision", "acme/acme/foo-1", true, "acme/acme/foo-1"],
+] as const)(
+  "restores the %s from stored last-used preferences",
+  async (_label, stored, sibling, expected) => {
+    const gatewayUrl = "ws://namespaced-upgrade.example";
+    const storageKey = `openclaw.new-session.preferences.v1:${gatewayUrl}`;
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        agents: { main: { model: stored, thinkingLevel: "low" } },
+      }),
+    );
+    try {
+      const models = [
+        testModel("acme", "other/bar-1"),
+        testModel("acme", "acme/foo-1", { reasoning: true, thinkingLevels: levels(["low"]) }),
+        ...(sibling
+          ? [testModel("acme", "foo-1", { reasoning: true, thinkingLevels: levels(["low"]) })]
+          : []),
+      ];
+      const { context } = contextWith(models);
+      context.config.current.newSessionModelDefaults = "last-used";
+      const onSave = vi.fn<ModelSelectionChange>((change) =>
+        replaceBrowserPreference(gatewayUrl, "main", {
+          ...loadNewSessionPreference(gatewayUrl, "main"),
+          ...change,
+        }),
+      );
+      const control = managed.make(() => undefined, onSave);
+      control.load(context, "main", true, {
+        agent: { id: "main", model: { primary: "acme/other/bar-1" } },
+        preference: loadNewSessionPreference(gatewayUrl, "main"),
+      });
+      await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+      expect(control.modelForSubmission()).toBe(expected);
+      expect(control.thinkingLevel).toBe("low");
+      expect(loadNewSessionPreference(gatewayUrl, "main")).toMatchObject({
+        thinkingLevel: "low",
+        model: stored,
+      });
+      expect(onSave).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem(storageKey);
+    }
+  },
+);
 
 it("reuses runtime resolution until model inputs change, including mutable defaults", async () => {
   const local = { id: "local", source: "model" as const };
@@ -129,7 +209,7 @@ it("waits for selected-agent defaults after catalog hydration", async () => {
   expect(controlElement(loading, "thinking-select")?.dataset.chatThinkingDisabled).toBe("true");
   const ready = draw(effortAgent);
   expect(controlElement(ready, "model-default", "true")?.textContent).toContain(sol.name);
-  expect(controlElement(ready, "model-select")?.textContent).toContain(sol.name);
+  expectCompactTrigger(controlElement(ready, "model-select"), sol.name, "5.6 Sol");
   expect(controlElement(ready, "thinking-select")?.textContent).toContain("High");
   // The effort panel is lazy; its first chunk load can land after the synchronous draw.
   await vi.waitFor(() =>
@@ -163,7 +243,7 @@ it("keeps an all-cold catalog disabled with provider setup", async () => {
     expect(draw().querySelector("[data-chat-model-auth-state]")).not.toBeNull(),
   );
   const container = draw();
-  expect(container.querySelector("[data-chat-model-select]")?.textContent).toContain(luna.name);
+  expectCompactTrigger(container.querySelector("[data-chat-model-select]"), luna.name, "5.6 Luna");
   const options = [...container.querySelectorAll<HTMLElement>("[data-chat-model-option]")];
   expect(options).toHaveLength(2);
   expect(options[0]?.getAttribute("aria-label")).toContain("Sign-in needed");
@@ -199,7 +279,7 @@ it("does not restore a stale preference when picker-open recovery succeeds", asy
   refresh.reject(new Error("refresh failed"));
   await vi.waitFor(() => expect(find("model-catalog-state", "error")).not.toBeNull());
   expect(draw().querySelectorAll("[data-chat-model-option]")).toHaveLength(2);
-  expect(find("model-select")?.textContent).toContain(sol.name);
+  expectCompactTrigger(find("model-select"), sol.name, "5.6 Sol");
   const picker = draw().querySelector<HTMLDetailsElement>(".chat-controls__model-picker")!;
   picker.open = true;
   picker.dispatchEvent(new Event("toggle"));

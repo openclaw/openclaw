@@ -139,15 +139,13 @@ const discoveryResult = (profile: string) => ({
 });
 const disabledServer = { mcp: { servers: { docs: { command: "docs-mcp", enabled: false } } } };
 
-function createAddServerHarness(
-  options: {
-    globalError?: string;
-    throwGlobal?: boolean;
-    sessionError?: string;
-    refreshError?: string;
-    navigateAfterSave?: boolean;
-  } = {},
-) {
+function createAddServerHarness(options: {
+  globalError?: string;
+  throwGlobal?: boolean;
+  sessionError?: string;
+  refreshError?: string;
+  navigateAfterSave?: boolean;
+}) {
   const context = createContext({ runtimeConfig: {} });
   const state = createState();
   const session: GatewaySessionRow = {

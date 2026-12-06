@@ -430,3 +430,29 @@ it("selects background reset context from detached facts without validating disc
     ...iterateSessionContextEntryFacts([...facts.slice(0, 1), ...facts.slice(-1)]),
   ]).toThrow("Invalid background result placement marker");
 });
+
+it.each([
+  [undefined, "no data"],
+  [{ resultEntryIds: ["pending"] }, "afterEntryId is missing, not a string or null"],
+  [
+    { afterEntryId: 7, resultEntryIds: ["pending"] },
+    "afterEntryId is number, not a string or null",
+  ],
+  [{ afterEntryId: null, resultEntryIds: [] }, "resultEntryIds is not a non-empty list of ids"],
+])("names why a selected placement marker is invalid (%j)", (data, reason) => {
+  const facts = structuredClone(
+    [
+      {
+        ...entryBase("marker-1", null),
+        type: "custom",
+        customType: "openclaw.background-result-placement",
+        data: data as never,
+      } satisfies Entry,
+      user("new", "marker-1", "NEW_PAYLOAD"),
+    ].map(collectSessionContextEntryFact),
+  );
+  expect(() => [...iterateSessionContextEntryFacts(facts)]).toThrow(
+    `Invalid background result placement marker: ${reason} (entry marker-1)`,
+  );
+  expect(JSON.stringify(facts)).not.toContain("PAYLOAD");
+});

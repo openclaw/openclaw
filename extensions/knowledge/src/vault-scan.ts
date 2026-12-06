@@ -1,7 +1,10 @@
 import * as fs from "node:fs";
 import path from "node:path";
-import { Check } from "typebox/value";
+import { isMainThread } from "node:worker_threads";
+import { openRootFileSync, readFileDescriptorBoundedSync } from "@openclaw/fs-safe/advanced";
+import { Compile } from "typebox/compile";
 import { annotationEvidence, annotationProblems } from "./annotations.js";
+import { isOccurrencePeriod, readClaimOccurrence } from "./claim-occurrence.js";
 import {
   EvidenceInspector,
   fileStamp,
@@ -20,6 +23,7 @@ import {
   type Recall,
   type Scope,
 } from "./model.js";
+import { occurrenceEvidence, occurrenceExcerptDigest } from "./occurrence-evidence.js";
 import {
   bundledOntology,
   parseOntology,
@@ -29,6 +33,7 @@ import {
 } from "./ontology.js";
 import { documentLinkReader } from "./page-citations.js";
 import { sampleVaultRoot } from "./plugin-files.js";
+import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import { eligible } from "./retrieval.js";
 import { digest, MAX_ENTRIES } from "./scan-primitives.js";
 import type { ScanResult } from "./scan-result.js";
@@ -39,8 +44,10 @@ import {
 } from "./source-records.js";
 import { temporalProblems } from "./temporal.js";
 export { digest };
+const compileScope = () => Compile(Envelope.properties.scope);
+let scopeValidator: ReturnType<typeof compileScope> | undefined;
 function sameScope(a: unknown, b: Scope): boolean {
-  if (!a || typeof a !== "object" || !Check(Envelope.properties.scope, a)) {
+  if (!a || typeof a !== "object" || !(scopeValidator ??= compileScope()).Check(a)) {
     return false;
   }
   const scope = a;
@@ -92,15 +99,39 @@ export class VaultScanner {
       records: LoadedRecord[],
       scope: Scope,
       evidence: EvidenceInspector,
+      files: ScanCache["files"],
     ) => void,
     private readonly cache?: ScanCache,
   ) {}
-  private read(relative: string) {
-    return readText(
-      this.root,
-      relative,
-      relative.endsWith(".md") ? RECORD_MAX_BYTES : AUXILIARY_MAX_BYTES,
-    );
+  private read(relative: string, directory: Awaited<ReturnType<typeof safeRoot>>) {
+    const maxBytes = relative.endsWith(".md") ? RECORD_MAX_BYTES : AUXILIARY_MAX_BYTES;
+    if (isMainThread) {
+      return readText(directory, relative, { maxBytes });
+    }
+    const opened = openRootFileSync({
+      rootPath: directory.rootDir,
+      rootRealPath: directory.rootReal,
+      absolutePath: path.join(directory.rootDir, relative),
+      boundaryLabel: "Knowledge vault",
+      allowedType: "file",
+      maxBytes,
+      rejectHardlinks: true,
+      symlinks: "reject",
+    });
+    if (!opened.ok) {
+      throw new Error("Unsafe vault file", { cause: opened.error });
+    }
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(
+        readFileDescriptorBoundedSync(opened.fd, maxBytes),
+      );
+    } finally {
+      if (opened.close) {
+        opened.close();
+      } else {
+        fs.closeSync(opened.fd);
+      }
+    }
   }
   /** Current catalog. Reuses the cached scan when no record, ontology or cited
    * file changed; otherwise scans, observes and caches a frozen result. Overlay
@@ -206,12 +237,15 @@ export class VaultScanner {
       seen = new Set<string>();
     const directory = this.empty ? null : await safeRoot(this.root);
     const records: LoadedRecord[] = [];
+    const verifiedOccurrenceExcerpts = new Map<string, string>();
     const sources: OntologySource[] = [await bundledOntology(issues)];
     let visited = 0;
     const add = (file: string, code: string, message: string) =>
       issues.push({ path: file, code, message: message.slice(0, 1000) });
     // Record and auxiliary sizes are independently bounded by the guarded reader.
-    const read = async (file: string) => overlay?.artifacts[file] ?? (await this.read(file));
+    const read = async (file: string) =>
+      overlay?.artifacts[file] ?? (await this.read(file, directory!));
+
     const walk = async (dir = "", depth = 0): Promise<void> => {
       if (depth > 8) {
         throw new Error("Vault directory depth exceeds 8");
@@ -325,12 +359,12 @@ export class VaultScanner {
             if (!match) {
               throw new Error("Expected a closed YAML frontmatter block");
             }
-            let metadata = parseYaml(match[1]!);
+            const authored = parseYaml(match[1]!);
             // A moved/mislabeled record cannot acquire the containing partition's authority.
             const candidate =
-              metadata && typeof metadata === "object"
-                ? "scope" in metadata
-                  ? metadata.scope
+              authored && typeof authored === "object"
+                ? "scope" in authored
+                  ? authored.scope
                   : undefined
                 : undefined;
             if (!sameScope(candidate, this.scope)) {
@@ -340,7 +374,7 @@ export class VaultScanner {
               add(file, "invalid-record", issue);
               continue;
             }
-            metadata = hydrateMetadata(metadata, (p) => {
+            const metadata = hydrateMetadata(authored, (p) => {
               const observedStamp = descriptorStamp(p);
               descriptors.set(p, observedStamp);
               evidence.stamps.set(p, observedStamp);
@@ -353,9 +387,6 @@ export class VaultScanner {
                 throw error;
               }
             });
-            if (!Check(Envelope, metadata)) {
-              throw new Error("Record envelope is invalid");
-            }
             const record: LoadedRecord = {
               id: metadata.id,
               title: metadata.title,
@@ -539,6 +570,14 @@ export class VaultScanner {
           problem("invalid-temporal", message);
         }
       }
+      const occurrence = readClaimOccurrence(m);
+      if (occurrence === null) {
+        add(
+          r.path,
+          "invalid-claim-occurrence",
+          "Repair or remove the malformed claim_occurrence block. Use YYYY or YYYY-MM for periods. An originalPeriod requires both citation and excerptSha256 as lowercase SHA-256 digests.",
+        );
+      }
       for (const message of annotationProblems(m, (id) => byId.get(id) ?? [])) {
         problem("invalid-annotation", message);
       }
@@ -565,6 +604,12 @@ export class VaultScanner {
       for (const reference of m.dependencies ?? []) {
         resolve(reference);
       }
+      const needsPassage =
+        occurrence?.originalPeriod ||
+        occurrence?.period ||
+        (m.kind === "claim" && isOccurrencePeriod(m.fields?.occurred_at));
+      const bound = needsPassage ? occurrenceEvidence(m, occurrence?.citation) : undefined;
+      let passageDigest: string | undefined;
       for (const e of [...(m.evidence ?? []), ...annotationEvidence(m)]) {
         try {
           if (!e.path.startsWith("artifacts/")) {
@@ -584,15 +629,17 @@ export class VaultScanner {
             ) {
               throw new Error("Invalid evidence line range");
             }
-            if (
-              e.quote &&
-              !lines
-                .slice(e.start_line - 1, e.end_line)
-                .join("\n")
-                .includes(e.quote)
-            ) {
-              throw new Error("Quote not found at evidence locator");
+            if (e.quote || e === bound) {
+              const passage = lines.slice(e.start_line - 1, e.end_line).join("\n");
+              if (e.quote && !passage.includes(e.quote)) {
+                throw new Error("Quote not found at evidence locator");
+              }
+              if (e === bound) {
+                passageDigest = occurrenceExcerptDigest(passage);
+              }
             }
+          } else if (e === bound) {
+            passageDigest = evidence.passageDigest(e, REMEMBER_EXCERPT_MAX_BYTES);
           } else {
             evidence.inspect(e);
           }
@@ -603,11 +650,31 @@ export class VaultScanner {
           );
         }
       }
+      if (
+        passageDigest &&
+        (!occurrence?.originalPeriod || passageDigest === occurrence.excerptSha256)
+      ) {
+        verifiedOccurrenceExcerpts.set(r.path, passageDigest);
+      } else if (occurrence?.originalPeriod) {
+        add(
+          r.path,
+          "invalid-claim-occurrence",
+          "The original period does not match its retained passage and excerpt digest.",
+        );
+      }
     }
     if (!overlay) {
-      this.observe?.(records, this.scope, evidence);
+      this.observe?.(records, this.scope, evidence, parsed);
     }
-    const data = { records, recall, ontology, sources, issues, checkedAt: "" };
+    const data = {
+      records,
+      recall,
+      ontology,
+      sources,
+      issues,
+      verifiedOccurrenceExcerpts,
+      checkedAt: "",
+    };
     const navigable = eligible(data, undefined, false);
     const readLinks = documentLinkReader(
       linkTargets(records, navigable),

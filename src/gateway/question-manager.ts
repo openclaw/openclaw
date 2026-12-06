@@ -52,6 +52,7 @@ export class QuestionManagerError extends Error {
 
 type QuestionManagerRequest = {
   id?: string;
+  message?: string;
   questions: Question[];
   agentId?: string;
   sessionKey?: string;
@@ -183,6 +184,7 @@ export class QuestionManager {
     }
     const record: QuestionRecord = {
       id,
+      ...(params.message ? { message: params.message } : {}),
       questions: params.questions,
       ...(params.agentId ? { agentId: params.agentId } : {}),
       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),

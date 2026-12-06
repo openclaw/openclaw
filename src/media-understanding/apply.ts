@@ -231,7 +231,7 @@ export async function applyMediaUnderstanding(params: {
             skipAttachmentIndexes:
               audioAttachmentIndexes.size > 0 ? audioAttachmentIndexes : undefined,
             // Placement is the caller's fact. Absent an authoritative host-readable
-            // placement, suppress — a wrong path is worse than the plain marker (#122411).
+            // placement, suppress — a wrong path is worse than the plain marker.
             selfServePathsEnabled: params.selfServeLocalPaths === true,
             signal: params.execution?.signal,
             assertCurrent: params.execution
@@ -271,7 +271,7 @@ export async function applyMediaUnderstanding(params: {
       // absence-of-processing marker would contradict what the model sees.
       // Recorded per-attachment failures stay visible — they are authoritative
       // regardless of native delivery. Partial/failed native hydration remains
-      // unexplainable at this frozen-prompt stage (#122101).
+      // unexplainable at this frozen-prompt stage.
       if (
         capability === "image" &&
         decision.nativeVisionActive !== false &&
@@ -285,17 +285,25 @@ export async function applyMediaUnderstanding(params: {
     const contextBlocks = applyAttachmentMarkerBudget([...fileContext.blocks, ...mediaMarkers]);
     if (outputs.length > 0 || contextBlocks.length > 0) {
       const fileSuffix = contextBlocks.length > 0 ? contextBlocks.join("\n\n").trim() : undefined;
-      const enrich = (body?: string) => {
+      const enrich = (body?: string, suffix = fileSuffix) => {
         const formatted = formatMediaUnderstandingBody({ body, outputs });
-        if (fileSuffix === undefined) {
+        if (!suffix) {
           return formatted;
         }
         const base = typeof formatted === "string" ? formatted.trim() : "";
-        return base ? `${base}\n\n${fileSuffix}`.trim() : fileSuffix;
+        return base ? `${base}\n\n${suffix}`.trim() : suffix;
       };
       // Channels may carry preflight transcripts only in prepared agent text.
       // Enrich that base before changing the separate transport envelope.
-      ctx.agentText = enrich(ctx.agentText ?? ctx.BodyForAgent ?? ctx.Body);
+      const agentBody = ctx.agentText ?? ctx.BodyForAgent ?? ctx.Body;
+      if (mediaMarkers.length > 0) {
+        // Capture provenance here, not by matching bracketed text in the reader.
+        ctx.MediaUnderstandingTranscriptText = enrich(
+          ctx.MediaUnderstandingTranscriptText ?? agentBody,
+          applyAttachmentMarkerBudget(fileContext.blocks).join("\n\n"),
+        );
+      }
+      ctx.agentText = enrich(agentBody);
       ctx.Body = enrich(ctx.Body);
       finalizeInboundContext(ctx, { forceBodyForCommands: true });
     }

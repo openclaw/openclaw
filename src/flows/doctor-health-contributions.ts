@@ -40,7 +40,7 @@ import {
 } from "./doctor-health-contribution.js";
 import { resolveFinalDoctorHealthContributions } from "./doctor-health-contributions-final.js";
 import { resolveInitialDoctorHealthContributions } from "./doctor-health-contributions-initial.js";
-import { withDoctorProgress } from "./doctor-health-startup.js";
+import { isDoctorRepairRefused, withDoctorProgress } from "./doctor-health-startup.js";
 import { admitDoctorUpdateInspection, resolveDoctorUpdateBudget } from "./doctor-update-budget.js";
 import { normalizeHealthCheck } from "./health-check-adapter.js";
 import type { DoctorHealthCheck } from "./health-check-runner-types.js";
@@ -355,8 +355,68 @@ async function runDoctorHealthContributionList(
         ...contributions.filter((entry) => entry.updateWork?.kind === "finalize"),
       ]
     : contributions;
+  const collectAhead =
+    afterRestart && !ctx.updateBudget && !updateDoctorRun && !isDoctorRepairRefused(ctx);
+  const preparedReports = new Map<DoctorHealthContribution, () => void | Promise<void>>();
+  const runWithProgress = (contribution: DoctorHealthContribution, run: () => Promise<void>) => {
+    const runInScope = () => {
+      if (!runWithPluginMetadataSnapshot) {
+        return run();
+      }
+      const workspaceDir = resolveDoctorWorkspaceDir(ctx.cfg, ctx.env);
+      return runWithPluginMetadataSnapshot({ config: ctx.cfg, workspaceDir }, run);
+    };
+    return withDoctorProgress(
+      contribution.label,
+      () => measureDoctorContribution(ctx, contribution, runInScope),
+      ctx.options.json !== true,
+    );
+  };
+  // A physical scan owns its worker. Use its wait for one serial lane of independent
+  // reports, and settle both lanes before continuing with the ordered interactive flow.
+  const collectDuringScan = async (
+    scan: Promise<void>,
+    remaining: readonly DoctorHealthContribution[],
+    scanId: string,
+  ) => {
+    let scanning = true;
+    const settled = Promise.allSettled([scan]).then(([result]) => {
+      scanning = false;
+      return result;
+    });
+    for (const contribution of remaining) {
+      if (!scanning || signal?.aborted) {
+        break;
+      }
+      const background = contribution.backgroundReport;
+      if (background?.during !== scanId) {
+        continue;
+      }
+      try {
+        await runWithProgress(contribution, async () => {
+          signal?.throwIfAborted();
+          preparedReports.set(contribution, await background.prepare(ctx));
+        });
+      } catch (error) {
+        // Keep optional warnings and fatal errors at the contribution's own position.
+        preparedReports.set(contribution, () => {
+          throw error;
+        });
+        if (
+          error instanceof DoctorStateMigrationRefusalError ||
+          error instanceof ConfigWritePostCommitError
+        ) {
+          break;
+        }
+      }
+    }
+    const result = await settled;
+    if (result.status === "rejected") {
+      throw result.reason;
+    }
+  };
   try {
-    for (const contribution of ordered) {
+    for (const [index, contribution] of ordered.entries()) {
       signal?.throwIfAborted();
       if (!afterRestart && contribution.placement && ctx.afterRestartContributions) {
         ctx.afterRestartContributions.push(contribution);
@@ -389,10 +449,15 @@ async function runDoctorHealthContributionList(
         continue;
       }
       try {
+        const report = preparedReports.get(contribution);
         const run = async () => {
           signal?.throwIfAborted();
           try {
-            await contribution.run(ctx);
+            if (report) {
+              await report();
+            } else {
+              await contribution.run(ctx);
+            }
           } finally {
             // Deferred session writers settle here. An optional diagnostic cannot
             // turn their recorded refusal into permission for later repairs.
@@ -402,19 +467,17 @@ async function runDoctorHealthContributionList(
             await reportDeferredLegacyState(ctx);
           }
         };
-        await withDoctorProgress(
-          contribution.label,
-          () =>
-            measureDoctorContribution(ctx, contribution, async () => {
-              if (!runWithPluginMetadataSnapshot) {
-                await run();
-              } else {
-                const workspaceDir = resolveDoctorWorkspaceDir(ctx.cfg, ctx.env);
-                await runWithPluginMetadataSnapshot({ config: ctx.cfg, workspaceDir }, run);
-              }
-            }),
-          ctx.options.json !== true,
-        );
+        // A prepared report has already announced and timed its collection.
+        const work = report ? run() : runWithProgress(contribution, run);
+        if (
+          collectAhead &&
+          !report &&
+          ordered.some((entry) => entry.backgroundReport?.during === contribution.id)
+        ) {
+          await collectDuringScan(work, ordered.slice(index + 1), contribution.id);
+        } else {
+          await work;
+        }
         signal?.throwIfAborted();
         if (retirementOnly && (ctx.healthFindings?.length || ctx.updateWarnings?.length)) {
           ctx.retirementOnly = false;

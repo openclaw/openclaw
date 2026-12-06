@@ -3,7 +3,6 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { readToolStringParam } from "../../agents/tools/common.js";
-import { normalizeChatType, type ChatType } from "../../channels/chat-type.js";
 import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import {
@@ -19,7 +18,6 @@ import type {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
-import { resolveFirstBoundAccountId } from "../../routing/bound-account-read.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveMessageChannelSelection } from "./channel-selection.js";
 import { validateExplicitMessageAccountSelection } from "./message-account-selection.js";
@@ -31,61 +29,13 @@ import {
 } from "./message-action-normalization.js";
 import { hasPotentialPluginActionParam } from "./message-action-param-keys.js";
 import { actionRequiresTarget } from "./message-action-spec.js";
+import { addTargetCandidates, resolveMessageAgentBinding } from "./message-agent-binding.js";
 import { enforceCrossContextPolicy } from "./outbound-policy.js";
 import {
   invalidMessageActionTargetError,
   missingMessageActionTargetError,
 } from "./target-errors.js";
-import { normalizeTargetForProvider } from "./target-normalization.js";
 import { resolveChannelTarget, type ResolvedMessagingTarget } from "./target-resolver.js";
-
-function addTargetCandidates(candidates: Set<string>, value: string, channel?: ChannelId) {
-  const normalized = normalizeOptionalString(value);
-  if (!normalized) {
-    return;
-  }
-  candidates.add(normalized);
-  const unprefixed = normalized.replace(/^(channel|group|user):/i, "").trim();
-  if (unprefixed && unprefixed !== normalized) {
-    candidates.add(unprefixed);
-  }
-  if (channel !== undefined) {
-    const target = normalizeTargetForAccountBinding(channel, value);
-    if (target) {
-      addTargetCandidates(candidates, target);
-    }
-  }
-}
-
-function normalizeTargetForAccountBinding(channel: ChannelId, target: string): string | undefined {
-  try {
-    return normalizeTargetForProvider(channel, target);
-  } catch {
-    return undefined;
-  }
-}
-
-function inferPeerKindForAccountBinding(
-  channel: ChannelId,
-  target: string,
-  channelPlugin?: ChannelPlugin,
-): ChatType | undefined {
-  const inferred = normalizeChatType(
-    channelPlugin?.messaging?.inferTargetChatType?.({ to: target }),
-  );
-  if (inferred) {
-    return inferred;
-  }
-  const normalized = normalizeTargetForAccountBinding(channel, target);
-  const candidates = [target, normalized].filter((value): value is string => Boolean(value));
-  if (candidates.some((value) => /^user:/i.test(value))) {
-    return "direct";
-  }
-  if (candidates.some((value) => /^(channel|group):/i.test(value))) {
-    return "channel";
-  }
-  return undefined;
-}
 
 function hasExplicitSingularTargetParam(params: Record<string, unknown>): boolean {
   return readTrimmedStringAlias(params, ["target", "to", "channelId"]) !== undefined;
@@ -244,26 +194,13 @@ export async function prepareMessageRoute(params: {
   });
   let accountId = explicitAccountId ?? input.defaultAccountId;
   if (!accountId && agentId) {
-    const target = readTrimmedStringAlias(actionParams, ["to", "channelId"]);
-    if (!target) {
-      accountId = resolveFirstBoundAccountId({
-        cfg,
-        channelId: channel,
-        agentId,
-      });
-    } else {
-      const candidates = new Set<string>();
-      addTargetCandidates(candidates, target, channel);
-      const [peerId, ...exactPeerIdAliases] = Array.from(candidates);
-      accountId = resolveFirstBoundAccountId({
-        cfg,
-        channelId: channel,
-        agentId,
-        peerId,
-        exactPeerIdAliases,
-        peerKind: inferPeerKindForAccountBinding(channel, target, channelPlugin),
-      });
-    }
+    accountId = resolveMessageAgentBinding(
+      cfg,
+      agentId,
+      channel,
+      channelPlugin,
+      readTrimmedStringAlias(actionParams, ["to", "channelId"]),
+    );
   }
   const delegatesActionToGateway =
     Boolean(input.gateway) &&

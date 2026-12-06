@@ -8,11 +8,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import type WebSocket from "ws";
 import { createInfoWarnErrorLogger } from "../../test/helpers/mock-logger.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createCronTool } from "../agents/tools/cron-tool.js";
 import * as routedReplies from "../auto-reply/reply/route-reply.js";
 import { resetConfigRuntimeState } from "../config/config.js";
 import type * as CronDelivery from "../cron/delivery.js";
 import { readCronRunRecordsForTests } from "../cron/run-history.test-support.js";
-import { loadCronStore, saveCronStore } from "../cron/store.js";
+import { loadCronStore } from "../cron/store.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../cron/store/paths.js";
 import type { CronJobCreate } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
@@ -132,7 +133,6 @@ async function setupCronTestRun() {
   testState.sessionConfig = undefined;
   testState.cronEnabled = false;
   testState.cronTriggersEnabled = undefined;
-  await saveCronStore(storePath, { version: 1, jobs: [] });
   caseDir = dir;
 }
 
@@ -353,6 +353,38 @@ describe("gateway server cron", () => {
     vi.useRealTimers();
     sendCronAnnouncePayloadStrictMock.mockClear();
     await setupCronTestRun();
+  });
+
+  test("saves one job after correcting a rejected schedule in its original plan", async ({
+    onTestFinished,
+  }) => {
+    const { ws } = await startCronClient();
+    vi.stubEnv("OPENCLAW_GATEWAY_URL", ws.url);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const tool = createCronTool({ requireCreationPlan: true });
+    const job = makeCronJob("Planned reminder", {
+      schedule: { kind: "at", at: new Date(Date.now() + 86_400_000).toISOString() },
+    });
+    await tool.execute("plan", { action: "plan", names: [job.name] });
+    const add = (schedule: unknown) =>
+      tool.execute("add", { action: "add", job: { ...job, schedule } });
+    await expect(add({ date: "tomorrow", time: "09:00" })).rejects.toMatchObject({
+      gatewayCode: "INVALID_REQUEST",
+    });
+    await expect(add({ kind: "at", at: "not-a-time" })).rejects.toMatchObject({
+      gatewayCode: "INVALID_REQUEST",
+    });
+    await expect(add({ kind: "cron", expr: "0 0 30 2 *" })).rejects.toThrow(/no upcoming run time/);
+    const saved = await add(job.schedule);
+    expect(saved.details).toMatchObject({ automationCreation: { status: "created" } });
+    await expect(add(job.schedule)).rejects.toThrow(/unused position/);
+    expect(
+      (await loadCronStore(expectDefined(testState.cronStorePath, "cron store"))).jobs,
+    ).toEqual([
+      expect.objectContaining({ name: job.name, schedule: job.schedule, payload: job.payload }),
+    ]);
   });
 
   test("broadcasts cron attention state without repeating job definitions", async () => {

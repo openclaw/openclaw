@@ -5,7 +5,6 @@ import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { moveArrayEntry } from "../../lib/array-order.ts";
-import { formatDurationHuman } from "../../lib/format-duration.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { isAccessTokenExpiry } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -20,6 +19,7 @@ import {
 } from "./account-usage.tsx";
 import { modelProviderErrorMessage } from "./config-mutation.ts";
 import type { ModelProviderCard, ModelProviderPendingLogout } from "./data.ts";
+import { profileMeta } from "./profile-meta.ts";
 import { ProfileNameEditor } from "./profile-name-editor.tsx";
 import { reorderByArrow, startProfileRowDrag } from "./profile-reorder.ts";
 import { needsOAuthSignIn, profileStatus, providerStatusCoversAccount } from "./view-status.tsx";
@@ -53,6 +53,10 @@ export function showProfileLogoutSuccess(warning?: string): void {
   });
 }
 
+export function configOrderBusyKey(provider: string): string {
+  return "config-order:" + provider;
+}
+
 type ProviderProfile = ModelProviderCard["profiles"][number];
 
 export type ProviderProfilesViewProps = {
@@ -64,6 +68,8 @@ export type ProviderProfilesViewProps = {
   mutationBlockedReason: string | null;
   profileOrders: Record<string, string[]>;
   onProfileOrderChange: (cardId: string, provider: string, profileIds: string[] | null) => void;
+  /** Removes the provider's `auth.order` entry from configuration, for every agent. */
+  onClearConfigOrder: (cardId: string, provider: string) => void;
   onRenameProfile: (profileId: string, displayName: string) => Promise<boolean>;
   onRequestLogout: (pending: ModelProviderPendingLogout) => void;
   /** A provider sign-in is open or settling; only one runs at a time. */
@@ -77,13 +83,6 @@ export type ProviderProfilesViewProps = {
   onSignInAgain?: () => void;
 };
 
-const PROFILE_SOURCE_LABELS = new Map([
-  ["config", "modelProviders.profiles.sourceConfig"],
-  ["external", "modelProviders.profiles.sourceExternal"],
-  ["inherited", "modelProviders.profiles.sourceInherited"],
-  ["saved", "modelProviders.profiles.sourceSaved"],
-]);
-
 export function apiKeySource(card: ModelProviderCard): string | undefined {
   if (card.apiKey?.source === "config") {
     return t("modelProviders.credentials.configKey");
@@ -94,40 +93,6 @@ export function apiKeySource(card: ModelProviderCard): string | undefined {
   return card.apiKey.envVar
     ? t("modelProviders.credentials.envKeyNamed", { name: card.apiKey.envVar })
     : t("modelProviders.credentials.envKey");
-}
-
-function profileMeta(profile: ProviderProfile): string {
-  const parts: string[] = [];
-  const sourceKey = PROFILE_SOURCE_LABELS.get(profile.source ?? "");
-  if (sourceKey && profile.source !== "saved") {
-    parts.push(t(sourceKey));
-  }
-  if (profile.email && profile.displayName && profile.email !== profile.displayName) {
-    parts.push(profile.email);
-  }
-  if (profile.nameManagedByConfig) {
-    parts.push(t("modelProviders.profiles.nameManagedByConfig"));
-  }
-  if (profile.expiry) {
-    parts.push(
-      t(
-        profile.type === "oauth"
-          ? profile.status === "expired"
-            ? "modelProviders.accessTokenExpired"
-            : "modelProviders.accessTokenExpiresIn"
-          : "modelProviders.expiresIn",
-        { time: profile.expiry.label },
-      ),
-    );
-  }
-  if (profile.lastUsedAt) {
-    parts.push(
-      t("modelProviders.profiles.lastUsed", {
-        time: formatDurationHuman(Date.now() - profile.lastUsedAt),
-      }),
-    );
-  }
-  return parts.join(" · ");
 }
 
 function profileInitials(identity: string): string {
@@ -401,6 +366,27 @@ export function ProviderProfiles(
                     onClick={() => props.onProfileOrderChange(card().id, provider, null)}
                   >
                     {t("modelProviders.profiles.resetOrder")}
+                  </button>
+                )}
+              </For>
+              <For
+                each={groups().flatMap((group) =>
+                  group.lock === "auth-config" ? [group.provider] : [],
+                )}
+              >
+                {(provider) => (
+                  <button
+                    type="button"
+                    class="btn btn--sm btn--ghost"
+                    disabled={!props.canMutate || props.busy[configOrderBusyKey(provider)]}
+                    title={
+                      !props.canMutate
+                        ? (props.mutationBlockedReason ?? "")
+                        : t("modelProviders.profiles.clearConfigOrderHint", { provider })
+                    }
+                    onClick={() => props.onClearConfigOrder(card().id, provider)}
+                  >
+                    {t("modelProviders.profiles.clearConfigOrder")}
                   </button>
                 )}
               </For>

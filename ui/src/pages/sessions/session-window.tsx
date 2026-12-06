@@ -14,7 +14,7 @@ import { normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { presenceViewerLabel } from "../../lib/presence-users.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../lib/reactive/layout-measurement.ts";
-import { type SessionRowGroup, UNGROUPED_ID } from "../../lib/sessions/grouping.ts";
+import { type SessionRowGroup, UNGROUPED_ID } from "../../lib/sessions/table-grouping.ts";
 import { getAgentIdentity, SessionRows, sessionsTableColumnCount } from "./session-row.tsx";
 import { categoryDropHandlers } from "./sessions-filters.tsx";
 import type { SessionsProps } from "./view-types.ts";

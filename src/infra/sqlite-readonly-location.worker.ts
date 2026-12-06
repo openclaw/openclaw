@@ -22,6 +22,7 @@ import type { PreparedSqliteReadOnlyLocation } from "./sqlite-readonly-location.
 import { sqliteReadOnlyOperations } from "./sqlite-readonly-operation-registry.js";
 import {
   SQLITE_READONLY_WORKER_MAX_BUFFER,
+  SQLITE_READONLY_SESSION_READY_ARG,
   isSqliteSnapshotStagingMode,
   type SqliteReadOnlyWorkerResult,
 } from "./sqlite-readonly-worker-protocol.js";
@@ -308,6 +309,17 @@ function runSession(): void {
       .catch((error: unknown) => fail(id, error))
       .finally(scheduleOpenClawCompileCacheFlush);
   });
+  if (process.argv[4] === SQLITE_READONLY_SESSION_READY_ARG) {
+    try {
+      process.send?.("ready", (error) => {
+        if (error) {
+          stop(true);
+        }
+      });
+    } catch {
+      stop(true);
+    }
+  }
 }
 
 if (process.argv[2] === SQLITE_READONLY_CHILD_ARG) {

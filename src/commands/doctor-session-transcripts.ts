@@ -38,6 +38,7 @@ import {
   collectSessionSqliteMigrationFindings,
   formatSessionSqliteMigrationWarnings,
 } from "./doctor-session-sqlite-warnings.js";
+import { repairStaleInvalidEntryWindows } from "./doctor-session-stale-windows.js";
 import { repairLegacySessionTitles } from "./doctor-session-title-repair.js";
 import { repairLegacySessionWorktreeWorkspaces } from "./doctor-session-worktree-workspace.js";
 import {
@@ -260,6 +261,7 @@ export async function noteSessionTranscriptHealth(options?: {
     const deliveryReport = await repairCanonicalSessionDeliveryStates(rowRepairParams);
     await repairLegacySessionExecPolicy(rowRepairParams);
     await repairLegacyDashboardChatTypes(rowRepairParams);
+    await repairStaleInvalidEntryWindows(rowRepairParams);
     const acpKeyReport = await repairAcpSessionMetaKeysForDoctor({
       ...rowRepairParams,
       authority: maintenanceAuthority,
@@ -367,7 +369,7 @@ export async function noteSessionTranscriptHealth(options?: {
     if (!(error instanceof DoctorSqliteMaintenanceLockUnavailableError)) {
       recordPostSessionRefusal({
         code: "blocked-by-session-repair-failure",
-        message: `Post-session plugin repair was blocked because prerequisite session repair failed: ${String(error)}`,
+        message: formatErrorMessage(error),
       });
       throw error;
     }

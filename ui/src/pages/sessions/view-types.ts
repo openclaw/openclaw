@@ -6,6 +6,7 @@ type OptionalFields =
   | "labelDisabledReason"
   | "patchAdminDisabledReason"
   | "groupWriteDisabledReason"
+  | "groupCreateDisabledReason"
   | "deleteArchivedDisabledReason"
   | "deleteSelectedDisabledReason";
 

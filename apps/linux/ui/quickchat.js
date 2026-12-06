@@ -248,6 +248,7 @@ const elements = {
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 let agents = [];
 let activeIdentity;
+let draftAgentId;
 let selectingAgent = false;
 let identityRequestSequence = 0;
 let sending = false;
@@ -354,6 +355,12 @@ function setGatewayState(payload) {
     renderReplyWidgets();
   }
   if (gatewayState === "up" && (!wasUp || ownerChanged)) {
+    if (activeReply?.pendingSilentFinal) {
+      const final = activeReply.pendingSilentFinal;
+      activeReply.pendingSilentFinal = null;
+      void applyChatEvent(final);
+    }
+    recoverDisconnectedReply();
     void refreshAgents();
   }
 }
@@ -780,7 +787,7 @@ function startReply(target, prompt, expanded) {
   scheduleWidgetSync();
 }
 
-function applyChatEvent(payload) {
+async function applyChatEvent(payload, confirmedSilent = false) {
   if (!activeReply) {
     return;
   }
@@ -790,10 +797,25 @@ function applyChatEvent(payload) {
     return;
   }
   if (activeReply.terminalState) {
-    // A final needs the full text after a gap; an abort confirms the stop even without text.
-    const completeFinal = payload.state === "final" && assembleChatDelta(null, payload) !== null;
-    if (activeReply.terminalState !== "disconnected" || (!completeFinal && payload.state !== "aborted")) {
+    if (activeReply.terminalState !== "disconnected" ||
+        !["final", "aborted", "error"].includes(payload.state)) {
       return;
+    }
+    if (!confirmedSilent && payload.state === "final" && assembleChatDelta(null, payload) === null) {
+      // An omitted message alone cannot distinguish silence from text missed during the gap.
+      if (payload.message !== undefined || payload.deltaText !== undefined) return;
+      // The replacement socket delivers events while its startup requests are still pending.
+      if (gatewayState !== "up") {
+        activeReply.pendingSilentFinal = payload;
+        return;
+      }
+      const reply = activeReply;
+      const silent = await invoke("quickchat_confirm_silent_reply", {
+        runId: reply.runId,
+        gatewayGeneration: reply.gatewayGeneration,
+      }).catch(() => false);
+      if (!silent || activeReply !== reply || reply.gatewayGeneration !== gatewayGeneration ||
+          reply.terminalState !== "disconnected") return;
     }
     elements.reply.classList.remove("has-error");
     elements.replyError.textContent = "";
@@ -842,20 +864,38 @@ function applyChatEvent(payload) {
     elements.replyState.textContent = "Error";
     elements.replyError.textContent =
       typeof payload.errorMessage === "string" && payload.errorMessage.trim()
-        ? payload.errorMessage
+        ? window.plainTextProviderRejection(payload.errorMessage)
         : "Gateway reply failed.";
     scrollReplyToEnd();
   }
   updateSendButton();
 }
 
-function applyRecoveredReply(result) {
-  if ((activeReply?.terminalState && !activeReply.textIncomplete) || result.status !== "ok") return;
-  if (!Array.isArray(result.recoveredMessages) || result.recoveredMessages.length === 0) {
+function recoverDisconnectedReply() {
+  const reply = activeReply;
+  if (reply?.terminalState !== "disconnected" || reply.gatewayGeneration !== gatewayGeneration ||
+      gatewayState !== "up") {
+    return;
+  }
+  void invoke("quickchat_recover_reply", { runId: reply.runId }).then((messages) => {
+    if (activeReply === reply && reply.terminalState === "disconnected" &&
+        reply.gatewayGeneration === gatewayGeneration) {
+      applyRecoveredReply(reply, messages);
+    }
+  }).catch(() => {}); // Without a complete snapshot, keep the interruption and the editable draft.
+}
+
+function applyRecoveredReply(result, messages) {
+  if (!Array.isArray(messages)) {
     throw new Error("The completed reply could not be recovered.");
   }
+  if (messages.length === 0) {
+    // The Gateway confirmed silence. There is no history snapshot to replace buffered text.
+    applyChatEvent({ ...result, state: "final" }, true);
+    return;
+  }
   const content = [];
-  for (const message of result.recoveredMessages) {
+  for (const message of messages) {
     const text = chatMessageText(message);
     if (text) content.push({ type: "text", text });
     if (Array.isArray(message.content)) {
@@ -934,6 +974,7 @@ function handleChatEvent(payload) {
 function renderIdentity(identity) {
   const name = identity?.name?.trim() || "Agent";
   activeIdentity = identity;
+  if (elements.input.value.trim()) draftAgentId ??= identity?.id;
   renderAvatar(elements.agentAvatar, identity === null ? { name: "?" } : identity);
   elements.agentChip.title = identity === null ? "Choose agent" : name;
   elements.input.placeholder = identity === null ? "Choose an agent to send" : `Message ${name}`;
@@ -1010,6 +1051,7 @@ async function selectAgent(agentId) {
     if (gatewayGeneration !== owner) return;
     identityRequestSequence += 1;
     if (activeIdentity?.id !== identity.id) clearReply();
+    draftAgentId = undefined;
     renderIdentity(identity);
     closePopover();
   } catch (error) {
@@ -1263,7 +1305,10 @@ async function send(openDashboard) {
   updateSendButton();
   try {
     let expectedReply = draftStopTarget;
-    if (!expectedReply && activeReply && !activeReply.terminalState) {
+    if (
+      !expectedReply && message.toLowerCase() === "/stop" && activeReply &&
+      (!activeReply.terminalState || activeReply.terminalState === "disconnected")
+    ) {
       expectedReply = {
         gatewayGeneration: activeReply.gatewayGeneration,
         sessionKey: activeReply.sessionKey,
@@ -1272,9 +1317,12 @@ async function send(openDashboard) {
       // The first typed stop is session-wide; replay may only stop the original run.
       draftStopTarget = { ...expectedReply, retryRunId: activeReply.runId };
     }
+    // A passive chip refresh does not confirm a new recipient for an existing draft.
+    const displayedAgentId = activeIdentity?.id;
+    const recipientChanged = draftAgentId !== undefined && draftAgentId !== displayedAgentId;
     const result = await invoke("quickchat_send", {
       message,
-      displayedAgentId: activeIdentity?.id,
+      displayedAgentId: recipientChanged ? undefined : displayedAgentId,
       expectedReply,
     });
     if (!result || typeof result.sessionKey !== "string") {
@@ -1293,6 +1341,7 @@ async function send(openDashboard) {
     sending = false;
     sendError = "";
     elements.input.value = "";
+    draftAgentId = undefined;
     draftStopTarget = null;
     if (visibilitySequence !== sendVisibilitySequence || hiding) {
       clearPendingChat();
@@ -1307,9 +1356,12 @@ async function send(openDashboard) {
       for (const payload of pendingChatEvents) {
         applyChatEvent(payload);
       }
-      applyRecoveredReply(result);
+      if (result.status === "ok" && (!activeReply.terminalState || activeReply.textIncomplete)) {
+        applyRecoveredReply(result, result.recoveredMessages);
+      }
       if (gatewayDisconnectSequence !== sendDisconnectSequence || gatewayState !== "up") {
         terminalizeDisconnectedReply();
+        recoverDisconnectedReply();
       }
     }
     clearPendingChat();
@@ -1334,6 +1386,7 @@ async function send(openDashboard) {
     updateSendButton();
     elements.input.focus();
     // A strict send failure can mean the pinned agent vanished; re-sync the chip.
+    draftAgentId = undefined;
     void refreshAgents();
   }
 }
@@ -1349,6 +1402,7 @@ async function showDashboard() {
 
 window.addEventListener("resize", scheduleWidgetSync);
 elements.input.addEventListener("input", () => {
+  draftAgentId = elements.input.value.trim() ? draftAgentId ?? activeIdentity?.id : undefined;
   draftStopTarget = null;
   sendError = "";
   renderStatus();

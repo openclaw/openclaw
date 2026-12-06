@@ -34,14 +34,6 @@ const WORKSPACE_TOOL_NAMES = Object.freeze([
   "pdf",
 ]);
 const workspaceToolNames = new Set(WORKSPACE_TOOL_NAMES);
-const nativeWorkspaceToolNames: Readonly<Record<string, string>> = {
-  exec_command: "exec",
-  write_stdin: "process",
-  read_file: "read",
-  list_dir: "ls",
-  grep_files: "grep",
-  glob: "find",
-};
 
 /** Preserve omission and fence retained local-workspace preparation at both boundaries. */
 export function bindHostContinuationRetryCount(
@@ -59,11 +51,6 @@ export function bindHostContinuationRetryCount(
     : {};
 }
 
-function isWorkspaceToolName(name: string): boolean {
-  const normalized = normalizeToolPolicyName(name);
-  return workspaceToolNames.has(nativeWorkspaceToolNames[normalized] ?? normalized);
-}
-
 export function isWorkspaceTool(tool: AnyAgentTool): boolean {
   if (isCodeModeControlTool(tool)) {
     return false;
@@ -73,7 +60,11 @@ export function isWorkspaceTool(tool: AnyAgentTool): boolean {
     return plugin.workspaceAccess !== false;
   }
   const operation = getAgentToolActionDescriptor(tool)?.operation;
-  return operation === "filesystem" || operation === "process" || isWorkspaceToolName(tool.name);
+  return (
+    operation === "filesystem" ||
+    operation === "process" ||
+    workspaceToolNames.has(normalizeToolPolicyName(tool.name))
+  );
 }
 
 /** Bind one captured workspace owner to native admission and the host tool surface. */
@@ -106,7 +97,7 @@ export function prepareHostWorkspaceReadiness(
               toolKind: request.toolKind,
               params: request.params,
             }) &&
-            isWorkspaceToolName(request.toolName)
+            workspaceToolNames.has(normalizeToolPolicyName(request.toolName))
           ) {
             await wait(assertCurrent);
           }

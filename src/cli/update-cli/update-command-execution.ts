@@ -10,6 +10,7 @@ import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
 import { assertReadableGitMetadata } from "./schema-preflight.js";
 import { normalizeTag, readPackageVersion, UpdatePreMutationError } from "./shared.js";
+import { assertWindowsPackageActivationBudget } from "./update-command-activation.js";
 import {
   admitUpdateCandidateDatabaseMetadata,
   assertUpdateCandidateExecutor,
@@ -482,6 +483,17 @@ export async function executeMutableUpdate(
       selected: preManagedServiceStop,
       phase: "before-stop",
     });
+    if (
+      process.platform === "win32" &&
+      params.updateInstallKind === "package" &&
+      preManagedServiceStop?.running &&
+      !servicePrepared
+    ) {
+      assertWindowsPackageActivationBudget(
+        originalRun?.deadline?.remainingMs() ?? params.timeoutMs,
+        params.retainedRuntimeDurationMs,
+      );
+    }
     // Activation is this run's first state change. Copy the originals after the last
     // pre-stop refusal, while the Gateway still serves, and before the activation clock
     // starts: a refused run copies nothing and the copy never spends activation time.
