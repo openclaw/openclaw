@@ -30,6 +30,16 @@ export type PendingReplyDelivery = {
   text: string;
 };
 
+/**
+ * A turn claimed by before_agent_reply never reaches the runtime writer that commits input
+ * deferred for before_agent_run, so commit the answered input here, ahead of the plugin reply.
+ */
+export async function commitClaimedUserTurn(recorder?: UserTurnTranscriptRecorder): Promise<void> {
+  if (recorder && !recorder.hasPersisted() && !recorder.isBlocked()) {
+    await recorder.persistApproved();
+  }
+}
+
 /** Transfers accepted input and its running identity in one transcript transaction. */
 export function createReplyInputAdmission(params: {
   followupRun: RunReplyAgentParams["followupRun"];

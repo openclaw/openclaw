@@ -2083,6 +2083,93 @@ describe("runReplyAgent pending final delivery capture", () => {
     });
   });
 
+  it("keeps the user's message when before_agent_reply handles a turn that before_agent_run would gate", async () => {
+    const { sessionEntry, sessionStore, storePath } = await makeSessionFixture();
+    const transcriptAt = async () =>
+      await loadTranscriptEvents({
+        agentId: "main",
+        sessionId: "session",
+        sessionKey: "main",
+        storePath,
+      });
+    state.beforeAgentReplyHasHooksMock.mockImplementation(
+      (hookName) => hookName === "before_agent_reply" || hookName === "before_agent_run",
+    );
+    state.beforeAgentReplyRunMock.mockImplementation(async () => {
+      // before_agent_run has not approved anything yet, so the raw input stays out until the claim.
+      expect(
+        (await transcriptAt()).some(
+          (event) => (event as { message?: { role?: string } }).message?.role === "user",
+        ),
+      ).toBe(false);
+      return { handled: true, reply: { text: "hook reply" } };
+    });
+    state.runEmbeddedAgentMock.mockImplementationOnce(runHookBackedEmbeddedAgent);
+    const { run } = createRecordedSessionRun("plugin-handled request", {
+      sessionCtx: discordSourceContext("discord-message-handled"),
+      runOverrides: { messageProvider: "discord" },
+      sessionEntry,
+      sessionStore,
+      sessionKey: "main",
+      storePath,
+    });
+
+    await expect(run()).resolves.toEqual(expect.objectContaining({ text: "hook reply" }));
+
+    expect(state.beforeAgentReplyRunMock).toHaveBeenCalledOnce();
+    expect(
+      (await transcriptAt())
+        .map((event) => (event as { message?: { role?: string; content?: unknown } }).message)
+        .filter((message) => message?.role === "user"),
+    ).toEqual([expect.objectContaining({ role: "user", content: "plugin-handled request" })]);
+    expect(await readStoredMainSession(storePath)).toMatchObject({
+      pendingFinalDelivery: { kind: "replayable", text: "hook reply" },
+    });
+  });
+
+  it("keeps a queued follow-up's message when before_agent_reply handles it under a before_agent_run gate", async () => {
+    const { sessionEntry, sessionStore, storePath } = await makeSessionFixture();
+    state.beforeAgentReplyHasHooksMock.mockImplementation(
+      (hookName) => hookName === "before_agent_reply" || hookName === "before_agent_run",
+    );
+    state.beforeAgentReplyRunMock.mockResolvedValue({
+      handled: true,
+      reply: { text: "queued hook reply" },
+    });
+    state.runEmbeddedAgentMock.mockImplementationOnce(runHookBackedEmbeddedAgent);
+    const { followupRun, run } = createRecordedSessionRun("queued plugin-handled request", {
+      isActive: true,
+      shouldFollowup: true,
+      resolvedQueueMode: "collect",
+      sessionCtx: discordSourceContext("discord-message-queued"),
+      runOverrides: { messageProvider: "discord" },
+      sessionEntry,
+      sessionStore,
+      sessionKey: "main",
+      storePath,
+    });
+
+    await expect(run()).resolves.toBeUndefined();
+    expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledOnce();
+    await requireScheduledFollowupRunner()(followupRun);
+
+    expect(state.beforeAgentReplyRunMock).toHaveBeenCalledOnce();
+    expect(
+      (
+        await loadTranscriptEvents({
+          agentId: "main",
+          sessionId: "session",
+          sessionKey: "main",
+          storePath,
+        })
+      )
+        .map((event) => (event as { message?: { role?: string; content?: unknown } }).message)
+        .filter((message) => message?.role === "user"),
+    ).toEqual([
+      expect.objectContaining({ role: "user", content: "queued plugin-handled request" }),
+    ]);
+  });
+
   it("settles an omitted hook reply silently", async () => {
     state.beforeAgentReplyHasHooksMock.mockImplementation(
       (hookName) => hookName === "before_agent_reply",

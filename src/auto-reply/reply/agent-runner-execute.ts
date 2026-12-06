@@ -31,7 +31,7 @@ import {
 } from "./pending-final-delivery.js";
 import { claimNextQueuedFollowupRequestFrom, enqueueFollowupRun } from "./queue.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
-import type { PendingReplyDelivery } from "./reply-input-admission.js";
+import { commitClaimedUserTurn, type PendingReplyDelivery } from "./reply-input-admission.js";
 import {
   isReplyOperationSuperseded,
   resolveReplyOperationAbortReason,
@@ -260,6 +260,8 @@ async function executePreparedReplyAgentRunWithCompletion(
         if (!hookResult?.handled) {
           return hookResult;
         }
+        await commitClaimedUserTurn(followupRun.userTurnTranscriptRecorder);
+        activeSessionEntry = getActiveSessionEntry();
         const hookReply = hookResult.reply ?? {};
         const hookFinalDeliveryText = buildRecoverablePendingFinalDeliveryText([hookReply]);
         const normalizedHookReplies = normalizePendingFinalDeliveryPayloads([hookReply]);
