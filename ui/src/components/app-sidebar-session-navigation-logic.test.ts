@@ -436,6 +436,7 @@ describe("sidebar navigation lineage ownership", () => {
     const categorized = { ...child, category: "Research" };
     const rows = [categorized, navigationParent];
     const projected = projectSessionTree({
+      grouping: "none",
       roots: rows,
       rowsByKey: collectSidebarSessionRowsByKey({ rows, childRowsByParent: {} }),
       loadingChildKeys: new Set(),

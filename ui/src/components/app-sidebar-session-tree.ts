@@ -1,4 +1,5 @@
 import type { GatewaySessionRow } from "../api/types.ts";
+import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import {
   isSubagentSessionKey,
   normalizeDefaultMainSessionAliasForUi,
@@ -84,6 +85,7 @@ function summarizeChildren(
  */
 export function projectSessionTree(params: {
   roots: readonly GatewaySessionRow[];
+  grouping?: SidebarSessionsGrouping;
   mainSessionKeys?: ReadonlySet<string>;
   rowsByKey: ReadonlyMap<string, GatewaySessionRow>;
   childKeysByParent?: ReadonlyMap<string, readonly string[]>;
@@ -96,6 +98,7 @@ export function projectSessionTree(params: {
 }): SidebarRecentSession[] {
   const {
     roots,
+    grouping = "category",
     mainSessionKeys = new Set<string>(),
     rowsByKey,
     loadingChildKeys,
@@ -105,6 +108,9 @@ export function projectSessionTree(params: {
   } = params;
   const childKeysByParent =
     params.childKeysByParent ?? collectSidebarSessionChildKeys(rowsByKey, mainSessionKeys);
+
+  const hasGroupRoot = (row: GatewaySessionRow | undefined) =>
+    grouping === "category" && row?.category?.trim() && !isSubagentSessionKey(row.key);
 
   const nestedKeys = new Set<string>();
   const sourceRows = new WeakMap<SidebarRecentSession, GatewaySessionRow>();
@@ -117,7 +123,9 @@ export function projectSessionTree(params: {
       row.archived === true
         ? []
         : (childKeysByParent.get(normalizeDefaultMainSessionAliasForUi(row.key)) ?? []).filter(
-            (key) => params.isChildSessionVisible?.(row.key, key, rowsByKey.get(key)) ?? true,
+            (key) =>
+              !hasGroupRoot(rowsByKey.get(key)) &&
+              (params.isChildSessionVisible?.(row.key, key, rowsByKey.get(key)) ?? true),
           );
     const ownsAncestor = !ancestors.has(row.key);
     ancestors.add(row.key);
@@ -219,6 +227,9 @@ export function projectSessionTree(params: {
     .filter((row) => {
       if (isSubagentSessionKey(row.key)) {
         return false;
+      }
+      if (hasGroupRoot(row)) {
+        return true;
       }
       const parentKey = resolveSidebarSessionParentKey(row, mainSessionKeys);
       if (parentKey && rootKeys.has(parentKey) && !isSubagentSessionKey(parentKey)) {
