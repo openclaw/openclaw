@@ -510,7 +510,7 @@ export async function projectUsageCostQuartersInWorker(params: {
               updatedAt: source.rollup_updated_at,
             });
           }
-          const rowTotals =
+          const totalsOf = () =>
             included.size > 0
               ? readUsageRowTotalsInDatabase(db, {
                   included,
@@ -518,12 +518,35 @@ export async function projectUsageCostQuartersInWorker(params: {
                   range,
                 })
               : undefined;
-          return { entries, states, rowTotals };
+          let rowTotals = totalsOf();
+          // Kept rows the calendar splits have no transcript to replay; the session's retained
+          // archive answers instead, and without one the report stays partial.
+          const split = new Set(
+            kept.filter((s) => rowTotals?.exact.has(s.rollup_key)).map((s) => s.session_id),
+          );
+          if (split.size > 0) {
+            for (const source of kept.filter((s) => split.has(s.session_id))) {
+              included.delete(source.source_id);
+            }
+            for (const [index, instance] of instances.entries()) {
+              if (instance.sessionId !== undefined && split.delete(instance.sessionId)) {
+                const entry = paths[index] === undefined ? undefined : entries.get(paths[index]);
+                states[index] = evaluateInstance({ path: paths[index], file: files[index], entry });
+                if (states[index].state === "covered" && entry?.sourceId !== undefined) {
+                  included.set(entry.sourceId, entry.row);
+                }
+              }
+            }
+            rowTotals = totalsOf();
+          }
+          return { entries, states, rowTotals, unreplayed: split.size };
         }),
       () => undefined,
     );
     if (read) {
       observe(read.entries);
+      counts.deferred += read.unreplayed;
+      counts.boundary += read.unreplayed;
     }
     // Keep file order and per-quarter additions so repeated reports add identically.
     for (const [index, source] of instances.entries()) {

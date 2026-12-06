@@ -13,6 +13,7 @@ import { refreshCostUsageCacheForAgent as refreshUsage } from "../../infra/sessi
 import { USAGE_COST_ROLLUP_VERSION } from "../../infra/session-cost-usage-rollup-codec.js";
 import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runtime.js";
 import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
+import type { CostUsageSummary } from "../../infra/session-cost-usage.types.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
@@ -490,6 +491,71 @@ it.each([false, true])(
           expect(await readCost()).toBe(123);
         } finally {
           uncached.mockRestore();
+        }
+      } finally {
+        await sessionRows.dispose();
+      }
+    });
+  },
+);
+
+it.each([true, false])(
+  "replays a deleted session the report calendar splits (archive retained: %s)",
+  async (archive) => {
+    await withOpenClawTestState({ label: "usage-retained-split" }, async (state) => {
+      await state.writeConfig({ plugins: { enabled: false } });
+      await captureRuntimeConfigAsyncReader()();
+      try {
+        const agentId = "main";
+        const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
+        const at = Date.parse("2026-12-06T12:00:00Z");
+        const scope = { agentId, sessionKey: "agent:main:dashboard:split", sessionId: "split" };
+        await upsertSessionEntryCore(
+          { ...scope, storePath },
+          { sessionId: "split", updatedAt: at },
+        );
+        await persistSessionTranscriptTurn(
+          { ...scope, storePath },
+          {
+            cwd: state.workspaceDir,
+            updateMode: "none",
+            messages: [{ message: usageMessage(20, at, 0.01), now: at }],
+          },
+        );
+        const refresh = () =>
+          refreshUsage({ config: getRuntimeConfig(), agentId, waitForRefresh: true });
+        await refresh();
+        await deleteSessionEntryLifecycle({
+          agentId,
+          storePath,
+          target: { canonicalKey: scope.sessionKey, storeKeys: [scope.sessionKey] },
+          archiveTranscript: archive,
+          deleteTranscriptWithoutArchive: !archive,
+        });
+        await refresh();
+        // A calendar offset off the quarter hour splits every stored quarter at a local day.
+        const respond = vi.fn();
+        await invokeUsage(
+          "usage.cost",
+          {
+            agentId,
+            startDate: "2026-12-06",
+            endDate: "2026-12-06",
+            mode: "specific",
+            utcOffset: "UTC+00:01",
+          },
+          getRuntimeConfig(),
+          { respond, context: { getRuntimeConfig } },
+        );
+        const [ok, payload, error] = respond.mock.calls[0] ?? [];
+        expect(ok, JSON.stringify(error)).toBe(true);
+        const summary = payload as CostUsageSummary;
+        if (archive) {
+          expect(summary.totals.totalTokens).toBe(20);
+        } else {
+          // Kept rows alone cannot answer the split calendar: the report says so.
+          expect(summary.cacheStatus?.status).toBe("partial");
+          expect(summary.cacheStatus?.partial?.reason).toBe("aggregate-boundary");
         }
       } finally {
         await sessionRows.dispose();
