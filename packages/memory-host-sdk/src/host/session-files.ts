@@ -125,8 +125,6 @@ export type SessionEntryStream = {
 export type { SessionEntrySnapshot } from "./openclaw-runtime-session.js";
 
 export type BuildSessionEntryOptions = {
-  /** Preserve released checkpoints and receipt coordinates when scanning for new corpus lines. */
-  forIngestion?: boolean;
   /** Optional preclassification from a caller-managed dreaming transcript lookup. */
   generatedByDreamingNarrative?: boolean;
   /** Optional preclassification from a caller-managed cron transcript lookup. */
@@ -140,6 +138,8 @@ export type BuildSessionEntryOptions = {
   storePath?: string;
   /** Activity timestamp for transcript sources that do not have filesystem stats. */
   updatedAtMs?: number;
+  /** Preserve released checkpoints and receipt coordinates when scanning for new corpus lines. */
+  forIngestion?: boolean;
   /** Override for tests or specialized callers that need a tighter parse yield cadence. */
   parseYieldEveryLines?: number;
   /** Observe persisted messages before memory indexing drops tool-only content. */
