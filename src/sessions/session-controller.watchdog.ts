@@ -8,6 +8,7 @@ import {
   decideSessionWatchdog,
   SESSION_WATCHDOG_ABORT_FLOOR_MS,
   SESSION_WATCHDOG_CLEANUP_MS,
+  SESSION_WATCHDOG_MAINTENANCE_GRACE_MS,
   SESSION_WATCHDOG_QUIET_TOOL_MS,
   SESSION_WATCHDOG_WARNING_MS,
   type OwnedExecution,
@@ -17,13 +18,13 @@ import {
   type SessionWatchdogSnapshot,
 } from "./session-controller.watchdog-state.js";
 import type {
-  DiagnosticToolAwaiting,
   SessionControllerWatchdog,
   SessionControllerWatchdogAttempt,
   SessionWatchdogEffect,
   SessionWatchdogEffectResult,
   SessionWatchdogProgress,
   SessionWatchdogWait,
+  TrackedWatchdogTool,
 } from "./session-controller.watchdog.types.js";
 
 export type {
@@ -93,16 +94,17 @@ export function createSessionControllerWatchdog(params: {
     | undefined;
   const requests = new Set<{ requestTimeoutMs?: number; deadlineAtMs?: number }>();
   const waits = new Set<OwnedWait>();
-  const tools = new Set<
-    SessionWatchdogSnapshot["tools"][number] & {
-      touch(): void;
-      awaiting?: readonly DiagnosticToolAwaiting[];
-    }
-  >();
+  const tools = new Set<TrackedWatchdogTool>();
   const executions = new Set<OwnedExecution>();
   const maintenance = new Set<OwnedExecution>();
   const finalizationWork = new Set<{ deadlineAtMs: number }>();
   const current = () => !closed && live(params.isCurrent);
+  const releaseMaintenance = (work: OwnedExecution) => {
+    // Releasing live maintenance starts the semantic horizon, never retroactively.
+    if (maintenance.delete(work) && work.deadlineAtMs !== undefined && current() && !recovery) {
+      runtimeOwnedThroughAt = Math.max(runtimeOwnedThroughAt ?? 0, now());
+    }
+  };
   const semanticDeadline = () =>
     Math.max(
       progressOrigin() + abortMs,
@@ -492,6 +494,14 @@ export function createSessionControllerWatchdog(params: {
         cleanupAt = Math.min(cleanupAt!, deadlineAtMs);
       }
     },
+    beginRecoveryCompactionWindow(timeoutMs) {
+      if (!current() || recovery) {
+        return noop;
+      }
+      const work = { deadlineAtMs: now() + timeoutMs + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS };
+      maintenance.add(work);
+      return () => releaseMaintenance(work);
+    },
     beginExecution(getDeadlineAtMs, recoverDeadline) {
       const execution: OwnedExecution = {
         getDeadlineAtMs,
@@ -567,15 +577,7 @@ export function createSessionControllerWatchdog(params: {
         parentReleases?.delete(closeAttempt);
         if (maintenanceExecution) {
           executions.delete(maintenanceExecution);
-          // Releasing live maintenance starts the semantic horizon, never retroactively.
-          if (
-            maintenance.delete(maintenanceExecution) &&
-            maintenanceExecution.deadlineAtMs !== undefined &&
-            current() &&
-            !recovery
-          ) {
-            runtimeOwnedThroughAt = Math.max(runtimeOwnedThroughAt ?? 0, now());
-          }
+          releaseMaintenance(maintenanceExecution);
         }
         for (const release of ownedReleases) {
           release();
