@@ -427,12 +427,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         historyHasMore || this.history.loadingOlder
           ? {
               hasMore: historyHasMore,
-              error: this.history.olderError,
+              error: this.history.olderError?.message,
               connected: state.connected,
               loading:
                 this.history.loadingOlder ||
                 (catalogKey ? this.history.catalogLoading : state.chatLoading),
-              onShowEarlier: () => void this.loadOlderMessages(),
+              onShowEarlier: this.showEarlier,
               onSearchEarlier:
                 nativeConversation && !state.chatLoading ? this.searchEarlier : undefined,
             }
