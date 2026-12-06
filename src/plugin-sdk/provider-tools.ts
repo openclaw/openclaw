@@ -7,6 +7,7 @@ import {
   GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS,
   normalizeOpenAIStrictCompatSchema,
   inheritToolSchemaTruncation,
+  reportGeminiWithheldTool,
   SCHEMA_MAP_KEYS,
   SCHEMA_NESTED_KEYS,
   stripUnsupportedSchemaKeywords,
@@ -129,6 +130,8 @@ function inspectToolSchemas(
   });
 }
 
+const GEMINI_INTERSECTION_KEYWORDS = new Set(["allOf"]);
+
 /**
  * Rewrites tool schemas into Gemini-compatible JSON schema before provider dispatch.
  */
@@ -136,7 +139,21 @@ export function normalizeGeminiToolSchemas(
   /** Provider tool-schema normalization context containing the active tool list. */
   ctx: ProviderNormalizeToolSchemasContext,
 ): AnyAgentTool[] {
-  return normalizeToolSchemasIfChanged(ctx, cleanSchemaForGemini);
+  // One `allOf` makes Gemini reject the whole request. The cleaner keeps only intersections it
+  // cannot merge without widening; withhold those tools so their siblings stay available.
+  return normalizeToolSchemasIfChanged(ctx, cleanSchemaForGemini).filter((tool, index) => {
+    const paths = inspectSchemaKeywords(
+      tool.parameters,
+      `${tool.name}.parameters`,
+      GEMINI_INTERSECTION_KEYWORDS,
+    );
+    if (paths.length === 0) {
+      return true;
+    }
+    // Normalization maps tools one-to-one; the source schema keeps the warning once per tool.
+    reportGeminiWithheldTool(ctx.tools[index]?.parameters, tool.name, paths);
+    return false;
+  });
 }
 
 /**

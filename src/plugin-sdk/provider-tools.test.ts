@@ -736,3 +736,46 @@ it("combines schema paths into one diagnostic without inspecting literal data", 
   ]);
   expect(inspectOpenDictionaryToolSchemas([tool({ type: "object" })])).toEqual([]);
 });
+
+it("withholds only gemini tools whose allOf cannot be merged exactly", () => {
+  const geminiHooks = buildProviderToolCompatFamilyHooks("gemini");
+  const conflicting = {
+    allOf: [objectSchema({ count: string }), objectSchema({ count: { type: "integer" } })],
+  };
+  const tools = [
+    tool(conflicting, "conflicting"),
+    tool({ allOf: [objectSchema({ a: string }), objectSchema({ b: string })] }, "mergeable"),
+    tool(objectSchema({ allOf: string }, { required: ["allOf"] }), "named"),
+  ];
+  const context = providerContext(tools, { provider: "google", modelId: "gemini-2.5-flash" });
+  const logWarn = vi.fn();
+  configureAiTransportHost({ logWarn });
+  try {
+    for (let request = 0; request < 2; request++) {
+      expect(geminiHooks.normalizeToolSchemas(context).map((entry) => entry.parameters)).toEqual([
+        objectSchema({ a: string, b: string }),
+        objectSchema({ allOf: string }, { required: ["allOf"] }),
+      ]);
+    }
+    expect(logWarn.mock.calls.map((call) => call[1])).toEqual([
+      expect.stringContaining('Tool "conflicting" was withheld'),
+    ]);
+  } finally {
+    configureAiTransportHost({});
+  }
+});
+
+it("leaves allOf for non-gemini providers", () => {
+  const parameters = {
+    allOf: [objectSchema({ a: string }, { required: ["a"] }), objectSchema({ b: string })],
+  };
+  expect(normalizeToolParameterSchema(parameters, { modelProvider: "openai" })).toMatchObject({
+    allOf: parameters.allOf,
+  });
+  expect(normalizeDeepSeekToolSchemas(deepSeekContext([tool(parameters)]))[0]).toMatchObject({
+    parameters: { allOf: parameters.allOf },
+  });
+  expect(
+    JSON.stringify(normalizeToolParameterSchema(parameters, { modelProvider: "google" })),
+  ).not.toContain("allOf");
+});

@@ -167,7 +167,10 @@ For fixed records, declare non-empty `properties` and an explicit
 `additionalProperties` policy instead.
 
 Provider schema support differs: Gemini cleanup removes `additionalProperties`
-and flattens mixed unions. An explicitly open dictionary preserves keys through
+and flattens mixed unions. It also merges `allOf` intersections into one schema;
+a tool whose intersection is impossible or needs `allOf` to stay exact (for
+example, one property with conflicting types) is withheld from Gemini requests
+with a warning, while other tools stay available. An explicitly open dictionary preserves keys through
 OpenAI compatibility normalization, but it does not promise strict-mode support
 on every provider. Validate application-specific constraints in the concrete
 tool's `prepareArguments(args)`, before execution:

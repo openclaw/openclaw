@@ -1,6 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
 import { parseLocalSchemaRefPointer } from "@openclaw/normalization-core/json-schema";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { TSchema } from "typebox";
+import { getAiTransportHost } from "../host.js";
 import { walkSchemaValue } from "./schema-walk.js";
 import {
   MAX_TOOL_SCHEMA_DEPTH,
@@ -8,7 +10,7 @@ import {
   reportToolSchemaTruncation,
   truncateToolSchemaDepth,
 } from "./tool-schema-depth.js";
-import { extendSchemaDefs, type SchemaDefs } from "./tool-schema-refs.js";
+import { extendSchemaDefs, setOwnSchemaProperty, type SchemaDefs } from "./tool-schema-refs.js";
 
 // Keywords that Cloud Code Assist API rejects (not compliant with their JSON Schema subset)
 export const GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
@@ -125,6 +127,251 @@ function tryResolveLocalRef(ref: string, defs: SchemaDefs | undefined): unknown 
   return defs[table].get(name);
 }
 
+// Differing annotations cannot change accepted values; intersections keep the first one.
+const INTERSECTION_ANNOTATION_KEYS = new Set([
+  "$comment",
+  "default",
+  "deprecated",
+  "description",
+  "examples",
+  "propertyOrdering",
+  "readOnly",
+  "title",
+  "writeOnly",
+]);
+
+function readSchemaTypes(value: unknown): string[] | undefined {
+  return typeof value === "string" ? [value] : isStringArray(value) ? value : undefined;
+}
+
+function intersectSchemaTypes(left: unknown, right: unknown): string | string[] | undefined {
+  const types = new Set<string>();
+  for (const a of readSchemaTypes(left) ?? []) {
+    for (const b of readSchemaTypes(right) ?? []) {
+      if (a === b) {
+        types.add(a);
+      } else if ([a, b].includes("integer") && [a, b].includes("number")) {
+        types.add("integer");
+      }
+    }
+  }
+  const result = [...types];
+  return result.length > 1 ? result : result[0];
+}
+
+function readLiteralValues(schema: Record<string, unknown>): unknown[] | undefined {
+  if ("const" in schema) {
+    const allowed =
+      !Array.isArray(schema.enum) ||
+      schema.enum.some((value) => isDeepStrictEqual(value, schema.const));
+    return allowed ? [schema.const] : [];
+  }
+  return Array.isArray(schema.enum) ? schema.enum : undefined;
+}
+
+function literalMatchesType(value: unknown, type: string): boolean {
+  switch (type) {
+    case "null":
+      return value === null;
+    case "array":
+      return Array.isArray(value);
+    case "object":
+      return isRecord(value);
+    case "integer":
+      return Number.isInteger(value);
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    default:
+      return typeof value === type;
+  }
+}
+
+function intersectSchemaMaps(
+  left: unknown,
+  right: unknown,
+  intersectEntry: (a: unknown, b: unknown) => unknown,
+): Record<string, unknown> | undefined {
+  if (!isRecord(left) || !isRecord(right)) {
+    return undefined;
+  }
+  const merged = { ...left };
+  for (const [name, schema] of Object.entries(right)) {
+    // Schema names are literal data; indexed writes would invoke __proto__'s setter.
+    const next = Object.hasOwn(merged, name) ? intersectEntry(merged[name], schema) : schema;
+    if (next === undefined) {
+      return undefined;
+    }
+    setOwnSchemaProperty(merged, name, next);
+  }
+  return merged;
+}
+
+// Returns the branch without top-level `$ref` or `allOf`, or undefined when it cannot be merged.
+function resolveIntersectionBranch(
+  schema: unknown,
+  defs: SchemaDefs | undefined,
+  refStack: Set<string> | undefined,
+): Record<string, unknown> | undefined {
+  if (schema === true) {
+    return {};
+  }
+  if (!isRecord(schema)) {
+    return undefined;
+  }
+  if (typeof schema.$ref === "string") {
+    const ref = schema.$ref;
+    const target = refStack?.has(ref) ? undefined : tryResolveLocalRef(ref, defs);
+    if (target === undefined) {
+      return undefined;
+    }
+    const siblings = { ...schema };
+    delete siblings.$ref;
+    return intersectSchemas(siblings, target, defs, new Set(refStack).add(ref));
+  }
+  return Array.isArray(schema.allOf) ? flattenAllOf(schema, defs, refStack) : schema;
+}
+
+/**
+ * Intersects two schemas into one accepting exactly the values both accept. Returns undefined for
+ * empty or inexpressible intersections, so callers never widen them.
+ */
+function intersectSchemas(
+  left: unknown,
+  right: unknown,
+  defs: SchemaDefs | undefined,
+  refStack: Set<string> | undefined,
+): Record<string, unknown> | undefined {
+  const a = resolveIntersectionBranch(left, defs, refStack);
+  const b = resolveIntersectionBranch(right, defs, refStack);
+  if (!a || !b) {
+    return undefined;
+  }
+  // A closed branch forbids the other branch's extra properties; merging them would widen it.
+  for (const [closed, other] of [
+    [a, b],
+    [b, a],
+  ] as const) {
+    if (
+      closed.additionalProperties === false &&
+      isRecord(other.properties) &&
+      Object.keys(other.properties).some(
+        (name) => !isRecord(closed.properties) || !Object.hasOwn(closed.properties, name),
+      )
+    ) {
+      return undefined;
+    }
+  }
+  const intersect = (x: unknown, y: unknown) => intersectSchemas(x, y, defs, refStack);
+  const merged: Record<string, unknown> = { ...a };
+  for (const [key, value] of Object.entries(b)) {
+    if (key === "const" || key === "enum") {
+      continue;
+    }
+    if (!Object.hasOwn(merged, key)) {
+      setOwnSchemaProperty(merged, key, value);
+      continue;
+    }
+    const existing = merged[key];
+    if (isDeepStrictEqual(existing, value) || INTERSECTION_ANNOTATION_KEYS.has(key)) {
+      continue;
+    }
+    let next: unknown;
+    if (key === "type") {
+      next = intersectSchemaTypes(existing, value);
+    } else if (key === "required" && Array.isArray(existing) && Array.isArray(value)) {
+      next = [...new Set([...existing, ...value])];
+    } else if (key === "properties") {
+      next = intersectSchemaMaps(existing, value, intersect);
+    } else if (key === "$defs" || key === "definitions") {
+      next = intersectSchemaMaps(existing, value, (x, y) =>
+        isDeepStrictEqual(x, y) ? x : undefined,
+      );
+    } else if (key === "items" && isRecord(existing) && isRecord(value)) {
+      next = intersect(existing, value);
+    } else if (key === "nullable") {
+      next = existing === true && value === true;
+    } else if (GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS.has(key)) {
+      // The cleaner strips this keyword (Gemini never sees it); local validation keeps both.
+      continue;
+    }
+    // Unions, tuples and unknown keywords have no merge without allOf.
+    if (next === undefined) {
+      return undefined;
+    }
+    merged[key] = next;
+  }
+
+  const leftLiterals = readLiteralValues(a);
+  const rightLiterals = readLiteralValues(b);
+  if (leftLiterals || rightLiterals) {
+    delete merged.const;
+    delete merged.enum;
+    const types = readSchemaTypes(merged.type);
+    const values = (leftLiterals ?? rightLiterals ?? []).filter(
+      (value) =>
+        (!leftLiterals ||
+          !rightLiterals ||
+          rightLiterals.some((other) => isDeepStrictEqual(other, value))) &&
+        (!types || types.some((type) => literalMatchesType(value, type))),
+    );
+    if (values.length === 0) {
+      return undefined;
+    }
+    if (values.length === 1 && ("const" in a || "const" in b)) {
+      merged.const = values[0];
+    } else {
+      merged.enum = values;
+    }
+  }
+  return merged;
+}
+
+/**
+ * Gemini rejects `allOf` anywhere in a tool schema. Merges the parent keywords with every branch,
+ * or returns undefined when the intersection is impossible or needs `allOf` to stay exact.
+ */
+function flattenAllOf(
+  schema: Record<string, unknown>,
+  defs: SchemaDefs | undefined,
+  refStack: Set<string> | undefined,
+): Record<string, unknown> | undefined {
+  const { allOf, ...parent } = schema;
+  let merged: Record<string, unknown> | undefined = parent;
+  for (const branch of allOf as unknown[]) {
+    merged = intersectSchemas(merged, branch, defs, refStack);
+    if (!merged) {
+      return undefined;
+    }
+  }
+  if (!("type" in merged) && isRecord(merged.properties)) {
+    merged.type = "object";
+  }
+  return merged;
+}
+
+const reportedWithheldSchemas = new WeakMap<object, Set<string>>();
+
+/** Warns once per tool schema withheld because its `allOf` has no Gemini-safe merge. */
+export function reportGeminiWithheldTool(
+  schema: unknown,
+  toolName: string,
+  paths: readonly string[],
+): void {
+  if (!schema || typeof schema !== "object") {
+    return;
+  }
+  const names = reportedWithheldSchemas.get(schema) ?? new Set<string>();
+  reportedWithheldSchemas.set(schema, names);
+  if (names.has(toolName)) {
+    return;
+  }
+  names.add(toolName);
+  getAiTransportHost().logWarn(
+    "[tool-schema]",
+    `Tool "${toolName}" was withheld from this Gemini request: its schema intersection (${paths.join(", ")}) is impossible or cannot be expressed without allOf, which Gemini rejects. Other tools remain available.`,
+  );
+}
+
 // Gemini rejects object schemas whose `required` entries do not exist in `properties`.
 function sanitizeRequiredFields(schema: Record<string, unknown>): Record<string, unknown> {
   if (!Array.isArray(schema.required)) {
@@ -194,6 +441,15 @@ function cleanSchemaForGeminiWithDefs(
       }
 
       return copySchemaMeta(obj, {});
+    }
+
+    if (Array.isArray(obj.allOf)) {
+      const flattened = flattenAllOf(obj, nextDefs, refStack);
+      if (flattened) {
+        // The merged node has no top-level allOf; clean it fully, including union cleanup.
+        return cleanSchemaForGeminiWithDefs(flattened, defs, refStack, budget, depth);
+      }
+      // Unsafe intersections keep their cleaned allOf; the Gemini tool hook withholds the tool.
     }
 
     const unions: { anyOf?: unknown[]; oneOf?: unknown[] } = {};
@@ -279,7 +535,10 @@ function cleanSchemaForGeminiWithDefs(
           // Malformed property maps must not reach downstream Object.* operations.
           cleaned[key] = {};
         }
-      } else if ((key === "items" || key === "allOf") && Array.isArray(value)) {
+      } else if (
+        (key === "items" || key === "prefixItems" || key === "allOf") &&
+        Array.isArray(value)
+      ) {
         cleaned[key] = value.map(visit);
       } else if (key === "items" && value && typeof value === "object") {
         cleaned[key] = visit(value);
