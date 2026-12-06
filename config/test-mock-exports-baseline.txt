@@ -1221,7 +1221,6 @@
 ["src/agents/cli-runner/cli-run-transcript.admission.test.ts","../../config/sessions/session-store-owner.js","dd8faaafdf7cf38a3f6852600051a3f2febd4acf93065afb9523b1b1d255f376",1]
 ["src/agents/cli-runner/cli-run-transcript.admission.test.ts","../../config/sessions/transcript-write-context.js","ec4724f5bf680dac650df841710857884a82531a0b556e38f25cd72033ad7182",1]
 ["src/agents/cli-runner/cli-run-transcript.admission.test.ts","../../config/sessions/transcript.js","0a8895dfce3400b193ad69089f0f7f63d76941a9b1e80e23be26c904ae79e165",1]
-["src/agents/cli-runner/cli-run-transcript.admission.test.ts","../../config/state-dir.js","75102c1186346d70dacb1ce196c6dd55d8ad792ccb017d9cf0670fa30308b162",1]
 ["src/agents/cli-runner/cli-run-transcript.admission.test.ts","../../context-engine/host-compat.js","bc03844f61558be162c80fec78b35e9400590ba728f0e497d9141d2796de52f6",1]
 ["src/agents/cli-runner/cli-run-transcript.admission.test.ts","../../infra/errors.js","8d17d7e80054e346a44a4e5c09fe4da1e542eddae01e0e1ed5d551e62f3f993e",1]
 ["src/agents/cli-runner/cli-run-transcript.admission.test.ts","../../logging/subsystem.js","2d8bf8313db9f41d687cc7b5e21aded242e9039be54eb9fa972e9e771444beb5",1]
