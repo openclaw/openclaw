@@ -160,7 +160,7 @@ export async function recoverSlackHistoryWindow(params: {
       // Never copy event/assistant metadata into the trusted transport envelope.
       // Native and recovered copies meet at the same (account, team, channel, ts)
       // claim in the ordinary message handler, including when both arrive at once.
-      messages.push({
+      const row = {
         type: "message",
         channel: target.channel,
         team: target.team,
@@ -170,7 +170,9 @@ export async function recoverSlackHistoryWindow(params: {
         channel_type: info.is_private ? "group" : "channel",
         ...(item.files?.length ? { files: item.files } : {}),
         ...(item.attachments?.length ? { attachments: item.attachments } : {}),
-      } as PluginJsonValue);
+      };
+      // SAFETY: only scalars and the Web API's decoded JSON file and attachment arrays.
+      messages.push(row as PluginJsonValue);
     }
     cursor = response.response_metadata?.next_cursor?.trim();
     if (!cursor && !response.has_more) {
@@ -241,7 +243,11 @@ export function startSlackHistoryRecovery(params: {
   const { scheduler, ctx, checkpoint } = params;
   const until = scheduler.now();
   const targets = slackHistoryTargets(ctx);
+  if (targets.length === 0) {
+    return;
+  }
   const caughtUp = new Set<string>();
+  let firstPass = true;
   // Only checkpoint while this connection is live. If a process dies after
   // enqueuing some messages, the next pass safely overlaps the same gap.
   scheduler.schedule({
@@ -250,6 +256,7 @@ export function startSlackHistoryRecovery(params: {
     everyMs: CHECKPOINT_MS,
     async run() {
       const observedAt = scheduler.now();
+      let saved = 0;
       for (const target of targets) {
         if (scheduler.signal.aborted) {
           return;
@@ -277,11 +284,18 @@ export function startSlackHistoryRecovery(params: {
           }
           scheduler.signal.throwIfAborted();
           await checkpoint.register(target.scope, observedAt);
+          saved++;
         } catch {
           if (!scheduler.signal.aborted) {
             params.log("slack: socket history recovery incomplete; retaining checkpoint for retry");
           }
         }
+      }
+      if (firstPass) {
+        params.log(
+          `slack: saved socket checkpoints for ${saved} of ${targets.length} configured channels`,
+        );
+        firstPass = false;
       }
     },
   });
