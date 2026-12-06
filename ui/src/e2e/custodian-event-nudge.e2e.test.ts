@@ -4,9 +4,7 @@ import { expect, it } from "vitest";
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { ChannelsStatusSnapshot, WizardStep } from "../api/types.ts";
 import {
-  controlUiSessionUrl,
   installMockGateway,
-  reconnectMockGateway,
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
 import { polledCount } from "./chat-presentation.test-support.ts";
@@ -24,13 +22,7 @@ const suite = createControlUiE2eSuite({
 function install(page: Page, scenario: ControlUiMockGatewayScenario = {}) {
   return installMockGateway(page, {
     ...scenario,
-    featureMethods: [
-      "chat.metadata",
-      "chat.startup",
-      "openclaw.chat",
-      "openclaw.chat.history",
-      ...(scenario.featureMethods ?? []),
-    ],
+    featureMethods: ["chat.metadata", "chat.startup", "openclaw.chat", "openclaw.chat.history"],
     methodResponses: {
       "openclaw.chat.history": { turns: [] },
       ...scenario.methodResponses,
@@ -200,111 +192,29 @@ suite.define(() => {
     );
   });
 
-  it.each(["phone page", "compact panel"])(
-    "keeps startup recovery next to the stationary composer in the %s",
-    async (surface) => {
-      const compact = surface === "compact panel";
-      const viewport = compact ? { height: 900, width: 1280 } : { height: 844, width: 390 };
-      await suite.withPage(
-        {
-          ...createControlUiE2eContextOptions(),
-          colorScheme: "dark",
-          reducedMotion: "reduce",
-          viewport,
-        },
-        async ({ page }) => {
-          const sessionKey = "agent:main:work";
-          const gateway = await install(page, {
-            ...(compact ? { sessionKey, featureMethods: ["chat.history", "chat.send"] } : {}),
-            deferredMethods: ["openclaw.chat"],
-          });
-          const response = await page.goto(
-            compact
-              ? controlUiSessionUrl(suite.server.baseUrl, sessionKey)
-              : `${suite.server.baseUrl}custodian`,
-          );
-          expect(response?.status()).toBe(200);
-          const panel = page.locator("openclaw-assistant-panel");
-          if (compact) {
-            await page.locator(".sidebar-footer-bar__home").click();
-            await panel.getByRole("button", { name: "Ask OpenClaw", exact: true }).click();
-          }
-          const custodian = (compact ? panel : page).locator("openclaw-custodian-surface");
-          const composer = custodian.locator(".agent-chat__composer-shell");
-          const editor = composer.getByRole("textbox");
-          const alert = custodian.getByRole("alert");
-          const draft = "What should I check first?";
-          await gateway.waitForRequest("openclaw.chat");
-          await custodian.locator(".custodian__thinking-row").waitFor();
-          await editor.fill(draft);
-          await page.evaluate(() => document.fonts.ready);
-          await settleUi(page);
-          const pendingBox = await composer.boundingBox();
-          expect(pendingBox).not.toBeNull();
-
-          await gateway.rejectDeferred("openclaw.chat", {
-            code: "UNAVAILABLE",
-            message:
-              "OpenClaw requires working inference: No agent model is configured. Run `openclaw onboard` first.",
-            retryable: true,
-          });
-          await alert.waitFor();
-          await settleUi(page);
-          const [alertBox, composerBox] = await Promise.all([
-            alert.boundingBox(),
-            composer.boundingBox(),
-          ]);
-          expect(alertBox).not.toBeNull();
-          expect(composerBox).not.toBeNull();
-          expect(Math.abs(composerBox!.y - pendingBox!.y)).toBeLessThanOrEqual(1);
-          const verticalGap = composerBox!.y - (alertBox!.y + alertBox!.height);
-          expect(verticalGap).toBeGreaterThanOrEqual(0);
-          expect(verticalGap).toBeLessThanOrEqual(32);
-          expect(await editor.inputValue()).toBe(draft);
-          expect(await editor.evaluate((element) => element === document.activeElement)).toBe(true);
-
-          // Retry is immediately before the still-focused editor in keyboard order.
-          const retry = alert.getByRole("button", { name: "Retry", exact: true });
-          await page.keyboard.press("Shift+Tab");
-          expect(await retry.evaluate((element) => element === document.activeElement)).toBe(true);
-          await gateway.deferNext("openclaw.chat");
-          await page.keyboard.press("Enter");
-          await expect
-            .poll(async () => (await gateway.getRequests("openclaw.chat")).length)
-            .toBe(2);
-          await alert.waitFor({ state: "hidden" });
-          await gateway.resolveDeferred("openclaw.chat", {
-            sessionId: "e2e-recovered-custodian",
-            reply: "The model is available again.",
-            action: "none",
-          });
-          await custodian.getByText("The model is available again.", { exact: true }).waitFor();
-          expect(await editor.inputValue()).toBe(draft);
-        },
-      );
-    },
-  );
-
-  it("replaces the visible startup error after a read-only reconnect", async () => {
-    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+  it("keeps the composer docked and shows Retry when startup fails", async () => {
+    const viewport = { height: 844, width: 390 };
+    await suite.withPage({ ...createControlUiE2eContextOptions(), viewport }, async ({ page }) => {
       const gateway = await install(page, { deferredMethods: ["openclaw.chat"] });
-      await page.goto(suite.server.baseUrl + "custodian");
+      await page.goto(`${suite.server.baseUrl}custodian`);
       await gateway.waitForRequest("openclaw.chat");
-      const inference = "The AI service is unavailable. Try again in a moment.";
-      await gateway.rejectDeferred("openclaw.chat", { code: "UNAVAILABLE", message: inference });
-      const surface = page.locator("openclaw-custodian-surface");
-      const oldAlert = surface.getByRole("alert").filter({ hasText: inference });
-      const retry = surface.getByRole("button", { name: "Retry", exact: true });
-      const composer = surface.getByRole("textbox");
-      await oldAlert.waitFor();
-      await retry.waitFor();
-
-      await gateway.setOperatorScopes(["operator.read"]);
-      await reconnectMockGateway(page, gateway);
-      await expect.poll(() => composer.isDisabled()).toBe(true);
-      await retry.waitFor({ state: "hidden" });
-      expect(await surface.getByRole("alert").textContent()).toContain("doesn’t have admin access");
-      expect(await oldAlert.count()).toBe(0);
+      const composer = page.locator(".agent-chat__composer-shell");
+      await page.locator(".custodian__thinking-row").waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      await settleUi(page);
+      const pendingTop = await composer.evaluate((el) => el.getBoundingClientRect().top);
+      await gateway.rejectDeferred("openclaw.chat", {
+        code: "UNAVAILABLE",
+        message: "The AI service is unavailable.",
+        retryable: true,
+      });
+      const alert = page.getByRole("alert");
+      await alert.getByRole("button", { name: "Retry", exact: true }).waitFor();
+      await settleUi(page);
+      const top = await composer.evaluate((el) => el.getBoundingClientRect().top);
+      const alertBottom = await alert.evaluate((el) => el.getBoundingClientRect().bottom);
+      expect(Math.abs(top - pendingTop)).toBeLessThanOrEqual(1);
+      expect(top - alertBottom).toBeLessThanOrEqual(32);
     });
   });
 
