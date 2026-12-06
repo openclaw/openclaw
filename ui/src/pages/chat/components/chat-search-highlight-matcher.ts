@@ -135,7 +135,7 @@ function textViewportBounds(
   return [from, lo];
 }
 
-function matchesFor(content: BlockText, pattern: RegExp, firstOnly = false): NodeMatches[] {
+function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
   const { text, nodes, starts, ends } = content;
   const normalized = text.normalize("NFC");
   // Normalize across inline nodes, then translate only matched boundaries back
@@ -197,8 +197,16 @@ function matchesFor(content: BlockText, pattern: RegExp, firstOnly = false): Nod
         entry.matches.push({ from: 0, to: node.childNodes.length });
       }
     }
-    if (firstOnly && matched.size) {
-      break;
+    if (reveal && matched.size) {
+      const occurrence = [...matched.values()];
+      const firstPart = occurrence[0]!;
+      const lastPart = occurrence.at(-1)!;
+      reveal.setStart(firstPart.node, firstPart.matches[0]!.from);
+      reveal.setEnd(lastPart.node, lastPart.matches[0]!.to);
+      if (reveal.getBoundingClientRect().height) {
+        return occurrence;
+      }
+      matched.clear();
     }
   }
   return [...matched.values()];
@@ -209,16 +217,10 @@ export type SearchHighlightMatcher = ReturnType<typeof createSearchHighlightMatc
 export function createSearchHighlightMatcher(pattern: RegExp) {
   return {
     firstMatch(element: HTMLElement) {
-      const nodes = matchesFor(readBlock(element), pattern, true);
-      const first = nodes[0];
-      const last = nodes.at(-1);
-      if (!first || !last) {
-        return null;
-      }
       const range = element.ownerDocument.createRange();
-      range.setStart(first.node, first.matches[0]!.from);
-      range.setEnd(last.node, last.matches[0]!.to);
-      return { range, clip: first.clip };
+      const [first] = matchesFor(readBlock(element), pattern, range);
+      // Keep an unmeasurable match for the transcript's layout retry.
+      return range.collapsed ? null : { range, clip: first?.clip ?? null };
     },
     matchBlock(element: HTMLElement, previous?: HighlightBlockMatches): HighlightBlockMatches {
       const content = previous?.content ?? readBlock(element);
