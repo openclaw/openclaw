@@ -287,6 +287,22 @@ When `render.createDashboards` is enabled, compile maintains dashboards under
 | `reports/provenance-coverage.md`    | evidence class coverage                            |
 | `reports/privacy-review.md`         | non-public privacy tiers needing review before use |
 
+To rebuild a missing dashboard, run `openclaw wiki compile` with
+`render.createDashboards` enabled. This recreates generated content, not notes
+or metadata from the deleted file.
+
+On these reports, compile sets `pageType`, `id`, and `title`. It keeps a nonblank
+string `status` or uses `active`, and sets `updatedAt` when it rewrites the file.
+In ordinary YAML frontmatter with string keys at the top level, compile keeps
+the fields you add, their order, comments, and numeric spellings such as `007`
+and `1.10`. Compile can still normalize spacing and rewrite a report whose
+generated content hasn't changed.
+
+If a valid mapping contains an anchor, an alias, an explicit YAML tag, or a
+non-string top-level key, compile writes the block from its parsed values
+instead. Comments and numeric spellings can be lost, and large numeric IDs can
+be rounded. Quote IDs that must keep every digit.
+
 ## Search and retrieval
 
 Two search backends:
