@@ -600,6 +600,46 @@ describe("Control UI performance budgets", () => {
     },
   );
 
+  it("limits cached compression measurements to updater advisory reporting", () => {
+    const fixture = createCliFixture();
+    fs.writeFileSync(path.join(fixture.rootDir, "pnpm-lock.yaml"), "lockfileVersion: 9");
+    const chunk = "lazy-abcdefgh.js";
+    fixture.writeAsset(chunk, 40);
+    fs.writeFileSync(
+      path.join(fixture.distDir, "assets/index-a.js"),
+      `import("./${chunk}");`.repeat(50),
+    );
+    const cache = path.join(fixture.rootDir, "measurements.json");
+    const env = {
+      OPENCLAW_UPDATE_IN_PROGRESS: "1",
+      OC_EXPERIMENTAL_UI_AUDIT_CACHE: cache,
+      OPENCLAW_BUILD_CACHE: "1",
+    };
+    const advisory = ["--json", "--report-only"];
+    const first = fixture.run(advisory, env);
+    expect(first.status, first.stderr).toBe(0);
+    const seed = JSON.parse(fs.readFileSync(cache, "utf8"));
+    expect(seed.entries).not.toHaveLength(0);
+    const poison = {
+      ...seed,
+      entries: seed.entries.map(([key]: [string, unknown]) => [
+        key,
+        { gzipBytes: 1, brotliBytes: 1 },
+      ]),
+    };
+    fs.writeFileSync(cache, JSON.stringify(poison));
+    const enforced = fixture.run(["--json"], env);
+    const uncached = fixture.run(["--json"], { ...env, OPENCLAW_BUILD_CACHE: "0" });
+    expect(enforced.status, enforced.stderr).toBe(uncached.status);
+    expect(enforced.stdout).toBe(uncached.stdout);
+    expect(JSON.parse(fs.readFileSync(cache, "utf8"))).toEqual(poison);
+    fs.writeFileSync(cache, JSON.stringify({ ...poison, identity: "different" }));
+    const recomputed = fixture.run(advisory, env);
+    expect(recomputed.status, recomputed.stderr).toBe(0);
+    expect(recomputed.stdout).toBe(first.stdout);
+    expect(JSON.parse(fs.readFileSync(cache, "utf8"))).toEqual(seed);
+  });
+
   it.each(["report-only", "over-budget base"])(
     "annotates document and total CSS overages in Actions with %s",
     (mode) => {
