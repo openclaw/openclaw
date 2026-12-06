@@ -1060,7 +1060,12 @@ CLI
       if verify_installation true; then exit 1; fi
       SERVING_BUILD=candidate-build verify_installation true || exit 1
       commit_openclaw_bin_backup
-      [[ "$(readlink "$npm_config_prefix"/bin/openclaw.openclaw-backup.*)" == "$foreign" ]]
+      [[ "$(readlink "$npm_config_prefix"/bin/openclaw.openclaw-backup.*)" == "$foreign" ]] || exit 1
+      rm "$OPENCLAW_BIN"
+      printf '#!/bin/sh\\nexec "%s" --verbose "$@"\\n' "$LIVE/openclaw.mjs" > "$OPENCLAW_BIN"
+      cp "$OPENCLAW_BIN" "$HOME/wrapper"
+      ensure_openclaw_bin_link "$LIVE/openclaw.mjs" && restore_openclaw_bin_backup &&
+        cmp "$OPENCLAW_BIN" "$HOME/wrapper"
     `);
       expect(result.status, result.stderr + result.stdout).toBe(0);
       expect(result.stdout).toMatch(/^2\.0\.0$/m);

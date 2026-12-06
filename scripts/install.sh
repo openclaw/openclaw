@@ -1101,7 +1101,7 @@ if (service?.loaded && service.targetRole !== "diagnostic-only" && service.runti
     const value = require(path.join(candidate, "dist/build-info.json")).buildId;
     if (typeof value === "string") buildId = value.trim();
   } catch {}
-  if (buildId) {
+  if (buildId && buildId.length <= 96) {
     process.stdout.write(JSON.stringify({buildId}));
   } else if (Number.isSafeInteger(service.runtime.pid) && service.runtime.pid > 1) {
     const stat = fs.statSync(candidate, {bigint: true}), pid = service.runtime.pid;
@@ -2570,7 +2570,9 @@ ensure_openclaw_bin_link() {
     mkdir -p "$npm_bin" || return 1
     local target="${npm_bin}/openclaw" temp=""
     if [[ ! -L "$target" || "$(readlink "$target")" != "$launcher" ]]; then
-        if [[ -e "$target" || -L "$target" ]] && ! is_npm_openclaw_shim "$target" "$launcher"; then
+        # npm creates symlinks on macOS. A regular wrapper may add its own flags.
+        if [[ -e "$target" || -L "$target" ]] &&
+            { [[ -n "$staged_launcher" && ! -L "$target" ]] || ! is_npm_openclaw_shim "$target" "$launcher"; }; then
             [[ -n "$staged_launcher" ]] && cleanup_openclaw_bin_conflict "$target" || return 1
             [[ ! -e "$target" && ! -L "$target" ]] || return 1
         fi
