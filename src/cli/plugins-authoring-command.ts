@@ -115,14 +115,49 @@ function loadPluginEntryModule(params: { rootDir: string; entryPath: string }): 
   return loader(toSafeImportPath(params.entryPath));
 }
 
-function resolveToolPluginCandidate(loaded: unknown): unknown {
+type ToolPluginCandidate = {
+  candidate: unknown;
+  isExplicitAuthoringExport: boolean;
+};
+
+function resolveToolPluginCandidate(loaded: unknown): ToolPluginCandidate {
+  if (getToolPluginMetadata(loaded)) {
+    return { candidate: loaded, isExplicitAuthoringExport: false };
+  }
   const mod = isRecord(loaded) ? loaded : undefined;
-  return unwrapDefaultModuleExport(mod?.default ?? mod?.createEntry ?? mod?.entry ?? loaded);
+  if (mod && "default" in mod && mod.default !== undefined && mod.default !== null) {
+    return {
+      candidate: unwrapDefaultModuleExport(mod.default),
+      isExplicitAuthoringExport: false,
+    };
+  }
+  if (mod && "createEntry" in mod && mod.createEntry !== undefined && mod.createEntry !== null) {
+    return {
+      candidate: unwrapDefaultModuleExport(mod.createEntry),
+      isExplicitAuthoringExport: true,
+    };
+  }
+  if (
+    mod &&
+    "entry" in mod &&
+    mod.entry !== undefined &&
+    mod.entry !== null &&
+    (!("register" in mod) || typeof mod.register !== "function")
+  ) {
+    return {
+      candidate: unwrapDefaultModuleExport(mod.entry),
+      isExplicitAuthoringExport: true,
+    };
+  }
+  return {
+    candidate: unwrapDefaultModuleExport(loaded),
+    isExplicitAuthoringExport: false,
+  };
 }
 
 export async function loadToolPlugin(params: { rootDir: string; entryPath: string }) {
   // Tool and feature helpers publish the same static authoring metadata.
-  const candidate = resolveToolPluginCandidate(loadPluginEntryModule(params));
+  const { candidate } = resolveToolPluginCandidate(loadPluginEntryModule(params));
   const entry = await (typeof candidate === "function"
     ? (candidate as () => unknown)()
     : candidate);
@@ -227,7 +262,12 @@ export async function collectPluginsValidationResult(
   }
   const manifest = readJsonFile(path.join(rootDir, PLUGIN_MANIFEST_FILENAME), true);
   const loaded = loadPluginEntryModule({ rootDir, entryPath });
-  const metadata = getToolPluginMetadata(resolveToolPluginCandidate(loaded));
+  const { candidate, isExplicitAuthoringExport } = resolveToolPluginCandidate(loaded);
+  const toolEntry =
+    isExplicitAuthoringExport && typeof candidate === "function"
+      ? await (candidate as () => unknown)()
+      : candidate;
+  const metadata = getToolPluginMetadata(toolEntry);
   let pluginId: string;
   let errors: string[];
   if (metadata) {

@@ -912,6 +912,98 @@ export default definePluginEntry({
     },
   );
 
+  it.each([
+    {
+      label: "sync createEntry factory",
+      id: "factory-create-entry",
+      toolName: "factory_create_echo",
+      entryFile: "src/index.ts",
+      exportDecl: "export function createEntry()",
+    },
+    {
+      label: "compiled JS createEntry factory",
+      id: "factory-js-create-entry",
+      toolName: "factory_js_echo",
+      entryFile: "dist/index.js",
+      exportDecl: "export function createEntry()",
+    },
+    {
+      label: "async createEntry factory",
+      id: "factory-async-create-entry",
+      toolName: "factory_async_echo",
+      entryFile: "src/index.ts",
+      exportDecl: "export async function createEntry()",
+    },
+    {
+      label: "sync entry factory",
+      id: "factory-entry",
+      toolName: "factory_entry_echo",
+      entryFile: "src/index.ts",
+      exportDecl: "export function entry()",
+    },
+  ])(
+    "builds and validates explicit authoring $label including stale-manifest detection",
+    async ({ id, toolName, entryFile, exportDecl }) => {
+      const rootDir = tempDirs.make(`openclaw-plugin-${id}-`);
+      const entryPath = path.join(rootDir, entryFile);
+      fs.mkdirSync(path.dirname(entryPath), { recursive: true });
+      writeJsonFile(path.join(rootDir, "package.json"), {
+        name: `openclaw-plugin-${id}`,
+        version: "1.0.0",
+        type: "module",
+        openclaw: { extensions: [`./${entryFile}`] },
+      });
+      fs.writeFileSync(
+        entryPath,
+        `import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
+
+${exportDecl} {
+  return defineToolPlugin({
+    id: ${JSON.stringify(id)},
+    name: "Factory Demo",
+    description: "Factory demo plugin.",
+    tools: (tool) => [
+      tool({
+        name: ${JSON.stringify(toolName)},
+        description: "Echo input.",
+        parameters: { type: "object", additionalProperties: false, properties: {} },
+        execute: async () => ({ ok: true }),
+      }),
+    ],
+  });
+}
+`,
+      );
+
+      silenceRuntime("log");
+      await runPluginsBuildCommand({ root: rootDir });
+      expect(readJson(rootDir, "openclaw.plugin.json")).toMatchObject({
+        id,
+        contracts: { tools: [toolName] },
+      });
+
+      expect(await collectPluginsValidationResult({ root: rootDir })).toEqual({
+        valid: true,
+        pluginId: id,
+        errors: [],
+      });
+
+      writeJsonFile(path.join(rootDir, "openclaw.plugin.json"), {
+        ...readJson(rootDir, "openclaw.plugin.json"),
+        contracts: { tools: [] },
+      });
+      const staleResult = await collectPluginsValidationResult({ root: rootDir });
+      expect(staleResult).toEqual({
+        valid: false,
+        pluginId: id,
+        errors: [
+          "openclaw.plugin.json generated metadata is stale. Run openclaw plugins build.",
+          `openclaw.plugin.json contracts.tools is missing: ${toolName}`,
+        ],
+      });
+    },
+  );
+
   it("keeps defineToolPlugin stale-manifest validation and rejects invalid authored exports", async () => {
     const { root: toolRoot } = sourceProject("stale-tool-control");
     writeJsonFile(path.join(toolRoot, "openclaw.plugin.json"), {
@@ -948,6 +1040,59 @@ export default definePluginEntry({
         "plugin entry must export a register function or plugin definition with register: ./src/index.ts",
       ],
     });
+
+    const invalidFactoryRoot = tempDirs.make("openclaw-authored-invalid-factory-");
+    fs.mkdirSync(path.join(invalidFactoryRoot, "src"), { recursive: true });
+    writeJsonFile(path.join(invalidFactoryRoot, "package.json"), {
+      name: "openclaw-plugin-invalid-factory",
+      version: "1.0.0",
+      type: "module",
+      openclaw: { extensions: ["./src/index.ts"] },
+    });
+    writeJsonFile(path.join(invalidFactoryRoot, "openclaw.plugin.json"), {
+      id: "invalid-factory",
+      configSchema: { type: "object", additionalProperties: false, properties: {} },
+    });
+    fs.writeFileSync(
+      path.join(invalidFactoryRoot, "src/index.ts"),
+      'export function createEntry() { return { hello: "world" }; }\n',
+    );
+    expect(await collectPluginsValidationResult({ root: invalidFactoryRoot })).toEqual({
+      valid: false,
+      pluginId: "invalid-factory",
+      errors: [
+        "plugin entry must export a register function or plugin definition with register: ./src/index.ts",
+      ],
+    });
+
+    const zeroArgRegisterRoot = tempDirs.make("openclaw-authored-zero-arg-register-");
+    const zeroArgCounterKey = "__openclawTestZeroArgRegisterCalls";
+    Reflect.set(globalThis, zeroArgCounterKey, 0);
+    try {
+      fs.mkdirSync(path.join(zeroArgRegisterRoot, "src"), { recursive: true });
+      writeJsonFile(path.join(zeroArgRegisterRoot, "package.json"), {
+        name: "openclaw-plugin-zero-arg-register",
+        version: "1.0.0",
+        type: "module",
+        openclaw: { extensions: ["./src/index.ts"] },
+      });
+      writeJsonFile(path.join(zeroArgRegisterRoot, "openclaw.plugin.json"), {
+        id: "zero-arg-register",
+        configSchema: { type: "object", additionalProperties: false, properties: {} },
+      });
+      fs.writeFileSync(
+        path.join(zeroArgRegisterRoot, "src/index.ts"),
+        `export default function register() { globalThis[${JSON.stringify(zeroArgCounterKey)}] = (globalThis[${JSON.stringify(zeroArgCounterKey)}] ?? 0) + 1; }\n`,
+      );
+      expect(await collectPluginsValidationResult({ root: zeroArgRegisterRoot })).toEqual({
+        valid: true,
+        pluginId: "zero-arg-register",
+        errors: [],
+      });
+      expect(Reflect.get(globalThis, zeroArgCounterKey)).toBe(0);
+    } finally {
+      Reflect.deleteProperty(globalThis, zeroArgCounterKey);
+    }
 
     const mismatchRoot = tempDirs.make("openclaw-authored-mismatch-");
     fs.mkdirSync(path.join(mismatchRoot, "src"), { recursive: true });
