@@ -208,7 +208,7 @@ describe("ensureConfigReady", () => {
     expect(readSnapshotMock).toHaveBeenCalledWith({ observe: false });
   });
 
-  it("lets service start reach readiness only for its own maintenance holder", async () => {
+  it("retries service preparation only for its own maintenance holder", async () => {
     const services = await import("../../daemon/service.js");
     const service = services.resolveGatewayService();
     const readRuntime = vi.fn<typeof service.readRuntime>();
@@ -260,6 +260,16 @@ describe("ensureConfigReady", () => {
       await guard("gateway start");
       expect(preflightMock).toHaveBeenCalledTimes(6);
       expectNoCalls(readSnapshotMock, runtime.exit);
+      resetConfigGuardStateForTests();
+      preflightMock.mockRejectedValueOnce(held);
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+      using clock = vi.spyOn(performance, "now");
+      admission.mockImplementationOnce(() => {
+        clock.mockReturnValue(performance.now() + 60_000);
+        throw held;
+      });
+      await guard("gateway install", { serviceRefresh: true });
+      expect(preflightMock).toHaveBeenCalledTimes(8);
     } finally {
       resolve.mockRestore();
     }

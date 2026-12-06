@@ -27,10 +27,11 @@ export async function getServiceActionPreflightFailure(
         snapshot = await readConfigFileSnapshot({ observe: false });
       }
     } else if (startingGateway) {
-      const { readServiceStartConfig } = await import("./service-start-maintenance.js");
-      snapshot = await readServiceStartConfig(
+      const { readServiceStartupConfig } = await import("./service-start-maintenance.js");
+      snapshot = await readServiceStartupConfig(
         () => readConfigFileSnapshot({ observe: false }),
         (value) => value,
+        "start",
         json,
       );
     } else {

@@ -145,7 +145,7 @@ export function registerPreActionHooks(program: Command, programVersion: string)
       primary === "doctor" &&
       (options.fix === true || options.repair === true) &&
       isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS);
-    if (refreshService || updateDoctor) {
+    if (updateDoctor) {
       const { waitForServiceRepairState } =
         await import("../daemon-cli/service-start-maintenance.js");
       await waitForServiceRepairState();
@@ -195,6 +195,7 @@ export function registerPreActionHooks(program: Command, programVersion: string)
       startupPolicy,
       allowInvalid,
       ...(beforeStatePreparation ? { beforeStatePreparation } : {}),
+      ...(refreshService ? { serviceRefresh: true } : {}),
     });
     if (beforeStatePreparation) {
       const { reloadTrustedGatewayRunEnvironment } =

@@ -95,6 +95,7 @@ export async function ensureConfigReady(params: {
   beforeStatePreparation?: StartupConfigPreflightOptions["beforeStatePreparation"];
   measure?: ConfigSnapshotReadMeasure;
   validateConfigOnly?: boolean;
+  serviceRefresh?: boolean;
 }): Promise<void> {
   await using preflightResources = new AsyncDisposableStack();
   let preflightCache: StartupConfigPreflightResult["pluginCache"];
@@ -169,11 +170,17 @@ export async function ensureConfigReady(params: {
         ? withSuppressedNotes(runStartupConfigPreflight)
         : runStartupConfigPreflight();
     try {
-      preflightResult = isServiceStart
-        ? await (
-            await import("../daemon-cli/service-start-maintenance.js")
-          ).readServiceStartConfig(prepare, (result) => result.snapshot)
-        : await prepare();
+      if (isServiceStart || params.serviceRefresh) {
+        const { readServiceStartupConfig } =
+          await import("../daemon-cli/service-start-maintenance.js");
+        preflightResult = await readServiceStartupConfig(
+          prepare,
+          (result) => result.snapshot,
+          isServiceStart ? "start" : "repair",
+        );
+      } else {
+        preflightResult = await prepare();
+      }
     } catch (error) {
       if (prepareGatewayState) {
         await (

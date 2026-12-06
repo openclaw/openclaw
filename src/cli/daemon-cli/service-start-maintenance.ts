@@ -13,10 +13,11 @@ import { formatCliCommand } from "../command-format.js";
 import { isJsonOutputModeActive } from "../json-output-mode.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
 
-/** Retry the original non-observing read, never the native service action or a reduced validation. */
-export async function readServiceStartConfig<T>(
+/** Retry the original config read after the managed Gateway releases maintenance. */
+export async function readServiceStartupConfig<T>(
   read: () => Promise<T>,
   snapshotOf: (value: T) => ConfigFileSnapshot,
+  action: "start" | "repair",
   json?: boolean,
 ): Promise<T> {
   let held: InstanceType<typeof StateDatabaseOfflineMaintenanceError>;
@@ -38,19 +39,19 @@ export async function readServiceStartConfig<T>(
     }
     held = error;
   }
-  if (!(await waitForServiceStartupMaintenance(held, { json }))) {
+  if (!(await waitForServiceStartupMaintenance(held, action, json))) {
     throw held;
   }
   return read();
 }
 
-/** A replacement can be migrating before either the service refresh or update Doctor starts. */
+/** Wait for a running Gateway to finish its startup migration before update Doctor begins. */
 export async function waitForServiceRepairState(): Promise<void> {
   try {
     assertStateDatabaseAccessAllowed(resolveOpenClawStateSqlitePath());
   } catch (error) {
     if (error instanceof StateDatabaseOfflineMaintenanceError) {
-      await waitForServiceStartupMaintenance(error);
+      await waitForServiceStartupMaintenance(error, "repair");
     }
     // Other holds and read failures keep the command's normal admission and diagnostics.
   }
@@ -58,18 +59,20 @@ export async function waitForServiceRepairState(): Promise<void> {
 
 async function waitForServiceStartupMaintenance(
   held: InstanceType<typeof StateDatabaseOfflineMaintenanceError>,
-  start?: { json?: boolean },
+  action: "start" | "repair",
+  json?: boolean,
 ): Promise<boolean> {
   if (!held.localHolder || !held.holderPid) {
     return false;
   }
   const ordinaryStart = resolveGatewayStartupTiming();
-  const timing = start
-    ? ordinaryStart
-    : resolveGatewayStartupTiming(process.platform, {
-        migrationLeaseMs: (await import("../../infra/startup-migration-checkpoint.js"))
-          .STARTUP_MIGRATION_LEASE_TTL_MS,
-      });
+  const timing =
+    action === "start"
+      ? ordinaryStart
+      : resolveGatewayStartupTiming(process.platform, {
+          migrationLeaseMs: (await import("../../infra/startup-migration-checkpoint.js"))
+            .STARTUP_MIGRATION_LEASE_TTL_MS,
+        });
   const deadline = createGatewayRestartDeadline({
     timeoutMs: timing.deadlineMs,
     signal: getAsyncWorkSignal(),
@@ -110,11 +113,11 @@ async function waitForServiceStartupMaintenance(
     }
   } catch (error) {
     // Only report still-starting after the native PID and the maintenance holder matched.
-    if (start && deadline.expiredPhase === "startup maintenance") {
+    if (action === "start" && deadline.expiredPhase === "startup maintenance") {
       const { createDaemonActionContext } = await import("./response.js");
       createDaemonActionContext({
         action: "start",
-        json: start.json ?? isJsonOutputModeActive(process.argv),
+        json: json ?? isJsonOutputModeActive(process.argv),
       }).fail(
         `Gateway service (pid ${held.holderPid}) is still preparing its state.`,
         [formatCliCommand("openclaw gateway status --deep")],
