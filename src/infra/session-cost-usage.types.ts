@@ -129,6 +129,10 @@ export type SessionUtcQuarterHourTokenUsage = {
 export type SessionLatencyStats = {
   count: number;
   avgMs: number;
+  /**
+   * Report-wide: p95 of 10,000 timed turns from the most recently active sessions in the
+   * range, exact when the range has fewer. Per session: exact p95 of its turns in the range.
+   */
   p95Ms: number;
   minMs: number;
   maxMs: number;
@@ -137,8 +141,10 @@ export type SessionLatencyStats = {
   timedCost?: number;
 };
 
-export type SessionDailyLatency = SessionLatencyStats & {
+/** Daily latency carries no p95; `p95Ms` is omitted. */
+export type SessionDailyLatency = Omit<SessionLatencyStats, "p95Ms"> & {
   date: string; // YYYY-MM-DD
+  p95Ms?: number;
 };
 
 export type SessionDailyModelUsage = {

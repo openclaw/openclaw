@@ -22,6 +22,10 @@ import {
   resolveUsageCostTranscriptPaths,
   resolveUsageCostTranscriptSourcePath,
 } from "./session-cost-usage-collection.js";
+import {
+  readUsageLatencyInDatabase,
+  type UsageLatencyResult,
+} from "./session-cost-usage-latency.worker.js";
 import { readUsageOverviewSqlInWorker } from "./session-cost-usage-overview-sql.worker.js";
 import {
   partitionUsageCostRollup,
@@ -266,6 +270,12 @@ export async function executeUsageCostWorker(
         }
       }),
     );
+  if (operation.kind === "latency") {
+    return readCacheOrEmpty(
+      (db) => readUsageLatencyInDatabase(db, operation),
+      (): UsageLatencyResult => ({ kind: "latency", rows: [] }),
+    );
+  }
   if (operation.kind === "overview-sql") {
     const storePath = access.resolveSqliteStorePath(location.agentId, location.storePath);
     return readUsageOverviewSqlInWorker({

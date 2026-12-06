@@ -456,7 +456,8 @@ export function readSessionUsageSourceStatesInDatabase(
 
 /** Report rows summed for one fold: quarter rows with their models and tools. */
 export type SessionUsageGroupedRows = {
-  quarters: Array<SessionUsageRows["quarters"][number]>;
+  // The stored quarter p95 is not read; p95 comes from the transcript.
+  quarters: Array<Omit<SessionUsageRows["quarters"][number], "latency_p95">>;
   models: Array<SessionUsageRows["models"][number]>;
   tools: Array<SessionUsageRows["tools"][number]>;
 };
@@ -511,7 +512,6 @@ export function readSessionUsageGroupedRowsInDatabase(
             )
             .as("latency_min"),
           eb.fn.max<number>("latency_max").as("latency_max"),
-          eb.fn.max<number>("latency_p95").as("latency_p95"),
         ])
         .where(selected)
         .groupBy("quarter_time"),
