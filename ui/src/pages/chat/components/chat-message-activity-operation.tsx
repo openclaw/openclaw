@@ -102,7 +102,8 @@ export function PreparedActivityRow(props: {
             {isDeliveryReport()
               ? t("chat.toolCards.subagentResult")
               : (operationCopy.preparedAutomationLabel(props.activity.name, props.activity.title) ??
-                (props.activity.title || resolveToolDisplayIdentity(props.activity.name ?? "").label))}
+                (props.activity.title ||
+                  resolveToolDisplayIdentity(props.activity.name ?? "").label))}
           </span>
         </span>
         <Show when={!isDeliveryReport()}>
