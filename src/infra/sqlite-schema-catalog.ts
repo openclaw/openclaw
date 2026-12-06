@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
+import { executeWithCachedStatement } from "./kysely-sync-cache-state.js";
 import type {
   SqliteColumnCatalog,
   SqliteForeignKeyCatalog,
@@ -15,7 +16,10 @@ import {
   createSqliteTableContract,
   type SqliteTableContract,
 } from "./sqlite-schema-contract-assembly.js";
-import { invalidateSqliteSchemaFacts } from "./sqlite-schema-facts.js";
+import {
+  getAdmittedSqliteSchemaFacts,
+  invalidateSqliteSchemaFacts,
+} from "./sqlite-schema-facts.js";
 import { normalizeSchemaSql, quoteSqliteIdentifier } from "./sqlite-schema-sql.js";
 
 export type SqliteTableContractReader = ((tableName: string) => SqliteTableContract | undefined) & {
@@ -81,6 +85,22 @@ export function replaceSqliteTableDefinition(
   } finally {
     invalidateSqliteSchemaFacts(database);
   }
+}
+
+/** Offline maintenance may precede admission; look up only the two requested objects. */
+export function hasSqliteTableAndIndex(db: DatabaseSync, table: string, index: string): boolean {
+  const schema = getAdmittedSqliteSchemaFacts(db);
+  if (schema) {
+    return schema.tables.has(table) && schema.indexes.has(index);
+  }
+  return (
+    executeWithCachedStatement(
+      db,
+      "SELECT count(*) AS n FROM sqlite_schema WHERE (type = 'table' AND name = ?) OR (type = 'index' AND name = ?)",
+      [table, index],
+      (stmt) => stmt.get(table, index),
+    )?.n === 2
+  );
 }
 
 /** Read bounded native header facts without walking the freelist or any table. */
