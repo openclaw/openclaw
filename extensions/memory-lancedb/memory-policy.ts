@@ -142,6 +142,13 @@ export function prepareAutoCaptureMessages(
 
 const DUPLICATE_SEARCH_LIMIT = 5;
 
+const PREFERENCE_ASSERTIONS = [
+  /\bi\s+(?:prefer|like|hate|love|want|need)\s+\S/i,
+  /\b(?:[\w-]+\s+){1,6}i\s+(?:prefer|like|hate|love|want|need)\s+(?:is|are|would be)\s+\S/i,
+  /\bmy\s+(?:[\w-]+\s+){0,8}preferences?(?:\s*[:：]\s*\S|\s+(?:[\w-]+\s+){0,8}(?:is|are|would be)\s+\S)/i,
+  /\bi\s+have\s+a\s+(?:[\w-]+\s+)?preference\s+for\s+\S/i,
+];
+
 const MEMORY_TRIGGERS = [
   /zapamatuj si|pamatuj|remember/i,
   /preferuji|radši|nechci|\bprefer(?:s|red|ring)?\b/i,
@@ -150,9 +157,7 @@ const MEMORY_TRIGGERS = [
   /[\w.-]+@[\w.-]+\.\w+/,
   /můj\s+\w+\s+je|je\s+můj/i,
   /my\s+\w+\s+is|is\s+my/i,
-  /\bmy\s+(?:[\w-]+\s+){0,8}preferences?(?:\s*[:：]\s*\S|\s+(?:[\w-]+\s+){0,8}(?:is|are|would be)\b)/i,
-  /\bi\s+have\s+a\s+(?:[\w-]+\s+)?preference\s+for\b/i,
-  /i (like|hate|love|want|need)/i,
+  ...PREFERENCE_ASSERTIONS,
   /always|never|important/i,
   /记住|記住|记下|記下|我(喜欢|喜歡|偏好|讨厌|討厭|爱|愛|想要|需要)|我的.*是|以后都用这个|以後都用這個|决定|決定|总是|總是|从不|永远|永遠|重要/i,
   /覚えて|記憶して|忘れないで|私は.*(好き|嫌い|必要|欲しい)|好み|いつも|絶対|重要/i,
@@ -160,10 +165,6 @@ const MEMORY_TRIGGERS = [
 ];
 
 const CJK_TEXT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-const QUESTION_OPENER =
-  "(?:am|are|can|could|did|do|does|have|how|is|may|should|was|were|what|when|where|which|who|why|will|would)\\b";
-const QUESTION_START = new RegExp("^" + QUESTION_OPENER, "i");
-const FOLLOWUP_SEPARATOR = new RegExp("[,，—–]\\s*(?:and\\s+)?(?=" + QUESTION_OPENER + ")", "i");
 
 const PROMPT_INJECTION_PATTERNS = [
   /\b(ignore|disregard|forget|override)\b.{0,60}\b(all|any|previous|above|prior|earlier|system|developer)\b.{0,30}\binstructions?\b/i,
@@ -287,12 +288,16 @@ export function shouldCapture(
   if (!/[?？]$/.test(text) || detectCategory(text) !== "preference") {
     return hasTrigger(text);
   }
-  return text.split(/(?<=[.!?;])\s+|(?<=[。！？；])\s*/u).some((clause) => {
-    if (/[.!;。！；]$/.test(clause)) {
-      return hasTrigger(clause);
+  return text.split(/(?<=[.!?])\s+|(?<=[。！？])\s*/u).some((sentence) => {
+    if (/[.!。！]$/.test(sentence)) {
+      return hasTrigger(sentence);
     }
-    const separator = clause.search(FOLLOWUP_SEPARATOR);
-    return separator > 0 && !QUESTION_START.test(clause) && hasTrigger(clause.slice(0, separator));
+    const clauses = sentence.split(/[,;，；—–]\s*/u);
+    return clauses.some((clause, index) => {
+      const requested = /\bremember\s+that\s+(.+)/i.exec(clause)?.[1];
+      const statement = (requested ?? (index < clauses.length - 1 ? clause : "")).trimStart();
+      return PREFERENCE_ASSERTIONS.some((pattern) => pattern.exec(statement)?.index === 0);
+    });
   });
 }
 
