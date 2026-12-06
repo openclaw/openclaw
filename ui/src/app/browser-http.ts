@@ -84,18 +84,17 @@ async function fetchWithGatewayHttpAuthorization(
     // Prefer the verified Gateway transport for every write method. A proxy may
     // allow HEAD while requiring Basic for PUT or POST. The legacy target probe
     // only determines whether an unavailable transport needs an explicit error.
-    const probeSignal = () =>
-      init.signal
-        ? AbortSignal.any([init.signal, AbortSignal.timeout(5_000)])
-        : AbortSignal.timeout(5_000);
+    const deadline = AbortSignal.timeout(5_000);
+    const probeSignal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
     const probe = async (probeUrl: string | URL, probeInit: RequestInit) => {
       try {
+        probeSignal.throwIfAborted();
         return await fetch(probeUrl, {
           ...probeInit,
           method: "HEAD",
           cache: "no-store",
           redirect: "manual",
-          signal: probeSignal(),
+          signal: probeSignal,
         });
       } catch {
         init.signal?.throwIfAborted();

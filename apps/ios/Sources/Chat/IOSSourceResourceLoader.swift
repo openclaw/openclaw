@@ -125,7 +125,12 @@ actor IOSSourceResourceLoader {
               connection.config.url.scheme?.lowercased() == "wss",
               await self.isCurrent(connection: connection, route: route),
               let url = AuthenticatedControlUI.pageURL(
-                  config: connection.config, path: "control-ui-config.json", queryItems: [])
+                  config: connection.config,
+                  path: "__openclaw__/assistant-media",
+                  queryItems: [
+                      URLQueryItem(name: "meta", value: "1"),
+                      URLQueryItem(name: "source", value: "media://inbound/http-authorization-probe"),
+                  ])
         else { return false }
         let headers = if let ingress = connection.config.ingressAuthorization {
             try? await ingress.headers(url)
@@ -141,6 +146,8 @@ actor IOSSourceResourceLoader {
         guard await self.gateway.supportsServerCapability(.gatewayHTTPAuthorization, ifCurrentRoute: route) == true
         else { return false }
         if self.qualifiedDedicatedRoute == route { return true }
+        // Native media stays available when dashboard hosting is disabled. Its
+        // metadata read authenticates before reporting the missing probe artifact.
         _ = try? await self.request(url: url, maximumBytes: 1024 * 1024, connection: connection, route: route)
         guard self.qualifiedDedicatedRoute == route else { return false }
         return await self.isCurrent(connection: connection, route: route)

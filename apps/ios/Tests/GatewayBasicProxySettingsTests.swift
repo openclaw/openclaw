@@ -28,10 +28,13 @@ struct GatewayBasicProxySettingsTests {
             load: { request, _ in
                 requests.withLock { $0.append(request) }
                 let requestURL = try #require(request.url)
+                // Dashboard hosting may be disabled while native media remains available.
+                let missingDashboard = requestURL.path.hasSuffix("/control-ui-config.json")
                 let response = try #require(HTTPURLResponse(
-                    url: requestURL, statusCode: 200, httpVersion: nil,
+                    url: requestURL, statusCode: missingDashboard ? 404 : 200, httpVersion: nil,
                     headerFields: ["Content-Type": "image/png"].merging(
-                        dedicated ? ["X-OpenClaw-Gateway-Authorization-Accepted": "v1"] : [:],
+                        dedicated && !missingDashboard
+                            ? ["X-OpenClaw-Gateway-Authorization-Accepted": "v1"] : [:],
                         uniquingKeysWith: { _, new in new })))
                 return (Data("png".utf8), response)
             }, basicLogin: login)

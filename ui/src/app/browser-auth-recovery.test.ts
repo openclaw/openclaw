@@ -226,6 +226,45 @@ describe("browser sign-in recovery", () => {
     },
   );
 
+  it("bounds the entire write qualification when HEAD requests time out", async () => {
+    getAuth = () => ({
+      hello: { auth: { deviceToken: "expired" } },
+      settings: { token: "secret" },
+      password: "backup",
+    });
+    vi.useFakeTimers();
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((delay) => {
+      const deadline = new AbortController();
+      setTimeout(() => deadline.abort(new DOMException("Probe timed out", "TimeoutError")), delay);
+      return deadline.signal;
+    });
+    const caller = new AbortController();
+    onTestFinished(() => caller.abort());
+    const writes: Array<string | null> = [];
+    vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit) => {
+      if (init.method === "HEAD") {
+        init.signal?.throwIfAborted();
+        return await new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+        });
+      }
+      writes.push(new Headers(init.headers).get("Authorization"));
+      return new Response(null, { status: 204 });
+    });
+    const request = fetchControlUiResource("/nested/upload", {
+      method: "PUT",
+      body: "bytes",
+      headers: { Authorization: "Bearer secret" },
+      signal: caller.signal,
+    }).then(
+      (response) => response.status,
+      () => "aborted",
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await Promise.race([request, Promise.resolve("pending")])).toBe(204);
+    expect(writes).toEqual(["Bearer secret"]);
+  });
+
   it("keeps an explicit Basic challenge authoritative after an inconclusive bootstrap probe", async () => {
     getAuth = () => ({ settings: { token: "secret" } });
     let writes = 0;
