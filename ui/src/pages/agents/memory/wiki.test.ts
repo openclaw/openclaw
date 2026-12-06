@@ -81,6 +81,5 @@ describe("wiki resources", () => {
     expect(request).not.toHaveBeenCalled();
     expect(state.wikiImportInsights).toBeNull();
     expect(state.resourceReads.wikiImportInsights).toBeUndefined();
-    expect(state.resourceReads.wikiImportInsights?.pending ?? false).toBe(false);
   });
 });

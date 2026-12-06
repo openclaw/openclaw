@@ -94,7 +94,7 @@ export function createMemoryOverview(
                   engine: engineLabel(),
                   mode: searchMode(payload),
                 })
-            : t("memoryPage.overview.hero.loadingDescription");
+            : t("memoryPage.overview.hero.checkingEngine");
     };
     const retrying = () => props.status.kind === "error";
     const pose = createMemo(() =>

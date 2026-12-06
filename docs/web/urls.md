@@ -605,7 +605,7 @@ no route-specific URL parameters.
 | Approvals           | `/settings/approvals`                          | -                         | Shared settings parameters below                                                                    |
 | Automation settings | `/settings/automation`                         | `/automation`             | Shared settings parameters below                                                                    |
 | MCP                 | `/settings/mcp`                                | `/mcp`                    | Shared settings parameters below                                                                    |
-| Memory              | `/settings/memory`                             | -                         | `/settings/memory/memories\|settings`                                                               |
+| Memory              | `/settings/memory`                             | -                         | `/settings/memory/memories\|wiki\|settings`                                                         |
 | Infrastructure      | `/settings/infrastructure`                     | `/infrastructure`         | Shared settings parameters below                                                                    |
 | Labs                | `/settings/labs`                               | -                         | Shared settings parameters below                                                                    |
 | About               | `/settings/about`                              | -                         | Shared settings parameters below                                                                    |
@@ -688,7 +688,7 @@ The retired General route and its `/config` alias are replaced once with
 `#settings-general-model` target instead lands on the Models behavior section.
 
 Memory tabs use the paths in the table instead of `?tab=`. Older Memory links
-with `?tab=memories|settings`, `?tab=search`, or
+with `?tab=memories|wiki|settings`, `?tab=search`, or
 `?section=memory` are replaced once with the corresponding path while keeping
 any setting anchor and other query parameters. Memory settings search adds
 `?advanced=1` when a matching field is advanced, opening the advanced group without changing

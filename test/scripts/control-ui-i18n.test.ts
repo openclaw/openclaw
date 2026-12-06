@@ -298,11 +298,12 @@ describe("control-ui-i18n generated ownership", () => {
     const result = await runNode([
       "--input-type=module",
       "--eval",
-      'import { loadControlUiSourceCatalog } from "./scripts/lib/control-ui-i18n-catalog.ts";\nconsole.log(JSON.stringify(loadControlUiSourceCatalog()));',
+      'import { loadControlUiSourceCatalog, readControlUiSourceCatalog } from "./scripts/lib/control-ui-i18n-catalog.ts";\nconsole.log(JSON.stringify({ catalog: loadControlUiSourceCatalog(), includesWikiSource: (await readControlUiSourceCatalog()).includes("Keep the existing key namespace for translated wiki copy") }));',
     ]);
     expect(result.exitCode, result.stderr).toBe(0);
-    const catalog: unknown = JSON.parse(result.stdout);
-    const source = flattenCatalog(catalog, "en");
+    const resultCatalog = JSON.parse(result.stdout);
+    expect(resultCatalog.includesWikiSource).toBe(true);
+    const source = flattenCatalog(resultCatalog.catalog, "en");
     for (const [key, value] of Object.entries(en.chat.recovery)) {
       expect(source.get("chat.recovery." + key), key).toBe(value);
     }

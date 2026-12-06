@@ -352,9 +352,11 @@ plugin supports corpus selection.
 
 ## Browsing the wiki in the Control UI
 
-When Knowledge is your memory engine, browse its records in the
-[Knowledge reader](/plugins/knowledge/control-ui). For the compiled Memory Wiki,
-use `wiki_search` and `wiki_get` or the [Wiki CLI](/cli/wiki).
+Open **Memory → Memory wiki** at `/settings/memory/wiki` to browse compiled pages
+and preview their contents. If the list is empty, run `openclaw wiki compile` and reload.
+When Knowledge is your memory engine, use **Browse Knowledge** to open the
+[Knowledge reader](/plugins/knowledge/control-ui). You can also use `wiki_search`,
+`wiki_get`, or the [Wiki CLI](/cli/wiki).
 
 ## Prompt and context behavior
 

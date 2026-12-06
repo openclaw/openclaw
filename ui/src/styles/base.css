@@ -1128,8 +1128,7 @@ a:where(
     .chat-thinking a,
     .sidebar-markdown a,
     .markdown a,
-    .markdown-body a,
-    .dreams-diary__para a
+    .markdown-body a
   ):not(:where(.btn, [role="button"], .chat-assistant-attachment-card__action)) {
   text-decoration: underline;
 }

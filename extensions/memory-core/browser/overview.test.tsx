@@ -76,7 +76,7 @@ type MemoryOverviewProps = Parameters<ReturnType<typeof createMemoryOverview>>[0
 const overviewContext = (props = snapshot()) =>
   contextForTest(props, { components: createTestComponents() });
 
-type OverviewPayload = DoctorMemoryStatusPayload & {};
+type OverviewPayload = DoctorMemoryStatusPayload;
 function fixturePayload(): OverviewPayload {
   return {
     agentId: "main",

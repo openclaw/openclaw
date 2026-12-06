@@ -434,11 +434,23 @@ external backups also require separate review. In particular,
 deleted-transcript archive; it is not an erasure of every conversation copy.
 </Warning>
 
+## `memory session-backfill`
+
+Preview what Memory Core can import from an agent’s retained session history:
+
+```bash
+openclaw memory session-backfill --agent main --json
+```
+
+Use `--from YYYY-MM-DD`, `--to YYYY-MM-DD`, or `--limit-days` to narrow the scan.
+Add `--apply` to import trusted excerpts. Use `--rollback` to remove imported
+excerpts and rewind progress. `--archive-files` also scans specified transcript
+archives conservatively and runs locally rather than through the Gateway.
+
 <a id="memory-promote" />
 <a id="memory-promote-explain" />
 <a id="memory-rem-harness" />
 <a id="memory-rem-backfill" />
-<a id="memory-session-backfill" />
 <a id="dreaming" />
 
 ## Retired commands

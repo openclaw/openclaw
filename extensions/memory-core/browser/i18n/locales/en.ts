@@ -41,7 +41,7 @@ const en = {
         noSearchRuntime: "Memory search is unavailable",
         noSearchRuntimeDescription: "{engine} doesn’t support memory search here.",
         activeDescription: "{engine} · {mode}",
-        loadingDescription: "Checking this agent’s memory engine.",
+        checkingEngine: "Checking this agent’s memory engine.",
         offDescription: "Choose a memory engine in Settings to wake it up.",
         disabledDescription: "The selected memory engine is disabled. Re-enable it in Settings.",
         gatewayOffline: "The Gateway is offline, so memory status is unavailable.",

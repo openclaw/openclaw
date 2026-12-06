@@ -778,8 +778,7 @@ export function requiredPrepublishPluginPackagesForLanes(
       scenario === "cron-owner-doctor" ||
       scenario === "projects-startup-migration" ||
       scenario === "workshop-doctor-recovery" ||
-      scenario === "update-report-recovery" ||
-      scenario === "dreaming-cron-doctor"
+      scenario === "update-report-recovery"
     ) {
       continue;
     }

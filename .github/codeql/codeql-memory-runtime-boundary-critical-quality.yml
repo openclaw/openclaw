@@ -21,6 +21,7 @@ paths:
   - src/plugin-sdk/memory-core-host-*.ts
   - src/plugins/memory-*.ts
   - src/commands/doctor-memory-search.ts
+  - src/commands/doctor/cron/dreaming-retirement.ts
 
 paths-ignore:
   - "**/node_modules"
