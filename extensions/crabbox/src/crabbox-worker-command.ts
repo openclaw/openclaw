@@ -115,7 +115,7 @@ export async function runCrabboxCommand(params: {
       break;
     }
     createSubsystemLogger("gateway/worker-environments").info(
-      `Crabbox ${params.action}: lease ${leaseId} claim changed before execution; retrying (${attempt}/2)`,
+      `Crabbox ${params.action}: retrying lease ${leaseId} admission after a claim conflict (${attempt}/2)`,
     );
     await delay(backoffMs, undefined, { signal: params.signal });
     params.signal?.throwIfAborted();
