@@ -4771,7 +4771,6 @@
 ["src/gateway/server.mcp-app-discovery.test.ts","../agents/agent-bundle-mcp-manager-api.js","bad736acddea7e9a889bbaacba95edc697abb54e09c52f4a21cde2940d2dfc29",1]
 ["src/gateway/server.mcp-app-discovery.test.ts","../agents/agent-bundle-mcp-manager-cleanup.js","8e8b988819c6acacc9fa91b8f2e2dd26f7816d968777139bb8ef916bcacaa4b2",1]
 ["src/gateway/server.mcp-app-discovery.test.ts","../agents/thinking-runtime.js","1c105150103fa2568fbd80594989f36bd541b9311c40ebe70e3780dfc2c8d2de",1]
-["src/gateway/server.mcp-app-discovery.test.ts","./session-resource-tool-policy.js","d4d9ab3d3757c8a5372d9e3b985eeb4d720fd45e364f53e09b13ea764ba1b86a",1]
 ["src/gateway/server.node-pairing-ssh-verify.test.ts","./node-pairing-ssh-verify.runtime.js","ff83e6d9c7f7852e1cea9e7d93188a05901adf5656c5b7f413b2d6b15da01da0",1]
 ["src/gateway/server.placement-abandonment.lifecycle.test.ts","../../scripts/lib/gateway-bench-child.js","dc4b6d5b466f7f4edc511ab0a28f241df4e8521a58393fc44c32185156ce51e3",1]
 ["src/gateway/server.placement-abandonment.lifecycle.test.ts","../../scripts/lib/gateway-bench-probes.js","ffaf8fb313af5a63f0e875123104bed05bce2d947c9b8d1412afe6068d2d4b28",1]
