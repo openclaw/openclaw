@@ -14,7 +14,7 @@ export type SessionPreviewPage = {
 
 export type SessionPreviewReadResult = {
   items: SessionPreviewItem[];
-  /** Visible items remain outside the explicit scan ceiling, including an event above its byte budget. */
+  /** Visible items remain outside the explicit scan ceiling. */
   truncated?: true;
 };
 

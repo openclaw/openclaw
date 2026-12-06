@@ -139,7 +139,7 @@ test("sessions.preview and Talk report truncation when a tool tail exhausts the 
   });
 });
 
-test("sessions.preview keeps the byte ceiling hard for an oversized newest event", async () => {
+test("sessions.preview substitutes a bounded placeholder for an oversized newest event", async () => {
   const { storePath } = await createSessionStoreDir();
   const sessionId = "sess-preview-oversized";
   await writeSessionStore({ entries: { "agent:main:main": sessionStoreEntry(sessionId) } });
@@ -161,9 +161,8 @@ test("sessions.preview keeps the byte ceiling hard for an oversized newest event
   expect(preview.ok).toBe(true);
   expect(preview.payload?.previews[0]).toEqual({
     key: "main",
-    status: "empty",
-    items: [],
-    truncated: true,
+    status: "ok",
+    items: [{ role: "user", text: "[chat.history omitted: message too large]" }],
   });
 });
 
