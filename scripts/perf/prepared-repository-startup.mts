@@ -1,4 +1,4 @@
-// node --import ./scripts/tsx.mjs scripts/perf/prepared-repository-startup.mts <new-root> [files] [samples] [prepared|snapshot|full|refreshed|refresh-full|bind-witness]
+// node --import ./scripts/tsx.mjs scripts/perf/prepared-repository-startup.mts <new-root> [files] [samples] [prepared|snapshot|full|refreshed|refresh-full|bind-witness|bind-idle]
 // Synthetic-only, no provider. Measures real registration/bind and Gateway startup
 // through the node runtime and authenticated loopback workspace-transfer route.
 // Set the node's existing trusted-ancestor policy before launch if the scratch root needs it.
@@ -18,7 +18,15 @@ const sampleCount = Number(process.argv[4] ?? 5);
 const mode = process.argv[5] ?? "prepared";
 const trustedAncestors = process.env.OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS;
 assert.ok(
-  ["prepared", "snapshot", "full", "refreshed", "refresh-full", "bind-witness"].includes(mode),
+  [
+    "prepared",
+    "snapshot",
+    "full",
+    "refreshed",
+    "refresh-full",
+    "bind-witness",
+    "bind-idle",
+  ].includes(mode),
 );
 const refresh = mode === "refreshed" || mode === "refresh-full";
 const prepareArtifacts = mode === "prepared" || mode === "snapshot" || mode === "refreshed";
@@ -108,6 +116,7 @@ function createFreshNode(env: NodeJS.ProcessEnv) {
     exec: (...args: Parameters<Runtime["exec"]>) =>
       call<Awaited<ReturnType<Runtime["exec"]>>>("exec", args),
     launch: () => call<void>("launch", []),
+    inspect: () => call<void>("inspect", []),
     quiescence: {
       close: async () => {
         const exited = new Promise<void>((resolve) => {
@@ -199,7 +208,7 @@ try {
       ephemeral: true,
       filesystemIsolation: process.platform === "linux",
     };
-    if (mode === "bind-witness") {
+    if (mode === "bind-witness" || mode === "bind-idle") {
       // One unchanged checkout, fresh serving nodes, independent journals. A real
       // launch between READY and claim selects the existing full-walk baseline.
       for (let pairSample = 0; pairSample < sampleCount; pairSample++) {
@@ -216,9 +225,15 @@ try {
           preparedManifestRef: prepared.manifestRef,
         };
         try {
+          if (mode === "bind-idle") {
+            await node.inspect();
+          }
           const registerStart = performance.now();
           await node.prepare(registration);
           const registrationMs = performance.now() - registerStart;
+          if (mode === "bind-idle") {
+            await node.inspect();
+          }
           const launched = pairSample % 2 === 0;
           if (launched) {
             await node.launch();
@@ -604,12 +619,12 @@ console.log(
       sampleCount,
       mode,
       scope:
-        mode === "bind-witness"
+        mode === "bind-witness" || mode === "bind-idle"
           ? "Node registration and bind bodies; fresh serving nodes alternate a launch after READY with no launch"
           : "Gateway source preparation, Node bind and repository startup bodies, with authenticated loopback artifact transfer",
       omitted: [
         "Dispatch admission, placement attachment and credential writes",
-        mode === "bind-witness"
+        mode === "bind-witness" || mode === "bind-idle"
           ? "Gateway source admission, repository startup and artifact transfer"
           : "Source HTTP latency and credential probing: fixed anonymous source responses",
         "Runtime artifact qualification: existing deployment artifact producers are outside this fixture",

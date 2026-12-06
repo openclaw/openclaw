@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createNodeWorkspaceTransferService } from "../gateway/worker-environments/node-workspace-transfer-service.js";
+import { startNodeWorkspaceTransferTestServer } from "../gateway/worker-environments/node-workspace-transfer.test-support.js";
 import { prepareRepositoryCheckpoint } from "../gateway/worker-environments/prepared-repository-checkpoint.js";
 import * as workspaceManifestWorker from "../gateway/worker-environments/workspace-manifest-worker.js";
 import { captureWorkspaceManifest } from "../gateway/worker-environments/workspace-manifest-worker.js";
@@ -29,6 +30,7 @@ import type {
   NodeWorkerPreparedWorkspaceInput,
 } from "../worker/node-workspace-prepared-protocol.js";
 import { NODE_WORKSPACE_DRAIN_COMMAND } from "../worker/node-workspace-protocol.js";
+import { NODE_WORKSPACE_EMPTY_MANIFEST_REF } from "../worker/node-workspace-transfer-protocol.js";
 import { buildBundleFixture } from "./node-worker-bundle-installer.test-support.js";
 import { NodeWorkerPreparedWorkspaceStore } from "./node-worker-prepared-workspace-store.js";
 import { waitForNodeWorkerTerminal } from "./node-worker-supervisor.fixture.test-support.js";
@@ -354,6 +356,9 @@ describe("prepared node workspace ownership", () => {
   it.each([
     "idle",
     "prewarm",
+    "service-inspection",
+    "idle-prewarm",
+    "checkpoint",
     "supervised",
     "command",
     "stdio",
@@ -368,13 +373,64 @@ describe("prepared node workspace ownership", () => {
     const stateUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.stateDatabase);
     const ownedStdioUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.ownedStdio);
     const installerUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.bundleInstaller);
+    const inspectionUrl = resolveRuntimeWorkerUrl(
+      workspaceProcessTestEntrypoints.serviceInspection,
+    );
     const bundle =
-      mode === "prewarm"
+      mode === "prewarm" || mode === "idle-prewarm"
         ? await buildBundleFixture(path.join(f.root, "prewarm"), { bundlePrewarm: 1 })
         : undefined;
     await using bundleServer = bundle
       ? await serveManifest("", new Map([[bundle.input.build.bundleHash, bundle.archive]]))
       : undefined;
+    await using checkpoint =
+      mode === "checkpoint"
+        ? await (async () => {
+            const transfer = createNodeWorkspaceTransferService({
+              temporaryRoot: path.join(f.root, "transfers"),
+              getOwner: () => ({
+                credential: undefined,
+                environment: {
+                  ownerEpoch: 2,
+                  provisionOperationId: "preparation",
+                  attachedSessionIds: [],
+                  destroyRequestedAtMs: null,
+                  state: "provisioning",
+                },
+              }),
+            });
+            const server = await startNodeWorkspaceTransferTestServer(transfer);
+            await transfer.prepareRepository({
+              environmentId: binding.environmentId,
+              ownerEpoch: 2,
+              provisionOperationId: "preparation",
+              sessionId: null,
+              baseCommit: f.baseCommit,
+              baseManifestRef: f.registration.sourceManifestRef,
+              isAuthorized: () => true,
+            });
+            return {
+              gateway: { url: server.gatewayUrl },
+              tokens: {
+                checkpointToken: transfer.prepareUpload(
+                  binding.environmentId,
+                  f.registration.sourceManifestRef,
+                  () => {},
+                  2,
+                ),
+                publicationToken: transfer.prepareUpload(
+                  binding.environmentId,
+                  NODE_WORKSPACE_EMPTY_MANIFEST_REF,
+                  () => {},
+                ),
+              },
+              async [Symbol.asyncDispose]() {
+                await server.close();
+                await transfer.closeAll();
+              },
+            };
+          })()
+        : undefined;
     const result = await processExec.runCommandWithTimeout(
       [
         resolveTestNodeExecPath(),
@@ -388,12 +444,21 @@ describe("prepared node workspace ownership", () => {
           import fs from 'node:fs';
           import { NodeWorkerWorkspaceRuntime } from ${JSON.stringify(workspaceUrl.href)};
           import { closeOpenClawStateDatabaseAsync } from ${JSON.stringify(stateUrl.href)};
-          const { registration, binding, mode, prewarm } = JSON.parse(fs.readFileSync(0, 'utf8'));
+          const { registration, binding, mode, prewarm, gateway } = JSON.parse(fs.readFileSync(0, 'utf8'));
           const options = { env: process.env, ephemeral: true };
           let runtime = new NodeWorkerWorkspaceRuntime(options);
           let activeRun;
           try {
-            if (prewarm) {
+            const inspect = async () => {
+              const platform = process.platform;
+              Object.defineProperty(process, 'platform', { value: 'linux' });
+              try {
+                const { inspectCliGatewayServiceInstallation } = await import(${JSON.stringify(inspectionUrl.href)});
+                await inspectCliGatewayServiceInstallation(process.env);
+              } finally { Object.defineProperty(process, 'platform', { value: platform }); }
+            };
+            if (mode === 'service-inspection') await inspect();
+            if (prewarm && mode === 'prewarm') {
               const { NodeWorkerBundleInstaller } = await import(${JSON.stringify(installerUrl.href)});
               await new NodeWorkerBundleInstaller({ root: registration.homeDir + '/bundles' }).ensure(prewarm);
             }
@@ -411,8 +476,13 @@ describe("prepared node workspace ownership", () => {
               const { runCommandWithTimeout } = await import('./src/process/exec.ts');
               await runCommandWithTimeout([process.execPath, '-e', ''], { timeoutMs: 10000 });
             }
-            await runtime.prepare(registration);
+            await runtime.prepare(registration, undefined, gateway);
             fs.writeFileSync(process.env.OPENCLAW_PREPARED_TEST_STATS, '');
+            if (mode === 'service-inspection' || mode === 'command') await inspect();
+            if (prewarm && mode === 'idle-prewarm') {
+              const { NodeWorkerBundleInstaller } = await import(${JSON.stringify(installerUrl.href)});
+              await new NodeWorkerBundleInstaller({ root: registration.homeDir + '/bundles' }).ensure(prewarm);
+            }
             if (activeRun) {
               activeRun.stdin.write('edit');
               activeRun.stdin.end();
@@ -437,7 +507,7 @@ describe("prepared node workspace ownership", () => {
                 const edited = await runCommandWithTimeout(argv, { timeoutMs: 10000 });
                 if (edited.code !== 0) throw new Error(edited.stderr);
               }
-            } else if (mode !== 'idle' && mode !== 'prewarm') {
+            } else if (!['idle', 'prewarm', 'service-inspection', 'idle-prewarm', 'checkpoint'].includes(mode)) {
               fs.writeFileSync(registration.workspaceDir + '/source.txt', 'external edit');
               if (mode === 'restart') runtime = new NodeWorkerWorkspaceRuntime(options);
               else if (mode === 'refresh') {
@@ -462,9 +532,13 @@ describe("prepared node workspace ownership", () => {
           OPENCLAW_PREPARED_TEST_STATS: stats,
         },
         input: JSON.stringify({
-          registration: f.registration,
+          registration: {
+            ...f.registration,
+            ...(checkpoint ? { initialCheckpointCapture: checkpoint.tokens } : {}),
+          },
           binding,
           mode,
+          gateway: checkpoint?.gateway,
           ...(bundle && bundleServer
             ? { prewarm: { input: bundle.input, gatewayUrl: bundleServer.url } }
             : {}),
@@ -475,7 +549,7 @@ describe("prepared node workspace ownership", () => {
     expect(result.code, result.stderr).toBe(0);
     const body = JSON.parse(result.stdout.trim());
     const observations = await fsp.readFile(stats, "utf8");
-    if (mode === "idle" || mode === "prewarm") {
+    if (["idle", "prewarm", "service-inspection", "idle-prewarm", "checkpoint"].includes(mode)) {
       expect(body).toEqual({ verified: true });
       expect(observations).toBe("");
     } else {
