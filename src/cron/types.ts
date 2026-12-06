@@ -276,7 +276,17 @@ export type CronJobExecutionResult = CronRunOutcome &
     scriptStateChanged?: boolean;
     scriptState?: unknown;
     triggerEval?: CronTriggerEvalOutcome;
+    scriptEvidence?: CronScriptEvidence;
   };
+
+/**
+ * What one agent run showed the script comparison: the instructions and tools it ran with and,
+ * when its whole tool use was one `exec`, that call's arguments and the numbers it printed.
+ */
+export type CronScriptEvidence = {
+  definition: string;
+  reading?: { args: Record<string, unknown>; value: number };
+};
 
 /** One run's requested delay before the same paced job or one-shot continuation runs again. */
 export type CronNextCheckProposal = {
@@ -520,6 +530,7 @@ type CronJobStateInput = Partial<
   Omit<
     CronJobState,
     | "lastMeaningfulResult"
+    | "scriptOffer"
     | "autoDisabled"
     | "admissionDeferred"
     | "scheduleActivatedAtMs"

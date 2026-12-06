@@ -51,7 +51,7 @@ import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-pr
 import { resolveGroupActivationFor } from "./group-activation.js";
 import { noteGroupMember } from "./group-members.js";
 import { warnWhatsAppGroupNotRegistered } from "./group-registry-warning.js";
-import { clearGroupHistoryThrough, type GroupHistoryEntry } from "./inbound-context.js";
+import { snapshotGroupHistory, type GroupHistoryEntry } from "./inbound-context.js";
 import { updateLastRouteInBackground } from "./last-route.js";
 import { processMessage } from "./process-message.js";
 import {
@@ -129,8 +129,7 @@ export function createWebOnMessageHandler(params: {
     route: ReturnType<typeof resolveAgentRoute>,
     groupHistoryKey: string,
     opts?: {
-      groupHistory?: GroupHistoryEntry[];
-      onGroupHistoryConsumed?: (lastRead: GroupHistoryEntry) => void;
+      groupHistory?: ReturnType<typeof snapshotGroupHistory> | null;
       preflightAudioTranscript?: string | null;
       ackAlreadySent?: boolean;
       ackReaction?: AckReactionHandle | null;
@@ -541,10 +540,13 @@ export function createWebOnMessageHandler(params: {
         `Broadcasting message to ${broadcastGroup.agents.length} agents (${broadcastGroup.strategy})`,
       );
       const isGroupConversation = admission.conversation.kind === "group";
-      const groupHistorySnapshot = isGroupConversation
-        ? [...(params.groupHistories.get(groupHistoryKey) ?? [])]
+      using snapshot = isGroupConversation
+        ? snapshotGroupHistory(
+            params.groupHistories,
+            groupHistoryKey,
+            admission.ingress.admission === "dispatch",
+          )
         : undefined;
-      let consumedThrough: GroupHistoryEntry | undefined;
 
       await runGroupThread({
         cfg,
@@ -586,10 +588,7 @@ export function createWebOnMessageHandler(params: {
             : baseAgentRoute;
 
           return processForRoute(cfg, msg, agentRoute, groupHistoryKey, {
-            groupHistory: turn.round === 1 ? groupHistorySnapshot : [],
-            onGroupHistoryConsumed: (lastRead) => {
-              consumedThrough = lastRead;
-            },
+            groupHistory: turn.round === 1 ? (snapshot ?? null) : null,
             ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
             ...(broadcastAckAlreadySent || turn.round > 1 ? { ackAlreadySent: true } : {}),
             ...(ackReaction && conversationKind !== "group" && turn.round === 1
@@ -598,8 +597,6 @@ export function createWebOnMessageHandler(params: {
           });
         },
       });
-
-      clearGroupHistoryThrough(params.groupHistories, groupHistoryKey, consumedThrough);
 
       return;
     }

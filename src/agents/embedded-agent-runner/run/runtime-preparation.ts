@@ -1,4 +1,4 @@
-import type { ThinkLevel } from "../../../auto-reply/thinking.js";
+import { resolveSupportedThinkingLevel, type ThinkLevel } from "../../../auto-reply/thinking.js";
 import { resolveProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { resolveProviderModelProfilePolicy } from "../../../plugins/provider-model-profiles.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
@@ -19,7 +19,6 @@ import {
   createAuthProfileCooldownError,
 } from "../../runtime-plan/prepare-auth.js";
 import type { PreparedAgentRuntimeAuthAttempt } from "../../runtime-plan/types.js";
-import { resolveCandidateThinkingLevel } from "../../thinking-runtime.js";
 import { log } from "../logger.js";
 import {
   createEmbeddedRunAuthController,
@@ -284,27 +283,18 @@ export async function prepareEmbeddedRunTransport(input: {
       agentRuntime: agentHarness.id,
       preparedModelProfile,
     });
-    initialThinkLevel = modelSelectionChangedByHook
-      ? (resolveCandidateThinkingLevel({
-          cfg: params.config,
-          provider,
-          modelId,
-          level: requestedThinkLevel,
-          catalog: [
-            {
-              provider,
-              id: modelId,
-              api: models.effective.api,
-              reasoning: models.effective.reasoning,
-              params: models.effective.params,
-              compat: models.effective.compat,
-            },
-          ],
-          agentId: params.agentId,
-          sessionKey: params.sessionKey,
-          agentRuntime: agentHarness.id,
-        }) ?? requestedThinkLevel)
-      : requestedThinkLevel;
+    initialThinkLevel =
+      modelSelectionChangedByHook ||
+      (params.modelRoutingProvenance?.stage === "fallback" && agentHarness.id === "openclaw")
+        ? resolveSupportedThinkingLevel({
+            provider,
+            model: modelId,
+            level: requestedThinkLevel,
+            catalogResolver: () => models.effective,
+            agentRuntime: agentHarness.id,
+            preparedModelProfile,
+          })
+        : requestedThinkLevel;
   }
   const attemptedThinking = new Set<ThinkLevel>();
   const authState: EmbeddedRunAuthState<ThinkLevel | undefined> = {

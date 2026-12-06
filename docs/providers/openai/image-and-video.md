@@ -46,10 +46,11 @@ provider selection, and failover behavior.
 </Note>
 
 `gpt-image-2` is the default for OpenAI text-to-image generation and image
-editing. `gpt-image-1.5`, `gpt-image-1`, and `gpt-image-1-mini` remain usable
-as explicit model overrides. Use `openai/gpt-image-1.5` for
-transparent-background PNG/WebP output; the current `gpt-image-2` API rejects
-`background: "transparent"`.
+editing. Run `openclaw doctor --fix` to move saved `gpt-image-1` and
+`gpt-image-1-mini` image selections on the OpenAI API to the default. Doctor
+leaves custom endpoint selections unchanged. If an update warns that a configured
+plugin path is unavailable, restore the path and run `openclaw doctor --fix` to
+finish the repair.
 
 <a id="gpt-image-2.5" />
 
