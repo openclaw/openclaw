@@ -103,16 +103,16 @@ describe("tool errors", () => {
   it("extracts denial codes from immediate exec denial results", () => {
     const gatewayAllowlistMiss = buildGatewayExecApprovalDeniedToolResult({
       deniedReason: "allowlist-miss",
-      command: "rm -rf /tmp/openclaw-denial-probe",
+      command: "echo fixture",
       cwd: "/tmp",
     });
     const gatewayApprovalTimeout = buildGatewayExecApprovalDeniedToolResult({
       deniedReason: "approval-timeout: allowlist-miss",
-      command: "rm -rf /tmp/openclaw-denial-probe",
+      command: "echo fixture",
       cwd: "/tmp",
     });
     const approvalDenied = buildExecApprovalDeniedToolResult(
-      "Exec denied (gateway id=probe, approval-required): rm -rf /tmp/openclaw-denial-probe",
+      "Exec denied (gateway id=probe, approval-required): echo fixture",
       "/tmp",
       "approval_required",
     );
@@ -124,7 +124,7 @@ describe("tool errors", () => {
         message: "SYSTEM_RUN_DENIED: node execution denied",
       },
       nodeId: "probe-node",
-      command: "rm -rf /tmp/openclaw-denial-probe",
+      command: "echo fixture",
       startedAt: 0,
       cwd: "/tmp",
     });
@@ -141,6 +141,28 @@ describe("tool errors", () => {
     ]) {
       expect(extractToolErrorCode(sanitizeToolResult(result))).toBe("SYSTEM_RUN_DENIED");
     }
+  });
+
+  it("keeps node transport codes in nested diagnostics only", () => {
+    const result = formatNodeInvokeFailureToolResult({
+      failure: {
+        reason: "not-dispatched",
+        retrySafe: true,
+        code: "NOT_CONNECTED",
+        message: "node offline",
+        nodeCommandDispatched: false,
+      },
+      nodeId: "fixture-node",
+      command: "echo fixture",
+      startedAt: 0,
+      cwd: "/tmp",
+    });
+
+    expect(result.details).toMatchObject({
+      reason: "not-dispatched",
+      nodeInvokeFailure: { failureCode: "NOT_CONNECTED", nodeCommandDispatched: false },
+    });
+    expect(extractToolErrorCode(sanitizeToolResult(result))).toBeUndefined();
   });
 
   it("preserves native permission details through lifecycle error projection", () => {

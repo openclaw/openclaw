@@ -136,6 +136,20 @@ describe("agent tool definition adapter", () => {
     });
   });
 
+  it.each([
+    ["exec", "FORBIDDEN"],
+    ["read", "SYSTEM_RUN_DENIED"],
+  ])("keeps unrelated codes out of %s error details (%s)", async (name, code) => {
+    const result = await executeTool(
+      toolFixture(name, async () => {
+        throw Object.assign(new Error("fixture error"), { code });
+      }),
+      "unrelated-code",
+    );
+
+    expect(result.details).toEqual({ status: "error", tool: name, error: "fixture error" });
+  });
+
   it("retains a wrapped native permission refusal for the transcript Grant card", async () => {
     const permissionMissing = {
       nodeId: "mac-node",
