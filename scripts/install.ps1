@@ -1180,6 +1180,7 @@ function Get-OpenClawCommandPath {
 
 function Invoke-OpenClawCommand {
     param(
+        [switch]$AsUpdate,
         [Parameter(ValueFromRemainingArguments = $true)]
         [string[]]$Arguments
     )
@@ -1189,8 +1190,18 @@ function Invoke-OpenClawCommand {
         throw "openclaw command not found on PATH."
     }
 
-    & $commandPath @Arguments
-    $exitCode = $LASTEXITCODE
+    $previousUpdateInProgress = $env:OPENCLAW_UPDATE_IN_PROGRESS
+    try {
+        if ($AsUpdate) {
+            $env:OPENCLAW_UPDATE_IN_PROGRESS = "1"
+        }
+        & $commandPath @Arguments
+        $exitCode = $LASTEXITCODE
+    } finally {
+        if ($AsUpdate) {
+            $env:OPENCLAW_UPDATE_IN_PROGRESS = $previousUpdateInProgress
+        }
+    }
     if ($exitCode -ne 0) {
         throw "openclaw $($Arguments -join ' ') failed with exit code $exitCode."
     }
@@ -2289,9 +2300,10 @@ function Install-OpenClawFromGit {
 
 # Run doctor for migrations (safe, non-interactive)
 function Run-Doctor {
+    param([switch]$AsUpdate)
     Write-Host "[*] Running doctor to migrate settings..." -ForegroundColor Yellow
     try {
-        Invoke-OpenClawCommand doctor --fix --non-interactive
+        Invoke-OpenClawCommand -AsUpdate:$AsUpdate doctor --fix --non-interactive
         Write-Host "[OK] Migration complete" -ForegroundColor Green
         return $true
     } catch {
@@ -2301,6 +2313,7 @@ function Run-Doctor {
 }
 
 function Refresh-GatewayServiceIfLoaded {
+    param([switch]$AsUpdate)
     if (-not (Get-OpenClawCommandPath)) {
         return
     }
@@ -2326,7 +2339,7 @@ function Refresh-GatewayServiceIfLoaded {
     }
 
     try {
-        Invoke-OpenClawCommand gateway restart | Out-Null
+        Invoke-OpenClawCommand -AsUpdate:$AsUpdate gateway restart | Out-Null
         Invoke-OpenClawCommand gateway status --json | Out-Null
         Write-Host "[OK] Gateway service refreshed" -ForegroundColor Green
     } catch {
@@ -2565,11 +2578,11 @@ function Main {
         return
     }
 
-    Refresh-GatewayServiceIfLoaded
+    Refresh-GatewayServiceIfLoaded -AsUpdate:$isUpgrade
 
     # Step 3: Run doctor for migrations if upgrading or git install
     if ($isUpgrade -or $InstallMethod -eq "git") {
-        $doctorResults = @(Run-Doctor)
+        $doctorResults = @(Run-Doctor -AsUpdate:$isUpgrade)
         if (-not (Test-BooleanSuccessResult -Results $doctorResults)) {
             Fail-Install
             return
