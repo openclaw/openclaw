@@ -4,6 +4,7 @@ import {
   captureAnthropicRequest,
   registerParityHostLifecycle,
 } from "../../../../packages/ai/src/provider-transport-parity.test-support.js";
+import { buildInboundUserContext } from "../../../auto-reply/reply/inbound-meta.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -155,6 +156,51 @@ afterEach(async () => {
 
 describe("prepareEmbeddedAttemptPromptContext", () => {
   registerParityHostLifecycle();
+
+  it.each([
+    ["Pacific/Kiritimati", "2026-12-04T12:15:13.046Z", "Sat 2026-12-05 02:15"],
+    ["Pacific/Chatham", "2026-12-04T12:16:12.972Z", "Sat 2026-12-05 02:01"],
+    [undefined, "2026-12-04T12:15:13.046Z", "Fri 2026-12-04 12:15"],
+  ] as const)("grounds the request in its own arrival calendar (%s)", async (zone, at, stamp) => {
+    const timestamp = Date.parse(at);
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "Visible request", timestamp, transport: { senderTimeZone: zone } },
+      target: () => undefined,
+    });
+    const user = (await recorder.resolveMessage())!;
+    const { input } = createInput({
+      attempt: createAttempt({
+        currentInboundContext: buildInboundUserContext(
+          { SenderTimeZone: zone, Timestamp: user.timestamp },
+          { timezone: "UTC" },
+        ),
+        userTurnTranscriptRecorder: recorder,
+      }),
+      preparedUserTurnMessage: user,
+    });
+    for (const now of [at, "2026-12-09T12:00:00Z"]) {
+      vi.mocked(Date.now).mockReturnValue(Date.parse(now));
+      const prepared = await prepareContext({
+        ...input,
+        boundaryTimezone: "UTC",
+        includeBoundaryTimestamp: true,
+      });
+      const temporal = prepared.runtimeContextMessageForCurrentTurn?.content;
+      expect
+        .soft(temporal)
+        .toContain(
+          `Current date: ${zone ? "2026-12-05" : now.slice(0, 10)}\nTime zone: ${zone ?? "UTC"}`,
+        );
+      if (zone) {
+        expect.soft(temporal).toContain(stamp);
+        expect.soft(temporal).not.toContain("Current date: 2026-12-04");
+      }
+      expect.soft(prepared.llmBoundaryPromptForPrecheck).toContain(stamp);
+      expect.soft(normalizeMessagesForLlmBoundary([user], { timezone: "UTC" })[0]).toMatchObject({
+        content: expect.stringContaining(stamp),
+      });
+    }
+  });
 
   it.each([3, 4])(
     "reports unavailable MCP servers only in the current version %i turn without rewriting history",
