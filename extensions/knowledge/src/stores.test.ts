@@ -667,6 +667,10 @@ it("operator proxy is operator-only and validates inner operations", async () =>
     f.service.agent_query({ agent: "ghost", operation: "records_detail", input: {} }, f.reader),
   ).rejects.toThrow(/Unknown agent/);
   await expect(query(f, "records_detail", { bogus: 1 })).rejects.toThrow(/Invalid input/);
+  // The proxy takes a direct operation, not a tool selector on a different operation.
+  expect(await query(f, "status")).toMatchObject({ agent: "research", records: 1 });
+  await expect(query(f, "status", { view: "diagnostics" })).rejects.toThrow(/Invalid input/);
+  expect(await query(f, "diagnostics")).toMatchObject({ issues: [], total: 0 });
 });
 
 it("recovery keeps a shared store bound to its data even when other edits conflict", async () => {
