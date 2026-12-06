@@ -67,6 +67,9 @@ function fixtureCard(index: number): WorkboardCard {
   });
   return {
     id,
+    // The store round-trips the persisted board_id column (default board here),
+    // so hydrated fixtures must carry the same top-level boardId.
+    boardId: "default",
     title: `Card ${index}`,
     status: "todo",
     priority: "normal",

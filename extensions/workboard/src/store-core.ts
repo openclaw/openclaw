@@ -357,6 +357,9 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         ) + POSITION_STEP;
     let card: WorkboardCard = {
       id: options.cardId ?? randomUUID(),
+      // Mirror what readCard returns from the store so the in-memory card and
+      // the persisted/wire card carry the same top-level boardId.
+      boardId,
       title: normalizeTitle(input.title),
       status,
       priority: normalizePriority(input.priority, "normal"),
