@@ -54,10 +54,6 @@ const OWNED_DATABASE_SELECTION = new Set([
   "memory reset",
   "memory search",
   "memory forget",
-  "memory promote",
-  "memory promote-explain",
-  "memory rem-harness",
-  "memory rem-backfill",
   "memory session-backfill",
   // Installed-service control retains its lifecycle owner's invalid-config recovery.
   "gateway restart",
