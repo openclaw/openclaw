@@ -30,6 +30,8 @@ export type BrowserAnnotationAttachment = {
 
 export type ChatSelectionSource = {
   text: string;
+  /** Markdown for a math selection: literal prose around the original equations. */
+  quoteText?: string;
   messageId?: string;
   entryId?: string;
   /** UTF-16 offsets in the source bubble’s concatenated DOM text nodes. */
@@ -273,6 +275,13 @@ export type ChatItem =
       activityBoundary?: true;
       /** A background skill review's changes; rendered as a native row instead of `text`. */
       skillChanges?: SkillWorkshopChangeNotice;
+      pluginNotice?: {
+        pluginId: string;
+        type: string;
+        version: number;
+        messageId: string;
+        data: Record<string, unknown>;
+      };
       runError?: RunFailureNotice;
       /** Total identical failures represented by the latest display notice. */
       repeatCount?: number;

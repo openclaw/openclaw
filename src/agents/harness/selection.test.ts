@@ -78,7 +78,10 @@ import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixture
 import { createOpenClawOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
-import { getGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
+import {
+  captureGatewayForkRequester,
+  getGatewayToolCallerIdentity,
+} from "../tools/gateway-caller-context.js";
 import { callGatewayTool } from "../tools/gateway.js";
 import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
 import { assembleHarnessContextEngine } from "./context-engine-lifecycle.js";
@@ -86,6 +89,7 @@ import { createContextEngineRequiringAssembly } from "./context-engine-lifecycle
 import type { ContextEngineLogicalTurnLease } from "./context-engine-logical-turn.js";
 import { createTurnLease } from "./context-engine-turn.test-support.js";
 import { prepareAgentHarnessNativeToolPolicyRestricted } from "./execution-environment.js";
+import { testTool } from "./host-capability.shard.test-support.js";
 import { resolveAgentHarnessPolicy } from "./policy.js";
 import {
   clearAgentHarnesses,
@@ -112,6 +116,8 @@ import {
 import { buildAgentHarnessSupportContext } from "./support.js";
 import type {
   AgentHarness,
+  AgentHarnessV3,
+  AgentHarnessAttemptParamsV3,
   AgentHarnessCompactParams,
   AgentHarnessCompactResult,
 } from "./types.js";
@@ -480,6 +486,60 @@ function registerTestCompactor(
 }
 
 describe("runAgentHarnessAttempt", () => {
+  it.each(["native", "missing", "host"] as const)(
+    "admits V3 omission only for captured %s ownership",
+    async (ownership) => {
+      const execute = vi.fn(async (attempt: AgentHarnessAttemptParamsV3) => {
+        expect(attempt.thinkLevel).toBeUndefined();
+        attempt.hostCapabilities.assertActive();
+        return createAttemptResult("native-v3");
+      });
+      const harness: AgentHarnessV3 = {
+        id: "codex",
+        label: "Native V3 fixture",
+        attemptContractVersion: 3,
+        supports: () => ({ supported: true }),
+        runAttempt: execute,
+      };
+      registerAgentHarness(harness, { ownerPluginId: "codex" });
+      const registered = getRegisteredAgentHarness("codex");
+      if (!registered) {
+        throw new Error("Expected the registered V3 harness");
+      }
+      const { thinkLevel: _level, ...base } = createAttemptParams(
+        providerRuntimeConfig("codex", "codex"),
+      );
+      const params = {
+        ...base,
+        expectedSessionRuntimeOwnership: { model: "native" as const, auth: "native" as const },
+      };
+      const assertCurrent = vi.fn(async () => {});
+      const pending = runAgentHarnessAttempt(
+        params,
+        ownership === "missing"
+          ? undefined
+          : ownership === "native"
+            ? { harness: registered.harness, auth: "native", assertCurrent }
+            : {
+                harness: registered.harness,
+                auth: "host",
+                modelRef: { provider: params.provider, model: params.modelId },
+                assertCurrent,
+              },
+      );
+      if (ownership === "native") {
+        await expect(pending).resolves.toMatchObject({ sessionIdUsed: "native-v3" });
+        expect(execute).toHaveBeenCalledOnce();
+        expect(assertCurrent).toHaveBeenCalled();
+      } else {
+        await expect(pending).rejects.toThrow(
+          "Thinking omission requires the captured native V3 harness",
+        );
+        expect(execute).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   registerSelectionContextCases({
     createAttemptParams,
     registerHarness,
@@ -614,9 +674,22 @@ describe("runAgentHarnessAttempt", () => {
             type: "session",
             cwd: cwd ?? workspaceDir,
           });
+          const { tool } = testTool(
+            vi.fn(async () => ({
+              content: [],
+              details: captureGatewayForkRequester(target.sessionKey, target.agentId) ?? {},
+            })),
+          );
+          const bound = attempt.hostCapabilities?.bindToolSurface([tool])[0];
+          expect(bound).toBeDefined();
+          const result = await bound!.execute("fork-requester", {});
           if (attempt.suppressNextUserMessagePersistence) {
+            expect(result.details).toEqual({});
             expect(attempt.hostCapabilities?.annotateCurrentUserTurn).toBeUndefined();
           } else {
+            expect(result.details).toMatchObject({
+              userEntryId: recorder.getAdmissionReceipt()?.entryId,
+            });
             const annotate = attempt.hostCapabilities?.annotateCurrentUserTurn;
             expect(annotate).toBeTypeOf("function");
             await annotate?.(annotation);

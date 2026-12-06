@@ -21,6 +21,7 @@ import {
   isIncognitoSessionKey,
   isSubagentSessionKey,
   parseAgentSessionKey,
+  type ParsedAgentSessionKey,
   resolveAgentIdFromSessionKey,
 } from "../routing/session-key.js";
 import { deriveSessionChatTypeFromKey } from "../sessions/session-chat-type-shared.js";
@@ -153,9 +154,16 @@ function rowOwnedByRequester(
   );
 }
 
+const nativeChildKeyRest = /^\s*(?:acp|subagent):/i;
+// The core row owner lends parsed key facts. SDK callers supply only the row.
+type CheckSessionVisibility = (
+  row: SessionVisibilityDecisionRow,
+  parsedKey?: ParsedAgentSessionKey | null,
+) => SessionVisibilityDecision;
+
 /** Core-private policy owner; public SDK wrappers only render this decision. */
 export function createSessionVisibilityDecisionChecker(params: SessionVisibilityDecisionParams): {
-  check: (row: SessionVisibilityDecisionRow) => SessionVisibilityDecision;
+  check: CheckSessionVisibility;
 } {
   const checkRow = createRowCheck(params).check;
   const creator =
@@ -166,20 +174,21 @@ export function createSessionVisibilityDecisionChecker(params: SessionVisibility
         }
       : undefined;
   return {
-    check: (row) => {
-      const decision = checkRow(row);
-      // A row without a stored chat type falls back to the key's shape.
-      const chatType = row.chatType ?? deriveSessionChatTypeFromKey(row.key);
+    check: (row, parsedKey) => {
+      const decision = checkRow(row, parsedKey);
+      if (decision.allowed || !creator || !row.requesterCreated) {
+        return decision;
+      }
+      const parsed = parsedKey === undefined ? parseAgentSessionKey(row.key) : parsedKey;
+      const chatType =
+        row.chatType ?? deriveSessionChatTypeFromKey(row.key, undefined, parsed?.rest ?? null);
       // Creator reads admit a session the requester created, except multi-sender hubs: the agent
       // main row, `global` under session.scope=global, and group or channel chats.
       if (
-        decision.allowed ||
-        !creator ||
-        !row.requesterCreated ||
         chatType === "group" ||
         chatType === "channel" ||
         isMainGitContributorScope({
-          agentId: parseAgentSessionKey(row.key)?.agentId ?? "",
+          agentId: parsed?.agentId ?? "",
           config: creator.config,
           sessionKey: row.key,
         })
@@ -187,7 +196,7 @@ export function createSessionVisibilityDecisionChecker(params: SessionVisibility
         return decision;
       }
       // A creator read copies the session into this transcript; every reader here must be the creator.
-      const created = creator.check(row);
+      const created = creator.check(row, parsed);
       return created.allowed && !creator.privateAudience
         ? denied(
             "creator_read_shared_audience",
@@ -200,13 +209,13 @@ export function createSessionVisibilityDecisionChecker(params: SessionVisibility
 }
 
 function createRowCheck(params: SessionVisibilityDecisionParams): {
-  check: (row: SessionVisibilityDecisionRow) => SessionVisibilityDecision;
+  check: CheckSessionVisibility;
 } {
   const requesterAgentId =
     normalizeLowercaseStringOrEmpty(params.requesterAgentId) ||
     resolveAgentIdFromSessionKey(params.requesterSessionKey, params.defaultAgentId);
   return {
-    check: (row) => {
+    check: (row, parsedKey) => {
       const targetSessionKey = row.key;
       const incognito = resolveIncognitoSessionAccessDecision(targetSessionKey);
       if (incognito) {
@@ -253,8 +262,9 @@ function createRowCheck(params: SessionVisibilityDecisionParams): {
         !isRequesterSession &&
         isRequesterOwned &&
         (!isCrossAgent ||
-          isAcpSessionKey(targetSessionKey) ||
-          isSubagentSessionKey(targetSessionKey)) &&
+          (parsedKey === undefined
+            ? isAcpSessionKey(targetSessionKey) || isSubagentSessionKey(targetSessionKey)
+            : nativeChildKeyRest.test(parsedKey?.rest ?? targetSessionKey))) &&
         (params.visibility === "tree" || params.visibility === "all")
       ) {
         return { allowed: true };

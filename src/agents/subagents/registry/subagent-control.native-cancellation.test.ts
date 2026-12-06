@@ -1,5 +1,8 @@
+// Load the fixture mocks before their consumers.
+// oxfmt-ignore
+import { installSpawnBoundaryFixture } from "../spawn/subagent-spawn.production-boundary.fixture.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
@@ -30,20 +33,18 @@ import {
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
 import { createAgentRunDirectAbortError } from "../../run-termination.js";
 import { createSubagentsTool } from "../../tools/subagents-tool.js";
-import * as nativeControl from "../registry/subagent-control.js";
-import { subagentRuns } from "../registry/subagent-registry-memory.js";
-import { subscribeSubagentRunChanges } from "../registry/subagent-registry-publication.js";
-import { observeRootWork } from "../registry/subagent-registry.browser-cleanup.test-support.js";
-import { registerSubagentRun } from "../registry/subagent-registry.test-helpers.js";
-import { resolveSubagentSessionStatus } from "../registry/subagent-session-metrics.js";
-import { collectFailure } from "./subagent-spawn.fixtures.test-support.js";
-import type { RequestCustodySpawnCaseOptions } from "./subagent-spawn.production-boundary.test-support.js";
+import { collectFailure } from "../spawn/subagent-spawn.fixtures.test-support.js";
+import * as nativeControl from "./subagent-control.js";
+import { subagentRuns } from "./subagent-registry-memory.js";
+import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
+import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
+import { registerSubagentRun } from "./subagent-registry.test-helpers.js";
+import { resolveSubagentSessionStatus } from "./subagent-session-metrics.js";
 
 const killNative = nativeControl.killSubagentRunAdmin;
 
-export function registerNativeCancellationCases(
-  options: Omit<RequestCustodySpawnCaseOptions, "runEmbeddedAgent">,
-) {
+describe("native subagent cancellation", () => {
+  const options = installSpawnBoundaryFixture();
   const { parentSessionKey, parentRunId } = options;
   it.for([
     "before interruption",
@@ -367,4 +368,4 @@ export function registerNativeCancellationCases(
       }
     },
   );
-}
+});

@@ -3082,14 +3082,17 @@ EOF
     expect(result.stdout).toContain(`npm=${join(npmBin, "openclaw")}`);
   });
 
-  it("uses the selected binary in gateway recovery guidance", () => {
+  it("fails verification and names the selected binary when the Gateway cannot answer", () => {
     const tmp = tempDirs.make("openclaw-install-gateway-guidance-");
     const currentBin = join(tmp, "current bin");
     const staleBin = join(tmp, "stale-bin");
     mkdirSync(currentBin, { recursive: true });
     mkdirSync(staleBin, { recursive: true });
     const openclawBin = join(currentBin, "openclaw");
-    writeFileSync(openclawBin, "#!/bin/sh\nexit 0\n");
+    writeFileSync(
+      openclawBin,
+      '#!/bin/sh\nfor arg do [ "$arg" != --require-rpc ] || exit 1; done\n',
+    );
     writeFileSync(join(staleBin, "openclaw"), "#!/bin/sh\nexit 0\n");
     chmodSync(openclawBin, 0o755);
     chmodSync(join(staleBin, "openclaw"), 0o755);
@@ -3101,20 +3104,14 @@ EOF
       ORIGINAL_PATH=${JSON.stringify(`${staleBin}:${currentBin}:/usr/bin:/bin`)}
       VERIFY_INSTALL=1
       gateway_service_refresh_plan() { echo restart; }
-      run_quiet_step() {
-        case "$1" in
-          "Checking gateway service") return 1 ;;
-          *) return 0 ;;
-        esac
-      }
       refresh_gateway_service_if_loaded
-      verify_installation true || true
+      verify_installation true
     `);
 
     const quotedBin = openclawBin.replace(/ /g, "\\ ");
-    expect(result.status).toBe(0);
+    expect(result.status).toBe(1);
     expect(result.stdout).not.toContain(`Run: ${quotedBin} gateway restart`);
-    expect(result.stdout).toContain(`Run: ${quotedBin} gateway status --deep`);
+    expect(result.stdout).toContain(`Run: ${quotedBin} gateway status --deep --require-rpc`);
   });
 
   it.runIf(process.platform === "linux").each([true, false])(

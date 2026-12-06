@@ -1,3 +1,6 @@
+import { getRuntimeConfig } from "../../../config/config.js";
+import { hasSessionRestartResume } from "../../../config/sessions/session-restart-recovery.js";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import { isTerminalSessionStatus } from "../../../config/sessions/types.js";
 import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-lifecycle-state.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
@@ -6,7 +9,10 @@ import { isStateDatabaseAdmissionClosedError } from "../../../infra/sqlite-error
 import { sanitizeAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import { loadSessionEntryByKey } from "../announce/subagent-announce-delivery.runtime.js";
 import { readSubagentRunFinalAnswerEvidence } from "../announce/subagent-announce-output.js";
-import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
+import {
+  resolveSubagentChildAgentId,
+  resolveSubagentChildAuthority,
+} from "./subagent-child-owner-match.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_ERROR,
@@ -145,6 +151,25 @@ export async function settleUnreachableYieldedSubagentRun(params: {
 const SUBAGENT_RESTART_INTERRUPTED_ERROR =
   "The Gateway restarted without confirming this subagent's result. Remote work may still be running or may have finished. Check the original worker and its saved work before retrying.";
 
+/** A child marked for restart resume stays open: its resumed run takes over or a refusal settles it. */
+export async function hasRestartResumeCustody(entry: SubagentRunRecord): Promise<boolean> {
+  const agentId = resolveSubagentChildAgentId(entry);
+  const sessionId = entry.childSessionIdentity?.sessionId;
+  if (!agentId || !sessionId) {
+    return false;
+  }
+  const sessionKey = entry.childSessionKey;
+  return hasSessionRestartResume(
+    {
+      agentId,
+      sessionKey,
+      sessionId,
+      storePath: resolvePhysicalSessionStorePath({ agentId, sessionKey }, getRuntimeConfig()),
+    },
+    entry.runId,
+  );
+}
+
 /**
  * Settles a running row hydrated from an earlier Gateway process. Restore retires its
  * completion authority and no process reconstructs child execution, so without a
@@ -171,7 +196,8 @@ export async function settleRestartInterruptedSubagentRun(params: {
     // Only an earlier process could have owned this execution; this process never did.
     !(entry.createdAt < processStartedAt) ||
     isSubagentRunLive(entry) ||
-    isSubagentRunQueued(entry)
+    isSubagentRunQueued(entry) ||
+    (await hasRestartResumeCustody(entry))
   ) {
     return false;
   }

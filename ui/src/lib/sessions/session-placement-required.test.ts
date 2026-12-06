@@ -62,28 +62,18 @@ it("reads active placement while required policy is pending, but waits for appro
   expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
 });
 
-it("waits for server-started placement and sends exactly once without dispatch", async () => {
-  vi.useFakeTimers();
-  let state = "provisioning";
+it("queues the first prompt during server-started placement without dispatch", async () => {
   const request = vi.fn(async (method: string) =>
     method === "agents.list"
       ? catalog
       : method === "sessions.describe"
-        ? { session: { placement: { state } } }
+        ? { session: { placement: { state: "provisioning" } } }
         : { runId: "first-turn", status: "started" },
   );
   const pending = startSessionPlacementInitialTurn(clientWith(request), params, () => true);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(request.mock.calls.map(([method]) => method)).toEqual([
-    "agents.list",
-    "sessions.describe",
-  ]);
-  state = "active";
-  await vi.advanceTimersByTimeAsync(250);
   expect(await pending).toEqual({ status: "started", messageId: "first-turn" });
   expect(request.mock.calls.map(([method]) => method)).toEqual([
     "agents.list",
-    "sessions.describe",
     "sessions.describe",
     "chat.send",
   ]);

@@ -6,6 +6,7 @@ import {
 } from "../../config/sessions/session-entry-provenance.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronDeclarationOwnedBy } from "../declaration-owner.js";
 import { clearCronOwnerAccountPins, retireTransferredCronAuthority } from "../human-owner.js";
 import {
@@ -518,6 +519,14 @@ export function planCronJobMutation(
       throw new TypeError(
         "Re-enable this stream from an authenticated turn before editing its source.",
       );
+    }
+    // An offer describes the version its runs used; pausing or resuming keeps it.
+    if (
+      previousJob?.state.scriptOffer &&
+      resolveCronJobConfigRevision({ ...previousJob, enabled: true }) !==
+        resolveCronJobConfigRevision({ ...nextJob, enabled: true })
+    ) {
+      delete nextJob.state.scriptOffer;
     }
     plan.created = !previousJob;
     plan.updated =
