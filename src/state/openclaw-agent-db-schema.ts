@@ -627,16 +627,22 @@ export function* ensureOpenClawAgentDatabaseSchemaSteps(
     }
   }
   configureSqlitePreSchemaPragmas(db, { busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS });
-  ensureAgentSchema(
-    db,
-    agentId,
-    pathname,
-    OPENCLAW_AGENT_SCHEMA_VERSION,
-    withRegistrationFence,
-    options.onMigrationWarning,
-    options.versionMigrationOnly,
-    options.integrityCheck,
-  );
+  try {
+    ensureAgentSchema(
+      db,
+      agentId,
+      pathname,
+      OPENCLAW_AGENT_SCHEMA_VERSION,
+      withRegistrationFence,
+      options.onMigrationWarning,
+      options.versionMigrationOnly,
+      options.integrityCheck,
+    );
+  } catch (error) {
+    // Only a committed step may keep the source's full verification.
+    revokeSqliteDatabaseAdmissions(db);
+    throw error;
+  }
   if (options.versionMigrationOnly) {
     return;
   }
