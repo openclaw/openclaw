@@ -385,13 +385,20 @@ function assertValidCustomProviderId(providerId: string | undefined): void {
   }
 }
 
+function normalizeCustomSetupBaseUrl(baseUrl: string): string {
+  // Keep the query and fragment byte-for-byte: slashes there are data, not path separators.
+  const suffix = baseUrl.search(/[?#]/);
+  const pathEnd = suffix < 0 ? baseUrl.length : suffix;
+  return baseUrl.slice(0, pathEnd).replace(/\/+$/, "") + baseUrl.slice(pathEnd);
+}
+
 export function resolveCustomProviderId(params: {
   config: OpenClawConfig;
   baseUrl: string;
   providerId?: string;
 }): { providerId: string; providerIdRenamedFrom?: string } {
   const providers = params.config.models?.providers ?? {};
-  const baseUrl = params.baseUrl.trim();
+  const baseUrl = normalizeCustomSetupBaseUrl(params.baseUrl.trim());
   const explicitProviderId = params.providerId?.trim();
   assertValidCustomProviderId(explicitProviderId);
   const requestedId =
@@ -401,7 +408,7 @@ export function resolveCustomProviderId(params: {
   // the existing provider id across deployment-path and /openai/v1 variants.
   if (
     !existing?.baseUrl ||
-    existing.baseUrl === baseUrl ||
+    normalizeCustomSetupBaseUrl(existing.baseUrl) === baseUrl ||
     (isAzureUrl(baseUrl) && hasSameHost(existing.baseUrl, baseUrl))
   ) {
     return { providerId: requestedId };
@@ -426,12 +433,12 @@ export function resolveCustomProviderNoAuth(params: {
   );
 }
 
-/** Discovers custom endpoint ids without changing the runtime model catalog. */
+/** Returns undefined when the server could not be reached, or an empty list for no usable IDs. */
 export async function discoverCustomApiModelIds(params: {
   baseUrl: string;
   apiKey?: string;
   headers?: Record<string, string>;
-}): Promise<string[]> {
+}): Promise<string[] | undefined> {
   try {
     const { discoverOpenAICompatibleLocalModels } =
       await import("../plugins/provider-self-hosted-discovery.js");
@@ -453,6 +460,9 @@ export async function discoverCustomApiModelIds(params: {
       rawResult: true,
       discoverRuntimeContext: false,
     });
+    if (result.kind === "unreachable") {
+      return undefined;
+    }
     return result.kind === "success"
       ? [
           ...new Set(
@@ -525,10 +535,12 @@ export async function resolveNonInteractiveCustomApiModelIds(params: {
         })));
     modelIds = await discoverCustomApiModelIds({ ...params, apiKey });
   }
-  if (!modelIds.length) {
+  if (!modelIds?.length) {
     throw new CustomApiError(
       "missing_required",
-      "No models could be discovered from the custom provider. Check the base URL and credentials, or pass --custom-model-id explicitly.",
+      modelIds === undefined
+        ? "Could not reach the model server; check that it is running and that --custom-base-url is correct."
+        : "No models could be discovered from the custom provider. Check the base URL and credentials, or pass --custom-model-id explicitly.",
     );
   }
   return modelIds;
@@ -571,7 +583,7 @@ export function parseNonInteractiveCustomApiFlags(params: ParseNonInteractiveCus
 
 /** Applies custom provider config and optionally makes its model the primary model. */
 export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
-  const baseUrl = normalizeOptionalString(params.baseUrl) ?? "";
+  const baseUrl = normalizeCustomSetupBaseUrl(normalizeOptionalString(params.baseUrl) ?? "");
   if (!isHttpUrl(baseUrl)) {
     throw new CustomApiError(
       "invalid_base_url",

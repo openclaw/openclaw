@@ -1,6 +1,5 @@
 import type { webhook } from "@line/bot-sdk";
 import { expectDefined } from "@openclaw/normalization-core";
-import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   clearRuntimeConfigSnapshot,
@@ -47,7 +46,6 @@ function createDelivery(config: OpenClawConfig, accountId?: string) {
   });
 
   createLineBot({
-    buildContext: buildChannelInboundEventContext,
     config,
     accountId,
     runtime: createNonExitingRuntime(),

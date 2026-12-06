@@ -484,20 +484,26 @@ const server = createServer((req, res) => {
     return;
   }
   if (searchOrderMode && req.method === "POST" && url.pathname === "/search-update") {
-    const row = searchRows[1];
-    row.label = "iOS Release notes updated";
-    row.updatedAt = Date.now() + 1000;
-    const event = {
-      type: "event",
-      event: "sessions.changed",
-      payload: { sessionKey: row.key, session: row },
-    };
+    const updates = [
+      { ...searchRows[1], label: "iOS Release notes updated", updatedAt: Date.now() + 1000 },
+      { ...searchMessages[0], label: "iOS Release discussion" },
+    ];
     for (const ws of wss.clients) {
-      if (ws.readyState === WebSocket.OPEN && ws.proofRole === "operator") {
-        ws.send(JSON.stringify(event));
+      if (ws.readyState !== WebSocket.OPEN || ws.proofRole !== "operator") {
+        continue;
+      }
+      ws.searchUpdates = updates;
+      for (const session of updates) {
+        ws.send(
+          JSON.stringify({
+            type: "event",
+            event: "sessions.changed",
+            payload: { sessionKey: session.key, session },
+          }),
+        );
       }
     }
-    res.end(JSON.stringify({ updated: row.key }));
+    res.end(JSON.stringify({ updated: updates[0].key }));
     return;
   }
   if (sessionMutationMode && url.pathname === "/session-mutations") {
@@ -559,6 +565,8 @@ const server = createServer((req, res) => {
 });
 const wss = new WebSocketServer({ server });
 wss.on("connection", (ws) => {
+  const currentSearchRow = (row) =>
+    ws.searchUpdates?.find((update) => update.key === row.key) ?? row;
   ws.send(
     JSON.stringify({
       type: "event",
@@ -867,7 +875,7 @@ wss.on("connection", (ws) => {
       case "sessions.search":
         if (searchOrderMode) {
           reply({
-            sessions: searchMessages,
+            sessions: searchMessages.map(currentSearchRow),
             results: searchMessages.map((row, i) => ({
               sessionKey: row.key,
               snippet: "iOS release planning",
@@ -889,7 +897,7 @@ wss.on("connection", (ws) => {
             count: rows.length,
             totalCount: rows.length,
             defaults: {},
-            sessions: rows,
+            sessions: rows.map(currentSearchRow),
           });
           break;
         }

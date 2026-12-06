@@ -397,23 +397,30 @@ async function sendSubagentAnnounceDirectlyBound(
       retainedRequester.agentId === requesterAgentId
         ? resolveGatewayToolOperatorSelection().operatorAuthority
         : undefined;
-    if (boundRequesterSessionId) {
-      directAgentParams = bindInProcessSessionRun(directAgentParams, {
-        sessionKey: canonicalRequesterSessionKey,
-        sessionId: boundRequesterSessionId,
-        lifecycleRevision: requesterLifecycleRevision ?? null,
-        runId: params.directIdempotencyKey,
-        ...(completionAuthority && {
-          continuation: {
-            kind: "requester",
-            sessionKey: canonicalRequesterSessionKey,
-            authority: completionAuthority,
-          },
-        }),
-      });
+    const requesterRun = boundRequesterSessionId
+      ? {
+          sessionKey: canonicalRequesterSessionKey,
+          sessionId: boundRequesterSessionId,
+          lifecycleRevision: requesterLifecycleRevision ?? null,
+          runId: params.directIdempotencyKey,
+          ...(completionAuthority && {
+            continuation: {
+              kind: "requester" as const,
+              sessionKey: canonicalRequesterSessionKey,
+              authority: completionAuthority,
+            },
+          }),
+        }
+      : undefined;
+    if (requesterRun) {
+      directAgentParams = bindInProcessSessionRun(directAgentParams, requesterRun);
     }
     const classifyResponse = createDirectAnnounceResponseClassifier({
       params,
+      boundReview:
+        params.requesterIsSubagent && trustedCompletionEvent?.status === "ok"
+          ? requesterRun
+          : undefined,
       parentOnly,
       requesterSessionBound,
       replyExpectation,
@@ -471,6 +478,7 @@ async function sendSubagentAnnounceDirectlyBound(
                   : {}),
                 targetSessionKey: canonicalRequesterSessionKey,
                 targetSessionId: requesterActivity.sessionId,
+                oneShotSourceRevision: params.oneShotSourceRevision,
                 idempotencyKey: params.directIdempotencyKey,
                 ...(sourceToolId === "subagent_settle" && params.settleWakeSourceSessionKeys
                   ? {

@@ -1,8 +1,10 @@
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
+import type { CronScriptOffer } from "../../../../src/cron/script-offer.js";
 import type {
   CronCompactJob,
+  CronJob,
   CronRunLogEntry,
   CronDeliveryStatus,
   CronRunsStatusValue,
@@ -47,6 +49,7 @@ type CronRunsSectionProps = Pick<
   /** Runs still in progress have no history entry until they finish. */
   runsInProgress?: Array<Pick<CronCompactJob, "id" | "name" | "displayName" | "runningAtMs">>;
   emptyHint?: string;
+  scriptOffer?: CronScriptOffer | null;
   conditionActivity?: {
     checkCount: number;
     lastCheckedAtMs?: number;
@@ -215,13 +218,65 @@ function hasActiveRunFilters(filters: CronRunsSectionProps) {
   );
 }
 /** A titled run list whose filters sit behind one button beside the heading. */
+/** Offers the script a job's history matched. */
+function ScriptOffer(props: { offer: CronScriptOffer; busy: boolean; onSwitch: () => void }) {
+  const [dismissed, setDismissed] = createSignal(false);
+  return (
+    <Show when={!dismissed()}>
+      <InlineAlert
+        tone="success"
+        role="none"
+        data-test-id="cron-script-offer"
+        title={t("cron.script.offerTitle")}
+        action={
+          <>
+            <button type="button" class="btn btn--sm" onClick={() => setDismissed(true)}>
+              {t("cron.script.notNow")}
+            </button>
+            <button
+              type="button"
+              class="btn btn--sm primary"
+              disabled={props.busy}
+              onClick={() => props.onSwitch()}
+            >
+              {t("cron.script.switch")}
+            </button>
+          </>
+        }
+      >
+        {t("cron.script.offerBody")}
+        <Show when={props.offer.tokensPerRun}>
+          {(tokens) => (
+            <> {t("cron.script.offerSavings", { count: formatCompactTokenCount(tokens()) })}</>
+          )}
+        </Show>
+      </InlineAlert>
+    </Show>
+  );
+}
 export function RunHistory(
   props: CronRunsSectionProps & {
     title: string;
     showJobName?: boolean;
+    job?: CronJob;
+    busy?: boolean;
+    canManageJob?: (job: CronJob) => boolean;
+    onSwitchToScript?: (job: CronJob, script: string) => void;
   },
 ) {
   const filtersId = createUniqueId();
+  const offer = () => {
+    const job = props.job;
+    const matched = props.scriptOffer;
+    // An offer made for an earlier version of the job would overwrite the newer one.
+    return job &&
+      matched &&
+      matched.configRevision === job.configRevision &&
+      props.onSwitchToScript &&
+      props.canManageJob?.(job) !== false
+      ? { job, offer: matched }
+      : undefined;
+  };
   // Filters already narrowing the list stay in view; otherwise the heading carries one button.
   const [filtersOpen, setFiltersOpen] = createSignal(hasActiveRunFilters(props));
   return (
@@ -243,6 +298,15 @@ export function RunHistory(
           </button>
         }
       />
+      <Show when={offer()}>
+        {(current) => (
+          <ScriptOffer
+            offer={current().offer}
+            busy={props.busy === true}
+            onSwitch={() => props.onSwitchToScript?.(current().job, current().offer.script)}
+          />
+        )}
+      </Show>
       <RunsSection {...props} filtersId={filtersId} filtersOpen={filtersOpen()} />
     </section>
   );
@@ -490,13 +554,28 @@ export function RunsSection(
     </div>
   );
 }
+function requiredDeliveryFailed(entry: CronRunLogEntry): boolean {
+  return (
+    entry.status === "ok" &&
+    entry.completionStatus === "failed" &&
+    entry.deliveryStatus === "not-delivered"
+  );
+}
+function executionLabel(entry: CronRunLogEntry): string {
+  return entry.status === "ok" && entry.result
+    ? t(`cron.result.${entry.result.outcome}`)
+    : t(
+        (entry.status ? RUN_STATUS_LABELS.get(entry.status) : undefined) ??
+          "cron.runs.runStatusUnknown",
+      );
+}
 function runStatusLabel(entry: CronRunLogEntry): string {
+  if (requiredDeliveryFailed(entry)) {
+    return t("cron.runs.deliveryNotDelivered");
+  }
   const value = entry.status;
   const completion = entry.completionStatus;
-  const label =
-    value === "ok" && entry.result
-      ? t(`cron.result.${entry.result.outcome}`)
-      : t((value ? RUN_STATUS_LABELS.get(value) : undefined) ?? "cron.runs.runStatusUnknown");
+  const label = executionLabel(entry);
   if (value === "ok" && (completion === "failed" || completion === "unknown")) {
     const completionLabel = t(
       completion === "failed" ? "cron.runs.runStatusError" : "cron.runs.runStatusUnknown",
@@ -530,7 +609,7 @@ function RunError(props: { error: string }) {
 }
 /** The dot beside a run's status: success, failure, or neither. */
 function runTone(entry: CronRunLogEntry, conditionFailed: boolean): "ok" | "danger" | "muted" {
-  if (conditionFailed || entry.status === "error") {
+  if (conditionFailed || entry.status === "error" || requiredDeliveryFailed(entry)) {
     return "danger";
   }
   if (entry.result && !["progress", "done"].includes(entry.result.outcome)) {
@@ -593,7 +672,7 @@ function Run(props: {
   const facts = createMemo(() =>
     [
       duration(),
-      delivery(),
+      requiredDeliveryFailed(props.entry) ? executionLabel(props.entry) : delivery(),
       suppressionReason()
         ? t("cron.runEntry.deliverySuppression", { reason: suppressionReason() })
         : null,

@@ -515,12 +515,8 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       if (++consecutivePermanentGatewayRejections < 3) {
         return;
       }
-      const remediation =
-        typeof rejection.gatewayErrorMessage === "string"
-          ? rejection.gatewayErrorMessage
-          : error.message;
       writeStderrLine(
-        `node host gateway permanently rejected connection (${rejection.gatewayErrorType}): ${remediation}; exiting`,
+        "node host gateway permanently rejected connection (proxy_attribution_required): check gateway.trustedProxies and forwarded client headers; exiting",
       );
       void finish(1);
     },

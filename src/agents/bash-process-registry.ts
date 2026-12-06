@@ -5,6 +5,7 @@
  */
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
@@ -160,6 +161,7 @@ export interface ProcessSession {
   };
   /** PTY cursor key mode: unknown until a PTY reports smkx/rmkx. */
   cursorKeyMode: "unknown" | "normal" | "application";
+  /** Undefined for pipes; a terminal starts with bracketed paste disabled. */
   bracketedPasteEnabled?: boolean;
 }
 
@@ -187,7 +189,8 @@ const finishedSessions = new Map<string, ProcessSession & { endedAt: number; exp
 // Display uses start chronology; retained records are evicted in completion order.
 let processSessionStartOrders = new WeakMap<object, number>();
 let nextProcessSessionStartOrder = 0;
-const processInstanceIds = new WeakMap<ProcessSession, string>();
+// The digest can match a terminal reader, but cannot be used as the notification destination.
+const processInstances = new WeakMap<ProcessSession, { id: string; ownerDigest?: string }>();
 // Promotion stays live when process removal clears its presentation state.
 const activeExecSessions = new Map<
   string,
@@ -268,7 +271,10 @@ export function isProcessSessionIdTaken(id: string): boolean {
 /** Adds a running session; retention starts only after background completion. */
 export function addSession(session: ProcessSession) {
   processSessionStartOrders.set(session, nextProcessSessionStartOrder++);
-  processInstanceIds.set(session, randomUUID());
+  processInstances.set(session, {
+    id: randomUUID(),
+    ownerDigest: session.sessionKey ? sha256Hex(session.sessionKey) : undefined,
+  });
   runningSessions.set(session.id, session);
   activeExecSessions.set(session.id, { session, promoted: session.backgrounded });
   if (session.backgrounded) {
@@ -292,7 +298,7 @@ export function compareProcessSessionStartOrder(
 
 /** Stable while this exact process is retained, including after its friendly ID is reused. */
 export function processSessionInstanceId(session: ProcessSession): string {
-  const id = processInstanceIds.get(session);
+  const id = processInstances.get(session)?.id;
   if (!id) {
     throw new Error("Process is not registered");
   }
@@ -325,6 +331,7 @@ function deleteFinishedSession(id: string): boolean {
 export function deleteSession(id: string) {
   const session = runningSessions.get(id);
   runningSessions.delete(id);
+  session?.durable?.remove();
   if (session && (session.backgrounded || activeExecSessions.get(id)?.promoted)) {
     queueProcessChange(session);
   }
@@ -535,8 +542,8 @@ export function markExited(
   wakeSessionPolls(session);
   if (session.backgrounded) {
     queueProcessChange(session);
-    exitWakeRecorder?.exited(session);
   }
+  exitWakeRecorder?.exited(session);
   if (!session.finalizing) {
     settleExecSessionFinalization(session);
   }
@@ -588,13 +595,20 @@ export function recordNotifyOnExitRemoval(
   session.notifyOnExitRemoval = remove;
 }
 
-/** Acknowledges one completion event without touching unrelated queue entries. */
-export function acknowledgeNotifyOnExit(record: {
-  notifyOnExitRemoval?: NotifyOnExitRemoval;
-  terminalPollObserved?: boolean;
-}): void {
-  record.terminalPollObserved = true;
-  removeNotifyOnExit(record);
+/** Shared process visibility is not delivery to the chat that launched the command. */
+export function acknowledgeNotifyOnExitFrom(
+  session: ProcessSession,
+  reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
+): void {
+  const instance = processInstances.get(session);
+  if (
+    instance &&
+    session.agentId === reader?.agentId &&
+    instance.ownerDigest === (reader?.sessionKey ? sha256Hex(reader.sessionKey) : undefined)
+  ) {
+    session.terminalPollObserved = true;
+    removeNotifyOnExit(session);
+  }
 }
 
 /** Retire notification custody without claiming that retained output was observed. */

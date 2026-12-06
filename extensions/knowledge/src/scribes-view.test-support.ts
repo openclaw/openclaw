@@ -15,6 +15,18 @@ export const reviewJob = {
   state: { lastRunStatus: "ok", lastRunAtMs: 1_793_000_000_000, nextRunAtMs: 1_793_090_000_000 },
 };
 
+export function installScribeDialogStub() {
+  // HTMLDialogElement is incomplete in jsdom.
+  Object.assign(HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) {
+      this.open = true;
+    },
+    close(this: HTMLDialogElement) {
+      this.open = false;
+    },
+  });
+}
+
 let gateways = 0;
 // A fake page host: Gateway reads answer from `world`; writes are recorded.
 export function fixture(world: {
@@ -30,15 +42,7 @@ export function fixture(world: {
   /** plugins.inspect answer for the Granola plugin; absent reads as not installed. */
   granola?: { installed: boolean; enabled: boolean; authorized?: boolean };
 }) {
-  // HTMLDialogElement is incomplete in jsdom.
-  Object.assign(HTMLDialogElement.prototype, {
-    showModal(this: HTMLDialogElement) {
-      this.open = true;
-    },
-    close(this: HTMLDialogElement) {
-      this.open = false;
-    },
-  });
+  installScribeDialogStub();
   const calls: Call[] = [];
   const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     calls.push([method, params]);

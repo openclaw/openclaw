@@ -1,6 +1,7 @@
 import path from "node:path";
 import { disposeRegisteredAgentHarnesses } from "openclaw/plugin-sdk/agent-harness";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { QaRunnerTransportArtifacts } from "openclaw/plugin-sdk/qa-runner-runtime";
 import { createQaGatewayChild } from "./gateway-child.js";
 import {
@@ -13,6 +14,7 @@ import {
   type QaRuntimeParityCellTiming,
 } from "./runtime-parity-timing.js";
 import { captureRuntimeParityCell } from "./runtime-parity.js";
+import { observeQaGatewayUpdate } from "./scenario-update-observation.js";
 import type { QaSuiteGatewayHeapSnapshot, QaSuiteGatewayRssSample } from "./suite-artifacts.js";
 import { createQaSuiteEvidenceInvocation } from "./suite-evidence.js";
 import { applyQaSuiteGatewayConfigPatches, scenarioRequiresControlUi } from "./suite-planning.js";
@@ -246,7 +248,30 @@ export async function runQaFlowSuiteStandard(
         }
         let result: QaSuiteScenarioResult;
         try {
+          const verifyUpdate = await observeQaGatewayUpdate(activeGateway);
           result = await runScenarioDefinition(activeEnv, scenario);
+          if (result.status === "pass" && scenario.execution.kind === "flow") {
+            try {
+              await verifyUpdate({
+                expected: scenario.execution.expectedUpdateOutcome,
+                deadlineMs:
+                  scenario.execution.timeoutMs === undefined
+                    ? Date.now() + 120_000
+                    : scenarioExecutionStartedAt.getTime() + scenario.execution.timeoutMs,
+              });
+            } catch (error) {
+              const details = formatErrorMessage(error);
+              result = {
+                ...result,
+                status: "fail",
+                details,
+                steps: [
+                  ...result.steps,
+                  { name: "Verify serving update", status: "fail", details },
+                ],
+              };
+            }
+          }
         } catch (error) {
           await recordFailure(id, error, previousAttempt ?? id);
           throw error;

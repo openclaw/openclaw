@@ -126,14 +126,9 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
         if (current.state === "reclaimed") {
           return current;
         }
-        if (workspace.kind === "device-folder") {
-          if (moveIntent || request.recoverToGateway) {
-            throw new Error(
-              "Device folders cannot move to the Gateway; reconnect the original device.",
-            );
-          }
+        const claimReclaim = () => {
           const claimId = `reclaim-${randomUUID()}`;
-          const claim = await placements.claimReclaimWorkspaceResult(
+          return placements.claimReclaimWorkspaceResult(
             {
               sessionId: current.sessionId,
               sessionKey: current.sessionKey,
@@ -145,6 +140,14 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
             undefined,
             reauthorize,
           );
+        };
+        if (workspace.kind === "device-folder") {
+          if (moveIntent || request.recoverToGateway) {
+            throw new Error(
+              "Device folders cannot move to the Gateway; reconnect the original device.",
+            );
+          }
+          const claim = await claimReclaim();
           reauthorize?.();
           await placements.acceptWorkspaceResult(claim);
           await placements.closeWorkerTurnToolState(claim);
@@ -169,19 +172,7 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
               "This repository disk requires an explicit Move to Gateway; the original disk is preserved",
             );
           }
-          const claimId = "reclaim-" + randomUUID();
-          const claim = await placements.claimReclaimWorkspaceResult(
-            {
-              sessionId: current.sessionId,
-              sessionKey: current.sessionKey,
-              agentId: current.agentId,
-              claimId,
-              runId: claimId,
-              owner: placementTurnOwner(current),
-            },
-            undefined,
-            reauthorize,
-          );
+          const claim = await claimReclaim();
           try {
             const completed = await options.withPreparedRecovery(
               current,
@@ -216,19 +207,7 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
         }
         const root = sessionWorkspaceRoot(workspace);
         const journalPlacement = { ...current };
-        const reclaimClaimId = `reclaim-${randomUUID()}`;
-        const reclaimClaim = await placements.claimReclaimWorkspaceResult(
-          {
-            sessionId: current.sessionId,
-            sessionKey: current.sessionKey,
-            agentId: current.agentId,
-            claimId: reclaimClaimId,
-            runId: reclaimClaimId,
-            owner: placementTurnOwner(current),
-          },
-          undefined,
-          reauthorize,
-        );
+        const reclaimClaim = await claimReclaim();
         return await options.withPreparedRecovery(
           current,
           () => {

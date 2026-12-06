@@ -295,6 +295,7 @@ async function installPluginFromPackageDir(
       depsLogMessage: "Installing plugin dependencies…",
       nameEncoder: encodePluginInstallDirName,
       onPluginArtifactInspect: params.onPluginArtifactInspect,
+      onPluginArtifactAccept: params.onPluginArtifactAccept,
       onBeforePluginArtifactCommit: params.onBeforePluginArtifactCommit,
       beforePersistentApply: params.beforePersistentApply,
       afterInstall: async (installedDir) => {
@@ -370,6 +371,7 @@ async function processPluginArchive<
           requirePluginManifest: true,
           installPolicyRequest,
           onPluginArtifactInspect: params.onPluginArtifactInspect,
+          onPluginArtifactAccept: params.onPluginArtifactAccept,
           onBeforePluginArtifactCommit: params.onBeforePluginArtifactCommit,
           beforePersistentApply: params.beforePersistentApply,
           onEffectiveMode: (resolvedMode) => {

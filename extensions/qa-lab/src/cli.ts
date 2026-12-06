@@ -22,6 +22,7 @@ import {
   QA_FRONTIER_PARITY_BASELINE_LABEL,
   QA_FRONTIER_PARITY_CANDIDATE_LABEL,
 } from "./providers/live-frontier/parity.js";
+import type { ReleaseDifferentialOptions } from "./release-differential.runtime.js";
 import type { QaProviderModeInput } from "./run-config.js";
 import { hasQaScenarioPack } from "./scenario-catalog.js";
 
@@ -242,6 +243,23 @@ export function registerQaLabCli(program: Command) {
       });
     }),
   );
+
+  qa.command("differential")
+    .description("Compare packaged update, onboarding, and Doctor behavior with the last release")
+    .requiredOption("--candidate <tarball>", "Packed OpenClaw build to test")
+    .option(
+      "--baseline <version-or-tarball>",
+      "Use a pinned release or a known-good .tgz for replay (default: latest stable)",
+    )
+    .option("--driver-version <version>", "Start both update journeys on this published release")
+    .option("--lane <name>", "Replay only update, onboard, or doctor (default: all three)")
+    .option("--output-dir <path>", "Empty repository-relative directory for evidence")
+    .action(
+      qaCliAction(async (opts: ReleaseDifferentialOptions) => {
+        const { runReleaseDifferential } = await import("./release-differential.runtime.js");
+        await runReleaseDifferential(opts);
+      }),
+    );
 
   qa.command("suite")
     .description("Run repo-backed QA scenarios against the QA gateway lane")

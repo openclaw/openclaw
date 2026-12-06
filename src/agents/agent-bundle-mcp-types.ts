@@ -31,6 +31,8 @@ export type BundleMcpToolRuntime = {
 export type RequesterMcpConnect = {
   catalog: McpToolCatalog;
   authorizedServerNames: readonly string[];
+  /** Personal tool definitions depend on the admitted principal as well as its signed-in servers. */
+  requesterListingKey?: string;
   configFingerprint: string;
   createExecute: (
     serverName: string,

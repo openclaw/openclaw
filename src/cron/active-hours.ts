@@ -60,6 +60,15 @@ export function canCronScheduleReachActiveHours(
   if (active.start === active.end) {
     return false;
   }
+  if (schedule.kind === "every" && schedule.everyMs % 86_400_000 === 0) {
+    // Whole days preserve the UTC clock slot. A delayed run can differ from its anchor.
+    return (
+      !sameTimeZone(activeHoursTimezone(active, userTimezone), "UTC") ||
+      isCronWithinActiveHours(active, runAtMs, userTimezone) ||
+      schedule.anchorMs === undefined ||
+      isCronWithinActiveHours(active, schedule.anchorMs, userTimezone)
+    );
+  }
   if (schedule.kind !== "cron" || resolveCronStaggerMs(schedule) !== 0) {
     return true;
   }

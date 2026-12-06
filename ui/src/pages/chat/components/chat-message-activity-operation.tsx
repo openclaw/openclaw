@@ -17,11 +17,10 @@ import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
 import { SubagentName } from "./chat-subagent-badge.tsx";
 import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
 import { ChatToolCard } from "./chat-tool-cards.solid.tsx";
-import { preparedAutomationLabel } from "./chat-tool-operation-copy.ts";
+import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
 import {
   formatSessionLaunchLimit,
-  resolveToolOperationLabel,
   SESSION_LAUNCH_LIMIT_STYLE,
 } from "./chat-tool-row-presentation.ts";
 
@@ -75,6 +74,7 @@ export function PreparedActivityRow(props: {
   activity: AgentActivityItem;
   options: Pick<ActivityOperationProps["options"], "pluginToolIcons">;
 }) {
+  const operationCopy = createToolOperationCopy();
   const detail = () =>
     props.activity.error || props.activity.summary || props.activity.progressText;
   return (
@@ -96,7 +96,7 @@ export function PreparedActivityRow(props: {
         </span>
         <span class="chat-tool-disclosure__content">
           <span class="chat-tool-row__title">
-            {preparedAutomationLabel(props.activity.name, props.activity.title) ??
+            {operationCopy.preparedAutomationLabel(props.activity.name, props.activity.title) ??
               (props.activity.title || resolveToolDisplayIdentity(props.activity.name ?? "").label)}
           </span>
         </span>
@@ -120,6 +120,7 @@ export function LifecycleOperations(props: {
   operations: ActivityOperationProps[];
   kind: "launch" | "stop";
 }) {
+  const operationCopy = createToolOperationCopy();
   const first = () => props.operations[0]!;
   const context = () => first().contexts.get(first().group.card)!;
   const disclosureId = () => `lifecycle:${context().disclosureId}`;
@@ -211,7 +212,7 @@ export function LifecycleOperations(props: {
   const label = () =>
     plainLabel() ??
     (props.operations.length === 1
-      ? resolveToolOperationLabel(
+      ? operationCopy.label(
           first().group.card,
           firstOutcome(),
           addressedSession(

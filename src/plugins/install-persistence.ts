@@ -554,6 +554,7 @@ async function persistPluginInstallOwned(
           write: receipt.configWrite,
           pluginIds: ownedPluginIds,
           reason: "install",
+          ...(!previousInstall ? { newInstall: true as const } : {}),
           assertInvokerOwned: params.beforePersistentApply,
         });
       }

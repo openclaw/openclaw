@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { webhook } from "@line/bot-sdk";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   getSessionBindingService,
@@ -16,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildLineMessageContext, buildLinePostbackContext } from "./bot-message-context.js";
 import { linePlugin } from "./channel.js";
 import { resolveLineQuoteToken } from "./quote-tokens.js";
+import { setLineRuntime } from "./runtime.js";
 import type { ResolvedLineAccount } from "./types.js";
 
 const logVerboseMock = vi.hoisted(() => vi.fn());
@@ -73,7 +75,6 @@ describe("buildLineMessageContext", () => {
     overrides: Partial<Omit<Parameters<typeof buildLineMessageContext>[0], "event">> = {},
   ) =>
     buildLineMessageContext({
-      buildContext: buildChannelInboundEventContext,
       event,
       allMedia: [],
       cfg,
@@ -87,7 +88,6 @@ describe("buildLineMessageContext", () => {
     overrides: Partial<Omit<Parameters<typeof buildLinePostbackContext>[0], "event">> = {},
   ) =>
     buildLinePostbackContext({
-      buildContext: buildChannelInboundEventContext,
       event,
       cfg,
       account,
@@ -129,6 +129,11 @@ describe("buildLineMessageContext", () => {
 
   beforeEach(async () => {
     logVerboseMock.mockClear();
+    setLineRuntime(
+      createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }),
+    );
     getUserProfileMock.mockClear();
     getLineGroupNameMock.mockClear();
     setActivePluginRegistry(

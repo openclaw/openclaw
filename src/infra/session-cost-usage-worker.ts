@@ -15,12 +15,18 @@ import {
   type SessionCostUsageRollupRow,
 } from "./session-cost-usage-cache.kernel.js";
 import {
+  hasUsageCountedTranscriptFiles,
   listUsageCountedTranscriptSources,
   readUsageCostTranscriptSourceStats,
   resolveUsageCostTranscriptFiles,
   resolveUsageCostTranscriptPaths,
   resolveUsageCostTranscriptSourcePath,
 } from "./session-cost-usage-collection.js";
+import {
+  readUsageLatencyInDatabase,
+  type UsageLatencyResult,
+} from "./session-cost-usage-latency.worker.js";
+import { readUsageOverviewSqlInWorker } from "./session-cost-usage-overview-sql.worker.js";
 import {
   partitionUsageCostRollup,
   type UsageCostPartition,
@@ -44,6 +50,7 @@ import {
 import {
   canUseUsageCostRollupForPartial,
   decodeUsageCostRollupEnvelope,
+  encodeUsageCostRollupFacts,
   type UsageCostRollupEnvelope,
   isUsageCostRollupFresh,
   USAGE_COST_ROLLUP_VERSION,
@@ -178,9 +185,13 @@ export async function executeUsageCostWorker(
   if (!cacheDatabase) {
     throw new Error("Usage cache database is not owned by this worker operation");
   }
-  const readCache = <T>(read: (db: EngineConnection) => T, missing: T): T => {
+  const readCache = <T>(
+    read: (db: EngineConnection) => T,
+    missing: T,
+    database = cacheDatabase,
+  ): T => {
     const result = withOpenClawAgentDatabaseReadOnly(({ db }) => read(db), {
-      ...cacheDatabase,
+      ...database,
       env,
     });
     return result.found ? result.value : missing;
@@ -247,6 +258,50 @@ export async function executeUsageCostWorker(
     }
     return body;
   };
+  const resolveCosts = createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs));
+  const readGeneration = async (marker: SqliteSessionFileMarker) => readFacts(marker)?.generation;
+  // A busy cache reads as not yet summarized; reports stay partial and refreshes retry.
+  const readCacheOrEmpty = <T>(
+    read: (db: EngineConnection) => T,
+    empty: () => T,
+    database = cacheDatabase,
+  ): Promise<T> =>
+    control.runNativeSection(() =>
+      readDatabase(database, () => {
+        try {
+          return readCache(read, empty(), database);
+        } catch (error) {
+          if (!isTransientSqliteError(error)) {
+            throw error;
+          }
+          return empty();
+        }
+      }),
+    );
+  if (operation.kind === "latency") {
+    // Turns live in the agent's session store, which a custom store path keeps apart from the cache.
+    return readCacheOrEmpty(
+      (db) => readUsageLatencyInDatabase(db, operation),
+      (): UsageLatencyResult => ({ kind: "latency", rows: [] }),
+      target(location.agentId, location.storePath),
+    );
+  }
+  if (operation.kind === "overview-sql") {
+    const storePath = access.resolveSqliteStorePath(location.agentId, location.storePath);
+    return readUsageOverviewSqlInWorker({
+      operation,
+      agentId: location.agentId,
+      hasFileSources: () =>
+        hasUsageCountedTranscriptFiles(location.agentId, {
+          ...access,
+          storePath: location.storePath,
+          minMtimeMs: operation.startMs,
+        }),
+      sessionFileOf: (sessionId) =>
+        formatSqliteSessionFileMarker({ agentId: location.agentId, sessionId, storePath }),
+      readCache: readCacheOrEmpty,
+    });
+  }
   const loadRollupEntry = (row: SessionCostUsageRollupRow, envelope: UsageCostRollupEnvelope) =>
     loadUsageCostRollupEntry(row, envelope, {
       pricingFingerprint: operation.pricingFingerprint,
@@ -259,22 +314,6 @@ export async function executeUsageCostWorker(
         ),
     });
 
-  const resolveCosts = createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs));
-  const readGeneration = async (marker: SqliteSessionFileMarker) => readFacts(marker)?.generation;
-  // A busy cache reads as not yet summarized; reports stay partial and refreshes retry.
-  const readCacheOrEmpty = <T>(read: (db: EngineConnection) => T, empty: () => T): Promise<T> =>
-    control.runNativeSection(() =>
-      readDatabase(cacheDatabase, () => {
-        try {
-          return readCache(read, empty());
-        } catch (error) {
-          if (!isTransientSqliteError(error)) {
-            throw error;
-          }
-          return empty();
-        }
-      }),
-    );
   if (operation.kind === "summary" || operation.kind === "overview") {
     return projectUsageCostQuartersInWorker({
       operation,
@@ -287,6 +326,10 @@ export async function executeUsageCostWorker(
           })
         ).map((source) => ({ sessionFile: source.sourcePath, sessionId: source.sessionId })),
       readFreshness,
+      isCacheStore: (marker) => {
+        const database = target(marker.agentId, marker.storePath);
+        return database.path === cacheDatabase.path && database.agentId === cacheDatabase.agentId;
+      },
       readCache: readCacheOrEmpty,
       scan: {
         pricingFingerprint: operation.pricingFingerprint,
@@ -542,6 +585,7 @@ export async function executeUsageCostWorker(
         pendingUsageRows.push({
           rollupId: row.key,
           pricingFingerprint: loaded.entry.pricingFingerprint,
+          facts: encodeUsageCostRollupFacts(loaded.entry, row.updatedAt),
           updatedAt: row.updatedAt,
           months: partitions.map((partition) => ({ date: partition.date, rows: partition.rows })),
           replace: true,
@@ -663,7 +707,11 @@ export async function executeUsageCostWorker(
       partitions: changedPartitions,
       removedDates,
       replacePartitions,
-      usage: { pricingFingerprint: entry.pricingFingerprint, untimestamped: untimestampedRows },
+      usage: {
+        pricingFingerprint: entry.pricingFingerprint,
+        facts: encodeUsageCostRollupFacts(entry, entry.scannedAt),
+        untimestamped: untimestampedRows,
+      },
     });
     pendingRollups.push({
       row: { key: file.filePath, valueJson, updatedAt: entry.scannedAt },

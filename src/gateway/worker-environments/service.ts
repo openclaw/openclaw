@@ -47,7 +47,7 @@ import type {
   WorkerEnvironmentServiceOptions,
 } from "./service.types.js";
 import { createWorkerEnvironmentSessionAttachments } from "./session-attachment-service.js";
-import type { WorkerEnvironmentState } from "./state.js";
+import { isTerminalWorkerEnvironmentState, type WorkerEnvironmentState } from "./state.js";
 import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
 import type {
   WorkerEnvironmentRecord,
@@ -196,6 +196,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     prepareCurrentBundle: async () => await prepareInstallation("bundle"),
     now,
     identityResolverFor: providerLifecycle.identityResolverFor,
+    getPreparedRepositorySource: providerLifecycle.getPreparedRepositorySource,
     isStopping: () => stopping,
     providerFor: providerLifecycle.providerFor,
     withLock,
@@ -218,17 +219,31 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     prepareIntent: providerLifecycle.prepareIntent,
     prepareRetention: providerLifecycle.prepareRetention,
     assertIntentCurrent: providerLifecycle.assertPreparedIntentCurrent,
+    refreshIdle: async (record, intent, assertCurrent) => {
+      if (!options.resolveProvider(record.providerId)?.refreshPreparedProject) {
+        return;
+      }
+      await providerLifecycle.refreshPreparedEnvironment({
+        environmentId: record.environmentId,
+        ownerEpoch: record.ownerEpoch,
+        idle: true,
+        intent,
+        assertCurrent,
+        signal: scope.signal,
+      });
+    },
     reconcile: async (record, signal, beforeReconcile) => {
       await providerLifecycle.resumePrepared(record, signal, beforeReconcile);
     },
     now,
     signal: scope.signal,
+    info: (message) => options.logger?.info?.(message),
     warn,
     resolveHumanPresenceDemand: options.resolveHumanPresenceDemand,
     presenceDemandStore: options.presenceDemandStore,
   });
-  const schedulePreparedRefill = (environmentId?: string) =>
-    void trackOperation(preparedPool.maintain(environmentId));
+  const schedulePreparedRefill = (environmentId?: string, intent?: WorkerProviderPreparedIntent) =>
+    void trackOperation(preparedPool.maintain(environmentId, intent));
 
   const { clear: clearTurnRpc, ...turnRpc } = createWorkerTurnRpc({
     ...options,
@@ -311,7 +326,13 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     }
     const candidates =
       environmentId === undefined
-        ? store.listForReconcile().filter((record) => record.preparation?.consumedAtMs !== null)
+        ? store
+            .listForReconcile()
+            .filter(
+              (record) =>
+                record.preparation?.consumedAtMs !== null ||
+                (record.state === "idle" && record.preparation.purpose === "reserve"),
+            )
         : [store.get(environmentId)].filter((candidate) => candidate !== undefined);
     const eligible =
       environmentId === undefined
@@ -383,7 +404,12 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       }
       sessionAttachments.retireSessionIdentityMutation(mutation);
     });
-    for (const profileId of new Set(store.listForReconcile().map((record) => record.profileId))) {
+    for (const profileId of new Set(
+      store
+        .listForDisplay()
+        .environments.filter((record) => !isTerminalWorkerEnvironmentState(record.state))
+        .map((record) => record.profileId),
+    )) {
       providerLifecycle.warmMachineShape(profileId);
     }
     const everyMs = options.reconcileIntervalMs ?? 60_000;
@@ -558,6 +584,9 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     isStopping: () => stopping,
     recordError: saveError,
     list: environmentAccess.list,
+    listForNode: (nodeId: string) =>
+      store.list().filter((environment) => environment.nodeDeviceId === nodeId),
+    listForDisplay: environmentAccess.listForDisplay,
     readPreparedPoolSummary: preparedPool.summary,
     readReadyWorkerTarget: preparedPool.target,
     readRuntimeRefresh: providerLifecycle.readRuntimeRefresh,
@@ -596,7 +625,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     getPreparedCandidates: (intent: WorkerProviderPreparedIntent) =>
       preparedPool.candidates(intent).map(environmentAccess.project),
     schedulePreparedRefill,
-    setHumanPresence: preparedPool.setHumanPresence,
+    setHumanPresence: (present: boolean) => trackOperation(preparedPool.setHumanPresence(present)),
     inventoryVersion: store.inventoryVersion,
     machineShapeVersion: providerLifecycle.machineShapeVersion,
     machineShapeNotifications: providerLifecycle.machineShapeNotifications,
