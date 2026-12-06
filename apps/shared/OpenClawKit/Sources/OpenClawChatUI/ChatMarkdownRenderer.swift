@@ -69,6 +69,35 @@ struct ChatMarkdownRenderer: View {
             case .prose: self.proseFont
             }
         }
+
+        /// Point size of the prose at the default text size.
+        var proseSize: CGFloat {
+            if self.usesTranscriptSize { return OpenClawChatTypography.transcriptBodySize }
+            return self == .thinking ? 16 : OpenClawChatTypography.bodySize
+        }
+
+        /// Faces for code and strong emphasis inside this text, or inside one of its headings.
+        /// Only iOS sets them; elsewhere the system resolves both from the prose font.
+        func inlineFonts(headingLevel: Int? = nil) -> ChatMarkdownInlineFonts? {
+            #if os(iOS)
+            if let headingLevel, self.headingStyle == .hierarchy {
+                let spec = OpenClawChatTypography.headingSpec(level: headingLevel, transcript: self.usesTranscriptSize)
+                let base = self.headingFont(level: headingLevel)
+                // A heading is already at its weight; strong text inside it stays level.
+                let code = OpenClawChatTypography.inlineCode(
+                    inTextOfSize: spec.size, weight: .semibold, relativeTo: spec.relativeTo)
+                return ChatMarkdownInlineFonts(strong: base, code: code, strongCode: code)
+            }
+            let style: Font.TextStyle = self == .thinking && !self.usesTranscriptSize ? .callout : .body
+            return ChatMarkdownInlineFonts(
+                strong: self.proseFont.weight(.semibold),
+                code: OpenClawChatTypography.inlineCode(inTextOfSize: self.proseSize, relativeTo: style),
+                strongCode: OpenClawChatTypography.inlineCode(
+                    inTextOfSize: self.proseSize, weight: .semibold, relativeTo: style))
+            #else
+            return nil
+            #endif
+        }
     }
 
     struct InlineMathTypography: Equatable {
@@ -97,6 +126,8 @@ struct ChatMarkdownRenderer: View {
     @ScaledMetric private var inlineMathFontSize: CGFloat
     /// Together with the stack spacing, leave one body em beside a quote.
     @ScaledMetric(relativeTo: .body) private var quoteGap: CGFloat = 7
+    /// Rhythm values are points at the default text size; this carries them along Dynamic Type.
+    @ScaledMetric(relativeTo: .body) private var rhythmUnit: CGFloat = 1
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var parentOpenURL
     #if os(iOS)
@@ -182,7 +213,7 @@ struct ChatMarkdownRenderer: View {
     var body: some View {
         let snapshot = self.snapshot
         let fileLabels = self.fileLabels(for: snapshot)
-        return VStack(alignment: .leading, spacing: 10 * self.typography.bodyScale) {
+        return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(snapshot.blocks.enumerated()), id: \.offset) { entry in
                 self.blockView(
                     entry.element,
@@ -199,14 +230,19 @@ struct ChatMarkdownRenderer: View {
                             }
                         }
                     #endif
+                    // Outside the reading marker, which tracks the block's own frame.
+                        .padding(.top, self.gap(
+                        above: entry.element,
+                        below: entry.offset > 0 ? snapshot.blocks[entry.offset - 1] : nil))
             }
 
             if !snapshot.images.isEmpty {
                 InlineImageList(images: snapshot.images)
+                    .padding(.top, snapshot.blocks.isEmpty ? 0 : self.uniformGap)
                     #if os(iOS)
-                        .frame(
-                            maxWidth: self.typography == .document ? nil : self.column.bubbleAndMediaMaxWidth,
-                            alignment: self.context == .user ? .trailing : .leading)
+                    .frame(
+                        maxWidth: self.typography == .document ? nil : self.column.bubbleAndMediaMaxWidth,
+                        alignment: self.context == .user ? .trailing : .leading)
                     #endif
             }
         }
@@ -279,16 +315,16 @@ struct ChatMarkdownRenderer: View {
                 .foregroundStyle(self.textColor)
                 .tint(self.linkColor)
                 .textSelection(.enabled)
-                .lineSpacing((self.variant == .compact ? 2 : 4) * self.typography.bodyScale)
+                .lineSpacing(self.proseLineSpacing)
                 .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
         case let .heading(level, prose):
             let font = self.typography.headingFont(level: level)
-            self.proseText(prose, index: index, fileLabels: fileLabels, font: font)
+            self.proseText(prose, index: index, fileLabels: fileLabels, font: font, headingLevel: level)
                 .font(font)
                 .foregroundStyle(self.textColor)
                 .tint(self.linkColor)
                 .textSelection(.enabled)
-                .lineSpacing((self.variant == .compact ? 2 : 4) * self.typography.bodyScale)
+                .lineSpacing(self.headingLineSpacing)
                 .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
                 .accessibilityAddTraits(.isHeader)
         case let .code(code):
@@ -361,9 +397,16 @@ struct ChatMarkdownRenderer: View {
 
     @ViewBuilder
     private func proseText(
-        _ prose: ChatMarkdownProse, index: Int, fileLabels: [String: String]?, font: Font) -> some View
+        _ prose: ChatMarkdownProse,
+        index: Int,
+        fileLabels: [String: String]?,
+        font: Font,
+        headingLevel: Int? = nil) -> some View
     {
+        let inlineFonts = self.typography.inlineFonts(headingLevel: headingLevel)
         if let reveal = self.reveal, reveal.blockIndex == index {
+            // Restyled once per update, outside the animation clock.
+            let prose = prose.restyledForReveal(inlineFonts)
             #if os(iOS)
             if #available(iOS 18.0, *), prose.supportsDrawnReveal {
                 // The attributed text changes with a displayed append, not with the animation clock.
@@ -386,7 +429,8 @@ struct ChatMarkdownRenderer: View {
                 environment: self.environment,
                 textColor: self.textColor,
                 colorScheme: self.colorScheme,
-                fileLabels: fileLabels)
+                fileLabels: fileLabels,
+                inlineFonts: inlineFonts)
         }
     }
 
@@ -411,6 +455,76 @@ struct ChatMarkdownRenderer: View {
         #endif
         return self.context == .user ? self.textColor : OpenClawChatTheme.accent
     }
+
+    // MARK: Rhythm
+
+    /// The spacing every block had before blocks were told apart; compact text keeps it.
+    private var uniformGap: CGFloat {
+        10 * self.typography.bodyScale
+    }
+
+    #if os(iOS)
+    /// Rhythm values scaled to this text's size and the Dynamic Type setting.
+    private var rhythmScale: CGFloat {
+        self.rhythmUnit * self.typography.proseSize / OpenClawChatTypography.transcriptBodySize
+    }
+    #endif
+
+    /// Space above a block.
+    private func gap(above block: ChatMarkdownRenderedBlock, below previous: ChatMarkdownRenderedBlock?) -> CGFloat {
+        guard let previous else { return 0 }
+        #if os(iOS)
+        guard self.variant == .standard else { return self.uniformGap }
+        return Self.readingGap(above: block, below: previous) * self.rhythmScale
+        #else
+        return self.uniformGap
+        #endif
+    }
+
+    #if os(iOS)
+    /// Points between two blocks of a message at the default text size. A heading belongs to what
+    /// follows it, so it takes more space above than below.
+    static func readingGap(
+        above block: ChatMarkdownRenderedBlock,
+        below previous: ChatMarkdownRenderedBlock) -> CGFloat
+    {
+        let rhythm = OpenClawChatTypography.Reading.self
+        return switch (previous, block) {
+        case let (.heading(level, _), _): level <= 2 ? rhythm.belowMajorHeading : rhythm.belowMinorHeading
+        case let (_, .heading(level, _)): level <= 2 ? rhythm.aboveMajorHeading : rhythm.aboveMinorHeading
+        case (.thematicBreak, _), (_, .thematicBreak): rhythm.ruleGap
+        default: rhythm.paragraphGap
+        }
+    }
+    #endif
+
+    private var proseLineSpacing: CGFloat {
+        #if os(iOS)
+        if self.variant == .standard {
+            let reading = OpenClawChatTypography.Reading.self
+            let spacing = (reading.lineHeight - reading.proseNaturalLineHeight)
+                * OpenClawChatTypography.transcriptBodySize
+            return spacing * self.rhythmScale
+        }
+        #endif
+        return (self.variant == .compact ? 2 : 4) * self.typography.bodyScale
+    }
+
+    /// The display face already sets a heading's lines 1.32 apart; the prose spacing on top left
+    /// a two-line heading looser than the text under it.
+    private var headingLineSpacing: CGFloat {
+        #if os(iOS)
+        if self.variant == .standard { return 0 }
+        #endif
+        return (self.variant == .compact ? 2 : 4) * self.typography.bodyScale
+    }
+}
+
+/// Faces for the inline runs a prose font cannot express by itself.
+struct ChatMarkdownInlineFonts {
+    let strong: Font
+    let code: Font
+    let strongCode: Font
 }
 
 struct ChatMarkdownProseReveal {
@@ -720,20 +834,26 @@ struct ChatMarkdownProse {
         environment: EnvironmentValues,
         textColor: Color,
         colorScheme: ColorScheme,
-        fileLabels: [String: String]?) -> SwiftUI.Text
+        fileLabels: [String: String]?,
+        inlineFonts: ChatMarkdownInlineFonts? = nil) -> SwiftUI.Text
     {
         guard let inlineContent else {
             return ChatMarkdownInlineChips.text(
                 self.attributed,
                 fileLabels: fileLabels,
                 font: font,
-                environment: environment)
+                environment: environment,
+                inlineFonts: inlineFonts)
         }
         return inlineContent.reduce(SwiftUI.Text("")) { text, content in
             switch content {
             case let .text(attributed):
                 return text + ChatMarkdownInlineChips.text(
-                    attributed, fileLabels: fileLabels, font: font, environment: environment)
+                    attributed,
+                    fileLabels: fileLabels,
+                    font: font,
+                    environment: environment,
+                    inlineFonts: inlineFonts)
             case let .math(span):
                 guard let rendered = ChatInlineMathImageCache.image(
                     latex: span.latex,
@@ -749,6 +869,36 @@ struct ChatMarkdownProse {
                 return text + SwiftUI.Text(image).baselineOffset(rendered.baselineOffset)
             }
         }
+    }
+
+    /// The streaming tail in the same inline faces as the finished text, so nothing changes face when
+    /// the reply completes.
+    func restyledForReveal(_ fonts: ChatMarkdownInlineFonts?) -> Self {
+        guard let fonts, !self.tail.isEmpty || !self.prefix.characters.isEmpty else { return self }
+        return Self(
+            attributed: self.attributed,
+            plainText: self.plainText,
+            prefix: ChatMarkdownInlineChips.restyled(self.prefix, fonts: fonts),
+            tail: self.tail.map {
+                TailPiece(
+                    attributed: ChatMarkdownInlineChips.restyled($0.attributed, fonts: fonts),
+                    wordRange: $0.wordRange)
+            },
+            inlineContent: self.inlineContent)
+    }
+
+    private init(
+        attributed: AttributedString,
+        plainText: String,
+        prefix: AttributedString,
+        tail: [TailPiece],
+        inlineContent: [InlineContent]?)
+    {
+        self.attributed = attributed
+        self.plainText = plainText
+        self.prefix = prefix
+        self.tail = tail
+        self.inlineContent = inlineContent
     }
 
     var supportsDrawnReveal: Bool {
