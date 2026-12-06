@@ -22,7 +22,6 @@ import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatMessageCost
 import ai.openclaw.app.chat.ChatOutboxAttachment
 import ai.openclaw.app.chat.ChatOutboxItem
-import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatPermissionMode
 import ai.openclaw.app.chat.ChatPlanStepStatus
@@ -1031,7 +1030,7 @@ internal fun ChatScreen(
       pendingRunCount == 0 &&
         !sessionBranchSwitching &&
         outboxPresentationRestored &&
-        currentSessionOutboxItems.none { it.status != ChatOutboxStatus.Failed },
+        currentSessionOutboxItems.none { it.status.isPending },
     onRewindMessage = { entryId -> viewModel.rewindChatAtEntry(entryId, composerOwner) },
     onForkMessage = { entryId -> viewModel.forkChatAtEntry(entryId, composerOwner, selectionGeneration) },
     speechState = messageSpeechState,
