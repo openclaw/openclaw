@@ -1,6 +1,7 @@
 import { expressionBuilder, sql } from "kysely";
 import { transcriptEventJsonSql } from "../config/sessions/transcript-payload.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
+import { engineUnboundedRowLimit } from "./database-engine/row-limit.js";
 import { engineGreatest } from "./database-engine/scalar.js";
 import {
   executeSqliteQueryTakeFirstSync,
@@ -168,7 +169,7 @@ function readP95(
   // OFFSET 0 keeps SQLite from flattening this ordered stream and evaluating the duration
   // (including its previous-user lookup) again after testing the latency bound.
   let valid = kysely
-    .selectFrom(query.limit(-1).offset(0).as("turn"))
+    .selectFrom(query.limit(engineUnboundedRowLimit(db)).offset(0).as("turn"))
     .select("turn.ms")
     .where("turn.ms", "<=", MAX_LATENCY_MS)
     .where("turn.ms", ">=", -Number.MAX_VALUE);
