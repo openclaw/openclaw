@@ -8,6 +8,3 @@ export function checkpointText(sections: Partial<Record<Section, string>> = {}):
     (section) => `## ${section}\n${sections[section] ?? "(none)"}`,
   ).join("\n\n");
 }
-
-/** Matches the one checkpoint instruction in a request payload. */
-export const CHECKPOINT_INSTRUCTION_MARKER = "Write the context checkpoint for this session now.";

@@ -43,6 +43,9 @@ export const CHECKPOINT_SECTIONS = [
   "Unverified",
 ] as const;
 
+/** Opens the one checkpoint instruction, the last user item of every summary request. */
+export const CHECKPOINT_INSTRUCTION_MARKER = "Write the context checkpoint for this session now.";
+
 const RECENT_MESSAGES_HEADING = "## Recent messages (verbatim)";
 // Names the tools without assuming they are top-level: a deferred tool catalog serves them too.
 const RECOVERY_FOOTER =
@@ -201,7 +204,7 @@ function buildCheckpointInstruction(params: {
   budgetTokens: number;
 }): string {
   const parts = [
-    "Write the context checkpoint for this session now. It replaces the conversation above except the most recent messages, which stay verbatim after it; another model continues the work from it alone. Do not continue the conversation, answer questions in it, or call tools. Reply with the checkpoint only.",
+    `${CHECKPOINT_INSTRUCTION_MARKER} It replaces the conversation above except the most recent messages, which stay verbatim after it; another model continues the work from it alone. Do not continue the conversation, answer questions in it, or call tools. Reply with the checkpoint only.`,
     [
       `Budget: ${params.budgetTokens} tokens. Use exactly these headings, in this order, each on its own line. Write (none) under a heading with nothing to record; never drop a heading.`,
       ...CHECKPOINT_SECTIONS.map((section) => `## ${section}`),
@@ -543,10 +546,12 @@ export function readCheckpointReplyText(reply: CheckpointReply): string | undefi
 }
 
 /**
- * Produces one checkpoint compaction without writing. Warm first when available; a
- * structural failure regenerates once with the problem stated; an empty, refused or
- * truncated reply, or a second incomplete one, moves to the cold variant once. A complete
- * second reply that still fails validation commits with `qualityDegraded`.
+ * Produces one checkpoint compaction without writing. Every compaction gets two attempts:
+ * warm then cold, or cold twice when there is no warm request (an overflow cannot repeat
+ * the request that overflowed). A structural failure regenerates once with the problem
+ * stated; an empty, refused or truncated reply, or a second incomplete one, moves to the
+ * next attempt. A complete second reply that still fails validation commits with
+ * `qualityDegraded`.
  */
 export async function runCheckpointCompaction(params: {
   preparation: CompactionPreparation;
@@ -628,13 +633,16 @@ export async function runCheckpointCompaction(params: {
     };
   };
   const failures: string[] = [];
-  for (const [variant, request] of [
-    ["warm", params.warm],
-    ["cold", params.cold],
-  ] as const) {
-    if (!request) {
-      continue;
-    }
+  const attempts = params.warm
+    ? ([
+        ["warm", params.warm],
+        ["cold", params.cold],
+      ] as const)
+    : ([
+        ["cold", params.cold],
+        ["second cold", params.cold],
+      ] as const);
+  for (const [variant, request] of attempts) {
     let attempt = await ask(request, instruction, signal);
     if ("failure" in attempt) {
       failures.push(`${variant} summary: ${attempt.failure}`);

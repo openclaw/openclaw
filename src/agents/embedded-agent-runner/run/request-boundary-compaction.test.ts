@@ -17,10 +17,8 @@ import {
   agentSessionRunWarmCompaction,
   type AgentSessionEvent,
 } from "../../sessions/agent-session-types.js";
-import {
-  CHECKPOINT_INSTRUCTION_MARKER,
-  checkpointText,
-} from "../../sessions/compaction/checkpoint.test-support.js";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../../sessions/compaction/checkpoint.js";
+import { checkpointText } from "../../sessions/compaction/checkpoint.test-support.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
