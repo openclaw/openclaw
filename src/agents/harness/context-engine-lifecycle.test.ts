@@ -272,17 +272,47 @@ describe("harness context engine lifecycle", () => {
         }
         return { messages: input, estimatedTokens: 0 };
       }, cap);
+      const onAgentEvent = vi.fn();
       const bounded = await prepareHarnessContextEnginePrompt({
         ...promptDefaults,
         contextEngine: lease.engine,
         messages,
+        onAgentEvent,
         warn: vi.fn(),
       });
       expect(bounded.messages).toEqual(messages.slice(3));
       expect(Buffer.byteLength(JSON.stringify(bounded.messages))).toBeLessThanOrEqual(cap);
       expect(JSON.stringify(messages)).toBe(original);
+      expect(onAgentEvent).toHaveBeenCalledExactlyOnceWith({
+        stream: "compaction",
+        data: { phase: "context_bounded" },
+      });
     },
   );
+
+  it("keeps a fitting engine assembly of oversized saved history free of omission notices", async () => {
+    const messages = [
+      textMessage("user", "old history ".repeat(500), 1),
+      textMessage("assistant", "old answer", 2),
+      textMessage("user", "recent ask", 3),
+    ];
+    const projection = [textMessage("user", "Summary of earlier turns", 0), messages[2]!];
+    const lease = await configuredEngineLease(async () => ({
+      messages: projection,
+      estimatedTokens: 0,
+    }));
+    const onAgentEvent = vi.fn();
+    const prepared = await prepareHarnessContextEnginePrompt({
+      ...promptDefaults,
+      contextEngine: lease.engine,
+      messages,
+      onAgentEvent,
+      warn: vi.fn(),
+    });
+    expect(Buffer.byteLength(JSON.stringify(messages))).toBeGreaterThan(1024);
+    expect(prepared.messages).toEqual(projection);
+    expect(onAgentEvent).not.toHaveBeenCalled();
+  });
 
   it("bounds oversized assembly without changing stored messages", async () => {
     const messages = [

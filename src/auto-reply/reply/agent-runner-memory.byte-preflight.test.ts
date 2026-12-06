@@ -29,7 +29,7 @@ it.each([
   { runtime: "openclaw", ok: false, compacted: false },
   { runtime: "openclaw", ok: true, compacted: true },
 ])(
-  "continues built-in byte preflight with bounded context (ok=$ok, compacted=$compacted)",
+  "leaves the omission notice to assembly across latched byte preflights (ok=$ok, compacted=$compacted)",
   async ({ runtime, ok, compacted }) => {
     compact.mockReset().mockResolvedValue({ ok, compacted, reason: "fixture declines compaction" });
     account
@@ -52,7 +52,7 @@ it.each([
         },
       );
     const followupRun = createTestFollowupRun({ provider: "openai", model: "gpt-5.5" });
-    const notice = vi.fn();
+    const notice = vi.fn().mockRejectedValueOnce(new Error("fixture notice delivery failed"));
     const params: Parameters<typeof runSessionCompactionIfNeeded>[0] = {
       cfg: { agents: { defaults: { compaction: { maxActiveTranscriptBytes: "32kb" } } } },
       followupRun,
@@ -80,13 +80,17 @@ it.each([
         sessionId: "session",
       },
     });
-    expect(notice.mock.calls.map(([phase]) => phase)).toContain("context_bounded");
-    notice.mockClear().mockRejectedValueOnce(new Error("fixture notice delivery failed"));
+    // Stored bytes stay over the limit, yet only assembly knows whether history is omitted.
+    expect(notice.mock.calls.map(([phase]) => phase)).toEqual([
+      "start",
+      compacted ? "end" : "incomplete",
+    ]);
+    notice.mockClear();
     await runSessionCompactionIfNeeded({
       ...params,
       sessionEntry: { ...params.sessionEntry!, ...entry },
     });
     expect(compact).toHaveBeenCalledOnce();
-    expect(notice.mock.calls.map(([phase]) => phase)).toContain("context_bounded");
+    expect(notice).not.toHaveBeenCalled();
   },
 );
