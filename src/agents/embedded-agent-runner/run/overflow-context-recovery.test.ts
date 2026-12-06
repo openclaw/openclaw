@@ -7,6 +7,7 @@ import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registr
 import type { ToolResultMessage } from "../../../llm/types.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { MAX_OVERFLOW_COMPACTION_ATTEMPTS } from "../../agent-compaction-constants.js";
+import { clearBoundaryMaintenance, isBoundaryMaintenanceDeclined } from "../../context-pressure.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import {
   makeAgentAssistantMessage,
@@ -124,6 +125,51 @@ async function withRecovery(
     admission.close();
   }
 }
+
+it("runs engine-requested budget compaction separately from overflow and continues the transcript", async () => {
+  const runId = "run-engine-request";
+  await withRecovery(SessionManager.inMemory(), runId, async (input) => {
+    try {
+      const compact = vi
+        .fn<ContextEngine["compact"]>()
+        .mockResolvedValueOnce({
+          ok: true,
+          compacted: true,
+          result: { summary: "done", tokensBefore: 1_000, tokensAfter: 200 },
+        })
+        .mockResolvedValueOnce({ ok: true, compacted: false });
+      input.contextEngine.compact = compact;
+      const resume = vi.fn();
+      const recovery = {
+        ...input,
+        attempt: makeAttemptResult({
+          preflightRecovery: {
+            route: "compact_only",
+            pressure: "maintenance",
+            source: "mid-turn",
+            engineCompactionRequested: true,
+          },
+        }),
+        prepareCurrentTranscriptRetry: resume,
+      };
+      await expect(recoverEmbeddedRunOverflow(recovery)).resolves.toEqual({ action: "retry" });
+      expect(compact).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          force: true,
+          reason: "budget",
+          runtimeContext: expect.objectContaining({ trigger: "budget" }),
+        }),
+      );
+      expect(isBoundaryMaintenanceDeclined(runId)).toBe(false);
+      await expect(recoverEmbeddedRunOverflow(recovery)).resolves.toEqual({ action: "retry" });
+      expect(isBoundaryMaintenanceDeclined(runId)).toBe(true);
+      expect(resume).toHaveBeenCalledTimes(2);
+      expect(input.state.overflowCompactionAttempts).toBe(0);
+    } finally {
+      clearBoundaryMaintenance(runId);
+    }
+  });
+});
 
 it.each(["frozen", "cache-ttl"] as const)(
   "restores %s tool bytes after attempt teardown before recovery",

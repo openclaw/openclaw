@@ -120,6 +120,16 @@ function isBoundaryMaintenance(input: EmbeddedRunOverflowRecoveryInput): boolean
 export async function recoverEmbeddedRunOverflow(
   input: EmbeddedRunOverflowRecoveryInput,
 ): Promise<EmbeddedRunOverflowRecoveryOutcome> {
+  if (input.attempt.preflightRecovery?.engineCompactionRequested) {
+    if (input.aborted || input.signalOwnedInterruption) {
+      return { action: "none" };
+    }
+    await compactForEngineRequest(input);
+    input.assertRecoveryActive();
+    input.markOwnedTranscriptRetry();
+    input.prepareCurrentTranscriptRetry();
+    return { action: "retry" };
+  }
   if ((await recoverRejectedEarlierHistory(input)).action === "retry") {
     return { action: "retry" };
   }
@@ -188,6 +198,27 @@ async function recoverRejectedEarlierHistory(
   });
   const { result, previousSessionId } = compaction;
   input.assertRecoveryActive();
+  await maintainAfterRecoveryCompaction(input, compaction);
+  await input.runOwnsCompactionAfterHook("rejected history recovery", result, previousSessionId);
+  input.assertRecoveryActive();
+  if (!result.ok || !result.compacted) {
+    log.warn(
+      `[rejected-history-recovery] compaction did not run for ${provider}/${model}: ${formatErrorMessage(result.reason ?? "nothing to compact")}`,
+    );
+    return { action: "none" };
+  }
+  input.onCompactionHookMessages({ phase: "after", messages: [REJECTED_HISTORY_NOTICE] });
+  input.markOwnedTranscriptRetry();
+  await input.prepareCompactedTranscriptRetry(input.assertRecoveryActive);
+  input.assertRecoveryActive();
+  return { action: "retry" };
+}
+
+async function maintainAfterRecoveryCompaction(
+  input: EmbeddedRunCompactionRecoveryInput,
+  compaction: Awaited<ReturnType<typeof compactEmbeddedRunForRecovery>>,
+): Promise<void> {
+  const { result } = compaction;
   if (result.ok && result.compacted && input.contextEngine.maintain) {
     const adoptedSession = input.getActiveSession();
     await runContextEngineMaintenance({
@@ -207,19 +238,38 @@ async function recoverRejectedEarlierHistory(
     });
     input.assertRecoveryActive();
   }
-  await input.runOwnsCompactionAfterHook("rejected history recovery", result, previousSessionId);
-  input.assertRecoveryActive();
-  if (!result.ok || !result.compacted) {
-    log.warn(
-      `[rejected-history-recovery] compaction did not run for ${provider}/${model}: ${formatErrorMessage(result.reason ?? "nothing to compact")}`,
-    );
-    return { action: "none" };
+}
+
+/** Engine maintenance has its own lifecycle, independent of overflow shrink attempts. */
+async function compactForEngineRequest(input: EmbeddedRunCompactionRecoveryInput): Promise<void> {
+  const { provider, model } = input.modelSelection;
+  if (!input.genericCompactionRecoveryAllowed || input.contextTokenBudget === undefined) {
+    declineBoundaryMaintenance(input.runParams.runId);
+    log.warn(`[context-engine] requested compaction is not available for ${provider}/${model}`);
+    return;
   }
-  input.onCompactionHookMessages({ phase: "after", messages: [REJECTED_HISTORY_NOTICE] });
-  input.markOwnedTranscriptRetry();
-  await input.prepareCompactedTranscriptRetry(input.assertRecoveryActive);
   input.assertRecoveryActive();
-  return { action: "retry" };
+  const compaction = await compactEmbeddedRunForRecovery(input, {
+    tokenBudget: input.contextTokenBudget,
+    diagId: createRunRecoveryDiagId(),
+    trigger: "budget",
+    attempt: 1,
+    maxAttempts: 1,
+  });
+  input.assertRecoveryActive();
+  await maintainAfterRecoveryCompaction(input, compaction);
+  const { result, previousSessionId } = compaction;
+  await input.runOwnsCompactionAfterHook("context budget recovery", result, previousSessionId);
+  input.assertRecoveryActive();
+  if (result.ok && result.compacted) {
+    input.runParams.onAutoCompactionSucceeded?.(input.state.autoCompactionCount);
+    return;
+  }
+  declineBoundaryMaintenance(input.runParams.runId);
+  log.warn(
+    `[context-engine] requested compaction compacted nothing for ${provider}/${model}; ` +
+      `ignoring further requests this run: ${truncateUtf16Safe(formatErrorMessage(result.reason ?? "nothing to compact"), 200)}`,
+  );
 }
 
 async function recoverContextPressure(
@@ -527,25 +577,7 @@ async function recoverContextPressure(
             `while nested tool work was parked; not continuing mid-turn for ${input.modelSelection.provider}/${input.modelSelection.model}`,
         );
       }
-      if (input.contextEngine.maintain) {
-        const transcript = await input.prepareRecoverySession();
-        await runContextEngineMaintenance({
-          ...transcript,
-          contextEngine: input.contextEngine,
-          sessionId: adoptedSession.id,
-          sessionKey: runParams.sessionKey,
-          sessionTarget: adoptedSession.target,
-          sessionFile: adoptedSession.file,
-          reason: "compaction",
-          runtimeContext: compaction.runtimeContext,
-          runtimeSettings: compaction.runtimeSettings,
-          config: runParams.config,
-          agentId: input.sessionAgentId,
-          contextEngineAgentId: input.contextEngineAgentId,
-          abortSignal: runParams.abortSignal,
-        });
-        input.assertRecoveryActive();
-      }
+      await maintainAfterRecoveryCompaction(input, compaction);
     }
     await input.runOwnsCompactionAfterHook(recoveryReason, compactResult, previousSessionId);
     input.assertRecoveryActive();

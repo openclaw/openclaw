@@ -10,6 +10,7 @@ import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-co
 import type { AssistantMessage } from "../../../llm/types.js";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
+import { clearBoundaryMaintenance, declineBoundaryMaintenance } from "../../context-pressure.js";
 import { createCoreCodingTools } from "../../core-coding-tools.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
@@ -261,6 +262,89 @@ describe("installEmbeddedAttemptContextGuards", () => {
     guards.remove();
     expect(removeToolResultGuard).toHaveBeenCalledOnce();
     expect(removeLoopHook).toHaveBeenCalledOnce();
+  });
+
+  it("prices tool-loop assembly from the provider-measured request and honors it only after a settled batch", async () => {
+    // Budget pricing reads only the agent's tool list from the session.
+    const result = makeTextToolResult("t1", "read", "ok", false, 2);
+    const activeSession = {
+      agent: {
+        transformContext: undefined,
+        state: { tools: [], messages: [result], pendingToolCalls: new Set() },
+      },
+    } as unknown as AgentSession;
+    const input = createInput({
+      activeContextEngine: { info: { id: "test-engine", ownsCompaction: true } },
+      activeSession,
+      getSystemPrompt: () => "system",
+      compactionEnabled: true,
+    });
+    input.attempt = { ...input.attempt, runId: "guards-run", model: cacheModel } as never;
+    const guards = installEmbeddedAttemptContextGuards(input as never);
+    const loop = hoisted.installContextEngineLoopHook.mock.calls[0]?.[0];
+    const user = { role: "user" as const, content: "go", timestamp: 1 };
+    const reply = assistant("reply");
+    const measured = {
+      ...reply,
+      usage: {
+        ...reply.usage,
+        input: 900,
+        output: 100,
+        totalTokens: 1_000,
+        contextUsage: { state: "available" as const, promptTokens: 900, totalTokens: 1_000 },
+      },
+    };
+
+    expect(loop.getAssemblyBudget([user])).toMatchObject({
+      contextWindowTokens: 1_024,
+      reserveTokens: 64,
+      source: "transcript_estimate",
+      compactionDeclined: false,
+    });
+    const budget = loop.getAssemblyBudget([
+      user,
+      measured,
+      makeTextToolResult("t1", "read", "ok", false, 2),
+    ]);
+    expect(budget).toMatchObject({ source: "provider_context_usage", measuredTokens: 1_000 });
+    expect(budget.promptTokens).toBeGreaterThan(1_000);
+    declineBoundaryMaintenance("guards-run");
+    try {
+      expect(loop.getAssemblyBudget([user]).compactionDeclined).toBe(true);
+    } finally {
+      clearBoundaryMaintenance("guards-run");
+    }
+
+    // This is the folded provider view. Settlement still uses host execution history.
+    const context = { messages: [user] };
+    loop.onCompactionRequest(true);
+    await expect(
+      guards.checkMidTurnPrecheck({ context, boundarySafe: () => false }),
+    ).resolves.toBeLessThan(1_024);
+    expect(guards.takePendingMidTurnPrecheckRequest()).toBeNull();
+    await expect(
+      guards.checkMidTurnPrecheck({ context, boundarySafe: () => true }),
+    ).rejects.toThrow(MidTurnPrecheckSignal);
+    expect(guards.takePendingMidTurnPrecheckRequest()).toMatchObject({
+      pressure: "maintenance",
+      engineCompactionRequested: true,
+    });
+    declineBoundaryMaintenance("guards-run");
+    try {
+      await expect(
+        guards.checkMidTurnPrecheck({ context, boundarySafe: () => true }),
+      ).resolves.toBeLessThan(1_024);
+      expect(guards.takePendingMidTurnPrecheckRequest()).toBeNull();
+      await expect(
+        guards.checkMidTurnPrecheck({
+          context: { messages: [{ ...user, content: "word ".repeat(4_000) }] },
+          boundarySafe: () => true,
+        }),
+      ).rejects.toThrow(MidTurnPrecheckSignal);
+      expect(guards.takePendingMidTurnPrecheckRequest()).toMatchObject({ pressure: "overflow" });
+    } finally {
+      clearBoundaryMaintenance("guards-run");
+    }
   });
 
   it("spills bounded results where the attempt's read tool can open them", async () => {

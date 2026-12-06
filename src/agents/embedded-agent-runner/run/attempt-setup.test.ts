@@ -175,6 +175,7 @@ describe("prepareEmbeddedAttemptSetup", () => {
     } = {};
     const settingsManager = { getBlockImages: () => false };
     const guards = installEmbeddedAttemptContextGuards({
+      compactionEnabled: false,
       activeSession: { agent, settingsManager } as never,
       agentDir: workspaceDir,
       attempt: {
@@ -285,6 +286,7 @@ describe("prepareEmbeddedAttemptSetup", () => {
       const settingsManager = { getBlockImages: () => false };
       using warn = vi.spyOn(log, "warn").mockImplementation(() => {});
       const guards = installEmbeddedAttemptContextGuards({
+        compactionEnabled: false,
         activeSession: { agent, settingsManager } as never,
         agentDir: params.effectiveWorkspace,
         attempt: {

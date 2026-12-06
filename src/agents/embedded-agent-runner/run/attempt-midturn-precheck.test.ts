@@ -93,6 +93,7 @@ describe("provider request admission", () => {
       sessionId: session.sessionId,
     });
     const guards = installEmbeddedAttemptContextGuards({
+      compactionEnabled: false,
       activeContextEngine: undefined,
       activeSession: session,
       agentDir: "/fixture/agent",
@@ -311,6 +312,7 @@ describe("provider request admission", () => {
       });
       const projectionState = createToolResultPromptProjectionState();
       const guards = installEmbeddedAttemptContextGuards({
+        compactionEnabled: false,
         activeContextEngine,
         activeSession: session,
         agentDir: "/fixture/agent",
@@ -634,6 +636,7 @@ describe("warm summary admission at the request boundary", () => {
       sessionId: session.sessionId,
     });
     const guards = installEmbeddedAttemptContextGuards({
+      compactionEnabled: false,
       activeContextEngine: undefined,
       activeSession: session,
       agentDir: "/fixture/agent",
@@ -830,6 +833,7 @@ describe("a turn's first request after measured history", () => {
       });
       const projectionState = createToolResultPromptProjectionState();
       const guards = installEmbeddedAttemptContextGuards({
+        compactionEnabled: false,
         activeContextEngine: undefined,
         activeSession: session,
         agentDir: "/fixture/agent",

@@ -171,6 +171,7 @@ describe("context advancement through embedded attempt guards", () => {
         },
       });
       const guards = installEmbeddedAttemptContextGuards({
+        compactionEnabled: false,
         activeContextEngine: engine,
         activeSession: { agent },
         agentDir: process.cwd(),

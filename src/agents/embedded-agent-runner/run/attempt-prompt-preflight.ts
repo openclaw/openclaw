@@ -73,6 +73,7 @@ export async function handleEmbeddedAttemptMidTurnPrecheck(input: {
     route: request.route,
     pressure: request.pressure,
     source: "mid-turn" as const,
+    ...(request.engineCompactionRequested ? { engineCompactionRequested: true as const } : {}),
     ...buildPreflightRecoveryBudgetSnapshot(request),
   };
   const logMidTurnPrecheck = (route: string, extra?: string) => {
