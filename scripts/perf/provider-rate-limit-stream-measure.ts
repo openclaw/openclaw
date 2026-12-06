@@ -11,8 +11,9 @@ import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
 import { admitProviderRateLimitStream } from "../../src/llm/provider-rate-limit-stream.ts";
 import { createProviderRateLimitRequest } from "../../src/llm/provider-rate-limit.ts";
-import type { AssistantMessage, Model } from "../../src/llm/types.ts";
+import type { AssistantMessage, Model, SimpleStreamOptions } from "../../src/llm/types.ts";
 import { createAssistantMessageEventStream } from "../../src/llm/utils/event-stream.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -119,12 +120,6 @@ async function run(count: number) {
       headers: { "x-request-id": `synthetic-${index}` },
       onPayload: () => {},
     };
-    const options =
-      values.scenario === "unkeyed"
-        ? {}
-        : values.scenario === "inherited"
-          ? createProviderRateLimitRequest(model, keyed).options
-          : keyed;
     const failed = errorPercent === 25 && index % 4 === 0;
     const terminal: AssistantMessage = failed
       ? {
@@ -144,11 +139,16 @@ async function run(count: number) {
         : { type: "done", reason: "stop", message: terminal },
     );
     source.end();
-    const stream = await admitProviderRateLimitStream(model, options, (admitted) =>
+    const start = (admitted: SimpleStreamOptions) =>
       values.scenario === "delegated"
         ? admitProviderRateLimitStream(model, admitted, () => source)
-        : source,
-    );
+        : source;
+    // The inherited scenario measures the inner admission, not another outer wait.
+    const stream = await (values.scenario === "inherited"
+      ? createProviderRateLimitRequest(model, keyed).runWithSendLimit((admitted) =>
+          admitProviderRateLimitStream(model, admitted, start),
+        )
+      : admitProviderRateLimitStream(model, values.scenario === "unkeyed" ? {} : keyed, start));
     for await (const event of stream) {
       events++;
       if (event.type === "error") {
@@ -172,12 +172,7 @@ await run(200);
 globalThis.gc?.();
 const session = new Session();
 if (values.mode === "allocation") {
-  session.connect();
-  await session.post("HeapProfiler.startSampling", {
-    samplingInterval: 8192,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(session, 8192);
 }
 const hostLoad = loadavg();
 const before = process.threadCpuUsage();

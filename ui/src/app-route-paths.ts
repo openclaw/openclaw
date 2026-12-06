@@ -52,6 +52,7 @@ const APP_ROUTE_DEFINITIONS = {
   custodian: { path: "/custodian" },
   "new-session": { path: "/new" },
   activity: { path: "/activity" },
+  access: { path: "/access" },
   meetings: { path: "/meetings" },
   apps: { path: "/apps" },
   portals: { path: "/portals" },
@@ -71,6 +72,7 @@ const APP_ROUTE_DEFINITIONS = {
   secrets: { path: "/settings/secrets" },
   advanced: { path: "/settings/advanced" },
   approvals: { path: "/settings/approvals" },
+  roles: { path: "/settings/roles" },
   automation: { path: "/settings/automation", aliases: ["/automation"] },
   mcp: { path: "/settings/mcp", aliases: ["/mcp"] },
   memory: { path: "/settings/memory" },
@@ -83,11 +85,12 @@ const APP_ROUTE_DEFINITIONS = {
   "ai-agents": { path: "/settings/ai-agents", aliases: ["/ai-agents"] },
   "model-setup": { path: "/settings/model-setup", aliases: ["/model-setup"] },
   "model-providers": { path: "/settings/model-providers", aliases: ["/model-providers"] },
-  // Memory import, sessions, and worktrees are workspace destinations; the
+  // Memory import, sessions, projects, and worktrees are workspace destinations; the
   // /settings/* aliases keep pre-restructure bookmarks and deep links working.
   "memory-import": { path: "/memory-import", aliases: ["/settings/memory-import"] },
   workboard: { path: "/workboard" },
   worktrees: { path: "/worktrees", aliases: ["/settings/worktrees"] },
+  projects: { path: "/projects" },
   sessions: { path: "/sessions", aliases: ["/settings/sessions"] },
   systems: { path: "/systems" },
   usage: { path: "/usage" },
@@ -257,6 +260,16 @@ export function isApplicationEntryPath(pathname: string, basePath: string): bool
     path === (base || "/") ||
     (path.startsWith(`${base}/`) && path.slice(base.length).toLowerCase() === "/index.html")
   );
+}
+
+export function routeSearch(values: Record<string, string | null | undefined>): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(values)) {
+    if (value) {
+      params.set(key, value);
+    }
+  }
+  return params.size ? `?${params}` : "";
 }
 
 export function pathForRoute(routeId: RouteId, basePath = ""): string {

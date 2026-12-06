@@ -71,7 +71,7 @@ async function expectVerified(archive: string, runtime = createTestRuntime()) {
 async function extractArchive(state: OpenClawTestState, archive: BackupCreateResult) {
   const root = state.path("extract");
   await fs.mkdir(root, { recursive: true });
-  await tar.x({ file: archive.archivePath, gzip: true, cwd: root });
+  await tar.x({ file: archive.archivePath, cwd: root });
   return (entry: string) => path.join(root, entry);
 }
 
@@ -1181,7 +1181,7 @@ describe("createBackupArchive", () => {
   );
 
   it(
-    "fails when declared plugin SQLite appears after snapshot discovery: late.sqlite",
+    "refuses malformed declared plugin SQLite even when it appears after snapshot discovery",
     withState(async (state) => {
       const { outputDir, dbPath: latePath } = await pluginDatabaseFixture(state, "late.sqlite");
 
@@ -1218,7 +1218,7 @@ describe("createBackupArchive", () => {
 
       try {
         await expect(createStateArchive(outputDir)).rejects.toThrow(
-          /SQLite state appeared after snapshot discovery/,
+          /SQLite database cannot be compacted safely for backup/,
         );
         expect(createdLatePath).toBe(true);
         expect(stagedArchiveCleanupAttempts).toBeGreaterThanOrEqual(2);
@@ -1898,4 +1898,3 @@ describe("createBackupArchive", () => {
     }),
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

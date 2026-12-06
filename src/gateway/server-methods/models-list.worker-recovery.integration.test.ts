@@ -14,6 +14,7 @@ import { registerPreparedModelRuntimePublicationListener } from "../../agents/pr
 import type { OpenClawConfig } from "../../config/types.js";
 import { UnresolvedSecretInputError } from "../../config/types.secrets.js";
 import * as workerCpu from "../../infra/worker-cpu.js";
+import { waitForTestChatRun } from "../test-helpers.e2e.js";
 import type { ChatMetadataResult } from "./chat-metadata-contract.js";
 import { waitForCatalogPublication } from "./models-auth-catalog.test-support.js";
 import {
@@ -215,6 +216,8 @@ it("model reads recover a failed shared-worker publication and retain the failed
       const worker = workers.get(heldThread);
       expect(worker).toBeDefined();
       expect(heldThread).toBeGreaterThan(0);
+      // Hold the discovery retry deadline still without faking Gateway I/O or RPC timers.
+      vi.useFakeTimers({ toFake: ["Date"] });
       // Fail real preparation after worker exit, without synthesizing publication events.
       failedPreparations = 1;
       await worker!.terminate();
@@ -260,7 +263,7 @@ it("model reads recover a failed shared-worker publication and retain the failed
         "recovered-runtime-turn",
       );
       expect(turn.status).toBe("started");
-      expect(await rpc.wait(turn.runId)).toMatchObject({ status: "ok" });
+      expect(await waitForTestChatRun(client, turn.runId, signal)).toMatchObject({ status: "ok" });
       expectAssistantReply((await rpc.history(session.key)).messages, "RECOVERED_RUNTIME_REPLY");
       expect(inferenceRequests).toEqual([
         { authorization: `Bearer synthetic-${provider}`, model: "original" },
@@ -273,6 +276,7 @@ it("model reads recover a failed shared-worker publication and retain the failed
       expect(catalogModelIds(refreshed, provider)).toEqual(["original", "recovered"]);
       expect(refreshed.refreshFailed).not.toBe(true);
     } finally {
+      vi.useRealTimers();
       releasePublication?.();
       releaseResponses();
     }

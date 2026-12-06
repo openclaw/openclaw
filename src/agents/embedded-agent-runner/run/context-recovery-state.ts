@@ -1,13 +1,9 @@
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
-import {
-  restoreEmbeddedRunTimeoutAbandonment,
-  type EmbeddedRunTimeoutRecoveryMarker,
-} from "../runs.js";
 import type { EmbeddedAgentMeta } from "../types.js";
 import type { EmbeddedContextAccountingEvent } from "./internal-params.js";
 
-export function createEmbeddedRunContextRecoveryState() {
-  let timeoutRecoveryMarker: EmbeddedRunTimeoutRecoveryMarker | undefined;
+export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?: boolean) {
+  let settledToolEffects = initialSettledToolEffects;
   const state = {
     autoCompactionCount: 0,
     // SAFETY: No budget exists until the active physical attempt supplies prepared foreground facts.
@@ -16,10 +12,18 @@ export function createEmbeddedRunContextRecoveryState() {
     // SAFETY: The snapshot starts absent; typed accounting events supply its later values.
     currentContextSnapshot: undefined as { tokens: number | undefined } | undefined,
     lastContextBudgetStatus: undefined as EmbeddedAgentMeta["contextBudgetStatus"],
-    overflowCompactionAttempts: 0,
-    timeoutCompactionAttempts: 0,
-    toolResultTruncationAttempted: false,
+    /** One overflow compaction per stretch of failed model calls; a successful call re-arms it. */
+    overflowRecoveryAttempted: false,
+    /** One rejected-history compaction per run; a successful call does not re-arm it. */
+    rejectedHistoryCompactionAttempted: false,
     itemConflictRecoveryAttempted: false,
+    degenerateOutputRetryAttempted: false,
+    observeToolSettlement(settled: boolean | undefined) {
+      if (settled !== undefined) {
+        settledToolEffects = settledToolEffects !== false && settled;
+      }
+      return settledToolEffects === true;
+    },
     observeContextAccounting(event: EmbeddedContextAccountingEvent) {
       // Producer order, not terminal usage copies, determines the current context.
       const tokens = event.kind === "compaction" ? event.tokensAfter : event.contextTokens;
@@ -28,23 +32,11 @@ export function createEmbeddedRunContextRecoveryState() {
         state.autoCompactionCount += 1;
         state.lastCompactionTokensAfter = tokens;
       } else if (event.kind === "model" && event.successful) {
-        state.overflowCompactionAttempts = 0;
-        state.toolResultTruncationAttempted = false;
+        state.overflowRecoveryAttempted = false;
       }
     },
-    retainTimeoutRecoveryMarker(marker: EmbeddedRunTimeoutRecoveryMarker) {
-      timeoutRecoveryMarker = marker;
-    },
-    restoreTimeoutRecoveryAbandonment() {
-      const marker = timeoutRecoveryMarker;
-      timeoutRecoveryMarker = undefined;
-      return marker ? restoreEmbeddedRunTimeoutAbandonment(marker) : false;
-    },
     // Retained accounting callbacks must not share the loop's attempt/result closure.
-    beginAttempt(
-      signal: AbortSignal | undefined,
-      onBudget: ((budget: CompactionRequestBudget | undefined) => void) | undefined,
-    ) {
+    beginAttempt(signal: AbortSignal | undefined) {
       let acceptsRequestBudget = true;
       const accounting = {
         recordedCompactionCount: 0,
@@ -53,7 +45,6 @@ export function createEmbeddedRunContextRecoveryState() {
             return;
           }
           state.compactionRequestBudget = budget;
-          onBudget?.(budget);
         },
         onContextAccountingEvent: (event: EmbeddedContextAccountingEvent) => {
           if (event.kind === "compaction") {
@@ -66,7 +57,6 @@ export function createEmbeddedRunContextRecoveryState() {
         },
       };
       state.compactionRequestBudget = undefined;
-      onBudget?.(undefined);
       return accounting;
     },
   };

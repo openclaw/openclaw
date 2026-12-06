@@ -13,7 +13,6 @@ import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import {
   invalidateQuestionList,
-  publishQuestionClientResolution,
   registerQuestionClientOwner,
   requestQuestionGateway,
   unregisterQuestionClientOwner,
@@ -28,15 +27,8 @@ export type QuestionDraft = {
   freeText: string;
 };
 
-export type QuestionPrompt = Pick<
-  QuestionRecord,
-  "id" | "questions" | "createdAtMs" | "expiresAtMs" | "resolvedBy"
-> & {
-  agentId?: string;
-  sessionKey?: string;
-  runId?: string;
+export type QuestionPrompt = Omit<QuestionRecord, "status"> & {
   status: QuestionRecord["status"] | "unavailable";
-  answers?: QuestionAnswers;
   submittedAnswers?: QuestionAnswers;
   answeredElsewhere: boolean;
   localResolutionConfirmed: boolean;
@@ -48,7 +40,7 @@ export type QuestionPrompt = Pick<
   revision: number;
 };
 
-type QuestionPromptState = QuestionClientResolutionOwner & {
+export type QuestionPromptState = QuestionClientResolutionOwner & {
   ownerClient: QuestionClient | null;
   prompts: Map<string, QuestionPrompt>;
   readonly snapshot: QuestionPrompt[];
@@ -528,37 +520,8 @@ async function resolveQuestionPrompt(
   prompt.revision = ++state.revision;
   state.onChange();
   try {
-    const { prepareQuestionSecretStoreSubmission, parseQuestionSubmissionResult } =
-      await import("./question-prompt-submission.ts");
-    if (state.client !== client || state.clientGeneration !== clientGeneration) {
-      return;
-    }
-    const submission = prepareQuestionSecretStoreSubmission(
-      id,
-      prompt.questions,
-      resolution,
-      prompt.secretStoreAllowedHostsDraft,
-    );
-    prompt.submittedAnswers = submission.submittedAnswers;
-    const result = await requestQuestionGateway(
-      client,
-      "question.resolve",
-      submission.requestParams,
-      prompt.expiresAtMs,
-    );
-    const resolved = parseQuestionSubmissionResult(result);
-    if (!resolved || resolved.status !== (submission.submittedAnswers ? "answered" : "cancelled")) {
-      throw new Error("invalid question.resolve response");
-    }
-    if (state.client === client && state.clientGeneration === clientGeneration) {
-      const current = state.prompts.get(id);
-      if (current) {
-        current.localResolutionConfirmed = true;
-      }
-    }
-    // The committed RPC result owns every same-client projection even when
-    // fanout fails or its submitting pane unmounts before the response.
-    publishQuestionClientResolution(client, { ...resolved, id });
+    const { sendQuestionResolution } = await import("./question-prompt-submission.ts");
+    await sendQuestionResolution(state, client, clientGeneration, id, prompt, resolution);
   } catch (error) {
     if (state.client !== client || state.clientGeneration !== clientGeneration) {
       return;

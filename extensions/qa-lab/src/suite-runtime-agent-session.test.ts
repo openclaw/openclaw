@@ -17,17 +17,23 @@ import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/se
 import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nestedToolActivityFixture } from "../test/nested-tool-activity-fixture.js";
+import { createQaBusState } from "./bus-state.js";
+import { splitQaModelRef } from "./model-selection.js";
+import { createQaChannelTransport } from "./qa-channel-transport.js";
+import { readQaScenarioById } from "./scenario-catalog.js";
+import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
+import { writeQaSuiteArtifacts } from "./suite-artifacts.js";
+import * as sessionApi from "./suite-runtime-agent-session.js";
 import {
-  createSession,
-  readEffectiveTools,
   readRawQaSessionStore as readStore,
   readSubagentHandoffReply,
   readSessionTranscriptSummary as readSummary,
   readSessionToolActivity as readActivity,
-  readSkillStatus,
   seedQaSessionEntries,
   seedQaSessionTranscript as seedTranscript,
 } from "./suite-runtime-agent-session.js";
+import { runQaSuiteScenarioSteps } from "./suite-runtime-flow.js";
+import { recordQaSuiteTestResults } from "./suite-test-helpers.js";
 import { createTempDirHarness } from "./temp-dir.test-helper.js";
 import type { readQaNestedToolActivity } from "./tool-activity.js";
 
@@ -61,7 +67,6 @@ describe("qa suite runtime agent session helpers", () => {
   beforeEach(async () => {
     tempRoot = await makeTempDir("qa-session-");
     setRuntimeConfigSnapshot({});
-    gatewayCall.mockReset();
   });
 
   const qaPath = (...parts: string[]) => path.join(tempRoot, "state", "agents", "qa", ...parts);
@@ -94,6 +99,22 @@ describe("qa suite runtime agent session helpers", () => {
       read: (options?: Parameters<typeof readSummary>[2]) => readSummary(env, sessionKey, options),
     };
   }
+
+  it("credits Codex text output but not a synthetic terminal failure", async () => {
+    const { append, sessionKey } = await makeTranscript();
+    const message = {
+      ...textMessage("assistant", "Check the provider configuration.", 1),
+      __openclaw: { mirrorOrigin: "codex-app-server", mirrorIdentity: "turn-1:assistant" },
+    };
+    await append({ ...message, stopReason: "error" });
+    await expect(sessionApi.hasQaSessionModelOutput(env, sessionKey)).resolves.toBe(false);
+    await append({
+      ...message,
+      stopReason: "stop",
+      content: [{ type: "text", text: "Already finished." }],
+    });
+    await expect(sessionApi.hasQaSessionModelOutput(env, sessionKey)).resolves.toBe(true);
+  });
 
   it("credits the active handoff turn across metadata, but not a side append", async () => {
     const { sessionKey, append } = await makeTranscript();
@@ -225,36 +246,6 @@ describe("qa suite runtime agent session helpers", () => {
       timestamp,
     };
   }
-
-  it.each(["sessions.create", "skills.status"] as const)(
-    "reads %s with its default arguments and normalized result",
-    async (method) => {
-      const session = method === "sessions.create";
-      gatewayCall.mockResolvedValueOnce(
-        session ? { key: "  session-1  " } : { skills: [{ name: "alpha", eligible: true }] },
-      );
-      await expect(
-        session ? createSession(env, "Test Session") : readSkillStatus(env),
-      ).resolves.toEqual(session ? "session-1" : [{ name: "alpha", eligible: true }]);
-      expect(gatewayCall).toHaveBeenNthCalledWith(
-        1,
-        method,
-        session ? { label: "Test Session" } : { agentId: "qa" },
-        expect.objectContaining({ timeoutMs: session ? 60_000 : 45_000 }),
-      );
-    },
-  );
-
-  it("reads effective tool ids once and drops blanks", async () => {
-    gatewayCall.mockResolvedValueOnce({
-      groups: [
-        { tools: [{ id: "alpha" }, { id: " beta " }] },
-        { tools: [{ id: "alpha" }, { id: "" }, {}] },
-      ],
-    });
-
-    await expect(readEffectiveTools(env, "session-1")).resolves.toEqual(new Set(["alpha", "beta"]));
-  });
 
   it("seeds QA session metadata and transcript messages in SQLite", async () => {
     const sessionId = "seeded-session";
@@ -578,6 +569,237 @@ describe("qa suite runtime agent session helpers", () => {
     await expect(readPending("CHECKPOINT-2")).resolves.toMatchObject({
       hasPendingCodeModeWait: true,
     });
+  });
+
+  it("keeps the native restart checkpoint pending while its wait returns the running cell", async () => {
+    const running = "Script running with cell ID 1\nWall time 1.0 seconds\nOutput:\n";
+    const wait = (id: string, cell: string) =>
+      call(id, "wait", { arguments: JSON.stringify({ cell_id: cell }) });
+    const transcript = await makeTranscript([
+      call("exec", "exec", { input: 'await tools.qa_restart_wait({}); text("CHECKPOINT-1");' }),
+      textResult("exec", "exec", running, 10),
+      {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: "Waiting" }],
+        stopReason: "stop",
+      },
+      wait("other", "2"),
+    ]);
+    const pending = async () =>
+      (await transcript.read({ pendingCodeModeExecNeedle: "CHECKPOINT-1" })).hasPendingCodeModeWait;
+    expect(await pending()).toBe(false);
+    await transcript.appendMany([wait("poll", "1"), textResult("poll", "wait", running, 20)]);
+    expect(await pending()).toBe(true);
+    await transcript.appendMany([
+      wait("finish", "1"),
+      textResult("finish", "wait", "Script completed", 30),
+    ]);
+    expect(await pending()).toBe(false);
+  });
+
+  it("observes a resumed native wait absent from the mirror, not a reused cell or a finished turn", async () => {
+    const thread = "59219db5-0440-4d8c-a066-1a4b64d79de2";
+    const transcript = await makeTranscript([
+      {
+        ...call("inner", "qa_restart_wait", {}),
+        idempotencyKey: `codex-app-server:${thread}:first:inner`,
+        __openclaw: { mirrorOrigin: "codex-app-server" },
+      },
+      {
+        ...textMessage("user", "resume", 20),
+        __openclaw: { mirrorOrigin: "codex-app-server", mirrorIdentity: "second:prompt" },
+      },
+    ]);
+    const cursor = (await transcript.read()).eventCursor;
+    const pending = async () =>
+      (
+        await transcript.read({
+          codexCheckpoint: { resumeCursor: cursor },
+          pendingCodeModeExecNeedle: "CHECKPOINT-2",
+        })
+      ).hasPendingCodeModeWait;
+    const dir = qaPath("agent/codex-home/sessions/2026/12/05");
+    await fs.mkdir(dir, { recursive: true });
+    const file = path.join(dir, `rollout-test-${thread}.jsonl`);
+    const append = (type: string, payload: unknown) =>
+      fs.appendFile(file, JSON.stringify({ type, payload }) + "\n");
+    const item = (payload: unknown) => append("response_item", payload);
+    const running = [
+      {
+        type: "input_text",
+        text: "Script running with cell ID 1\nWall time 1.0 seconds\nOutput:\n",
+      },
+    ];
+    const execCell = async () => {
+      await item({
+        type: "custom_tool_call",
+        name: "exec",
+        input: "text('CHECKPOINT-2')",
+        call_id: "exec",
+      });
+      await item({ type: "custom_tool_call_output", call_id: "exec", output: running });
+    };
+    const poll = async () => {
+      await item({
+        type: "function_call",
+        name: "wait",
+        arguments: '{"cell_id":"1"}',
+        call_id: "poll",
+      });
+      await item({ type: "function_call_output", call_id: "poll", output: running });
+    };
+    await append("event_msg", { type: "task_started", turn_id: "first" });
+    await execCell();
+    await poll();
+    await append("event_msg", { type: "turn_started", turn_id: "second" });
+    await append("turn_context", { cwd: dir });
+    await execCell();
+    expect(await pending()).toBe(false);
+    await poll();
+    expect(await pending()).toBe(true);
+    await append("event_msg", { type: "turn_complete", turn_id: "second" });
+    expect(await pending()).toBe(false);
+  });
+
+  it.each([
+    ["completed", "matched"],
+    ["nested only", "not-recorded"],
+    ["terminated", "not-recorded"],
+    ["partial", "unknown"],
+    ["failed", "unconfirmed"],
+  ])("reports the missed second checkpoint from a %s turn", async (mode, expected) => {
+    const scenario = readQaScenarioById("gateway-restart-multi-live");
+    const header = (status: string) => `${status}\nWall time 1.0 seconds\nOutput:\n`;
+    const execCell = (id: string, source: string) => [
+      call(id, "exec", { input: source }),
+      textResult(id, "exec", header(`Script running with cell ID ${id}`), 10),
+    ];
+    const poll = (id: string, cell: string, terminate = false) =>
+      call(id, "wait", { arguments: JSON.stringify({ cell_id: cell, terminate }) });
+    const transcript = await makeTranscript([
+      textMessage("user", "LIVE-MULTI-RESTART-OK", 1),
+      ...execCell(
+        "first",
+        "await tools.qa_restart_wait({}); return ['CHECKPOINT-1', 'CHECKPOINT-2'][0]",
+      ),
+      poll("first-poll", "first"),
+      textResult("first-poll", "wait", header("Script running with cell ID first"), 11),
+    ]);
+    const restart = vi.fn(async () => {
+      await transcript.appendMany([
+        textMessage("user", String(scenario.execution.config?.resumeNeedle), 20),
+        nestedTool("nested", "qa_restart_wait", "second", 21),
+        ...execCell("unrelated", "return 'unrelated'"),
+        poll("other-poll", "unrelated"),
+        textResult("other-poll", "wait", header("Script completed"), 22),
+      ]);
+      if (mode !== "nested only") {
+        await transcript.appendMany(
+          execCell("second", "await tools.qa_restart_wait({}); return 'CHECKPOINT-2'"),
+        );
+      }
+    });
+    const finishBetweenReads = async () => {
+      if (mode === "partial") {
+        return;
+      }
+      if (mode !== "nested only") {
+        await transcript.appendMany([
+          poll("poll", "second", mode === "terminated"),
+          textResult("poll", "wait", header(`Script ${mode}`), 24),
+        ]);
+      }
+      await transcript.append({
+        ...textMessage("assistant", "private final text", 25),
+        __openclaw: { runTerminal: true },
+        stopReason: "stop",
+      });
+    };
+    const state = createQaBusState();
+    const channel = createQaChannelTransport(state);
+    const transport = {
+      ...channel,
+      waitForCondition: async <T>(check: () => Promise<T | undefined>) => {
+        const first = await check();
+        if (first !== undefined) {
+          return first;
+        }
+        await finishBetweenReads();
+        if (mode === "partial") {
+          return vi.fn<() => Promise<never>>().mockRejectedValue("private non-error rejection")();
+        }
+        return channel.waitForCondition(
+          async () => {
+            if (mode === "nested only") {
+              state.addOutboundMessage({
+                accountId: channel.accountId,
+                to: "dm:synthetic",
+                text: "status: failed private outbound error",
+              });
+            }
+            return check();
+          },
+          1,
+          0,
+        );
+      },
+    };
+    const primaryModel = "openai/gpt-5.4";
+    const result = await runLoadedScenarioFlow(scenario.id, {
+      state,
+      api: {
+        ...sessionApi,
+        startAgentRun: async () => ({ runId: "seeded-run" }),
+        fs,
+        path,
+        transport,
+        waitForCondition: transport.waitForCondition,
+        env: {
+          cfg: {},
+          gateway: {
+            tempRoot,
+            workspaceDir: tempRoot,
+            runtimeEnv: { OPENAI_API_KEY: "synthetic" },
+          },
+          transport,
+          runtimeId: "codex",
+          providerMode: "live-frontier",
+          primaryModel,
+        },
+        splitModelRef: splitQaModelRef,
+        buildAgentSessionKey: () => transcript.sessionKey,
+        markGatewayLogCursor: () => 0,
+        restartGatewayWithConfigPatch: restart,
+        runScenario: runQaSuiteScenarioSteps,
+      },
+    });
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe("fail");
+    const recorded = recordQaSuiteTestResults(undefined, [scenario], [result]);
+    const artifacts = await writeQaSuiteArtifacts({
+      ...recorded,
+      recordedEvidence: recorded.evidence,
+      outputDir: tempRoot,
+      transport: channel,
+      providerMode: "mock-openai",
+      primaryModel,
+      alternateModel: primaryModel,
+      fastMode: false,
+      concurrency: 1,
+      startedAt: new Date(0),
+      finishedAt: new Date(1),
+    });
+    const trace = `Pending restart checkpoint not observed; checkpoint=2 nativeWait=${expected}`;
+    expect(result.details).toBe(trace);
+    expect(result.restartTrace).toMatchObject({
+      checkpoint: `checkpoint=2 nativeWait=${expected}`,
+      turn: "session-model-output",
+    });
+    for (const file of [artifacts.reportPath, artifacts.summaryPath, artifacts.evidencePath]) {
+      const report = await fs.readFile(file, "utf8");
+      expect(report).toContain(trace);
+      expect(report).not.toMatch(/private (?:final text|outbound error|non-error rejection)/u);
+    }
   });
 
   it("separates native-blocks cell controls from unmatched waits and physical exec", async () => {

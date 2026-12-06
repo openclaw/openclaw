@@ -169,52 +169,6 @@ export const AgentsDeleteResultSchema = closedObject({
   purgeFailed: Type.Optional(Type.Literal(true)),
 });
 
-/** Reads model-provider credential health for one configured agent. */
-export const ModelsAuthStatusParamsSchema = closedObject({
-  refresh: Type.Optional(Type.Boolean()),
-  /** Await cold or stale provider usage using prepared credentials, without refreshing auth. */
-  refreshUsage: Type.Optional(Type.Boolean()),
-  agentId: Type.Optional(Type.String()),
-});
-
-/** Rebuilds Gateway auth state after a credential or selection mutation. */
-export const ModelsAuthRefreshParamsSchema = closedObject({
-  operation: Type.Union([Type.Literal("login"), Type.Literal("logout"), Type.Literal("update")]),
-  agentId: Type.Optional(Type.String()),
-});
-
-/** Saves a model-provider API key without changing model selection. */
-export const ModelsAuthSetApiKeyParamsSchema = Type.Object(
-  {
-    provider: Type.String({ pattern: "\\S" }),
-    apiKey: Type.String({ pattern: "\\S" }),
-    agentId: Type.Optional(Type.String()),
-  },
-  // Existing wire clients may send extra fields; the handler ignores them.
-  { additionalProperties: true },
-);
-
-export const ModelsAuthSetApiKeyResultSchema = closedObject({
-  provider: NonEmptyString,
-  profileId: NonEmptyString,
-  warning: Type.Optional(Type.String()),
-});
-
-/** Removes saved model-provider credentials from one configured agent. */
-export const ModelsAuthLogoutParamsSchema = closedObject({
-  provider: NonEmptyString,
-  profileIds: Type.Optional(Type.Array(NonEmptyString, { minItems: 1 })),
-  credentialType: Type.Optional(Type.Literal("api_key")),
-  agentId: Type.Optional(Type.String()),
-});
-
-/** Sets or clears the preferred auth-profile order for one provider and agent. */
-export const ModelsAuthOrderSetParamsSchema = closedObject({
-  provider: NonEmptyString,
-  profileIds: Type.Optional(Type.Array(NonEmptyString, { minItems: 1, uniqueItems: true })),
-  agentId: Type.Optional(Type.String()),
-});
-
 /** Runs a bounded live credential probe for one model provider. */
 export const ModelsProbeParamsSchema = closedObject({
   provider: NonEmptyString,
@@ -254,10 +208,16 @@ export const ModelsProbeResultSchema = closedObject({
 
 /** Reads installed skill status, optionally for a selected agent. */
 export const SkillsStatusParamsSchema = closedObject({
+  projection: Type.Optional(Type.Literal("names")),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
   /** Refresh file-backed discovery before reporting status after an explicit local change. */
   refresh: Type.Optional(Type.Boolean()),
+});
+
+/** The ordered names from the selected workspace status report. */
+export const SkillsStatusNamesResultSchema = closedObject({
+  skills: Type.Array(closedObject({ name: Type.String() })),
 });
 
 /** Empty request payload for listing available skill bins. */
@@ -536,6 +496,8 @@ export const SkillsWorkshopArchiveParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   name: NonEmptyString,
   reason: Type.Optional(Type.String({ minLength: 1, maxLength: 1_000 })),
+  /** Undo this restore of an archived skill while preserving its previous default version. */
+  undoRestoreChangeId: Type.Optional(NonEmptyString),
 });
 
 /** Restores a saved version (newest when omitted); the current live copy is versioned first. */
@@ -790,12 +752,6 @@ export type AgentsUpdateResult = Static<typeof AgentsUpdateResultSchema>;
 export type AgentsDeleteParams = Static<typeof AgentsDeleteParamsSchema>;
 export type AgentsDeleteResult = Static<typeof AgentsDeleteResultSchema>;
 export type AgentsListResult = Static<typeof AgentsListResultSchema>;
-export type ModelsAuthSetApiKeyParams = Static<typeof ModelsAuthSetApiKeyParamsSchema>;
-export type ModelsAuthSetApiKeyResult = Static<typeof ModelsAuthSetApiKeyResultSchema>;
-export type ModelsAuthStatusParams = Static<typeof ModelsAuthStatusParamsSchema>;
-export type ModelsAuthLogoutParams = Static<typeof ModelsAuthLogoutParamsSchema>;
-export type ModelsAuthOrderSetParams = Static<typeof ModelsAuthOrderSetParamsSchema>;
-export type ModelsAuthRefreshParams = Static<typeof ModelsAuthRefreshParamsSchema>;
 export type AuthProbeStatus = Static<typeof AuthProbeStatusSchema>;
 export type ModelsProbeParams = Static<typeof ModelsProbeParamsSchema>;
 export type ModelsProbeTargetResult = Static<typeof ModelsProbeTargetResultSchema>;

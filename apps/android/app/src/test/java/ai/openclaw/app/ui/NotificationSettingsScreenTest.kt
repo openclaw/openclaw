@@ -6,6 +6,9 @@ import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.closeNodeRuntimeTestFixture
+import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.node.DeviceNotificationListenerService
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.Manifest
@@ -186,6 +189,23 @@ class NotificationSettingsScreenTest {
     appRow.performClick()
 
     composeRule.runOnIdle { assertFalse(packageName in prefs.notificationForwardingPackages.value) }
+  }
+
+  @Test
+  fun alertDestinationCanBeChosenAndClearedForTheActiveGateway() {
+    val gateway = GatewayEndpoint.manual("alerts.example", 18789)
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(stableId = gateway.stableId, kind = GatewayRegistryEntryKind.MANUAL, name = gateway.name, host = gateway.host, port = gateway.port),
+    )
+    prefs.gatewayRegistry.setActive(gateway.stableId)
+    showNotificationSettings()
+
+    composeRule.onNodeWithText("Choose Thread").performScrollTo().performClick()
+    composeRule.onNodeWithText("Android QA").performClick()
+    composeRule.runOnIdle { assertEquals("discord:android", prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
+
+    composeRule.onNodeWithText("Use Main Thread").performScrollTo().performClick()
+    composeRule.runOnIdle { assertNull(prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
   }
 
   private fun showNotificationSettings() {

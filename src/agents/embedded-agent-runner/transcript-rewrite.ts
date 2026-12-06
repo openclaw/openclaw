@@ -1,8 +1,6 @@
 /** Rewrites transcript entries by branching and re-appending the active suffix. */
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { stripCompactionReplayCheckpoint } from "@openclaw/ai/transports";
 import { readBackgroundResultPlacement } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
-import { withSessionPendingInputRelocation } from "../../config/sessions/session-accessor.js";
 import type {
   TranscriptRewriteReplacement,
   TranscriptRewriteResult,
@@ -16,10 +14,6 @@ type SessionBranchEntry = ReturnType<SessionManager["getBranch"]>[number];
 type RewriteMessageAppender = (
   message: Parameters<SessionManager["appendMessageAsync"]>[0],
 ) => Promise<string>;
-
-function stripStalePrefixReplay(message: AgentMessage): AgentMessage {
-  return message.role === "assistant" ? stripCompactionReplayCheckpoint(message) : message;
-}
 
 function unchangedRewrite(reason: string): TranscriptRewriteResult {
   return { changed: false, bytesFreed: 0, rewrittenEntries: 0, reason };
@@ -69,12 +63,10 @@ async function appendBranchEntry(params: {
   const { sessionManager, entry, rewrittenEntryIds, appendMessage } = params;
   switch (entry.type) {
     case "message": {
-      const message = (
-        params.replacement === undefined
-          ? stripStalePrefixReplay(entry.message)
-          : params.replacement
-      ) as Parameters<typeof sessionManager.appendMessage>[0];
-      return withSessionPendingInputRelocation(entry.id, message, () => appendMessage(message));
+      const message = (params.replacement ?? entry.message) as Parameters<
+        typeof sessionManager.appendMessage
+      >[0];
+      return appendMessage(message);
     }
     case "compaction": {
       const { __openclaw: identity } = entry;
@@ -143,18 +135,11 @@ async function appendBranchEntry(params: {
 export async function rewriteTranscriptEntriesInSessionManager(params: {
   sessionManager: SessionManager;
   replacements: TranscriptRewriteReplacement[];
-  /** Preserve a checkpoint freshly captured on an explicit replacement. */
-  preserveReplacementCompactionReplay?: boolean;
 }): Promise<TranscriptRewriteResult> {
   const replacementsById = new Map(
     params.replacements
       .filter((replacement) => replacement.entryId.trim().length > 0)
-      .map((replacement) => [
-        replacement.entryId,
-        params.preserveReplacementCompactionReplay
-          ? replacement.message
-          : stripStalePrefixReplay(replacement.message),
-      ]),
+      .map((replacement) => [replacement.entryId, replacement.message]),
   );
   if (replacementsById.size === 0) {
     return unchangedRewrite("no replacements requested");

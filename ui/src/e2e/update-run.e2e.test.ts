@@ -4,6 +4,7 @@ import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { openChatTaskProgress } from "./chat-details.test-support.ts";
 import { configResponse } from "./chat-flow-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { createUpdateRunFixture } from "./update-run.test-support.ts";
@@ -81,9 +82,10 @@ suite.define(() => {
         await review.press("Enter");
         const dialog = page.locator("openclaw-modal-dialog");
         await dialog
-          .getByText(/OpenClaw update failed: preflight-no-good-commit/)
+          .getByText(/OpenClaw couldn't finish updating/)
           .first()
           .waitFor();
+        expect(await dialog.textContent()).toContain("preflight-no-good-commit");
         expect(await gateway.getRequests("update.run")).toHaveLength(0);
       },
     );
@@ -101,7 +103,18 @@ suite.define(() => {
         } satisfies typeof initial;
         const gateway = await installMockGateway(page, {
           communityInvite: false,
-          methodResponses: { "update.status": { activeRun: run }, "update.runs.get": { run } },
+          methodResponses: {
+            "update.status": { activeRun: run },
+            "update.runs.get": { run },
+            "progressCard.get": {
+              card: {
+                sessionKey: "agent:main:main",
+                revision: 1,
+                updatedAt: 1,
+                markdown: "Finished yesterday.",
+              },
+            },
+          },
         });
         await page.goto(`${suite.server.baseUrl}chat`);
         const toast = page.locator(".app-toast-lane--top-right .app-toast");
@@ -114,6 +127,9 @@ suite.define(() => {
         await gateway.setMethodResponse("update.runs.get", { run: running });
         await gateway.emitGatewayEvent("update.run.changed", running);
         await toast.getByText("Staging", { exact: true }).waitFor();
+        const card = await openChatTaskProgress(page);
+        await card.getByRole("button", { name: "Task progress options" }).click();
+        await page.keyboard.press("Escape");
         await page.screenshot({
           path: path.join(suite.artifactDir, "update-toast-processing.png"),
           animations: "disabled",
@@ -185,7 +201,7 @@ suite.define(() => {
         const card = page.locator('[data-attention-kind="updateAvailable"]');
         await inbox.click();
         await card
-          .getByText(/OpenClaw update failed/)
+          .getByText(/OpenClaw couldn't finish updating/)
           .first()
           .waitFor();
 
@@ -285,7 +301,7 @@ suite.define(() => {
           await gateway.waitForRequest("update.status");
           const surface = page.locator("openclaw-update-run-view");
           await surface
-            .getByText(historical ? /Last update run failed/ : /OpenClaw update failed/)
+            .getByText(historical ? /Last update run failed/ : /OpenClaw couldn't finish updating/)
             .first()
             .waitFor();
           expect(
@@ -493,9 +509,14 @@ suite.define(() => {
           status: run.status,
           updatedAtMs: run.updatedAtMs,
         });
-        const headline = "✅ OpenClaw updated to 2.0.0 (from 1.0.0); 3 warnings need attention.";
+        const headline = "✅ OpenClaw updated to 2.0.0.";
         await text(runView, headline).first().waitFor();
         await text(runView, "Gateway downtime: 1s.", false).waitFor();
+        await text(
+          runView.locator(".update-run-view__report-body"),
+          "Integration 1: An optional integration needs attention. Review its configuration in Settings.",
+          false,
+        ).waitFor();
         expect(await runView.locator('[data-oracle][data-state="pass"]').count()).toBe(4);
 
         const reportBody = runView.locator(".update-run-view__report-body");

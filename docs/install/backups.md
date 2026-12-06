@@ -98,18 +98,15 @@ uncompressed database snapshots as well as the archive. Under temporary-storage
 pressure, verification may reread the archive for required artifacts; integrity
 checks still run in full.
 
-If the configuration is malformed, state archive creation fails because agent
-and plugin ownership cannot be resolved. `--no-include-workspace` only excludes
-workspace files; it does not bypass ownership discovery. Before repairing the
-configuration, save the active config file:
-
-```bash
-openclaw backup create --only-config --output ~/Backups/openclaw --verify
-```
-
-This saves only the active JSON config file, without parsing it or including
-its `$include` dependencies. Repair the configuration, then rerun the full
-archive command above to protect state, credentials, agents, and workspaces.
+If the main config or an `$include` file contains malformed JSON5, the CLI stops
+before planning or writing an archive, even with `--only-config` or `--dry-run`.
+Before editing, copy the file that failed to parse to a private location outside
+the state directory. If the error names an `$include` file, copy that file, not
+the main config shown after `Invalid config at`. That copy preserves only that
+one file, not the rest of the config. Fix the reported error,
+run `openclaw config validate`, and rerun the full archive command above to
+protect state, credentials, agents, and workspaces. `--no-include-workspace`
+only excludes workspace files; it does not bypass ownership discovery.
 
 Archives are full copies: each run re-uploads everything. They are the right
 tool before an update, reset, uninstall, or machine move, and a reasonable

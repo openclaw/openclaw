@@ -141,6 +141,15 @@ for chat cancellation, `sessions.abort` with `{ key, runId?, clearQueued? }` for
 session cancellation, and `agent.wait` to await a run. There is no public
 controller mutation API.
 
+After `sessions.catalog.resolve` returns a destination, use
+`sendToResolvedSession({ target, message, idempotencyKey })` from the same SDK
+subpath. Pass the returned `{ sessionKey, sessionId }` as `target`. The Gateway
+checks that the same session still owns the key. The helper returns `accepted`
+when the Gateway acknowledges that request as started or already in flight,
+`forbidden` when the caller lacks permission, and `unconfirmed` when it cannot
+establish admission. Keep the original request key when reconciling an
+unconfirmed send.
+
 For status displays, use `sessions.list` to observe aggregate activity. Bundled
 or trusted official plugins can also use `api.runtime.gateway.request(...)`,
 `readSessionFacts(...)`, and `subscribeSessionChanges(...)` as described below.
@@ -338,6 +347,10 @@ applicable policy also requires fresh publication admission.
     from a confirmed empty list. This lifecycle-bound read reuses the Gateway's
     session projection and context-bound PR snapshot owner, preserves current
     caller authority and session visibility, and omits incognito sessions.
+    Pass `confirmAbsence: true` to confirm missing references against the
+    session store. Only callers with unrestricted session visibility receive
+    `confirmedAbsentSessionKeys`. A failed lookup rejects; an omitted key
+    does not prove absence.
     It returns prepared facts without waiting for Git or transcript enrichment;
     previews can be absent while enrichment is pending. Missing PR snapshots
     refresh in the background. Use `api.runtime.gateway.subscribeSessionChanges`
@@ -361,8 +374,12 @@ applicable policy also requires fresh publication admission.
 
     `api.runtime.gateway.withSessionFacts(select, async (snapshot) => result)`
     selects immutable facts through the same session-list filtering owner,
-    without pagination. Selection supports agent, archive, automation, activity,
-    and person filters, including the people facet. Unchanged session facts retain
+    without pagination. Selection supports agent, archive, automation, subagent,
+    activity, and person filters, including the people facet. Use `sessionKeys` for an exact
+    selection, `group` for a sidebar group (empty string for ungrouped sessions),
+    `projectId` for a linked project, and `titleContains` for case-insensitive
+    matching on session titles. These filters apply together before
+    enrichment. An empty `sessionKeys` array selects no sessions. Unchanged session facts retain
     object identity across reads; `revision` changes with the selected content or
     its activity or retry deadline. Eligible human readers receive a stable opaque
     `scope` for their query and current viewer, profile, access, and configuration
@@ -554,6 +571,15 @@ applicable policy also requires fresh publication admission.
     optional `caps`. Use those facts to require supported command behavior, then
     dispatch through the supplied `invokeNode` callback, which revalidates the
     current connection and pairing before forwarding the command.
+
+    The policy context can include `runId` and `toolCallId`. The Gateway takes
+    these IDs from the admitted runtime. If it has only a turn credential,
+    `toolCallId` is absent. Never read the call ID from the idempotency key or
+    tool arguments. Neither ID grants permission to run the tool.
+
+    `ctx.approvals.request(...)` returns the approval ID and decision. The
+    result can also include `reviewerId` when an authenticated person decided.
+    A reused grant does not identify a new reviewer.
 
     A policy for `mcp.tools.call.v1` can provide
     `allowLocalMcpTool({ nodeId, server, tool, pluginConfig })`. Returning

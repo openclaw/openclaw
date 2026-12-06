@@ -8,10 +8,13 @@ import {
   findDecisionReason,
   normalizeDecisionReason,
 } from "../../packages/media-understanding-common/src/format.js";
+import type { RunMediaUnderstandingFileResult } from "../../packages/media-understanding-common/src/types.js";
 import { resolveAgentDir, resolveDefaultAgentDir } from "../agents/agent-scope.js";
 import { resolveImageCompressionModelPolicy } from "../agents/image-compression-policy.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
+import { getActivePluginRegistryVersion } from "../plugins/runtime.js";
+import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { MEDIA_CAPABILITY_DEFAULTS } from "./defaults.constants.js";
 import {
@@ -25,7 +28,12 @@ import {
   getMediaUnderstandingProvider,
   normalizeMediaProviderId,
 } from "./provider-registry.js";
-import { resolveMaxBytes, resolveMediaRuntimeTimeoutMs, resolveModelEntries } from "./resolve.js";
+import {
+  resolveImageRequestEndpoint,
+  resolveMaxBytes,
+  resolveMediaRuntimeTimeoutMs,
+  resolveModelEntries,
+} from "./resolve.js";
 import type { MediaRequestOverrides } from "./runner.entries.js";
 import {
   buildProviderRegistry,
@@ -41,9 +49,9 @@ import type {
   DescribeVideoFileParams,
   ExtractStructuredWithModelParams,
   RunMediaUnderstandingFileParams,
-  RunMediaUnderstandingFileResult,
   TranscribeAudioFileParams,
 } from "./runtime-types.js";
+export type { RunMediaUnderstandingFileResult } from "../../packages/media-understanding-common/src/types.js";
 export type {
   DescribePreparedImageWithModelParams,
   DescribeImageFileParams,
@@ -52,7 +60,6 @@ export type {
   DescribeVideoFileParams,
   ExtractStructuredWithModelParams,
   RunMediaUnderstandingFileParams,
-  RunMediaUnderstandingFileResult,
   TranscribeAudioFileParams,
 } from "./runtime-types.js";
 
@@ -114,10 +121,14 @@ export async function runMediaUnderstandingFile(
   return runFile(params, { prompt: params.prompt?.trim() || undefined }, execution);
 }
 
+type FileExecutionContext = MediaExecutionContext & {
+  providerRegistry?: ReturnType<typeof buildProviderRegistry>;
+};
+
 async function runFile(
   params: RunMediaUnderstandingFileParams,
   request: MediaRequestOverrides,
-  execution?: MediaExecutionContext,
+  execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   const run = () => runFileInScope(params, request, execution);
   return execution
@@ -131,7 +142,7 @@ async function runFile(
 async function runFileInScope(
   params: RunMediaUnderstandingFileParams,
   request: MediaRequestOverrides,
-  execution?: MediaExecutionContext,
+  execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   const { cfg } = params;
   const requestTimeoutSeconds =
@@ -184,7 +195,7 @@ async function runFileInScope(
       },
     };
   }
-  const providerRegistry = buildProviderRegistry(undefined, cfg);
+  const providerRegistry = execution?.providerRegistry ?? buildProviderRegistry(undefined, cfg);
   const agentDir =
     params.agentDir ?? (params.agentId ? resolveAgentDir(cfg, params.agentId) : undefined);
   const cache = createMediaAttachmentCache(attachments, {
@@ -291,6 +302,12 @@ export async function describePreparedImageWithModel(
   const providerRegistry = buildProviderRegistry(undefined, params.cfg);
   const provider = providerRegistry.get(normalizeMediaProviderId(params.provider));
   const describeImage = provider?.describeImage ?? describeImageWithModel;
+  const [selected] = resolveModelEntries({
+    cfg: params.cfg,
+    capability: "image",
+    providerRegistry,
+    modelOverride: params,
+  });
   const agentDir =
     params.agentDir ??
     (params.agentId
@@ -309,6 +326,9 @@ export async function describePreparedImageWithModel(
   });
   assertMediaExecutionCurrent(execution);
   return await describeImage({
+    requestEndpoint: resolveImageRequestEndpoint(params.cfg.tools?.media?.image, selected?.entry),
+    profile: selected?.entry.profile,
+    preferredProfile: selected?.entry.preferredProfile,
     buffer: image.buffer,
     fileName: image.fileName ?? params.image.fileName,
     mime: image.mime,
@@ -371,10 +391,9 @@ export async function describeVideoFile(
 }
 
 /** Prepares the largest input that any configured transcription fallback can accept. */
-export async function resolveAudioInputBudget(params: {
-  cfg: OpenClawConfig;
-}): Promise<{ enabled: false } | { enabled: true; maxBytes: number }> {
-  const { cfg } = params;
+function selectAudioInputBudget(
+  cfg: OpenClawConfig,
+): { enabled: false } | { enabled: true; maxBytes: number } {
   const config = cfg.tools?.media?.audio;
   if (config?.enabled === false) {
     return { enabled: false };
@@ -396,6 +415,33 @@ export async function resolveAudioInputBudget(params: {
   };
 }
 
+export async function resolveAudioInputBudget(params: { cfg: OpenClawConfig }) {
+  return selectAudioInputBudget(params.cfg);
+}
+
+function audioBudgetRegistryOwner() {
+  // Capability resolution prefers the request's retained registry over the live registry.
+  return getPluginRuntimeGatewayRequestScope()?.pluginRegistry ?? getActivePluginRegistryVersion();
+}
+
+/** Prepare at setup so a speaker can be admitted synchronously under the current config. */
+export function createAudioInputBudgetReader(readConfig: () => OpenClawConfig) {
+  let cfg = readConfig();
+  let budget = selectAudioInputBudget(cfg);
+  let registry = audioBudgetRegistryOwner();
+  return () => {
+    const current = readConfig();
+    const currentRegistry = audioBudgetRegistryOwner();
+    // Config and installed provider capabilities both affect the eligible fallback sizes.
+    if (cfg !== current || registry !== currentRegistry) {
+      budget = selectAudioInputBudget(current);
+      cfg = current;
+      registry = audioBudgetRegistryOwner();
+    }
+    return budget;
+  };
+}
+
 function audioRequest(params: TranscribeAudioFileParams): MediaRequestOverrides {
   return {
     prompt: params.prompt?.trim() || params.prompt || undefined,
@@ -405,7 +451,7 @@ function audioRequest(params: TranscribeAudioFileParams): MediaRequestOverrides 
 
 export async function transcribeAudioFile(
   params: TranscribeAudioFileParams,
-  execution?: MediaExecutionContext,
+  execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   return await runFile({ ...params, capability: "audio" }, audioRequest(params), execution);
 }

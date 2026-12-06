@@ -41,9 +41,18 @@ import type {
 import { createSystemPackageOwnershipInspection } from "../../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
-import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
+import {
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  type OpenClawSchemaVersions,
+} from "../../state/openclaw-schema-versions.js";
 import { splitShellArgs } from "../../utils/shell-argv.js";
-import { ensureGitCheckout, resolveGitInstallDir, resolveGlobalManager } from "./shared.js";
+import {
+  ensureGitCheckout,
+  resolveGitInstallDir,
+  resolveGlobalManager,
+  UpdatePreMutationError,
+} from "./shared.js";
 import { readPackageUpdateIdentity } from "./update-command-package-identity.js";
 import { readOriginalUpdateRecovery } from "./update-command-recovery.js";
 
@@ -477,7 +486,21 @@ export async function updateGitInstall(params: {
         await createSystemPackageOwnershipInspection(effectiveTimeout).assertUnowned(gitRoot);
         assertCurrent?.();
       },
-      inspectGitTarget: (target) => params.inspectGitTarget(target, installTarget ?? undefined),
+      inspectGitTarget: async (target) => {
+        if (
+          params.devTarget?.mode === "detached" &&
+          params.devTarget.cursor &&
+          target.schemaVersions &&
+          (target.schemaVersions.state > OPENCLAW_STATE_SCHEMA_VERSION ||
+            target.schemaVersions.agent > OPENCLAW_AGENT_SCHEMA_VERSION)
+        ) {
+          throw new UpdatePreMutationError(
+            "requires-release-trial",
+            "This fallback raises a database schema. Select it directly for a release trial.",
+          );
+        }
+        await params.inspectGitTarget(target, installTarget ?? undefined);
+      },
       validateCandidate: params.validateCandidate,
     },
   });
@@ -598,7 +621,7 @@ async function isLinkTo(link: string, dir: string): Promise<boolean> {
  * definition may still name its `dist/index.js`. Its disk space stays used until a switch back to
  * npm replaces it (destination ownership recognizes this exact entry).
  *
- * An updater before #200578 switched to Git by linking the global package to the checkout, which
+ * The legacy updater switched to Git by linking the global package to the checkout, which
  * it then rebuilt in place. Releases never rebuild the checkout, so that link is replaced by a
  * directory holding only the entries (writing through it would edit the checkout). Its
  * `dist/index.js` also starts the launcher, for a service definition that names the package path
