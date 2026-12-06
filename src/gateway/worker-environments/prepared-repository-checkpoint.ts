@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isMissingPathError } from "../../infra/errors.js";
+import { pathEntryExists } from "../../infra/path-existence.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import type { SessionRepositoryWorkspaceRecord } from "../../state/session-repository-workspaces.types.js";
@@ -234,22 +235,35 @@ export async function adoptPreparedRepositoryCheckpoint(params: {
   assertCurrent();
   const store = getSessionRepositoryWorkspaceStore();
   const target = store.artifactPath(repository.workspaceId);
-  await fs.mkdir(target, { recursive: true, mode: 0o700 });
-  await requireWorkspaceResultGit(target, workspaceResultCheckpointInitArgs());
-  // Import objects without accepting refs. Git's immutable-ref owner publishes the pair.
-  await requireWorkspaceResultGit(
-    target,
-    [
-      "-c",
-      "protocol.file.allow=always",
-      "fetch",
-      "--no-write-fetch-head",
-      "--no-auto-maintenance",
-      root,
-      ...refs,
-    ],
-    { beforeRun: assertCurrent },
-  );
+  await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+  if (!(await pathEntryExists(target))) {
+    await fs.mkdir(target, { mode: 0o700 });
+    // Local cloning hardlinks immutable objects, without alternates. Removing
+    // the reserve cannot remove the session's links. Only custom result refs
+    // exist at the source; bare clone leaves their publication to the owner below.
+    await requireWorkspaceResultGit(
+      path.dirname(target),
+      ["clone", "--quiet", "--bare", "--local", "--no-tags", "--template=", root, target],
+      { beforeRun: assertCurrent },
+    );
+  } else {
+    // An interrupted acceptance may already own artifacts. Import into that
+    // repository instead of replacing its immutable refs or object files.
+    await requireWorkspaceResultGit(target, workspaceResultCheckpointInitArgs());
+    await requireWorkspaceResultGit(
+      target,
+      [
+        "-c",
+        "protocol.file.allow=always",
+        "fetch",
+        "--no-write-fetch-head",
+        "--no-auto-maintenance",
+        root,
+        ...refs,
+      ],
+      { beforeRun: assertCurrent },
+    );
+  }
   await publishImmutableWorkspaceResultRefs(
     target,
     refs.map((ref) => [ref, objects.get(ref)] as const),

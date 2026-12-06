@@ -12,6 +12,8 @@ import {
   markAgentToolExecutionUnavailable,
 } from "../agents/agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
+import { bindToolPolicyNames } from "../agents/tool-operation-identity.js";
+import { isToolOperationAdmitted } from "../agents/tool-operation-scope.js";
 import { createComputerTool } from "../agents/tools/computer-tool.js";
 import * as mcp from "./mcp-http-request.test-support.js";
 import {
@@ -287,7 +289,7 @@ describe("McpLoopbackToolCache", () => {
     const captured: ReadonlySet<string>[] = [];
     resolveGatewayScopedTools.mockImplementation(() => ({
       ...scopedToolFixture(["automations", "web_fetch"]),
-      captureFinalCronCreatorTools: (names: ReadonlySet<string>) => captured.push(names),
+      captureFinalToolAllowlists: (names: ReadonlySet<string>) => captured.push(names),
     }));
     const resolved = await cache.resolve({
       ...scopeParams({ cfg: {}, toolsAllow: ["automations"] }),
@@ -297,6 +299,37 @@ describe("McpLoopbackToolCache", () => {
     expect(toolNames(resolved)).toEqual(["automations", "web_fetch"]);
     expect(captured.map((names) => Array.from(names))).toEqual([["automations"]]);
   });
+
+  it.each([resolveExact, resolvePolicy])(
+    "executes and passes on only the granted operation",
+    async (resolve) => {
+      const history = bindToolPolicyNames(
+        {
+          name: "knowledge_history",
+          execute: async () => ({
+            details: {
+              list: isToolOperationAdmitted("list"),
+              read: isToolOperationAdmitted("read_revision"),
+            },
+          }),
+        },
+        ["list", "read_revision"],
+      );
+      const capture = vi.fn();
+      resolveGatewayScopedTools.mockReturnValue({
+        tools: [history],
+        captureFinalToolAllowlists: capture,
+      });
+      const { tools } = await resolve({
+        ...scopeParams({ toolsAllow: ["list"] }),
+        admittedRunContext: createTestAdmittedRunContext("partial-grant"),
+      });
+      expect(await tools[0]!.execute("list", {})).toMatchObject({
+        details: { list: true, read: false },
+      });
+      expect(capture).toHaveBeenCalledWith(new Set(["list"]));
+    },
+  );
 
   it("refuses a partly callable tool the grant omits", async () => {
     const scopedRead = vi.fn(async () => ({ content: [], details: { read: true } }));

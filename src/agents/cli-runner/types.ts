@@ -279,7 +279,7 @@ export type PreparedCliRunContext = {
   contextWindowInfo?: ContextWindowInfo;
   systemPrompt: string;
   systemPromptReport: SessionSystemPromptReport;
-  cliMcpSchemaHash?: string;
+  cliMcpCatalog?: { schemaHash: string; toolsAllow: string[] };
   /** Native skill plugin launch args and its Skill command map, for usage receipts. */
   claudeSkillsPlugin: Pick<
     import("./claude-skills-plugin.js").ClaudeCliSkillsPlugin,

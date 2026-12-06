@@ -128,7 +128,7 @@ it("keeps the parent's observed CLI tools for a resumed child but not a new task
   const sessionKey = "agent:main:main";
   const provider = "qwen-cli";
   const ctx = buildPreparedContext({ sessionKey, provider });
-  ctx.cliMcpSchemaHash = "original-schema";
+  ctx.cliMcpCatalog = { schemaHash: "original-schema", toolsAllow: ["read"] };
   ctx.systemPromptReport = buildSystemPromptReport({
     sessionKey,
     sessionId: ctx.params.sessionId,

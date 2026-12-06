@@ -231,6 +231,11 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
       prepareRuntime: prepareNodeRuntime
         ? async () => {
             assertCurrent();
+            if (enrollment) {
+              options.closeNodeEnrollment?.(enrollment);
+              enrollment = undefined;
+              pending = undefined;
+            }
             pendingRuntime ??= (async () => {
               const artifact = await racePromiseWithAbortSignal(
                 prepareInstallation(),
@@ -256,6 +261,7 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
         if (runtime) {
           options.closeNodeRuntime?.(runtime);
           runtime = undefined;
+          pendingRuntime = undefined;
         }
         pending ??= prepareNodeEnrollment(record, controller.signal).then((prepared) => {
           // A provider timeout can close this operation during artifact preparation.

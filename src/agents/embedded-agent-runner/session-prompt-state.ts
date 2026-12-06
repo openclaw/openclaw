@@ -240,6 +240,7 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
           toolPolicy: params.toolPolicy,
           tools: pin.tools,
           publicationListing: pin.publicationListing,
+          requesterMcpListingKey: pin.requesterMcpListingKey,
         }
       : undefined;
   };
@@ -320,6 +321,7 @@ export function prepareSessionPublicationToolListing(
         tool.name === name ? { name, description, parameters } : tool,
       ),
       publicationListing: listing,
+      requesterMcpListingKey: known?.requesterMcpListingKey,
     };
   }
   const { scope: _scope, ...pin } = listing;
@@ -376,16 +378,21 @@ function describeToolDefinitionDrift(pin: ToolDefinition, tool: AnyAgentTool): s
  * A turn that builds a pinned tool differently is served the pinned bytes on every listing.
  */
 export function prepareSessionToolSurface(
-  params: ToolSurfaceInput & { admitNewTools?: boolean; sessionId?: string },
+  params: ToolSurfaceInput & {
+    admitNewTools?: boolean;
+    sessionId?: string;
+    requesterMcpListingKey?: string;
+  },
 ): AnyAgentTool[] {
   const { known, historyId } = resolveSessionToolSurface(params);
-  const previous = new Map(known?.tools?.map((pin) => [pin.name, pin]));
+  // A turn without a requester has no new account observation. Keep the declarations, not the executors.
+  const requesterMcpListingKey = params.requesterMcpListingKey ?? known?.requesterMcpListingKey;
+  let pinned = requesterMcpListingKey === known?.requesterMcpListingKey ? known?.tools : undefined;
+  const previous = new Map(pinned?.map((pin) => [pin.name, pin]));
   // Surfaces that still filter per turn admit tools the pin lacks. A pinned name keeps the
   // definition its series first sent until compaction, a route or tool policy change.
   const admitted =
-    !known?.tools || params.admitNewTools
-      ? params.tools.filter((tool) => !previous.has(tool.name))
-      : [];
+    !pinned || params.admitNewTools ? params.tools.filter((tool) => !previous.has(tool.name)) : [];
   const reported = params.sessionId
     ? (reportedToolDefinitionDrift.get(params.sessionId) ?? new Set<string>())
     : new Set<string>();
@@ -414,7 +421,6 @@ export function prepareSessionToolSurface(
     reportedToolDefinitionDrift.set(params.sessionId, reported);
     pruneMapToMaxSize(reportedToolDefinitionDrift, MAX_SESSION_PROMPT_STATES);
   }
-  let pinned = known?.tools;
   if (!pinned || admitted.length > 0) {
     const definitions = new Map([
       ...previous,
@@ -426,6 +432,7 @@ export function prepareSessionToolSurface(
       historyId,
       toolPolicy: params.toolPolicy,
       publicationListing: known?.publicationListing,
+      requesterMcpListingKey,
       tools: pinned,
     };
   }
@@ -641,6 +648,7 @@ export async function persistSessionSystemPrompt(
               toolPolicy: toolSurface.toolPolicy,
               tools: toolSurface.tools,
               publicationListing: toolSurface.publicationListing,
+              requesterMcpListingKey: toolSurface.requesterMcpListingKey,
             }
           : snapshot,
       );

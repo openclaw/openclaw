@@ -53,6 +53,16 @@ function projectPreparedWorkspace(row: NodeWorkerPreparedWorkspaceRow) {
 export class NodeWorkerPreparedWorkspaceRuntime {
   readonly store?: NodeWorkerPreparedWorkspaceStore;
   readonly root: string;
+  private readonly manifestAdmissions = new WeakMap<
+    WorkspaceHashMemo,
+    {
+      workspaceDir: string;
+      homeDir: string;
+      sourceManifestRef: string;
+      preparedManifestRef: string;
+      baseCommit: string;
+    }
+  >();
   constructor(
     home: string,
     options: Pick<OpenClawStateDatabaseOptions, "env" | "path">,
@@ -124,35 +134,57 @@ export class NodeWorkerPreparedWorkspaceRuntime {
         hashMemo: WorkspaceHashMemo,
         verifyContents = true,
       ) => {
-        const { manifest: source } = await readWorkspaceManifest(
-          workspace.homeDir,
-          workspace.sourceManifestRef,
-          signal,
-        );
-        const { manifest: prepared } = await readWorkspaceManifest(
-          workspace.homeDir,
-          workspace.preparedManifestRef,
-          signal,
-        );
+        let admission = this.manifestAdmissions.get(hashMemo);
         if (
-          !source.baseCommit ||
-          source.baseCommit !== prepared.baseCommit ||
-          (verifyContents &&
-            (await captureManifest({
-              mode: "eligible",
-              workspaceDir: workspace.workspaceDir,
-              manifestHome: workspace.homeDir,
-              baseCommit: source.baseCommit,
-              referenceManifestRef: workspace.preparedManifestRef,
-              baseManifestRef: workspace.sourceManifestRef,
-              hashMemo,
-              signal,
-              isolation: this.isolation,
-            })) !== workspace.preparedManifestRef)
+          !admission ||
+          admission.workspaceDir !== workspace.workspaceDir ||
+          admission.homeDir !== workspace.homeDir ||
+          admission.sourceManifestRef !== workspace.sourceManifestRef ||
+          admission.preparedManifestRef !== workspace.preparedManifestRef
+        ) {
+          const { manifest: source } = await readWorkspaceManifest(
+            workspace.homeDir,
+            workspace.sourceManifestRef,
+            signal,
+          );
+          const { manifest: prepared } = await readWorkspaceManifest(
+            workspace.homeDir,
+            workspace.preparedManifestRef,
+            signal,
+          );
+          if (!source.baseCommit || source.baseCommit !== prepared.baseCommit) {
+            throw new Error(
+              "INVALID_REQUEST: prepared workspace source does not match its manifest",
+            );
+          }
+          // Content-addressed node manifests are immutable. A new registration
+          // gets a fresh memo; refresh, retirement and process exit end this fact.
+          admission = {
+            workspaceDir: workspace.workspaceDir,
+            homeDir: workspace.homeDir,
+            sourceManifestRef: workspace.sourceManifestRef,
+            preparedManifestRef: workspace.preparedManifestRef,
+            baseCommit: source.baseCommit,
+          };
+          this.manifestAdmissions.set(hashMemo, admission);
+        }
+        if (
+          verifyContents &&
+          (await captureManifest({
+            mode: "eligible",
+            workspaceDir: workspace.workspaceDir,
+            manifestHome: workspace.homeDir,
+            baseCommit: admission.baseCommit,
+            referenceManifestRef: workspace.preparedManifestRef,
+            baseManifestRef: workspace.sourceManifestRef,
+            hashMemo,
+            signal,
+            isolation: this.isolation,
+          })) !== workspace.preparedManifestRef
         ) {
           throw new Error("INVALID_REQUEST: prepared workspace source does not match its manifest");
         }
-        return source.baseCommit;
+        return admission.baseCommit;
       };
       let row: NodeWorkerPreparedWorkspaceRow;
       let verifiedInitialState = false;
