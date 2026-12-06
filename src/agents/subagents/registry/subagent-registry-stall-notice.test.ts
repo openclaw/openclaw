@@ -6,6 +6,7 @@ import {
 } from "../../../infra/agent-run-registry.js";
 import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-context-binding.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
+import type { deliverSubagentStallNotice } from "../announce/subagent-announce.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { noticeStalledSubagentRuns } from "./subagent-registry-stall-notice.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -13,7 +14,7 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 const mocks = vi.hoisted(() => ({
   waitingForCapacity: new Set<string>(),
   updatedAt: new Map<string, number>(),
-  deliver: vi.fn(async (_params: { text: string; summary: string; noticeId: string }) => ({
+  deliver: vi.fn(async (_params: Parameters<typeof deliverSubagentStallNotice>[0]) => ({
     delivered: true,
     path: "direct" as const,
   })),
@@ -103,9 +104,16 @@ describe("noticeStalledSubagentRuns", () => {
     expect(mocks.deliver.mock.calls[0]?.[0]).toMatchObject({
       requesterSessionKey: "agent:main:main",
       noticeId: "subagent-stall:queued-long",
-      sourceSessionKey: undefined,
-      summary:
-        "“queued-long” is still waiting to start. “quiet” hasn’t reported progress in 16 minutes.",
+      children: [
+        {
+          sessionKey: "agent:main:subagent:queued-long",
+          summary: "“queued-long” is still waiting to start.",
+        },
+        {
+          sessionKey: "agent:main:subagent:quiet",
+          summary: "“quiet” hasn’t reported progress in 16 minutes.",
+        },
+      ],
     });
 
     await tick(runs);
@@ -117,7 +125,12 @@ describe("noticeStalledSubagentRuns", () => {
     expect(mocks.deliver).toHaveBeenCalledTimes(2);
     expect(mocks.deliver.mock.calls[1]?.[0]).toMatchObject({
       sourceSessionKey: "agent:main:subagent:active",
-      summary: "“active” hasn’t reported progress in 15 minutes.",
+      children: [
+        {
+          sessionKey: "agent:main:subagent:active",
+          summary: "“active” hasn’t reported progress in 15 minutes.",
+        },
+      ],
     });
   });
 
@@ -133,7 +146,7 @@ describe("noticeStalledSubagentRuns", () => {
 
     mocks.updatedAt.set("agent:main:subagent:requeued", now - 15 * MINUTE);
     await tick(runs);
-    expect(mocks.deliver.mock.calls[0]?.[0].summary).toContain(
+    expect(mocks.deliver.mock.calls[0]?.[0].children[0]?.summary).toContain(
       "hasn’t reported progress in 15 minutes",
     );
   });

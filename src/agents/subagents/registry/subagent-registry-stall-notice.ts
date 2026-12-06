@@ -117,9 +117,12 @@ export async function noticeStalledSubagentRuns(params: {
               requesterSessionKey: first.requesterSessionKey,
               requesterAgentId: first.requesterAgentId,
               requesterOrigin: first.requesterOrigin,
-              sourceSessionKey: stalled.size === 1 ? first.childSessionKey : undefined,
+              sourceSessionKey: first.childSessionKey,
               noticeId: `subagent-stall:${first.runId}`,
-              summary: [...stalled.values()].join(" "),
+              children: [...stalled].map(([entry, summary]) => ({
+                sessionKey: entry.childSessionKey,
+                summary,
+              })),
               text: [...stalled]
                 .map(([entry, summary]) => `${summary} (run ${entry.runId})`)
                 .join("\n"),

@@ -89,27 +89,32 @@ it.each([undefined, "future-cause", "toString"])(
   },
 );
 
-it("shows the same stall notice before and after the parent receives it, not a user's message", () => {
-  const sourceSessionKey = "agent:main:subagent:review";
-  const sourceSummary = "The review hasn’t reported progress in 15 minutes.";
+it("offers the exact delayed children in pending and saved notices instead of a user bubble", () => {
+  const children = [
+    { sessionKey: "agent:main:subagent:first", summary: "One review is still waiting to start." },
+    {
+      sessionKey: "agent:main:dashboard:second",
+      summary: "Another review hasn’t reported progress in 15 minutes.",
+    },
+  ];
   const message = {
     ...baseMessage,
-    provenance: {
-      kind: "inter_session",
-      sourceTool: "subagent_stall",
-      sourceSessionKey,
-      sourceSummary,
-    },
+    provenance: { kind: "inter_session", sourceTool: "subagent_stall" },
+    __openclaw: { ...baseMessage.__openclaw, subagentStalls: children },
   };
-  for (const items of [render([message], []), render([], pending(message))]) {
-    expect(items).toContainEqual(
-      expect.objectContaining({
-        kind: "notice",
-        label: sourceSummary,
-        text: "",
-        stalledSubagent: { sessionKey: sourceSessionKey },
-      }),
-    );
+  const queued = pending(message);
+  queued[0]!.message = { ...message, __openclaw: { ...message.__openclaw, id: "pending:input-1" } };
+  for (const items of [render([message], []), render([], queued)]) {
+    for (const child of children) {
+      expect(items).toContainEqual(
+        expect.objectContaining({
+          kind: "notice",
+          label: child.summary,
+          text: "",
+          stalledSubagent: child.sessionKey,
+        }),
+      );
+    }
     expect(items.some((item) => item.kind === "group" && item.role === "user")).toBe(false);
   }
 });

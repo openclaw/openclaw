@@ -14,6 +14,7 @@ import type {
   ChatInputReceipts,
   ChatPendingInputsPage,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { readSubagentStall } from "../../../../src/shared/subagent-stall.js";
 import {
   type ApplicationChatSubmissions,
   type RetainedChatSubmission,
@@ -485,9 +486,22 @@ export function selectChatInputDisplay(
   const accepted = new Set(inputs.map((input) => input.runId));
   const retainedSteer = (runId: string | undefined) =>
     Boolean(runId && (steerSendKeys.has(runId) || steerSendKeys.has(`${runId}:user`)));
-  const unseenInputs = inputs.filter(
-    (input) => !userIds.has(input.id) && !retainedSteer(input.runId),
-  );
+  const pendingInputs: typeof inputs = [];
+  const queuedInputs: typeof inputs = [];
+  for (const input of inputs) {
+    if (
+      userIds.has(input.id) ||
+      retainedSteer(input.runId) ||
+      asNullableRecord(input.message)?.display === false
+    ) {
+      continue;
+    }
+    if (input.queued && !input.steerNow && !readSubagentStall(input.message)) {
+      queuedInputs.push(input);
+    } else {
+      pendingInputs.push(input);
+    }
+  }
   return {
     queue: queue.filter(
       (item) =>
@@ -496,14 +510,8 @@ export function selectChatInputDisplay(
           !sendKeys.has(item.sendRunId) &&
           !sendKeys.has(`${item.sendRunId}:user`)),
     ),
-    pendingInputs: unseenInputs.filter(
-      (input) =>
-        (!input.queued || input.steerNow) && asNullableRecord(input.message)?.display !== false,
-    ),
-    queuedInputs: unseenInputs.filter(
-      (input) =>
-        input.queued && !input.steerNow && asNullableRecord(input.message)?.display !== false,
-    ),
+    pendingInputs,
+    queuedInputs,
   };
 }
 

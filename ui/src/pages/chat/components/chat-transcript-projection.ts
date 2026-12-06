@@ -638,7 +638,7 @@ export function projectChatTranscript(
       return { kind: "divider", item };
     }
     if (item.kind === "notice") {
-      const childKey = item.stalledSubagent?.sessionKey;
+      const childKey = item.stalledSubagent;
       const openChild =
         childKey && isSubagentSessionKey(childKey)
           ? (actions.onOpenSubagent ?? subagentActions.onOpenSession)
@@ -648,11 +648,12 @@ export function projectChatTranscript(
         item,
         modelCatalog: props.modelCatalog,
         presented,
-        onViewSubagents: !item.stalledSubagent
-          ? undefined
-          : childKey
-            ? openChild && (() => openChild(childKey))
-            : actions.onOpenSubagents && (() => actions.onOpenSubagents?.(true)),
+        onViewSubagents:
+          childKey === undefined
+            ? undefined
+            : childKey
+              ? openChild && (() => openChild(childKey))
+              : actions.onOpenSubagents && (() => actions.onOpenSubagents?.(true)),
         onPermissionRetry: actions.onPermissionRetry,
         recovery: props,
       };

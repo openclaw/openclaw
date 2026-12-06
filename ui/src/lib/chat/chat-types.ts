@@ -258,7 +258,7 @@ export type ChatItem =
       icon?: IconName;
       label?: string;
       modelChange?: { from: string; to: string };
-      stalledSubagent?: { sessionKey?: string };
+      stalledSubagent?: string | null;
       sentenceCase?: true;
       startsTurn?: true;
       boundaryId?: string;

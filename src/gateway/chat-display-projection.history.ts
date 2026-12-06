@@ -21,6 +21,7 @@ import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
 import { projectAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
+import { readSubagentStall } from "../shared/subagent-stall.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { extractChatHistoryBlockText } from "./chat-display-projection.canvas.js";
 import {
@@ -102,6 +103,16 @@ export function createSubagentCoordinationHistoryProjection(
         const steerTargetRunId = metadata?.steerTargetRunId ?? runId;
         if (typeof steerTargetRunId === "string") {
           visibleSteerRunIds.add(steerTargetRunId);
+        }
+        const stall = readSubagentStall(record);
+        if (stall) {
+          // Keep the model's private wake out of pending, live and historical chat projections.
+          const { summary } = stall;
+          return {
+            ...record,
+            content: Array.isArray(record.content) ? [{ type: "text", text: summary }] : summary,
+            ...("text" in record ? { text: summary } : {}),
+          };
         }
         return projectCompletionReportInput(record, projectedHistoryTurnBoundary(record));
       }

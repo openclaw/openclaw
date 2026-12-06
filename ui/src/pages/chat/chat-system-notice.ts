@@ -3,6 +3,7 @@ import type { ChatPendingInputsPage } from "../../../../packages/gateway-protoco
 import { readPluginNoticeView } from "../../../../src/shared/plugin-notice.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { readSkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
+import { readSubagentStall } from "../../../../src/shared/subagent-stall.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
@@ -15,7 +16,7 @@ import {
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { optionalBoundaryIdentity } from "./chat-thread-run-identity.ts";
-import { readSubagentStall, safeNormalizeMessage } from "./chat-turn-boundary.ts";
+import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import {
   resolveSystemNoticeKind,
   projectSystemNoticeSummary,
@@ -207,19 +208,23 @@ export function projectChatSystemNotice(
       : [];
   const stall = readSubagentStall(raw);
   if (stall) {
+    const children = stall.children.length
+      ? stall.children
+      : [{ sessionKey: null, summary: t("chat.systemNotice.subagentDelay") }];
     return [
-      {
+      ...children.map<ChatItem>(({ sessionKey, summary }, index) => ({
         kind: "notice",
-        key: item.key,
+        key: index === 0 ? item.key : `${item.key}:child:${index}`,
         timestamp: (normalized ?? safeNormalizeMessage(item.message))?.timestamp ?? 0,
+        label: summary,
         icon: "clock",
-        label: stall.summary || t("chat.systemNotice.subagentDelay"),
         sentenceCase: true,
         text: "",
-        startsTurn: true,
-        ...optionalBoundaryIdentity(userTurnRunId(item.message)),
-        stalledSubagent: { sessionKey: stall.sessionKey },
-      },
+        ...(index === 0
+          ? { startsTurn: true, ...optionalBoundaryIdentity(userTurnRunId(item.message)) }
+          : {}),
+        stalledSubagent: sessionKey,
+      })),
       ...pendingItems,
     ];
   }

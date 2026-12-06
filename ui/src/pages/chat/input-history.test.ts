@@ -17,6 +17,27 @@ function keyInput(key: ChatInputHistoryKeyInput["key"], caret = 0): ChatInputHis
   };
 }
 
+it("does not recall subagent stall notices as operator input", () => {
+  const state = {
+    sessionKey: "agent:main:main",
+    chatLoading: false,
+    chatMessage: "",
+    chatLocalInputHistoryBySession: {},
+    chatMessages: [
+      { role: "user", content: "Check the build", timestamp: 1 },
+      {
+        role: "user",
+        content: "The review is still waiting.",
+        timestamp: 2,
+        provenance: { kind: "inter_session", sourceTool: "subagent_stall" },
+      },
+    ],
+  };
+  expect(handleChatInputHistoryKey(state, keyInput("ArrowUp"))).toBe(true);
+  expect(state.chatMessage).toBe("Check the build");
+  expect(handleChatInputHistoryKey(state, keyInput("ArrowUp"))).toBe(false);
+});
+
 it("bounds recall by users and refreshes only after leaving a round", async () => {
   const seqs = Array.from({ length: 204 }, (_, i) => i + 1);
   const request = vi.fn(async () => ({

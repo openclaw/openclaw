@@ -2,7 +2,10 @@
 import { expect, it } from "vitest";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { subagentCompletionMessage } from "../../../../src/shared/subagent-completion.js";
-import { buildPendingInputQueueItems } from "./chat-pending-input-presentation.ts";
+import {
+  buildPendingInputItems,
+  buildPendingInputQueueItems,
+} from "./chat-pending-input-presentation.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
 
 const completion = subagentCompletionMessage({}, [
@@ -63,4 +66,22 @@ it("retains completion receipts for transcript presentation outside the composer
     pendingInputs: [receipt],
     queuedInputs: [],
   });
+});
+
+it("shows a stall queued behind another turn in the transcript, not the composer queue", () => {
+  const summary = "The review is still waiting.";
+  const message = {
+    role: "user",
+    content: summary,
+    provenance: { kind: "inter_session", sourceTool: "subagent_stall" },
+    __openclaw: { subagentStalls: [{ sessionKey: "agent:main:subagent:review", summary }] },
+  };
+  const stall = input("stall", message);
+  const human = input("human", { role: "user", content: "Next request" });
+  const hidden = input("hidden", { ...message, display: false });
+  const display = selectChatInputDisplay([], [], [stall, human, hidden]);
+  expect(display.queuedInputs).toEqual([human]);
+  expect(buildPendingInputItems(display.pendingInputs)).toMatchObject([
+    { kind: "notice", label: summary },
+  ]);
 });

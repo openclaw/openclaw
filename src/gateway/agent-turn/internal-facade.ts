@@ -354,6 +354,7 @@ export function createInternalAgentTurnFacade(
                 replyExpectation: dispatchOptions.replyExpectation,
                 settleWakeReplay: dispatchOptions.settleWakeReplay,
                 subagentCompletions: dispatchOptions.subagentCompletions,
+                subagentStalls: dispatchOptions.subagentStalls,
               });
             },
             {

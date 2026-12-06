@@ -464,6 +464,7 @@ export async function dispatchGatewayMethodInProcess<T>(
             replyExpectation: options?.replyExpectation,
             settleWakeReplay: options?.settleWakeReplay,
             subagentCompletions: options?.subagentCompletions,
+            subagentStalls: options?.subagentStalls,
             cancelOnDeadline: options?.cancelOnDeadline,
             expectFinal: options?.expectFinal,
             onAccepted: options?.onAccepted,

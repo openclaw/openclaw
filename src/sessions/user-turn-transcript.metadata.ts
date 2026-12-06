@@ -75,6 +75,9 @@ export function buildPersistedUserTurnMetadata(
     : undefined;
   return {
     ...(requesterOrigin ? { requesterOrigin } : {}),
+    ...(input.subagentStalls?.length
+      ? { subagentStalls: input.subagentStalls.map((child) => ({ ...child })) }
+      : {}),
     ...(input.subagentCompletions?.length
       ? { subagentCompletions: input.subagentCompletions.map((completion) => ({ ...completion })) }
       : {}),

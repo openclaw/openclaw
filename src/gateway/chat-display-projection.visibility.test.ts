@@ -437,6 +437,45 @@ it.each(["state_contention", "unknown"])(
   },
 );
 
+it.each(["The review is still waiting.", undefined])(
+  "keeps private stall wake text out of history, live, and pending chat (summary: %s)",
+  (sourceSummary) => {
+    const provenance = {
+      kind: "inter_session" as const,
+      sourceTool: "subagent_stall",
+      sourceSessionKey: "agent:main:subagent:review",
+    };
+    const wake = {
+      role: "user" as const,
+      timestamp: 5,
+      provenance,
+      ...(sourceSummary
+        ? {
+            __openclaw: {
+              subagentStalls: [{ sessionKey: provenance.sourceSessionKey, summary: sourceSummary }],
+            },
+          }
+        : {}),
+      content: "PRIVATE task (run PRIVATE-id)",
+      text: "PRIVATE alternate body",
+    };
+    const summary = sourceSummary ?? "Delegated work is taking longer than usual.";
+    const pending = projectPendingInputMessage(
+      { id: "stall", runId: "stall-run", message: wake, acceptedAt: 5, state: "queued" },
+      20_000,
+      (message) => message,
+    );
+    const live = projectSessionMessagePayload({ message: wake, sessionKey: "agent:main:main" });
+    for (const row of [projectChatDisplayMessages([wake])[0], live.payload?.message, pending]) {
+      expect(row).toMatchObject({ role: "user", provenance, content: summary, text: summary });
+      expect(JSON.stringify(row)).not.toContain("PRIVATE");
+    }
+    expect(wake.content).toBe("PRIVATE task (run PRIVATE-id)");
+    expect(wake.text).toBe("PRIVATE alternate body");
+    expect(projectChatDisplayMessages([{ ...wake, display: false }])).toEqual([]);
+  },
+);
+
 it("projects recorded subagent completions without exposing the private continuation", () => {
   const completion = { runId: "child-run", sessionKey: "agent:main:subagent:w", label: "W" };
   const input = buildPersistedUserTurnMessage({

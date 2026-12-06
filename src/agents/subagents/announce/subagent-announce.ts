@@ -13,6 +13,7 @@ import { isSessionRunActive } from "../../../sessions/session-controller.queries
 import { isCronSessionKey } from "../../../sessions/session-key-utils.js";
 import { createLazyPromise } from "../../../shared/lazy-promise.js";
 import { subagentCompletionForOutcome } from "../../../shared/subagent-completion.js";
+import type { SubagentStall } from "../../../shared/subagent-stall.js";
 import { normalizeDeliveryContext } from "../../../utils/delivery-context.shared.js";
 import {
   isDeliverableMessageChannel,
@@ -580,8 +581,8 @@ export async function deliverSubagentStallNotice(params: {
   requesterSessionKey: string;
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
-  sourceSessionKey?: string;
-  summary: string;
+  sourceSessionKey: string;
+  children: readonly SubagentStall[];
   noticeId: string;
   text: string;
   resolveGatewayContext: NonNullable<SubagentAnnounceFlowParams["resolveGatewayContext"]>;
@@ -608,7 +609,7 @@ export async function deliverSubagentStallNotice(params: {
           ),
       sourceSessionKey: params.sourceSessionKey,
       sourceTool: "subagent_stall",
-      sourceSummary: params.summary,
+      subagentStalls: params.children,
       requesterIsSubagent,
       expectsCompletionMessage: false,
       directIdempotencyKey: params.noticeId,

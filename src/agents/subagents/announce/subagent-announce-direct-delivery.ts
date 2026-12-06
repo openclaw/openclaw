@@ -375,7 +375,6 @@ async function sendSubagentAnnounceDirectlyBound(
         sourceSessionKey: params.sourceSessionKey,
         sourceChannel: INTERNAL_PROVENANCE_SOURCE_CHANNEL,
         sourceTool: params.sourceTool ?? "subagent_announce",
-        ...(params.sourceSummary ? { sourceSummary: params.sourceSummary } : {}),
       },
       ...(completionSourceReplyDeliveryMode
         ? { sourceReplyDeliveryMode: completionSourceReplyDeliveryMode }
@@ -422,6 +421,7 @@ async function sendSubagentAnnounceDirectlyBound(
         agentToolCaller: readRetainedRequesterToolCaller(),
         agentParams: directAgentParams,
         subagentCompletions: params.subagentCompletions,
+        subagentStalls: params.subagentStalls,
         controllerInput: params.controllerInput,
         replyExpectation: inputReplyExpectation,
         // A resumed parent has no inbound channel dispatcher to keep activity visible.

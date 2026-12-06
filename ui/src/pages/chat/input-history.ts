@@ -1,3 +1,4 @@
+import { readSubagentStall } from "../../../../src/shared/subagent-stall.js";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
@@ -94,7 +95,7 @@ function collectChatInputHistory(state: ChatInputHistoryState): string[] {
     }
     const entry = message as { role?: unknown; timestamp?: unknown };
     const role = typeof entry.role === "string" ? entry.role.toLowerCase() : "";
-    if (role !== "user") {
+    if (role !== "user" || readSubagentStall(message)) {
       continue;
     }
     const text = extractText(message);

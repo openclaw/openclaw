@@ -17,6 +17,7 @@ import {
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../../sessions/input-provenance.js";
 import type { SessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
 import type { SubagentCompletion } from "../../../shared/subagent-completion.js";
+import type { SubagentStall } from "../../../shared/subagent-stall.js";
 import { hasVisibleAgentPayload } from "../../embedded-agent-runner/message-visibility.js";
 import { hasVisibleCompletionResult } from "../../internal-event-contract.js";
 import { collectAgentInternalEventMedia, type AgentInternalEvent } from "../../internal-events.js";
@@ -36,6 +37,7 @@ export async function runAnnounceAgentCall(params: {
   agentParams: Record<string, unknown>;
   controllerInput?: SessionControllerInput;
   subagentCompletions?: readonly SubagentCompletion[];
+  subagentStalls?: readonly SubagentStall[];
   privateCompletion?: true;
   replyExpectation?: ReplyExpectation;
   agentToolCaller?: import("../../../gateway/server-methods/client-types.js").TrustedAgentToolCaller;
@@ -96,6 +98,7 @@ export async function runAnnounceAgentCall(params: {
         return dispatchGatewayMethodInProcess("agent", params.agentParams, {
           controllerInput: params.controllerInput,
           subagentCompletions: params.subagentCompletions,
+          subagentStalls: params.subagentStalls,
           cancelOnDeadline: true,
           privateCompletion: params.privateCompletion,
           replyExpectation: params.replyExpectation,

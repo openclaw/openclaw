@@ -249,7 +249,7 @@ function OrdinaryNotice(props: ChatNoticeProps) {
         <div class="chat-notice__actions">
           <button class="btn btn--sm" type="button" onClick={() => props.onViewSubagents?.()}>
             {t(
-              props.item.stalledSubagent?.sessionKey
+              props.item.stalledSubagent
                 ? "chat.systemNotice.viewSubagent"
                 : "chat.systemNotice.viewSubagents",
             )}

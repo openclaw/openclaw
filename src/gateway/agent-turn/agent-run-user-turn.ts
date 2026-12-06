@@ -42,6 +42,7 @@ import {
   type UserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
 import type { SubagentCompletion } from "../../shared/subagent-completion.js";
+import type { SubagentStall } from "../../shared/subagent-stall.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import {
   INLINE_IMAGE_DURABLE_OMISSION_MARKER,
@@ -153,6 +154,7 @@ export async function prepareAgentRunUserTurn(params: {
   replyExpectation?: ReplyExpectation;
   settleWakeReplay?: RequesterSettleWakeReplay;
   subagentCompletions?: readonly SubagentCompletion[];
+  subagentStalls?: readonly SubagentStall[];
   abortSignal?: AbortSignal;
   getAbortStopReason?: () => string;
   request: AgentRunRequest;
@@ -366,6 +368,7 @@ export async function prepareAgentRunUserTurn(params: {
       });
       const input: UserTurnInput = {
         subagentCompletions: params.subagentCompletions,
+        subagentStalls: params.subagentStalls,
         ...(params.privateCompletion ||
         peerDelivery?.delivery.returnedResult?.hideInput === true ||
         isCompletionReportInputProvenance(params.inputProvenance) ||

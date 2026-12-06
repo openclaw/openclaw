@@ -6,6 +6,7 @@ import type { PluginSubagentRequesterContext } from "../plugins/runtime/subagent
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
 import type { SessionControllerInput } from "../sessions/session-controller.contracts.js";
 import type { SubagentCompletion } from "../shared/subagent-completion.js";
+import type { SubagentStall } from "../shared/subagent-stall.js";
 import type {
   AgentTurnStartOwner,
   RequesterSettleWakeReplay,
@@ -38,6 +39,7 @@ export type DispatchGatewayMethodInProcessOptions = {
   replyExpectation?: ReplyExpectation;
   settleWakeReplay?: RequesterSettleWakeReplay;
   subagentCompletions?: readonly SubagentCompletion[];
+  subagentStalls?: readonly SubagentStall[];
   allowSyntheticModelOverride?: boolean;
   agentToolCaller?: TrustedAgentToolCaller;
   agentRunTracking?: GatewayAgentRunTaskOwner;
