@@ -1256,6 +1256,9 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
       const pins = ["darwin-arm64", "darwin-x64"].map((target) => {
         const name = `@openclaw/fs-safe-${target}`;
         const version = nativeManifest.optionalDependencies[name];
+        if (!version) {
+          throw new Error(`Missing native archive pin: ${name}`);
+        }
         return { name, version, file: `${target}-${version}-${digest}.tgz` };
       });
       const lock = fs.readFileSync(repo.at("pnpm-lock.yaml"), "utf8");
