@@ -301,9 +301,8 @@ retain statement identity, method, SQL source, and integrity/coverage facts, not
 database objects, catalog snapshots, or queried row values.
 
 - **Platforms:** a Linux systemd user service, a Linux container without a user
-  bus, a macOS LaunchAgent and a Windows Scheduled Task. (#203497 merged with
-  macOS-only package proof; #203735 and #203769 fixed Linux container failures
-  afterwards.)
+  bus, a macOS LaunchAgent and a Windows Scheduled Task. A macOS-only package
+  check previously missed Linux container failures.
 - **Route:** each run records the update run's `trigger` (`control-ui` or `api`),
   the Gateway log line for `update.run`, and the environment of the Gateway and the
   CLI. A run with `OPENCLAW_UPDATE_PACKAGE_SPEC`, `--tag` or `--no-restart` does
@@ -868,15 +867,6 @@ update failures retain the final consistency reason code and attempt count in
 must contain this diagnostic change. Snapshot checks and retry limits are unchanged;
 the reason identifies the failed check, not the writer or underlying cause.
 
-Candidate Doctor preserves same-conversation automation continuations when adopting
-a stored inference account. It carries forward the original authenticated source
-only when its old executable revision still matches, then binds that source and
-existing standing-grant references to the restricted definition. It also records
-a determinable host-managed account and its explicitly selected Codex runtime;
-native-owned and model-locked sessions remain unchanged. Stale captures
-stay stale; runtime authorization, conversation identity and revocation checks
-remain required. The candidate must contain this repair.
-
 An external supervisor's accepted native update (`update migrate`, then
 `update finish`) is recorded in update history as a succeeded run that started
 at migration. A later recorded update therefore lets `openclaw update cleanup`
@@ -1070,6 +1060,12 @@ waits up to 5 seconds for an outside reader or probe to close before it gives
 up; a tool that keeps the database open for the whole update still stops the
 migration, and the error names the database it could not take over. Close that
 tool, then run `openclaw update repair`.
+
+The 2026.9.9 updater itself keeps its shared state database open while waiting
+for Doctor. If the older updater's fingerprint matches and SQLite admits a
+writer beside the WAL reader, Doctor can migrate shared state under its normal
+maintenance transactions and use fresh migration backups. It does not authorize
+the old updater to restore its snapshot over writes it could not attribute.
 
 The post-plugin Doctor runs for plugin changes, deferred model retirement, and
 pending deferred plugin migrations. Before each Doctor, the updater observes its
@@ -1505,9 +1501,12 @@ openclaw doctor --fix --full-integrity-check
 
 Prepared-release updates (Git and npm, pnpm or Bun installs) refuse
 `openclaw update --full-integrity-check` before creating an update run. They do
-not support this selection. Run the Doctor command above separately when you
-need full migration checks, then update without the flag. Doctor does not turn
-an already-current database into a separate verification job.
+not support this selection. On the first forward switch to dev, retry without
+this flag, keeping `--reapply-local-overrides` if you requested it. After the dev
+Gateway starts, run the Doctor command above for any remaining migrations. It
+does not recheck completed migrations or scan an already-current database.
+On other prepared updates, run Doctor separately when you need full checks for
+Doctor migrations, then update without the flag.
 
 The default can miss an index/table mismatch in an untouched table. Use the full
 check when you need that coverage; it can take considerably longer on large

@@ -25,6 +25,7 @@ import {
   boundAgentHarnessToolResult,
   getInternalToolResultContentSource,
   createAgentHarnessToolSurfaceRuntimeAsync,
+  readToolExecutionRefusal,
   type AgentHarnessToolSurfaceRuntime,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { toStringifiedError as toCopilotToolError } from "openclaw/plugin-sdk/error-runtime";
@@ -61,6 +62,8 @@ type CopilotToolCompletion = {
   isError: boolean;
   error?: string;
   startedAt: number;
+  /** The turn refused this tool before it ran; no tool-call hook may observe it. */
+  pureGate?: true;
 };
 
 interface CopilotToolBridgeInput {
@@ -135,6 +138,7 @@ export async function createCopilotToolBridge(
   }
 
   const toolSurfaceRuntime = await createAgentHarnessToolSurfaceRuntimeAsync({
+    runtimePlan: attemptParams.runtimePlan,
     abortSignal: attemptParams.abortSignal,
     agentId: input.agentId,
     config: attemptParams.config,
@@ -341,6 +345,7 @@ async function buildOpenClawCodingToolsOptions(
     modelId: input.modelId,
     includeCoreTools: toolPlan.includeCoreTools,
     includeToolSearchControls: toolSurfaceRuntime?.includeToolSearchControls,
+    toolSearchConfig: toolSurfaceRuntime?.toolSearchConfig,
     toolSearchCatalogRef: toolSurfaceRuntime?.toolSearchCatalogRef,
     toolSearchCatalogExecutor: toolSurfaceRuntime?.toolSearchCatalogExecutor,
     runtimeToolAllowlist: toolPlan.runtimeToolAllowlist,
@@ -381,10 +386,7 @@ function resolveCopilotSpill(input: CopilotToolBridgeInput) {
 }
 
 function resolveCopilotSpillOwner(input: CopilotToolBridgeInput) {
-  return {
-    agentId: input.agentId,
-    sessionKey: input.attemptParams.sessionKey?.trim() || input.sessionId,
-  };
+  return { agentId: input.agentId, sessionId: input.sessionId };
 }
 
 function convertOpenClawToolToSdkTool(
@@ -520,6 +522,7 @@ function convertOpenClawToolToSdkTool(
       resultContentSource: getInternalToolResultContentSource(rawResult),
       isError: resultIsError,
       ...(resultError ? { error: resultError } : {}),
+      ...(readToolExecutionRefusal(sourceTool.execute)?.pureGate ? { pureGate: true } : {}),
       startedAt,
     });
     return sdkResult;
@@ -596,6 +599,7 @@ async function executeCatalogTool(
       result: sanitizedResult,
       isError,
       ...(error ? { error } : {}),
+      ...(readToolExecutionRefusal(sourceTool.execute)?.pureGate ? { pureGate: true } : {}),
       startedAt,
     });
     return result;

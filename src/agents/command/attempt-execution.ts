@@ -125,6 +125,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     ? resolveSandboxRuntimeStatus({
         cfg: params.cfg,
         sessionKey: params.sessionKey,
+        classificationSessionKey: params.opts.runtimePolicySessionKey ?? params.sessionKey,
         agentId: params.sessionAgentId,
         preparedSessionEntry: params.sessionEntry ?? null,
       })
@@ -136,6 +137,9 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
         sessionId: params.sessionId,
         agentId: params.sessionAgentId,
         senderId: params.runContext.senderId,
+        senderName: params.runContext.senderName,
+        senderUsername: params.runContext.senderUsername,
+        senderE164: params.runContext.senderE164,
         modelProvider: params.providerOverride,
         modelId: params.modelOverride,
         sandboxToolPolicy: completionSandboxStatus?.sandboxed
@@ -220,7 +224,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     sessionAgentId: params.sessionAgentId,
     sessionEntry: params.sessionEntry,
   });
-  const { completionRetainsRequesterTools, runtimeToolsAllow, disableTools } =
+  const { completionRetainsRequesterTools, runtimeToolsAllow, disableTools, cliMcpReplay } =
     resolveCompletionToolPolicy({
       run: params,
       trustedSubagentAnnounceHandoff,
@@ -399,7 +403,10 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
         const cliPrompt =
           params.opts.inputProvenance?.kind === "inter_session"
             ? cliEffectivePrompt
-            : injectTimestamp(cliEffectivePrompt, timestampOptsFromConfig(params.cfg));
+            : injectTimestamp(
+                cliEffectivePrompt,
+                timestampOptsFromConfig(params.cfg, params.userTurnTranscriptRecorder?.message),
+              );
         const mutableCliSessionStore =
           params.sessionKey && params.sessionStore && params.storePath
             ? {
@@ -504,6 +511,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             cronCreatorCallerOrigin: params.opts.cronCreatorAuthorityCapability?.callerOrigin,
             requireExplicitMessageTarget:
               params.opts.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey),
+            ...cliMcpReplay,
             cliSessionBindingFacts: params.opts.cliSessionBindingFacts,
             cliSessionId: cliSessionBinding?.sessionId,
             cliSessionBinding,
@@ -643,10 +651,8 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
 
   const embeddedRunParams: RunEmbeddedAgentInternalParams = {
     ...buildCommonCommandRunParams(params, { disableTools, bootstrapPromptWarningSignaturesSeen }),
-    sandboxSessionKey: params.sessionKey,
     ...buildCommandAttemptToolContext(params),
     messageTo: params.opts.replyTo ?? params.opts.to,
-    messageThreadId: params.opts.threadId,
     hasRepliedRef: params.runContext.hasRepliedRef,
     /** Session-scoped settings every embedded turn of the session runs with. */
     permissionMode: params.sessionEntry?.permissionMode,
@@ -670,6 +676,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     provider: params.providerOverride,
     requestedRouteResolution: "resolved",
     resolvedModelSelection: params.resolvedModelSelection,
+    preparedModelProfile: params.preparedModelProfile,
     modelThinkingCapability: params.modelThinkingCapability,
     modelFallbacksOverride: params.modelFallbacksOverride,
     authProfileId,

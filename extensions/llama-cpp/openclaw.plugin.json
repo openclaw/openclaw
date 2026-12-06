@@ -18,6 +18,10 @@
     "llama-cpp",
     "llama-app"
   ],
+  "providerNames": {
+    "llama-app": "Llama",
+    "llama-cpp": "llama.cpp"
+  },
   "modelCatalog": {
     "discovery": {
       "llama-cpp": "refreshable",

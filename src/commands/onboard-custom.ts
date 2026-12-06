@@ -207,7 +207,7 @@ export async function promptCustomApiConfig(params: {
   const selectModel = async (): Promise<string> => {
     if (compatibilityChoice !== "anthropic") {
       const modelIds = await discoverCustomApiModelIds({ baseUrl, apiKey: resolvedApiKey });
-      if (modelIds.length > 0) {
+      if (modelIds?.length) {
         const selected = await prompter.select({
           message: t("wizard.customProvider.modelId"),
           options: [

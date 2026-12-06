@@ -13,6 +13,7 @@ import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { commitCronConversationResult } from "../cron/conversation-result.js";
 import { resolveCronDeliveryPlan, sendCronAnnouncePayloadStrict } from "../cron/delivery.js";
+import { CRON_QUEUED_JOB_REMOVED } from "../cron/execution-error-constants.js";
 import { retryTransientDirectCronDelivery } from "../cron/isolated-agent/delivery-dispatch-policy.js";
 import {
   requiresExternalCronDelivery,
@@ -20,6 +21,7 @@ import {
 } from "../cron/isolated-agent/delivery-target.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import type { CronEvent, CronService } from "../cron/service.js";
+import { resolveCronFailureAlertSessionRoute } from "../cron/service/notification-intents.js";
 import type { CronFailureRepairRequest, CronServiceDeps } from "../cron/service/state.js";
 import { resolveCronDeliverySessionKey } from "../cron/session-target.js";
 import type {
@@ -139,7 +141,7 @@ async function runGatewayCronFailureRepair(
       throw error;
     });
     // A turn that ran handled the notice whatever it concluded; the next run verifies it. A turn
-    // that failed before telling anyone (its models are out of quota too) did not (#208152).
+    // that failed before telling anyone (its models are out of quota too) did not.
     if (
       outcome.status === "cancelled" ||
       !outcome.executionStarted ||
@@ -491,7 +493,6 @@ async function sendGatewayCronFailureAlertUnderAdmission(
 
     const abortController = new AbortController();
     const deliveryTimeoutError = new Error("cron: failure alert announcement timed out");
-    const sessionKey = resolveCronDeliverySessionKey(params.job);
     const payload = {
       ...params.payload,
       text: appendCronFailureAlertDetails(params.payload.text ?? "", params.runAtMs, runtimeConfig),
@@ -510,19 +511,30 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           accountId: params.accountId,
           threadId: params.threadId,
         };
+        const session = resolveCronFailureAlertSessionRoute(params.job, agentId, route);
+        const conversationKey =
+          session.conversationKey ??
+          (params.job.sessionTarget === "current" ? session.sessionKey : undefined);
         const resolved = await resolveDeliveryTarget(
           runtimeConfig,
           agentId,
-          { ...route, sessionKey, sessionTarget: params.job.sessionTarget },
-          { inheritSessionThread: params.inheritSessionThread },
+          {
+            ...route,
+            sessionKey: session.sessionKey,
+            sessionTarget: params.job.sessionTarget,
+            sourceConversation: session.sourceConversation,
+          },
+          {
+            inheritSessionThread: params.inheritSessionThread,
+            boundConversationKey: session.conversationKey,
+          },
         );
         if (!resolved.ok) {
-          // Like its results, a conversation-bound job without an external route is
-          // notified in the conversation that created it.
           if (
-            requiresExternalCronDelivery(route, resolved) ||
-            params.job.sessionTarget !== "current" ||
-            !sessionKey
+            !conversationKey ||
+            (parseAgentSessionKey(conversationKey)?.agentId ?? agentId) !== agentId ||
+            resolved.sourceConversationUnavailable ||
+            requiresExternalCronDelivery(route, resolved)
           ) {
             throw resolved.error;
           }
@@ -532,7 +544,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
             jobId: params.job.id,
             runStartedAt: params.runAtMs ?? params.job.state.lastRunAtMs ?? Date.now(),
             idempotencyKey: `cron-failure-alert:${params.job.id}:${params.job.state.lastFailureNotificationId ?? params.runAtMs}`,
-            conversation: { sessionKey },
+            conversation: { sessionKey: conversationKey },
             payloads: [payload],
             signal: abortController.signal,
             deliveryAttemptFence: null,
@@ -614,7 +626,9 @@ export function dispatchGatewayCronFinishedNotifications(params: {
     // Active-hours and idle-only deferrals are scheduled behavior, not a failure to resolve.
     // In a job's own session the notice would also feed the next run's context.
     !params.admissionDeferredReason &&
-    (params.evt.status === "skipped" || (params.evt.status === "error" && params.runNotStarted))
+    ((params.evt.status === "skipped" &&
+      !(params.runNotStarted && params.evt.error === CRON_QUEUED_JOB_REMOVED)) ||
+      (params.evt.status === "error" && params.runNotStarted))
   ) {
     const job = params.job;
     const resolveCronAgent = params.resolveCronAgent;

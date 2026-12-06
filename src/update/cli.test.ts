@@ -3,7 +3,9 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { validateUpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
+import * as terminal from "../cli/terminal-interactivity.js";
 import type * as UpdateCliShared from "../cli/update-cli/shared.js";
+import * as prompts from "../commands/configure.shared.js";
 import type * as ConfigMutate from "../config/mutate.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
@@ -24,7 +26,7 @@ import {
 } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
-import type { UpdateRunOutcome } from "./run.js";
+import type { prepareUpdate } from "./run.js";
 import { createTrialPending, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as releaseStore from "./store.js";
 import type * as TargetModule from "./target.js";
@@ -92,7 +94,7 @@ vi.mock("../infra/update-install-status.js", async (importOriginal) => ({
 }));
 const prepared = vi.hoisted(() => [] as unknown[]);
 const prepareReply = vi.hoisted(() =>
-  vi.fn<() => Promise<UpdateRunOutcome>>(async () => ({
+  vi.fn<typeof prepareUpdate>(async () => ({
     status: "current",
     version: "2026.11.6",
     pluginsChanged: false,
@@ -101,9 +103,9 @@ const prepareReply = vi.hoisted(() =>
 // mock-isolation: preparation builds a real release; this test checks only the channel it is given.
 vi.mock("./run.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./run.js")>()),
-  prepareUpdate: async (params: unknown) => {
+  prepareUpdate: async (params: Parameters<typeof prepareUpdate>[0]) => {
     prepared.push(params);
-    return prepareReply();
+    return prepareReply(params);
   },
 }));
 vi.mock("../infra/update-run-write.async.js", async (importOriginal) => ({
@@ -237,6 +239,62 @@ it("does not dispatch an update if shared-state custody cannot be released", asy
     runReleaseUpdateCli({ json: true, restart: true, runningRoot: root }),
   ).rejects.toThrow("State custody could not be released");
   expect(sent).toEqual([]);
+});
+
+it("returns historical admission without starting a resident run, changing the channel, or requesting a restart", async () => {
+  install.kind = "package";
+  const sha = "a".repeat(40);
+  const devTarget = { mode: "detached" as const, ref: sha };
+  prepareReply.mockResolvedValueOnce({ status: "in-place", sha });
+  const legacy = await runReleaseUpdateCli({
+    json: true,
+    restart: true,
+    runningRoot: root,
+    channel: "dev",
+    firstDevSwitch: { devTarget },
+  });
+  expect(legacy).toEqual({ sha, timeoutMs: undefined });
+  expect(prepared).toEqual([
+    expect.objectContaining({
+      runningRoot: root,
+      channel: "dev",
+      firstDevSwitch: expect.objectContaining({ devTarget }),
+    }),
+  ]);
+  expect(createRun).not.toHaveBeenCalled();
+  expect(mutateConfig).not.toHaveBeenCalled();
+  expect(confirmDowngrade).not.toHaveBeenCalled();
+  expect(sent).toEqual([]);
+});
+
+it("prepares one first-switch run without restarting or reopening state after trial publication", async () => {
+  const readRun = vi
+    .spyOn(updateRunReader, "getUpdateRunAsync")
+    .mockRejectedValue(new Error("old reader opened state after publication"));
+  let admittedId: string | undefined;
+  prepareReply.mockImplementationOnce(async (params) => {
+    expect(createRun).not.toHaveBeenCalled();
+    expect(mutateConfig).not.toHaveBeenCalled();
+    await params.firstDevSwitch?.start?.();
+    admittedId = params.runId;
+    const record = createUpdateRunRecordFixture(params.runId, {
+      status: "running",
+      phase: "activating",
+    });
+    return { status: "pending", releaseRoot: root, target: { version: VERSION }, record };
+  });
+  await runReleaseUpdateCli({
+    json: true,
+    restart: false,
+    runningRoot: root,
+    channel: "dev",
+    firstDevSwitch: {},
+  });
+  expect(createRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ runId: admittedId }));
+  expect(mutateConfig).toHaveBeenCalledOnce();
+  expect(sent).toEqual([]);
+  expect(readRun).not.toHaveBeenCalled();
+  expect(process.exitCode).toBe(0);
 });
 
 it("keeps a stable-tag checkout on stable when it updates without the Gateway", async () => {
@@ -630,6 +688,23 @@ it.each([true, false])(
   },
 );
 
+it("offers recovery before exiting a failed interactive tagged update", async () => {
+  const reason = "database-schema-preflight";
+  prepareReply.mockResolvedValueOnce({
+    status: "failed",
+    reason,
+    message: reason,
+    record: createUpdateRunRecordFixture(gatewayRunId, { status: "failed", reason }),
+  });
+  vi.spyOn(terminal, "isTerminalInteractive").mockReturnValue(true);
+  vi.spyOn(prompts, "select").mockResolvedValueOnce("report").mockResolvedValue("dismiss");
+  vi.spyOn(prompts, "confirm").mockResolvedValue(false);
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  await runReleaseUpdateCli({ json: false, restart: true, runningRoot: root, tag: VERSION });
+  expect(log).toHaveBeenCalledWith(expect.stringContaining(`Reason code: ${reason}`));
+  expect(process.exitCode).toBe(1);
+});
+
 it.each([undefined, "beta"] as const)(
   "preserves a one-off package tag with saved channel %s",
   async (storedChannel) => {
@@ -702,6 +777,16 @@ it("does not claim consent was applied when the replacement Gateway still lacks 
   );
   expect(sent).toEqual([{}]);
   expect(prepared).toEqual([]);
+});
+
+it("keeps a global package inside a Git prefix on the package update path", async () => {
+  const pkg = path.join(root, "lib", "node_modules", "openclaw");
+  await fs.mkdir(pkg, { recursive: true });
+  await fs.writeFile(path.join(pkg, "package.json"), '{"name":"openclaw"}');
+  expect(await installationIdentity.detectUpdateInstall(pkg)).toEqual({ kind: "package" });
+  expect(await installationIdentity.resolveUpdateInstallationIdentity(pkg)).toEqual({
+    packageRoot: await fs.realpath(pkg),
+  });
 });
 
 it("refuses --no-restart from another checkout before preparation or creating a trial", async () => {

@@ -16,6 +16,7 @@ import * as pricing from "../infra/session-cost-usage-pricing-context.js";
 import { acquireSqliteDatabaseAdmissionTurn } from "../infra/sqlite-database-admission-turn.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import * as modelPricing from "../model-catalog/pricing.js";
+import { tryBeginGatewayRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { closeAgentWorkAdmissions } from "../sessions/session-controller.lifecycle.js";
 import { sessionChanges, type SessionRowChange } from "../sessions/session-row-changes.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -24,18 +25,31 @@ import type { SessionCostUsagePublication } from "../shared/usage-types.js";
 import {
   createAgentDatabaseInspectionRefusal,
   preparePendingAgentDatabase,
+  readAgentDatabaseAdmissionRefusal,
   recordAgentDatabaseAdmissions,
 } from "../state/agent-database-admission.js";
+import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
+import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   resolveOpenClawAgentSqlitePath,
 } from "../state/openclaw-agent-db.js";
+import { assertOpenClawDatabasesReady } from "../state/openclaw-database-preflight.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as agentList from "./agent-list.js";
 import { loadCostUsageSummaryCached } from "./server-methods/usage-result-cache.js";
+import {
+  LEAN_POST_READY_FIRST_CHECK_MS,
+  LEAN_POST_READY_RETRY_MS,
+  schedulePostReadyWorkRelease,
+} from "./server-post-ready-release.js";
 import { startSessionCostUsageProjectionLifetime } from "./session-cost-usage-lifetime.js";
 
 afterEach(() => {
@@ -124,6 +138,87 @@ function removeUsage(
 function costWindow(config: Parameters<typeof loadCostUsageSummaryCached>[0]["config"]) {
   return { config, startMs: timestamp - 1, endMs: timestamp + 1 };
 }
+
+it("holds background usage scans during lean startup while foreground reports can refresh", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = mainConfig();
+    setRuntimeConfigSnapshot(config);
+    const target = seedUsage("lean-startup");
+    await appendUsage(target, timestamp, 10, "assistant", "inline", config);
+    await closeOpenClawAgentDatabasesAsync();
+    await closeOpenClawStateDatabaseAsync();
+    await withAgentDatabaseStartupAdmission(() =>
+      withLiveStateReads(async () => {
+        await assertOpenClawDatabasesReady({
+          operation: "gateway-startup",
+          env: process.env,
+          config,
+        });
+        expect(readAgentDatabaseAdmissionRefusal(target.agentId)).toBeUndefined();
+        const clock = createGatewaySchedulerClock();
+        const scheduler = createTestGatewayScheduler(clock.clock);
+        const gate = createDeferred();
+        const turn = tryBeginGatewayRootWorkAdmission("test:first-turn");
+        expect(turn).not.toBeNull();
+        const options = {
+          getConfig: () => config,
+          warn: vi.fn(),
+          canStartBackfill: gate.promise.then(() => true),
+        };
+        const roster = vi.spyOn(agentList, "listGatewayAgentsBasic");
+        const requested = vi.spyOn(cacheRuntime, "requestCostUsageCacheRefresh");
+        const fullScans = () => requested.mock.calls.filter(([request]) => !request.sessionFiles);
+        const lifetime = startSessionCostUsageProjectionLifetime(options);
+        try {
+          schedulePostReadyWorkRelease({
+            scheduler,
+            profile: "lean",
+            release: gate.resolve,
+            isClosing: () => false,
+          });
+          sessionChanges.emit({ all: true, scope: { agentId: target.agentId, topology: true } });
+          await clock.advanceBy(LEAN_POST_READY_FIRST_CHECK_MS);
+          await Promise.all(roster.mock.results.map(({ value }) => value));
+          expect(fullScans()).toHaveLength(0);
+          expect(
+            await loadCostUsageSummaryCached({ ...costWindow(config), agentId: target.agentId }),
+          ).toMatchObject(fresh(10));
+          turn?.release();
+          await clock.advanceBy(LEAN_POST_READY_RETRY_MS);
+          await withinTest(gate.promise, signal);
+          await Promise.all(roster.mock.results.map(({ value }) => value));
+          expect(fullScans()).toHaveLength(1);
+          expect(options.warn).not.toHaveBeenCalled();
+        } finally {
+          turn?.release();
+          gate.resolve();
+          await lifetime.stop();
+          await scheduler.stop();
+        }
+      }),
+    );
+  });
+});
+
+it("leaves held usage backfill stopped when Gateway close releases the barrier", async () => {
+  const gate = createDeferred<boolean>();
+  const roster = vi.spyOn(agentList, "listGatewayAgentsBasic");
+  const lifetime = startSessionCostUsageProjectionLifetime({
+    getConfig: mainConfig,
+    warn: vi.fn(),
+    canStartBackfill: gate.promise,
+  });
+  try {
+    gate.resolve(false);
+    await gate.promise;
+    sessionChanges.emit({ all: true, scope: "stores" });
+    expect(roster).not.toHaveBeenCalled();
+  } finally {
+    await lifetime.stop();
+  }
+});
 
 it.for(["discovery", "pricing", "scan admission"])(
   "aborts in-flight %s before joining the usage sidecar",

@@ -687,13 +687,12 @@ extension OpenClawSnapshotUITests {
         let send = app.buttons["chat-send-message"]
         XCTAssertTrue(send.waitForExistence(timeout: 5))
         self.waitForEnabled(send)
-        // Cache an absolute screen coordinate before sending, so the second independent tap
-        // reaches the replacement Stop without a stale Send lookup or an intervening snapshot.
+        // Synthesize both taps in one event. Separate tap() calls wait for the app to idle
+        // between taps and can exceed the short protection window.
         let sendFrame = send.frame
         let sendPosition = app.coordinate(withNormalizedOffset: .zero).withOffset(
             CGVector(dx: sendFrame.midX, dy: sendFrame.midY))
-        sendPosition.tap()
-        sendPosition.tap()
+        sendPosition.doubleTap()
 
         let stop = app.buttons["Stop response"]
         XCTAssertTrue(
@@ -984,7 +983,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(send.isEnabled)
         send.tap()
 
-        // Regression proof for #108692 and #135214: the transcript remains rendered while typing,
+        // The transcript remains rendered while typing,
         // then the sent turn follows the live edge without a manual redraw or scroll.
         XCTAssertTrue(keyboard.exists)
         let sentPrompt = app.staticTexts.matching(

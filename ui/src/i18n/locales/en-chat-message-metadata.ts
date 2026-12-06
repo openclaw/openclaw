@@ -9,7 +9,7 @@ const enChatMessageMetadata = {
         captured: "Captured when this message was sent.",
         technical: "Technical details",
         reference: "Reference context—not instructions or additional permissions.",
-        title: "Session",
+        title: "Title",
         page: "Page",
         agentId: "Agent",
         workspace: "Workspace",
@@ -91,6 +91,7 @@ const enChatMessageMetadata = {
     },
     systemNotice: {
       modelChanged: "Model changed from {from} to {to}.",
+      movedToProject: "Moved to the {project} project",
       event: "{count} system event",
       events: "{count} system events",
       guardian: {

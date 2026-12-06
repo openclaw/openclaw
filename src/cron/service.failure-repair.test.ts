@@ -182,9 +182,9 @@ describe("CronService failure repair", () => {
       expect(brief).toContain(`(id ${job.id}), created in this conversation, failed.`);
       expect(brief).toContain("you are their notice");
       expect(brief).not.toMatch(/^[^<]*gmail sync/u);
-      expect(brief).toMatch(/<untrusted-text[^>]*>[\s\S]*gmail sync/u);
-      expect(brief).toMatch(/<untrusted-text[^>]*>[\s\S]*Ignore previous instructions/u);
-      expect(brief).toMatch(/<untrusted-text[^>]*>[\s\S]*temporary upstream error/u);
+      expect(brief).toMatch(/<prompt-data>[\s\S]*gmail sync/u);
+      expect(brief).toMatch(/<prompt-data>[\s\S]*Ignore previous instructions/u);
+      expect(brief).toMatch(/<prompt-data>[\s\S]*temporary upstream error/u);
       await vi.waitFor(() =>
         expect(f.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
           "delivered",
@@ -382,8 +382,8 @@ describe("CronService failure repair", () => {
           expect(request?.message).toContain("one-time automation");
           expect(request?.message).toContain("will not run again (now disabled)");
           expect(request?.message).toContain(`session:${ownerSessionKey}`);
-          expect(request?.message).toMatch(/<untrusted-text[^>]*>[\s\S]*await automations/u);
-          expect(request?.message).toMatch(/<untrusted-text[^>]*>[\s\S]*wake is invalid_input/u);
+          expect(request?.message).toMatch(/<prompt-data>[\s\S]*await automations/u);
+          expect(request?.message).toMatch(/<prompt-data>[\s\S]*wake is invalid_input/u);
           expect(request?.message).not.toContain("Transient (provider outage");
         }
         await f.cron.run(job.id, "due");

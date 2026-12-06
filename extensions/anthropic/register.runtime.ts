@@ -49,6 +49,7 @@ import {
 } from "./config-defaults.js";
 import { resolveFastModeSupport, setLearnedFastModeUnsupported } from "./fast-mode-policy.js";
 import { createFastModeUnsupportedModels } from "./fast-mode-unsupported.js";
+import { resolveModelProfileClasses } from "./model-profile-policy.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { createAnthropicAuthMethods, createAnthropicProvider } from "./provider-contract-api.js";
 import anthropicProviderDiscovery from "./provider-discovery.js";
@@ -627,6 +628,7 @@ export function buildAnthropicProvider(): ProviderPlugin {
         : (classifyAnthropicFailoverDescriptor(errorType) ??
           classifyAnthropicFailoverDescriptor(code)),
     resolveThinkingProfile,
+    resolveModelProfileClasses,
     wrapStreamFn: (ctx) => {
       const loadStream = createLazyRuntimeSurface(loadStreamRuntime, (runtime) =>
         runtime.wrapAnthropicProviderStream(ctx),

@@ -89,6 +89,20 @@ export function assertCodexNativeContextFallbackAllowed(
   }
 }
 
+/** No later lifecycle step can bring back a replaced reviewed thread; only a fresh one can continue. */
+export function assertReviewedThread<Binding extends { threadId: string } | undefined>(
+  acknowledgment: CodexStartOrResumeThreadParams["params"]["providerReviewAcknowledgment"],
+  binding: Binding,
+): Binding {
+  const reviewedThreadId = acknowledgment?.read().review.nativeThreadId;
+  if (reviewedThreadId !== undefined && binding?.threadId !== reviewedThreadId) {
+    throw new Error(
+      "This chat's Codex thread isn't the one the provider reviewed. Reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
+    );
+  }
+  return binding;
+}
+
 /**
  * Native compaction rebuilds from the section a persistent thread was started or resumed
  * with and can sample its continuation before any host handoff, so a changed section needs

@@ -75,9 +75,6 @@ export type ChatState = StreamCausalBoundaryState & {
   chatRunId: string | null;
   /** Monotonic count of locally owned runs cleared by terminal reconciliation. */
   chatRunLifecycleGeneration?: number;
-  /** True when the active run was recovered from the embedded-run registry and
-   * Stop must use the session-owned abort path (sessions.abort), not chat.abort. */
-  chatRunSessionAbortable?: boolean;
   chatRunUsageById?: Map<string, RunOutputUsage>;
   providerPolicyNotice?: ProviderPolicyNotice | null;
   /** Producer-cumulative text; visible tails derive from the segment baseline. */

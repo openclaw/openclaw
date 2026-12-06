@@ -1,6 +1,7 @@
 import { onSettled } from "solid-js";
 import type { MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
+import { listen } from "../../../lib/reactive/listener.ts";
 import type { ChatComposerPlusMenuResolvedProps } from "./chat-composer-plus-menu.types.ts";
 
 type ChatComposerPlusMenuFrameProps = ChatComposerPlusMenuResolvedProps & {
@@ -12,13 +13,20 @@ type ChatComposerPlusMenuFrameProps = ChatComposerPlusMenuResolvedProps & {
 
 export function ChatComposerPlusMenuFrame(props: ChatComposerPlusMenuFrameProps) {
   let body!: HTMLDivElement;
-  createLayoutMeasurement(
+  const measure = createLayoutMeasurement(
     () => ({ items: props.items(), height: props.height, root: props.view === "root" }),
     (layout) => {
       if (!body || !layout) {
         return undefined;
       }
       const { surface: panel, trigger } = props.readMenu().overlay;
+      if (panel.hasAttribute("data-picker-phone-sheet")) {
+        // The phone sheet follows the shell's visible viewport, including the keyboard.
+        return () => {
+          panel.style.removeProperty("height");
+          body.style.justifyContent = "";
+        };
+      }
       const style = getComputedStyle(panel);
       // The native popover can flip below the trigger. Keep root rows at the
       // trigger-facing edge while its height eases back from a longer submenu.
@@ -54,12 +62,16 @@ export function ChatComposerPlusMenuFrame(props: ChatComposerPlusMenuFrameProps)
     { targets: () => (body ? [body] : []), fonts: true },
   );
   onSettled(() => {
+    const stopToggle = listen(body, "toggle", measure, { capture: true });
     props.onReady({
       items: props.items,
       select: (item, event) => props.select(item, event),
       navigate: (value) => props.menu.onNavigate(value === "manage-skills" ? "skills" : "plugins"),
     });
-    return () => props.onReady(undefined);
+    return () => {
+      stopToggle();
+      props.onReady(undefined);
+    };
   });
   return (
     <div

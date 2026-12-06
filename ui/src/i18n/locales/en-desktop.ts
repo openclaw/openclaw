@@ -52,6 +52,7 @@ const enDesktop = {
     starting: "Starting your device…",
     preparing: "Preparing the desktop…",
     takeControl: "Take control",
+    copyToMyComputer: "Copy to my computer",
     clickToTakeControl: "Click to take control",
     takingControl: "Taking control…",
     switchingToViewing: "Switching to view only…",

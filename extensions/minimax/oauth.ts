@@ -240,7 +240,7 @@ export async function loginMiniMaxPortalOAuth(params: {
   assertCurrent?: () => void;
 }): Promise<MiniMaxOAuthToken> {
   // Ensure env-based proxy dispatcher is active before any outbound fetch calls.
-  // Without this, HTTP_PROXY/HTTPS_PROXY env vars are silently ignored (#51619).
+  // Without this, HTTP_PROXY/HTTPS_PROXY env vars are silently ignored.
   ensureGlobalUndiciEnvProxyDispatcher();
   const region = params.region ?? "global";
   // Channel login authority can be revoked without aborting the signal, so check both

@@ -18,7 +18,7 @@ it("reads history pressure only at the public budget's original estimation point
   const budget = { contextWindow: 100, reserveTokens: 10, fixedTokens: 20, pendingTokens: 5 };
   assertCompactionRequestCanFitFromTokens(tokens, undefined, false);
   assertCompactionRequestCanFitFromTokens(tokens, budget, true);
-  expect(resolveCompactionRetentionBudgetFromTokens(budget, tokens).maxTokens).toBe(65);
+  expect(resolveCompactionRetentionBudgetFromTokens(budget, tokens).replacementLimit(35)).toBe(90);
   expect(reads).toBe(0);
   expect(
     resolveCompactionRetentionBudgetFromTokens({ ...budget, reserveTokens: 100 }, tokens).maxTokens,

@@ -461,7 +461,7 @@ describe("config form integrity", () => {
     const error = expectElement(container.querySelector<HTMLElement>(`#${errorId}`), `#${errorId}`);
     expect(error.getAttribute("role")).toBe("alert");
     expect(error.hidden).toBe(false);
-    expect(error.textContent).toContain("valid JSON");
+    expect(error.textContent).toContain("Enter a JSON value this setting accepts.");
     expect(onPatch).not.toHaveBeenCalled();
 
     typeValue(textarea, '{"enabled":false}');

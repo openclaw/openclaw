@@ -2,7 +2,6 @@
 import "./owner-devices-dialog.css";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { pathForRoute } from "../../app-route-paths.ts";
 import { resolveControlUiPaths } from "../../app/browser.ts";
 import { registerOpenClawIdDialogsEnglish } from "../../i18n/locales/en-openclaw-id-dialogs.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
@@ -13,6 +12,7 @@ import type { OwnerApproval, OwnerApprovalRequest } from "../../lib/openclaw-id/
 import { openClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
+import { accessPageHref } from "../../pages/access/access-location.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
 import { IconButton } from "../solid/icon-button.tsx";
 import { clawNameFromHostname } from "./claw-name.ts";
@@ -204,7 +204,10 @@ function ApprovalRow(props: {
             {(device) => (
               <a
                 class="btn primary"
-                href={`${pathForRoute("plugin", resolveControlUiPaths(window.location.pathname)[0])}?${new URLSearchParams({ plugin: "openclaw-id-access", id: "access", "p.member": device().accountId, "p.device": device().peerKey })}`}
+                href={accessPageHref(resolveControlUiPaths(window.location.pathname)[0], {
+                  member: device().accountId,
+                  device: device().peerKey,
+                })}
                 onClick={(event) => {
                   if (shouldHandleNavigationClick(event)) {
                     props.onClose();

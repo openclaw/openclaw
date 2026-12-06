@@ -5,6 +5,7 @@ import {
 } from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import type { SessionGitHubPublicationResult } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { extractErrorCode } from "../infra/errors.js";
+import { readPublicSupportCauses } from "../logging/diagnostic-support-causes.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createCommandError } from "../process/command-error.js";
 import type { BufferedCommandResult } from "../process/exec.js";
@@ -175,6 +176,15 @@ export function gitHubPublicationPushFailure(
     nextAction =
       "The remote hook rejected the push. Check the repository’s push requirements before publishing again.";
   } else if (
+    rejection === "reference already exists" ||
+    rejection === "failed to update ref" ||
+    rejection === "failed to update refs"
+  ) {
+    const lock = /^remote: error: [^\r\n]*\bcannot lock ref /mu.test(stderr)
+      ? " (cannot lock ref)"
+      : "";
+    nextAction = `Git rejected the branch update: ${rejection}${lock}. Start a new publication; if it still fails, ask the repository administrator to check for a branch lock.`;
+  } else if (
     rejection === "non-fast-forward" ||
     rejection === "fetch first" ||
     rejection === "stale info"
@@ -203,8 +213,14 @@ export function gitHubPublicationPushFailure(
     nextAction =
       "Git reported an access failure. Verify the connected publishing account and its write access, or publish to a writable fork.";
   } else {
-    nextAction =
-      "Git could not push the branch. Check the target branch and repository access before publishing again.";
+    // Git can print private URLs or credentials alongside a useful transport error.
+    // Extract only closed causes from Git's diagnostics, not remote hook output.
+    const diagnostics = stderr.match(/^(?:fatal|error): [^\r\n]+/gmu) ?? [];
+    const causes = [...new Set(readPublicSupportCauses(diagnostics.join("\n")))].slice(0, 4);
+    const exit = pushed.code === null ? "" : ` (exit code ${pushed.code})`;
+    nextAction = causes.length
+      ? `Git push failed${exit}: ${causes.join("; ")}. Resolve the reported problem, then publish again.`
+      : `Git push failed${exit} without a recognized reason. If it persists, ask the repository administrator to inspect the failed push.`;
   }
   return new GitHubPublicationKnownFailure(
     `Nothing was pushed to ${pushRepository} as @${login}.`,

@@ -2,6 +2,7 @@ import { dynamic, type JSX as SolidJSX } from "@solidjs/web";
 import { Match, Show, Switch, createMemo, createSignal, lazy } from "solid-js";
 import { resolveControlUiAuthToken } from "../../app/control-ui-auth.ts";
 import { isBrowserPanelAvailable } from "../../app/panel-availability.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { EMPTY_LINK_READERS } from "../../components/link-reader-target.ts";
 import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
@@ -40,9 +41,10 @@ const Discussion = lazy(() => import("./components/session-discussion-panel.tsx"
   export: "SessionDiscussionPanel",
 });
 const Portals = lazy(() => import("../portals/portals-page.tsx"), { export: "PortalsPage" });
-const WorkspacePanel = lazy(() => import("./chat-pane-files-panel.tsx"), {
-  export: "WorkspacePanel",
-});
+const WorkspacePanel = lazy(
+  () => retryControlUiImport(() => import("./chat-pane-files-panel.tsx")),
+  { export: "WorkspacePanel" },
+);
 const Subagents = lazy(() => import("./components/chat-subagents-panel.tsx"), {
   export: "ChatSubagentsPanel",
 });

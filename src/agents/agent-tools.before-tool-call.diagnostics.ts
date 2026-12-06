@@ -40,7 +40,7 @@ import {
   resolveSkillTelemetrySourceValue,
 } from "../skills/loading/source.js";
 import { recordRunSkillUsage } from "../skills/runtime/run-usage.js";
-import { prepareSkillReadIndex } from "../skills/runtime/skill-read-index.js";
+import { resolveSkillReadIndex } from "../skills/runtime/skill-read-index.js";
 import type { SkillSnapshot, SkillTelemetrySource } from "../skills/types.js";
 import { isWorkspaceSkillReadPath } from "../skills/workspace-skill-read-path.js";
 import { isPlainObject, truncateUtf16Safe } from "../utils.js";
@@ -52,6 +52,7 @@ import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { resolveAgentRunAbortLifecycleFields } from "./run-termination.js";
 import { expandFileToolPath, resolveLocalPathToCwd } from "./sessions/tools/path-utils.js";
 import { getSkillInstructionFingerprint } from "./skill-instruction-result.js";
+import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { resolveToolExecutionErrorKind } from "./tool-execution-error.js";
 import type { ToolOutcomeObservation, ToolOutcomeObserver } from "./tool-outcome-observation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
@@ -230,7 +231,9 @@ export function resolveToolErrorDiagnostic(
 export function resolveToolResultTerminalDiagnostic(result: unknown, durationMs: number) {
   // Tool execution may resolve with a structured failure. Classify that here
   // so every diagnostic consumer sees one canonical terminal outcome.
-  const failureKind = resolveToolResultFailureKind(result);
+  const failureKind = readToolExecutionRefusal(result)
+    ? "blocked"
+    : resolveToolResultFailureKind(result);
   if (!failureKind) {
     return { type: "tool.execution.completed" as const, durationMs };
   }
@@ -395,7 +398,7 @@ export function findSkillUsageMatch(params: {
     return undefined;
   }
   if (params.ctx?.skillsSnapshot?.resolvedSkills?.length) {
-    const skill = prepareSkillReadIndex(params.ctx.skillsSnapshot).get(candidate);
+    const skill = resolveSkillReadIndex(params.ctx.skillsSnapshot).get(candidate);
     return skill ? resolvedSkillUsageMatch({ activation: "read", skill }) : undefined;
   }
   const match = params.ctx?.skillUsagePaths?.findLast(

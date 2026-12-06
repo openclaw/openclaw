@@ -35,7 +35,6 @@ export type ServingRelease = {
   version: string;
   sha: string | null;
   schemas: OpenClawSchemaVersions | undefined;
-  handedOverRunId?: string;
   selection?: { slot: string; capture: Extract<PackageReleaseSlotCapture, { kind: "link" }> };
 };
 
@@ -117,7 +116,6 @@ export async function captureServingRelease(params: {
     sha: await readBuiltRuntimeCommit(capture.release.path),
     schemas: await readSchemas(capture.release.path),
     selection: { slot, capture },
-    handedOverRunId: trial?.runId,
   };
 }
 

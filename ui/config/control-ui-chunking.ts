@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin, type ResolvedConfig } from "vite";
+import { MARKDOWN_MATH_CHUNK } from "../../scripts/lib/control-ui-optional-assets.ts";
 import {
   controlUiLocaleErrorNamespaces,
   resolvedLocaleConfigHintsModulePrefix,
@@ -88,6 +89,9 @@ export function controlUiStableChunkName(id: string): string | undefined {
   }
 
   switch (controlUiBootManifestKey(id)) {
+    case "ui/src/components/markdown-math.runtime.ts":
+    case "ui/src/components/markdown-math-sanitizer.ts":
+      return MARKDOWN_MATH_CHUNK;
     case "ui/src/components/solid/registry-category-icon.tsx":
     case "ui/src/pages/plugins/catalog-grid.tsx":
     case "ui/src/pages/plugins/plugin-card.tsx":
@@ -219,6 +223,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "deferred-ui-support";
     case "ui/src/components/mcp-app-catalog.tsx":
     case "ui/src/lib/mcp-app-catalog.ts":
+      // Apps and discovery-enabled composers share the catalog without loading each other.
+      return "mcp-app-catalog";
     case "ui/src/components/mcp-app-pane-events.ts":
     case "ui/src/lib/mcp-app-message-content.ts":
     case "ui/src/lib/protocol-validators.generated/board.js":
@@ -575,6 +581,9 @@ export function controlUiStableChunkName(id: string): string | undefined {
   if (moduleIdIncludesPackage(id, "highlight.js")) {
     return "markdown-highlight-runtime";
   }
+  if (moduleIdIncludesPackage(id, "katex")) {
+    return MARKDOWN_MATH_CHUNK;
+  }
   if (moduleIdIncludesPackage(id, "remend")) {
     return "chat-transcript-runtime";
   }
@@ -723,6 +732,10 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 styles.add("ui/src/pages/chat/components/chat-pane-mobile-composition.css");
                 styles.add("ui/src/styles/chat/context-breakdown.css");
                 styles.add("ui/src/pages/chat/components/chat-session-activity.css");
+                // The child reader's styles compress better in the existing chat sheet.
+                styles.add("ui/src/pages/chat/components/chat-subagents-mobile.css");
+                styles.add("ui/src/pages/chat/components/chat-subagents-panel-desktop.css");
+                styles.add("ui/src/pages/chat/components/chat-subagents-working.css");
                 styles.add("ui/src/pages/chat/components/chat-details-processes.css");
               }
               return {
