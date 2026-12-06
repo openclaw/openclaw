@@ -555,7 +555,10 @@ export async function executeNodeHostCommand(
               : `Exec finished (node=${target.nodeId} id=${approvalId}, ${exitLabel})`;
             await execHostShared.sendExecApprovalFollowupResult(
               followupTarget,
-              withNodePathPrependWarning(summary, warnNodePath),
+              withNodePathPrependWarning(
+                [summary, invocation.ptyWarning].filter(Boolean).join("\n\n"),
+                warnNodePath,
+              ),
             );
           } catch {
             if (params.signal?.aborted || nodeInvocationCompleted) {

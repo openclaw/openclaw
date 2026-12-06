@@ -53,6 +53,11 @@ Matching session keys pass the current visibility checks before result limits ar
 applied. Searches do not page through the session inventory or retain an authorization
 snapshot between requests. Passing `sessionKey` restricts the search to that session.
 
+An unscoped search can match the question you just asked. If all the matches are
+from the current session, that does not rule out earlier work. Retry with a few
+distinctive topic words, or use `sessions_list` to find a likely session and
+`sessions_history` to read it.
+
 Each transcript search request allows up to 90 seconds, leaving dispatch and
 authorization headroom around the reader's 60-second budget, including worker admission.
 If it times out, retry `sessions_search` with a `sessionKey` to search one session

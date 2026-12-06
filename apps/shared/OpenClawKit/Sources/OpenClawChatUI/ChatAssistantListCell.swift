@@ -15,6 +15,30 @@ struct ChatAssistantListCell: Identifiable {
     let joinsAbove: Bool
     let joinsBelow: Bool
 
+    /// The messages and tool calls the cell shows. An older page can re-identify a surviving cell:
+    /// an activity run is named by its first call, and a tool result merges into its call's row.
+    /// The reading position finds the cell again by what it still shows.
+    var readingMembers: Set<String> {
+        guard case let .row(row)? = self.part else { return [] }
+        switch row {
+        case let .message(message): return Self.readingMembers(of: [message])
+        case let .completedWork(work): return Self.readingMembers(of: work.messages)
+        default: return ["row:\(row.id)"]
+        }
+    }
+
+    private static func readingMembers(of messages: [OpenClawChatMessage]) -> Set<String> {
+        var members = Set<String>()
+        for message in messages {
+            members.insert("message:\(message.presentationID)")
+            if let call = message.toolCallId { members.insert("call:\(call)") }
+            for block in message.content where block.isToolCall || block.isToolResult {
+                if let call = block.id { members.insert("call:\(call)") }
+            }
+        }
+        return members
+    }
+
     private static func rowID(_ row: ChatTranscriptRow) -> ID {
         #if os(iOS)
         if case let .completedWork(work) = row, work.isActivityRun, let first = work.messages.first,
@@ -42,6 +66,11 @@ struct ChatAssistantListCell: Identifiable {
         }
 
         private var last: Snapshot?
+
+        /// The cells last projected, as the List shows them.
+        var cells: [ChatAssistantListCell] {
+            self.last?.cells ?? []
+        }
 
         func project(
             rows: [ChatTranscriptRow],

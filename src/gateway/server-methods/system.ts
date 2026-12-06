@@ -253,7 +253,7 @@ export const systemHandlers: GatewayRequestHandlers = {
   "system-presence": async (options) => {
     const { respond, client, context, params } = options;
     const projection = getSessionRowProjection(context);
-    while (projection?.needsMembershipPreparation()) {
+    if (projection?.needsMembershipPreparation()) {
       await projection.prepareMembership();
       readGatewayRequestMutationAuthority(options).assertCurrent();
     }

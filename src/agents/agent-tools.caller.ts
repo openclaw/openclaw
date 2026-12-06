@@ -9,6 +9,7 @@ import { isToolWrappedWithBeforeToolCallHook } from "./before-tool-call-metadata
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
 import { captureDelegatedToolPolicyAssertion } from "./delegated-tool-policy.js";
+import { toolPolicyNames } from "./tool-operation-identity.js";
 import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import {
   buildPluginToolGroups,
@@ -37,10 +38,12 @@ export function createCodingToolsGatewayCaller(params: {
   for (const tool of params.tools ?? []) {
     const meta = getPluginToolMeta(tool);
     if (meta) {
-      toolMetadata.set(normalizeToolPolicyName(tool.name), {
-        pluginId: meta.pluginId,
-        ...(meta.ownerUnverified ? { ownerUnverified: true as const } : {}),
-      });
+      for (const id of toolPolicyNames(tool)) {
+        toolMetadata.set(normalizeToolPolicyName(id), {
+          pluginId: meta.pluginId,
+          ...(meta.ownerUnverified ? { ownerUnverified: true as const } : {}),
+        });
+      }
     }
   }
   const activeCaller = getGatewayToolCallerIdentity();
@@ -52,12 +55,14 @@ export function createCodingToolsGatewayCaller(params: {
     ? captureDelegatedToolPolicyAssertion(options.config, delegatedPolicy)
     : undefined;
   const allowedWithoutDelegation = (tool: Parameters<typeof getPluginToolMeta>[0]) =>
-    createToolPolicyMatcher(
-      expandPolicyWithPluginGroups(
-        capabilityProfile.policy.inheritedToolPolicyForSpawn,
-        buildPluginToolGroups({ tools: [tool], toolMeta: getPluginToolMeta }),
+    toolPolicyNames(tool).every(
+      createToolPolicyMatcher(
+        expandPolicyWithPluginGroups(
+          capabilityProfile.policy.inheritedToolPolicyForSpawn,
+          buildPluginToolGroups({ tools: [tool], toolMeta: getPluginToolMeta }),
+        ),
       ),
-    )(tool.name);
+    );
   const settleBatch =
     capabilityProfile.policy.requesterPolicySource === "completion-handoff"
       ? options?.trustedInternalHandoff?.settleBatch
@@ -95,6 +100,7 @@ export function createCodingToolsGatewayCaller(params: {
           ...(options.sourceReplyDeliveryMode === "message_tool_only"
             ? { sessionEventDelivery: false as const }
             : {}),
+          ...(options.requesterModel ? { sessionEventModel: options.requesterModel } : {}),
           receiptAdmissions: settleBatch?.receiptAdmission
             ? [settleBatch.receiptAdmission]
             : undefined,

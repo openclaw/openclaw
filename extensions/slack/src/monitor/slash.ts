@@ -44,7 +44,11 @@ import { formatSlackError } from "../errors.js";
 import { truncateSlackText } from "../truncate.js";
 import { resolveSlackCommandIngress, resolveSlackEffectiveAllowFrom } from "./auth.js";
 import { resolveSlackChannelConfig, type SlackChannelConfigResolved } from "./channel-config.js";
-import { buildSlackSlashCommandMatcher, resolveSlackSlashCommandConfig } from "./commands.js";
+import {
+  buildSlackSlashCommandMatcher,
+  resolveSlackSlashCommandConfig,
+  resolveSlackCommandSource,
+} from "./commands.js";
 import {
   normalizeSlackChannelType,
   resolveSlackChatType,
@@ -466,23 +470,19 @@ export function createSlackCommandHandler(params: {
       });
       const routingTeamId = (eventScope?.teamId ?? ctx.teamId) || undefined;
       const sessionTarget: {
-        isCurrent:
-          | typeof p.isSessionTargetCurrent
-          | Awaited<ReturnType<typeof captureSlackSessionTargetGuard>>["isCurrent"];
+        isCurrent?: Awaited<
+          ReturnType<typeof resolveSlackSessionEventRoutingContext>
+        >["isCurrentSession"];
         source?: Awaited<ReturnType<typeof captureSlackSessionTargetGuard>>["source"];
-      } = { isCurrent: p.isSessionTargetCurrent };
+      } = {};
       const resolveSlashRoute = async (): Promise<ResolvedAgentRoute> => {
         if (p.threadTs) {
           if (p.sessionTarget) {
-            const current = await captureSlackSessionTargetGuard(
-              ctx,
-              p.sessionTarget,
-              p.isSessionTargetCurrent,
-            );
+            const current = await captureSlackSessionTargetGuard(ctx, p.sessionTarget);
             sessionTarget.isCurrent = current.isCurrent;
             sessionTarget.source = current.source;
             releaseSessionTarget = current.release;
-            return p.sessionTarget;
+            return p.sessionTarget.route;
           }
           const routing = await resolveSlackSessionEventRoutingContext({
             intent: "stop",
@@ -621,7 +621,6 @@ export function createSlackCommandHandler(params: {
       const channelName = channelInfo?.name;
       const roomLabel = channelName ? `#${channelName}` : `#${command.channel_id}`;
       const {
-        buildChannelInboundEventContext,
         deliverSlackSlashReplies,
         dispatchChannelInboundTurn,
         isChannelPartialDeliveryError,
@@ -646,7 +645,7 @@ export function createSlackCommandHandler(params: {
         : isRoom
           ? `slack:channel:${routeTarget.peerId}`
           : `slack:group:${routeTarget.peerId}`;
-      const ctxPayload = (ctx.buildContext ?? buildChannelInboundEventContext)({
+      const ctxPayload = ctx.buildContext({
         channelIngress: slashIngress,
         channel: "slack",
         accountId: route.accountId,
@@ -678,6 +677,9 @@ export function createSlackCommandHandler(params: {
             : slashReplyTarget,
         },
         message: { body: prompt, bodyForAgent: prompt, rawBody: prompt, commandBody: prompt },
+        channelContext: {
+          chat: { commandSource: resolveSlackCommandSource(prompt), commandInvocationText: prompt },
+        },
         access: { commands: { authorized: commandAuthorized } },
         extra: {
           CommandArgs: commandArgs,

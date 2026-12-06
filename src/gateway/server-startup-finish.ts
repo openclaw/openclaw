@@ -31,6 +31,7 @@ import { activateGatewayAgentDatabaseStartup } from "./server-agent-database-sta
 import type { GatewayKernelRuntime } from "./server-kernel-request-runtime.js";
 import { clearGatewayMaintenanceHandles } from "./server-maintenance-lifecycle.js";
 import { refreshConnectedNodeSurfaceCaches } from "./server-methods/nodes.read.js";
+import { broadcastPortalChange } from "./server-methods/portals.session.js";
 import { assertGatewayRuntimeSecurityConfig } from "./server-runtime-config.js";
 import { logGatewayReady } from "./server-startup-readiness.js";
 import { startGatewayTlsRenewal } from "./server-tls-renewal.js";
@@ -38,6 +39,7 @@ import type { GatewayHttpTransport } from "./server-transport-bridge.js";
 import { startWorkerHumanPresence } from "./server/client-human-presence.js";
 import { collectGatewayWorkerPoolMetrics } from "./server/process-vitals.js";
 import { disconnectDisallowedGatewayPolicyClients } from "./server/ws-origin-policy.js";
+import { checkGatewayInstallationReplacement } from "./stale-install.js";
 import { DEFAULT_TERMINAL_DETACH_SECONDS } from "./terminal/session-limits.js";
 
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
@@ -182,6 +184,11 @@ export async function finishGatewayStartup(params: {
   );
   await startupTrace.measure("http.listen", () => runtime.startListening());
   startupTrace.mark("http.bound");
+  if (!opts.updateCanary) {
+    runtime.startPermanentPortals(() =>
+      broadcastPortalChange({ broadcast }, runtime.portalService),
+    );
+  }
   // Join independent preparation before channels start or failure cleanup retires its owners.
   const requestRuntimeReady = runtime.ensureRequestRuntimeReady().then(() => {
     // Readiness is also the performance collector's evidence boundary. Flush the
@@ -343,15 +350,20 @@ export async function finishGatewayStartup(params: {
             if (lifecycle.closePreludeStarted) {
               return null;
             }
-            // Presence maintenance consumes registered repository capabilities. Reset
-            // crash-left presence after plugin attachment but before worker recovery.
+            // Bind observed presence before recovery, but keep remote reserve work
+            // off readiness. The environment service owns its shutdown drain.
             if (workerEnvironmentService) {
-              await startWorkerHumanPresence({
+              log.info("Prepared worker maintenance started in background");
+              void startWorkerHumanPresence({
                 clients,
                 service: workerEnvironmentService,
                 log,
                 registerSidecar: registerGatewayLifetimeSidecars,
-              });
+              }).then(
+                () => log.info("Prepared worker maintenance finished"),
+                (error: unknown) =>
+                  log.warn(`Prepared worker maintenance failed: ${String(error)}`),
+              );
             }
             databasePreparationReady.resolve(); // Plugins are attached; worker recovery awaits admission.
             return workerPlacementRuntime
@@ -464,6 +476,7 @@ export async function finishGatewayStartup(params: {
     log: log.child("tls"),
   });
   if (tlsRenewal) {
+    gatewayRequestContext.getTlsRenewalValidFrom = tlsRenewal.getPendingValidFrom;
     registerGatewayLifetimeSidecars(tlsRenewal);
   }
   let appliedCustomPluginUiEnabled = isCustomPluginUiEnabled(gatewayPluginConfigAtStart);
@@ -676,6 +689,24 @@ export async function finishGatewayStartup(params: {
         startupTrace.detail("memory.post-ready", collectGatewayProcessMemoryUsageMb());
       },
     });
+    if (opts.pruneRecoveryImages) {
+      registerGatewayLifetimeSidecars(
+        gatewayRuntimeServices.scheduleGatewayIdleTask({
+          id: "maintenance:recovery-images",
+          scheduler: runtime.scheduler,
+          delayMs: POST_READY_MAINTENANCE_DELAY_MS,
+          retryDelayMs: POST_READY_MAINTENANCE_DELAY_MS,
+          isClosing: () => lifecycle.closePreludeStarted,
+          waitForReady: params.waitForPostReadyWork,
+          isBusy: () =>
+            !getReadiness().coreReady ||
+            getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0,
+          run: opts.pruneRecoveryImages,
+          log,
+          errorMessage: "Recovery image cleanup failed",
+        }),
+      );
+    }
     // This Gateway may still import boot-generation code after an install retires
     // it. Capture those paths before the idle delay; cleanup also protects the new ledger.
     const startupInstallPaths = [
@@ -699,6 +730,10 @@ export async function finishGatewayStartup(params: {
         isBusy: () => getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0,
         run: async () => {
           await params.waitForPostReadyWork();
+          // The successor owns this pass once npm replaces the running build.
+          if (await checkGatewayInstallationReplacement()) {
+            return;
+          }
           const { cleanupGatewayRetiredPluginArtifacts } =
             await import("./server-retained-plugin-cleanup.js");
           await cleanupGatewayRetiredPluginArtifacts({

@@ -57,7 +57,9 @@ import { formatMissingCostEntries } from "../infra/session-cost-usage-totals.js"
 import { loadSessionCostSummariesFromCache } from "../infra/session-cost-usage.js";
 import { resolveModelCostConfig } from "../model-catalog/usage-pricing.js";
 import { resolveProviderModelProfilePolicy } from "../plugins/provider-model-profiles.js";
+import { findProviderRuntimeRegistrationInRegistry } from "../plugins/provider-registry-selection.js";
 import { resolveActiveProviderThinkingProfile } from "../plugins/provider-thinking-active.js";
+import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveNormalizedAccountEntry } from "../routing/account-lookup.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
@@ -574,23 +576,38 @@ export async function buildStatusReplyParts(
     modelRefs.active.model || model,
   );
   const sessionThinkingLevel = normalizeThinkLevel(sessionEntry?.thinkingLevel);
-  const statusProfile =
+  const canPrepareThinkingProfile =
     (resolvedThinkLevel === undefined || params.thinkingExplicit === false) &&
     sessionThinkingLevel === undefined &&
     configuredThinkingDefault === undefined &&
-    selectedCatalogEntry &&
-    effectiveHarness === "openclaw" &&
-    hasBuiltInReasoningDefault(selectedLookupProvider)
-      ? prepareCandidateModelProfile({
-          provider: selectedLookupProvider,
-          modelId: selectedLookupModel,
-          wireModelId: selectedCatalogEntry.id,
-          modelParams: selectedCatalogEntry.params,
-          runtime: effectiveHarness,
-          policy: resolveProviderModelProfilePolicy({ provider: selectedLookupProvider }),
-        })
+    selectedCatalogEntry !== undefined &&
+    effectiveHarness !== undefined &&
+    (effectiveHarness === "openclaw" || selectedCatalogEntry.nativeRuntime === effectiveHarness) &&
+    hasBuiltInReasoningDefault(selectedLookupProvider);
+  const nativeThinkingRegistry =
+    canPrepareThinkingProfile && effectiveHarness !== "openclaw"
+      ? (owner?.pluginRegistry ?? getActivePluginRegistry())
       : undefined;
-  const profileThinkingSelection =
+  const statusProfile = canPrepareThinkingProfile
+    ? prepareCandidateModelProfile({
+        provider: selectedLookupProvider,
+        modelId: selectedLookupModel,
+        wireModelId: selectedCatalogEntry.id,
+        modelParams: selectedCatalogEntry.params,
+        runtime: effectiveHarness,
+        policy:
+          effectiveHarness === "openclaw"
+            ? resolveProviderModelProfilePolicy({ provider: selectedLookupProvider })
+            : nativeThinkingRegistry
+              ? findProviderRuntimeRegistrationInRegistry({
+                  registry: nativeThinkingRegistry,
+                  provider: selectedLookupProvider,
+                  ownerRefs: [],
+                })?.provider
+              : undefined,
+      })
+    : undefined;
+  const statusThinkingSelection =
     statusProfile?.modelProfile.resolved.common?.behavior?.chat?.defaults?.reasoning?.level !==
     undefined
       ? (await loadThinkingLevelRuntime()).resolveThinkingSelectionForModel({
@@ -599,7 +616,15 @@ export async function buildStatusReplyParts(
           catalogResolver: () => selectedCatalogEntry,
           agentRuntime: effectiveHarness,
           preparedModelProfile: statusProfile,
+          ...(effectiveHarness === "openclaw"
+            ? {}
+            : { providerPolicySource: nativeThinkingRegistry ?? "active" }),
         })
+      : undefined;
+  // Only the native owner can replace the existing status default for its selected row.
+  const profileThinkingSelection =
+    effectiveHarness === "openclaw" || statusThinkingSelection?.requestedProfileDefault === true
+      ? statusThinkingSelection
       : undefined;
   const requestedThinkLevel =
     profileThinkingSelection?.requestedLevel ??

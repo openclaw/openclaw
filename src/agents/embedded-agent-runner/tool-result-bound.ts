@@ -239,8 +239,7 @@ export async function boundToolResult<T extends { content: unknown[]; details?: 
         );
   };
   const sizeOnly = cut(
-    (omitted) =>
-      `[... ${Math.max(1, Math.floor(omitted))} chars omitted. ${INCOMPLETE} The tool already ran: for a read-only page, request a smaller page from the same start; do not repeat a mutation to recover output.]`,
+    (omitted) => `[... ${Math.max(1, Math.floor(omitted))} chars omitted. ${INCOMPLETE}]`,
   );
   if (sizeOnly === result) {
     return result;

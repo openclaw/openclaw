@@ -70,6 +70,7 @@ import {
   resolveEmbeddedAttemptToolConstructionPlan,
 } from "./attempt-tool-construction-plan.js";
 import { buildEmbeddedAttemptToolRunContext } from "./attempt-tool-run-context.js";
+import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -150,6 +151,9 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       runtimePlan: attempt.runtimePlan,
       config: attempt.config,
       trigger: attempt.trigger,
+      // Only restore discovery for a pinned plugin plan. Its catalog is built after the
+      // ordinary flush policy projection, from that plan's writers and lookup tools alone.
+      memoryFlushToolSearch: attempt.memoryFlushPin?.needsDispatcher,
       agentId: params.setup.sessionAgentId,
       sessionKey: params.setup.sandboxSessionKey,
       forceMessageTool: forceDirectMessageTool,
@@ -188,12 +192,11 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     toolSearchControlsEnabled: toolSearchControlsEnabledForRun,
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
-  // A run's allowlist refuses what it does not name instead of narrowing a fixed listing.
-  const fixedListing = listsFixedToolSet(
-    toolSearchConfig,
-    toolSearchControlsEnabledForRun,
-    attempt.sessionKey,
-  );
+  // Memory flushes and bounded auxiliary runs need only their own tools, not the parent session's set.
+  const fixedListing =
+    attempt.trigger !== "memory" &&
+    !attempt.disableToolSearch &&
+    listsFixedToolSet(attempt.sessionKey);
   const toolsAllowGated = attempt.toolsAllow !== undefined && fixedListing;
   const toolConstructionPlan = resolveEmbeddedAttemptToolConstructionPlan({
     disableTools: attempt.disableTools,
@@ -233,10 +236,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   // Compaction summaries omit screenshot image blocks. Frames are bound to this
   // generation so retained tool-result text cannot authorize stale coordinates.
   const computerContextEpoch: ComputerContextEpoch = { value: 0 };
-  const spillOwner = {
-    agentId: params.setup.sessionAgentId,
-    sessionKey: attempt.sessionKey?.trim() || attempt.sessionId,
-  };
+  const spillOwner = { agentId: params.setup.sessionAgentId, sessionId: attempt.sessionId };
   const skillInstructionDeliveryCache = new Map<string, Promise<boolean>>();
   const toolSearchCatalogRef = toolSurfaceRuntime.toolSearchCatalogRef;
   const nestedToolActivityState = createAttemptNestedToolActivityState();
@@ -273,7 +273,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     requireExplicitMessageTarget,
     config: toolSearchRuntimeConfig,
     sessionKey: params.setup.sandboxSessionKey,
-    runSessionKey: spillOwner.sessionKey,
+    runSessionKey: attempt.sessionKey?.trim() || attempt.sessionId,
     sessionId: attempt.sessionId,
     runId: attempt.runId,
     agentDir: params.agentDir,
@@ -411,7 +411,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         toolBindings: {
           ...attempt.toolBindings,
           knowledge_remember: knowledgeRememberCallKey,
-          ...(attempt.prompt?.includes("knowledge_plan_conversations") && completionCheck
+          ...(attempt.toolBindings?.knowledge_scribe === "conversations" && completionCheck
             ? {
                 knowledge_conversation_history_after: (key: string) =>
                   completionCheck.conversationScribe?.historyAfter(key),
@@ -470,7 +470,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         modelCompat: extractModelCompat(attempt.model),
         delegationCapability: attempt.delegationCapability,
         includeCoreTools: toolConstructionPlan.includeCoreTools,
-        includeToolSearchControls: toolSearchControlsEnabledForRun,
+        includeToolSearchControls: attempt.trigger !== "memory" && toolSearchControlsEnabledForRun,
         toolSearchConfig,
         toolSearchCatalogExecutor: params.toolSearchCatalogExecutor,
         toolConstructionPlan: toolConstructionPlan.codingToolConstructionPlan,
@@ -528,11 +528,14 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         );
       }
       params.markCoreToolStage("attempt:create-openclaw-coding-tools");
-      // On a fixed listing the assembly's turn policy already refuses what the allowlist omits.
+      // A fixed listing keeps what the allowlist omits, including host ring-zero tools that
+      // join after the assembly's turn policy, and refuses their calls.
       constructedToolsRaw = toolsAllowGated
-        ? boundTools
+        ? gateEmbeddedAttemptToolsAllow(boundTools, effectiveToolsAllow, {
+            toolMeta: getPluginToolMeta,
+          })
         : applyEmbeddedAttemptToolsAllow(boundTools, effectiveToolsAllow, {
-            toolMeta: (tool) => getPluginToolMeta(tool),
+            toolMeta: getPluginToolMeta,
           });
       params.markCoreToolStage("attempt:tools-allow");
     }

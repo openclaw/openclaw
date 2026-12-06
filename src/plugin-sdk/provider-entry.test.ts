@@ -1,3 +1,5 @@
+import type { BuildOpenAICompatibleProviderCatalogParams } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import type { buildSingleProviderApiKeyCatalog as PublicBuildSingleProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { expect, it, vi } from "vitest";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import { capturePluginRegistration as captureRegistration } from "../plugins/captured-registration.js";
@@ -90,6 +92,79 @@ async function captureProviderEntry(
   const staticCatalog = await provider?.staticCatalog?.run(catalogContext(config));
   return { captured, provider, catalog, staticCatalog };
 }
+
+it("keeps public builder contracts callable without arguments", async () => {
+  const value = { baseUrl: "https://builder.example/v1", models: [] };
+  const keys: string[] = [];
+  const builder: Parameters<typeof PublicBuildSingleProviderCatalog>[0]["buildProvider"] = (
+    apiKey = "standalone-key",
+  ) => {
+    keys.push(apiKey);
+    return value;
+  };
+  const liveBuilder: BuildOpenAICompatibleProviderCatalogParams["buildProvider"] = builder;
+  expect(await builder()).toBe(value);
+  expect(await liveBuilder()).toBe(value);
+  expect(keys).toEqual(["standalone-key", "standalone-key"]);
+});
+
+it("calls declared builders without supplying a provider-specific optional argument", async () => {
+  const ctx: ProviderCatalogContext = {
+    ...catalogContext(),
+    manifestModelDefaults: Object.freeze({
+      models: Object.freeze([
+        Object.freeze({ id: "default", compat: Object.freeze({ defaultThinkingLevel: "high" }) }),
+      ]),
+    }),
+  };
+  const catalog = {
+    baseUrl: "https://builder.example/v1",
+    models: [createModel("custom", "Custom")],
+  };
+  const buildProvider = vi.fn((apiKey = "provider-key") => ({ ...catalog, apiKey }));
+  const buildStaticProvider = vi.fn((apiKey = "provider-key") => ({ ...catalog, apiKey }));
+  const { providers } = captureRegistration(
+    createEntry({ catalog: { buildProvider, buildStaticProvider } }),
+  );
+  const provider = providers[0]!;
+  const live = await provider.catalog!.run(ctx);
+  const offline = await provider.staticCatalog!.run(ctx);
+  expect(buildProvider).toHaveBeenCalledExactlyOnceWith();
+  expect(buildStaticProvider).toHaveBeenCalledExactlyOnceWith();
+  expect(live).toEqual({ provider: { ...catalog, apiKey: "test-key" } });
+  expect(offline).toEqual({ provider: { ...catalog, apiKey: "provider-key" } });
+  expect(catalog.models[0]?.compat?.defaultThinkingLevel).toBeUndefined();
+});
+
+it("lets custom catalog hooks pass captured defaults to their own builder", async () => {
+  const ctx: ProviderCatalogContext = {
+    ...catalogContext(),
+    manifestModelDefaults: Object.freeze({
+      models: Object.freeze([
+        Object.freeze({ id: "custom", compat: Object.freeze({ defaultThinkingLevel: "high" }) }),
+      ]),
+    }),
+  };
+  const buildProvider = vi.fn((defaults: ProviderCatalogContext["manifestModelDefaults"]) => ({
+    baseUrl: "https://builder.example/v1",
+    models: [{ ...createModel("custom", "Custom"), compat: defaults?.models[0]?.compat }],
+  }));
+  const run = async (context: ProviderCatalogContext) => ({
+    provider: buildProvider(context.manifestModelDefaults),
+  });
+  const { providers } = captureRegistration(createEntry({ catalog: { run, staticRun: run } }));
+  const provider = providers[0]!;
+  const live = await provider.catalog!.run(ctx);
+  const offline = await provider.staticCatalog!.run(ctx);
+  expect(buildProvider.mock.calls).toEqual([
+    [ctx.manifestModelDefaults],
+    [ctx.manifestModelDefaults],
+  ]);
+  expect(live).toEqual(offline);
+  expect(live).toMatchObject({
+    provider: { models: [{ id: "custom", compat: { defaultThinkingLevel: "high" } }] },
+  });
+});
 
 it("keeps static catalog registration independent of live discovery", async () => {
   const liveCatalog = { provider: { baseUrl: "https://live.test/v1", models: [] } };

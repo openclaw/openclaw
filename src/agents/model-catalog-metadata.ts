@@ -1,4 +1,5 @@
 import { ownsThinkingProfile } from "@openclaw/model-catalog-core/model-catalog-types";
+import { mergeProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import {
   PREPARED_THINKING_POLICY,
   type ThinkingCatalogPolicyCarrier,
@@ -173,6 +174,10 @@ export function overlayCatalogMetadata(
           },
           configuredCompat: overlay.compat,
         })
-      : mergeCatalogFields(routeBase.compat, overlay.compat),
+      : mergeProfileDefaultOrigin(
+          mergeCatalogFields(routeBase.compat, overlay.compat),
+          routeBase.compat,
+          overlay.compat,
+        ),
   };
 }

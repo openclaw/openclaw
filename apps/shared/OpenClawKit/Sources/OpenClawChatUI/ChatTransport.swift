@@ -318,6 +318,39 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         _ agentID: String?,
         _ inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
 
+    public typealias PrepareVideo = @Sendable (
+        OpenClawChatOutboxAttachment,
+        Int,
+        OpenClawChatOutboxCommand) async throws -> String
+    private let prepareVideo: PrepareVideo?
+    private let inlineLimit: Int?
+
+    public func attachments(for command: OpenClawChatOutboxCommand) async throws -> [OpenClawChatAttachmentPayload] {
+        // A queued command can outlive a Gateway downgrade or a move to a WebSocket-only route.
+        if let inlineLimit {
+            var remaining = inlineLimit
+            for file in command.attachments where self.prepareVideo == nil || !file.mimeType.hasPrefix("video/") {
+                guard file.data.count <= remaining else { throw URLError(.dataLengthExceedsMaximum) }
+                remaining -= file.data.count
+            }
+        }
+        var result: [OpenClawChatAttachmentPayload] = []
+        for (index, attachment) in command.attachments.enumerated() {
+            let uploadID: String? = if attachment.mimeType.hasPrefix("video/"), let prepareVideo {
+                try await prepareVideo(attachment, index, command)
+            } else {
+                nil
+            }
+            result.append(.init(
+                type: attachment.type,
+                mimeType: attachment.mimeType,
+                fileName: attachment.fileName,
+                content: uploadID == nil ? attachment.data.base64EncodedString() : "",
+                videoUploadID: uploadID))
+        }
+        return result
+    }
+
     private let sendTargetedMessageImpl: SendTargetedMessage
     private let requestTargetedHistoryImpl: RequestHistoryWithReceipts
     public let sessionRoutingContract: String?
@@ -329,10 +362,14 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         requestHistoryWithReceipts: @escaping RequestHistoryWithReceipts,
         sessionRoutingContract: String? = nil,
         supportsSessionSettingsCAS: Bool = false,
-        supportsInputCustody: Bool = false)
+        supportsInputCustody: Bool = false,
+        inlineLimit: Int? = nil,
+        prepareVideo: PrepareVideo? = nil)
     {
         self.sendTargetedMessageImpl = sendTargetedMessage
         self.requestTargetedHistoryImpl = requestHistoryWithReceipts
+        self.inlineLimit = inlineLimit
+        self.prepareVideo = prepareVideo
         self.sessionRoutingContract = sessionRoutingContract
         self.supportsSessionSettingsCAS = supportsSessionSettingsCAS
         self.supportsInputCustody = supportsInputCustody
@@ -742,14 +779,6 @@ public struct OpenClawChatModelCatalogSnapshot: Sendable, Equatable {
     public let availabilityIsSessionScoped: Bool
     public let refreshFailed: Bool
     public let modelSelectionPolicy: OpenClawChatModelSelectionPolicy?
-
-    public var message: String? {
-        if !self.availabilityIsSessionScoped {
-            return String(
-                localized: "Update your Gateway to use session model choices. Slash commands are still available.")
-        }
-        return nil
-    }
 
     public init(
         choices: [OpenClawChatModelChoice],

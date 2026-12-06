@@ -24,6 +24,7 @@ import {
 } from "../../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../../state/agent-database-startup.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
+import { persistAgentSchemaMetadata } from "../../state/openclaw-agent-db-metadata-write.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -233,9 +234,8 @@ it("lists admitted sessions across cached targets while preserving a refused dat
   const { DatabaseSync } = requireNodeSqlite();
   const editMetadata = (version: number, agentId: string) => {
     const database = new DatabaseSync(copyPath);
-    database.exec(
-      `PRAGMA user_version = ${version}; UPDATE schema_meta SET agent_id = '${agentId}', schema_version = ${version};`,
-    );
+    database.exec(`PRAGMA user_version = ${version};`);
+    persistAgentSchemaMetadata(database, agentId, version);
     database.close();
   };
   const preflight = () =>

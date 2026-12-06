@@ -1,6 +1,8 @@
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { getActiveAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import {
   applyCodeModeCatalog,
@@ -20,6 +22,7 @@ import {
 } from "./tool-search-config.js";
 import type { ToolSearchConfig } from "./tool-search-protocol.js";
 import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
+import type { AnyAgentTool } from "./tools/common.js";
 
 const profileToolSearchDefaultsSchema = toolSearchDefaultsSchema.partial();
 
@@ -34,6 +37,8 @@ export type AgentToolSurfacePlanParams = {
   modelId?: string;
   codeModeOverride?: boolean | "auto";
   disableToolSearch?: true;
+  /** Restore only the restricted catalog of a memory flush on its source's Tool Search pin. */
+  memoryFlushToolSearch?: boolean;
   toolsEnabled: boolean;
   disableTools?: boolean;
   isRawModelRun: boolean;
@@ -79,7 +84,8 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   // Apply restrictions after snapshot selection so config rebinding cannot
   // restore discovery for direct-tool or persistence-only turns.
   const isMemoryFlushRun = params.trigger === "memory";
-  const disablesToolSearch = params.disableToolSearch || isMemoryFlushRun;
+  const disablesToolSearch =
+    params.disableToolSearch || (isMemoryFlushRun && !params.memoryFlushToolSearch);
   const toolSearchRuntimeConfig = disablesToolSearch
     ? {
         ...selectedToolConfig,
@@ -129,14 +135,13 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   };
   const toolsAvailable =
     params.toolsEnabled &&
-    !isMemoryFlushRun &&
     getActiveAgentRingZeroTools().length === 0 &&
     params.disableTools !== true &&
     !params.isRawModelRun &&
     restrictions.every((allow) => allow.length > 0) &&
     !completionPrivateMessageOnly;
   const codeModeControlsEnabled =
-    toolsAvailable && isCodeModeEngagedForModel(codeModeConfig, params.model);
+    toolsAvailable && !isMemoryFlushRun && isCodeModeEngagedForModel(codeModeConfig, params.model);
   const toolSearchControlsEnabled =
     toolsAvailable && !codeModeControlsEnabled && toolSearchConfig.enabled;
   return {
@@ -164,6 +169,66 @@ export function prepareAgentToolSurfacePresentation(
     },
     forceDirectMessageTool: params.forceDirectMessageTool,
   };
+}
+
+const PLUGIN_ALWAYS_LOADED_TOOL_BYTES = 8_000;
+const log = createSubsystemLogger("agents/tool-surface");
+let lastOverBudgetWarning: string | undefined;
+
+/**
+ * Each plugin gets an equal share of the budget. Plugins asking for less go first, so the share they
+ * leave unused goes to the others. Inside a plugin, tools are offered in the order its manifest lists
+ * them in `contracts.tools`. A tool that does not fit what is left of its plugin's share loads only if
+ * bytes are still free after every plugin had its turn; otherwise it stays deferred.
+ */
+function selectAlwaysLoadedPluginToolNames(tools: readonly AnyAgentTool[]): string[] {
+  const requests = new Map<string, { name: string; bytes: number; rank: number }[]>();
+  for (const tool of tools) {
+    const meta = getPluginToolMeta(tool);
+    if (meta?.alwaysLoadedRank !== undefined) {
+      const { name, description, parameters } = tool;
+      const bytes = Buffer.byteLength(JSON.stringify({ name, description, parameters }));
+      const request = { name, bytes, rank: meta.alwaysLoadedRank };
+      requests.set(meta.pluginId, [...(requests.get(meta.pluginId) ?? []), request]);
+    }
+  }
+  const queues = [...requests]
+    .map(([pluginId, queue]) => ({
+      pluginId,
+      queue: queue.toSorted((a, b) => a.rank - b.rank),
+      bytes: queue.reduce((sum, request) => sum + request.bytes, 0),
+    }))
+    .toSorted((a, b) => a.bytes - b.bytes || (a.pluginId < b.pluginId ? -1 : 1));
+  const loaded: string[] = [];
+  const skipped: { name: string; bytes: number }[] = [];
+  let remaining = PLUGIN_ALWAYS_LOADED_TOOL_BYTES;
+  for (const [index, { queue }] of queues.entries()) {
+    let share = remaining / (queues.length - index);
+    for (const request of queue) {
+      if (request.bytes <= share) {
+        share -= request.bytes;
+        remaining -= request.bytes;
+        loaded.push(request.name);
+      } else {
+        skipped.push(request);
+      }
+    }
+  }
+  const deferred: string[] = [];
+  for (const request of skipped) {
+    if (request.bytes <= remaining) {
+      remaining -= request.bytes;
+      loaded.push(request.name);
+    } else {
+      deferred.push(request.name);
+    }
+  }
+  const warning = deferred.join(", ");
+  if (warning && warning !== lastOverBudgetWarning) {
+    lastOverBudgetWarning = warning;
+    log.warn(`Plugin tools over the always-loaded budget stay deferred and searchable: ${warning}`);
+  }
+  return loaded;
 }
 
 type CodeModeCatalogParams = Parameters<typeof applyCodeModeCatalog>[0];
@@ -197,6 +262,13 @@ export function applyAgentToolSurfaceCatalog({
     model.toolSearchMode === "tools"
   ) {
     directToolNames.push("web_search", "web_fetch", "memory_search", "memory_get");
+  }
+  // Operator include/exclude selectors already decide placement; Code Mode ignores them.
+  if (
+    codeModeControlsEnabled ||
+    (toolSearchConfig.enabled && !toolSearchConfig.include && !toolSearchConfig.exclude)
+  ) {
+    directToolNames.push(...selectAlwaysLoadedPluginToolNames(catalogParams.tools));
   }
   return applyCatalog({
     ...catalogParams,

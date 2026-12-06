@@ -1,6 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntry } from "../config/sessions/types.js";
-import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import {
   isCronSessionDisplayKey,
@@ -22,9 +22,9 @@ export function readSessionListSelectionFacts(
     parentSessionKey?: string;
   } & Omit<Parameters<typeof isSystemCreatedSessionRow>[0], "key" | "classification">,
 ) {
-  const parsed = parseAgentSessionKey(key);
+  const parsedKey = parseAgentSessionKey(key);
   return {
-    agentId: parsed ? normalizeAgentId(parsed.agentId) : undefined,
+    parsedKey,
     isCronRun: isCronRunSessionKey(key),
     isCron: isCronSessionDisplayKey(key),
     isDock: entry?.createdSurface === "plugin-dock",
@@ -46,7 +46,7 @@ export function readSessionListSelectionFacts(
     isPhantom:
       entry?.updatedAt == null &&
       !normalizeOptionalString(entry?.sessionId) &&
-      parsed?.rest === "sessions",
+      parsedKey?.rest === "sessions",
   };
 }
 

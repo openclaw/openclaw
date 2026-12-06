@@ -258,8 +258,8 @@ test.skipIf(process.platform === "win32")("pastes the bytes requested by a termi
   const tool = createGatewayExecTool({ allowBackground: true, scopeKey, notifyOnExit: false });
   const started = await tool.execute("start", {
     command: [
-      "for mode in plain enabled disabled; do",
-      'case "$mode" in enabled) printf "\\033[?2004h";; disabled) printf "\\033[?2004l";; esac',
+      "for mode in plain enabled disabled reset; do",
+      'case "$mode" in enabled) printf "\\033[?2004h";; disabled) printf "\\033[?2004l";; reset) printf "\\033[?2004h\\033c";; esac',
       'echo "ready:$mode"; IFS= read -r answer || exit 1',
       'echo "$mode:$(printf %s "$answer" | od -An -tx1 | tr -d " ")!"',
       "done",
@@ -273,12 +273,29 @@ test.skipIf(process.platform === "win32")("pastes the bytes requested by a termi
     ["plain", "796573"],
     ["enabled", "1b5b3230307e7965731b5b3230317e"],
     ["disabled", "796573"],
+    ["reset", "796573"],
   ]) {
     await waitFor("log", `ready:${mode}`);
     await checkRunning("paste", { text: "yes" });
     await checkRunning("submit");
     await waitFor("log", `${mode}:${hex}!`);
   }
+});
+
+test("pastes multiline JSON unchanged into piped stdin", async () => {
+  const scopeKey = "agent:main:paste-json";
+  const run = await runSandboxProcess({
+    command: "read-json",
+    child: 'console.log(JSON.parse(require("node:fs").readFileSync(0, "utf8")).answer)',
+    stdinMode: "pipe-open",
+    finalizeExec: async () => {},
+    scopeKey,
+  });
+  markBackgrounded(run.session);
+  const { checkRunning } = processActions(scopeKey, run.session.id);
+  await checkRunning("paste", { text: '{\n\t"answer": 42\n}\n' });
+  await checkRunning("write", { eof: true });
+  expect(await run.promise).toMatchObject({ exitCode: 0, aggregated: "42" });
 });
 
 const FINALIZER_SECRET = ["sk", "synthetic", "fixture", "never", "real"].join("-");
@@ -436,6 +453,18 @@ test.skipIf(process.platform === "win32").for([
     }
   },
 );
+
+test.each([
+  ["alpha\n\nomega\n", ""],
+  ["", "(no output recorded)"],
+])("distinguishes a blank log line from no output for %j", async (stdout, page) => {
+  const scopeKey = "agent:main:blank-log-line";
+  const source = `process.stdout.write(${JSON.stringify(stdout)})`;
+  const { call } = await startBackground(scopeKey, source, { notifyOnExit: false });
+  await waitForExecScope(scopeKey);
+  const log = await call("log", { offset: 1, limit: 1 });
+  expect(textContent(log)).toBe(`${page}\n\nProcess exited with code 0.`);
+});
 
 test("rejects malformed direct actions before requiring a session id", async () => {
   const result = await createProcessTool().execute("invalid-process-action", {

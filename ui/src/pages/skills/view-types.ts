@@ -57,7 +57,7 @@ export type SkillsProps = {
   readCategories: () => SkillCategoryDirectory | null;
   onRetryCategories: () => void;
   onCategoryChange: (category: SkillsPresentation["clawhubCategory"]) => void;
-  hasNextPage: boolean;
+  nextPage: { cursor: string; initial: boolean } | null;
   onLoadMore: () => void;
   clawhubSearchEpoch: number;
   surface?: "discovery" | "settings";
@@ -67,6 +67,8 @@ export type SkillsProps = {
   library?: JSX.Element;
   pageMenu?: () => JSX.Element;
   showInventory?: boolean;
+  workspaceInventoryVisible: boolean;
+  workspaceInventoryVisibilityPending?: boolean;
   canUpdate: boolean;
   canInstall: boolean;
   loading: boolean;

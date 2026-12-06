@@ -13,6 +13,8 @@
  * Each run records its synthetic wire fixture at <output>.sse for later replay.
  * The recording must match this script's fixture and the selected --text-only mode;
  * replay splits its bytes into 1 KiB chunks before starting measurement.
+ * For outbound counters, compare --managed --stall-monitor --concurrency 12
+ * with and without --outbound-http-metrics, using --sse-padding-bytes 850.
  */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -46,6 +48,12 @@ const { values } = parseArgs({
     chunks: { type: "string", default: "100" },
     "first-event-timeout-ms": { type: "string", default: "0" },
     diagnostics: { type: "boolean", default: false },
+    managed: { type: "boolean", default: false },
+    "stall-monitor": { type: "boolean", default: false },
+    "outbound-http-metrics": { type: "boolean", default: false },
+    concurrency: { type: "string", default: "1" },
+    "wire-batch-size": { type: "string", default: "8" },
+    "sse-padding-bytes": { type: "string", default: "0" },
   },
 });
 assert(values.api === "completions" || values.api === "responses");
@@ -55,6 +63,14 @@ assert(["timing", "allocation", "count"].includes(values.mode));
 assert(values.output, "--output is required");
 const turns = Number(values.turns);
 assert(Number.isSafeInteger(turns) && turns > 0);
+const concurrency = Number(values.concurrency);
+assert(Number.isSafeInteger(concurrency) && concurrency > 0 && turns % concurrency === 0);
+const paddingBytes = Number(values["sse-padding-bytes"]);
+assert(Number.isSafeInteger(paddingBytes) && paddingBytes >= 0);
+const wireBatchSize = Number(values["wire-batch-size"]);
+assert(Number.isSafeInteger(wireBatchSize) && wireBatchSize > 0);
+assert(!values.managed || !values.fixture, "--managed requires the loopback fixture");
+assert(!values["outbound-http-metrics"] || values.managed);
 const warmup = Number(values.warmup);
 assert(Number.isSafeInteger(warmup) && warmup >= 0);
 const {
@@ -187,7 +203,11 @@ if (values.api === "responses") {
   }
   events.push(chunk({}, "tool_calls"));
 }
-const frames = events.map((event) => Buffer.from(`data: ${JSON.stringify(event)}\n\n`));
+const frames = events.map((event) =>
+  Buffer.from(
+    `data: ${JSON.stringify(paddingBytes ? { ...event, fixture_padding: "x".repeat(paddingBytes) } : event)}\n\n`,
+  ),
+);
 frames.push(Buffer.from("data: [DONE]\n\n"));
 let capturedRequest = "";
 let capture = false;
@@ -208,7 +228,7 @@ const server = createServer((req, res) => {
       for (const [i, frame] of frames.entries()) {
         res.write(frame);
         // Keep wire chunks realistic instead of handing the SDK one prebuilt body.
-        if (i % 8 === 7) {
+        if ((i + 1) % wireBatchSize === 0) {
           await setImmediate();
         }
       }
@@ -247,6 +267,10 @@ if (replay) {
       );
     },
   });
+}
+if (values.managed) {
+  const { configureAiTransportBaseHost } = await import("../../src/llm/ai-transport-host.js");
+  configureAiTransportBaseHost();
 }
 // Explicit loopback port range; fixture replay never opens a socket.
 if (!replay) {
@@ -341,6 +365,14 @@ const run = async (hash?: ReturnType<typeof createHash>) => {
 };
 const inspector = new Session();
 let stopCounting: ReturnType<typeof promiseHooks.createHook> | undefined;
+const httpMetrics = values["outbound-http-metrics"]
+  ? await import("../../src/infra/net/outbound-http-body-metrics.js")
+  : undefined;
+const stopHttpMetrics = httpMetrics?.observeOutboundHttpBodies();
+const stallMonitor = values["stall-monitor"]
+  ? (await import("../../src/infra/main-thread-stall.js")).createMainThreadStallMonitor()
+  : undefined;
+stallMonitor?.setEventLoopSampling(true);
 try {
   capture = true;
   const hash = createHash("sha256");
@@ -365,10 +397,17 @@ try {
   const cpuStart = process.cpuUsage();
   const threadStart = process.threadCpuUsage();
   const start = performance.now();
-  for (let i = 0; i < turns; i++) {
+  const timedRun = async () => {
     const turnStart = performance.now();
     await run();
     turnTimings.push(performance.now() - turnStart);
+  };
+  for (let i = 0; i < turns; i += concurrency) {
+    if (concurrency === 1) {
+      await timedRun();
+    } else {
+      await Promise.all(Array.from({ length: concurrency }, timedRun));
+    }
   }
   const elapsedMs = performance.now() - start;
   const cpu = process.cpuUsage(cpuStart);
@@ -387,6 +426,8 @@ try {
     mode: values.mode,
     turns,
     warmup,
+    concurrency,
+    wireBatchSize,
     deltas: turns * deltasPerTurn,
     requests,
     eventCount,
@@ -404,13 +445,21 @@ try {
     sampledBytesPer1000Deltas:
       sampledBytes === undefined ? undefined : (sampledBytes * 1000) / (turns * deltasPerTurn),
     hostLoad,
+    outboundHttp: httpMetrics?.getOutboundHttpBodyMetrics(),
     memory: process.memoryUsage(),
   };
   await writeFile(values.output, `${JSON.stringify(result, null, 2)}\n`);
   console.log(JSON.stringify(result));
 } finally {
   stopCounting?.();
+  stopHttpMetrics?.();
+  stallMonitor?.stop();
   inspector.disconnect();
+  if (values.managed) {
+    const { closeProviderTransportDispatcherPool } =
+      await import("../../src/agents/provider-transport-dispatcher-pool.js");
+    await closeProviderTransportDispatcherPool();
+  }
   if (!replay) {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => {

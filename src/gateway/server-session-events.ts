@@ -375,9 +375,7 @@ async function handleTranscriptUpdateBroadcast(
   const targetStorePath = normalizeOptionalString(update.target?.storePath);
   const completeTarget = hasCompleteTranscriptTarget(update);
   if (legacyMarker && !completeTarget && projection) {
-    do {
-      await projection.prepareMembership();
-    } while (projection.needsMembershipPreparation());
+    await projection.prepareMembership();
     if (params.getSessionRowProjection?.() !== projection) {
       return;
     }

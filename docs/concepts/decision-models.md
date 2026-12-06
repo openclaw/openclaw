@@ -250,8 +250,9 @@ Do not substitute shell or HTTP calls when a configured provider is unavailable,
 request credentials in chat, or treat a failure as a negative answer.
 
 Missing credentials, rate limits, overload, and temporary provider errors leave
-the configured tool available and return an unavailable result. Configuration
-changes follow the existing tool/context refresh lifecycle; execution rechecks
+the configured tool available and return an unavailable result. If Google reports
+`API_KEY_INVALID`, the reason is `authentication`, not `unsupported-input`.
+Configuration changes follow the existing tool/context refresh lifecycle; execution rechecks
 the effective selection and authority. Cancellation propagates to the shared
 Decision runtime and must not start fallback work.
 

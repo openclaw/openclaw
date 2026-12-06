@@ -68,7 +68,6 @@ const SUBAGENT_TOOL_DENY_ALWAYS = [
   // Status/scheduling - main agent coordinates
   "session_status",
   "progress_card",
-  AUTOMATIONS_TOOL_NAME,
   // Direct user/session sends - subagents communicate through announce chain
   "message",
   "sessions_send",
@@ -94,6 +93,7 @@ export function resolveSubagentToolPolicyForSession(
   sessionKey: string,
   opts?: {
     store?: SessionCapabilityStore;
+    personalAutomations?: boolean;
   },
 ): SandboxToolPolicy {
   const configured = cfg?.tools?.subagents?.tools;
@@ -110,6 +110,7 @@ export function resolveSubagentToolPolicyForSession(
     !visibleSpawn && resolveStoredSubagentCapabilities(sessionKey, { cfg, store }).role === "leaf";
   const deny = [
     ...(visibleSpawn ? [] : SUBAGENT_TOOL_DENY_ALWAYS),
+    ...(!visibleSpawn && !opts?.personalAutomations ? [AUTOMATIONS_TOOL_NAME] : []),
     ...(leaf ? SUBAGENT_TOOL_DENY_LEAF : []),
     ...(configured?.deny ?? []),
   ];

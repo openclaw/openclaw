@@ -99,6 +99,9 @@ struct ChatMarkdownRenderer: View {
     @ScaledMetric(relativeTo: .body) private var quoteGap: CGFloat = 7
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var parentOpenURL
+    #if os(iOS)
+    @Environment(\.openClawChatPullRequestLink) private var pullRequestLink
+    #endif
     @Environment(\.openClawToastPresenter) private var toastPresenter
     /// macOS only: the iPhone confirms through its toast instead.
     @State private var copiedFilePath: String?
@@ -211,6 +214,9 @@ struct ChatMarkdownRenderer: View {
         .environment(\.openURL, OpenURLAction { url in
             // A mention names someone in the chat; there is nowhere to go.
             if ChatHumanMentions.profileID(url) != nil { return .handled }
+            #if os(iOS)
+            if let pullRequestLink, pullRequestLink(url) { return .handled }
+            #endif
             guard let file = ChatMarkdownInlineChips.fileTarget(from: url) else {
                 self.parentOpenURL(url)
                 return .handled
@@ -423,11 +429,12 @@ struct ChatMarkdownRenderSnapshot {
         text: String,
         isComplete: Bool,
         preparesReveal: Bool = false,
-        defaultDisclosureSummary: String = String(localized: "Details"))
+        defaultDisclosureSummary: String = String(localized: "Details"),
+        streamingSegments: (@MainActor (String) -> [ChatMarkdownBlock])? = nil)
     {
         self.isComplete = isComplete
         let processed = ChatMarkdownPreprocessor.preprocess(markdown: text)
-        let segments = ChatMarkdownBlockSegmenter.segments(
+        let segments = streamingSegments?(processed.cleaned) ?? ChatMarkdownBlockSegmenter.segments(
             markdown: processed.cleaned,
             isComplete: isComplete)
         let lastProseIndex: Int? = if preparesReveal, !isComplete {

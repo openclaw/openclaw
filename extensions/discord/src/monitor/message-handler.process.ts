@@ -17,7 +17,10 @@ import {
   isReplyPayloadNonTerminalToolErrorWarning,
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
-import { isReplyPayloadStatusNotice } from "openclaw/plugin-sdk/reply-reference";
+import {
+  isReplyPayloadStatusNotice,
+  isSingleUseReplyToMode,
+} from "openclaw/plugin-sdk/reply-reference";
 import type {
   GetReplyOptions,
   ReplyDispatchRuntimeInfo,
@@ -180,7 +183,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
     beginDiscordActiveTurnThreadRoute(ctxPayload.SessionKey, {
       accountId,
       sourceChannelId: messageChannelId,
-      sourceMessageId: ctx.canonicalMessageId ?? message.id,
+      sourceMessageId: message.id,
       onThreadAdopted: async (threadId) => {
         // Route identity must change before migration so a successful thread
         // reply remains current-source even when moving the draft later fails.
@@ -645,7 +648,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
         skillFilter: ctx.channelConfig?.skills,
         sourceReplyDeliveryMode,
         queuedOriginReply:
-          replyToMode === "batched" && sourceReplyToId
+          isSingleUseReplyToMode(replyToMode) && sourceReplyToId
             ? { source: "implicit", replyToId: sourceReplyToId, mode: "first" }
             : undefined,
         typingKeepalive: shouldDisableCoreTypingKeepalive ? false : undefined,
