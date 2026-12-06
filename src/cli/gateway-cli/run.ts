@@ -187,10 +187,13 @@ function isGatewayRetryableLockError(err: unknown): boolean {
   if (!isGatewayLockError(err) || typeof err.message !== "string") {
     return false;
   }
+  // Only the Gateway listener's own port collision is retryable; another service bound through
+  // the same helper (the MCP App sandbox) fails at once. Bun reports EADDRINUSE with errno 0, so
+  // the Gateway names more than one possible cause in that wording.
   return (
     isGatewayLifecycleContentionError(err) ||
     err.message.includes("gateway already running") ||
-    err.message.includes("another gateway instance is already listening")
+    /another gateway instance is already listening|^gateway could not listen on /u.test(err.message)
   );
 }
 
