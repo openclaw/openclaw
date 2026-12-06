@@ -267,9 +267,9 @@ export async function startSessionPlacementInitialTurn(
     let emptyPlacements = 0;
     let placementPending = false;
     for (let attempt = 0; attempt < DISPATCH_RECONCILE_ATTEMPTS; attempt += 1) {
-      const observed = next ?? dispatchReply;
+      const observed = next ?? dispatchReply ?? (await readPlacement(requests, target.key));
+      const result = dispatchReply ?? observed;
       dispatchReply = undefined;
-      const result = observed ?? (await readPlacement(requests, target.key));
       if (dispatchFailure) {
         dispatchError = formatUiError(dispatchFailure.error);
         if (!isAmbiguousDispatchError(dispatchFailure.error)) {
@@ -408,18 +408,19 @@ export async function startSessionPlacementInitialTurn(
   if (params.mode !== "resend" && !requiredTarget && resolution.status === "dispatch") {
     // Keep dispatch's completion contract; input custody need only wait for its
     // recorded destination, never for the worker to become active.
-    void client
-      .request<SessionsDispatchResult>("sessions.dispatch", sessionPlacementDispatchParams(params))
-      .then(
-        (dispatched) => {
-          dispatchReply = dispatched.placement
-            ? { status: "read", placement: dispatched.placement, sessionId: dispatched.sessionId }
-            : undefined;
-        },
-        (error: unknown) => {
-          dispatchFailure = { error };
-        },
-      );
+    void (async () => {
+      try {
+        const dispatched = await client.request<SessionsDispatchResult>(
+          "sessions.dispatch",
+          sessionPlacementDispatchParams(params),
+        );
+        dispatchReply = dispatched.placement
+          ? { status: "read", placement: dispatched.placement, sessionId: dispatched.sessionId }
+          : undefined;
+      } catch (error) {
+        dispatchFailure = { error };
+      }
+    })();
     resolution = await resolvePlacement("recover");
   }
   if (!cleanupOnCancellation() && !isCurrent()) {

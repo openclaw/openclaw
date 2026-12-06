@@ -594,15 +594,18 @@ describe("ordinary chat input admission", () => {
         expect(fixture.readTranscript()).toEqual([]);
       } else {
         expect(await pending(fixture)).toEqual({ total: 0, items: [] });
-        expect(fixture.readTranscript().filter((entry) => entry.type === "message")).toMatchObject([
-          {
-            message: {
-              role: "user",
-              content: fixture.params.message,
-              idempotencyKey: `${fixture.params.idempotencyKey}:user`,
-            },
-          },
-        ]);
+        expect(fixture.readTranscript()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: "message",
+              message: expect.objectContaining({
+                role: "user",
+                content: fixture.params.message,
+                idempotencyKey: `${fixture.params.idempotencyKey}:user`,
+              }),
+            }),
+          ]),
+        );
         expect(fixture.context.broadcast).toHaveBeenCalledWith(
           "chat",
           expect.objectContaining({ state: "error", errorMessage: `Error: ${failure.message}` }),

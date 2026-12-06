@@ -250,10 +250,10 @@ describe("session placement startup", () => {
     expect(request).not.toHaveBeenCalledWith("sessions.reclaim", expect.anything());
   });
 
-  it("reclaims an allocated worker when provisioning becomes failed", async () => {
+  it("reclaims an allocated worker after a failed dispatch", async () => {
     fakeTimers();
     const request = replies(
-      placement("provisioning", "environment-failed"),
+      placement("failed", "environment-failed"),
       { session: placement("failed", "environment-failed") },
       { ok: true },
     );
