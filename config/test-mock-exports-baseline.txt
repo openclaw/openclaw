@@ -5227,7 +5227,6 @@
 ["src/media/image-ops.rastermill-adapter.test.ts","../infra/worker-task-pool.js","203a4ab2969e7e9a1bc033ee933ce762ee36be2001800153a92e30c0e4308718",1]
 ["src/media/image-ops.rastermill-adapter.test.ts","../infra/worker-task-pool.js","203a4ab2969e7e9a1bc033ee933ce762ee36be2001800153a92e30c0e4308718",2]
 ["src/media/input-files.fetch-guard.test.ts","../infra/net/fetch-guard.js","a2f67ba0c04a19e7dc312c1822d1f54ec7c8c51c90b738a55091661f0d55c1f9",1]
-["src/media/input-files.fetch-guard.test.ts","./media-services.js","7ecb6632dfc7141cc64c5977acdb980b32686709723502c1dc4cb3d06cd82206",1]
 ["src/media/input-files.fetch-guard.test.ts","./pdf-extract.js","1569540a826fccee06b858378a267c3f0f751fee33d13520bef1013eaff3b74c",1]
 ["src/media/local-media-access.test.ts","./local-roots.js","bc8805a9c338968a94f350967b21a417bf3579374d84426f9643b15f0b3abde7",1]
 ["src/media/media-probe.test.ts","./ffmpeg-exec.js","d672f9ee14503c83cbecf320874801e47e93fb7cc25d449e90a823a5526f6b8e",1]
