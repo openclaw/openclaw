@@ -33,7 +33,7 @@ async function fixture(
   const directory = realpathSync(temps.make("pr-worktree-recovery-"));
   const root = path.join(directory, "repo");
   mkdirSync(root);
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...createIndependentPrFixtureEnv(),
     GIT_OPTIONAL_LOCKS: "0",
     GIT_CONFIG_NOSYSTEM: "1",
