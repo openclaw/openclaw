@@ -55,7 +55,7 @@ type ModelSearchRow =
     : never;
 function searchFixture(
   rows: [string, SessionEntry][],
-  overrides: Partial<SessionListFilterParams> = {},
+  overrides: Partial<SessionListFilterParams>,
   extraFacts?: (key: string) => Partial<ModelSearchRow>,
 ) {
   const rowContext = overrides.getRowContext?.() ?? buildSessionListRowMetadataContext({ now });
