@@ -1057,9 +1057,20 @@ run_verified_npm_global_install() {
 
     # npm retires the live tree before extracting its replacement. Prepare on the
     # same volume, using the original npmrc and the caller's package selector.
-    globalconfig="$("$npm_cmd" config get globalconfig --global)" || return 1
     stage="$(mktemp -d "${npm_root%/}/.openclaw.install.XXXXXXXX")" || return 1
     TMPFILES+=("$stage")
+    # An explicit globalconfig is fixed. The default follows --prefix, and its
+    # own npmrc may have redirected the live prefix after npm loaded it.
+    local probe_prefix=/openclaw-npm-config-probe other_config owner_prefix
+    globalconfig="$("$npm_cmd" config get globalconfig --global --prefix "$probe_prefix")" || return 1
+    if [[ "$globalconfig" == "$probe_prefix/etc/npmrc" ]]; then
+        other_config="$("$npm_cmd" config get globalconfig --global --prefix "$probe_prefix/other")" || return 1
+        if [[ "$other_config" != "$globalconfig" ]]; then
+            owner_prefix="$("$npm_cmd" prefix --global --globalconfig "$stage/no-npmrc")" || return 1
+            [[ "$owner_prefix" == /* ]] || return 1
+            globalconfig="${owner_prefix%/}/etc/npmrc"
+        fi
+    fi
     local -a destination=(--prefix "$stage" --globalconfig "$globalconfig")
     run_npm_global_install "$1" "$2" "${destination[@]}" || return 1
     verify_npm_lifecycle_completed "$npm_cmd" "${destination[@]}" || return 1
@@ -1070,6 +1081,11 @@ run_verified_npm_global_install() {
 const target=path.resolve(path.dirname(link), fs.readlinkSync(link));
 fs.unlinkSync(link); fs.symlinkSync(target, link);' "$candidate" || return 1
     fi
+    # --version reads launcher metadata. Load the CLI with its help shortcut
+    # disabled and keep any startup state or compile cache in this staging area.
+    mkdir "$stage/cli-home" || return 1
+    env -i HOME="$stage/cli-home" TMPDIR="$stage/cli-home" PATH="$PATH" \
+        OPENCLAW_DISABLE_CLI_STARTUP_HELP_FAST_PATH=1 "$candidate/openclaw.mjs" --help >/dev/null || return 1
     local before release=""
     mktempfile before
     if [[ -x "$live/openclaw.mjs" ]] && bounded_probe_output "openclaw daemon status" "$live/openclaw.mjs" daemon status --no-probe --json >"$before"; then
@@ -1090,8 +1106,8 @@ if (service?.loaded && service.targetRole !== "diagnostic-only" && service.runti
   } else if (Number.isSafeInteger(service.runtime.pid) && service.runtime.pid > 1) {
     const stat = fs.statSync(candidate, {bigint: true}), pid = service.runtime.pid;
     const sockets = port?.listeners ?? [];
-    const owned = sockets.every(l => Number.isSafeInteger(l.pid) && l.pid > 1 && (l.pid === pid || l.ppid === pid));
-    const listeners = owned ? sockets.map(l => l.pid) : [];
+    const listeners = sockets.every(l => Number.isSafeInteger(l.pid) && l.pid > 1)
+      ? sockets.filter(l => l.pid === pid || l.ppid === pid).map(l => l.pid) : [];
     process.stdout.write(JSON.stringify({directory: `${stat.dev}:${stat.ino}`, pid, listeners}));
   }
 }' "$before" "$live" "$candidate")" || return 1
@@ -3452,21 +3468,33 @@ function servingLegacyRelease() {
   const stat = fs.statSync(root, {bigint: true});
   if (`${stat.dev}:${stat.ino}` !== expected.directory) return false;
 
-  const servicePort = port?.port ?? gateway?.port;
-  if (service.targetRole !== "target") {
-    const endpoint = new URL(rpc.url);
-    if (!["ws:", "wss:"].includes(endpoint.protocol) || !["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname) ||
-        Number(endpoint.port || (endpoint.protocol === "wss:" ? 443 : 80)) !== servicePort) return false;
-  }
+  const endpoint = new URL(rpc.url ?? gateway?.probeUrl);
+  const servicePort = port?.port ?? gateway?.port, host = endpoint.hostname;
+  if (!["ws:", "wss:"].includes(endpoint.protocol) ||
+      Number(endpoint.port || (endpoint.protocol === "wss:" ? 443 : 80)) !== servicePort ||
+      (service.targetRole !== "target" && !["localhost", "127.0.0.1", "[::1]"].includes(host))) return false;
 
+  const family = require("node:net").isIP(host.replace(/^\[|\]$/g, ""));
+  if (!family && host !== "localhost") return false;
+  const hosts = host === "localhost" ? ["127.0.0.1", "[::1]"] : [host];
+  if (family !== 6) hosts.push("0.0.0.0");
+  if (family !== 4) hosts.push("[::]");
+  const endpoints = new Set(hosts.map(h => h + ":" + servicePort));
+  const address = l => (l.address ?? "").trim().replace(/^tcp6?\s+/i, "").replace(/\s*\(listen\)$/i, "").toLowerCase();
   const read = (file, args) => execFileSync(file, args, {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]}).trim();
   let observed = port?.listeners ?? [];
-  if (!observed.length || observed.some(l => !validPid(l.pid))) {
-    // Keep the original authenticated probe. Resolve missing listener facts locally.
-    if (!Number.isInteger(servicePort) || servicePort < 1 || servicePort > 65535) return false;
-    const fields = read("/usr/sbin/lsof", ["-nP", "-iTCP:" + servicePort, "-sTCP:LISTEN", "-Fp"]);
-    observed = Array.from(fields.matchAll(/^p([1-9][0-9]*)$/gm), match => ({pid: Number(match[1])}));
+  if (!observed.length || observed.some(l => !validPid(l.pid) || !address(l) || address(l).startsWith("*:"))) {
+    // The lsof address-family selector disambiguates wildcard listeners.
+    const fields = read("/usr/sbin/lsof", ["-nP", "-i" + (family || "") + "TCP:" + servicePort, "-sTCP:LISTEN", "-Fpn"]);
+    observed = [];
+    let pid;
+    for (const line of fields.split("\n")) {
+      if (line.startsWith("p")) pid = Number(line.slice(1));
+      else if (line.startsWith("n") && validPid(pid)) observed.push({pid, address: line.slice(1)});
+    }
+    endpoints.add("*:" + servicePort);
   }
+  observed = observed.filter(l => endpoints.has(address(l)));
   if (!observed.length || !observed.every(l => l.pid === job ||
       (l.ppid ?? Number(read("/bin/ps", ["-o", "ppid=", "-p", String(l.pid)]))) === job)) return false;
   return expected.listeners.length ? observed.every(l => !expected.listeners.includes(l.pid)) :

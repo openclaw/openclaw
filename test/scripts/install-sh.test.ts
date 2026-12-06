@@ -1041,11 +1041,16 @@ JSON
 #!/bin/sh
 case "$1" in
   --version) echo 2.0.0 ;;
+  --help) exec node "$(dirname "$0")/dist/entry.js" --help ;;
   gateway) printf '{"rpc":{"ok":true,"server":{"version":"display-override","buildId":"%s"}}}' "$SERVING_BUILD" ;;
 esac
 CLI
       chmod +x "$HOME/package/openclaw.mjs"
-      cd "$HOME" && tar -czf candidate.tgz package
+      cd "$HOME" && tar -czf broken.tgz package
+      if run_verified_npm_global_install "$HOME/broken.tgz" "$HOME/broken.log"; then exit 1; fi
+      [[ -f "$LIVE/previous-release" ]] || exit 1
+      echo 'process.stdout.write("CLI help")' > package/dist/entry.js
+      tar -czf candidate.tgz package
       OPENCLAW_VERSION=candidate.tgz
       install_openclaw || exit 1
       OPENCLAW_BIN="$npm_config_prefix/bin/openclaw"
@@ -1077,7 +1082,13 @@ CLI
           runtime: { status: "running", pid: 202 },
           layout: { packageRootReal: root },
         },
-        port: { port: 18789, listeners: [{ pid: 303, ppid }] },
+        port: {
+          port: 18789,
+          listeners: [
+            { pid: 303, ppid, address: "127.0.0.1:18789" },
+            { pid: 404, ppid: 1, address: "192.0.2.7:18789" },
+          ],
+        },
       });
     const result = runInstallShell(
       `
