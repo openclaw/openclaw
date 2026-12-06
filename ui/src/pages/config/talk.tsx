@@ -729,7 +729,7 @@ export function Talk(props: TalkViewProps) {
           </SettingsDisclosure>
         </Show>
         <SettingsSection title={t("talkPage.chimesSection.title")}>
-          <div class="settings-row">
+          <div id="talkPage.statusChimes" class="settings-row">
             <div
               style={{ display: "flex", "flex-wrap": "wrap", gap: "var(--space-4)" }}
               role="group"

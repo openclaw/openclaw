@@ -119,7 +119,10 @@ async function readyTalk(options: TalkMutationHarnessOptions = {}) {
 it("keeps Reply unchecked and disabled until split mode resolves without saving a preference", async () => {
   const { page: connectedPage, runtimeConfig } = createTalkMutationHarness();
   const page = mountTalkPage(connectedPage.context, {});
-  const reply = () => page.querySelector<HTMLInputElement>('input[aria-label="Ready for reply"]');
+  const reply = () =>
+    page.querySelector<HTMLInputElement>(
+      '[id="talkPage.statusChimes"] input[aria-label="Ready for reply"]',
+    );
   const setItem = vi.spyOn(Storage.prototype, "setItem");
   await waitForSolid(() => expect(reply()).toMatchObject({ disabled: true, checked: false }));
   reply()?.click();

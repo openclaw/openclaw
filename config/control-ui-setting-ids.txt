@@ -234,6 +234,7 @@ talk.realtime.model
 talk.realtime.provider
 talk.realtime.speakerVoice
 talkPage.microphoneTest
+talkPage.statusChimes
 talkPage.talkTranscription
 talkPage.triggerWords
 tools.codeMode.enabled

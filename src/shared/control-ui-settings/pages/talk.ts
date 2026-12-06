@@ -11,6 +11,7 @@ export const TALK_SETTINGS = defineSettingsPage({
     "device.voice.locale.additional": { label: "Additional languages" },
     "talkPage.microphoneTest": { label: "Test microphone" },
     "talkPage.triggerWords": { label: "Trigger words" },
+    "talkPage.statusChimes": { label: "Status chimes" },
     "talk.realtime.provider": { label: "Provider" },
     "talk.realtime.model": { label: "Model" },
     "talk.realtime.speakerVoice": { label: "Speaker voice" },
