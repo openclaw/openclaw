@@ -147,6 +147,13 @@ describe("failover classification", () => {
     ["auth", { message: "Not logged in · Please run /login", provider: "claude-cli" }],
     ["auth", { message: claudeLoginTimeLimit, provider: "claude-cli" }],
     [null, { message: claudeLoginTimeLimit, provider: "openai" }],
+    [
+      "auth_permanent",
+      {
+        message:
+          "Your organization has disabled Claude subscription access for Claude Code · Use an Anthropic API key instead, or ask your admin to enable access",
+      },
+    ],
     [null, { message: "Not logged in · Please run /login", provider: "openai" }],
     [null, "Not logged in · Please run /login"],
     [
@@ -259,4 +266,68 @@ describe("failover classification", () => {
       "⚠️ The AI service needs a short break. Please try again in a few minutes.",
     );
   });
+
+  it.each([
+    [
+      '401: authentication failed (status=503): {"error":"Too many concurrent requests"}',
+      "overloaded",
+    ],
+    ['authentication failed (status=503): {"error":"Too many concurrent requests"}', "overloaded"],
+    ["401: authentication failed (status=503)", "overloaded"],
+    ["401: authentication failed (status=529): Overloaded", "overloaded"],
+    ["401: authentication failed (status=500): Internal Server Error", "server_error"],
+    ["401: authentication failed (status=502): Bad Gateway", "server_error"],
+    ["401: authentication failed (status=504): Gateway Timeout", "timeout"],
+    ['401: authentication failed (status=429): {"error":"Too many requests"}', "rate_limit"],
+    ['401: {"error":"Too many concurrent requests"}', "overloaded"],
+  ] as const)(
+    "treats auth-wrapped upstream transient failures as %s instead of auth: %s",
+    (message, expectedReason) => {
+      const signal: Signal = {
+        status: 401,
+        code: "authentication_error",
+        message,
+        provider: "openai",
+      };
+      const classification = classifyFailoverSignal(signal, noPlugin);
+      expect(classification).toEqual({ kind: "reason", reason: expectedReason });
+      expect(classifyFailoverReason(message, noPlugin)).toBe(expectedReason);
+      expect(isAuthErrorMessage(message)).toBe(false);
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+    },
+  );
+
+  it("preserves auth-wrapped upstream 5xx evidence carried only in error details", () => {
+    const signal: Signal = {
+      status: 401,
+      code: "authentication_error",
+      message: "401 Unauthorized",
+      provider: "openai",
+      details: ['authentication failed (status=503): {"error":"Too many concurrent requests"}'],
+    };
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason: "overloaded" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+  });
+
+  it.each([
+    ["401: authentication failed (status=401): invalid token", "auth", true],
+    ["401: authentication failed (status=403): forbidden", "auth", true],
+    ["401: authentication failed: invalid_api_key", "auth", true],
+    ["401: authentication failed (status=503): api key revoked", "auth_permanent", true],
+  ] as const)(
+    "keeps genuine HTTP 401 auth rejections classified as %s: %s",
+    (message, expectedReason, isAuth) => {
+      const signal: Signal = {
+        status: 401,
+        code: "authentication_error",
+        message,
+        provider: "openai",
+      };
+      const classification = classifyFailoverSignal(signal, noPlugin);
+      expect(classification).toEqual({ kind: "reason", reason: expectedReason });
+      expect(isAuthErrorMessage(message)).toBe(isAuth);
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+    },
+  );
 });

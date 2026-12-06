@@ -92,6 +92,7 @@ function buildMcpHttpFetchWithRedirectPolicy(
   return async (url, init) => {
     const request = resolveFetchRequest(url, init);
     const guardedFetchOptions = {
+      outboundHttpFamily: "mcp" as const,
       url: request.url,
       init: request.init,
       fetchImpl: fetchWithUndiciGuard,

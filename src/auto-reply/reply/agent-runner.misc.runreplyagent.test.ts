@@ -772,11 +772,125 @@ it.each([
     meta: {},
     successfulCronAdds: 0,
   });
-  const result = await channelRun("telegram", "chat", { context: { Surface: "telegram" } }).run();
+  const result = await channelRun("telegram", "chat", {
+    context: { Surface: "telegram" },
+    reply: { sessionKey: "main" },
+  }).run();
+  expect(loadCronStoreMock).toHaveBeenCalled();
   expectReplyText(
     result,
     text +
       "\n\nNote: I did not schedule a reminder in this turn, so this will not trigger automatically.",
+  );
+});
+
+describe("completed reminder confirmations", () => {
+  const text = "Done! I've set a reminder for 9am tomorrow.";
+  const note =
+    "Note: I didn’t create a reminder or automation in this turn. Check whether it already exists before asking me to schedule it.";
+  const bundled = { agentMeta: { agentHarnessId: "openclaw" } };
+  const noCalls = { calls: 0, tools: [] };
+
+  it.each([
+    ["bundled, omitted tool summary", { meta: bundled, successfulCronAdds: 0 }, true],
+    [
+      "bundled, zero tool calls",
+      { meta: { ...bundled, toolSummary: noCalls }, successfulCronAdds: 0 },
+      true,
+    ],
+    ["bundled, created a job", { meta: bundled, successfulCronAdds: 1 }, false],
+    [
+      "bundled, used another tool",
+      { meta: { ...bundled, toolSummary: { calls: 1, tools: ["exec"] } }, successfulCronAdds: 0 },
+      false,
+    ],
+    ["bundled, missing scheduler count", { meta: { ...bundled, toolSummary: noCalls } }, false],
+    [
+      "fallback recorded by the harness",
+      { meta: { ...bundled, executionTrace: { fallbackUsed: true } }, successfulCronAdds: 0 },
+      false,
+    ],
+    ["no tool or harness facts", { meta: {} }, false],
+    [
+      "unknown harness, zero counts",
+      { meta: { toolSummary: noCalls }, successfulCronAdds: 0 },
+      false,
+    ],
+    [
+      "Codex, zero counts",
+      {
+        meta: { agentMeta: { agentHarnessId: "codex" }, toolSummary: noCalls },
+        successfulCronAdds: 0,
+      },
+      false,
+    ],
+    [
+      "foreign harness, no summary",
+      { meta: { agentMeta: { agentHarnessId: "third-party" } }, successfulCronAdds: 0 },
+      false,
+    ],
+  ] as const)(
+    "uses only observable scheduling and tool activity (%s)",
+    async (_label, runResult, flagged) => {
+      runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text }], ...runResult });
+      const result = await channelRun("telegram", "chat", { reply: { sessionKey: "main" } }).run();
+      expectReplyText(result, flagged ? `${text}\n\n${note}` : text);
+    },
+  );
+
+  it("does not infer a tool-free turn from a tool-free fallback result", async () => {
+    runWithModelFallbackMock.mockImplementationOnce(async (params: RunWithModelFallbackParams) => ({
+      result: await runFallbackModelAttempt(params, "anthropic", "claude", "rate_limit"),
+      provider: "anthropic",
+      model: "claude",
+      attempts: [
+        { provider: "openai", model: "gpt-5.5", error: "rate limited", reason: "rate_limit" },
+      ],
+    }));
+    runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text }],
+      meta: bundled,
+      successfulCronAdds: 0,
+    });
+    const result = await channelRun("telegram", "chat", { reply: { sessionKey: "main" } }).run();
+    expect(replyText(result)).toContain(text);
+    expect(replyText(result)).not.toContain(note);
+  });
+
+  it("does not interpret zero parsed CLI calls as proof of no tool use", async () => {
+    runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text }], meta: { toolSummary: noCalls } });
+    const result = await channelRun("telegram", "chat", {
+      run: { provider: "claude-cli", model: "opus-4.5" },
+      reply: { sessionKey: "main", defaultModel: "claude-cli/opus-4.5" },
+    }).run();
+    expect(runCliAgentMock).toHaveBeenCalledTimes(1);
+    expectReplyText(result, text);
+  });
+
+  it.each(["enabled session job", "unreadable store", "missing session key"] as const)(
+    "leaves a confirmation alone without verified absence of a session job (%s)",
+    async (store) => {
+      if (store === "enabled session job") {
+        loadCronStoreMock.mockResolvedValueOnce({
+          version: 1,
+          jobs: [{ id: "existing", enabled: true, sessionKey: "main" }],
+        });
+      } else if (store === "unreadable store") {
+        loadCronStoreMock.mockRejectedValueOnce(new Error("store read failed"));
+      }
+      runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text }],
+        meta: bundled,
+        successfulCronAdds: 0,
+      });
+      const result = await channelRun("telegram", "chat", {
+        reply: { sessionKey: store === "missing session key" ? undefined : "main" },
+      }).run();
+      if (store !== "missing session key") {
+        expect(loadCronStoreMock).toHaveBeenCalled();
+      }
+      expectReplyText(result, text);
+    },
   );
 });
 

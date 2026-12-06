@@ -224,7 +224,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           canSelectFull: hasOperatorAdminAccess(gatewaySnapshot.hello?.auth ?? null),
           onModelSetup,
           onProviderSettings,
-          onModelAccounts: () => this.context.navigate("profile"),
+          navigate: this.context.navigate,
         });
     const messages = catalog ? this.history.catalogMessages : state.chatMessages;
     const publicationScope = this.captureConnectionScope();

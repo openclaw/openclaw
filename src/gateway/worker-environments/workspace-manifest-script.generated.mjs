@@ -8,9 +8,13 @@ export async function runWorkspaceManifestProgram(
   assertManifestCurrent,
   readManifestGit,
   MAX_WORKSPACE_HASH_MEMO_BYTES,
+  manifestFilesystem = require("node:fs"),
 ) {
   const crypto = require("node:crypto");
-  const fs = require("node:fs");
+  const fs = manifestFilesystem;
+  const captureDiagnostics = require("node:diagnostics_channel").channel(
+    "openclaw.workspace.capture.step",
+  );
   const path = require("node:path");
 
   const STAGED_INPUT_DIRECTORY_PREFIX = "media/inbound/openclaw-staged-";
@@ -927,7 +931,15 @@ export async function runWorkspaceManifestProgram(
     }
     const entries = [...entriesByPath.values()];
     assertSerializedManifestBudget(requestedBaseCommit, entries);
+    const hashStartedAt = captureDiagnostics.hasSubscribers ? performance.now() : 0;
     await hashFiles(entries);
+    if (captureDiagnostics.hasSubscribers)
+      captureDiagnostics.publish({
+        step: "content hash pass",
+        elapsedMs: performance.now() - hashStartedAt,
+        contentHashCount: metrics.contentHashCount,
+        memoHitCount: metrics.memoHitCount,
+      });
     preserveWindowsFileModes(entries, manifestRoot);
     const manifest = serializeManifest(requestedBaseCommit, entries);
     assertManifestCurrent();
