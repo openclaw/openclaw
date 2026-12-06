@@ -2,7 +2,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import {
   hasPendingSharedAuthCleanup,
   inspectSharedAuthLegacySourceFile,
@@ -29,7 +28,7 @@ import {
   type AutomaticConfigRepairPlan,
 } from "../commands/doctor/shared/automatic-config-repair.js";
 import { createConfigIO, readConfigSnapshotBeforeEngineSelection } from "../config/io.factory.js";
-import { resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
+import { configRepairMountRefusal, resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
 import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
@@ -188,25 +187,15 @@ export async function upgradeStateDirectory(params: {
   const includeBoundary = includeRepair
     ? resolveConfigIncludeWriteBoundary({ snapshot, nextConfig: includeRepair.nextConfig })
     : null;
-  const includeTarget =
-    includeBoundary && writeOptions.includeFileTargetsForWrite?.[includeBoundary.includePath];
+  const includeTarget = includeBoundary
+    ? writeOptions.includeFileTargetsForWrite?.[includeBoundary.includePath]
+    : undefined;
   let configWritePending =
     configRepair !== null && !isDeepStrictEqual(configRepair.config, snapshot.sourceConfig);
   if (snapshot.valid && (configWritePending || includeRepair)) {
     try {
       const readOnly = resolveIsConfigReadOnly(env);
-      const rootTarget =
-        process.platform === "linux" && !readOnly ? fs.realpathSync(snapshot.path) : undefined;
-      const mounted =
-        rootTarget !== undefined &&
-        fs
-          .readFileSync("/proc/self/mountinfo", "utf8")
-          .split("\n")
-          .some((line) => {
-            const target = decodeMountInfoPath(line.split(" ")[4] ?? "");
-            return target === rootTarget || target === includeTarget;
-          });
-      if (readOnly || mounted) {
+      if (readOnly || configRepairMountRefusal(snapshot.path, includeTarget)) {
         log.warn(
           `config migration: The valid config is ${readOnly ? "read-only" : "a single-file mount"}; its write was skipped. Pending changes: ${(configRepair?.changes ?? includeRepair?.changes ?? []).join("; ")} Run openclaw doctor --fix after making it writable.`,
         );
@@ -305,22 +294,10 @@ export async function upgradeStateDirectory(params: {
           (await publishStateUpgradeRestore(restore, { targets: [], config }))?.();
           return { status: "current" };
         }
-        if (process.platform === "linux" && (configRepair || includeRepair) && !snapshot.valid) {
-          const rootTarget = fs.realpathSync(snapshot.path);
-          if (
-            fs
-              .readFileSync("/proc/self/mountinfo", "utf8")
-              .split("\n")
-              .some((line) => {
-                const mounted = decodeMountInfoPath(line.split(" ")[4] ?? "");
-                return mounted === rootTarget || mounted === includeTarget;
-              })
-          ) {
-            return {
-              status: "refused",
-              reason:
-                "Changed config is a single-file mount and cannot be safely restored. Run openclaw doctor --fix before retrying the update. Nothing live was changed.",
-            };
+        if ((configRepair || includeRepair) && !snapshot.valid) {
+          const reason = configRepairMountRefusal(snapshot.path, includeTarget);
+          if (reason) {
+            return { status: "refused", reason };
           }
         }
         if (restore) {
