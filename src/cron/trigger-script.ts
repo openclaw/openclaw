@@ -59,7 +59,7 @@ import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { readScheduledSenderBit } from "./execution-context-registry.js";
+import { readScheduledScriptSenderBit } from "./execution-context-registry.js";
 import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import { CronOperatorSourceError } from "./operator-source-error.js";
@@ -303,7 +303,7 @@ async function prepareTriggerRuntime(
               runId: admitted.operationalRunInstance.runId,
               operationalRunInstance: admitted.operationalRunInstance,
               messageActionTurnCapability,
-              requireExplicitMessageTarget: authority ? true : undefined,
+              requireExplicitMessageTarget: authority?.pluginExecutionAuthority ? true : undefined,
               abortSignal: signal,
               prepareHostFileMutation: assertSource?.prepareSessionSourceStorageEffect,
               // A short yieldMs still waits: no later turn collects that handle.
@@ -588,11 +588,14 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       assertActive();
       const triggerState = await observePrAutoFix(params, caller, evaluationScope, assertActive);
       // Reload during setup is best effort; the next invocation refreshes its cache.
-      const toolAuthority = activation && {
-        pluginExecutionAuthority: activation.authority,
-        operatorProfileId: activation.authority.profileId,
-        ...readScheduledSenderBit(admitted),
-      };
+      const senderBit = readScheduledScriptSenderBit(admitted);
+      const toolAuthority = activation
+        ? {
+            pluginExecutionAuthority: activation.authority,
+            operatorProfileId: activation.authority.profileId,
+            ...senderBit,
+          }
+        : senderBit;
       let tools = await withPluginRuntimeRegistryScope(runtime.pluginRegistry, () =>
         runtime.createTools(
           admitted,
