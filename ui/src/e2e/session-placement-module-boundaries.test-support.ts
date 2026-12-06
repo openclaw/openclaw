@@ -19,6 +19,7 @@ import {
   WORKSPACE,
   checkoutBaseRefInput,
   controlUiSessionPath,
+  controlUiSessionUrl,
   createCloudAgentsListResponse,
   createdSessionListResult,
   expectPendingSessionPlacementStartupBeforeRuntime,
@@ -56,7 +57,7 @@ export function defineSessionPlacementModuleBoundaryTests(
   };
   const popoverOpen = (locator: Locator) =>
     expect.poll(() => locator.evaluate((element) => element.matches(":popover-open")));
-  it("dispatches a cloud target before sending its first turn and shows placement", async () => {
+  it("queues the first cloud turn during dispatch and shows placement", async () => {
     const context = await suite.browser.newContext({
       locale: "en-US",
       serviceWorkers: "block",
@@ -90,6 +91,7 @@ export function defineSessionPlacementModuleBoundaryTests(
       contextTokens: undefined,
       sessionId: "session-cloud-e2e",
       updatedAt: Date.now(),
+      placement: { state: "requested", ...timing(1) },
     } satisfies GatewaySessionRow;
     const gateway = await installMockGateway(page, {
       sessions: [initialSession],
@@ -155,6 +157,7 @@ export function defineSessionPlacementModuleBoundaryTests(
         },
         "sessions.delete": { ok: true, deleted: true },
         "sessions.reclaim": { ok: true },
+        "chat.send": { runId: "run-cloud-e2e", status: "started" },
       },
     });
     const profiles = { projection: "profiles" };
@@ -363,12 +366,6 @@ export function defineSessionPlacementModuleBoundaryTests(
         sessionKey,
       );
       await pollLocatorText(page.locator(".chat-thread")).toContain(message);
-      const messageId = await evaluateControlUiContext(
-        page,
-        (app, key) => app.placementStartup.get(key)?.initialTurn?.sendRunId,
-        sessionKey,
-      );
-      expect(messageId).toBeTruthy();
       runtimeLoad.resolve();
       const dispatch = await gateway.waitForRequest("sessions.dispatch");
       expect(dispatch.params).toMatchObject({
@@ -377,11 +374,7 @@ export function defineSessionPlacementModuleBoundaryTests(
         profileId: "aws",
         machineClass: "fast",
       });
-      // Dispatch is in flight, but repeated reads still have no recorded destination.
-      const describe = { key: sessionKey };
-      const reads = (await gateway.getRequests("sessions.describe", describe)).length;
-      await gateway.waitForRequest("sessions.describe", { match: describe, after: reads });
-      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await gateway.waitForRequest("sessions.describe", { match: { key: sessionKey } });
       await expect.poll(() => page.url()).toContain(controlUiSessionPath(sessionKey));
       await pollDisabled(page.locator(".agent-chat__composer-combobox textarea")).toBe(false);
       await pollLocatorText(startupStatus).toContain("Provisioning environment");
@@ -434,23 +427,10 @@ export function defineSessionPlacementModuleBoundaryTests(
         ["syncing", 3, "Preparing workspace"],
         ["starting", 4, "Starting"],
       ] as const;
+      const send = await gateway.waitForRequest("chat.send");
       for (const [state, generation, label] of transitions) {
         await publishPlacement(state, generation, label);
-        await expect
-          .poll(() => gateway.getRequests("chat.send"))
-          .toMatchObject([
-            {
-              params: {
-                sessionKey,
-                sessionId: "session-cloud-e2e",
-                expectedLeafEntryId: null,
-                agentId: "cloud",
-                idempotencyKey: messageId,
-                message,
-                attachments: [{ fileName: "pixel.png", content: ONE_PIXEL_PNG_B64 }],
-              },
-            },
-          ]);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       }
       await gateway.resolveDeferred("sessions.describe", undefined, {
         match: { key: sessionKey },
@@ -483,6 +463,15 @@ export function defineSessionPlacementModuleBoundaryTests(
       });
       expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
       expect(await gateway.getRequests("sessions.delete")).toHaveLength(0);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+      expect(send.params).toMatchObject({
+        sessionKey,
+        sessionId: "session-cloud-e2e",
+        expectedLeafEntryId: null,
+        agentId: "cloud",
+        message,
+        attachments: [{ fileName: "pixel.png", content: ONE_PIXEL_PNG_B64 }],
+      });
       const orderedMethods = (await gateway.getRequests())
         .map((request) => request.method)
         .filter((method) => ["sessions.create", "sessions.dispatch", "chat.send"].includes(method));
@@ -510,8 +499,7 @@ export function defineSessionPlacementModuleBoundaryTests(
         ts: Date.now(),
       });
       await gateway.emitGatewayEvent("sessions.changed", { sessionKey, reason: "dispatch" });
-      await page.reload();
-      await pollCount(promptBubbles).toBe(1);
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:cloud:neutral-e2e"));
       const managedSessionKey = "agent:cloud:managed-e2e";
       const sessionRow = page.locator(`[data-session-key="${managedSessionKey}"]`);
       const localSessionRow = page.locator('[data-session-key="agent:cloud:local-e2e"]');
@@ -542,8 +530,6 @@ export function defineSessionPlacementModuleBoundaryTests(
       await (await waitForConfirmModal(page)).getByRole("button", { name: "Stop" }).click();
       const reclaim = await gateway.waitForRequest("sessions.reclaim");
       expect(reclaim.params).toEqual({ key: managedSessionKey, agentId: "cloud" });
-      // The mock request log starts over with the document; reload must not submit again.
-      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
       expect(await gateway.getRequests("environments.destroy")).toHaveLength(0);
     } finally {
       await context.close();

@@ -143,7 +143,10 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     cfg: params.attempt.config,
     manifestRegistry: bundleManifestRegistry,
     toolOverrides: params.attempt.toolOverrides,
-    toolDenylist: runtimeCapabilityProfile.policy.explicitToolDenylist,
+    // A fixed listing connects servers only sender or group policy denies; the turn gates calls.
+    toolDenylist: fixedListing
+      ? runtimeCapabilityProfile.policy.sessionToolDenylist
+      : runtimeCapabilityProfile.policy.explicitToolDenylist,
   };
   let resolvedMcp: ReturnType<typeof loadSessionMcpConfig> | undefined;
   const resolveMcp = () =>
@@ -236,7 +239,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       applyEmbeddedAttemptToolsAllow(bundleTools, effectiveToolsAllow, {
         toolMeta: (tool) => getPluginToolMeta(tool),
       });
-    const applyBundlePolicy = (bundledTools: typeof toolsRaw) =>
+    const applyBundlePolicy = (bundledTools: typeof toolsRaw, listing = false) =>
       applyFinalEffectiveToolPolicy({
         bundledTools,
         config: params.attempt.config,
@@ -244,6 +247,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         metadataSnapshot: bundleMetadataSnapshot,
         conversationCapabilityProfile: runtimeCapabilityProfile,
         warn: (message) => log.warn(message),
+        fixedListing: listing,
       });
     // A fixed session listing keeps bundled tools the run allowlist omits and refuses them.
     const listRuntimeAllowlist = (bundleTools: typeof toolsRaw) =>
@@ -252,10 +256,13 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
             toolMeta: getPluginToolMeta,
           })
         : applyRuntimeAllowlist(bundleTools);
-    const filteredBundledTools = applyBundlePolicy([
-      ...listRuntimeAllowlist(bundleMcpRuntime?.tools ?? []),
-      ...listRuntimeAllowlist(bundleLspRuntime?.tools ?? []),
-    ]);
+    const filteredBundledTools = applyBundlePolicy(
+      [
+        ...listRuntimeAllowlist(bundleMcpRuntime?.tools ?? []),
+        ...listRuntimeAllowlist(bundleLspRuntime?.tools ?? []),
+      ],
+      fixedListing,
+    );
     if (bundleMcpRuntime?.restrictAppTools) {
       // The view outlives this attempt; capture policy against the complete MCP catalog now.
       bundleMcpRuntime.restrictAppTools(
