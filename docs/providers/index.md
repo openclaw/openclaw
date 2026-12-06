@@ -46,6 +46,7 @@ Looking for chat channel docs (WhatsApp/Telegram/Discord/Slack/Mattermost (plugi
 - [fal](/providers/fal)
 - [Featherless AI](/providers/featherless)
 - [Fireworks](/providers/fireworks)
+- [Ghost (uncensored open models)](/providers/ghost)
 - [GitHub Copilot](/providers/github-copilot)
 - [GMI Cloud](/providers/gmi)
 - [Google (Gemini)](/providers/google)
