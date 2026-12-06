@@ -260,7 +260,6 @@ export async function prepareAgentRunDispatch(
       })?.delivery;
       if (
         delivery &&
-        !delivery.returnedResult &&
         (delivery.source.sessionKey !== delivery.target.sessionKey ||
           delivery.source.agentId !== delivery.target.agentId)
       ) {

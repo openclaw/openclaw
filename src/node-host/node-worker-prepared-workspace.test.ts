@@ -29,6 +29,7 @@ import type {
   NodeWorkerPreparedWorkspaceInput,
 } from "../worker/node-workspace-prepared-protocol.js";
 import { NODE_WORKSPACE_DRAIN_COMMAND } from "../worker/node-workspace-protocol.js";
+import { buildBundleFixture } from "./node-worker-bundle-installer.test-support.js";
 import { NodeWorkerPreparedWorkspaceStore } from "./node-worker-prepared-workspace-store.js";
 import { waitForNodeWorkerTerminal } from "./node-worker-supervisor.fixture.test-support.js";
 import { createNodeWorkerSupervisor } from "./node-worker-supervisor.js";
@@ -180,7 +181,17 @@ async function serveManifest(raw: string | Buffer, blobs = new Map<string, Buffe
       res.writeHead(200).end(raw);
     } else {
       const blob = blobs.get(req.url?.split("/").at(-1) ?? "");
-      res.writeHead(blob ? 200 : 404).end(blob);
+      res
+        .writeHead(
+          blob ? 200 : 404,
+          blob
+            ? {
+                "content-length": String(blob.length),
+                "x-openclaw-content-sha256": createHash("sha256").update(blob).digest("hex"),
+              }
+            : {},
+        )
+        .end(blob);
     }
   });
   return {
@@ -338,6 +349,139 @@ describe("prepared node workspace ownership", () => {
     const bound = await prepare(binding);
     expect(bound.result.code, bound.result.stderr).toBe(0);
     expect(bound.count).toBe(0);
+  });
+
+  it.each([
+    "idle",
+    "prewarm",
+    "supervised",
+    "command",
+    "stdio",
+    "active",
+    "unknown",
+    "restart",
+    "refresh",
+  ] as const)("reuses only an untouched READY witness in a fresh node: %s", async (mode) => {
+    const f = await fixture(true);
+    const stats = path.join(f.root, "claim-stats");
+    const workspaceUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.nodeWorkspace);
+    const stateUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.stateDatabase);
+    const ownedStdioUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.ownedStdio);
+    const installerUrl = resolveRuntimeWorkerUrl(workspaceProcessTestEntrypoints.bundleInstaller);
+    const bundle =
+      mode === "prewarm"
+        ? await buildBundleFixture(path.join(f.root, "prewarm"), { bundlePrewarm: 1 })
+        : undefined;
+    await using bundleServer = bundle
+      ? await serveManifest("", new Map([[bundle.input.build.bundleHash, bundle.archive]]))
+      : undefined;
+    const result = await processExec.runCommandWithTimeout(
+      [
+        resolveTestNodeExecPath(),
+        "--import",
+        "./scripts/tsx.mjs",
+        "--import",
+        "./src/node-host/node-worker-prepared-workspace.process.test-support.ts",
+        "--input-type=module",
+        "-e",
+        `
+          import fs from 'node:fs';
+          import { NodeWorkerWorkspaceRuntime } from ${JSON.stringify(workspaceUrl.href)};
+          import { closeOpenClawStateDatabaseAsync } from ${JSON.stringify(stateUrl.href)};
+          const { registration, binding, mode, prewarm } = JSON.parse(fs.readFileSync(0, 'utf8'));
+          const options = { env: process.env, ephemeral: true };
+          let runtime = new NodeWorkerWorkspaceRuntime(options);
+          let activeRun;
+          try {
+            if (prewarm) {
+              const { NodeWorkerBundleInstaller } = await import(${JSON.stringify(installerUrl.href)});
+              await new NodeWorkerBundleInstaller({ root: registration.homeDir + '/bundles' }).ensure(prewarm);
+            }
+            if (mode === 'active') {
+              const { getProcessSupervisor } = await import('./src/process/supervisor/index.ts');
+              let ready;
+              const started = new Promise(resolve => { ready = resolve; });
+              activeRun = await getProcessSupervisor().spawn({
+                mode: 'child', stdinMode: 'pipe-open',
+                argv: [process.execPath, '-e', "process.stdin.once('data', () => { require('node:fs').writeFileSync(process.argv[1], 'active edit'); process.exit(0); }); process.stdout.write('ready');", registration.workspaceDir + '/source.txt'],
+                onStdout: () => ready(),
+              });
+              await started;
+            } else if (mode === 'unknown') {
+              const { runCommandWithTimeout } = await import('./src/process/exec.ts');
+              await runCommandWithTimeout([process.execPath, '-e', ''], { timeoutMs: 10000 });
+            }
+            await runtime.prepare(registration);
+            fs.writeFileSync(process.env.OPENCLAW_PREPARED_TEST_STATS, '');
+            if (activeRun) {
+              activeRun.stdin.write('edit');
+              activeRun.stdin.end();
+              await activeRun.wait();
+              await activeRun.waitForExtinction?.();
+              activeRun = undefined;
+              if (fs.readFileSync(registration.workspaceDir + '/source.txt', 'utf8') !== 'active edit') throw new Error('active process did not edit the workspace');
+            } else if (mode === 'supervised' || mode === 'command' || mode === 'stdio') {
+              const argv = [process.execPath, '-e', "require('node:fs').writeFileSync(process.argv[1], 'node-owned edit')", registration.workspaceDir + '/source.txt'];
+              if (mode === 'supervised') {
+                const { getProcessSupervisor } = await import('./src/process/supervisor/index.ts');
+                const run = await getProcessSupervisor().spawn({ mode: 'child', argv });
+                await run.wait();
+                await run.waitForExtinction?.();
+              } else if (mode === 'stdio') {
+                const { createOwnedStdioProcess } = await import(${JSON.stringify(ownedStdioUrl.href)});
+                const run = await createOwnedStdioProcess({ argv });
+                await run.wait();
+                await run.waitForExtinction?.();
+              } else {
+                const { runCommandWithTimeout } = await import('./src/process/exec.ts');
+                const edited = await runCommandWithTimeout(argv, { timeoutMs: 10000 });
+                if (edited.code !== 0) throw new Error(edited.stderr);
+              }
+            } else if (mode !== 'idle' && mode !== 'prewarm') {
+              fs.writeFileSync(registration.workspaceDir + '/source.txt', 'external edit');
+              if (mode === 'restart') runtime = new NodeWorkerWorkspaceRuntime(options);
+              else if (mode === 'refresh') {
+                try { await runtime.prepare(registration); throw new Error('refresh accepted changed setup'); }
+                catch (error) { if (!error.message.includes('does not match its manifest')) throw error; }
+              }
+            }
+            try {
+              const bound = await runtime.prepare(binding);
+              console.log(JSON.stringify({ verified: bound.verifiedInitialState }));
+            } catch (error) { console.log(JSON.stringify({ error: error.message })); }
+          } finally {
+            if (activeRun) { activeRun.cancel(); await activeRun.waitForExtinction?.(); }
+            await closeOpenClawStateDatabaseAsync();
+          }
+          `,
+      ],
+      {
+        baseEnv: {
+          ...f.env,
+          OPENCLAW_PREPARED_TEST_WORKSPACE: f.workspaceDir,
+          OPENCLAW_PREPARED_TEST_STATS: stats,
+        },
+        input: JSON.stringify({
+          registration: f.registration,
+          binding,
+          mode,
+          ...(bundle && bundleServer
+            ? { prewarm: { input: bundle.input, gatewayUrl: bundleServer.url } }
+            : {}),
+        }),
+        timeoutMs: 30_000,
+      },
+    );
+    expect(result.code, result.stderr).toBe(0);
+    const body = JSON.parse(result.stdout.trim());
+    const observations = await fsp.readFile(stats, "utf8");
+    if (mode === "idle" || mode === "prewarm") {
+      expect(body).toEqual({ verified: true });
+      expect(observations).toBe("");
+    } else {
+      expect(body.error).toContain("does not match its manifest");
+      expect(observations).toContain("stat\n");
+    }
   });
 
   it("verifies completed setup before readiness and claim, preserving edits on replay and restart", async () => {

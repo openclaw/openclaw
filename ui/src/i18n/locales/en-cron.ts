@@ -77,6 +77,7 @@ const enCron = {
     },
     detail: {
       newTitle: "New automation",
+      editTitle: "Edit automation",
       back: "All automations",
       settingsTab: "Settings",
       edit: "Edit",
