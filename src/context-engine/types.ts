@@ -60,6 +60,8 @@ export type ContextEngineHostCapability =
   | "bootstrap"
   | "assemble-before-prompt"
   | "after-turn"
+  /** agent_end names the candidate's logicalTurnId (contextEngineTurn); commitTurn's advancementKey is that id. */
+  | "agent-end-context-engine-turn-v1"
   | "maintain"
   | "compact"
   | "runtime-llm-complete"

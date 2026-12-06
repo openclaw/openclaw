@@ -1,4 +1,7 @@
-import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
+import {
+  OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST,
+  supportsContextEngineDurableTurnAdvancement,
+} from "../../../context-engine/host-compat.js";
 import { createAbortError } from "../../../infra/abort-signal.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
@@ -213,13 +216,15 @@ export async function completeEmbeddedAttemptAfterTurn(
   const contextEngineAfterTurnCheckpoint = sessionRuntime.contextGuards.getAfterTurnCheckpoint();
   const { lastCallUsage, promptCache, compactionOccurredThisAttempt } = settled;
   const { beforeAgentFinalizeRevisionReason } = prompt;
+  let contextEngineTurn: { logicalTurnId: string; enginePluginId?: string } | undefined;
 
   // Context-engine hooks may call runtime LLM capabilities. Only the transcript
   // rewrite callback reacquires the synchronous session write boundary.
   if (activeContextEngine && !beforeAgentFinalizeRevisionReason) {
+    const recordContextEngineTurnCandidate = attempt.onContextEngineTurnCandidate;
     const lifecycleState = projectAgentRunAttemptTerminal(executionState.terminal);
     let terminalEntryId: string | null | undefined;
-    if (attempt.onContextEngineTurnCandidate) {
+    if (recordContextEngineTurnCandidate) {
       // Cache-TTL bookkeeping advances the leaf without adding a message anchor.
       // Other entry kinds retain their terminal semantics.
       terminalEntryId = null;
@@ -253,7 +258,7 @@ export async function completeEmbeddedAttemptAfterTurn(
       messagesSnapshot,
       prePromptMessageCount: contextEngineAfterTurnCheckpoint ?? prePromptMessageCount,
       tokenBudget: attempt.contextTokenBudget,
-      turnCandidate: attempt.onContextEngineTurnCandidate
+      turnCandidate: recordContextEngineTurnCandidate
         ? {
             admission: attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),
             terminalEntryId,
@@ -261,10 +266,27 @@ export async function completeEmbeddedAttemptAfterTurn(
               sessionManager,
               terminalEntryId,
             ),
-            record: attempt.onContextEngineTurnCandidate,
+            // Stamp agent_end only when finalize records this attempt. Its gate
+            // already dropped prompt errors, aborts, yield aborts, and turns
+            // without an admission plus a terminal anchor. A degraded lease runs
+            // the legacy engine, so that attempt gets no field. Record first so a
+            // throw leaves the field unset. The field is a correlation key, not
+            // capture ownership: the recorded candidate can still be declined by
+            // the outer runner, and plugins correlate fallback capture by
+            // logicalTurnId.
+            record: (facts) => {
+              recordContextEngineTurnCandidate(facts);
+              if (supportsContextEngineDurableTurnAdvancement(activeContextEngine)) {
+                const ownerPluginId = resolveActiveContextEnginePluginId();
+                contextEngineTurn = {
+                  logicalTurnId: facts.boundary.admission.logicalTurnId,
+                  ...(ownerPluginId ? { enginePluginId: ownerPluginId } : {}),
+                };
+              }
+            },
           }
         : undefined,
-      runtimeContext: attempt.onContextEngineTurnCandidate
+      runtimeContext: recordContextEngineTurnCandidate
         ? undefined
         : buildAfterTurnRuntimeContextFromUsage({
             attempt,
@@ -400,6 +422,7 @@ export async function completeEmbeddedAttemptAfterTurn(
           sessionAgentId,
           freezeDiagnosticTraceContext(diagnosticTrace),
         ),
+        ...(contextEngineTurn ? { contextEngineTurn } : {}),
         modelProviderId: attempt.provider,
         modelId: attempt.modelId,
         modelContextWindowTokens: attempt.contextTokenBudget ?? attempt.model.contextWindow,

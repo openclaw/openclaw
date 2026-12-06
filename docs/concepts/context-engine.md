@@ -446,6 +446,29 @@ Generic CLI backends do not: the CLI's native session owns its history, so they
 use only `systemPromptAddition` and ignore the assembled messages. Engines that
 require the capability are rejected before the CLI process starts.
 
+Engines that coordinate durable turn capture with an `agent_end` hook can require
+`agent-end-context-engine-turn-v1` for `agent-run`. The OpenClaw embedded runner
+provides this capability. `ctx.contextEngineTurn` is present on `agent_end` exactly
+when that attempt is the host's durable-advancement candidate: the attempt is not a
+prompt error, abort, or yield abort; its engine supports durable advancement (a
+degraded lease runs the legacy engine, so the field is absent); and the turn has an
+admission receipt and a terminal transcript anchor. The value is
+`{ logicalTurnId, enginePluginId? }`, with `enginePluginId` set for a plugin-owned
+engine. Failed, aborted, and yield-aborted attempts, and degraded leases, carry no
+field, so fallback capture in `agent_end` stays responsible for them. When a run
+retries after a failed attempt, only the attempt that reaches the candidate gets
+the field. The field means candidate, not acceptance: a candidate can still be
+declined by the outer runner (for example an error, timeout, yielded result or
+exhausted fallback), and its unaccepted intent is then discarded without calling
+`commitTurn`. The field therefore does not by itself move capture responsibility.
+It gives a plugin that owns both paths the identity to reconcile them: record the
+`agent_end` capture under `logicalTurnId`, let `commitTurn` for the same
+`logicalTurnId` supersede it, and deliver the capture when no commit for that id
+arrives. After acceptance, the outbox recovers unpublished turns, so a commit can
+arrive after a later run starts. Native Codex and generic CLI hosts do not
+advertise this capability. It is separate from `ownsCompaction` and does not require
+another capability-negotiation API.
+
 ### Failure isolation
 
 OpenClaw isolates the selected plugin engine from the core reply path. If a
