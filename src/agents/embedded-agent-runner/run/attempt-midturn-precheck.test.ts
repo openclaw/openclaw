@@ -77,6 +77,7 @@ type AdmissionOptions = Partial<{
   responseSchema: boolean;
   boundarySafe: boolean;
   pressure: "maintenance" | "overflow";
+  requestCompaction: boolean;
 }>;
 
 describe("provider request admission", () => {
@@ -290,6 +291,8 @@ describe("provider request admission", () => {
     ${"oversized engine assembly"}         | ${15_000} | ${12_000}  | ${16_000} | ${false} | ${{ ownsCompaction: true, oversizedAssembly: true }}
     ${"exaggerated engine estimate"}       | ${15_000} | ${12_000}  | ${16_000} | ${true}  | ${{ ownsCompaction: true }}
     ${"oversized engine continuation"}     | ${23_000} | ${12_000}  | ${16_000} | ${false} | ${{ ownsCompaction: true, boundarySafe: true, pressure: "maintenance" }}
+    ${"engine compaction request"}         | ${15_000} | ${2_000}   | ${16_000} | ${false} | ${{ ownsCompaction: true, requestCompaction: true, boundarySafe: true, pressure: "maintenance" }}
+    ${"engine request, open tool batch"}   | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${{ ownsCompaction: true, requestCompaction: true, boundarySafe: false }}
     ${"unchanged measured prefix"}         | ${15_000} | ${12_000}  | ${16_000} | ${true}  | ${{}}
     ${"visible completion"}                | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${largerVisible}
     ${"system tweak"}                      | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${{ ...visible, tweakSystem: true }}
@@ -329,6 +332,7 @@ describe("provider request admission", () => {
         responseSchema,
         boundarySafe,
         pressure,
+        requestCompaction,
       },
     }: AdmissionCase) => {
       const fixture = await createFixture({ exerciseTerminalMerges: false });
@@ -412,29 +416,36 @@ describe("provider request admission", () => {
               ]
             : messages;
       }
+      const assembleCalls: Parameters<ContextEngine["assemble"]>[0][] = [];
       const activeContextEngine: ContextEngine | undefined = ownsCompaction
         ? {
             info: { id: "fixture", name: "Fixture", ownsCompaction: true },
             ingest: async () => ({ ingested: true }),
-            assemble: async ({ messages }) => ({
-              messages: oversizedAssembly
-                ? [
-                    { role: "user", content: "history ".repeat(40_000), timestamp: 1 },
-                    ...Array.from({ length: 6 }, (_, index) => ({
-                      role: "toolResult" as const,
-                      toolName: "read",
-                      toolCallId: `engine-only-${index}`,
-                      content: [
-                        { type: "text" as const, text: "synthetic projection ".repeat(600) },
-                      ],
-                      isError: false,
-                      timestamp: 1,
-                    })),
-                    ...messages,
-                  ]
-                : messages,
-              estimatedTokens: oversizedAssembly ? 1 : 1_000_000,
-            }),
+            assemble: async (params) => {
+              assembleCalls.push(params);
+              const { messages } = params;
+              return {
+                messages: oversizedAssembly
+                  ? [
+                      { role: "user", content: "history ".repeat(40_000), timestamp: 1 },
+                      ...Array.from({ length: 6 }, (_, index) => ({
+                        role: "toolResult" as const,
+                        toolName: "read",
+                        toolCallId: `engine-only-${index}`,
+                        content: [
+                          { type: "text" as const, text: "synthetic projection ".repeat(600) },
+                        ],
+                        isError: false,
+                        timestamp: 1,
+                      })),
+                      ...messages,
+                    ]
+                  : messages,
+                estimatedTokens: oversizedAssembly ? 1 : 1_000_000,
+                // Only the mid-turn assembly after the tool result asks for a rebuild.
+                ...(requestCompaction && assembleCalls.length > 1 ? { requestCompaction } : {}),
+              };
+            },
             compact: async () => ({ ok: false, compacted: false }),
           }
         : undefined;
@@ -672,6 +683,25 @@ describe("provider request admission", () => {
         expect(pendingPrecheck !== null).toBe(!fits);
         if (pressure) {
           expect(pendingPrecheck?.pressure).toBe(pressure);
+        }
+        if (ownsCompaction && !oversizedAssembly) {
+          // The mid-turn assembly sees the provider-measured size of the tool-call request.
+          expect(assembleCalls.at(1)).toMatchObject({
+            runtimeContext: expect.objectContaining({ tokenBudget: model.contextWindow }),
+            budget: {
+              contextWindowTokens: model.contextWindow,
+              reserveTokens: expect.any(Number),
+              promptTokens: expect.any(Number),
+              source: "provider_context_usage",
+              measuredTokens: usage + 1,
+              compactionDeclined: false,
+            },
+          });
+          expect(assembleCalls.at(1)?.budget?.promptTokens).toBeGreaterThan(usage);
+          if (requestCompaction && !fits) {
+            // The request fits; only the engine's rebuild request makes maintenance due.
+            expect(pendingPrecheck).toMatchObject({ route: "compact_only" });
+          }
         }
         if (oversizedAssembly) {
           expect(pendingPrecheck).toMatchObject({

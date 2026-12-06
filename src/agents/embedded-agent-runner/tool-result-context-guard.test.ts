@@ -17,6 +17,7 @@ import {
 } from "../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { createImageTool } from "../tools/image-tool.js";
+import { log } from "./logger.js";
 import { normalizeMessagesForLlmBoundary } from "./run/attempt-llm-boundary.js";
 import { resolveProjectedRequestPressure } from "./run/preemptive-compaction.js";
 import {
@@ -491,6 +492,7 @@ describe("installContextEngineLoopHook", () => {
     "assemble returns null",
     "assemble omits messages",
   ] as const)("restores hook-mutated history and retries when %s", async (failure) => {
+    using warn = vi.spyOn(log, "warn").mockImplementation(() => {});
     const engine = makeEngine();
     const compacted = [makeUser("compacted")];
     engine.assemble.mockResolvedValueOnce({ messages: compacted, estimatedTokens: 0 });
@@ -519,6 +521,21 @@ describe("installContextEngineLoopHook", () => {
       engine.assemble.mockResolvedValueOnce({ estimatedTokens: 0 } as never);
     }
     expect(await run(messages)).toBe(messages);
+    // The failure is reported, not swallowed; the turn continues with unassembled history.
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(
+        new RegExp(
+          `context engine test-engine mid-turn assembly failed.*${
+            {
+              "afterTurn throws": "failed after mutation",
+              "assemble throws": "assemble failed",
+              "assemble returns null": "invalid messages",
+              "assemble omits messages": "invalid messages",
+            }[failure]
+          }`,
+        ),
+      ),
+    );
     expect(messages).toEqual(original);
     original.forEach((message, index) => expect(messages[index]).toBe(message));
     const retry = await run(messages);

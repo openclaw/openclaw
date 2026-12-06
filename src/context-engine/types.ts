@@ -31,6 +31,34 @@ export type AssembleResult = {
    * legacy per-turn projection behavior.
    */
   contextProjection?: ContextEngineProjection;
+  /**
+   * Mid-turn tool-loop assembly only: ask the host to compact the active session
+   * at the next settled tool boundary, then continue the same turn. Return it
+   * again on later assemblies until `compact()` runs; the host ignores it once
+   * `budget.compactionDeclined` is true and in pre-turn assembly.
+   */
+  requestCompaction?: boolean;
+};
+
+/**
+ * Host-measured request size for mid-turn tool-loop assembly. The host starts
+ * maintenance when `promptTokens` reaches `contextWindowTokens - reserveTokens`.
+ */
+export type ContextEngineAssembleBudget = {
+  contextWindowTokens: number;
+  reserveTokens: number;
+  /**
+   * Next request size before assembly: the last request's provider-reported
+   * tokens plus an estimate of messages appended since, or a full estimate.
+   * Assumes the engine keeps the previous request's assembled history.
+   */
+  promptTokens: number;
+  /** Whether `promptTokens` starts from a provider measurement or is a local estimate. */
+  source: "provider_context_usage" | "transcript_estimate";
+  /** Provider-reported context tokens of the last request (input including cached, plus output). */
+  measuredTokens?: number;
+  /** Maintenance could not reduce context earlier in this run; compaction requests are ignored. */
+  compactionDeclined: boolean;
 };
 
 export type ContextEngineProjection = {
@@ -481,6 +509,8 @@ export interface ContextEngine {
     prompt?: string;
     runtimeSettings?: ContextEngineRuntimeSettings;
     runtimeContext?: ContextEngineRuntimeContext;
+    /** Mid-turn tool-loop assembly only: measured request size and host maintenance threshold. */
+    budget?: ContextEngineAssembleBudget;
   }): Promise<AssembleResult>;
 
   /**

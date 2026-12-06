@@ -43,7 +43,7 @@ import { readModelPromptProjection } from "../../../sessions/user-turn-transcrip
 import { extractTextFromChatContent } from "../../../shared/chat-content.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
-import { decideContextPressure } from "../../context-pressure.js";
+import { decideContextPressure, isBoundaryMaintenanceDeclined } from "../../context-pressure.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
@@ -53,6 +53,7 @@ import type { guardSessionManager } from "../../session-tool-result-guard-wrappe
 import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
 import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/index.js";
+import { convertToLlm } from "../../sessions/messages.js";
 import { setSessionToolResultSpill } from "../../sessions/session-tool-result-preparation.js";
 import type { SpillOwner } from "../../sessions/tools/private-temp-file.js";
 import { invalidateComputerFrameIfMissing } from "../../tools/computer-tool-shared.js";
@@ -84,7 +85,11 @@ import {
 import { hydratePromptMediaMessages } from "./images.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { MidTurnPrecheckSignal, type MidTurnPrecheckRequest } from "./midturn-precheck.js";
-import { resolveProjectedRequestPressure } from "./preemptive-compaction.js";
+import {
+  estimateProjectedRequestTokenPressure,
+  resolvePersistedRequestAnchor,
+  resolveProjectedRequestPressure,
+} from "./preemptive-compaction.js";
 import { promptImageSessionKey } from "./prompt-image-decisions.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
 
@@ -292,6 +297,14 @@ export function installEmbeddedAttemptContextGuards(input: {
   });
   let pendingMidTurnPrecheckRequest: MidTurnPrecheckRequest | null = null;
   let afterTurnCheckpoint: number | null = null;
+  // Set by the latest tool-loop assembly; maintenance it requests waits for a safe boundary.
+  let engineRequestedCompaction = false;
+  // Measured occupancy at this threshold starts host maintenance.
+  const resolveMaintenanceThreshold = () =>
+    resolveCompactionThreshold({
+      contextWindowTokens: contextTokenBudget,
+      reserveTokensFloor: settingsManager.getCompactionReserveTokens(),
+    });
 
   const cacheTtlCompat: ModelCompatConfig | undefined = attempt.model.compat;
   const contextPruning = attempt.config?.agents?.defaults?.contextPruning;
@@ -408,6 +421,31 @@ export function installEmbeddedAttemptContextGuards(input: {
               ),
             }),
         }),
+      getAssemblyBudget: (transcript) => {
+        // Price the request the precheck sees; the newest measured response of this model anchors it.
+        const messages = convertToLlm(transcript);
+        const anchor = resolvePersistedRequestAnchor(messages, attempt.model);
+        const pressure = estimateProjectedRequestTokenPressure({
+          context: {
+            systemPrompt: input.getSystemPrompt(),
+            tools: activeSession.agent.state.tools,
+            messages,
+          },
+          previousRequest: anchor,
+          model: attempt.model,
+        });
+        return {
+          contextWindowTokens: contextTokenBudget,
+          reserveTokens: contextTokenBudget - resolveMaintenanceThreshold(),
+          promptTokens: pressure.estimatedPromptTokens,
+          source: anchor ? "provider_context_usage" : "transcript_estimate",
+          ...(anchor ? { measuredTokens: anchor.contextTokens } : {}),
+          compactionDeclined: isBoundaryMaintenanceDeclined(attempt.runId),
+        };
+      },
+      onCompactionRequest: (requested) => {
+        engineRequestedCompaction = requested;
+      },
       runtimeSettings,
     });
   }
@@ -471,10 +509,7 @@ export function installEmbeddedAttemptContextGuards(input: {
       const deferThreshold = activeSession[agentSessionDeferThresholdCompaction];
       const compaction = attempt.config?.agents?.defaults?.compaction;
       const reserveTokens = settingsManager.getCompactionReserveTokens();
-      const threshold = resolveCompactionThreshold({
-        contextWindowTokens: contextTokenBudget,
-        reserveTokensFloor: reserveTokens,
-      });
+      const threshold = resolveMaintenanceThreshold();
       // Provider-measured occupancy drives proactive maintenance. An estimate of
       // pending content protects the hard window without declaring a full prompt's
       // conservative estimate to be a provider refusal.
@@ -514,12 +549,14 @@ export function installEmbeddedAttemptContextGuards(input: {
         },
       });
       await publishEmbeddedRequestContext(attempt, decision.estimatedPromptTokens);
+      // Engine-requested maintenance uses the same verdict, boundary and decline gates.
+      const maintenanceDue = decision.route !== "fits" || engineRequestedCompaction;
       const pressure = decideContextPressure({
         estimatedPromptTokens: decision.estimatedPromptTokens,
         windowTokens: contextTokenBudget,
-        maintenanceDue: decision.route !== "fits",
+        maintenanceDue,
         // Evaluated lazily: only due maintenance needs the tool-batch evidence.
-        boundarySafe: decision.route !== "fits" && (request.boundarySafe?.() ?? false),
+        boundarySafe: maintenanceDue && (request.boundarySafe?.() ?? false),
         runId: attempt.runId,
       });
       if (pressure) {
