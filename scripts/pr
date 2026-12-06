@@ -93,7 +93,7 @@ pr_subcommand_classification() {
     ls | workspace | ci-dispatch)
       printf 'advisory\n'
       ;;
-    gc | lock-recover | dependency-cache-recover | dependency-hold-release | tooling-recover | review-transition-recover | review-init | review-checkout-main | review-checkout-pr | review-claim | review-guard | review-artifacts-init | review-validate-artifacts | review-tests | prepare-init | prepare-correction-init | prepare-correction-continue | prepare-correction-review-init | prepare-workflow-successor | prepare-publish-for-proof | prepare-baseline-refresh | prepare-baseline-successor | prepare-baseline-signing-request | prepare-baseline-signing-continue | prepare-validate-commit | prepare-gates | prepare-push | prepare-sync-head | prepare-run | merge-verify | merge-run | merge-recover | merge-complete)
+    gc | lock-recover | dependency-cache-recover | dependency-hold-release | tooling-recover | review-transition-recover | worktree-recovery-plan | worktree-recover | review-init | review-checkout-main | review-checkout-pr | review-claim | review-guard | review-artifacts-init | review-validate-artifacts | review-tests | prepare-init | prepare-correction-init | prepare-correction-continue | prepare-correction-review-init | prepare-workflow-successor | prepare-publish-for-proof | prepare-baseline-refresh | prepare-baseline-successor | prepare-baseline-signing-request | prepare-baseline-signing-continue | prepare-validate-commit | prepare-gates | prepare-push | prepare-sync-head | prepare-run | merge-verify | merge-run | merge-recover | merge-complete)
       printf 'landing\n'
       ;;
     *) return 1 ;;
@@ -240,6 +240,16 @@ if [ "$requested_subcommand" = review-transition-recover ]; then
       exit 2
     }
   PR_WORKFLOW_ADMISSION=review-recovery
+fi
+if [ "$requested_subcommand" = worktree-recovery-plan ] || [ "$requested_subcommand" = worktree-recover ]; then
+  if [ "$requested_subcommand" = worktree-recovery-plan ]; then
+    [ "$#" -eq 3 ] && [[ "${2-}" =~ ^[1-9][0-9]*$ ]] && [ -n "${3-}" ] || exit 2
+  else
+    [ "$#" -eq 6 ] && [[ "${2-}" =~ ^[1-9][0-9]*$ ]] && [ -n "${3-}" ] &&
+      [ "${4-}" = --plan-sha256 ] && [[ "${5-}" =~ ^[0-9a-f]{64}$ ]] &&
+      [ "${6-}" = --confirmed-operator-recovery ] || exit 2
+  fi
+  PR_WORKFLOW_ADMISSION=worktree-recovery
 fi
 pr_read_current_workflow_request() {
   local argument found=0
@@ -437,7 +447,7 @@ try {
       if (!listing) return null;
       return readAt(listing);
     };
-    const isCurrentAdmission = value => value === "1" || value === "review-recovery" || value === "proof-baseline";
+    const isCurrentAdmission = value => value === "1" || value === "review-recovery" || value === "proof-baseline" || value === "worktree-recovery";
     const requireSource = (source, anchor = "refs/remotes/origin/main") => {
       if (!oid.test(source)) throw new Error("Invalid workflow source");
       run(["merge-base", "--is-ancestor", source, anchor]);
@@ -474,6 +484,16 @@ try {
     const requireAdmission = (source, anchor = "refs/remotes/origin/main", admission = "0") => {
       requireCurrent(source, anchor, admission);
       const outcomeRef = `refs/openclaw/pr-merge-outcomes/${revision}`;
+      if (admission === "worktree-recovery") {
+        const selected = run(["for-each-ref", "--format=%(objectname) %(symref)", outcomeRef]);
+        if (!oid.test(selected)) throw new Error("Missing direct recovery outcome");
+        const outcome = JSON.parse(run(["show", `${selected.trim()}:outcome.json`]));
+        if (outcome.version !== 1 || !["merged", "commented", "complete"].includes(outcome.phase) ||
+            outcome.accepted !== true || !oid.test(outcome.head) || !oid.test(outcome.landed)) {
+          throw new Error("Worktree recovery requires an accepted completed merge");
+        }
+        return;
+      }
       const symbolic = spawnSync(binary, ["-C", repository, "symbolic-ref", "--quiet", outcomeRef], { stdio: "ignore" });
       if (symbolic.error || symbolic.signal || symbolic.status !== 1 ||
           (() => {
@@ -603,7 +623,7 @@ try {
       const [outcome, replacementHead, anchor = "refs/remotes/origin/main"] = paths;
       const selecting = operation.endsWith("-select");
       const source = selecting ? run(["rev-parse", "--verify", `${anchor}^{commit}`]) : paths[3];
-      if (operation.startsWith("workflow-admission-")) requireAdmission(source, anchor);
+      if (operation.startsWith("workflow-admission-")) requireAdmission(source, anchor, paths[5] ?? "0");
       else requireRecovery(source, outcome, replacementHead, anchor, paths[4] ?? "merge");
       process.stdout.write(selecting ? `${current.oid}\t${source}\n` :
         JSON.stringify({ binding: current.oid, from: current.source, to: source }));
@@ -878,7 +898,7 @@ pr_read_workflow_binding() {
       local selection_mode=workflow-recovery-select
       [ "${PR_WORKFLOW_ADMISSION:-0}" = 0 ] || selection_mode=workflow-admission-select
       binding=$(pr_batch_wrapper_git "$selection_mode" "$canonical_repo_root" "$PR_WORKFLOW_PR" \
-        "$PR_WORKFLOW_RECOVERY_OUTCOME" "$PR_WORKFLOW_RECOVERY_HEAD" "$PR_WORKFLOW_TRUST_ANCHOR" "" "${PR_WORKFLOW_RECOVERY_ACTION:-merge}") || return 1
+        "$PR_WORKFLOW_RECOVERY_OUTCOME" "$PR_WORKFLOW_RECOVERY_HEAD" "$PR_WORKFLOW_TRUST_ANCHOR" "" "${PR_WORKFLOW_RECOVERY_ACTION:-merge}" "${PR_WORKFLOW_ADMISSION:-0}") || return 1
       IFS=$'\t' read -r PR_WORKFLOW_BINDING_OID PR_WORKFLOW_SOURCE_REVISION <<< "$binding"
       return 0
     fi
@@ -1119,7 +1139,7 @@ pr_collect_dependencies() {
   [ "${OPENCLAW_PR_CACHE_COLLECTION_PID:-}" != "$$" ] || return 0
   # Recovery must retain its target and lock-recover needs no Node toolchain.
   case "$requested_subcommand" in
-    workspace | *-recover | dependency-hold-release) ;;
+    workspace | *-recover | worktree-recovery-plan | dependency-hold-release) ;;
     *) node "$1" collect ;;
   esac
   export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
@@ -1149,29 +1169,18 @@ function repository(url, root) {
 
 const { claimCreatedAnchor, dependencyCacheRoot, holdDependencyCache, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
 const { bindGitInvocation } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "git-invocation.mjs")));
+const { projectDependencyInputs } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
 
 function dependencyKey(rows, tree, audit) {
   let identity = tree;
   if (audit && audit.runtime.platform === process.platform && audit.runtime.arch === process.arch &&
       audit.runtime.modules === process.versions.modules) {
-    const names = rows.map((row) => row.slice(row.indexOf("\t") + 1));
-    const codeInputs = [...audit.files, ...audit.directories];
-    const inputs = rows.filter((row, index) => {
-      const name = names[index];
-      return audit.files.includes(name) ||
-        name === "pnpm-lock.yaml" || name.startsWith("patches/") ||
-        /(?:^|\/)(?:package\.json|\.npmrc|\.pnpmfile\.[cm]js|pnpm-workspace\.yaml)$/.test(name) ||
-        (name.endsWith("/tsconfig.json") && codeInputs.some((input) =>
-          input.startsWith(name.slice(0, -"tsconfig.json".length)))) ||
-        (audit.directories.some((directory) => name.startsWith(`${directory}/`)) &&
-          /\.(?:ts|mts|mjs|js|json)$/.test(name) && !/\.(?:test|spec)\./.test(name));
-    });
+    const { inputs, presence, hasDist } = projectDependencyInputs(rows, audit);
     // Changed executable inputs may read new source paths. Keep the original
     // full-tree contract until their read set (including dependency hooks) is audited.
     const digest = createHash("sha256").update(inputs.join("\0")).digest("hex");
-    if (digest === audit.auditSha256 && !names.some((name) => name.startsWith("dist/"))) {
-      identity = [inputs, audit.presence.map((path) =>
-        names.some((name) => name === path || name.startsWith(`${path}/`)))];
+    if (digest === audit.auditSha256 && !hasDist) {
+      identity = [inputs, presence];
     }
   }
   return createHash("sha256").update(JSON.stringify([
@@ -1635,7 +1644,8 @@ is_supervised_pr_process() {
 # The supervisor changes cwd to the canonical repo. Resolve explicit body and
 # evidence paths relative to the operator's caller before crossing that
 # boundary; do not read them.
-if [ "${1-}" = tooling-recover ] || [ "${1-}" = review-transition-recover ]; then
+if [ "${1-}" = tooling-recover ] || [ "${1-}" = review-transition-recover ] ||
+  [ "${1-}" = worktree-recovery-plan ] || [ "${1-}" = worktree-recover ]; then
   [ "$#" -ge 3 ] || { echo "tooling-recover requires a PR and plan" >&2; exit 2; }
   recovery_plan=$(node -e 'process.stdout.write(require("node:path").resolve(process.argv[1]))' -- "$3") || exit 1
   set -- "$1" "$2" "$recovery_plan" "${@:4}"
@@ -1695,6 +1705,8 @@ Usage:
   scripts/pr dependency-hold-release --dry-run [--anchor <path>]...
   scripts/pr dependency-hold-release <plan.json> --plan-sha256 <SHA256> --confirmed-no-running-tools
   scripts/pr review-transition-recover <PR> <plan> --plan-sha256 <SHA256> --confirmed-operator-recovery
+  scripts/pr worktree-recovery-plan <PR> <new-plan.json>
+  scripts/pr worktree-recover <PR> <plan.json> --plan-sha256 <SHA256> --confirmed-operator-recovery
     Preserve selected unknown file bytes and restore its journaled source; no transition completion or rebind.
     Requires current official-main tooling and the retained checkout. Exclude other writers until reconciliation.
   scripts/pr review-init <PR>
@@ -1904,11 +1916,14 @@ main() {
           { [ -n "$gc_worktree" ] || [ "${#gc_artifacts[@]}" -gt 0 ]; } || { usage; exit 2; }
       fi
       ;;
-    tooling-recover | review-transition-recover)
+    worktree-recovery-plan)
+      [ "$#" -eq 2 ] && is_canonical_pr_number "$1" && [ -n "$2" ] || { usage; exit 2; }
+      ;;
+    tooling-recover | review-transition-recover | worktree-recover)
       [ "$#" -eq 5 ] && is_canonical_pr_number "$1" && [ "$3" = --plan-sha256 ] &&
         [[ "$4" =~ ^[0-9a-f]{64}$ ]] &&
         { { [ "$cmd" = tooling-recover ] && [ "$5" = --confirmed-quiescent ]; } ||
-          { [ "$cmd" = review-transition-recover ] && [ "$5" = --confirmed-operator-recovery ]; }; } || { usage; exit 2; }
+          { { [ "$cmd" = review-transition-recover ] || [ "$cmd" = worktree-recover ]; } && [ "$5" = --confirmed-operator-recovery ]; }; } || { usage; exit 2; }
       ;;
     review-tests)
       [ "$#" -ge 2 ] || { usage; exit 2; }
@@ -2086,6 +2101,12 @@ main() {
   fi
 
   case "$cmd" in
+    worktree-recovery-plan)
+      recover_missing_worktree plan "$1" "$2" ""
+      ;;
+    worktree-recover)
+      recover_missing_worktree apply "$1" "$2" "$4"
+      ;;
     review-transition-recover)
       review_transition_recover "$1" "$2" "$4"
       ;;

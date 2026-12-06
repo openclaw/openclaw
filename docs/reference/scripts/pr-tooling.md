@@ -388,6 +388,50 @@ Only verified native merge completion retires the exact workflow binding.
 Failures and pending completion preserve it. Repeating completion reconciles
 the merge outcome without repeating publication, comments, or cleanup.
 
+### Restore missing tracked files after interrupted cleanup
+
+If cleanup leaves a registered PR worktree with only unstaged deletions, ordinary
+GC preserves it. For an accepted, merged PR, create a recovery plan with the
+authenticated current wrapper:
+
+```bash
+scripts/pr worktree-recovery-plan <PR> <absolute-plan.json>
+scripts/pr worktree-recover <PR> <absolute-plan.json> \
+  --plan-sha256 <printed-SHA256> --confirmed-operator-recovery
+```
+
+Use a new plan path in an existing physical temporary directory outside the
+repository and credential/state directories. Planning creates that file and its
+exclusive `<absolute-plan.json>.files` staging directory; it does not modify the
+damaged checkout. Inspect the plan before confirming its exact hash. The native
+producer records the accepted HEAD, original index, missing entries, surviving
+contents, checkout attributes, and Git-materialized replacement bytes. It refuses
+selected external filters, sparse/hidden index entries, unknown files, missing
+objects, live holders, or insufficient space for staging and restoration.
+Staging is checked on its own filesystem. After materialization, the destination
+budget uses actual remaining bytes plus rounded file, directory, and journal
+overhead; an existing stage is not charged twice on a shared filesystem.
+
+Apply holds the existing PR operation lock and creates a new recovery journal
+under `.local/worktree-recovery.<SHA256>/`. Only absent tracked entries are
+published, without overwriting files or following destination symlinks. Git owns
+checkout conversions and modes; native filesystem publication preserves them.
+HEAD, the index, workflow binding, merge outcome, and surviving files stay unchanged.
+This is a new repair operation, not a reconstructed cleanup or review journal.
+
+After interruption, keep the plan, staging, and journal. The same command resumes
+only publications with matching durable inode/content receipts. An unrelated main
+advance is allowed when the recorded workflow is an ancestor of the current
+authenticated workflow and their complete wrapper and dependency inputs match.
+Changed workflow inputs refuse further writes without modifying the sealed plan.
+A torn receipt,
+an unreceipted appearing file, or any changed witness refuses further writes;
+inspect that state before selecting another recovery. Never edit the journal to
+make it pass. After successful restoration and independent verification, the
+original owner can run ordinary `scripts/pr gc --pr <PR>` separately, then remove
+the consumed external plan and staging. Recovery itself neither removes the
+worktree nor deletes its branches or other artifacts.
+
 ### Salvage an unknown file in an interrupted review checkout
 
 Automatic replay refuses working files that match neither journal endpoint,

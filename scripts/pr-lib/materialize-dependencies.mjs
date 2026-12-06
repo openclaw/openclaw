@@ -17,134 +17,155 @@ import {
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { ANCHOR_PREFIX, assertDependencyTarget } from "./cache-lifetime.mjs";
 
-// Recovery runs from the current trusted wrapper, under its actual PR lock.
-// The retained anchor is data; its own materializer still owns package selection.
-if (process.argv[2] === "--recover") {
-  try {
-    await recover();
-  } catch (error) {
-    console.error(`Tooling recovery refused: ${error.message}`);
-    process.exit(1);
-  }
-  process.exit(0);
+// Cache admission and recovery equivalence must select the same immutable inputs.
+// This projection grants no cache reuse: the caller still owns audit/runtime checks.
+export function projectDependencyInputs(rows, audit) {
+  const names = rows.map((row) => row.slice(row.indexOf("\t") + 1));
+  const codeInputs = [...audit.files, ...audit.directories];
+  const inputs = rows.filter((row, index) => {
+    const name = names[index];
+    return (
+      audit.files.includes(name) ||
+      name === "pnpm-lock.yaml" ||
+      name.startsWith("patches/") ||
+      /(?:^|\/)(?:package\.json|\.npmrc|\.pnpmfile\.[cm]js|pnpm-workspace\.yaml)$/.test(name) ||
+      (name.endsWith("/tsconfig.json") &&
+        codeInputs.some((input) => input.startsWith(name.slice(0, -"tsconfig.json".length)))) ||
+      (audit.directories.some((directory) => name.startsWith(`${directory}/`)) &&
+        /\.(?:ts|mts|mjs|js|json)$/.test(name) &&
+        !/\.(?:test|spec)\./.test(name))
+    );
+  });
+  return {
+    inputs,
+    presence: audit.presence.map((path) =>
+      names.some((name) => name === path || name.startsWith(`${path}/`)),
+    ),
+    hasDist: names.some((name) => name.startsWith("dist/")),
+  };
 }
 
-const manifestPath = join(dirname(process.argv[3]), "package.json");
-const manifest = existsSync(manifestPath)
-  ? JSON.parse(readFileSync(manifestPath, "utf8"))
-  : undefined;
-const markdownManifestPath = join(dirname(manifestPath), "packages/markdown-core/package.json");
-const markdownManifest = existsSync(markdownManifestPath)
-  ? JSON.parse(readFileSync(markdownManifestPath, "utf8"))
-  : undefined;
-const markdownDependencies = markdownManifest
-  ? [
-      "mdast-util-from-markdown",
-      "mdast-util-gfm-table",
-      "micromark",
-      "micromark-extension-gfm-table",
-    ]
-  : [];
-// Anchors without a package manifest need only these tooling pins.
-const dependencies = [
-  "tsx",
-  "zod",
-  "minimatch",
-  "yaml",
-  ...(manifest
-    ? [
-        "@openclaw/fs-safe",
-        "@openclaw/proc-safe",
-        "@openclaw/proxyline",
-        "acorn",
-        "chalk",
-        "commander",
-        "croner",
-        "dotenv",
-        "execa",
-        "hosted-git-info",
-        "import-meta-resolve",
-        "ipaddr.js",
-        "jiti",
-        "json5",
-        "kysely",
-        ...markdownDependencies,
-        "p-map",
-        "partial-json",
-        "semver",
-        "string-width",
-        "tsdown",
-        "tslog",
-        "typebox",
-        "typescript",
-        "undici",
-        "ws",
-      ]
-    : []),
-].map((dependency) => {
-  const link = join(process.argv[3], dependency);
-  // An older parent or the current supervisor may already have pinned this package.
-  // Preserve that installation even if canonical aliases change during the run.
-  const present = lstatSync(link, { throwIfNoEntry: false });
-  const workspace = markdownDependencies.includes(dependency)
-    ? "packages/markdown-core"
+async function materializeDependencies() {
+  const { assertDependencyTarget } = await import("./cache-lifetime.mjs");
+  const manifestPath = join(dirname(process.argv[3]), "package.json");
+  const manifest = existsSync(manifestPath)
+    ? JSON.parse(readFileSync(manifestPath, "utf8"))
     : undefined;
-  const installedPath = present
-    ? link
-    : join(
-        workspace ? join(dirname(process.argv[2]), workspace, "node_modules") : process.argv[2],
-        dependency,
-      );
-  const inspectInstalled = (operation) => {
-    try {
-      return operation();
-    } catch {
-      console.error(
-        `Cannot resolve installed scripts/pr dependency '${dependency}' at ${installedPath}.`,
-      );
-      console.error(
-        "The current trusted wrapper can materialize this anchor’s frozen dependencies; retry from current main or select a matching OPENCLAW_PR_TOOLING_ROOT.",
-      );
-      // Only dependency drift permits the parent to prepare a frozen installation.
-      return process.exit(78);
-    }
-  };
-  const target = inspectInstalled(() => realpathSync(installedPath));
-  // Lifetime rejection is not dependency drift. Stop before reading package
-  // contents, preserving the owner's reason instead of authorizing an install.
-  assertDependencyTarget(target, process.argv[3]);
-  return inspectInstalled(() => {
-    if (!statSync(target).isDirectory()) {
-      throw new Error("not a package directory");
-    }
-    const dependencyManifest = workspace ? markdownManifest : manifest;
-    const expectedVersion =
-      dependencyManifest?.dependencies?.[dependency] ??
-      dependencyManifest?.devDependencies?.[dependency];
-    const installedVersion = JSON.parse(readFileSync(join(target, "package.json"), "utf8")).version;
-    if (manifest && (!expectedVersion || installedVersion !== expectedVersion)) {
-      console.error(
-        `Installed scripts/pr dependency '${dependency}' has version ${installedVersion}; the trust anchor requires ${expectedVersion}.`,
-      );
-      throw new Error("dependency version mismatch");
-    }
-    return { dependency, target, present };
+  const markdownManifestPath = join(dirname(manifestPath), "packages/markdown-core/package.json");
+  const markdownManifest = existsSync(markdownManifestPath)
+    ? JSON.parse(readFileSync(markdownManifestPath, "utf8"))
+    : undefined;
+  const markdownDependencies = markdownManifest
+    ? [
+        "mdast-util-from-markdown",
+        "mdast-util-gfm-table",
+        "micromark",
+        "micromark-extension-gfm-table",
+      ]
+    : [];
+  // Anchors without a package manifest need only these tooling pins.
+  const dependencies = [
+    "tsx",
+    "zod",
+    "minimatch",
+    "yaml",
+    ...(manifest
+      ? [
+          "@openclaw/fs-safe",
+          "@openclaw/proc-safe",
+          "@openclaw/proxyline",
+          "acorn",
+          "chalk",
+          "commander",
+          "croner",
+          "dotenv",
+          "execa",
+          "hosted-git-info",
+          "import-meta-resolve",
+          "ipaddr.js",
+          "jiti",
+          "json5",
+          "kysely",
+          ...markdownDependencies,
+          "p-map",
+          "partial-json",
+          "semver",
+          "string-width",
+          "tsdown",
+          "tslog",
+          "typebox",
+          "typescript",
+          "undici",
+          "ws",
+        ]
+      : []),
+  ].map((dependency) => {
+    const link = join(process.argv[3], dependency);
+    // An older parent or the current supervisor may already have pinned this package.
+    // Preserve that installation even if canonical aliases change during the run.
+    const present = lstatSync(link, { throwIfNoEntry: false });
+    const workspace = markdownDependencies.includes(dependency)
+      ? "packages/markdown-core"
+      : undefined;
+    const installedPath = present
+      ? link
+      : join(
+          workspace ? join(dirname(process.argv[2]), workspace, "node_modules") : process.argv[2],
+          dependency,
+        );
+    const inspectInstalled = (operation) => {
+      try {
+        return operation();
+      } catch {
+        console.error(
+          `Cannot resolve installed scripts/pr dependency '${dependency}' at ${installedPath}.`,
+        );
+        console.error(
+          "The current trusted wrapper can materialize this anchor’s frozen dependencies; retry from current main or select a matching OPENCLAW_PR_TOOLING_ROOT.",
+        );
+        // Only dependency drift permits the parent to prepare a frozen installation.
+        return process.exit(78);
+      }
+    };
+    const target = inspectInstalled(() => realpathSync(installedPath));
+    // Lifetime rejection is not dependency drift. Stop before reading package
+    // contents, preserving the owner's reason instead of authorizing an install.
+    assertDependencyTarget(target, process.argv[3]);
+    return inspectInstalled(() => {
+      if (!statSync(target).isDirectory()) {
+        throw new Error("not a package directory");
+      }
+      const dependencyManifest = workspace ? markdownManifest : manifest;
+      const expectedVersion =
+        dependencyManifest?.dependencies?.[dependency] ??
+        dependencyManifest?.devDependencies?.[dependency];
+      const installedVersion = JSON.parse(
+        readFileSync(join(target, "package.json"), "utf8"),
+      ).version;
+      if (manifest && (!expectedVersion || installedVersion !== expectedVersion)) {
+        console.error(
+          `Installed scripts/pr dependency '${dependency}' has version ${installedVersion}; the trust anchor requires ${expectedVersion}.`,
+        );
+        throw new Error("dependency version mismatch");
+      }
+      return { dependency, target, present };
+    });
   });
-});
-mkdirSync(process.argv[3], { recursive: true });
-for (const { dependency, target, present } of dependencies) {
-  if (present) {
-    continue;
+  mkdirSync(process.argv[3], { recursive: true });
+  for (const { dependency, target, present } of dependencies) {
+    if (present) {
+      continue;
+    }
+    // Native junctions avoid Git Bash copying package directories on Windows.
+    const link = join(process.argv[3], dependency);
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
   }
-  // Native junctions avoid Git Bash copying package directories on Windows.
-  const link = join(process.argv[3], dependency);
-  mkdirSync(dirname(link), { recursive: true });
-  symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
 }
 
 async function recover() {
+  const { ANCHOR_PREFIX } = await import("./cache-lifetime.mjs");
   const [pr, planPath, planSha, repo, lockRef, lockOid] = process.argv.slice(3);
   const fail = (message) => {
     throw new Error(message);
@@ -508,4 +529,19 @@ async function recover() {
     installed: replacement[""],
     packages: names.length,
   });
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // Recovery runs from the current trusted wrapper, under its actual PR lock.
+  // The retained anchor is data; its own materializer still owns package selection.
+  if (process.argv[2] === "--recover") {
+    try {
+      await recover();
+    } catch (error) {
+      console.error(`Tooling recovery refused: ${error.message}`);
+      process.exit(1);
+    }
+    process.exit(0);
+  }
+  await materializeDependencies();
 }
