@@ -21,11 +21,14 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
+import { requireNodeTool } from "../helpers/node-toolchain.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createIndependentPrFixtureEnv } from "./pr-wrapper.test-support.js";
 
 const temps = useAutoCleanupTempDirTracker(afterEach);
 const bash = process.platform === "darwin" ? "/bin/bash" : "bash";
+const node = requireNodeTool("node");
 const helper = path.resolve("scripts/pr-lib/worktree-recovery.mjs");
 const common = path.resolve("scripts/pr-lib/common.sh");
 const operation = path.resolve("scripts/pr-lib/operation-lock.sh");
@@ -48,12 +51,16 @@ async function fixture(
   const directory = realpathSync(temps.make("pr-worktree-recovery-"));
   const root = path.join(directory, "repo");
   mkdirSync(root);
-  const env: NodeJS.ProcessEnv = {
-    ...createIndependentPrFixtureEnv(),
-    GIT_OPTIONAL_LOCKS: "0",
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: "/dev/null",
-  };
+  // Bootstrap and shell children run in Node even when Vitest itself uses Bun.
+  const env = withNodeRuntimePath(
+    {
+      ...createIndependentPrFixtureEnv(),
+      GIT_OPTIONAL_LOCKS: "0",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+    },
+    node,
+  );
   const githubCalls = path.join(directory, "github-calls.jsonl");
   if (options.comment) {
     const github = path.join(directory, "fixture-gh.cjs");
@@ -179,7 +186,7 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
   const head = git(["rev-parse", "HEAD"]);
   git(["update-ref", "refs/remotes/origin/main", head]);
   const admitted = spawnSync(
-    process.execPath,
+    node,
     ["--input-type=module", "-", "git", "workflow-admit", root, "42", head, ""],
     { cwd: root, env, input: workflow, encoding: "utf8" },
   );
@@ -377,7 +384,7 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
   }
   const selectCurrent = () =>
     spawnSync(
-      process.execPath,
+      node,
       [
         "--input-type=module",
         "-",
