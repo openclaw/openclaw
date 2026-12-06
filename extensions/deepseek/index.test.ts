@@ -16,6 +16,7 @@ import { makeTextToolResult } from "../test-support/message-fixtures.test-suppor
 import deepseekPlugin from "./index.js";
 import { DEEPSEEK_MODEL_CATALOG } from "./models.js";
 import { applyDeepSeekConfig } from "./onboard.js";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { buildDeepSeekProvider } from "./provider-catalog.js";
 import discovery from "./provider-discovery.js";
 import { createDeepSeekV4ThinkingWrapper } from "./stream.js";
@@ -45,9 +46,27 @@ function catalogContext(): ProviderCatalogContext {
 
 it("keeps standalone and onboarding defaults plain while captured values own catalog hooks", async () => {
   const original = structuredClone(DEEPSEEK_MODEL_CATALOG);
+  const originalManifest = structuredClone(manifest);
   const configured = applyDeepSeekConfig({ models: { mode: "replace" } });
   const standalone = buildDeepSeekProvider();
   expect(standalone.models).toBe(DEEPSEEK_MODEL_CATALOG);
+  expect(manifest.modelCatalog.providers.deepseek.models[0]?.compat).not.toHaveProperty(
+    "defaultThinkingLevel",
+  );
+  expect(standalone.models.map((row) => row.id)).toEqual([
+    "deepseek-v4-flash",
+    "deepseek-v4-pro",
+    "deepseek-v4-flash-vision-exp",
+    "deepseek-flash",
+  ]);
+  for (const row of standalone.models) {
+    const raw = expectDefined(
+      manifest.modelCatalog.providers.deepseek.models.find((entry) => entry.id === row.id),
+      "DeepSeek manifest model",
+    );
+    expect(row).toMatchObject({ ...raw, compat: { ...raw.compat, defaultThinkingLevel: "high" } });
+  }
+
   expect(standalone.models.map((model) => model.compat?.defaultThinkingLevel)).toEqual([
     "high",
     "high",
@@ -70,6 +89,7 @@ it("keeps standalone and onboarding defaults plain while captured values own cat
     ).toBe("low");
   }
   expect(DEEPSEEK_MODEL_CATALOG).toEqual(original);
+  expect(manifest).toEqual(originalManifest);
   expect(ctx.resolveProviderApiKey).not.toHaveBeenCalled();
   expect(catalogFetch).not.toHaveBeenCalled();
 });
