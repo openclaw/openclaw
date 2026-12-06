@@ -38,7 +38,7 @@ const enLogin = {
       open: "Pair with a code instead",
       back: "Back to sign-in",
       intro:
-        "Approving a code gives this browser administrator access. Run the command yourself on the computer running OpenClaw. Never send it to another person or an assistant. No terminal access? Go back and sign in instead. If you can’t sign in either, you can’t pair from here.",
+        "Run the command yourself on the computer running OpenClaw, or sign in instead. Never share the code: approving it gives this browser administrator access.",
       runOnGatewayHost: "Run on the computer running OpenClaw",
       reconnecting: "Connection interrupted. Retrying with the same code…",
       cancelling: "Withdrawing the request on the Gateway…",
