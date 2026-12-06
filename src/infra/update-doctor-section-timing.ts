@@ -8,6 +8,7 @@ import { UPDATE_RUN_TEXT_LIMIT } from "./update-run-limits.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
 const TRACE_ENV = "OPENCLAW_GATEWAY_STARTUP_TRACE";
+export const UPDATE_DOCTOR_TIMING_ONLY_ENV = "OPENCLAW_UPDATE_DOCTOR_TIMING_ONLY";
 const TRACE_MARKER = "[gateway] startup trace: ";
 // measureGatewayBootstrapStep: `<name> <ms>ms total=…`; JSON console style embeds the same text.
 const DOCTOR_TRACE = /\[gateway\] startup trace: doctor\.([^\s"]+) (\d+(?:\.\d+)?)ms(?=[\s"]|$)/u;
@@ -141,7 +142,9 @@ export function createUpdateDoctorSectionTiming(
   };
 
   return {
-    env: { [TRACE_ENV]: "1" },
+    // Older Doctor children still use the startup trace for section timings. Newer ones
+    // can distinguish that request from an operator asking for a full diagnostic trace.
+    env: { [TRACE_ENV]: "1", [UPDATE_DOCTOR_TIMING_ONLY_ENV]: operatorTrace ? "0" : "1" },
     observeLine,
     wrap: (run) => async (argv, options) => {
       const observer = options.onOutputChunk;

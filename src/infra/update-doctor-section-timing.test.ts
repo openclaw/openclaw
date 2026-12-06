@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { traceDoctorMaintenancePending } from "../commands/doctor-maintenance-pending.js";
 import type { CommandOptions } from "../process/exec.js";
 import { createUpdateDoctorSectionTiming } from "./update-doctor-section-timing.js";
 import { UPDATE_RUN_TEXT_LIMIT } from "./update-run-limits.js";
@@ -20,6 +21,22 @@ async function replayDoctorStderr(stderr: string, parentEnv: NodeJS.ProcessEnv =
 }
 
 describe("Doctor sections diagnostic", () => {
+  it.each([false, true])("evaluates pending work only for an explicit trace (%s)", async (full) => {
+    const timing = createUpdateDoctorSectionTiming(
+      full ? { OPENCLAW_GATEWAY_STARTUP_TRACE: "1" } : {},
+    );
+    const check = vi.fn(() => "none" as const);
+    try {
+      for (const [name, value] of Object.entries(timing.env)) {
+        vi.stubEnv(name, value);
+      }
+      await expect(traceDoctorMaintenancePending("config-flow", check)).resolves.toBe(!full);
+      expect(check).toHaveBeenCalledTimes(full ? 1 : 0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   // Order and names follow a captured `doctor --fix` trace: every step is preceded by its
   // `doctor.pending.<step>` decision, so decisions outnumber timed sections.
   const sections = [

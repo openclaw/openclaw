@@ -1,4 +1,5 @@
 import { isGatewayStartupTraceEnabled, measureGatewayBootstrapStep } from "../cli/startup-trace.js";
+import { UPDATE_DOCTOR_TIMING_ONLY_ENV } from "../infra/update-doctor-section-timing.js";
 
 /**
  * Whether a Doctor maintenance step has work. "undecidable" means the step's owner
@@ -25,7 +26,7 @@ export async function traceDoctorMaintenancePending(
   step: string,
   check?: DoctorMaintenancePendingCheck,
 ): Promise<boolean> {
-  if (!isGatewayStartupTraceEnabled()) {
+  if (!isGatewayStartupTraceEnabled() || process.env[UPDATE_DOCTOR_TIMING_ONLY_ENV] === "1") {
     return true;
   }
   let pending: DoctorMaintenancePending = "work";

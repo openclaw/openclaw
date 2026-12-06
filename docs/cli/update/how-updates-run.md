@@ -533,7 +533,10 @@ temporary-copy removal (`candidate-state-cleanup`), including Git updates. Activ
 also records `post-stop-checks` (the schema, artifact, and configuration checks after the
 Gateway stops). Each Doctor the updater launches adds one
 `Doctor sections: …` diagnostic with its database preflight, configuration, and
-contribution times, plus the slowest contributions. Run history keeps these rows when
+contribution times, plus the slowest contributions. Recording these timings does not run
+the extra checks that predict whether each repair has work. Explicitly enabling startup
+tracing still runs those checks. This distinction requires both the driver launching
+Doctor and the Doctor child to support it. Run history keeps these rows when
 older diagnostics are trimmed. The updater that is already installed records these
 steps, so they first appear on the update after the one that installs this version.
 
