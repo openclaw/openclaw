@@ -161,3 +161,28 @@ it("keeps a large first user goal that fits ahead of the newest turns and names 
     expect(result.seed?.omittedCount).toBe(result.seed?.omittedIds.length);
   });
 });
+
+it("hydrates the newest turns at the full allowance beside a near-cap goal", async () => {
+  await withSessionState("native-seed-near-cap-goal", async ({ scope }) => {
+    const manager = SessionManager.open(scope);
+    const goalText = `GOAL: ${"g".repeat(2_700)}`;
+    manager.appendMessage(makeUserMessage(goalText, 1));
+    manager.appendMessage(makeUserMessage(`middle ${"x".repeat(2_700)}`, 2));
+    manager.appendMessage(makeUserMessage("recent request", 3));
+    manager.appendMessage(
+      makeAgentAssistantMessage({ content: [{ type: "text", text: "recent answer" }] }),
+    );
+    const result = readSessionContextSeed(manager.getBranch(), {
+      maxBytes: 3_000,
+      beforeAdmittedUser: false,
+    });
+    // The caller's selectHandoff packs goal, recent pins and pointer; the reader must not
+    // pre-shrink the recent tail to make room for the goal.
+    expect(result.messages.map((message) => Reflect.get(message, "content"))).toEqual([
+      goalText,
+      "recent request",
+      [{ type: "text", text: "recent answer" }],
+    ]);
+    expect(result.seed?.omittedCount).toBe(1);
+  });
+});

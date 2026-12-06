@@ -58,23 +58,17 @@ export function readSessionContextSeed<T extends SessionTreeEntry>(
     tokens: 0,
   });
   // At most the fitting suffix plus its first overflowing row is hydrated here.
-  const cutFor = (maxBytes: number) =>
-    selectBoundedContextStart(
-      history.map(({ message }) => message),
-      maxBytes,
-      undefined,
-      measure,
-    );
-  let cut = cutFor(request.maxBytes);
-  // A fresh thread keeps the first user turn (the goal) ahead of the newest suffix.
+  const cut = selectBoundedContextStart(
+    history.map(({ message }) => message),
+    request.maxBytes,
+    undefined,
+    measure,
+  );
+  // A fresh thread also hydrates the first user turn (the goal) when it fits alone. The suffix
+  // keeps its full allowance: the caller's selectHandoff packs goal, recent pins and pointer.
   const goal =
     after === undefined ? history.findIndex(({ message }) => message.role === "user") : -1;
-  const goalBytes = goal >= 0 && cut > goal ? measure(goal).bytes : undefined;
-  // Reserved at its real size whenever it fits; the selector then ranks it first.
-  const keepGoal = goalBytes !== undefined && goalBytes + 1 < request.maxBytes;
-  if (keepGoal) {
-    cut = Math.max(goal + 1, cutFor(request.maxBytes - goalBytes - 1));
-  }
+  const keepGoal = goal >= 0 && cut > goal && measure(goal).bytes + 1 < request.maxBytes;
   const summary = history.findLast(({ message }) => message.role === "compactionSummary");
   const omitted = history.slice(0, cut).filter((_, index) => !keepGoal || index !== goal);
   const kept = [...(keepGoal ? [history[goal]!] : []), ...history.slice(cut)];
