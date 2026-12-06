@@ -177,7 +177,9 @@ export function renderSharedProviderFailureCopy(params: {
       cause = CONTEXT_OVERFLOW_REPLY_CAUSE;
       break;
     case "timeout":
-      if (!checkWork) return undefined;
+      if (!checkWork) {
+        return undefined;
+      }
       cause = "The request to this assistant’s AI service timed out.";
       break;
     case "server_error":
