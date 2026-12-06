@@ -374,7 +374,9 @@ describe("MCP directory in the system prompt", () => {
       return copy;
     });
     const remote = apply(forwarded);
-    expect(remote.directory).toContain("call tool_describe with it for the input schema");
+    expect(remote.directory).toContain(
+      "dispatch_action only if tool_describe returns an input schema",
+    );
     expect(remote.directory).not.toContain('m: "x" | "ok"');
     const remoteRuntime = new ToolSearchRuntime(
       { catalogRef: remote.catalogRef },
