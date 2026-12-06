@@ -164,7 +164,7 @@ final class MacOpenClawIDDeviceStore {
         origin: MacOpenClawIDRemoval.Origin,
         now: Date = Date(),
         stopRoute: () -> Void = { MacOpenClawIDOperatorRoute.shared.stop() },
-        deselectNode: () -> Void = { MacNodeModeCoordinator.shared.selectOpenClawIDTarget(nil) },
+        deselectNode: (() -> Void)? = nil,
         forgetKeys: ((MacOpenClawIDDevice) async -> Void)? = nil,
         clearPrimary: () -> Void = { try? AppStateStore.shared.setPrimaryGateway(.clear) }) async
     {
@@ -181,7 +181,11 @@ final class MacOpenClawIDDeviceStore {
             "member": removal.member,
         ], forKey: self.removalKey)
         stopRoute()
-        deselectNode()
+        if let deselectNode {
+            deselectNode()
+        } else if let nodeID = device.nodeEnrollmentID {
+            MacNodeModeCoordinator.shared.deselectOpenClawIDTarget(enrollmentID: nodeID)
+        }
         self.save(nil)
         if forgetKeys == nil { self.saveSession(nil) }
         clearPrimary()
