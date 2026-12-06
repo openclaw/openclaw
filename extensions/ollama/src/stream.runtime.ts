@@ -546,6 +546,12 @@ function createRawOllamaStreamFn(
           request: {
             url: chatUrl,
             init: { method: "POST", headers },
+            capture: {
+              sensitiveRequestHeaderNames: Object.keys(headers).filter(
+                (name) =>
+                  name.toLowerCase() !== "content-type" || headers[name] !== "application/json",
+              ),
+            },
             policy: buildOllamaBaseUrlSsrFPolicy(chatUrl),
             ...(options?.signal ? { signal: options.signal } : {}),
             timeoutMs: requestTimeoutMs,
