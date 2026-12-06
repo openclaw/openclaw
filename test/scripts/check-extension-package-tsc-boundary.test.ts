@@ -14,6 +14,7 @@ import {
   runNodeStepsWithConcurrency,
 } from "../../scripts/check-extension-package-tsc-boundary.mts";
 import {
+  fixturePidBeforeSettlement,
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
   type FixtureReceiptChannel,
@@ -34,22 +35,6 @@ beforeAll(async () => {
 afterAll(async () => {
   await receipts.close();
 });
-
-async function fixturePidBeforeSettlement(pidPath: string, operation: PromiseLike<unknown>) {
-  const readPid = (error: unknown = new Error(`timeout waiting for pid in ${pidPath}`)) => {
-    const pid = fs.existsSync(pidPath) ? Number(fs.readFileSync(pidPath, "utf8")) : 0;
-    if (!Number.isInteger(pid) || pid <= 0) {
-      throw error;
-    }
-    return pid;
-  };
-  // The fixture writes the PID before its receipt; a separate output/exit can arrive first.
-  const settled = Promise.resolve(operation).then(
-    () => readPid(),
-    (error: unknown) => readPid(error),
-  );
-  return await Promise.race([receipts.waitFor(pidPath, "ready").then(() => readPid()), settled]);
-}
 
 async function waitForFixtureExit(pid: number, signal: AbortSignal) {
   // Strict group cleanup can leave Darwin zombies awaiting the OS reaper. These foreign
@@ -117,7 +102,7 @@ async function runningGroup(
     }
   });
   childPid = await withinTest(
-    fixturePidBeforeSettlement(path.join(root, "child.pid"), operation),
+    fixturePidBeforeSettlement(receipts, path.join(root, "child.pid"), operation),
     context.signal,
   );
   expect(isProcessAlive(childPid)).toBe(true);

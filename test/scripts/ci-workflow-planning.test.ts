@@ -350,6 +350,17 @@ describe("PostgreSQL conformance selection", () => {
     [["extensions/team-reports/src/store-read-budget.test.ts"], false],
     [["src/agents/harness/context-engine-turn-outbox.test.ts"], false],
     [["src/state/openclaw-agent-db-disposal.test.ts"], false],
+    [
+      ["src/gateway/server-model-catalog.ts", "src/gateway/server-methods/models-list-result.ts"],
+      false,
+    ],
+    [
+      ["src/gateway/server-model-catalog.ts"],
+      true,
+      { eventName: "workflow_dispatch", releaseGate: true },
+    ],
+    [["src/gateway/server-startup-bootstrap.ts"], true],
+    [["src/gateway/server-database-engine-cron.test-support.ts"], true],
     [["src/gateway/server-test-support.ts"], true],
     [["src/gateway/server.hooks.test.ts", "src/gateway/server.ts"], true],
     [
@@ -10865,6 +10876,23 @@ describe("ci workflow guards", () => {
 
   it.each([
     {
+      label: "unshared UI unit leaf",
+      selector: "true",
+      full: false,
+      eventName: "pull_request",
+      rows: 1,
+      unit: true,
+      selectedUnit: true,
+    },
+    {
+      label: "shared UI unit entry",
+      selector: "false",
+      full: false,
+      eventName: "pull_request",
+      rows: 3,
+      unit: true,
+    },
+    {
       label: "unshared E2E leaf",
       selector: "true",
       full: false,
@@ -10908,8 +10936,8 @@ describe("ci workflow guards", () => {
       rows: 3,
     },
   ] as const)("retains E2E coverage while selecting UI unit owners: $label", (scenario) => {
-    const target = "ui/src/e2e/fixture-1.e2e.test.ts";
     const selectedUnit = expectDefined(CI_MANIFEST_FIXTURE_TARGETS.ui[0], "UI fixture");
+    const target = "unit" in scenario ? selectedUnit : "ui/src/e2e/fixture-1.e2e.test.ts";
     const manifest = runCiManifestFixture({
       bundledPlanner: true,
       historicalCompatibility: false,
@@ -10917,7 +10945,7 @@ describe("ci workflow guards", () => {
       changedPaths: [target],
       selectedTestTargets: [target, ...("selectedUnit" in scenario ? [selectedUnit] : [])],
       changedPlannerSource: `export const createChangedNodeTestShards = () => [];
-        ${scenario.selector === undefined ? "" : `export const hasOnlyUnsharedUiE2eTestChanges = () => ${scenario.selector};`}`,
+        ${scenario.selector === undefined ? "" : `export const hasOnlyUnsharedUi${"unit" in scenario ? "Unit" : "E2e"}TestChanges = () => ${scenario.selector};`}`,
       scopeEnv: {
         OPENCLAW_CI_RUN_UI_TESTS: "true",
         OPENCLAW_CI_FULL: String(scenario.full),
@@ -10934,11 +10962,13 @@ describe("ci workflow guards", () => {
         ).flat(),
       ).toEqual([selectedUnit]);
     }
-    expect(
-      resolveSelectedUiIncludes(
-        expectDefined(manifest.outputs.ui_e2e_test_groups_gzip_base64, "E2E selection"),
-      ).flat(),
-    ).toContain(target);
+    if (!("unit" in scenario)) {
+      expect(
+        resolveSelectedUiIncludes(
+          expectDefined(manifest.outputs.ui_e2e_test_groups_gzip_base64, "E2E selection"),
+        ).flat(),
+      ).toContain(target);
+    }
   });
 
   it.each([

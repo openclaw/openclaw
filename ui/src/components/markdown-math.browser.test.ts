@@ -48,6 +48,16 @@ describe("Control UI lazy LaTeX rendering", () => {
       expect(host.querySelector("a")).toBeNull();
     }
     expect(toSanitizedMarkdownHtml(source)).toBe(cached);
+    const fonts = await document.fonts.load("16px KaTeX_Main", "=");
+    expect(fonts.map((font) => font.status)).toEqual(["loaded"]);
+    expect(
+      performance.getEntriesByType("resource").some((entry) => {
+        const url = new URL(entry.name);
+        return (
+          /\/KaTeX_[^/]+\.(?:woff2?|ttf)$/u.test(url.pathname) && !url.searchParams.has("inline")
+        );
+      }),
+    ).toBe(false);
   });
 
   it("styles math in shadow-root document previews before committing output", async () => {
