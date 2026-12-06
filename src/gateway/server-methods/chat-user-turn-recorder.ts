@@ -26,6 +26,7 @@ import type {
   PersistedUserTurnMessage,
 } from "../../sessions/user-turn-input.types.js";
 import {
+  bindDeferredUserTurnAdmission,
   buildRunUserTurnIdempotencyKey,
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
@@ -40,12 +41,15 @@ import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js"
 import { captureWorkerTurnInputSource } from "../worker-environments/worker-turn-transcript-target.js";
 import { formatForLog } from "../ws-log.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
-import type { createChatSendGoalCommitGuard } from "./chat-send-goal-admission.js";
+import {
+  requiresRuntimeApprovedChatInput,
+  type createChatSendGoalCommitGuard,
+} from "./chat-send-goal-admission.js";
 import {
   resolveChatSendReplyContext,
   type ChatSendReplyContextFields,
 } from "./chat-send-reply-context.js";
-import type { NormalizedChatSendRequest } from "./chat-send-request.js";
+import { isChatSendTextCommand, type NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { gatewayClientSenderFields } from "./gateway-client-identity.js";
 import type { GatewayClient } from "./shared-types.js";
@@ -464,6 +468,13 @@ export function createGatewayChatUserTurnController(params: {
       : {}),
   });
   bindUserTurnInputActor(recorder, { phase: "acceptInput", acquire: admission.acquireInputActor });
+  if (
+    !isChatSendTextCommand(request) &&
+    !request.humanAddressed &&
+    requiresRuntimeApprovedChatInput(params.client)
+  ) {
+    bindDeferredUserTurnAdmission(recorder);
+  }
   const persist: GatewayChatUserTurnController["persist"] = async (options) => {
     if (options?.contextFreeCommand === true && !recorder.hasPersisted()) {
       contextFreeCommand = true;
@@ -475,7 +486,10 @@ export function createGatewayChatUserTurnController(params: {
     }
     const persisted = await measureDiagnosticsTimelineSpan(
       "gateway.chat_send.persist_user_transcript",
-      () => recorder.persistFallback({ sessionLifecyclePatch: options?.sessionLifecyclePatch }),
+      () =>
+        contextFreeCommand
+          ? recorder.persistApproved({ sessionLifecyclePatch: options?.sessionLifecyclePatch })
+          : recorder.persistFallback({ sessionLifecyclePatch: options?.sessionLifecyclePatch }),
       {
         phase: "agent-turn",
         config: session.cfg,
