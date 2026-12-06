@@ -703,6 +703,9 @@ describe("workboard tools", () => {
     expect(Value.Check(boardCreate.parameters, { id: "planning", automationJobId: "" })).toBe(
       false,
     );
+    expect(Value.Check(boardCreate.parameters, { id: "planning", automationJobId: null })).toBe(
+      true,
+    );
 
     const parent = await store.create({
       title: "Rough",

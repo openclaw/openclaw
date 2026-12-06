@@ -497,6 +497,21 @@ describe("WorkboardStore", () => {
     },
   );
 
+  it("clears the automation link only for an explicit null", async () => {
+    const store = createStore();
+    const planning = () =>
+      store.listBoards().then((result) => result.boards.find((board) => board.id === "planning"));
+    await store.upsertBoard({ id: "planning", automationJobId: "job-categorize-planning" });
+    await expectRejected(
+      store.upsertBoard({ id: "planning", automationJobId: "" }),
+      "non-empty string",
+    );
+    expect((await planning())?.automationJobId).toBe("job-categorize-planning");
+    const cleared = await store.upsertBoard({ id: "planning", automationJobId: null });
+    expect(cleared.automationJobId).toBeUndefined();
+    expect((await planning())?.automationJobId).toBeUndefined();
+  });
+
   it("creates and lists cards by status order and position", async () => {
     const store = createStore();
 

@@ -183,7 +183,9 @@ describe("Workboard gateway lifecycle sync", () => {
     const { request, sync } = await nudgeFixture();
     const generationService = createWorkboardAutomationNudgeService({ store });
     await sync(generationService.nudge);
-    expect(request).toHaveBeenCalledExactlyOnceWith("job-categorize-planning", "if-enabled");
+    expect(request).toHaveBeenCalledExactlyOnceWith("job-categorize-planning", "if-enabled", {
+      evaluateTrigger: true,
+    });
   });
 
   it.each([
@@ -204,7 +206,9 @@ describe("Workboard gateway lifecycle sync", () => {
     expect((await store.get(card.id))?.status).toBe("review");
     expect(enqueueRun).toHaveBeenCalledTimes(calls);
     if (calls) {
-      expect(enqueueRun).toHaveBeenCalledWith("job-planning", "if-enabled");
+      expect(enqueueRun).toHaveBeenCalledWith("job-planning", "if-enabled", {
+        evaluateTrigger: true,
+      });
     }
   });
 
@@ -223,7 +227,9 @@ describe("Workboard gateway lifecycle sync", () => {
     expect(request).not.toHaveBeenCalled();
 
     await service.nudge({ cards: [card] });
-    expect(request).toHaveBeenCalledExactlyOnceWith("job-categorize-planning", "if-enabled");
+    expect(request).toHaveBeenCalledExactlyOnceWith("job-categorize-planning", "if-enabled", {
+      evaluateTrigger: true,
+    });
   });
 
   it("does not nudge a matching card whose board has no automation", async () => {

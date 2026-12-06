@@ -365,13 +365,16 @@ parameters. Choosing **All boards** returns to `/workboard`.
 
 A board can store an `automationJobId` reference to the automation job that
 owns its AI-categorization prompt, model, schedule, and run history. The board
-page shows an **Automation** link when that reference is present. Matching
+page shows an **Automation** link when that reference is present. Passing
+`automationJobId: null` to `workboard.boards.upsert` unlinks the automation
+without deleting or changing the job; an omitted field keeps the current link. Matching
 session events nudge the attached automation through the active Workboard service's
 scheduler authority, including after the worker's tool authority closes, with events
 for the same board coalesced for 60 seconds. If an attempt ends while its run is
 still active, the lifecycle sweep nudges the automation when it records the terminal
 outcome. The automation's schedule remains the backstop. Disabled and auto-disabled
-automations are never nudged. Deleting
+automations are never nudged, and a nudge still evaluates the job's own trigger
+script, so an automation whose condition says "don't fire" starts no agent turn. Deleting
 the board does not delete or otherwise mutate the
 operator-owned automation job.
 

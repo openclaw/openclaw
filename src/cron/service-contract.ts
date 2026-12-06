@@ -26,6 +26,12 @@ import type { CronDelivery, CronJob, CronPayload, CronStoredJob } from "./types.
 
 type CronWakeResult = { ok: true } | { ok: false; reason?: string };
 
+/** Queued manual runs: the commit guard plus the job's own trigger gate. */
+export type CronEnqueueRunOptions = CronCommitGuardOptions & {
+  /** Keep the persisted trigger so the queued run drops when the gate says "don't fire". */
+  evaluateTrigger?: boolean;
+};
+
 /** Result shape for direct/queued cron runs. */
 export type CronServiceRunResult = CronRunResult;
 export type CronServiceRunOptions = {
@@ -73,7 +79,7 @@ export interface CronServiceContract {
   enqueueRun(
     id: string,
     mode?: CronRunMode,
-    opts?: CronCommitGuardOptions,
+    opts?: CronEnqueueRunOptions,
   ): Promise<CronServiceRunResult>;
   getJob(id: string): CronStoredJob | undefined;
   readJob(id: string): Promise<CronStoredJob | undefined>;

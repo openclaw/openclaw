@@ -639,6 +639,35 @@ async function createCadence(result: () => Awaited<ReturnType<Evaluator>>) {
   };
 }
 
+describe("queued nudge runs and the trigger gate", () => {
+  installHarnessCleanup();
+  it.each([
+    { gate: true, evaluateCalls: 1, payloadRuns: 0 },
+    { gate: false, evaluateCalls: 0, payloadRuns: 1 },
+  ] as const)(
+    "evaluates the job trigger only when the queued run asks for it (gate=$gate)",
+    async ({ gate, evaluateCalls, payloadRuns }) => {
+      const evaluate = vi.fn(async () => evaluated(false));
+      const h = await createHarness({ evaluateCronTrigger: evaluate, cronConfig: undefined });
+      const job = await h.cron.add(
+        watcher({ wakeMode: "now", payload: { kind: "agentTurn", message: "nudged" } }),
+      );
+      const queued = await h.cron.enqueueRun(
+        job.id,
+        "if-enabled",
+        gate ? { evaluateTrigger: true } : undefined,
+      );
+      expect(queued.ok).toBe(true);
+      if (!("runId" in queued)) {
+        throw new Error("queued run has no runId");
+      }
+      await h.cron.waitForManualRun(queued.runId, 5_000);
+      expect(evaluate).toHaveBeenCalledTimes(evaluateCalls);
+      expect(h.runIsolatedAgentJob).toHaveBeenCalledTimes(payloadRuns);
+    },
+  );
+});
+
 describe("cron trigger cadence", () => {
   installHarnessCleanup();
   it("does not replay a quiet occurrence after an earlier fired payload", async () => {

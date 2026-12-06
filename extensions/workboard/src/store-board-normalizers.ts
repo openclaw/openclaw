@@ -51,11 +51,13 @@ export function normalizeBoardMetadata(
     : normalizeBoundedString(input.color, fallback?.color, 40, "board color");
   let automationJobId = fallback?.automationJobId;
   if (Object.hasOwn(input, "automationJobId")) {
-    automationJobId = normalizeOptionalString(input.automationJobId);
-    if (!automationJobId) {
+    // An explicit null unlinks the automation; legacy absent/empty values keep it.
+    automationJobId =
+      input.automationJobId === null ? undefined : normalizeOptionalString(input.automationJobId);
+    if (!automationJobId && input.automationJobId !== null) {
       throw new Error("automation job id must be a non-empty string.");
     }
-    if (automationJobId.length > 128) {
+    if (automationJobId && automationJobId.length > 128) {
       throw new Error("automation job id must be 128 characters or fewer.");
     }
   }

@@ -81,7 +81,10 @@ export function createWorkboardAutomationNudgeService(params: {
       if (!enqueueRun) {
         throw new Error("Workboard automation scheduler is unavailable");
       }
-      const result = await enqueueRun(jobId, "if-enabled");
+      // The job's own condition gate is part of the automation definition: a
+      // nudge asks for a run, not for a bypass, so the trigger still decides
+      // whether the agent turn starts.
+      const result = await enqueueRun(jobId, "if-enabled", { evaluateTrigger: true });
       if (!result.ok || ("ran" in result && !result.ran)) {
         const reason = "reason" in result ? result.reason : "not-run";
         owner.logger.warn(

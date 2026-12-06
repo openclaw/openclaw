@@ -106,7 +106,10 @@ export async function enqueueRun(
   state: CronServiceState,
   id: string,
   mode?: CronRunMode,
-  opts?: Pick<ManualRunOptions, "commitGuard" | "event" | "onEventTransferred" | "runId">,
+  opts?: Pick<
+    ManualRunOptions,
+    "commitGuard" | "event" | "onEventTransferred" | "runId" | "evaluateTrigger"
+  >,
 ) {
   const runId = opts?.runId ?? `cron-request.${randomUUID()}`;
   const releaseCaller = retainGatewayDeviceRevocation(opts?.commitGuard);
