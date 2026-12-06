@@ -135,7 +135,7 @@ function textViewportBounds(
   return [from, lo];
 }
 
-function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
+function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
   const { text, nodes, starts, ends } = content;
   const normalized = text.normalize("NFC");
   // Normalize across inline nodes, then translate only matched boundaries back
@@ -213,6 +213,30 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
 }
 
 export type SearchHighlightMatcher = ReturnType<typeof createSearchHighlightMatcher>;
+
+function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
+  const matches = matchText(content, pattern, reveal);
+  // A phrase spanning math and prose already has its outer endpoints.
+  if (reveal && matches.length !== 1) {
+    return matches;
+  }
+  return matches.flatMap((entry) => {
+    const { node } = entry;
+    if (!(node instanceof HTMLElement) || node.dataset.display !== "true") {
+      return entry;
+    }
+    const glyphs = node.querySelector<HTMLElement>(".katex-html");
+    if (glyphs) {
+      const rendered = matchText(readBlock(glyphs), pattern, reveal);
+      if (rendered.length) {
+        return rendered.map((part) => ({ ...part, clip: entry.clip }));
+      }
+    }
+    // TeX commands need not have a literal counterpart on screen.
+    reveal?.selectNodeContents(node);
+    return entry;
+  });
+}
 
 export function createSearchHighlightMatcher(pattern: RegExp) {
   let pendingMatch: (() => void) | undefined;
