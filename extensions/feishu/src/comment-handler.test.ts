@@ -152,6 +152,7 @@ describe("handleFeishuCommentEvent", () => {
       preview: "prompt body",
       rootCommentText: "root comment",
       targetReplyText: "latest reply",
+      senderReplyText: "latest reply",
     });
     deliverCommentThreadTextMock.mockResolvedValue({
       delivery_mode: "reply_comment",
@@ -194,6 +195,62 @@ describe("handleFeishuCommentEvent", () => {
           agentId: "main",
           sessionKey: "agent:main:feishu:direct:comment-doc:docx:doc_token_1",
         },
+      }),
+    );
+  });
+
+  it.each([
+    { name: "named reply", named: true, text: "Thanks for the update." },
+    { name: "unnamed reply", named: false, text: "Thanks for the update." },
+    { name: "textless reply", named: true, text: "" },
+  ])("keeps reply text and thread context separate for a $name", async ({ named, text }) => {
+    const { resolveDriveCommentEventTurn } =
+      await vi.importActual<typeof import("./monitor.comment.js")>("./monitor.comment.js");
+    resolveDriveCommentEventTurnMock.mockImplementationOnce(resolveDriveCommentEventTurn);
+    const rootText = "Project notes are ready for review.";
+    const replies = [
+      {
+        reply_id: "root",
+        user_id: "ou_colleague",
+        content: { elements: [{ type: "text_run", text_run: { text: rootText } }] },
+      },
+      {
+        reply_id: "reply_1",
+        user_id: "ou_sender",
+        content: { elements: text ? [{ type: "text_run", text_run: { text } }] : [] },
+      },
+    ];
+    createFeishuClientMock.mockReturnValueOnce({
+      request: vi.fn(async ({ url }: { url: string }) => ({
+        code: 0,
+        data: url.includes("/comments/batch_query")
+          ? { items: [{ comment_id: "comment_1", reply_list: { replies } }] }
+          : { metas: [{ title: "Project review" }] },
+      })),
+    });
+    await handleComment({
+      event: {
+        event_id: "evt_1",
+        comment_id: "comment_1",
+        reply_id: named ? "reply_1" : undefined,
+        notice_meta: {
+          notice_type: "add_reply",
+          file_token: "doc_token_1",
+          file_type: "docx",
+          from_user_id: { open_id: "ou_sender" },
+        },
+      },
+    });
+    expect(dispatchInboundMessageMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        ctx: expect.objectContaining({
+          RawBody: text,
+          CommandBody: text,
+          BodyForCommands: text,
+          SenderId: "ou_sender",
+          Surface: "feishu-comment",
+          BodyForAgent: expect.stringContaining(rootText),
+        }),
       }),
     );
   });
