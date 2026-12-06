@@ -30,6 +30,28 @@ describe("thread binding clock-controlled lifecycle", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  it("quietly unbinds an archived thread", async () => {
+    const manager = await createTestThreadBindingManager({ enableSweeper: true });
+    try {
+      await bindTestThread(manager);
+      hoisted.restGet.mockResolvedValueOnce({
+        id: "thread-1",
+        type: 11,
+        parent_id: "parent-1",
+        thread_metadata: { archived: true },
+      });
+
+      await vi.advanceTimersByTimeAsync(120_000);
+
+      expect(hoisted.restGet).toHaveBeenCalledOnce();
+      expect(manager.getByThreadId("thread-1")).toBeUndefined();
+      expect(hoisted.sendWebhookMessageDiscord).not.toHaveBeenCalled();
+      expect(hoisted.sendMessageDiscord).not.toHaveBeenCalled();
+    } finally {
+      await manager.stop();
+    }
+  });
+
   it("ignores a stale sweep result after rebinding", async () => {
     const probe = createDeferred<void>();
     const manager = await createTestThreadBindingManager({ enableSweeper: true });
