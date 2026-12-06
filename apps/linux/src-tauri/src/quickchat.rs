@@ -730,12 +730,22 @@ fn is_completed_history_reply(message: &Value) -> bool {
                     | "cron-direct-delivery-context"
             )
         );
-    matches!(message["stopReason"].as_str(), Some("stop" | "length"))
+    let stop_reason = message["stopReason"].as_str();
+    let terminal = match message.get("openclawAbort") {
+        Some(abort) => {
+            message["provider"] == "openclaw"
+                && message["model"] == "gateway-injected"
+                && abort["aborted"] == true
+                && abort["runId"].is_string()
+                && matches!(stop_reason, Some("stop" | "aborted"))
+        }
+        None => matches!(stop_reason, Some("stop" | "length")),
+    };
+    terminal
         && !transcript_only
         && (message["__openclaw"].get("mirrorOrigin").is_none()
             || message["__openclaw"]["runTerminal"] == true)
         && message.get("openclawStreamFallback").is_none()
-        && message.get("openclawAbort").is_none()
         && !message["content"].as_array().is_some_and(|blocks| {
             blocks.iter().any(|block| {
                 matches!(
@@ -872,6 +882,7 @@ fn reply_recovery_candidate(
     ordered.sort_by_key(|(position, _)| position.raw_seq);
     let mut anchor: Option<(&RecoveryPosition<'_>, &Value)> = None;
     let user_key = format!("{key}:user");
+    let assistant_key = format!("{key}:assistant");
     for (position, message) in &ordered {
         if message["role"] == "user"
             && recovery_identity_matches(
@@ -901,7 +912,18 @@ fn reply_recovery_candidate(
             continue;
         }
         let keys = history_reply_keys(message);
-        if message["__openclaw"].get("mirrorOrigin").is_some() {
+        let same_write = recovery_identity_matches(&keys[1..], &assistant_key)?;
+        if same_write || message.get("openclawAbort").is_some() {
+            // The saved partial names the stopped run and has a separate transcript write key.
+            let abort = &message["openclawAbort"];
+            let same_run = recovery_identity_matches(&[abort.get("runId"), keys[0]], key)?;
+            if !same_run && !same_write && !recovery_identity_matches(&keys, key)? {
+                continue;
+            }
+            if abort["runId"] != key || !same_write || !is_completed_history_reply(message) {
+                return Err("Gateway history could not confirm the stopped reply.".into());
+            }
+        } else if message["__openclaw"].get("mirrorOrigin").is_some() {
             // Mirrored rows have their own write key; only the run ID identifies the turn.
             let [run, metadata_key, write_key] = keys;
             if run.and_then(Value::as_str) != Some(key) {
@@ -2634,7 +2656,7 @@ mod tests {
         let (_, reply) = fixture.request("chat.history").await;
         let anchor = history_anchor(&key, 995);
         let mut final_message = history_reply(&key, 997, "Saved answer");
-        if case.starts_with("injected") {
+        if case.starts_with("injected") || case.starts_with("stopped") {
             final_message = history_record(
                 json!({
                     "role": "assistant", "content": [{"type": "text", "text": "Saved answer"}],
@@ -2711,6 +2733,19 @@ mod tests {
             }
             "injected-aborted" => messages[2]["stopReason"] = json!("aborted"),
             "injected-abort-marker" => messages[2]["openclawAbort"] = json!({"aborted": true}),
+            "stopped" | "stopped-conflict" => {
+                let write = json!(format!("{key}:assistant"));
+                messages[2]["idempotencyKey"] = write.clone();
+                messages[2]["__openclaw"]["idempotencyKey"] = write;
+                messages[2]["openclawAbort"] =
+                    json!({"aborted": true, "origin": "rpc", "runId": key});
+                let run = if case == "stopped" {
+                    key.as_str()
+                } else {
+                    "other"
+                };
+                messages[2]["__openclaw"]["runId"] = json!(run);
+            }
             "injected-commentary" => {
                 messages[2]["openclawStreamFallback"] =
                     json!({"source": "segment", "itemId": "injected-commentary"});
@@ -2732,7 +2767,10 @@ mod tests {
         if joined || case == "split" {
             messages = vec![final_message.clone()];
         }
-        let success = matches!(case, "recent" | "length" | "two-page" | "injected");
+        let success = matches!(
+            case,
+            "recent" | "length" | "two-page" | "injected" | "stopped"
+        );
         let mut page = history_page(
             json!(messages),
             "physical",
@@ -2820,7 +2858,7 @@ mod tests {
 
     #[tokio::test]
     async fn anchored_history_recovers_recent_turns_without_exhausting_the_session() {
-        for case in ["recent", "length", "two-page", "injected"] {
+        for case in ["recent", "length", "two-page", "injected", "stopped"] {
             assert_anchor_recovery_case(case).await;
         }
     }
@@ -2847,6 +2885,7 @@ mod tests {
             "missing-position",
             "injected-aborted",
             "injected-abort-marker",
+            "stopped-conflict",
             "injected-commentary",
             "injected-tool",
             "injected-wrong-key",
