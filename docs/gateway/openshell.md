@@ -33,6 +33,10 @@ without OCE or Kubernetes and does not change this sandbox-only backend.
   Local gateways do not require a cloud account
 - A supported compute runtime on the OpenShell gateway host when using local
   sandboxes
+- A container image matching `plugins.entries.openshell.config.from` (default
+  `"openclaw"`) available to the OpenShell gateway. OpenClaw passes `from`
+  verbatim to `openshell sandbox create --from`, and no public `openclaw` image
+  is published on Docker Hub
 - OpenClaw Gateway running on the host
 
 Install the CLI and configure an OpenShell gateway using the
@@ -61,55 +65,111 @@ reach a background service.
 
 ## Quick start
 
-```bash
-openclaw plugins install @openclaw/openshell-sandbox
-```
+<Steps>
+  <Step title="Install the OpenShell plugin">
+    ```bash
+    openclaw plugins install @openclaw/openshell-sandbox
+    ```
+  </Step>
+  <Step title="Prepare the sandbox image">
+    OpenClaw passes `plugins.entries.openshell.config.from` (default `"openclaw"`)
+    verbatim to `openshell sandbox create --from`. OpenShell treats `"openclaw"`
+    as a container image reference (`docker.io/library/openclaw:latest` on Docker)
+    rather than a built-in catalog alias, and current `openshell` CLIs don't
+    build a local `Dockerfile` or directory passed to `--from`.
 
-```json5
-{
-  agents: {
-    defaults: {
-      sandbox: {
-        mode: "all",
-        backend: "openshell",
-        scope: "session",
-        workspaceAccess: "rw",
-      },
-    },
-  },
-  plugins: {
-    entries: {
-      openshell: {
-        enabled: true,
-        config: {
-          from: "openclaw",
-          mode: "remote",
+    For a local Docker or Podman OpenShell gateway, save a `Dockerfile` that
+    satisfies the [custom image contract](#custom-image-contract) in an empty
+    directory and build it with the tag `openclaw`:
+
+    ```dockerfile
+    FROM debian:trixie-slim
+
+    RUN apt-get update && apt-get install -y --no-install-recommends \
+        bash ca-certificates coreutils curl findutils git jq python3 ripgrep \
+      && rm -rf /var/lib/apt/lists/*
+
+    RUN useradd --create-home --shell /bin/bash sandbox \
+      && install -d -o sandbox -g sandbox /sandbox /agent
+
+    USER sandbox
+    WORKDIR /sandbox
+    CMD ["sleep", "infinity"]
+    ```
+
+    Build and tag the image with the container engine your local OpenShell
+    gateway uses:
+
+    ```bash
+    # Docker-backed local OpenShell gateway
+    docker build -t openclaw .
+
+    # Podman-backed local OpenShell gateway
+    podman build -t openclaw .
+    ```
+
+    If your OpenShell gateway can't read the local engine's image store (for
+    example, a remote or Kubernetes gateway), push the image to a container
+    registry the gateway can pull from and set
+    `plugins.entries.openshell.config.from` to that full image reference instead
+    of `"openclaw"`.
+
+  </Step>
+  <Step title="Configure OpenClaw">
+    ```json5
+    {
+      agents: {
+        defaults: {
+          sandbox: {
+            mode: "all",
+            backend: "openshell",
+            scope: "session",
+            workspaceAccess: "rw",
+          },
         },
       },
-    },
-  },
-}
-```
+      plugins: {
+        entries: {
+          openshell: {
+            enabled: true,
+            config: {
+              from: "openclaw",
+              mode: "remote",
+            },
+          },
+        },
+      },
+    }
+    ```
+  </Step>
+  <Step title="Validate and restart the Gateway">
+    ```bash
+    openclaw config validate
+    openclaw gateway restart
+    ```
 
-Validate the configuration and restart the OpenClaw Gateway:
+    On the next agent turn, OpenClaw creates an OpenShell sandbox and routes
+    tool execution through it. Verify both the plugin and the effective
+    sandbox:
 
-```bash
-openclaw config validate
-openclaw gateway restart
-```
+    ```bash
+    openclaw plugins inspect openshell --runtime --json
+    openclaw sandbox list
+    openclaw sandbox explain
+    openshell sandbox list
+    ```
 
-On the next agent turn OpenClaw creates an OpenShell sandbox and routes tool
-execution through it. Verify both the plugin and the effective sandbox:
+    `openclaw sandbox list` stays empty until a sandboxed agent turn first
+    needs a runtime. To verify image resolution before triggering a turn,
+    create and delete a temporary sandbox:
 
-```bash
-openclaw plugins inspect openshell --runtime --json
-openclaw sandbox list
-openclaw sandbox explain
-openshell sandbox list
-```
+    ```bash
+    openshell sandbox create --name openclaw-check --from openclaw --detach -- sleep infinity
+    openshell sandbox delete openclaw-check
+    ```
 
-`openclaw sandbox list` is empty until a sandboxed agent turn first needs a
-runtime.
+  </Step>
+</Steps>
 
 ## Workspace modes
 
@@ -200,21 +260,21 @@ Editing files on the host outside OpenClaw after the initial seed is invisible t
 
 All OpenShell config lives under `plugins.entries.openshell.config`:
 
-| Key                       | Type                     | Default       | Description                                                                            |
-| ------------------------- | ------------------------ | ------------- | -------------------------------------------------------------------------------------- |
-| `mode`                    | `"mirror"` or `"remote"` | `"mirror"`    | Workspace sync mode                                                                    |
-| `command`                 | `string`                 | `"openshell"` | Path or name of the `openshell` CLI                                                    |
-| `from`                    | `string`                 | `"openclaw"`  | Sandbox source for first-time create                                                   |
-| `gateway`                 | `string`                 | unset         | OpenShell gateway name (top-level `--gateway`)                                         |
-| `gatewayEndpoint`         | `string`                 | unset         | OpenShell gateway endpoint (top-level `--gateway-endpoint`)                            |
-| `workspace`               | `string`                 | unset         | Existing OpenShell workspace used for every CLI operation                              |
-| `policy`                  | `string`                 | unset         | Path to a sandbox policy YAML file on the OpenClaw Gateway host                        |
-| `providers`               | `string[]`               | `[]`          | Provider names attached at sandbox creation (deduped, one `--provider` flag per entry) |
-| `gpu`                     | `boolean`                | `false`       | Request GPU resources (`--gpu`)                                                        |
-| `autoProviders`           | `boolean`                | `true`        | Pass `--auto-providers` (or `--no-auto-providers` when false) during create            |
-| `remoteWorkspaceDir`      | `string`                 | `"/sandbox"`  | Primary writable workspace inside the sandbox                                          |
-| `remoteAgentWorkspaceDir` | `string`                 | `"/agent"`    | Agent workspace mount path (read-only when workspace access is not `rw`)               |
-| `timeoutSeconds`          | `number`                 | `120`         | Timeout for `openshell` CLI operations                                                 |
+| Key                       | Type                     | Default       | Description                                                                                  |
+| ------------------------- | ------------------------ | ------------- | -------------------------------------------------------------------------------------------- |
+| `mode`                    | `"mirror"` or `"remote"` | `"mirror"`    | Workspace sync mode                                                                          |
+| `command`                 | `string`                 | `"openshell"` | Path or name of the `openshell` CLI                                                          |
+| `from`                    | `string`                 | `"openclaw"`  | Container image reference (or VM rootfs archive) passed to `openshell sandbox create --from` |
+| `gateway`                 | `string`                 | unset         | OpenShell gateway name (top-level `--gateway`)                                               |
+| `gatewayEndpoint`         | `string`                 | unset         | OpenShell gateway endpoint (top-level `--gateway-endpoint`)                                  |
+| `workspace`               | `string`                 | unset         | Existing OpenShell workspace used for every CLI operation                                    |
+| `policy`                  | `string`                 | unset         | Path to a sandbox policy YAML file on the OpenClaw Gateway host                              |
+| `providers`               | `string[]`               | `[]`          | Provider names attached at sandbox creation (deduped, one `--provider` flag per entry)       |
+| `gpu`                     | `boolean`                | `false`       | Request GPU resources (`--gpu`)                                                              |
+| `autoProviders`           | `boolean`                | `true`        | Pass `--auto-providers` (or `--no-auto-providers` when false) during create                  |
+| `remoteWorkspaceDir`      | `string`                 | `"/sandbox"`  | Primary writable workspace inside the sandbox                                                |
+| `remoteAgentWorkspaceDir` | `string`                 | `"/agent"`    | Agent workspace mount path (read-only when workspace access is not `rw`)                     |
+| `timeoutSeconds`          | `number`                 | `120`         | Timeout for `openshell` CLI operations                                                       |
 
 `remoteWorkspaceDir` and `remoteAgentWorkspaceDir` must be absolute paths and
 stay under the managed roots `/sandbox` or `/agent`. Other absolute paths are
@@ -225,6 +285,15 @@ accepted for upgrade compatibility.
 `timeoutSeconds` applies to ordinary OpenShell CLI operations. Sandbox creation
 always receives at least 300 seconds so image builds and first-time provisioning
 are not cut short by the default 120-second command timeout.
+
+`from` is passed directly to `openshell sandbox create --from` on first-time
+sandbox creation. OpenShell treats bare names such as `"openclaw"` as container
+image references (`docker.io/library/openclaw:latest` on Docker) unless your
+gateway resolves them separately, and current `openshell` CLIs do not build a
+local `Dockerfile` or directory path passed to `--from`. Build and tag the
+image with your gateway's container engine, point `from` to a pullable registry
+image, or pass an existing `.tar`, `.tar.gz`, or `.tgz` rootfs archive when
+using a VM driver.
 
 `policy` is a file path, not a policy name or ID. Prefer an absolute path such
 as `/etc/openclaw/openshell-policy.yaml`. Relative paths are resolved from the
@@ -531,6 +600,15 @@ openclaw logs --follow
   or set `plugins.entries.openshell.config.command` to its absolute executable
   path. A working interactive shell does not prove the managed service has the
   same `PATH`.
+- **`ImagePullFailed` or `pull access denied for openclaw` (404):** No `openclaw`
+  image exists in your OpenShell gateway's container engine or on Docker Hub.
+  Build and tag an image named `openclaw` as shown in
+  [Quick start](#quick-start), or set `plugins.entries.openshell.config.from` to
+  an image your gateway can pull and run `openclaw gateway restart`. If a failed
+  create left an `Error`-state sandbox behind in OpenShell, inspect with
+  `openshell sandbox list` and remove it with
+  `openshell sandbox delete <sandbox-name>` (or run `openclaw sandbox recreate`)
+  before retrying.
 - **No active gateway, unauthorized, or connection failed:** Check
   `openshell gateway list`, select the intended gateway, and reauthenticate with
   `openshell gateway login <gateway-name>` when its deployment requires login.

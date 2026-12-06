@@ -36,6 +36,12 @@ Use `backend: "openshell"` to sandbox tools in an OpenShell-managed remote envir
 }
 ```
 
+`plugins.entries.openshell.config.from` (default `"openclaw"`) is passed verbatim
+to `openshell sandbox create --from`. On a local Docker or Podman OpenShell
+gateway, build and tag the image first or point `from` to an image the gateway
+can pull. See [OpenShell](/gateway/openshell#quick-start) for the quick-start
+Dockerfile and build steps.
+
 `mode: "mirror"` (default) keeps the local workspace as the source of truth: OpenClaw syncs local into the sandbox before `exec` and syncs back after. `mode: "remote"` seeds the remote workspace once from local, then runs `exec`/`read`/`write`/`edit`/`apply_patch` directly against the remote workspace without syncing back; local edits after the seed are invisible until you `openclaw sandbox recreate`. Under `scope: "agent"` or `scope: "shared"`, that remote workspace is shared at the same scope. Current limitations: sandbox browser isn't supported yet, and `sandbox.docker.binds` doesn't apply to this backend.
 
 Mirror-mode file tools preserve leading whitespace in relative paths: `" x.txt"`
