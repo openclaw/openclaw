@@ -193,8 +193,7 @@ Other balance failures include guidance for checking the server or its access pe
     Native local Ollama compaction summaries default to thinking off. This keeps
     summarization from using its default three-minute request window for reasoning;
     Qwen3.5 treats `low` as thinking enabled rather than a reduced thinking budget.
-    An explicit `agents.defaults.compaction.thinkingLevel` overrides this
-    preference. Existing per-model `params.think`/`params.thinking` settings
+    Existing per-model `params.think`/`params.thinking` settings
     keep their normal precedence. Hosted routes keep their compaction defaults.
 
     OpenClaw forwards thinking as Ollama expects it: top-level `think`, not

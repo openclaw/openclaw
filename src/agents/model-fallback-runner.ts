@@ -32,6 +32,10 @@ import {
 import { isAgentHarnessPreflightError, isMissingAgentHarnessError } from "./harness/errors.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import {
+  resolveProviderEntryApiKeyProfileReference,
+  shouldPreferExplicitConfigApiKeyAuth,
+} from "./model-auth-provider-config.js";
+import {
   appendFailedCandidateAttempt,
   hasDifferentLiveSessionRuntimeSelection,
   isTranscriptNotContinuableError,
@@ -304,13 +308,19 @@ async function runWithModelFallbackInternal<T>(
           profileId: userLockedAuthProfileId,
           includePendingOAuthRefresh: true,
         }).eligible;
-      let profileIds = authRuntime.resolveAuthProfileOrder({
-        cfg: params.cfg,
-        store: authStore,
-        provider: candidate.provider,
-        forModel: candidate.model,
-        includePendingOAuthRefresh: true,
-      });
+      const authSelection = { cfg: params.cfg, store: authStore, provider: candidate.provider };
+      const usesExplicitApiKey =
+        !userLockedAuthProfileEligible &&
+        shouldPreferExplicitConfigApiKeyAuth(params.cfg, candidate.provider) &&
+        !params.resolveConfiguredAuthProfileId?.(candidate.provider, candidate.model) &&
+        resolveProviderEntryApiKeyProfileReference(authSelection).kind === "literal";
+      let profileIds = usesExplicitApiKey
+        ? []
+        : authRuntime.resolveAuthProfileOrder({
+            ...authSelection,
+            forModel: candidate.model,
+            includePendingOAuthRefresh: true,
+          });
       if (userLockedAuthProfileEligible && userLockedAuthProfileId) {
         profileIds = [...new Set([userLockedAuthProfileId, ...profileIds])];
       }

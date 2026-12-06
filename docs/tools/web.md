@@ -674,7 +674,7 @@ every provider. xAI credentials are always required.
             baseUrl: "https://api.x.ai/v1", // optional, overrides webSearch.baseUrl
             inlineCitations: false,
             maxTurns: 2,
-            timeoutSeconds: 30,
+            timeoutSeconds: 60,
             cacheTtlMinutes: 15,
           },
           webSearch: {

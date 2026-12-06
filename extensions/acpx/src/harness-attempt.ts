@@ -125,7 +125,7 @@ export async function runAcpHarnessAttempt(params: {
       agentCommand: params.command,
       mode: "persistent" as const,
       bridgeSession: { agentId, sessionKey, native: true },
-      cwd: input.workspaceDir,
+      cwd: input.cwd ?? input.workspaceDir,
     };
     // Session initialization cannot guard model controls; select only with live turn authority below.
     handle = await runtime.ensureSession(target);

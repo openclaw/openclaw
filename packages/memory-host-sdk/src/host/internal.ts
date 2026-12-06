@@ -194,20 +194,27 @@ export function matchesExtraMemoryPathEntry(
   }
 }
 
-/** Match workspace-relative paths only; outside extra roots are not governed by workspace globs. */
-export function shouldSkipConfiguredMemorySearchPath(params: {
+/**
+ * Workspace paths kept out of memory search: dreaming's generated phase reports, then configured
+ * exclusions. Matches workspace-relative paths only; outside extra roots are not governed here.
+ */
+export function shouldSkipMemorySearchPath(params: {
   workspaceDir: string;
   absPath: string;
   excludePaths?: readonly string[];
 }): boolean {
-  if (!params.excludePaths?.length) {
-    return false;
-  }
   const relative = path.relative(params.workspaceDir, params.absPath);
   if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     return false;
   }
   const normalized = relative.replaceAll(path.sep, "/");
+  // Dreaming writes these reports from indexed memory; indexing them lets them outrank their sources.
+  if (normalized === "memory/dreaming" || normalized.startsWith("memory/dreaming/")) {
+    return true;
+  }
+  if (!params.excludePaths?.length) {
+    return false;
+  }
   let matchers = excludePathMatchers.get(params.excludePaths);
   if (!matchers) {
     matchers = params.excludePaths.map((pattern) => new Minimatch(pattern, memoryGlobOptions));
@@ -321,14 +328,15 @@ export async function listMemoryFiles(
   extraPaths?: MemoryExtraPath[],
   multimodal?: MemoryMultimodalSettings,
   onSkippedSymlinkRoot?: (root: string) => void,
-  excludePaths?: readonly string[],
+  // False disables search-only exclusions for maintenance, not filesystem safeguards.
+  excludePaths?: readonly string[] | false,
 ): Promise<string[]> {
   const result: string[] = [];
   const memoryDir = path.join(workspaceDir, "memory");
 
   const shouldSkipWorkspaceMemoryPath = (absPath: string): boolean =>
     shouldSkipRootMemoryAuxiliaryPath({ workspaceDir, absPath }) ||
-    shouldSkipConfiguredMemorySearchPath({ workspaceDir, absPath, excludePaths });
+    (excludePaths !== false && shouldSkipMemorySearchPath({ workspaceDir, absPath, excludePaths }));
 
   const addMarkdownFile = async (absPath: string) => {
     const stat = await scanMemorySource(absPath, () => statEnumerableMemoryFile(absPath));

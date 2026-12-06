@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
 import { load as loadSqliteVec } from "sqlite-vec";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
 import { readAdmittedConfigSnapshot } from "../commands/config-preflight-snapshot.js";
 import { noteSessionTranscriptHealth } from "../commands/doctor-session-transcripts.js";
@@ -25,6 +26,7 @@ import {
   OUTBOUND_DELIVERY_QUEUE_NAME,
 } from "../infra/outbound/delivery-queue-namespaces.js";
 import { createUnmodifiedPreparedOutboundBatch } from "../infra/outbound/prepared-batch.js";
+import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import { quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { autoMigrateLegacyState } from "../infra/state-migrations.doctor.js";
@@ -46,6 +48,7 @@ import { executeExistingOpenClawStateRead } from "./openclaw-state-db-readonly.j
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+import type { StateUpgradeRecoveryCleanup } from "./state-upgrade-restore.js";
 import { upgradeStateOnGatewayStart } from "./state-upgrade-startup.js";
 import { upgradeStateDirectory } from "./state-upgrade.js";
 
@@ -253,7 +256,7 @@ it.each(["valid", "invalid"] as const)(
   },
 );
 
-it("reports a config warning once and skips planning on the next boot", async () => {
+it("reports a config warning once and retries only recovery cleanup on the next boot", async () => {
   await withOpenClawTestState({ label: "boot-config-warning" }, async (state) => {
     await state.writeConfig({
       plugins: { enabled: false },
@@ -268,6 +271,9 @@ it("reports a config warning once and skips planning on the next boot", async ()
       return { ...result, warnings: [...(result.warnings ?? []), "Fixture migration advisory."] };
     });
     const warn = vi.fn();
+    const obsolete = state.statePath("state", "openclaw.sqlite.pre-obsolete");
+    fs.writeFileSync(obsolete, "obsolete recovery image");
+    const deferRecoveryCleanup = vi.fn((_cleanup: StateUpgradeRecoveryCleanup) => true);
     for (let boot = 0; boot < 2; boot++) {
       const lock = await acquireGatewayLock({
         env: state.env,
@@ -275,15 +281,27 @@ it("reports a config warning once and skips planning on the next boot", async ()
         allowInTests: true,
       });
       try {
-        await lock!.run(() => upgradeStateDirectory({ env: state.env, log: { info() {}, warn } }));
+        await lock!.run(() =>
+          upgradeStateDirectory({ env: state.env, log: { info() {}, warn }, deferRecoveryCleanup }),
+        );
       } finally {
         await lock?.release();
       }
+      expect(fs.existsSync(obsolete)).toBe(true);
+      expect(
+        deferRecoveryCleanup,
+        `boot ${boot + 1} should schedule cleanup`,
+      ).toHaveBeenCalledOnce();
       if (boot === 0) {
         expect(warn).toHaveBeenCalledWith(expect.stringContaining("Fixture migration advisory."));
+        expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeDefined();
+        await closeOpenClawStateDatabaseAsync();
         warn.mockClear();
+        deferRecoveryCleanup.mockClear();
       }
     }
+    await deferRecoveryCleanup.mock.calls[0]![0](new AbortController().signal);
+    expect(fs.existsSync(obsolete)).toBe(false);
     expect(planning).toHaveBeenCalledOnce();
     expect(warn).not.toHaveBeenCalled();
   });
@@ -728,7 +746,10 @@ describe("canonical in-place migration", () => {
         }
         rename(source, destination);
       });
-      const upgrade = async () => {
+      const info = vi.fn();
+      const upgrade = async (
+        deferRecoveryCleanup?: (run: (signal: AbortSignal) => Promise<void>) => boolean,
+      ) => {
         const lock = await acquireGatewayLock({
           env,
           role: "sqlite-maintenance",
@@ -736,7 +757,7 @@ describe("canonical in-place migration", () => {
         });
         try {
           return await lock?.run(() =>
-            upgradeStateDirectory({ env, log: { info() {}, warn() {} } }),
+            upgradeStateDirectory({ env, log: { info, warn() {} }, deferRecoveryCleanup }),
           );
         } finally {
           await lock?.release();
@@ -848,7 +869,29 @@ describe("canonical in-place migration", () => {
         }
         const imageIdentity = fs.statSync(preimage);
         const configImageIdentity = fs.statSync(configPreimage);
-        await expect(upgrade()).resolves.toEqual({ status: "current" });
+        const settledAgent = fs.statSync(agentPath, { bigint: true });
+        const obsolete = `${agentPath}.pre-obsolete`;
+        fs.writeFileSync(obsolete, "obsolete recovery image");
+        const cleanup: Array<(signal: AbortSignal) => Promise<void>> = [];
+        info.mockClear();
+        await expect(
+          upgrade((run) => {
+            cleanup.push(run);
+            return true;
+          }),
+        ).resolves.toEqual({ status: "current" });
+        expect(info).not.toHaveBeenCalledWith(expect.stringContaining("in place from schema"));
+        expect(fs.statSync(agentPath, { bigint: true })).toMatchObject({
+          ino: settledAgent.ino,
+          mtimeNs: settledAgent.mtimeNs,
+          size: settledAgent.size,
+        });
+        expect(
+          fs.readdirSync(path.dirname(agentPath)).filter((name) => name.includes(".pre-")),
+        ).toEqual([path.basename(obsolete)]);
+        expect(cleanup).toHaveLength(1);
+        await cleanup[0]!(new AbortController().signal);
+        expect(fs.existsSync(obsolete)).toBe(false);
         expect(fs.readFileSync(manifestPath, "utf8")).toBe(encoded);
         expect(fs.statSync(preimage)).toMatchObject({
           dev: imageIdentity.dev,
@@ -896,5 +939,47 @@ describe("upgradeStateDirectory version zero", () => {
       upgradeStateDirectory({ env, log: { info() {}, warn() {} } }),
     );
     expect(result).toEqual({ status: "current" });
+  });
+});
+
+it("admits the convergence receipt off the host thread without repeating the main-thread check", async () => {
+  await withOpenClawTestState({ label: "startup-receipt" }, async (state) => {
+    await state.writeConfig({
+      gateway: { mode: "local" },
+      plugins: { enabled: false },
+      agents: { defaults: { model: { primary: "openai/gpt-6-astra" } } },
+    });
+    const { path: pathname } = openOpenClawStateDatabase({ env: state.env });
+    await closeOpenClawStateDatabaseAsync();
+    revokeSqliteDatabaseAdmissionsForPath(pathname);
+    const warning = vi.fn();
+    const observation = observeSqliteReadSql(StatementSync.prototype);
+    try {
+      const lock = await acquireGatewayLock({
+        env: state.env,
+        role: "sqlite-maintenance",
+        allowInTests: true,
+      });
+      try {
+        await lock!.run(() =>
+          upgradeStateDirectory({ env: state.env, log: { info() {}, warn: warning } }),
+        );
+      } finally {
+        await lock?.release();
+      }
+      // The later Gateway opener must consume the worker's proof, not scan again.
+      openOpenClawStateDatabase({ env: state.env });
+      expect(observation.queries.filter((sql) => /integrity_check/iu.test(sql))).toEqual([]);
+      expect(warning).not.toHaveBeenCalled();
+    } finally {
+      observation.restore();
+      await closeOpenClawStateDatabaseAsync();
+    }
+    using database = new DatabaseSync(pathname, { readOnly: true });
+    expect(
+      database
+        .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")
+        .get("state.upgrade.convergedBuild")?.value_json,
+    ).toEqual(expect.any(String));
   });
 });

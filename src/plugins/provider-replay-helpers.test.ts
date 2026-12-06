@@ -86,28 +86,6 @@ describe("provider replay helpers", () => {
     });
   });
 
-  it("retains operator context for an admitted in-history system route", () => {
-    expect(nativeAnthropic("claude-opus-5", undefined, true)).toMatchObject({
-      inHistorySystemUpdates: true,
-      appendOnlyRuntimeContext: true,
-      preserveNativeAnthropicToolUseIds: true,
-    });
-  });
-
-  // Every Claude model keeps the host default (retained carriers); only an explicit opt-out
-  // or an in-history route sets the field.
-  it.each(["claude-fable-5-1", "claude-mythos-5-1", "claude-zzz-9-9", "claude-opus-5"])(
-    "leaves runtime-context retention to the host default for %s",
-    (modelId) => {
-      for (const buildPolicy of [anthropic, nativeAnthropic]) {
-        expect(buildPolicy(modelId)).not.toHaveProperty("appendOnlyRuntimeContext");
-      }
-      expect(buildStrictAnthropicReplayPolicy({ appendOnlyRuntimeContext: false })).toMatchObject({
-        appendOnlyRuntimeContext: false,
-      });
-    },
-  );
-
   it.each([anthropic, nativeAnthropic])(
     "replays stored thinking on every Claude model through %s",
     (build) => {
@@ -131,7 +109,6 @@ describe("provider replay helpers", () => {
   it("builds hybrid anthropic or openai replay policy", () => {
     const anthropicPolicy = hybridPolicy(sonnet);
     expectFields(anthropicPolicy, { validateAnthropicTurns: true });
-    expect(anthropicPolicy).not.toHaveProperty("appendOnlyRuntimeContext");
     expect(anthropicPolicy).not.toHaveProperty("dropThinkingBlocks");
     expect(hybridPolicy("MiniMax-M2.7", "openai-completions")).toMatchObject({
       sanitizeToolCallIds: true,
@@ -141,7 +118,6 @@ describe("provider replay helpers", () => {
 
   it("builds Gemini replay helpers and tagged reasoning mode", () => {
     expectFields(buildGoogleGeminiReplayPolicy(), {
-      appendOnlyRuntimeContext: false,
       validateGeminiTurns: true,
       allowSyntheticToolResults: true,
     });

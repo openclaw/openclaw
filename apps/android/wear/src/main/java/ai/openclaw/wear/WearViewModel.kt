@@ -381,11 +381,16 @@ internal fun reduceWearTerminalChatEvent(
   )
 }
 
-private fun WearTranscript.terminalFor(runId: String): WearReplyTerminal? =
+internal fun WearTranscript.terminalFor(runId: String): WearReplyTerminal? =
   messages.asReversed().firstNotNullOfOrNull { message ->
     message.replyOutcomeForRun(runId)?.let { outcome ->
       WearReplyTerminal(sessionKey, phoneNodeId, runId, outcome, message = message)
     }
+  } ?: when (runId) {
+    completedRunId -> WearReplyTerminal(sessionKey, phoneNodeId, runId, WearReplyOutcome.Final)
+    abortedRunId -> WearReplyTerminal(sessionKey, phoneNodeId, runId, WearReplyOutcome.Aborted)
+    failedRunId -> WearReplyTerminal(sessionKey, phoneNodeId, runId, WearReplyOutcome.Error)
+    else -> null
   }
 
 internal fun WearUiState.reconcileReplyHistory(transcript: WearTranscript): WearUiState {
@@ -1393,7 +1398,7 @@ internal class WearViewModel(
               val terminal = transcript.terminalFor(prior.runId)
               if (terminal != null || transcript.activeRunId == prior.runId) confirmOriginalOfCopy(attempt, prior.runId, terminal)
             }
-            if (transcript.messages.any { it.replyOutcomeForRun(attempt.idempotencyKey) != null }) settleDraft(target, attempt.idempotencyKey, accepted = true)
+            if (transcript.terminalFor(attempt.idempotencyKey) != null) settleDraft(target, attempt.idempotencyKey, accepted = true)
           }
           val retiredSend = sendAttemptTracker.reconcileTerminalHistory(transcript)
           val loadedSession =
