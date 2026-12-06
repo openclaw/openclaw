@@ -488,7 +488,7 @@ try {
         const selected = run(["for-each-ref", "--format=%(objectname) %(symref)", outcomeRef]);
         if (!oid.test(selected)) throw new Error("Missing direct recovery outcome");
         const outcome = JSON.parse(run(["show", `${selected.trim()}:outcome.json`]));
-        if (outcome.version !== 1 || !["merged", "complete"].includes(outcome.phase) ||
+        if (outcome.version !== 1 || !["merged", "commented", "complete"].includes(outcome.phase) ||
             outcome.accepted !== true || !oid.test(outcome.head) || !oid.test(outcome.landed)) {
           throw new Error("Worktree recovery requires an accepted completed merge");
         }

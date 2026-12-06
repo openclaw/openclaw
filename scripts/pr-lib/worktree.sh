@@ -328,8 +328,9 @@ recover_missing_worktree() {
   root=$(repo_root) || return 1
   state=$(pr_worktree_state "$PWD" "" entry) || return 1
   merge_outcome_load_local "$pr" || return 1
+  # Native cleanup runs after the completion comment, before phase complete.
   [ -n "$MERGE_OUTCOME_OID" ] && printf '%s\n' "$MERGE_OUTCOME_RECORD" |
-    jq -e '.version == 1 and (.phase == "merged" or .phase == "complete") and .accepted == true' >/dev/null || {
+    jq -e '.version == 1 and (.phase == "merged" or .phase == "commented" or .phase == "complete") and .accepted == true' >/dev/null || {
       echo "Worktree recovery requires a validated accepted merge outcome." >&2
       return 1
     }

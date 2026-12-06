@@ -251,7 +251,7 @@ function authority(c) {
     outcome.version === 1 &&
       outcome.pr === Number(c.pr) &&
       outcome.accepted === true &&
-      ["merged", "complete"].includes(outcome.phase) &&
+      ["merged", "commented", "complete"].includes(outcome.phase) &&
       oid.test(outcome.head) &&
       oid.test(outcome.landed),
     "Recovery outcome is not an accepted merge",

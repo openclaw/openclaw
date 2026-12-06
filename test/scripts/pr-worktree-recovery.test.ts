@@ -35,7 +35,12 @@ const workflow = wrapper.split("<<'EOF_WRAPPER_GIT'\n")[1]?.split("\nEOF_WRAPPER
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 async function fixture(
-  options: { relocated?: boolean; profile?: "present" | "missing"; bulk?: boolean } = {},
+  options: {
+    relocated?: boolean;
+    profile?: "present" | "missing";
+    bulk?: boolean;
+    comment?: "confirmed" | "uncertain";
+  } = {},
 ) {
   const directory = realpathSync(temps.make("pr-worktree-recovery-"));
   const root = path.join(directory, "repo");
@@ -46,6 +51,44 @@ async function fixture(
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
   };
+  const githubCalls = path.join(directory, "github-calls.jsonl");
+  if (options.comment) {
+    const github = path.join(directory, "fixture-gh.cjs");
+    // Only the external identity/POST transport is fake; the real comment
+    // producer must persist its commenting/commented lifecycle itself.
+    writeFileSync(
+      github,
+      `#!/usr/bin/env node
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(githubCalls)}, JSON.stringify(args) + '\\n');
+if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
+  process.stdout.write('HTTP/2.0 200 OK\\n\\n{"login":"fixture"}\\n');
+} else {
+  assert.deepEqual(args, ['api', 'graphql', '--hostname', 'github.com',
+    '-f', 'subject=PR_fixture',
+    '-f', 'body=Fixture cleanup complete.\\n\\n<!-- openclaw-merge:00000000-0000-4000-8000-000000000042 -->',
+    '-f', 'query=mutation($subject:ID!,$body:String!){addComment(input:{subjectId:$subject,body:$body}){commentEdge{node{url}}}}']);
+  process.stdout.write(JSON.stringify(${JSON.stringify(
+    options.comment === "confirmed"
+      ? {
+          data: {
+            addComment: {
+              commentEdge: {
+                node: { url: "https://github.com/fixture/repo/pull/42#issuecomment-1" },
+              },
+            },
+          },
+        }
+      : { errors: [{ message: "Fixture comment outcome uncertain" }] },
+  )}));
+}
+`,
+      { mode: 0o755 },
+    );
+    env.OPENCLAW_GH_BIN = github;
+  }
   // The native lock probes -$$, so each fixture shell must own its process group.
   const ownedShellOptions = {
     env,
@@ -136,6 +179,13 @@ async function fixture(
         'MERGE_OUTCOME_OID=""',
         'MERGE_OUTCOME_RECORD=""',
         'merge_outcome_write "$4"',
+        ...(options.comment
+          ? [
+              "MERGE_REPO_HOST=github.com",
+              "MERGE_TRANSPORT=graphql",
+              'merge_outcome_post_comment 42 "Fixture cleanup complete."',
+            ]
+          : []),
       ].join("\n"),
       "outcome-fixture",
       operation,
@@ -145,7 +195,9 @@ async function fixture(
     ],
     ownedShellOptions,
   );
-  expect(produced.status, produced.stdout + produced.stderr).toBe(0);
+  expect(produced.status, produced.stdout + produced.stderr).toBe(
+    options.comment === "uncertain" ? 1 : 0,
+  );
   const outcome = git(["rev-parse", "refs/openclaw/pr-merge-outcomes/42"]);
   const preserved = () => ({
     head: git(["rev-parse", "HEAD"], worktree),
@@ -161,6 +213,7 @@ async function fixture(
     selectedSeal = "",
     preload = "",
     releaseLock = false,
+    throughAdapter = false,
   ) => {
     const child = spawn(
       bash,
@@ -168,6 +221,7 @@ async function fixture(
         "-c",
         [
           "set -eu",
+          ...(throughAdapter ? ['source "${11}"'] : []),
           'source "$1"',
           'source "${10}"',
           'fixture_root="$2"',
@@ -180,7 +234,15 @@ async function fixture(
           'lock_oid="$PR_OPERATION_LOCK_OWNER_OID"',
           'native_state=$(pr_worktree_state "$fixture_root/.worktrees/pr-42" "" entry)',
           ...(releaseLock ? ["release_pr_operation_lock"] : []),
-          'node "$3" "$4" 42 "$5" "$6" "$fixture_root" "$lock_ref" "$lock_oid" "$7" "$8" "$9" "$native_state"',
+          ...(throughAdapter
+            ? [
+                'PR_WORKFLOW_SOURCE_REVISION="$7"',
+                'PR_WORKFLOW_BINDING_OID="$8"',
+                'recover_missing_worktree "$4" 42 "$5" "$6"',
+              ]
+            : [
+                'node "$3" "$4" 42 "$5" "$6" "$fixture_root" "$lock_ref" "$lock_oid" "$7" "$8" "$9" "$native_state"',
+              ]),
         ].join("\n"),
         "recovery-fixture",
         operation,
@@ -193,6 +255,7 @@ async function fixture(
         binding,
         outcome,
         common,
+        worktreeOwner,
       ],
       {
         cwd: root,
@@ -282,6 +345,9 @@ async function fixture(
     selectCurrent,
     binding,
     head,
+    record,
+    outcome,
+    githubCalls,
   };
 }
 
@@ -344,6 +410,53 @@ describe.skipIf(process.platform === "win32")("interrupted PR cleanup recovery",
     expect(existsSync(f.worktree)).toBe(false);
     expect(existsSync(f.admin)).toBe(false);
   });
+
+  it.each(["confirmed", "uncertain"] as const)(
+    "admits only a confirmed completion comment through every recovery gate (%s)",
+    async (comment) => {
+      const f = await fixture({ comment });
+      const phase = comment === "confirmed" ? "commented" : "commenting";
+      const outcome = JSON.parse(f.git(["show", `${f.outcome}:outcome.json`]));
+      expect(outcome).toEqual({ ...f.record, phase });
+      const calls: string[][] = readFileSync(f.githubCalls, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const postCalls = calls.filter((args) => args.includes("subject=PR_fixture"));
+      expect(postCalls).toHaveLength(1);
+      f.git([
+        "config",
+        "--add",
+        `url.file://${f.root}.insteadOf`,
+        "https://github.com/openclaw/openclaw",
+      ]);
+      f.git(["remote", "set-url", "origin", "https://github.com/openclaw/openclaw"]);
+      const before = f.preserved();
+      const selected = f.selectCurrent();
+      const planned = await f.run("plan", "", "", false, true);
+      if (comment === "uncertain") {
+        expect(selected.status).not.toBe(0);
+        expect(planned.status, planned.stderr).not.toBe(0);
+        const direct = await f.run("plan");
+        expect(direct.status, direct.stderr).not.toBe(0);
+        expect(existsSync(f.plan)).toBe(false);
+        expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
+        expect(f.preserved()).toEqual(before);
+        return;
+      }
+      expect(selected.status, selected.stderr).toBe(0);
+      expect(selected.stdout.trim()).toBe(`${f.binding}\t${f.head}`);
+      expect(planned.status, planned.stderr).toBe(0);
+      const restored = await f.run("apply", sha(readFileSync(f.plan)), "", false, true);
+      expect(restored.status, restored.stderr).toBe(0);
+      expect(f.preserved()).toEqual(before);
+      expect(f.git(["status", "--porcelain", "--untracked-files=no"], f.worktree)).toBe("");
+      const cleaned = f.cleanup();
+      expect(cleaned.status, cleaned.stdout + cleaned.stderr).toBe(0);
+      expect(existsSync(f.worktree)).toBe(false);
+      expect(existsSync(f.admin)).toBe(false);
+    },
+  );
 
   it.each(["present", "missing"] as const)(
     "preserves accepted tracked source configuration (%s)",
