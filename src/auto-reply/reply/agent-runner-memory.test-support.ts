@@ -289,6 +289,14 @@ export function usageEvent(
   };
 }
 
-export function compactionConfig(compaction: AgentDefaultsConfig["compaction"]) {
-  return { agents: { defaults: { compaction } } };
+export function compactionConfig(
+  compaction: AgentDefaultsConfig["compaction"],
+  workspace?: string,
+) {
+  return {
+    agents: {
+      ...(workspace ? { ownership: "explicit" as const, entries: { main: { workspace } } } : {}),
+      defaults: { compaction },
+    },
+  };
 }
