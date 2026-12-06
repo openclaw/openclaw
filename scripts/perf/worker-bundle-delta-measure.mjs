@@ -136,7 +136,8 @@ const proxy = http.createServer((req, res) => {
         () => {
           transferFinished = performance.now();
         },
-        (error) => res.destroy(error),
+        (/** @type {unknown} */ error) =>
+          res.destroy(error instanceof Error ? error : new Error(String(error))),
       );
     },
   );

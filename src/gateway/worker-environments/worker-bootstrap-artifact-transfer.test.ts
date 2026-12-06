@@ -21,6 +21,7 @@ import {
   createArtifactTransferHttpCallback,
   handleArtifactTransferHttpRequest,
 } from "./artifact-transfer-http.js";
+import type { ArtifactTransferCapability } from "./artifact-transfer-service.js";
 import { createWorkerBootstrapArtifactTransferService } from "./worker-bootstrap-artifact-transfer-service.js";
 
 let root: string;
@@ -128,6 +129,15 @@ it("serves a pinned file inventory and a resumable missing-file archive under th
   );
   pack.end();
   const { url, headers } = await prepare(await archive);
+  const progress = vi.fn<NonNullable<ArtifactTransferCapability["onProgress"]>>();
+  const authorize = service.authorize.bind(service);
+  vi.spyOn(service, "authorize").mockImplementation((request) => {
+    const grant = authorize(request);
+    if (grant) {
+      grant.capability.onProgress = progress;
+    }
+    return grant;
+  });
   const finish = service.finish.bind(service);
   const receive = async (init: RequestInit) => {
     const settled = Promise.withResolvers<void>();
@@ -143,6 +153,10 @@ it("serves a pinned file inventory and a resumable missing-file archive under th
   const manifestHeaders = { ...headers, "x-openclaw-artifact": "manifest" };
   expect((await fetch(url, { headers: { "x-openclaw-artifact": "manifest" } })).status).toBe(404);
   const { response, body: manifestBody } = await receive({ headers: manifestHeaders });
+  expect(progress).toHaveBeenLastCalledWith(manifestBody.length, {
+    representation: "manifest",
+    totalBytes: manifestBody.length,
+  });
   expect(response.headers.get("x-openclaw-content-sha256")).toBe(
     createHash("sha256").update(manifestBody).digest("hex"),
   );
@@ -166,6 +180,10 @@ it("serves a pinned file inventory and a resumable missing-file archive under th
     body: JSON.stringify(Buffer.from([2]).toString("base64")),
   };
   const { response: selected, body: selectedBody } = await receive(request);
+  expect(progress).toHaveBeenLastCalledWith(selectedBody.length, {
+    representation: "files",
+    totalBytes: selectedBody.length,
+  });
   expect(selected.status).toBe(200);
   const entries: Array<{ path: string; data: string }> = [];
   await tar.list({
@@ -184,6 +202,10 @@ it("serves a pinned file inventory and a resumable missing-file archive under th
     `bytes 7-${selectedBody.length - 1}/${selectedBody.length}`,
   );
   expect(resumedBody).toEqual(selectedBody.subarray(7));
+  expect(progress).toHaveBeenLastCalledWith(selectedBody.length, {
+    representation: "files",
+    totalBytes: selectedBody.length,
+  });
   authorized = false;
   await expectNotFound(await fetch(url, request));
 });
