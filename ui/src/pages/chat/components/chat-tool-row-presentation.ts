@@ -16,7 +16,6 @@ import {
   readSubagentCancellation,
   resolveSessionLaunchPresentation,
 } from "../chat-spawned-subagent.ts";
-import { catalogToolOperation } from "./chat-tool-operation-copy.ts";
 
 registerChatToolLabelsEnglish();
 
@@ -86,7 +85,12 @@ export function formatSessionLaunchLimit(
 }
 
 /** Recorded child actions replace containers; a standalone code operation keeps its purpose. */
-export function resolveToolOperationLabel(
+export function toolOperationLabel(
+  catalogOperation: (
+    card: ToolCard,
+    outcome: ToolCardOutcome,
+    addressed?: { name?: string },
+  ) => { label: string; hasTarget?: boolean } | undefined,
   card: ToolCard,
   outcome: ToolCardOutcome,
   addressed?: { name?: string; names?: string[] },
@@ -234,7 +238,7 @@ export function resolveToolOperationLabel(
         ? byOutcome(outcome, "searchingChats", "searchedChats", "chatSearch")
         : undefined;
   const context = name === "sessions_history" || addressed ? addressed?.name : detail;
-  const action = !sessionLabel ? catalogToolOperation(card, outcome, addressed) : undefined;
+  const action = !sessionLabel ? catalogOperation(card, outcome, addressed) : undefined;
   if (action) {
     return context && !action.hasTarget
       ? t("chat.toolCards.namedOperation", { action: action.label, name: context })

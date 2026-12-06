@@ -1,8 +1,9 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
-import { For, Match, Show, Switch, createMemo, onSettled } from "solid-js";
+import { Match, Show, Switch, createMemo, onSettled } from "solid-js";
 import type { BoardDocumentProps } from "../components/board/board-document.tsx";
 import { registerSessionNavigationEnglish } from "../i18n/locales/en-session-navigation.ts";
 import { t, registerEnglishCatalog } from "../lib/reactive/i18n.ts";
+import { SessionRouteChoices } from "../pages/chat/session-route-choices.tsx";
 import type { FocusDashboardRouteState } from "./app-root-focus.ts";
 import type { ApplicationGatewaySnapshot } from "./context.ts";
 
@@ -74,20 +75,7 @@ export function FocusDashboard(props: FocusDashboardProps): SolidJSX.Element {
                         ? t("chat.sessionRoute.multipleMatches", { shortId: data().shortId })
                         : t("chat.sessionRoute.additionalMatches")}
                     </p>
-                    <For each={data().candidates}>
-                      {(candidate) => (
-                        <p class="board-document__choice">
-                          <a href={candidate.href} title={candidate.displayName}>
-                            {candidate.displayName}
-                          </a>
-                          <small>
-                            <span title={candidate.agentId}>{candidate.agentId}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>{candidate.idPrefix}</span>
-                          </small>
-                        </p>
-                      )}
-                    </For>
+                    <SessionRouteChoices candidates={data().candidates} focusDocument />
                     <Show when={data().truncated}>
                       <p>
                         <small>{t("chat.sessionRoute.additionalMatches")}</small>

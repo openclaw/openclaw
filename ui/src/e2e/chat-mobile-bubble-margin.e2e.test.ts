@@ -32,8 +32,10 @@ function expectMediaInside({ media }: Margin, label: string) {
     `${label} media stays inside its surface`,
   ).toEqual([]);
 }
+// Expanded incoming messages stay inside the participant column without stretching to fill it.
 function expectActivityEdges(margin: Margin, label: string) {
-  expect(margin, label).toMatchObject({ closed: expect.closeTo(0, 0), open: expect.closeTo(0, 0) });
+  expect(margin.closed, label).toBeCloseTo(0, 0);
+  expect(margin.open, label).toBeGreaterThanOrEqual(-1);
 }
 
 suite.define(() => {

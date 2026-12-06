@@ -407,6 +407,8 @@ A liveness check sent to your own number can therefore become agent input with `
   <Accordion title="Pending group history injection">
     Unprocessed group messages are included as context when the bot is mentioned. A mention queued during a reply gets newly arrived messages, not a second copy of the history already included in that reply.
 
+    If a mention is refused because another member’s turn is still running, unread group messages remain available for the next mention.
+
     - default limit: `50`
     - config: `channels.whatsapp.historyLimit`, fallback `messages.groupChat.historyLimit`
     - `0` disables

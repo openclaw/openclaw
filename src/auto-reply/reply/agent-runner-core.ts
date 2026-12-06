@@ -43,6 +43,7 @@ import type {
   ReplyAgentTurnContext,
   RuntimeFallbackAttempt,
 } from "./agent-runner-execution.types.js";
+import type { ReplyFailureAudience } from "./agent-runner-failure-audience.js";
 import {
   buildKnownAgentRunFailureReplyPayload,
   buildTerminalAgentRunFailureReplyPayload,
@@ -344,6 +345,7 @@ export async function handleReplyAgentRunError(
     returnWithQueuedFollowupDrain: <T>(value: T) => T;
     sessionCtx: TemplateContext;
     config?: OpenClawConfig;
+    audience?: ReplyFailureAudience;
   },
 ): Promise<ReplyPayload | undefined> {
   const {
@@ -380,6 +382,7 @@ export async function handleReplyAgentRunError(
     config: context.config,
     sessionCtx,
     resolvedVerboseLevel,
+    audience: context.audience,
   });
   if (knownFailurePayload) {
     replyOperation.fail("run_failed", error);

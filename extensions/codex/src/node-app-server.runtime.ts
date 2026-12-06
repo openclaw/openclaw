@@ -3,9 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { readFileHandleBounded } from "@openclaw/fs-safe/advanced";
-import { root } from "@openclaw/fs-safe/root";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { readFileHandleBounded, root } from "openclaw/plugin-sdk/file-access-runtime";
 import type {
   OpenClawPluginNodeHostCommandIo,
   OpenClawPluginNodeWorkspaceLease,

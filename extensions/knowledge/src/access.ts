@@ -149,6 +149,9 @@ export function memoryPrincipal(
   purpose: "default" | "status" | "cli" | undefined,
   grants: GrantLookup,
 ): () => MemoryPrincipal {
+  if (!context.authority) {
+    throw denied();
+  }
   return () => {
     if (typeof context.assertCurrent !== "function") {
       throw denied();
