@@ -171,6 +171,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
           model: { provider: "openai", model: "gpt-5.6" },
           workspaceDir: fixtureState.workspaceDir,
           cachePrewarm: true,
+          timeoutMs: 30_000,
         },
         async (res) => res,
       );
