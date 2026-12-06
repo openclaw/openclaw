@@ -1,5 +1,9 @@
 // WebSocket auth messages format client-specific handshake failures without exposing secret material.
 import {
+  ConnectErrorDetailCodes,
+  resolveAuthConnectErrorDetailCode,
+} from "../../../../packages/gateway-protocol/src/connect-error-details.js";
+import {
   isGatewayCliClient,
   isOperatorUiClient,
   isWebchatClient,
@@ -11,6 +15,38 @@ export type AuthProvidedKind = "token" | "bootstrap-token" | "device-token" | "p
 
 const SETUP_CODE_REJECTED_MESSAGE =
   "unauthorized: setup code invalid, expired, revoked, or already used (create a new code; review `openclaw devices list`)";
+
+/** Device-less peers get a check name; only the operator log names a configured header. */
+export function trustedProxyRejectionReasons(
+  reason: string | undefined,
+  requiredHeaders?: readonly string[],
+) {
+  if (
+    resolveAuthConnectErrorDetailCode(reason) ===
+    ConnectErrorDetailCodes.AUTH_IDENTITY_HEADER_REQUIRED
+  ) {
+    const client = "trusted_proxy_missing_header";
+    const header = requiredHeaders?.find(
+      (name) => `${client}_${name}` === reason && /^[!#$%&'*+.^_`|~\w-]+$/u.test(name),
+    );
+    return { client, log: header ? `${client}_${header}` : client };
+  }
+  switch (reason) {
+    case "trusted_proxy_config_missing":
+    case "trusted_proxy_no_proxies_configured":
+    case "trusted_proxy_no_request":
+    case "trusted_proxy_untrusted_source":
+    case "trusted_proxy_loopback_source":
+    case "trusted_proxy_local_interface_check_failed":
+    case "trusted_proxy_local_interface_source":
+    case "trusted_proxy_user_missing":
+    case "trusted_proxy_user_not_allowed":
+    case "trusted_proxy_origin_not_allowed":
+      return { client: reason, log: reason };
+    default:
+      return undefined;
+  }
+}
 
 /** Formats a client-specific auth failure message without exposing secret values. */
 export function formatGatewayAuthFailureMessage(params: {

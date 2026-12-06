@@ -437,10 +437,14 @@ export async function prepareSessionEventTargetForHost(
     if (scope?.scheduledRequester) {
       scope.scheduledRequester = {
         requester: scope.scheduledRequester.requester,
+        // Job notices keep "refused = no grant"; only a scheduled occurrence fails on a refusal.
         grant: await admitScheduledRequesterGrant(
           getSessionEventRuntimeConfig(),
           target.agentId,
           scope.scheduledRequester.requester,
+        ).then(
+          (admission) => admission?.grant,
+          () => undefined,
         ),
       };
     }

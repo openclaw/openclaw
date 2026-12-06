@@ -60,6 +60,16 @@ async function probeMediaFile(filePath: string, kind: MediaProbeKind): Promise<M
 }
 
 describe("probeMediaFile", () => {
+  it("identifies audio-only WebM without admitting video with a soundtrack", async () => {
+    const { probeAudioWebmMime } = await import("./media-probe.js");
+    const audio = { index: 0, codec_type: "audio" };
+    const video = { index: 1, codec_type: "video" };
+    runFfprobe.mockResolvedValueOnce(JSON.stringify({ streams: [audio] }));
+    await expect(probeAudioWebmMime(voicePath)).resolves.toBe("audio/webm");
+    runFfprobe.mockResolvedValueOnce(JSON.stringify({ streams: [audio, video] }));
+    await expect(probeAudioWebmMime(voicePath)).resolves.toBeUndefined();
+  });
+
   it("returns audio duration from one bounded file probe", async () => {
     runFfprobe.mockResolvedValueOnce(JSON.stringify({ format: { duration: "12.3456" } }));
 

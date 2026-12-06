@@ -36,6 +36,7 @@ export type BoardAutomationState = { jobId: string } & (
 );
 
 export type WorkboardProps = {
+  getRecoveryStorage?: () => ControlUiHost["recoveryStorage"];
   heading?: JSX.Element;
   scopeControl?: () => JSX.Element;
   revision?: number;

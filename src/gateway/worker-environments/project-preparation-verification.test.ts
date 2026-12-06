@@ -31,13 +31,23 @@ async function advanceProject(repository: string) {
 it("verifies transferred objects once and reuses completed worker objects with phase timings", async () => {
   const f = await fixture();
   let fscks = 0;
+  let scans = 0;
+  let previousCommit: string | undefined;
   f.runScript.mockImplementation((script) =>
-    runProjectScriptWithGitProbe(script, f.home, (args) => {
-      if (args.includes("fsck")) {
-        fscks++;
-      }
-      return undefined;
-    }),
+    runProjectScriptWithGitProbe(
+      script,
+      f.home,
+      (args) => {
+        if (args.includes("fsck")) {
+          fscks++;
+        }
+        return undefined;
+      },
+      () => {
+        scans++;
+        return undefined;
+      },
+    ),
   );
   for (const [project, expectedFscks] of [
     [f.project, 1],
@@ -45,10 +55,17 @@ it("verifies transferred objects once and reuses completed worker objects with p
     [await advanceProject(f.repository), 0],
   ] as const) {
     fscks = 0;
+    scans = 0;
     const operation = await f.preparedOperation(undefined, { project });
     try {
       const result = await operation.project.prepare(f);
       expect.soft(fscks).toBe(expectedFscks);
+      if (previousCommit === project.baseCommit) {
+        expect(scans).toBe(0);
+      } else {
+        expect(scans).toBeGreaterThan(0);
+      }
+      previousCommit = project.baseCommit;
       expect.soft(result.recipePreparation?.phaseDurationsMs).toMatchObject({
         inspection: expect.any(Number),
         seedVerification: expect.any(Number),

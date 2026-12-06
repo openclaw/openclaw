@@ -461,6 +461,9 @@ export function createWorkerPlacementDispatchStartup(options: {
               ? {
                   initialCheckpoint: {
                     environmentId: provisioned.environmentId,
+                    ...(prepared.checkpointSnapshot
+                      ? { snapshot: prepared.checkpointSnapshot }
+                      : {}),
                   },
                 }
               : {}),
