@@ -1,0 +1,17 @@
+import { chromium } from "playwright";
+import assert from "node:assert/strict";
+import {writeFile} from "node:fs/promises";
+import {installMockGateway, startControlUiE2eServer, resolvePlaywrightChromiumExecutablePath} from "./ui/src/test-helpers/control-ui-e2e.ts";
+import {createControlUiE2eArtifactDir} from "./ui/src/test-helpers/control-ui-e2e-artifacts.ts";
+import {rasterizeProofAnnotations} from "./ui/src/test-helpers/proof-annotations.ts";
+const stage=process.argv[2]; const dir=createControlUiE2eArtifactDir(stage,".artifacts/stall-proof");
+const server=await startControlUiE2eServer(undefined,{source:true});
+const browser=await chromium.launch({executablePath:resolvePlaywrightChromiumExecutablePath(chromium.executablePath())});
+try {const viewport={width:1024,height:700}; const page=await browser.newPage({viewport,colorScheme:"dark",locale:"en-US",reducedMotion:"reduce"});page.setDefaultTimeout(60000);
+const warning="A subagent run may be stalled. Nothing was stopped.\n- Verify the release checklist (run demo-check): no session activity for 15m32s, running 15m32s.\nInspect: subagents list. Stop: subagents cancel <runId>. This notice is sent once per run.";
+const msg=(role:string,content:string,id:string,offset:number)=>({role,content,timestamp:Date.now()-60000+offset,__openclaw:{id}});
+const history=[msg("user","Check the release checklist for missing steps.","human",0),msg("assistant","I’ve asked a subagent to verify the checklist.","reply",1),{...msg("user",warning,"stall",2),provenance:{kind:"inter_session",sourceTool:"subagent_stall",sourceSessionKey:"agent:main:subagent:demo-check"}}];
+await installMockGateway(page,{historyMessages:history}); await page.goto(server.baseUrl+"chat"); const thread=page.locator(".chat-thread"); await thread.getByText(history[1].content,{exact:true}).waitFor();
+const bubble=thread.locator(".chat-group.user .chat-bubble").filter({hasText:"A subagent run may be stalled"}); const notice=thread.locator(".chat-notice-inline summary").filter({hasText:"Possible subagent stall"});const target=stage==="before"?bubble:notice; await target.waitFor(); await target.scrollIntoViewIfNeeded();await page.evaluate(()=>document.fonts.ready); await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const rect=await target.boundingBox();assert(rect);const png=await page.screenshot({animations:"disabled"});await writeFile(dir+"/"+stage+"-clean.png",png);const labelAt={x:Math.min(viewport.width-260,Math.max(20,rect.x+20)),y:rect.y>140?rect.y-74:Math.min(viewport.height-74,rect.y+rect.height+24)};await writeFile(dir+"/"+stage+"-annotated.png",await rasterizeProofAnnotations(browser,{viewport,scale:1,image:png,annotations:[{kind:"outline",rect,labelAt,color:"#71b6c3",text:stage==="before"?"Warning in your bubble":"A separate system notice"}]}));
+if(stage==="before")assert.equal(await bubble.count(),1);else{assert.equal(await bubble.count(),0);await notice.click();await thread.locator(".chat-notice-inline[open] .chat-notice__body").getByText(/no session activity for 15m32s/).waitFor();await writeFile(dir+"/expanded.png",await page.screenshot({animations:"disabled"}));}console.log("VERIFIED",stage,dir);
+}finally{await browser.close();await server.close();}

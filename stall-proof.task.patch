@@ -1,0 +1,44 @@
+diff --git a/ui/src/i18n/locales/en-chat-message-metadata.ts b/ui/src/i18n/locales/en-chat-message-metadata.ts
+index 5b3f6d8051d63..94f4967464ae9 100644
+--- a/ui/src/i18n/locales/en-chat-message-metadata.ts
++++ b/ui/src/i18n/locales/en-chat-message-metadata.ts
+@@ -91,6 +91,7 @@ const enChatMessageMetadata = {
+     },
+     systemNotice: {
+       modelChanged: "Model changed from {from} to {to}.",
++      subagentStall: "Possible subagent stall",
+       movedToProject: "Moved to the {project} project",
+       event: "{count} system event",
+       events: "{count} system events",
+diff --git a/ui/src/pages/chat/chat-system-notice.ts b/ui/src/pages/chat/chat-system-notice.ts
+index 02357fe297292..8455d25f572a2 100644
+--- a/ui/src/pages/chat/chat-system-notice.ts
++++ b/ui/src/pages/chat/chat-system-notice.ts
+@@ -261,7 +261,10 @@ export function projectChatSystemNotice(
+       ];
+     }
+   }
+-  if (provenance?.kind !== "internal_system") {
++  if (
++    provenance?.kind !== "internal_system" &&
++    !(agentUpdate && provenance.sourceTool === "subagent_stall")
++  ) {
+     return [item, ...pendingItems];
+   }
+   const message = normalized ?? safeNormalizeMessage(item.message);
+diff --git a/ui/src/pages/chat/system-notice-kinds.ts b/ui/src/pages/chat/system-notice-kinds.ts
+index b6e8c9702b426..9fb7bc9406a19 100644
+--- a/ui/src/pages/chat/system-notice-kinds.ts
++++ b/ui/src/pages/chat/system-notice-kinds.ts
+@@ -38,6 +38,11 @@ const systemNoticeKinds: Readonly<Record<string, SystemNoticeKind>> = {
+   "restart-sentinel": {
+     labelKey: "chat.systemNotice.gatewayRestarted.label",
+   },
++  subagent_stall: {
++    labelKey: "chat.systemNotice.subagentStall",
++    collapsedBody: true,
++    startsTurn: false,
++  },
+   claude_cli_task_notification: {
+     labelKey: "chat.systemNotice.claudeCliTaskNotification.label",
+     collapsedBody: true,
