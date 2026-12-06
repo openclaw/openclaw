@@ -233,7 +233,7 @@ openclaw infer audio transcribe --file ./team-sync.m4a --language en --prompt "F
 openclaw infer audio transcribe --file ./memo.m4a --model openai/whisper-1 --json
 ```
 
-`--model` must be `<provider/model>`.
+`--model` must be `<provider/model>`. If the matching `tools.media.models` entry names an auth `profile`, transcription uses that profile rather than a provider-wide API key.
 
 An accepted interrupt cancels the pending transcription request and suppresses
 late transcript output.
