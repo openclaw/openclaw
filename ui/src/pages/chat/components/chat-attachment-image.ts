@@ -29,6 +29,8 @@ export function canResizeChatAttachment(file: File): boolean {
   return file.type === "image/png";
 }
 
+export class AnimatedPngResizeError extends Error {}
+
 async function checkResizeSource(file: File, signal: AbortSignal): Promise<void> {
   const header = new DataView(await file.slice(0, 33).arrayBuffer());
   signal.throwIfAborted();
@@ -60,7 +62,7 @@ async function checkResizeSource(file: File, signal: AbortSignal): Promise<void>
       break;
     }
     if (type === 0x6163544c) {
-      throw new Error("Animated PNG cannot be resized without losing animation");
+      throw new AnimatedPngResizeError("Animated PNG cannot be resized without losing animation");
     }
     if (type === 0x49444154) {
       return;

@@ -574,7 +574,26 @@ describe("chat attachment read failures", () => {
     expect(h.attachments).toHaveLength(2);
   });
 
-  it.each(["header", "pixels", "animation", "decode"] as const)(
+  it("tells users to export a smaller animated PNG and releases send without attaching it", async () => {
+    // Two distinct 4×4 frames (red and blue), encoded by FFmpeg as APNG.
+    const animation = Uint8Array.fromBase64(
+      "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAACXBIWXMAAAABAAAAAQBPJcTWAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAAEAAAABAAAAAAAAAAAAAEAAQAAWyfsAAAAABBJREFUeJxj/MuAACwMRHEANAcBC3iEuXMAAAAaZmNUTAAAAAEAAAAEAAAABAAAAAAAAAAAAAEAAQAAwFQG1AAAABhmZEFUAAAAAnicY2Rg+McAAywMSAA3BwAyPgEMwWFfVwAAAABJRU5ErkJggg==",
+    );
+    const worker = mockResizeWorker((resize) => resize.complete());
+    const h = readFixture();
+    h.paste([resizePngFixture(animation)]);
+    await h.done.promise;
+    expect(worker).not.toHaveBeenCalled();
+    expect(h.reads.pendingReads).toBe(0);
+    expect(h.names()).toEqual([]);
+    expect(h.props.onAttachmentsChange).not.toHaveBeenCalled();
+    await expectFileToast(
+      "Animated PNG is too large.",
+      "Export a smaller version to keep the animation.",
+    );
+  });
+
+  it.each(["header", "pixels", "decode"] as const)(
     "removes a failed PNG %s and releases send",
     async (failure) => {
       const decode = vi.fn();
@@ -590,14 +609,6 @@ describe("chat attachment read failures", () => {
         const header = new DataView(bytes.buffer);
         header.setUint32(16, 10_000);
         header.setUint32(20, 10_000);
-      } else if (failure === "animation") {
-        // Advertise APNG before IDAT; header admission must refuse before decode.
-        const control = new Uint8Array(20);
-        const chunk = new DataView(control.buffer);
-        chunk.setUint32(0, 8);
-        chunk.setUint32(4, 0x6163544c);
-        chunk.setUint32(8, 2);
-        source = new Uint8Array([...bytes.slice(0, 33), ...control, ...bytes.slice(33)]);
       }
       const file = resizePngFixture(source);
       const h = readFixture();

@@ -336,6 +336,8 @@ const catalog = {
       imagesOnly: "Side chat accepts image attachments only.",
       tooLarge: "Too large to send: {names}{more}",
       tooLargeToast: "File too large. Try a smaller file.",
+      animatedPngTooLarge:
+        "Animated PNG is too large. Export a smaller version to keep the animation.",
       openOriginal: "Open original",
       compressionRequired: "Video is too large to send. Compress a copy or remove it.",
       compressingVideo: "Compressing video…",

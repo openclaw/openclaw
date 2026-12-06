@@ -15,7 +15,7 @@ import {
   chatAttachmentBatchBytes,
   type ChatAttachmentLimits,
 } from "./chat-attachment-admission.ts";
-import { resizeChatAttachmentImage } from "./chat-attachment-image.ts";
+import { AnimatedPngResizeError, resizeChatAttachmentImage } from "./chat-attachment-image.ts";
 
 registerChatComposerEnglish();
 
@@ -420,7 +420,13 @@ export function readChatAttachmentFile(
   } else if (imageLimit !== undefined && file.type.startsWith("image/") && file.size > imageLimit) {
     void resizeChatAttachmentImage(file, imageLimit, preparation.signal, setProcessing).then(
       readPreparedFile,
-      () => finish("error"),
+      (error: unknown) =>
+        finish(
+          "error",
+          error instanceof AnimatedPngResizeError
+            ? "chat.attachments.animatedPngTooLarge"
+            : undefined,
+        ),
     );
   } else {
     readPreparedFile(file);
