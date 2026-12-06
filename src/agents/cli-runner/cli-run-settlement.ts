@@ -725,5 +725,6 @@ export function buildCliRunResult(params: {
     ...(output.latestMcpConnectAction
       ? { latestMcpConnectAction: output.latestMcpConnectAction }
       : {}),
+    ...(output.successfulCronAdds ? { successfulCronAdds: output.successfulCronAdds } : {}),
   };
 }
