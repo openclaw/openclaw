@@ -4,7 +4,7 @@ import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import * as tar from "tar/raw";
-import { isMissingPathError } from "../infra/errors.js";
+import { hasErrnoCode, isMissingPathError } from "../infra/errors.js";
 import { FsSafeError, root as fsSafeRoot, type Root } from "../infra/fs-safe.js";
 import {
   DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS as limits,
@@ -93,7 +93,12 @@ export async function assembleNodeWorkerBundle(params: {
         }
       }
     } catch (error) {
-      if (!(error instanceof FsSafeError) && !isMissingPathError(error)) {
+      if (
+        !(error instanceof FsSafeError) &&
+        !isMissingPathError(error) &&
+        !hasErrnoCode(error, "EACCES") &&
+        !hasErrnoCode(error, "EPERM")
+      ) {
         throw error;
       }
     }

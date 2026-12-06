@@ -169,6 +169,7 @@ describe("node worker bundle installer", () => {
     "symlink",
     "archive",
     "corrupt archive",
+    "unreadable archive",
     "manifest tamper",
     "payload tamper",
   ])("assembles a changed worker from verified retained files (%s)", async (retained) => {
@@ -182,6 +183,11 @@ describe("node worker bundle installer", () => {
       const archive = await prepareLocalArchive(previous);
       if (retained === "corrupt archive") {
         await fs.writeFile(archive, "corrupt");
+      }
+      if (retained === "unreadable archive") {
+        observeDirectory(path.dirname(archive), () => {
+          throw Object.assign(new Error("retained directory cannot be listed"), { code: "EACCES" });
+        });
       }
     } else {
       await extractWorkerBundleArchive({
@@ -279,15 +285,16 @@ describe("node worker bundle installer", () => {
     }
     await expect(ensure()).resolves.toEqual(fixture.input.build);
     await expect(inspect()).resolves.toEqual(status(fixture, "installed"));
-    expect(selectionBits).toEqual(
-      Buffer.from([
-        retained === "corrupt archive"
-          ? 7
-          : retained === "corrupt" || retained === "symlink"
-            ? 3
-            : 2,
-      ]),
-    );
+    if (retained !== "unreadable archive")
+      expect(selectionBits).toEqual(
+        Buffer.from([
+          retained === "corrupt archive"
+            ? 7
+            : retained === "corrupt" || retained === "symlink"
+              ? 3
+              : 2,
+        ]),
+      );
     await expectText(
       path.join(bundleDirectory(fixture), "worker.mjs"),
       "export const next = true;\n",
@@ -297,7 +304,7 @@ describe("node worker bundle installer", () => {
       "export {};\n",
     );
     expect(served.requests.mock.calls.map(([, headers]) => headers["x-openclaw-artifact"])).toEqual(
-      ["manifest", "files"],
+      retained === "unreadable archive" ? [undefined] : ["manifest", "files"],
     );
   });
 
