@@ -275,7 +275,11 @@ it.each(["shared", "other device", "unknown inode"] as const)(
     const stat = fs.stat;
     vi.spyOn(fs, "stat").mockImplementation(async (pathname, options) => {
       const result = await stat(pathname, options);
-      if (options?.bigint && (pathname === stateDir || pathname === facts.serviceStateDir)) {
+      if (
+        result !== undefined &&
+        options?.bigint &&
+        (pathname === stateDir || pathname === facts.serviceStateDir)
+      ) {
         Object.assign(result, {
           dev: identity === "other device" && pathname === stateDir ? 18n : 17n,
           ino: identity === "unknown inode" ? 0n : 23n,
