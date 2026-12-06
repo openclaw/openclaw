@@ -1,6 +1,7 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import {
   lifecycleTestRuntime,
   lifecycleRuntimeLogs,
@@ -213,3 +214,41 @@ it("restarts the selected foreground owner before reporting healthy recovery", a
   expect(request).toBeLessThan(after!);
   expect(after).toBeLessThan(lifecycleTestRuntime.writeJson.mock.invocationCallOrder[0]!);
 });
+
+it.each(["scheduled", "failed"] as const)(
+  "hands the update restart to the native service after its startup maintenance (%s)",
+  async (outcome) => {
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+    service.readRuntime.mockResolvedValue({ status: "running", pid: owner.pid });
+    if (outcome === "failed") {
+      service.restart.mockRejectedValue(new Error("native restart failed"));
+    } else {
+      service.restart.mockResolvedValue({ outcome });
+    }
+    mocks.readOwner.mockReturnValue(undefined).mockImplementationOnce(() => {
+      throw new StateDatabaseOfflineMaintenanceError(
+        "gateway.sqlite",
+        "startup maintenance",
+        owner.pid,
+        true,
+      );
+    });
+
+    const { runDaemonRestart } = await import("./lifecycle.js");
+    const restart = runDaemonRestart({ json: true });
+    if (outcome === "failed") {
+      await expect(restart).rejects.toThrow("__exit__:1");
+      expect(JSON.parse(lifecycleRuntimeLogs.at(-1)!)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("native restart failed"),
+      });
+    } else {
+      await expect(restart).resolves.toBe(true);
+    }
+    expect(mocks.readOwner).toHaveBeenCalledTimes(2);
+    expect(mocks.readOwner.mock.invocationCallOrder[1]).toBeLessThan(
+      service.restart.mock.invocationCallOrder[0]!,
+    );
+    expect(service.restart).toHaveBeenCalledOnce();
+  },
+);
