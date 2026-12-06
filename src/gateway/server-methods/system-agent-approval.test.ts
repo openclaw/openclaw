@@ -604,15 +604,11 @@ describe("Full Access delegated chat", () => {
       const releaseApply = createDeferred();
       const historyStarted = createDeferred();
       const releaseHistory = createDeferred();
-      const execution = await setupInferenceMocks.resolvePersistentApplyInference();
       if (outcome === "afterDecision-failed") {
         setupInferenceMocks.resolvePersistentApplyInference.mockImplementationOnce(async () => {
           applyStarted.resolve();
           await releaseApply.promise;
-          if (outcome === "afterDecision-failed") {
-            throw new Error("inference unavailable");
-          }
-          return execution;
+          throw new Error("inference unavailable");
         });
       }
       if (outcome === "apply-failed") {
