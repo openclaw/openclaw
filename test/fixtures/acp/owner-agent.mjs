@@ -44,7 +44,7 @@ const configOptions = (state) => [
           category: "thought_level",
           name: "Effort",
           type: "select",
-          currentValue: "high",
+          currentValue: state.effort,
           options: ["low", "high"].map((value) => ({ value, name: value })),
         },
       ]
@@ -108,7 +108,7 @@ agent()
       mcpServers,
       argv: process.argv.slice(3),
       ...(captureWorkerEnv ? { workerThreads: process.env.TOKIO_WORKER_THREADS ?? null } : {}),
-      ...(modelControls ? { currentModelId: "initial", modelChanges: [] } : {}),
+      ...(modelControls ? { currentModelId: "initial", modelChanges: [], effort: "high" } : {}),
     };
     sessions.set(sessionId, state);
     await save(sessionId);
@@ -141,6 +141,12 @@ agent()
         }
         state.currentModelId = value;
         state.modelChanges.push(value);
+      } else if (
+        configId === "thinking_level" &&
+        state.currentModelId === "selected" &&
+        (value === "low" || value === "high")
+      ) {
+        state.effort = value;
       } else if (configId === "tone") {
         state.tone = value;
       } else {
