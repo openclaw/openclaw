@@ -589,7 +589,11 @@ export function handleTranscriptContextMenu(
   const replyTarget = bubble?.messageActions?.replyTarget;
   const entryId = bubble?.dataset.entryId?.trim() ?? "";
   const messageId = bubble?.dataset.messageId?.trim() ?? "";
-  const isUserMessage = group?.classList.contains("user") && Boolean(entryId);
+  // Another session's message shares the peer bubble but is not a prompt to rewind or fork.
+  const isUserMessage =
+    group?.classList.contains("user") &&
+    !group.classList.contains("chat-group--inter-session") &&
+    Boolean(entryId);
   // Grouped rows can contain several bubbles. Match the clicked bubble to its
   // own action owner so copy never targets a sibling message.
   const actionOwner = group && getMessageActionElements(group, messageId);

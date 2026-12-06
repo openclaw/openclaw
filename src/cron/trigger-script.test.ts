@@ -739,6 +739,7 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
     }),
   ).resolves.toEqual({
     kind: "completed",
+    sessionKey: "cron:test:trigger",
     notify: "queue changed",
     wake: "now",
     stateChanged: true,

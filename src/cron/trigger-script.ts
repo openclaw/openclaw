@@ -491,7 +491,11 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       label: string;
     },
   ): Promise<
-    | { kind: "completed"; result: Extract<CodeModeHeadlessResult, { status: "completed" }> }
+    | {
+        kind: "completed";
+        result: Extract<CodeModeHeadlessResult, { status: "completed" }>;
+        sessionKey: string;
+      }
     | { kind: "error"; code: CronTriggerFailureCode; error: string }
   > {
     const evaluationScope = createHeadlessDeadlineScope(
@@ -654,7 +658,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           );
         }
         assertActive();
-        return { kind: "completed" as const, result };
+        return { kind: "completed" as const, result, sessionKey: runtime.context.sessionKey };
       });
     } catch (error) {
       // A refused or unavailable operator source is not a script failure; the caller owns it.
@@ -726,7 +730,9 @@ export function createCronScriptRuntime(deps: CronTriggerEvaluatorDeps) {
         maxToolCalls: toolBudget,
         label: "cron script payload",
       });
-      return outcome.kind === "completed" ? parseScriptPayloadResult(outcome.result) : outcome;
+      return outcome.kind === "completed"
+        ? parseScriptPayloadResult(outcome.result, outcome.sessionKey)
+        : outcome;
     },
   };
 }

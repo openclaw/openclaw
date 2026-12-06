@@ -438,7 +438,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                     cyberAccessProgram: "daybreak_blue" as const,
                     authProfileId: runOptions.authProfileId,
                   }
-                : {}),
+                : { authProfileId: options.configuredFallbackProfileId }),
               classifyResult,
               allowTransientCooldownProbe: options.allowTransientCooldownProbe,
               isFinalFallbackAttempt: options.isFinalFallbackAttempt,
