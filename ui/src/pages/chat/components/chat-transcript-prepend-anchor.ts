@@ -12,6 +12,8 @@ type ChatTranscriptPrependAnchor = {
   fixed?: boolean;
 };
 const searchEnd = true;
+const tableViewports = (bubble: Element) =>
+  bubble.getElementsByClassName("markdown-table__viewport");
 type TranscriptMessageKeys = Pick<ReadonlySet<string>, "keys" | "has">;
 
 /** Own the message anchor across projection capture, measurement, and restoration. */
@@ -21,7 +23,7 @@ export class TranscriptPrependAnchor {
   #committedMessageRows: ReadonlyMap<string, string> = new Map();
   #searchReturn: ChatTranscriptPrependAnchor | string | typeof searchEnd | null = null;
   #searchPlacement: "reader" | "end" | null = null;
-  #tablePans = new Map<Element, { before: number; preview: number }>();
+  #tablePans = new Map<string, { before: number; preview: number }[]>();
   private firstMessageKey: string | undefined;
   private committedToolVisibility?: boolean;
   #source?: TranscriptProjectionSource;
@@ -57,9 +59,17 @@ export class TranscriptPrependAnchor {
   commitSearchReturn(restoreEnd: () => void): void {
     const end = this.#searchPlacement === "end";
     if (this.#searchPlacement) {
-      for (const [viewport, { before, preview }] of this.#tablePans) {
-        if (viewport.isConnected && viewport.scrollLeft === preview) {
-          viewport.scrollLeft = before;
+      for (const bubble of this.messageElements.values()) {
+        const key = bubble.dataset.messageId;
+        const pans = key && this.#tablePans.get(key);
+        if (pans && bubble.isConnected) {
+          const tables = tableViewports(bubble);
+          pans.forEach(({ before, preview }, index) => {
+            const viewport = tables[index];
+            if (viewport?.scrollLeft === preview) {
+              viewport.scrollLeft = before;
+            }
+          });
         }
       }
       this.#tablePans.clear();
@@ -96,6 +106,17 @@ export class TranscriptPrependAnchor {
         captureChatSessionScrollPosition(element).anchorToEnd
           ? searchEnd
           : this.#capture(element, this.#committedMessageRows, position ?? undefined);
+    }
+    if (position && projection?.query) {
+      for (const bubble of this.messageElements.values()) {
+        const key = bubble.dataset.messageId;
+        if (key && !messageKeys.has(key)) {
+          // Filtering recreates these tables at their initial scroll offset.
+          Array.from(tableViewports(bubble)).forEach((table, index) => {
+            this.#rememberPan(key, index, table.scrollLeft, 0);
+          });
+        }
+      }
     }
     if (!projection) {
       this.#searchReturn = null;
@@ -195,13 +216,24 @@ export class TranscriptPrependAnchor {
   }
 
   rememberTablePan(viewport: Element, before: number): void {
-    const preview = viewport.scrollLeft;
-    if (this.#searchReturn && before !== preview) {
-      const last = this.#tablePans.get(viewport);
-      this.#tablePans.set(viewport, {
-        before: last?.preview === before ? last.before : before,
-        preview,
-      });
+    const bubble = viewport.closest<HTMLElement>(".chat-bubble");
+    const key = bubble?.dataset.messageId;
+    if (this.#searchReturn && bubble && key && before !== viewport.scrollLeft) {
+      this.#rememberPan(
+        key,
+        Array.from(tableViewports(bubble)).indexOf(viewport),
+        before,
+        viewport.scrollLeft,
+      );
+    }
+  }
+
+  #rememberPan(key: string, index: number, before: number, preview: number): void {
+    const pans = this.#tablePans.get(key) ?? [];
+    const last = pans[index];
+    if (last || before !== preview) {
+      pans[index] = { before: last?.preview === before ? last.before : before, preview };
+      this.#tablePans.set(key, pans);
     }
   }
 
