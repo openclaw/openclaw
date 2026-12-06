@@ -11,8 +11,6 @@ export type CodexBundleMcpThreadConfig = {
     mcp_servers: CodexMcpServersConfig;
   };
   diagnostics: BundleMcpDiagnostic[];
-  evaluated: boolean;
-  fingerprint?: string;
   /** Enabled static servers across bundle defaults and owner config. */
   staticServerNames: string[];
   /** Enabled static servers originating from owner `mcp.servers` config. */

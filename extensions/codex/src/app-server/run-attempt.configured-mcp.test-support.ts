@@ -82,8 +82,6 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
       return {
         configPatch: staticServerNames.length > 0 ? { mcp_servers: configuredServers } : undefined,
         diagnostics: [],
-        evaluated: true,
-        fingerprint: staticServerNames.length > 0 ? "configured-mcp-test-fixture" : undefined,
         staticServerNames,
         userStaticServerNames: staticServerNames,
       };

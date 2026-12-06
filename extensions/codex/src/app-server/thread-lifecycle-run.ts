@@ -525,6 +525,15 @@ export async function startOrResumeThread(
     }
     if (binding?.threadId) {
       if (
+        // A fork stores no MCP projection: its first turn resumes the same supervised
+        // thread with that turn's filtered servers, and the binding records them.
+        // Accepted: a supervised thread whose first projection was empty adopts a later
+        // addition once, filtered by the same policy. If another subscriber keeps the
+        // thread loaded, Codex ignores the resume override, so it gets fewer tools.
+        !(
+          binding.connectionScope === "supervision" &&
+          binding.userMcpServersFingerprint === undefined
+        ) &&
         !areUserMcpServersFingerprintsCompatible({
           previous: binding.userMcpServersFingerprint,
           next: userMcpServersFingerprint,
