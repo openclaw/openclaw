@@ -266,7 +266,11 @@ retain YAML folding and chomping. Cross-key aliases remain alias text.
   existing bytes and the final-newline convention; an unterminated file uses
   its dominant LF/CRLF convention to separate the new record.
 - YAML leaf writes coerce to the existing scalar type (`string`, finite
-  `number`, `true`/`false`, or `null`). YAML insertions use the bundled
+  `number`, `true`/`false`, or `null`). A scalar leaf write replaces only the
+  selected value's source text, keeping untouched lines, indentation, blank
+  lines, and flow spacing. When that splice cannot reproduce the edited
+  document, such as a long new value under deeper indentation, the whole
+  document is re-rendered instead. YAML insertions use the bundled
   `yaml` package's document API for map/sequence updates. Malformed YAML
   documents with parser errors are refused before mutation with
   `parse-error`.
