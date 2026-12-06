@@ -593,7 +593,7 @@ it("keeps advisory exchanges from starting or renewing the discovery deadline", 
   const result = pool.run("catalog discovery", {
     onRequest: async (value): Promise<WorkerTaskResponse> => {
       if (value === "advisory") {
-        return { input: value, timeoutMs: 1_000, preserveDeadline: true };
+        return { input: value };
       }
       return { input: value, timeoutMs: 1_000 };
     },

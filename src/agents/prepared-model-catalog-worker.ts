@@ -606,11 +606,7 @@ export function createPreparedModelCatalogWorker(
                 // Receipt persistence is advisory; a write failure must not terminate discovery.
                 process.emitWarning(`Plugin source receipt was not recorded: ${String(error)}`);
               }
-              return {
-                input: accepted,
-                timeoutMs: PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS,
-                preserveDeadline: true,
-              };
+              return { input: accepted };
             }
             watchdog.stop();
             return {

@@ -591,9 +591,7 @@ export class WorkerTaskPoolCore<Input, Output> {
       finishWorkerTaskWaits(task);
       exchange.onConsumed = response.onConsumed;
       exchange.sent = true;
-      if (!response.preserveDeadline) {
-        armWorkerTaskTimeout(task, response.timeoutMs, this.timeout);
-      }
+      armWorkerTaskTimeout(task, response.timeoutMs, this.timeout);
       try {
         slot.worker!.postMessage(
           {
