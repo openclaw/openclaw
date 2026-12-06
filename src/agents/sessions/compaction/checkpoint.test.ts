@@ -493,7 +493,11 @@ describe("checkpoint inputs", () => {
   });
 
   it("stubs the oldest tool results first until the history fits", () => {
-    const history = ["old", "new"].map((id) => ({
+    const ask = {
+      id: "ask",
+      message: { role: "user", content: "Read both files.", timestamp: 1 } as AgentMessage,
+    };
+    const results = ["old", "new"].map((id) => ({
       id,
       message: {
         role: "toolResult",
@@ -505,12 +509,37 @@ describe("checkpoint inputs", () => {
       } as AgentMessage,
     }));
 
-    const { messages, dropped } = fitColdHistory(history, 1_500);
+    const { messages, dropped } = fitColdHistory([ask, ...results], 1_500);
 
-    expect(messages[0]).toMatchObject({
+    expect(messages[0]).toBe(ask.message);
+    expect(messages[1]).toMatchObject({
       content: [{ type: "text", text: "[tool result omitted: read, message old]" }],
     });
-    expect(messages[1]).toBe(history[1]!.message);
+    expect(messages[2]).toBe(results[1]!.message);
     expect(dropped).toBe(false);
+  });
+
+  it("starts the fitted history at a user message", () => {
+    const entry = (id: string, role: "user" | "assistant", text: string) => ({
+      id,
+      message: (role === "user"
+        ? { role, content: text, timestamp: 1 }
+        : { role, content: [{ type: "text", text }], timestamp: 1 }) as AgentMessage,
+    });
+    const later = [entry("u2", "user", "Now rename the flag."), entry("a2", "assistant", "Done.")];
+
+    const dropFirstTurn = fitColdHistory(
+      [entry("u1", "user", "detail ".repeat(2_000)), entry("a1", "assistant", "Noted."), ...later],
+      200,
+    );
+    const midTurn = fitColdHistory(
+      [entry("a0", "assistant", "Earlier turn's reply."), ...later],
+      Number.POSITIVE_INFINITY,
+    );
+
+    for (const fitted of [dropFirstTurn, midTurn]) {
+      expect(fitted.messages).toEqual(later.map(({ message }) => message));
+      expect(fitted.dropped).toBe(true);
+    }
   });
 });
