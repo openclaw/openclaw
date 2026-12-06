@@ -536,7 +536,18 @@ export function createGatewayPluginUpgradeHandler(params: {
       } catch (err) {
         log.warn(`plugin http upgrade failed (${route.pluginId ?? "unknown"}): ${String(err)}`);
         releaseAccessListener();
-        socket.destroy();
+        if (
+          !socket.destroyed &&
+          !socket.writableEnded &&
+          !socket.writableFinished &&
+          socket.writableLength === 0 &&
+          "bytesWritten" in socket &&
+          socket.bytesWritten === 0
+        ) {
+          rejectWebSocketUpgrade(socket, { status: 503 });
+        } else {
+          socket.destroy();
+        }
         return true;
       }
     }
