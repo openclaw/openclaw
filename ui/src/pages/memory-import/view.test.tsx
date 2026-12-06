@@ -212,6 +212,9 @@ describe("renderMemoryImport", () => {
   it("explains the cursor reset before confirming session backfill rollback", () => {
     const onBackfillRollbackConfirm = vi.fn();
     const container = renderView({ backfillRollbackPending: true, onBackfillRollbackConfirm });
+    expect(container.textContent).toContain(
+      "session or REM backfill added to DREAMS.md in this workspace",
+    );
     expect(container.textContent).toContain("Session backfill cursors are rewound");
     expect(findButton(container, "memory-backfill-rollback-confirm").disabled).toBe(false);
     findButton(container, "memory-backfill-rollback-confirm").click();
