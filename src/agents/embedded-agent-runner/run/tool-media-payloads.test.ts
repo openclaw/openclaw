@@ -80,7 +80,6 @@ describe("mergeAttemptToolMediaPayloads", () => {
   it.each([
     { kind: "tool-error", flags: { isError: true } },
     { kind: "reasoning", flags: { isReasoning: true } },
-    { kind: "commentary", flags: { isCommentary: true } },
   ])("keeps all generated media separate from a $kind payload", ({ flags }) => {
     const payload = { text: "Referenced ![image](/tmp/generated.png)", ...flags };
     const urls = ["/tmp/generated.png", "/tmp/alternate.png"];
@@ -146,6 +145,10 @@ describe("mergeAttemptToolMediaPayloads", () => {
     const [reply] = merge([selected, unselected], [visibleReply], { toolTrustedLocalMedia: true });
     expect(reply).toEqual(media(selected, { text: "Our agent.", trustedLocalMedia: true }));
     expect(getReplyPayloadMetadata(reply ?? {})).toEqual({ assistantMessageIndex: 7 });
+    expect(merge([selected, unselected], [{ ...visibleReply, isCommentary: true }])).toEqual([
+      { text: "Our agent.", isCommentary: true },
+      media(selected),
+    ]);
   });
 
   it("keeps unmatched local Markdown visible without selecting it", () => {

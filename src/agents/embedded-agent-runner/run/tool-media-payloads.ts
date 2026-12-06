@@ -34,9 +34,7 @@ type ToolMediaMergeParams = ToolMediaBatch & {
 function selectToolMedia(params: ToolMediaMergeParams) {
   let mediaUrls = normalizeUniqueTrimmedStringList(params.toolMediaUrls);
   const payloads = params.payloads?.length ? [...params.payloads] : [];
-  const payloadIndex = payloads.findIndex(
-    (payload) => !payload.isReasoning && !payload.isCommentary && !payload.isError,
-  );
+  const payloadIndex = payloads.findIndex((payload) => !payload.isReasoning && !payload.isError);
   const visiblePayload = payloads[payloadIndex];
   const isSourceReplyTranscriptMirror =
     params.sourceReplyDeliveryMode === "message_tool_only" &&
@@ -137,7 +135,7 @@ function mergeSelectedToolMedia(
   }
 
   const payload = payloads[payloadIndex];
-  if (payload) {
+  if (payload && !payload.isCommentary) {
     if (
       mergeableMediaUrls.length === 0 &&
       (shouldSplitHostOwnedMedia || shouldSplitAutoDeliveryMedia)
@@ -171,7 +169,7 @@ function mergeSelectedToolMedia(
     return appendOwnedMedia(payloads);
   }
 
-  // Reasoning-only turns still need a concrete media payload so channel delivery sees the attachment.
+  // Media must reach the channel even when it doesn't deliver the accompanying commentary.
   const needsMediaPayload =
     mergeableMediaUrls.length > 0 || (!shouldSplitHostOwnedMedia && !shouldSplitAutoDeliveryMedia);
   return appendOwnedMedia(
