@@ -10,7 +10,7 @@
   "dependencies": {
     "@anthropic-ai/vertex-sdk": "0.22.0",
     "google-auth-library": "11.3.4",
-    "undici": "8.13.1"
+    "undici": "8.14.1"
   },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"
