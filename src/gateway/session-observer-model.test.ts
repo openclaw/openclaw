@@ -96,7 +96,8 @@ it.each([
   ["raw JSON", json],
   ["mixed-case label and whitespace", ` \n\`\`\`JsOn \r\n ${json} \r\n\`\`\`\t`],
 ])("normalizes %s", (_label, text) => {
-  expect(normalizeSessionObserverModelOutput(text)).toEqual(modelDigest);
+  const { planProgress: _modelPlanProgress, ...expected } = modelDigest;
+  expect(normalizeSessionObserverModelOutput(text)).toEqual(expected);
 });
 it("rejects leading prose", () => {
   expect(normalizeSessionObserverModelOutput(`Here is the digest: ${json}`)).toBeNull();
