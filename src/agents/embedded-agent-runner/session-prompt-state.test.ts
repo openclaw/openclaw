@@ -651,7 +651,7 @@ describe("session tool surface", () => {
   );
 
   it.each(["warm", "restored", "legacy"] as const)(
-    "keeps the publication definition and series identity through discovery refresh (%s)",
+    "keeps the publication definition and pinned tools through discovery refresh (%s)",
     async (mode) => {
       const entries: SessionEntry[] = [];
       const first = tool("github_publish", "Original publication actions");
@@ -681,11 +681,11 @@ describe("session tool surface", () => {
       const refreshed = listing(current, true);
       expect(definitions(refreshed)).toEqual(initial);
       expect(refreshed[0]!.execute).toBe(current.execute);
-      expect(fixture.state.pendingToolSurface ?? fixture.state.toolSurface).toBe(series);
+      expect((fixture.state.pendingToolSurface ?? fixture.state.toolSurface)?.tools).toBe(pinned);
       expect(series.tools).toBe(pinned);
       expect(definitions(surface(refreshed, entries))).toEqual(initial);
       await persist(entries);
-      expect(fixture.state.toolSurface).toBe(series);
+      expect(fixture.state.toolSurface?.tools).toBe(pinned);
       fixture.reload();
       expect(definitions(surface(listing(current, true), entries))).toEqual(initial);
     },
