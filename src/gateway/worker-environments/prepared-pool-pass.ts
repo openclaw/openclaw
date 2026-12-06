@@ -9,6 +9,7 @@ import { deriveEnvironmentIntent } from "./service-contract.js";
 import { readWorkerProfileSelection } from "./service-validation.js";
 import type { WorkerEnvironmentRecord as Environment } from "./store.js";
 import { boundedWorkerError } from "./worker-error.js";
+import type { WorkerProjectSnapshot } from "./workspace-git-base.js";
 const PREPARATION_CONCURRENCY = 2;
 type Retained = { cleanup: Environment[]; work: Environment[]; cleaned: Set<string> };
 type Reconciled = ReturnType<typeof runTasksWithConcurrency<void>>;
@@ -122,7 +123,11 @@ async function retain(
   }
   return { cleanup, work, cleaned };
 }
-async function planRefill(ctx: PassContext, eligible: Generations): Promise<Generations> {
+async function planRefill(
+  ctx: PassContext,
+  eligible: Generations,
+  refillProjects: ReadonlyMap<string, WorkerProjectSnapshot>,
+): Promise<Generations> {
   const { options, presence, activeDemand: demand, presenceDeferred: deferred } = ctx;
   const { store, signal, now } = options;
   for (const [key, generation] of eligible) {
@@ -158,7 +163,9 @@ async function planRefill(ctx: PassContext, eligible: Generations): Promise<Gene
     }
     const { source } = generation;
     const limits = pool.poolPolicy(options, source.profileId, source.providerId);
-    const project = readWorkerProjectSnapshot(source.profileSnapshot.project);
+    const project =
+      refillProjects.get(generation.preparation.key) ??
+      readWorkerProjectSnapshot(source.profileSnapshot.project);
     const capacity = {
       profileId: source.profileId,
       projectKey: workerPreparationSourceKey(source.profileSnapshot)!,
@@ -270,6 +277,7 @@ export async function runPreparedPoolPass(
   preparations: Map<string, AbortController>,
   isAdmitted: () => boolean,
   reportRefill: (message: string) => void,
+  refillProjects: ReadonlyMap<string, WorkerProjectSnapshot>,
 ): Promise<void> {
   const { store, signal } = options;
   await store.ready();
@@ -294,7 +302,7 @@ export async function runPreparedPoolPass(
   // Drain that cleanup first so unrelated GitHub latency cannot hold its owner.
   const initial = await retain(ctx, eligible, new Set<string>(), false);
   await reconcileAll(ctx, eligible, initial.cleanup);
-  const planned = await planRefill(ctx, eligible);
+  const planned = await planRefill(ctx, eligible, refillProjects);
   const retained = await retain(ctx, planned, initial.cleaned, true);
   await reconcileAll(ctx, planned, retained.cleanup);
   const work = await launchReserves(ctx, planned, retained.work);

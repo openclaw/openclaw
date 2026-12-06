@@ -79,6 +79,12 @@ owed without minting a verification timestamp or clean-close seal. Gateway start
 can defer verification only for an exact read-ready schema with a live background
 verifier; pending schema/index repair retains foreground verification.
 
+Agent version-only upgrades check only the relations declared by the pending
+steps. They do not scan unchanged session tables for startup-additive repairs
+that the version phase does not run. Historical rebuilds and ordinary additive
+convergence retain their affected-table FULL checks. The Gateway startup owner
+still runs whole-file verification in a background worker after preparation.
+
 Full admission can also repair a missing or drifted canonical unique index that
 backs a foreign key. Physical integrity checks run first. If SQLite then reports
 an exact foreign-key schema mismatch and the repair plan restores a canonical

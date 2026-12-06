@@ -71,7 +71,7 @@ the interrupted turn's files are settled; reconnecting does not replay the old t
 
 Gateway workspace preflight has a ten-minute budget covering both Git enumeration and file inspection. Stop cancels that preparation before allocating a worker; already-started filesystem operations settle before temporary inventory files are removed.
 
-Starting a cloud session in the Control UI shows your submitted prompt immediately and keeps it visible while the worker starts. Provisioning and workspace preparation appear beneath it in the chat. The prompt is sent only after placement is active; opening an already-provisioning session also shows its progress in the conversation.
+Starting a cloud session in the Control UI shows your submitted prompt immediately and keeps it visible while the worker starts. Provisioning and workspace preparation appear beneath it in the chat. Once dispatch records its destination, the Gateway durably queues your prompt before acknowledging it. The turn waits for active placement. You can keep typing and use **Stop** to cancel the queued turn while the device starts. Provider-reported allocation, boot, repository preparation, enrollment, runtime startup, and snapshot saving appear in the conversation when observed.
 
 If setup fails, **Retry** starts a fresh elapsed timer and keeps the original prompt timestamp. Reconnecting to the same attempt keeps its elapsed timer.
 

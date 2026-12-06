@@ -111,6 +111,44 @@ describe("external channel secret contract api", () => {
     expect(api).toBeUndefined();
   });
 
+  it.each([
+    { name: "inactive", config: {}, allowed: false },
+    {
+      name: "denied",
+      config: { plugins: { allow: ["custom"], deny: ["custom"] } },
+      allowed: false,
+    },
+    {
+      name: "disabled",
+      config: { plugins: { entries: { custom: { enabled: false } } } },
+      allowed: false,
+    },
+    {
+      name: "enabled",
+      config: { plugins: { entries: { custom: { enabled: true } } } },
+      allowed: true,
+    },
+  ])("requires activation for $name workspace secret contracts", ({ config, allowed }) => {
+    const record = {
+      ...writePlugin({ pluginId: "custom", channelId: "custom" }),
+      origin: "workspace",
+    };
+    const marker = path.join(record.rootDir, "imported");
+    fs.appendFileSync(
+      path.join(record.rootDir, "secret-contract-api.cjs"),
+      `\nrequire("node:fs").writeFileSync(${JSON.stringify(marker)}, "executed");\n`,
+    );
+    usePlugins(record);
+    const api = loadChannelSecretContractApi({
+      channelId: "custom",
+      config,
+      env: {},
+      loadablePluginOrigins: new Map([["custom", "workspace"]]),
+    });
+    expect(contractIds(api)).toEqual(allowed ? ["channels.custom.token"] : undefined);
+    expect(fs.existsSync(marker)).toBe(allowed);
+  });
+
   it.each(["missing artifact", "unavailable metadata"])(
     "uses official metadata with %s",
     (failure) => {

@@ -226,7 +226,7 @@ sealed interface ChatOutboxEnqueueResult {
  * switch cannot re-scope rows mid-operation.
  */
 interface ChatCommandOutbox {
-  /** All rows for [gatewayId] with attachment metadata, strictly createdAt-ordered. */
+  /** All rows for [gatewayId] with attachment metadata, in dispatch order. */
   suspend fun load(gatewayId: String): List<ChatOutboxItem>
 
   /** True when the exact UI idempotency key committed, even if history retired its command row. */
@@ -432,7 +432,7 @@ internal class OutboxAttachmentChunkEntity(
 internal interface ChatOutboxDao {
   // One-time legacy import reads small metadata sets plus bounded BLOB pages before copying them
   // into client-state. Runtime callers remain gateway-scoped below.
-  @Query("SELECT * FROM outbox_commands ORDER BY gatewayId ASC, createdAtMs ASC, id ASC")
+  @Query("SELECT * FROM outbox_commands ORDER BY gatewayId, rowid")
   suspend fun allCommands(): List<OutboxCommandEntity>
 
   @Query("SELECT * FROM composer_send_admissions ORDER BY gatewayId ASC, ownerAgentId ASC, id ASC")
@@ -465,8 +465,13 @@ internal interface ChatOutboxDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertImportedAttachmentChunks(rows: List<OutboxAttachmentChunkEntity>)
 
-  // id tiebreak keeps flush order deterministic when two rows share a createdAt millisecond.
-  @Query("SELECT * FROM outbox_commands WHERE gatewayId = :gatewayId ORDER BY createdAtMs ASC, id ASC")
+  // A queued follower waits behind earlier admissions in its chat, even if Retry renewed one.
+  // Already-dispatched rows keep their position; no follower's expiry clock is rewritten.
+  @Query(
+    "SELECT * FROM outbox_commands WHERE gatewayId = :gatewayId ORDER BY " +
+      "CASE WHEN status = 'queued' THEN MAX(createdAtMs) OVER (" +
+      "PARTITION BY sessionKey, ownerAgentId ORDER BY rowid ROWS UNBOUNDED PRECEDING) ELSE createdAtMs END, rowid",
+  )
   suspend fun commands(gatewayId: String): List<OutboxCommandEntity>
 
   @Query("SELECT * FROM outbox_commands WHERE id = :id")
@@ -480,18 +485,6 @@ internal interface ChatOutboxDao {
     gatewayId: String,
     sessionKey: String,
     ownerAgentId: String,
-  ): List<String>
-
-  // A retry refreshes createdAtMs, but does not reinsert the command. Only move later admissions.
-  @Query(
-    "SELECT id FROM outbox_commands WHERE gatewayId = :gatewayId AND sessionKey = :sessionKey AND status = 'queued' " +
-      "AND rowid > (SELECT rowid FROM outbox_commands WHERE id = :id) AND createdAtMs > :createdAtMs ORDER BY createdAtMs, id",
-  )
-  suspend fun queuedSuccessorIds(
-    gatewayId: String,
-    sessionKey: String,
-    id: String,
-    createdAtMs: Long,
   ): List<String>
 
   @Query("SELECT id FROM outbox_commands WHERE gatewayId = :gatewayId")
@@ -528,12 +521,6 @@ internal interface ChatOutboxDao {
   suspend fun updateSessionKey(
     id: String,
     sessionKey: String,
-  )
-
-  @Query("UPDATE outbox_commands SET createdAtMs = :createdAtMs WHERE id = :id")
-  suspend fun updateCreatedAt(
-    id: String,
-    createdAtMs: Long,
   )
 
   @Query("UPDATE outbox_commands SET status = 'failed', lastError = :error WHERE status = 'sending'")
@@ -721,8 +708,7 @@ class RoomChatCommandOutbox internal constructor(
       ) {
         return@withOutboxTransaction ChatOutboxEnqueueResult.StorageFull
       }
-      // Monotonic per-gateway createdAt keeps flush strictly FIFO even when two sends land
-      // in the same wall-clock millisecond (the id tiebreak is a random UUID otherwise).
+      // New admissions follow existing work even if the wall clock moves backward.
       val createdAt = maxOf(nowMs, (dao.maxCreatedAt(gateway) ?: Long.MIN_VALUE) + 1)
       val requestedId = idempotencyKey?.trim()?.takeIf { it.isNotEmpty() }
       val entity =
@@ -940,7 +926,7 @@ class RoomChatCommandOutbox internal constructor(
       val needsFreshIdentity = wasBranchParked && (delivery.parkedWasAccepted || delivery.hadUnacknowledgedSend)
       val requestedReplacement = replacementId?.trim()?.takeIf { it.isNotEmpty() }
       val nextId = if (needsFreshIdentity) requestedReplacement ?: UUID.randomUUID().toString() else id
-      var createdAt = maxOf(nowMs, (dao.maxCreatedAt(gateway) ?: Long.MIN_VALUE) + 1)
+      val createdAt = maxOf(nowMs, (dao.maxCreatedAt(gateway) ?: Long.MIN_VALUE) + 1)
       val changed =
         dao.requeueForRetry(
           id = id,
@@ -965,10 +951,6 @@ class RoomChatCommandOutbox internal constructor(
             hadUnacknowledgedSend = false,
           ),
       )
-      for (successorId in dao.queuedSuccessorIds(gateway, target.sessionKey, nextId, target.createdAtMs)) {
-        createdAt += 1
-        dao.updateCreatedAt(id = successorId, createdAtMs = createdAt)
-      }
       1
     }
   }
