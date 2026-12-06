@@ -525,6 +525,11 @@
   border-radius: 50%;
 }
 
+/* Keep the focus ring inside the preview's rounded clipping edge. */
+.chat-video-preview__download.chat-assistant-attachment-card__action:focus-visible {
+  outline-offset: -4px;
+}
+
 /* Keep compact status and conversion cards legible inside gallery tiles. */
 .chat-message-images--gallery .chat-video-preview:not(.chat-video-preview--active) {
   .chat-assistant-attachment-card {
