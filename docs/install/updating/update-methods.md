@@ -230,9 +230,12 @@ It completes activation only when the managed Gateway runs from this checkout,
 serves its version and build, and reports ready. An unverified result retains the
 previous runtime and fails the update. This also applies when restarting a restored
 runtime. Custom shell callbacks keep their existing contract: every nonzero exit
-is a failure, including exit 2. Failed automatic invocations also retain their small
-scoped pnpm launcher directory; remove the reported directory only after all
-update children have stopped.
+is a failure, including exit 2. The native still-starting result needs the restart to
+attribute the Gateway listener to the service; on a Linux host without `lsof` or `ss`,
+the restart can instead report a plain timeout (exit 1), which fails the update.
+Failed automatic invocations also retain their small scoped pnpm launcher
+directory; remove the reported directory only after all update children have
+stopped.
 The hosted [installers](/install/installer) also support npm-owned temporary provisioning
 when Corepack is unavailable; this server script deliberately requires Corepack.
 
