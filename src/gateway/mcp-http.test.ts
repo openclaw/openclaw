@@ -598,6 +598,280 @@ describe("buildMcpToolSchema", () => {
       'mcp-loopback: conflicting schema definitions for "literal_union.constrained", keeping the first variant',
     ]);
   });
+
+  it("pools a nested union of literals so Deep Research keeps every action", () => {
+    // TypeBox writes Type.Union([Type.Literal("status"), ...]) as anyOf of const variants.
+    const literal = (value: string) => ({ type: "string", const: value });
+    const tool = makeMockTool({
+      name: "deep_research",
+      parameters: {
+        anyOf: [
+          objectSchema({ action: literal("start"), request: { type: "string" } }, ["action"]),
+          objectSchema(
+            {
+              action: {
+                anyOf: ["status", "result", "resume", "cancel"].map(literal),
+              },
+              jobId: { type: "string" },
+            },
+            ["action"],
+          ),
+          objectSchema({ action: literal("capabilities") }, ["action"]),
+        ],
+      },
+    });
+    const schema = buildMockMcpToolSchema([tool])[0]?.inputSchema as {
+      properties: { action: Record<string, unknown> };
+    };
+    expect(schema.properties.action).toEqual({
+      type: "string",
+      enum: ["start", "status", "result", "resume", "cancel", "capabilities"],
+    });
+    expect(logWarnMock).not.toHaveBeenCalled();
+  });
+
+  it("pools a nested oneOf of disjoint literal branches", () => {
+    const tool = makeMockTool({
+      name: "disjoint_one_of",
+      parameters: {
+        anyOf: [
+          objectSchema({ action: { type: "string", const: "start" } }, ["action"]),
+          objectSchema(
+            {
+              action: {
+                oneOf: [
+                  { type: "string", enum: ["status", "result"] },
+                  { type: "string", enum: ["resume", "cancel"] },
+                ],
+              },
+            },
+            ["action"],
+          ),
+        ],
+      },
+    });
+    const schema = buildMockMcpToolSchema([tool])[0]?.inputSchema as {
+      properties: { action: Record<string, unknown> };
+    };
+    expect(schema.properties.action).toEqual({
+      type: "string",
+      enum: ["start", "status", "result", "resume", "cancel"],
+    });
+    expect(logWarnMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps a nested oneOf whose literal branches overlap instead of pooling it", () => {
+    // "result" matches both branches, so the original oneOf rejects it; an enum would publish it.
+    const tool = makeMockTool({
+      name: "overlapping_one_of",
+      parameters: {
+        anyOf: [
+          objectSchema({ action: { type: "string", const: "start" } }, ["action"]),
+          objectSchema(
+            {
+              action: {
+                oneOf: [
+                  { type: "string", enum: ["status", "result"] },
+                  { type: "string", enum: ["result", "cancel"] },
+                ],
+              },
+            },
+            ["action"],
+          ),
+        ],
+      },
+    });
+    const schema = buildMockMcpToolSchema([tool])[0]?.inputSchema as {
+      properties: { action: Record<string, unknown> };
+    };
+    expect(schema.properties.action).toEqual({ type: "string", const: "start" });
+    expect(logWarnMock.mock.calls.map(([message]) => message)).toEqual([
+      'mcp-loopback: conflicting schema definitions for "overlapping_one_of.action", keeping the first variant',
+    ]);
+  });
+
+  describe("literal branch scope", () => {
+    // The conflict warning is logged once per tool and property, so each case uses its own tool.
+    let caseCount = 0;
+    let toolName = "scoped_0";
+    beforeEach(() => {
+      caseCount += 1;
+      toolName = `scoped_${caseCount}`;
+    });
+    const poolProperty = (existing: Record<string, unknown>, incoming: Record<string, unknown>) => {
+      const tool = makeMockTool({
+        name: toolName,
+        parameters: {
+          anyOf: [
+            objectSchema({ action: existing }, ["action"]),
+            objectSchema({ action: incoming }, ["action"]),
+          ],
+        },
+      });
+      const schema = buildMockMcpToolSchema([tool])[0]?.inputSchema as {
+        properties: { action: Record<string, unknown> };
+      };
+      return schema.properties.action;
+    };
+    const warnings = () => logWarnMock.mock.calls.map(([message]) => message);
+    const conflict = () =>
+      `mcp-loopback: conflicting schema definitions for "${toolName}.action", keeping the first variant`;
+    const str = (value: string) => ({ type: "string", const: value });
+
+    it("does not spread branch keywords beside outer keywords (object literals)", () => {
+      const existing = {
+        type: "object",
+        const: {},
+        properties: { x: {} },
+        additionalProperties: false,
+      };
+      const incoming = {
+        properties: { x: {} },
+        anyOf: [
+          { type: "object", const: { x: 1 }, additionalProperties: false },
+          { type: "object", const: { x: 2 }, additionalProperties: false },
+        ],
+      };
+      expect(poolProperty(existing, incoming)).toEqual(existing);
+      expect(warnings()).toEqual([conflict()]);
+    });
+
+    it.each([
+      [
+        "object literals",
+        [
+          { type: "object", const: { a: 1 } },
+          { type: "object", const: { a: 2 } },
+        ],
+        { type: "object", const: { a: 0 } },
+      ],
+      [
+        "array literals",
+        [
+          { type: "array", const: [1] },
+          { type: "array", const: [2] },
+        ],
+        { type: "array", const: [0] },
+      ],
+      [
+        "$ref branches",
+        [
+          { $ref: "#/$defs/a", const: "a" },
+          { $ref: "#/$defs/a", const: "b" },
+        ],
+        { $ref: "#/$defs/a", const: "z" },
+      ],
+      ["nested anyOf branches", [{ anyOf: [str("a"), str("b")] }, { anyOf: [str("c")] }], str("z")],
+      [
+        "minLength on branches",
+        [
+          { type: "string", const: "a", minLength: 1 },
+          { type: "string", const: "b", minLength: 1 },
+        ],
+        { type: "string", const: "z", minLength: 1 },
+      ],
+      [
+        "pattern on branches",
+        [
+          { type: "string", const: "a", pattern: "^a$" },
+          { type: "string", const: "b", pattern: "^a$" },
+        ],
+        { type: "string", const: "z", pattern: "^a$" },
+      ],
+      [
+        "format on branches",
+        [
+          { type: "string", const: "a", format: "uri" },
+          { type: "string", const: "b", format: "uri" },
+        ],
+        { type: "string", const: "z", format: "uri" },
+      ],
+      ["mixed branch types", [str("a"), { type: "number", const: 1 }], str("z")],
+      ["a null branch beside strings", [str("a"), { type: "null", const: null }], str("z")],
+    ])("keeps %s and warns", (_name, branches, existing) => {
+      expect(poolProperty(existing, { anyOf: branches })).toEqual(existing);
+      expect(warnings()).toEqual([conflict()]);
+    });
+
+    it("keeps a oneOf of object literals and warns", () => {
+      const existing = { type: "object", const: { a: 0 } };
+      const incoming = {
+        oneOf: [
+          { type: "object", const: { a: 1 } },
+          { type: "object", const: { a: 2 } },
+        ],
+      };
+      expect(poolProperty(existing, incoming)).toEqual(existing);
+      expect(warnings()).toEqual([conflict()]);
+    });
+
+    it.each([
+      [
+        "annotated primitive branches",
+        [
+          { type: "string", const: "a", title: "A", description: "first" },
+          { type: "string", const: "b", description: "second" },
+        ],
+        str("z"),
+        { type: "string", enum: ["z", "a", "b"] },
+      ],
+      [
+        "bare const branches",
+        [{ const: "a" }, { const: "b" }],
+        { const: "z" },
+        { enum: ["z", "a", "b"] },
+      ],
+      [
+        "a mixed type array with null",
+        [
+          { type: ["string", "null"], const: "a" },
+          { type: ["string", "null"], const: null },
+        ],
+        { type: ["string", "null"], const: "z" },
+        { type: ["string", "null"], enum: ["z", "a", null] },
+      ],
+      [
+        "all-null branches",
+        [{ type: "null", const: null }],
+        { type: "null", const: null },
+        { type: "null", enum: [null] },
+      ],
+      [
+        "numeric branches",
+        [
+          { type: "integer", const: 1 },
+          { type: "integer", enum: [2, 3] },
+        ],
+        { type: "integer", const: 0 },
+        { type: "integer", enum: [0, 1, 2, 3] },
+      ],
+    ])("pools %s", (_name, branches, existing, expected) => {
+      expect(poolProperty(existing, { anyOf: branches })).toMatchObject(expected);
+      expect(warnings()).toEqual([]);
+    });
+  });
+
+  it("still reports a conflict when a nested union is not purely literal", () => {
+    const tool = makeMockTool({
+      name: "mixed_union",
+      parameters: {
+        anyOf: [
+          objectSchema({ action: { type: "string", const: "start" } }, ["action"]),
+          objectSchema(
+            { action: { anyOf: [{ type: "string", const: "status" }, { type: "number" }] } },
+            ["action"],
+          ),
+        ],
+      },
+    });
+    const schema = buildMockMcpToolSchema([tool])[0]?.inputSchema as {
+      properties: { action: Record<string, unknown> };
+    };
+    expect(schema.properties.action).toEqual({ type: "string", const: "start" });
+    expect(logWarnMock.mock.calls.map(([message]) => message)).toEqual([
+      'mcp-loopback: conflicting schema definitions for "mixed_union.action", keeping the first variant',
+    ]);
+  });
 });
 
 describe("mcp loopback server", () => {
