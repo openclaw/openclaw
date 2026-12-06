@@ -188,6 +188,7 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
         touchTranscriptMutationInTransaction(database, resolved.sessionId, {
           projectionReady: projectionUnchanged || rebuildSynchronously,
           unchangedPrefix,
+          destructiveRewrite: generation !== undefined,
         });
       } else if (generation && unchangedPrefix) {
         retainSessionActorDeferredRewrite(database, generation, unchangedPrefix);
@@ -242,7 +243,7 @@ export function updateSqliteTranscriptEventJsonInTransaction(
       database,
       sessionId,
       readTranscriptMutationStateInTransaction(database, sessionId).updatedAt,
-      rebuildSynchronously,
+      { projectionReady: rebuildSynchronously, destructiveRewrite: true },
     );
   });
 }

@@ -21,6 +21,7 @@ export type TranscriptMutationOptions = {
   writeWindowMutation?: (update: TranscriptWindowUpdate) => SessionTranscriptAuthority | undefined;
   projectionReady?: boolean;
   unchangedPrefix?: SessionTranscriptAuthority["unchangedPrefix"];
+  destructiveRewrite?: boolean;
 };
 
 export function projectTranscriptMutationPublication({
