@@ -188,6 +188,7 @@ describe("local-managed browser snapshot routes", () => {
     expectResponse(response, { error: blocked }, 400);
     expect(navigation.assertBrowserNavigationResultAllowed).toHaveBeenCalledWith({
       url: "http://127.0.0.1:8080/admin",
+      signal: expect.any(AbortSignal),
       ssrfPolicy: { dangerouslyAllowPrivateNetwork: false },
     });
     expect(cdp.snapshotRoleViaCdp).not.toHaveBeenCalled();

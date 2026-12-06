@@ -147,6 +147,24 @@ export class AcpTranslatorAgentEvents {
       if (!toolCallId) {
         return;
       }
+      // A replacement socket can deliver an update before history restores its start.
+      if (
+        (phase === "result" || phase === "update") &&
+        pending.recoverToolResults &&
+        !pending.toolCalls?.has(toolCallId)
+      ) {
+        await pending.recoverToolResults;
+        if (this.findPendingBySessionKey(sessionKey, runId) !== pending) {
+          return;
+        }
+      }
+      if ((phase === "start" || phase === "result") && typeof payload.seq === "number") {
+        const seen = (pending.toolEventSeq ??= new Map());
+        if (payload.seq <= (seen.get(toolCallId) ?? 0)) {
+          return;
+        }
+        seen.set(toolCallId, payload.seq);
+      }
 
       if (phase === "start") {
         pending.preamblePreview = undefined;
