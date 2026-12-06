@@ -1,6 +1,7 @@
 // Offline check: inspect candidate metadata without booting or migrating live state.
 import path from "node:path";
 import { quietPluginJsonLogger } from "../cli/plugins-json-logger.js";
+import { projectLegacyConfigForUpdateAdmission } from "../commands/doctor-automatic-heartbeat-repair.js";
 import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
 import { createConfigIO } from "../config/io.factory.js";
 import {
@@ -86,36 +87,52 @@ export async function checkRelease(
         observe: false,
         pluginValidation: "core-only",
       }).readConfigFileSnapshotForWrite();
-      const plan = snapshot.includedPaths?.length
-        ? await withArtifactPreservingStateReads(async () =>
-            planLegacyConfigWithPluginContracts(
-              await readPluginDoctorContracts({
-                config: snapshot.sourceConfig,
-                env,
-                surface: "configRepair",
-              }),
-              snapshot,
-              writeOptions,
-            ),
-          )
-        : undefined;
-      if (!plan?.changes.length) {
-        return refuse(
-          `config-invalid: ${validated.issues.map((issue) => `${issue.path}: ${issue.message}`).join("; ")}`,
+      if (snapshot.includedPaths?.length) {
+        const plan = await withArtifactPreservingStateReads(async () =>
+          planLegacyConfigWithPluginContracts(
+            await readPluginDoctorContracts({
+              config: snapshot.sourceConfig,
+              env,
+              surface: "configRepair",
+            }),
+            snapshot,
+            writeOptions,
+          ),
         );
-      }
-      const boundary = resolveConfigIncludeWriteBoundary({ snapshot, nextConfig: plan.nextConfig });
-      const includeTarget =
-        boundary && writeOptions.includeFileTargetsForWrite?.[boundary.includePath];
-      if (
-        includeTarget &&
-        !isUpgradeRestorePath(path.resolve(resolveStateDir(env)), includeTarget)
-      ) {
-        return refuse(
-          `The release trial cannot restore changed included config ${includeTarget}. Run openclaw doctor --fix before retrying the update. Nothing live was changed.`,
+        if (!plan?.changes.length) {
+          return refuse(
+            `config-invalid: ${validated.issues.map((issue) => `${issue.path}: ${issue.message}`).join("; ")}`,
+          );
+        }
+        const boundary = resolveConfigIncludeWriteBoundary({
+          snapshot,
+          nextConfig: plan.nextConfig,
+        });
+        const includeTarget =
+          boundary && writeOptions.includeFileTargetsForWrite?.[boundary.includePath];
+        if (
+          includeTarget &&
+          !isUpgradeRestorePath(path.resolve(resolveStateDir(env)), includeTarget)
+        ) {
+          return refuse(
+            `The release trial cannot restore changed included config ${includeTarget}. Run openclaw doctor --fix before retrying the update. Nothing live was changed.`,
+          );
+        }
+        config = plan.config;
+      } else {
+        // A single-file config has no include graph to protect; the read-only admission
+        // owner still projects supported legacy settings (heartbeat, retired fields) so
+        // app publication can hand off the Gateway instead of refusing the upgrade.
+        const projected = await withArtifactPreservingStateReads(() =>
+          projectLegacyConfigForUpdateAdmission(snapshot, env, false),
         );
+        if (!projected) {
+          return refuse(
+            `config-invalid: ${validated.issues.map((issue) => `${issue.path}: ${issue.message}`).join("; ")}`,
+          );
+        }
+        config = projected;
       }
-      config = plan.config;
     }
     const { metadataRows } = await preflightStateUpgrade(env, config);
     return await withPluginCache(createPluginCache(), async () => {

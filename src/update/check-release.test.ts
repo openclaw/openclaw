@@ -61,6 +61,30 @@ it("accepts a config whose agents section has no entries, like every other confi
   expect(await checkRelease({ env, configPath })).toMatchObject({ ok: true });
 });
 
+it("admits a single-file config with migratable legacy settings without changing it", async () => {
+  // #213844: the app update refused a supported single-file config because the repair
+  // planner only ran for included configs. Heartbeat and memoryFlush.model are retired
+  // settings the successor startup migrates; the read-only check must admit them and
+  // leave the authored bytes untouched.
+  await fs.writeFile(
+    configPath,
+    JSON.stringify({
+      agents: {
+        defaults: {
+          heartbeat: { every: "4h" },
+          compaction: { memoryFlush: { enabled: true, model: "example/model" } },
+        },
+        entries: { main: { heartbeat: { every: "4h" } } },
+      },
+    }),
+  );
+  const configBefore = await fs.readFile(configPath);
+  const filesBefore = listDirectoryTreeStrictSync(root);
+  expect(await checkRelease({ env, configPath })).toMatchObject({ ok: true });
+  expect(await fs.readFile(configPath)).toEqual(configBefore);
+  expect(listDirectoryTreeStrictSync(root)).toEqual(filesBefore);
+});
+
 it("admits an unavailable configured plugin path and reports its typed warning", async () => {
   const missing = path.join(root, "missing-plugin");
   await fs.writeFile(configPath, JSON.stringify({ plugins: { load: { paths: [missing] } } }));
