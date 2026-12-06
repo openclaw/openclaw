@@ -10,7 +10,6 @@ if [[ ${1:-} == --vm ]]; then
     echo 'Refusing to reuse an existing openclaw-e2e account.' >&2
     exit 1
   fi
-  payload="$(mktemp -d)"
   uid=
   # shellcheck disable=SC2329 # Called by the EXIT trap.
   cleanup() {
@@ -23,17 +22,18 @@ if [[ ${1:-} == --vm ]]; then
       systemctl stop "user-$uid.slice" || cleanup_status=1
       userdel -r openclaw-e2e || cleanup_status=1
     fi
-    rm -rf -- "$payload" || cleanup_status=1
     if (( status == 0 )); then status=$cleanup_status; fi
     exit "$status"
   }
   trap 'cleanup' EXIT
-  chmod 755 "$payload"
+  useradd --create-home --shell /bin/bash openclaw-e2e
+  uid="$(id -u openclaw-e2e)"
+  # The test user may not be able to traverse the runner's workspace or TMPDIR.
+  payload=/home/openclaw-e2e/installer-payload
+  install -d -m 755 "$payload"
   install -m 644 "$0" "$payload/test.sh"
   install -m 644 "$1" "$payload/candidate.tgz"
   install -m 644 "$2" "$payload/install.sh"
-  useradd --create-home --shell /bin/bash openclaw-e2e
-  uid="$(id -u openclaw-e2e)"
   loginctl enable-linger openclaw-e2e
   systemctl start "user@$uid.service"
   cd /home/openclaw-e2e
