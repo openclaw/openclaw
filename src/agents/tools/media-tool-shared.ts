@@ -5,7 +5,6 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
-  buildCapabilityProviderDefaultRefs,
   findCapabilityProviderById,
   resolveCapabilityModelRefForProviders,
 } from "../../../packages/media-generation-core/src/capability-model-ref.js";
@@ -13,6 +12,7 @@ import { parseGenerationModelRef } from "../../../packages/media-generation-core
 import type { AgentModelConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SsrFPolicy } from "../../infra/net/ssrf.js";
+import { resolveCapabilityModelCandidatesAsync } from "../../media-generation/runtime-shared.js";
 import { resolveChannelInboundAttachmentRootsForChannel } from "../../media/channel-inbound-roots.js";
 import type { decodeDataUrl } from "../../media/image-data-url.js";
 import { getDefaultLocalRootsCore } from "../../media/local-media-access.js";
@@ -30,6 +30,7 @@ import {
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { resolveUserPath } from "../../utils.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
+import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import {
   createSandboxBridgeReadFile,
@@ -57,7 +58,6 @@ import {
   coerceToolModelConfig,
   hasProviderAuthForTool,
   hasToolModelConfig,
-  resolveDefaultModelRef,
   type ToolModelConfig,
 } from "./model-config.helpers.js";
 
@@ -164,17 +164,20 @@ export async function isCapabilityProviderConfiguredAsync<T extends CapabilityPr
     : isCapabilityProviderConfigured({ ...params, provider });
 }
 
+/** Runtime deps for generation: the prepared providers and the requester's admitted authority. */
 export function createCapabilityProviderRuntimeDeps<T extends CapabilityProvider>(
   providers: readonly T[] | undefined,
+  operatorAuthority: AdmittedRunOperatorAuthority | undefined,
 ) {
   const prepared = providers ? [...providers] : undefined;
-  return prepared
-    ? {
-        getProvider: (providerId?: string) =>
-          findCapabilityProviderById({ providers: prepared, providerId, normalizeProviderId }),
-        listProviders: () => prepared,
-      }
-    : undefined;
+  return {
+    ...(prepared && {
+      getProvider: (providerId?: string) =>
+        findCapabilityProviderById({ providers: prepared, providerId, normalizeProviderId }),
+      listProviders: () => prepared,
+    }),
+    operatorAuthority,
+  };
 }
 
 export function resolveSelectedCapabilityProvider<T extends CapabilityProvider>(params: {
@@ -200,40 +203,6 @@ export function resolveSelectedCapabilityProvider<T extends CapabilityProvider>(
   return undefined;
 }
 
-async function resolveCapabilityModelCandidatesForTool(params: {
-  cfg?: OpenClawConfig;
-  workspaceDir?: string;
-  agentDir?: string;
-  authStore?: AuthProfileStore;
-  providers: readonly CapabilityProvider[];
-}): Promise<string[]> {
-  const configuredProviders = new Map<string, CapabilityProvider>();
-  for (const provider of params.providers) {
-    const providerId = provider.id.trim();
-    const modelId = provider.defaultModel?.trim();
-    if (
-      !providerId ||
-      !modelId ||
-      configuredProviders.has(providerId) ||
-      !(await isCapabilityProviderConfiguredAsync({
-        ...params,
-        provider,
-      }))
-    ) {
-      continue;
-    }
-    configuredProviders.set(providerId, provider);
-  }
-
-  return uniqueStrings(
-    buildCapabilityProviderDefaultRefs({
-      providers: [...configuredProviders.values()],
-      preferredProvider: resolveDefaultModelRef(params.cfg).provider,
-      normalizeProviderId,
-    }),
-  );
-}
-
 /**
  * Builds the model config for a generation tool from explicit config first, then configured
  * provider defaults ordered around the agent's primary provider.
@@ -254,13 +223,23 @@ export async function resolveCapabilityModelConfigForTool(params: {
     return explicit;
   }
   const providers = typeof params.providers === "function" ? params.providers() : params.providers;
+  // The generation runtime owns automatic provider order and readiness; the tool takes its list.
+  const candidates = params.cfg
+    ? await resolveCapabilityModelCandidatesAsync({
+        cfg: params.cfg,
+        modelConfig: undefined,
+        parseModelRef: parseGenerationModelRef,
+        agentDir: params.agentDir,
+        listProviders: () => [...providers],
+      })
+    : [];
   return buildToolModelConfigFromCandidates({
     cfg: params.cfg,
     workspaceDir: params.workspaceDir,
     authStore: params.authStore,
     explicit,
-    candidates: await resolveCapabilityModelCandidatesForTool({ ...params, providers }),
-    // Candidate selection already checked each provider against its current auth owner.
+    candidates: candidates.map((candidate) => `${candidate.provider}/${candidate.model}`),
+    // The runtime selector already checked each provider's readiness.
     isProviderConfigured: () => true,
   });
 }

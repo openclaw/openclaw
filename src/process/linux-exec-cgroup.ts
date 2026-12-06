@@ -4,9 +4,11 @@ import path from "node:path";
 import { hasErrnoCode } from "../infra/errno.js";
 import { sleep } from "../utils/sleep.js";
 import { getHostExecMemoryBudget } from "./child-memory.js";
+import { EXEC_CGROUP_CONTROLLERS } from "./linux-exec-cgroup-controllers.js";
+
+declare const WORKER_DEPLOY_BUILD: boolean;
 
 const cgroupMount = "/sys/fs/cgroup";
-const controllers = ["cpu", "io", "memory"];
 
 type ExecCgroupPolicy = { directory: string; sessions: boolean };
 let service: {
@@ -28,6 +30,24 @@ function sessionExecCgroup(directory: string, scopeKey: string): string {
   return path.join(
     directory,
     `session-${createHash("sha256").update(scopeKey).digest("hex").slice(0, 32)}`,
+  );
+}
+
+/** A sealed provider Sandbox owns its worker tools; Gateway commands keep the host budget. */
+export function usesAgentExecHostMemoryBudget(input: {
+  executionIntent?: ProcessExecutionIntent;
+  cleanupOwnership?: "external";
+  workerMemoryBoundary?: "sandbox";
+}): boolean {
+  return (
+    process.platform === "linux" &&
+    input.executionIntent === "agent-tool" &&
+    input.cleanupOwnership !== "external" &&
+    !(
+      typeof WORKER_DEPLOY_BUILD === "boolean" &&
+      WORKER_DEPLOY_BUILD &&
+      input.workerMemoryBoundary === "sandbox"
+    )
   );
 }
 
@@ -309,7 +329,7 @@ export function resolveGatewayServiceCgroupDirectory(): string | undefined {
   const available = new Set(
     fs.readFileSync(path.join(root, "cgroup.controllers"), "utf8").trim().split(/\s+/u),
   );
-  if (!controllers.every((controller) => available.has(controller))) {
+  if (!EXEC_CGROUP_CONTROLLERS.every((controller) => available.has(controller))) {
     throw new Error("the service has not delegated cpu, io, and memory controllers");
   }
   if (fs.readFileSync(path.join(root, "cgroup.procs"), "utf8").trim()) {
@@ -381,7 +401,7 @@ function resolveAgentExecCgroupPolicy(): ExecCgroupPolicy | null {
     const ioPolicy = fs.readFileSync(path.join(directory, "io.max"), "utf8").trim();
     const cpuWeight = fs.readFileSync(path.join(directory, "cpu.weight"), "utf8").trim();
     if (
-      controllers.every((controller) => enabled.has(controller)) &&
+      EXEC_CGROUP_CONTROLLERS.every((controller) => enabled.has(controller)) &&
       ioPolicy &&
       cpuWeight === "10"
     ) {
@@ -393,7 +413,7 @@ function resolveAgentExecCgroupPolicy(): ExecCgroupPolicy | null {
       );
       service.policy = {
         directory,
-        sessions: controllers.every((controller) => delegated.has(controller)),
+        sessions: EXEC_CGROUP_CONTROLLERS.every((controller) => delegated.has(controller)),
       };
     }
   } catch {

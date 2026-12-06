@@ -31,4 +31,6 @@ export type MemoryFlushRunParams = {
   storePath?: string;
   replyOperation?: ReplyOperation;
   abortSignal?: AbortSignal;
+  /** Claims the turn's maintenance before the flush starts model work. */
+  beforeFlush?: () => Promise<void>;
 };

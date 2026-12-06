@@ -1,24 +1,36 @@
 import { describe, expect, it } from "vitest";
 import { compareCloudProfiles } from "./cloud-profile-icon-data.ts";
-import { hasProviderBrandIcon, providerDisplayLabel } from "./provider-icon-data.ts";
+import {
+  hasProviderBrandIcon,
+  providerDisplayLabel,
+  resolveProviderIconName,
+} from "./provider-icon-data.ts";
 
 describe("model provider labels", () => {
   it.each([
-    ["constructor", "Constructor"],
-    ["__proto__", "Proto"],
+    ["constructor", "constructor"],
+    ["__proto__", "__proto__"],
     ["openai", "OpenAI"],
     ["xai", "xAI"],
+    ["llama-app", "Llama"],
     ["acp-opencode", "OpenCode (ACP)"],
     ["acp-qwen", "Qwen Code (ACP)"],
     ["acp-pi", "Pi (ACP)"],
     ["acp-copilot", "GitHub Copilot CLI"],
     ["tencent-tokenhub", "Tencent TokenHub"],
     ["vllm", "vLLM"],
+    ["llmman", "llmman server"],
   ])("renders provider %s as display text", (provider, label) => {
     expect(providerDisplayLabel(provider)).toBe(label);
   });
 
-  it("gives ACP harness groups their agent's brand mark", () => {
+  it("keeps Llama.app distinct from llama.cpp artwork", () => {
+    expect(resolveProviderIconName("llama-app")).toBe("llama");
+    expect(resolveProviderIconName("llama-cpp")).toBe("llamacpp");
+  });
+
+  it("gives ACP harness groups their agent's brand mark, and llmman its own", () => {
+    expect(hasProviderBrandIcon("llmman")).toBe(true);
     expect(hasProviderBrandIcon("acp-opencode")).toBe(true);
     expect(hasProviderBrandIcon("acp-copilot")).toBe(true);
     expect(hasProviderBrandIcon("acp-example")).toBe(false);
@@ -60,7 +72,7 @@ it("uses configured names without reinterpreting provider identity", () => {
   expect(providerDisplayLabel("rtx-pro-workstation", { providerName: "Workstation" })).toBe(
     "Workstation",
   );
-  expect(providerDisplayLabel("rtx-pro-workstation")).toBe("Rtx Pro Workstation");
+  expect(providerDisplayLabel("rtx-pro-workstation")).toBe("rtx-pro-workstation");
   expect(providerDisplayLabel("openai", { providerName: "My inference server" })).toBe(
     "My inference server",
   );

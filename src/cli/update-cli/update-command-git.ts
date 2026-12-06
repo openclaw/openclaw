@@ -41,9 +41,18 @@ import type {
 import { createSystemPackageOwnershipInspection } from "../../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
-import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
+import {
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  type OpenClawSchemaVersions,
+} from "../../state/openclaw-schema-versions.js";
 import { splitShellArgs } from "../../utils/shell-argv.js";
-import { ensureGitCheckout, resolveGitInstallDir, resolveGlobalManager } from "./shared.js";
+import {
+  ensureGitCheckout,
+  resolveGitInstallDir,
+  resolveGlobalManager,
+  UpdatePreMutationError,
+} from "./shared.js";
 import { readPackageUpdateIdentity } from "./update-command-package-identity.js";
 import { readOriginalUpdateRecovery } from "./update-command-recovery.js";
 
@@ -105,11 +114,24 @@ export async function retireStandaloneGitWrapper(params: {
       return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
     }
     const lines = contents.trimEnd().split(/\r?\n/u);
-    const matchesWindows =
+    // The installer's two-line wrapper, or the one an earlier update wrote (see below). install.ps1
+    // wrote `dist\\entry.js` (a literal double backslash) before this fix; Windows resolves that and
+    // differently-cased spellings to the same file.
+    const windowsEntry =
       platform === "win32" &&
-      lines.length === 2 &&
-      lines[0] === "@echo off" &&
-      expectedEntries.some((entry) => lines[1] === `node "${entry}" %*`);
+      ((lines.length === 2 && lines[0] === "@echo off") ||
+        (lines.length === 5 &&
+          lines[0] === "@goto run" &&
+          /^@rem x*$/u.test(lines[1] ?? "") &&
+          lines[2] === WINDOWS_WRAPPER_EXIT &&
+          lines[3] === ":run"))
+        ? /^@?node "(?<entry>[^"]+)" %\*$/u.exec(lines.at(-1) ?? "")?.groups?.entry
+        : undefined;
+    const sameWindowsPath = (left: string, right: string) =>
+      path.win32.normalize(left).toLowerCase() === path.win32.normalize(right).toLowerCase();
+    const matchesWindows =
+      windowsEntry !== undefined &&
+      expectedEntries.some((entry) => sameWindowsPath(windowsEntry, entry));
     const execArgs =
       platform === "win32" || lines.length !== 3 ? null : splitShellArgs(lines[2] ?? "");
     const matchesPosix =
@@ -149,9 +171,23 @@ export async function retireStandaloneGitWrapper(params: {
         // recognize with the launcher entry. The launcher selects a pending release and counts a
         // foreground Gateway start.
         const entry = pathApi.join(pathApi.dirname(params.replacementRoot), GIT_RELEASE_LAUNCHER);
+        if (
+          windowsEntry !== undefined
+            ? lines.length === 5 && sameWindowsPath(windowsEntry, entry)
+            : execArgs?.[2] === entry
+        ) {
+          // Already this release's launcher; rewriting would only grow the padding below.
+          continue;
+        }
+        // cmd.exe rereads a running batch file at its saved byte offset, and `openclaw update` usually
+        // runs through this wrapper: once it returns, cmd resumes in the new file at the old file's
+        // length. The padded comment ends exactly there, so cmd runs the exit line (keeping the
+        // update's exit code) instead of the middle of the new command.
+        const head = "@goto run\r\n@rem ";
+        const pad = "x".repeat(Math.max(0, Buffer.byteLength(contents) - head.length - 2));
         const next =
           platform === "win32"
-            ? `@echo off\r\nnode "${entry}" %*\r\n`
+            ? `${head}${pad}\r\n${WINDOWS_WRAPPER_EXIT}\r\n:run\r\n@node "${entry}" %*\r\n`
             : `${lines[0]}\n${lines[1]}\nexec ${shellQuote(execArgs![1]!)} ${shellQuote(entry)} "$@"\n`;
         const temporary = `${wrapperPath}.${process.pid}.tmp`;
         await fs.writeFile(temporary, next, { mode: 0o755 });
@@ -167,6 +203,8 @@ export async function retireStandaloneGitWrapper(params: {
   }
   return {};
 }
+
+const WINDOWS_WRAPPER_EXIT = "@exit /b %errorlevel%";
 
 /** Bash `printf %q` style quoting, as the installer writes the wrapper. */
 const shellQuote = (value: string) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&");
@@ -448,7 +486,21 @@ export async function updateGitInstall(params: {
         await createSystemPackageOwnershipInspection(effectiveTimeout).assertUnowned(gitRoot);
         assertCurrent?.();
       },
-      inspectGitTarget: (target) => params.inspectGitTarget(target, installTarget ?? undefined),
+      inspectGitTarget: async (target) => {
+        if (
+          params.devTarget?.mode === "detached" &&
+          params.devTarget.cursor &&
+          target.schemaVersions &&
+          (target.schemaVersions.state > OPENCLAW_STATE_SCHEMA_VERSION ||
+            target.schemaVersions.agent > OPENCLAW_AGENT_SCHEMA_VERSION)
+        ) {
+          throw new UpdatePreMutationError(
+            "requires-release-trial",
+            "This fallback raises a database schema. Select it directly for a release trial.",
+          );
+        }
+        await params.inspectGitTarget(target, installTarget ?? undefined);
+      },
       validateCandidate: params.validateCandidate,
     },
   });
@@ -569,7 +621,7 @@ async function isLinkTo(link: string, dir: string): Promise<boolean> {
  * definition may still name its `dist/index.js`. Its disk space stays used until a switch back to
  * npm replaces it (destination ownership recognizes this exact entry).
  *
- * An updater before #200578 switched to Git by linking the global package to the checkout, which
+ * The legacy updater switched to Git by linking the global package to the checkout, which
  * it then rebuilt in place. Releases never rebuild the checkout, so that link is replaced by a
  * directory holding only the entries (writing through it would edit the checkout). Its
  * `dist/index.js` also starts the launcher, for a service definition that names the package path

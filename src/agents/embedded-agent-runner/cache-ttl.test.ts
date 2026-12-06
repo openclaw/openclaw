@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import * as transcriptSnapshot from "../../config/sessions/transcript-snapshot.js";
+import {
+  SessionManagerCore,
+  sessionManagerReleaseTranscript,
+} from "../sessions/session-manager-core.js";
 
 const providerEligibility = vi.hoisted(() => vi.fn());
 
@@ -45,7 +50,6 @@ describe("isCacheTtlEligibleProvider", () => {
 
   it.each([
     ["openai", "gpt-4o", undefined, undefined],
-    ["openrouter", "openai/gpt-4o", undefined, undefined],
     ["openrouter", "model-1", "openai-responses", { supportsPromptCacheKey: true }],
     ["myproxy", "model-1", "custom-api", { supportsPromptCacheKey: true }],
   ] as const)("rejects unsupported %s/%s via %s", (provider, model, api, route) => {
@@ -76,11 +80,97 @@ describe("readLastCacheTtlTimestamp", () => {
     customType: "openclaw.cache-ttl",
     data,
   });
+  const reply = { type: "message", message: { role: "user", content: "continue", timestamp: 1 } };
+  const prewarm = {
+    anchorEntryId: "entry-0",
+    provider: "anthropic",
+    model: "claude-sonnet-4-5",
+    lastPingAt: 5_000,
+    pings: 1,
+  };
+  const sessionFrom = (
+    ...entries: ((ReturnType<typeof marker> | typeof reply) & { parentId?: string })[]
+  ) =>
+    new SessionManagerCore(".", undefined, [
+      new SessionManagerCore(".").getHeader(),
+      ...entries.map((entry, index) =>
+        Object.assign({}, entry, {
+          id: `entry-${index}`,
+          parentId: entry.parentId ?? (index ? `entry-${index - 1}` : null),
+          timestamp: new Date(0).toISOString(),
+        }),
+      ),
+    ]);
   const read = (...entries: ReturnType<typeof marker>[]) =>
-    readLastCacheTtlTimestamp({ getEntries: () => entries }, target);
+    readLastCacheTtlTimestamp(sessionFrom(...entries), target);
+
+  it("reads a hydrated tail marker without copying or visiting the older entries", () => {
+    class CountedTranscript extends SessionManagerCore {
+      trackReads() {
+        const indexes: string[] = [];
+        this.fileEntries = new Proxy(this.fileEntries, {
+          get(entries, key, receiver) {
+            if (typeof key === "string" && /^\d+$/.test(key)) {
+              indexes.push(key);
+            }
+            return Reflect.get(entries, key, receiver);
+          },
+        });
+        return indexes;
+      }
+    }
+    const header = new SessionManagerCore(".").getHeader();
+    const entries = Array.from({ length: 128 }, (_, index) => ({
+      id: `tool-${index}`,
+      parentId: index === 0 ? null : `tool-${index - 1}`,
+      timestamp: new Date(0).toISOString(),
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolCallId: `call-${index}`,
+        toolName: "read",
+        content: [{ type: "text", text: "synthetic tool result" }],
+        details: { files: [["synthetic.ts"]] },
+        isError: false,
+        timestamp: index,
+      },
+    }));
+    const session = new CountedTranscript(
+      ".",
+      undefined,
+      transcriptSnapshot.freezeTranscriptEvents([
+        header,
+        ...entries,
+        {
+          ...marker({ ...target, timestamp: 1_000 }),
+          id: "marker",
+          parentId: "tool-127",
+          timestamp: new Date(0).toISOString(),
+        },
+      ]),
+    );
+    const indexes = session.trackReads();
+    const clone = vi.spyOn(transcriptSnapshot, "cloneTranscriptView");
+    try {
+      expect(
+        readLastCacheTtlTimestamp(session, target, {
+          anchorEntryId: "tool-0",
+          provider: "anthropic",
+          model: "claude-sonnet-4-5",
+          lastPingAt: 5_000,
+          pings: 1,
+        }),
+      ).toBe(5_000);
+      expect(clone.mock.calls).toHaveLength(0);
+      expect(indexes).toEqual([String(entries.length + 1)]);
+    } finally {
+      clone.mockRestore();
+    }
+  });
   it("returns the latest matching timestamp while ignoring projection metadata", () => {
     expect(
       read(
+        marker({ ...target, timestamp: 1_700_000_002_000 }),
         marker({
           timestamp: 1_700_000_000_000,
           provider: "anthropic",
@@ -94,6 +184,7 @@ describe("readLastCacheTtlTimestamp", () => {
           modelId: "gemini-3.1-pro-preview",
         }),
         marker({
+          ...target,
           prunedToolResults: [],
           frozenToolResults: [{ key: "tool:new:43", sourceHash: "hash" }],
         }),
@@ -103,5 +194,35 @@ describe("readLastCacheTtlTimestamp", () => {
 
   it("ignores unscoped cache-ttl entries when a context filter is requested", () => {
     expect(read(marker({ timestamp: 1_700_000_000_000 }))).toBeNull();
+  });
+
+  it.each([
+    ["newer ping on the same route", {}, 5_000],
+    ["older ping on the same route", { lastPingAt: 500 }, 1_000],
+    ["ping on another route", { model: "other" }, 1_000],
+    ["ping anchored outside this transcript", { anchorEntryId: "missing" }, 1_000],
+  ])("uses the right clock for a %s", (_name, overrides, expected) => {
+    const session = sessionFrom(reply, marker({ ...target, timestamp: 1_000 }), reply);
+    expect(readLastCacheTtlTimestamp(session, target, { ...prewarm, ...overrides })).toBe(expected);
+  });
+
+  it("has no clock without a marker or after the transcript view is released", () => {
+    expect(readLastCacheTtlTimestamp(sessionFrom(reply), target, prewarm)).toBeNull();
+    const session = sessionFrom(reply, marker({ ...target, timestamp: 1_000 }));
+    session[sessionManagerReleaseTranscript]();
+    expect(readLastCacheTtlTimestamp(session, target, prewarm)).toBeNull();
+  });
+
+  it("finds markers and prewarm anchors on retained sibling branches", () => {
+    const session = sessionFrom(
+      reply,
+      reply,
+      { ...marker({ ...target, timestamp: 1_000 }), parentId: "entry-0" },
+      { ...reply, parentId: "entry-0" },
+    );
+    expect(session.getBranch().map((entry) => entry.id)).toEqual(["entry-0", "entry-3"]);
+    expect(
+      readLastCacheTtlTimestamp(session, target, { ...prewarm, anchorEntryId: "entry-1" }),
+    ).toBe(5_000);
   });
 });

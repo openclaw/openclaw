@@ -1,10 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
-import { BatchInput } from "./ingestion-contract.js";
+import type { AttachOutput } from "./attachment-contract.js";
+import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
+import { isOccurrencePeriod } from "./claim-occurrence.js";
+import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
 import { SavePage, ClaimInput, RelationshipInput, type Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
 import {
@@ -19,10 +27,23 @@ import {
   REMEMBER_EXCERPT_MAX_BYTES,
   type RememberOutput,
 } from "./remember-contract.js";
-import { planRemember, claimPayload } from "./remember.js";
+import {
+  planRemember,
+  claimPayload,
+  legacyRememberRepeatKey,
+  rememberOutput,
+  type PlannedItem,
+} from "./remember.js";
 import { withdrawnIds, eligible } from "./retrieval.js";
 import { StorageLifecycle } from "./storage-lifecycle.js";
-import { canonical, scopeKey, type Prepared } from "./storage-types.js";
+import type { StorageTables } from "./storage-tables.js";
+import {
+  canonical,
+  scopeKey,
+  type DuplicateRememberPlan,
+  type Plan,
+  type Prepared,
+} from "./storage-types.js";
 import { digest } from "./vault.js";
 
 /** Why relink chose a subject, recorded as the annotation reason. */
@@ -31,17 +52,120 @@ const RELINK_BASIS = {
   hint: "page named by the saver's subject hint",
   mention: "only entity named in the claim text",
 } as const;
+/** Older batch receipts identify only the inserted records. Reconstruct exactly that digest. */
+function legacyRememberBatchIntent(
+  input: RememberInput,
+  requestId: string,
+  vaultId: string,
+  receipt: Receipt,
+  records: NonNullable<Plan["records"]>,
+): string {
+  const items = (receipt.items ?? []).flatMap(({ key, id }) => {
+    const item = /^i\d+$/.test(key) ? input.items[Number(key.slice(1))] : undefined,
+      record = records.find((r) => r.id === id),
+      evidence = record?.metadata.evidence?.[0];
+    return item && record && evidence
+      ? [
+          {
+            key,
+            kind: "claim" as const,
+            input: claimPayload(
+              item,
+              {
+                subject: "none",
+                subjectId: record.metadata.entities?.[0],
+              },
+              {
+                ...evidence,
+                sha256: digest(input.excerpt),
+                end_line: input.excerpt.split(/\r?\n/).length,
+              },
+              input.attribution,
+            ),
+          },
+        ]
+      : [];
+  });
+  return digest(
+    canonical({
+      operation: "batch",
+      input: {
+        requestId,
+        expectedVaultId: vaultId,
+        expectedOntologyFingerprint: receipt.ontologyFingerprint,
+        items,
+      },
+    }),
+  );
+}
+
+/** Restore the original remember decisions from the claims this receipt inserted. */
+function recordedRememberPlan(
+  input: RememberInput,
+  receipt: Receipt,
+  records: NonNullable<Plan["records"]>,
+): PlannedItem[] | undefined {
+  const decisions: PlannedItem[] = [];
+  const inserted = new Map<string, number>();
+  for (const [n, item] of input.items.entries()) {
+    const key = legacyRememberRepeatKey(item);
+    const entry = receipt.items?.find((row) => row.key === `i${n}`);
+    if (!entry) {
+      const first = inserted.get(key);
+      if (first === undefined) {
+        return undefined;
+      }
+      decisions.push({ ...decisions[first]!, sameAs: first });
+      continue;
+    }
+    const record = records.find((row) => row.id === entry.id);
+    if (!record) {
+      return undefined;
+    }
+    const subjectId = record.metadata.entities?.[0];
+    const named = Boolean(item.subject?.trim());
+    // An unlinked named subject could have been missing or ambiguous.
+    if (named && !subjectId) {
+      return undefined;
+    }
+    decisions.push(
+      subjectId ? { subject: named ? "attached" : "inferred", subjectId } : { subject: "none" },
+    );
+    inserted.set(key, n);
+    // A caller that disables inference necessarily repeats the unlinked insert.
+    if (!subjectId && item.infer_subject !== false) {
+      inserted.set(legacyRememberRepeatKey({ ...item, infer_subject: false }), n);
+    }
+  }
+  return decisions;
+}
+
+type BatchPublication = { intent: string; conversationWindow?: Plan["conversationWindow"] };
+
 /** Multi-record ingestion: batches, remembered claims and subject relinking. */
 export class StorageIngestion extends StorageLifecycle {
   async batch(
     input: BatchInput,
     access: VaultAccess,
     actor: string,
-    rememberIntent?: string,
+    publication?: BatchPublication,
   ): Promise<Receipt> {
-    if (!Check(BatchInput, input) || Buffer.byteLength(canonical(input)) > 1024 * 1024) {
+    return (await this.publishBatch(input, access, actor, publication)).receipt;
+  }
+
+  private async publishBatch(
+    input: BatchInput,
+    access: VaultAccess,
+    actor: string,
+    publication?: BatchPublication,
+    remember?: { plan: PlannedItem[]; excerpt?: { path: string; text: string } },
+  ): Promise<{ receipt: Receipt; preparedRecordId?: string }> {
+    if (!Check(BatchInput, input)) {
+      throw new Error(`Invalid batch input: ${batchInputErrors(input).slice(0, 5).join("; ")}`);
+    }
+    if (Buffer.byteLength(canonical(input)) > 1024 * 1024) {
       throw new Error(
-        "Invalid batch input or batch exceeds 1 MiB. Use at most 25 records; retain originals with knowledge_attach.",
+        "Batch exceeds 1 MiB. Use at most 25 records; retain originals with knowledge_attach.",
       );
     }
     access.assertCurrent();
@@ -49,17 +173,17 @@ export class StorageIngestion extends StorageLifecycle {
       throw new Error("Writes disabled or connected vault changed; no batch accepted.");
     }
     const scope = scopeKey(access.scope),
-      intent = rememberIntent ?? digest(canonical({ operation: "batch", input }));
+      intent = publication?.intent ?? digest(canonical({ operation: "batch", input }));
     await this.initialize(access);
     const prior = this.store.withDatabase((db) => this.row(db, scope, input.requestId));
     if (prior) {
       this.checkReplay(prior, intent);
-      return this.resume(access, input.requestId);
+      return { receipt: this.resume(access, input.requestId) };
     }
     if (input.source) {
       const existing = await this.sourceCheck(input.source, access);
       if (existing.state === "unchanged") {
-        return existing.receipt!;
+        return { receipt: existing.receipt! };
       }
       if (existing.receipt?.requestId !== input.expectedPreviousRequestId) {
         throw new Error(
@@ -171,6 +295,9 @@ export class StorageIngestion extends StorageLifecycle {
         string,
         string
       >;
+      if (remember?.excerpt) {
+        artifacts[remember.excerpt.path] = remember.excerpt.text;
+      }
       const preview = await vault.scan({ records, artifacts });
       const active = this.store.withDatabase((db) =>
         eligible(preview, withdrawnIds(db, this.retrievalBinding(access)), false),
@@ -217,22 +344,28 @@ export class StorageIngestion extends StorageLifecycle {
             hash: r.hash,
           })),
           source: input.source,
+          conversationWindow: publication?.conversationWindow,
+          rememberPlan: remember?.plan,
           expectedPreviousRequestId: input.expectedPreviousRequestId,
         },
       };
     });
-    return this.accept(input.requestId, intent, prepared, access, actor);
+    return {
+      receipt: this.accept(input.requestId, intent, prepared, access, actor),
+      preparedRecordId: prepared.record.id,
+    };
   }
   /**
    * Save 1–20 conversation-derived claims in one call. Named subjects resolve
    * by exact ID/title/alias, omitted ones are inferred from one named entity
-   * page; exact repeats return the saved claim; pages are never created. The excerpt is retained once through the attachment service and
-   * every inserted claim cites it; inserts publish as one journaled batch.
+   * page. Exact repeats return the saved claim. Inserted claims and their shared
+   * excerpt publish in the same batch; all-duplicate saves retain no excerpt.
    */
   async remember(
     input: RememberInput,
     access: VaultAccess,
     actor: string,
+    legacyFlushRequestId?: string,
   ): Promise<RememberOutput> {
     if (
       !Check(RememberInput, input) ||
@@ -250,18 +383,84 @@ export class StorageIngestion extends StorageLifecycle {
       throw new Error("Knowledge writes are disabled.");
     }
     if (input.expectedVaultId && input.expectedVaultId !== this.config.vaultId) {
-      throw new Error("Connected vault changed; nothing was remembered.");
+      throw new Error(
+        "Connected vault changed; nothing was remembered. Check expectedVaultId before making a new save.",
+      );
     }
     await this.initialize(access);
-    const requestId = input.requestId,
-      scope = scopeKey(access.scope),
-      intent = digest(canonical({ operation: "remember", input }));
-    const prior = this.store.withDatabase((db) => this.row(db, scope, requestId));
+    const requestId = input.requestId;
+    const scope = scopeKey(access.scope);
+    const intent = digest(canonical({ operation: "remember", input }));
+    const prior = this.store.withDatabase(
+      (db) =>
+        this.row(db, scope, requestId) ??
+        (legacyFlushRequestId ? this.row(db, scope, legacyFlushRequestId) : undefined),
+    );
     if (prior) {
-      this.checkReplay(prior, intent);
-      if (prior.state === "accepted") {
-        // An accepted remember blocks its own catalog read; resolve subjects after publication.
-        this.resume(access, requestId);
+      const legacyFlush = prior.request !== requestId;
+      const fullIntent = legacyFlush
+        ? digest(
+            canonical({ operation: "remember", input: { ...input, requestId: prior.request } }),
+          )
+        : intent;
+      const prefixed = prior.intent.startsWith("remember:");
+      const expected = prefixed ? "remember:" + fullIntent : fullIntent;
+      const receipt: Receipt = JSON.parse(prior.receipt);
+      const publication: Plan | DuplicateRememberPlan = JSON.parse(prior.plan);
+      const records = publication.records ?? ("record" in publication ? [publication.record] : []);
+      const fullMatch = prior.intent === expected;
+      const partialDate = input.items.some((item) => isOccurrencePeriod(item.occurred_at));
+      const batchMatch =
+        !fullMatch &&
+        !partialDate &&
+        !prefixed &&
+        !publication.rememberPlan &&
+        Boolean(receipt.items?.length) &&
+        prior.intent ===
+          legacyRememberBatchIntent(input, prior.request, this.config.vaultId, receipt, records);
+      if (!fullMatch && !batchMatch) {
+        // The old shared flush key may belong to a page or to different assertions.
+        // A caller-supplied or current request ID must retain its exact payload fence.
+        if (!legacyFlush) {
+          this.checkReplay(prior, expected);
+        }
+      } else {
+        // The batch digest cannot attest the caller's original subject. Only the explicit
+        // resume operation may publish such a pending plan.
+        if (batchMatch && prior.state === "accepted") {
+          throw new Error(
+            `Request ${prior.request} has an accepted batch. Its journal cannot verify the complete remember input. Inspect it with knowledge_mutation. To publish the original accepted batch, use knowledge_resume with this ID.`,
+          );
+        }
+        if (
+          batchMatch &&
+          prior.state === "published" &&
+          (legacyFlush || receipt.items?.length !== input.items.length)
+        ) {
+          throw new Error(
+            `Older receipt ${prior.request} records only its published batch. It cannot verify the complete remember input. To recover that publication, use knowledge_resume with this ID. For a deliberate new save, supply a fresh requestId.`,
+          );
+        }
+        const restored = this.resume(access, prior.request);
+        if (restored.state !== "published" || publication.rememberPlan) {
+          return rememberOutput(
+            publication.rememberPlan ?? [],
+            restored,
+            "duplicateOnly" in publication,
+          );
+        }
+        // An older month- or year-only receipt did not certify which passage matched.
+        if (fullMatch && !partialDate) {
+          const decisions = recordedRememberPlan(input, receipt, records);
+          if (decisions) {
+            return rememberOutput(decisions, restored);
+          }
+        }
+        return {
+          items: [],
+          receipt: restored,
+          message: `Recovered published receipt ${restored.requestId}. It lists the inserted records. Original per-claim decisions were not recorded. Inspect it with knowledge_mutation. Use a fresh requestId for a new save.`,
+        };
       }
     }
     const { plan, fingerprint } = await this.run(access, async (vault) => {
@@ -275,47 +474,67 @@ export class StorageIngestion extends StorageLifecycle {
       };
     });
     const inserts = plan.flatMap((p, n) => (p.duplicateOf || p.sameAs !== undefined ? [] : [n]));
-    let receipt: Receipt | null = null;
-    if (prior) {
-      // A replay finds its own published claims as duplicates; keys map them back.
-      if (inserts.length) {
-        throw new Error(
-          "Request ID already belongs to a different payload. Use the original payload for retries.",
-        );
-      }
-      receipt = this.resume(access, requestId);
-      for (const item of receipt.items ?? []) {
-        const n = Number(item.key.slice(1));
-        if (!/^i\d+$/.test(item.key) || plan[n]?.duplicateOf !== item.id) {
-          throw new Error(
-            "Request ID already belongs to a different payload. Use the original payload for retries.",
-          );
-        }
-        delete plan[n]!.duplicateOf;
-      }
-    } else if (inserts.length) {
-      if (!fingerprint) {
-        throw new Error("The ontology is unavailable; nothing was remembered.");
-      }
-      const upload = await this.attach(
-        {
-          requestId,
-          expectedVaultId: this.config.vaultId,
-          filename: "excerpt.txt",
-          mediaType: "text/plain",
+    const uploadId = this.store.withDatabase((db) => {
+      const find = (id: string) =>
+        executeSqliteQueryTakeFirstSync(
+          db,
+          getNodeSqliteKysely<StorageTables>(db)
+            .selectFrom("attachment_uploads")
+            .select("request")
+            .where("scope", "=", scope)
+            .where("request", "=", id),
+        )?.request;
+      return (
+        find(requestId) ?? (!prior && legacyFlushRequestId ? find(legacyFlushRequestId) : undefined)
+      );
+    });
+    // Released writers retained the excerpt before accepting the claims. The attachment
+    // owner verifies its metadata and chunks. The old title-only key can also identify
+    // a different flush payload, which has a distinct current request ID.
+    const filename = "excerpt.txt";
+    const mediaType = "text/plain";
+    let recovered: AttachOutput | undefined;
+    if (uploadId) {
+      try {
+        const upload = {
+          requestId: uploadId,
+          filename,
+          mediaType,
           attribution: input.attribution,
           offset: 0,
           data: Buffer.from(input.excerpt).toString("base64"),
           final: true,
-        },
-        access,
-      );
+        };
+        if (inserts.length) {
+          recovered = await this.attach(upload, access);
+        } else {
+          this.store.withDatabase((db) => verifyRetainedChunk(db, scope, upload));
+        }
+      } catch (error) {
+        if (uploadId === requestId || !(error instanceof AttachmentReplayMismatch)) {
+          throw error;
+        }
+      }
+    }
+    if (inserts.length) {
+      if (!fingerprint) {
+        throw new Error("The ontology is unavailable; nothing was remembered.");
+      }
+      const bytes = Buffer.from(input.excerpt);
+      const excerpt = bytes.toString("utf8");
       const evidence = {
-        ...upload.evidence!,
+        ...(recovered?.evidence ?? {
+          path: `artifacts/${requestId}/${filename}`,
+          sha256: digest(excerpt),
+          filename,
+          mediaType,
+          attribution: input.attribution,
+          size: bytes.length,
+        }),
         start_line: 1,
-        end_line: input.excerpt.split(/\r?\n/).length,
+        end_line: excerpt.split(/\r?\n/).length,
       };
-      receipt = await this.batch(
+      const { receipt, preparedRecordId } = await this.publishBatch(
         {
           requestId,
           expectedVaultId: this.config.vaultId,
@@ -328,31 +547,64 @@ export class StorageIngestion extends StorageLifecycle {
         },
         access,
         actor,
-        intent,
+        { intent },
+        { plan, excerpt: recovered ? undefined : { path: evidence.path, text: excerpt } },
       );
+      // Remember creates claims. Only this preparation can have allocated the
+      // first claim ID in the accepted receipt.
+      if (receipt.id === preparedRecordId) {
+        return rememberOutput(plan, receipt);
+      }
+    } else {
+      const observed: DuplicateRememberPlan = {
+        duplicateOnly: true,
+        scope,
+        changes: [{ path: "vault.json" }],
+        records: [],
+        rememberPlan: plan,
+      };
+      const noChange: Receipt = {
+        requestId,
+        state: "published",
+        id: "",
+        path: "",
+        revision: 0,
+        hash: "",
+        at: new Date().toISOString(),
+        indexed: false,
+        message: "All claims were already saved; no files changed.",
+        items: [],
+      };
+      const inserted = this.store.withDatabase(
+        (db) =>
+          executeSqliteQuerySync(
+            db,
+            getNodeSqliteKysely<StorageTables>(db)
+              .insertInto("mutations")
+              .values({
+                scope,
+                request: requestId,
+                intent,
+                state: "published",
+                plan: JSON.stringify(observed),
+                receipt: JSON.stringify(noChange),
+              })
+              .onConflict((oc) => oc.columns(["scope", "request"]).doNothing()),
+          ).numAffectedRows === 1n,
+      );
+      if (inserted) {
+        return rememberOutput(plan, noChange, true);
+      }
     }
-    const inserted = new Map((receipt?.items ?? []).map((i) => [Number(i.key.slice(1)), i.id]));
-    const items = plan.map((p, n) => {
-      const first = p.sameAs ?? n,
-        saved = inserted.get(first);
-      const { duplicateOf, sameAs: _sameAs, ...subject } = p;
-      return Object.assign(
-        {
-          status: saved && first === n ? ("inserted" as const) : ("duplicate" as const),
-          id: saved ?? duplicateOf ?? plan[first]!.duplicateOf!,
-        },
-        subject,
-      );
-    });
-    const unlinked = items.filter(
-        (i) => i.subject === "ambiguous" || i.subject === "missing",
-      ).length,
-      inferred = items.filter((i) => i.subject === "inferred").length;
-    return {
-      items,
-      receipt,
-      message: `${items.filter((i) => i.status === "inserted").length} saved, ${items.filter((i) => i.status === "duplicate").length} already saved${inferred ? `, ${inferred} linked by inference from the text` : ""}${unlinked ? `, ${unlinked} unlinked because the subject did not match exactly one page` : ""}. A published receipt is a completed save.`,
-    };
+    // A racing publisher can win the request ID. Return its accepted decisions.
+    const row = this.store.withDatabase((db) => this.row(db, scope, requestId))!;
+    this.checkReplay(row, intent);
+    const accepted: Plan | DuplicateRememberPlan = JSON.parse(row.plan);
+    return rememberOutput(
+      accepted.rememberPlan ?? plan,
+      row.state === "accepted" ? this.resume(access, requestId) : JSON.parse(row.receipt),
+      "duplicateOnly" in accepted,
+    );
   }
   /** Partitions present in this store: private and each conversation directory. */
   partitions(): import("./access.js").Partition[] {

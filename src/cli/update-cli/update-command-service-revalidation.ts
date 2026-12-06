@@ -36,6 +36,7 @@ import { UpdatePreMutationError } from "./shared.js";
 import type {
   ManagedGatewayUpdateVerdict,
   ManagedGatewayServiceObservation,
+  ManagedServiceStopParams,
   PreManagedServiceStop,
 } from "./update-command-service-context-types.js";
 import {
@@ -236,6 +237,16 @@ export async function assertManagedGatewayArtifactPublication(params: {
     }
     const startupEntry = binding.windowsStartupEntry;
     if (startupEntry !== undefined) {
+      // A leftover Startup entry can observe the selected Task's own process; the
+      // Task stop ends that listener. PID reuse since inspection is an accepted edge case.
+      if (
+        before.servicePid !== undefined &&
+        state.runtime?.pid === before.servicePid &&
+        resolveGatewayProfileSuffix(state.env.OPENCLAW_PROFILE) ===
+          resolveGatewayProfileSuffix(before.serviceEnv.OPENCLAW_PROFILE)
+      ) {
+        return true;
+      }
       // Only the selected Task's proven absence can select its Startup fallback.
       selectedState ??= await readBinding({
         env: before.serviceEnv,
@@ -306,6 +317,7 @@ export async function assertManagedGatewayArtifactPublication(params: {
 export async function revalidateManagedGatewayServiceAfterUpdate(params: {
   state: GatewayServiceState;
   root: string;
+  updateInstallKind?: ManagedServiceStopParams["updateInstallKind"];
   preManagedServiceStop?: ManagedGatewayServiceObservation;
   allowInstallRootChange?: boolean;
   /** Restoration still rejects observed identity drift when a native probe fails. */

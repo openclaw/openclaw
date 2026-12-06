@@ -44,6 +44,7 @@ apps/shared/OpenClawKit/.build/
 apps/shared/*/.build/
 packages/*/dist/
 apps/shared/OpenClawKit/Package.resolved
+apps/shared/OpenClawKit/Benchmarks/TranscriptProjection/Package.resolved
 # Xcode rewrites local-package Package.resolved with the iOS app supergraph on
 # every resolve; swabble's only runtime dep is exact-pinned in Package.swift.
 apps/swabble/Package.resolved
@@ -72,7 +73,7 @@ apps/ios/*.xcfilelist
 # Vendor build artifacts
 .bundle.hash
 
-# Retired A2UI build outputs (#182109). Existing Git installs keep these generated
+# Retired A2UI build outputs. Existing Git installs keep these generated
 # files; unignored, they make `openclaw update` refuse the checkout as dirty.
 vendor/a2ui/renderers/lit/dist/
 src/canvas-host/a2ui/*.bundle.js

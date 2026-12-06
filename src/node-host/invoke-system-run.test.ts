@@ -345,6 +345,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       undefined,
       undefined,
       expect.any(Function),
+      false,
     );
   }
 
@@ -937,7 +938,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     { boundary: "callback", revoke: true },
     { boundary: "callback", revoke: false },
   ] as const)(
-    "checks live node policy at $boundary before real execution (revoke=$revoke)",
+    "finishes an admitted launch when node policy changes at $boundary (revoke=$revoke)",
     async ({ boundary, revoke }) => {
       const { runCommand } = await import("./invoke-run-command.js");
       const cwd = fixtureDir("openclaw-node-policy-before-spawn-");
@@ -980,16 +981,12 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         },
       });
 
-      expect(stdout).toBe(revoke ? "" : "approved.txt\n");
-      expect(invokeResult(invoke.sendInvokeResult).ok).toBe(!revoke);
+      // The commit checked node policy once; a later revoke applies to the next command.
+      expect(stdout).toBe("approved.txt\n");
+      expect(invokeResult(invoke.sendInvokeResult).ok).toBe(true);
       expect(
         invoke.sendNodeEvent.mock.calls.filter(([event]) => event === "exec.finished"),
-      ).toHaveLength(revoke ? 0 : 1);
-      if (revoke) {
-        expect(invokeResult(invoke.sendInvokeResult).error?.code).toBe("SYSTEM_RUN_DENIED");
-        expectError(invoke.sendInvokeResult, "exec approval changed before execution");
-        expectExecDeniedEvent(invoke.sendNodeEvent);
-      }
+      ).toHaveLength(1);
     },
   );
 
@@ -1200,6 +1197,18 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         command: ["/usr/bin/env", "SHELLOPTS=xtrace", "PS4=$(id)", "bash", "-lc", "echo ok"],
         message: "SYSTEM_RUN_DENIED: command env assignment rejected",
         details: ["SHELLOPTS", "PS4"],
+      },
+      {
+        label: "blocked argv assignment behind a bare dash separator",
+        command: ["/usr/bin/env", "-", "LD_PRELOAD=/tmp/evil.so", "bash", "-c", "echo ok"],
+        message: "SYSTEM_RUN_DENIED: command env assignment rejected",
+        details: ["LD_PRELOAD"],
+      },
+      {
+        label: "blocked argv assignment behind a dashdash separator",
+        command: ["/usr/bin/env", "--", "LD_PRELOAD=/tmp/evil.so", "bash", "-c", "echo ok"],
+        message: "SYSTEM_RUN_DENIED: command env assignment rejected",
+        details: ["LD_PRELOAD"],
       },
       {
         label: "invalid override key",
@@ -1845,4 +1854,3 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectOk(rerun.sendInvokeResult, "safe-builtin-ok");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

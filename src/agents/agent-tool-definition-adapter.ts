@@ -4,6 +4,7 @@ import {
   copyInternalToolResultState,
   getInternalToolExecutionPreparer,
 } from "../../packages/agent-core/src/internal-hooks.js";
+import { readOperatorRefusalToolText } from "../gateway/operator-refusal.js";
 /**
  * Owns hook execution, client-tool delegation, result coercion, and safe
  * logging for failed tool calls.
@@ -40,6 +41,7 @@ import { projectAgentToolDefinition } from "./prepared-tool-definition.js";
 import type { AgentTool as AnyAgentTool, AgentToolResult } from "./runtime/index.js";
 import type { ToolDefinition } from "./sessions/index.js";
 import { ToolInputError } from "./tool-input-error.js";
+import { copyToolPolicyNames } from "./tool-operation-identity.js";
 import { readToolOperatorHint } from "./tool-operator-hint.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { copyAgentToolReplaySafety } from "./tool-replay-safety.js";
@@ -74,7 +76,7 @@ function buildToolExecutionErrorResult(params: {
   return jsonResult({
     status: "error",
     tool: params.toolName,
-    error: params.message,
+    error: readOperatorRefusalToolText(params.cause, params.toolName) ?? params.message,
     ...(permissionMissing ? { permissionMissing } : {}),
   });
 }
@@ -230,6 +232,7 @@ export function toToolDefinitions(
       },
     } satisfies ToolDefinition;
     toolDefinitionSources.set(definition, tool);
+    copyToolPolicyNames(tool, definition);
     copyCodeModeControlToolIdentity(tool, definition);
     copyAgentToolReplaySafety(tool, definition);
     if (!sourcePreparer) {

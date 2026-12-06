@@ -310,29 +310,24 @@ suite.define(() => {
         }
         const firstMessage = page.locator(".chat-group.user").first();
         const bubble = firstMessage.locator(".chat-bubble").first();
-        const details = page
-          .locator(".mobile-header__title")
-          .or(
-            page
-              .getByRole("button", { name: "Details", exact: true })
-              .and(page.locator(".chat-details-toggle")),
-          )
+        const headerControl = page
+          .locator(".mobile-header__title, .chat-header-session-menu__trigger")
           .filter({ visible: true })
           .first();
-        await waitForMessageGeometry(bubble, [details, textarea]);
+        await waitForMessageGeometry(bubble, [headerControl, textarea]);
         await (mobile ? bubble.tap() : bubble.hover());
         const actions = firstMessage.locator(".chat-group-footer-actions");
         await expect(actions.locator(".chat-copy-btn")).toBeVisible();
-        await waitForMessageGeometry(bubble, [details, actions]);
-        const detailsBox = (await details.boundingBox())!;
+        await waitForMessageGeometry(bubble, [headerControl, actions]);
+        const headerControlBox = (await headerControl.boundingBox())!;
         const transcriptBoxes = await Promise.all([bubble.boundingBox(), actions.boundingBox()]);
         for (const box of transcriptBoxes) {
           expect(
             box &&
-              (detailsBox.x + detailsBox.width <= box.x ||
-                box.x + box.width <= detailsBox.x ||
-                detailsBox.y + detailsBox.height <= box.y ||
-                box.y + box.height <= detailsBox.y),
+              (headerControlBox.x + headerControlBox.width <= box.x ||
+                box.x + box.width <= headerControlBox.x ||
+                headerControlBox.y + headerControlBox.height <= box.y ||
+                box.y + box.height <= headerControlBox.y),
             `${name}: Header controls must clear the first message and its actions`,
           ).toBe(true);
         }
@@ -344,7 +339,8 @@ suite.define(() => {
           ? page.touchscreen.tap(sendPoint.x, sendPoint.y)
           : page.mouse.click(sendPoint.x, sendPoint.y));
         await gateway.waitForRequest("chat.send");
-        const stop = page.getByRole("button", { name: "Stop", exact: true });
+        const stopLabel = mobile ? "Stop generating" : "Stop";
+        const stop = page.getByRole("button", { name: stopLabel, exact: true });
         await expect(stop).toBeVisible();
         const stopBounds = await stop.boundingBox();
         expect(stopBounds && { width: stopBounds.width, height: stopBounds.height }).toEqual({
@@ -376,7 +372,7 @@ suite.define(() => {
               await expectEditableDraft(page, visibleHeight + offsetTop, mobile);
             }
             if (scale === 1) {
-              await reach("Stop", visibleHeight + offsetTop);
+              await reach(stopLabel, visibleHeight + offsetTop);
             }
           }
           await visualViewport(page, height);
@@ -391,14 +387,14 @@ suite.define(() => {
           await waitForLayoutSettled(page, ".chat-main__conversation-frame");
           const bounds = (await frame.boundingBox())!;
           await expectEditableDraft(page, bounds.y + bounds.height, mobile);
-          await reach("Stop", bounds.y + bounds.height);
+          await reach(stopLabel, bounds.y + bounds.height);
           await frame.evaluate((element: HTMLElement) => {
             element.style.removeProperty("flex");
           });
         }
         if (mobile && width > height) {
           await visualViewport(page, height - 240);
-          const point = await reach("Stop", height - 240);
+          const point = await reach(stopLabel, height - 240);
           await page.touchscreen.tap(point.x, point.y);
         } else {
           await stop.click();

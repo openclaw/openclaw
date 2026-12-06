@@ -3,12 +3,12 @@ import type { ResponseOutputItem } from "openai/resources/responses/responses.js
 import { expect, it } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { transformProviderMessages } from "../provider-transcript-transform.js";
-import { suppressOpenAIResponsesCompaction } from "./openai-responses-compaction-replay.js";
 import { resolveResponsesContinuationRequest } from "./openai-responses-continuation.js";
 import {
   responsesInputFingerprint,
   recordResponsesInputReplay,
 } from "./openai-responses-input-replay.js";
+import { recordOpenAIResponsesItemRecovery } from "./openai-responses-item-recovery.js";
 import { createAssistant, createModel } from "./openai-responses-prompt-observer.test-support.js";
 import {
   convertProviderResponsesMessages,
@@ -168,31 +168,49 @@ const carrierMessage = (text: string) => ({
   runtimeContext: {},
 });
 
-it.each([
-  ["provider", convertProviderResponsesMessages],
-  ["transport", convertResponsesMessages],
-] as const)("%s keeps a steering carrier after the tool round it followed", (_name, convert) => {
-  const sent = [user("look up"), carrierMessage("turn facts"), ...toolRound("a")];
-  const first = convert(model, { messages: sent }, new Set(["openai"]));
-  const next = convert(
-    model,
-    {
-      messages: [...sent, carrierMessage("steering facts"), user("steering"), ...toolRound("b")],
-    },
-    new Set(["openai"]),
-  );
-  expect(next.slice(0, first.length)).toEqual(first);
-  expectTypes(next, [
-    "message",
-    "message",
-    "function_call",
-    "function_call_output",
-    "message",
-    "message",
-    "function_call",
-    "function_call_output",
-  ]);
-});
+it.each(
+  [
+    ["provider", convertProviderResponsesMessages] as const,
+    ["transport", convertResponsesMessages] as const,
+  ].flatMap(([name, convert]) =>
+    [false, true].map((promptUpdate) => ({ name, convert, promptUpdate })),
+  ),
+)(
+  "$name keeps a retained steering carrier after the tool round it followed (prompt update: $promptUpdate)",
+  ({ convert, promptUpdate }) => {
+    const sent = [
+      user("look up"),
+      { ...carrierMessage("turn facts"), runtimeContext: { retained: true } },
+      ...(promptUpdate ? [user("Tools changed")] : []),
+      ...toolRound("a"),
+    ];
+    const first = convert(model, { messages: sent }, new Set(["openai"]));
+    const next = convert(
+      model,
+      {
+        messages: [
+          ...sent,
+          { ...carrierMessage("steering facts"), runtimeContext: { retained: true } },
+          user("steering"),
+          ...toolRound("b"),
+        ],
+      },
+      new Set(["openai"]),
+    );
+    expect(next.slice(0, first.length)).toEqual(first);
+    expectTypes(next, [
+      "message",
+      "message",
+      ...(promptUpdate ? ["message"] : []),
+      "function_call",
+      "function_call_output",
+      "message",
+      "message",
+      "function_call",
+      "function_call_output",
+    ]);
+  },
+);
 
 it.each([
   ["provider", convertProviderResponsesMessages],
@@ -376,7 +394,7 @@ it.each([
 ] as const)("%s stops recovery at the first cloned async fragment", (_name, convert, late) => {
   const old = asyncPrefix("resp_old", undefined, "old");
   const prefix = asyncPrefix("resp_repaired", "repaired_turn", "fresh");
-  suppressOpenAIResponsesCompaction(prefix, model, undefined, undefined, "repair-anchor");
+  recordOpenAIResponsesItemRecovery(prefix, model, undefined, "repair-anchor");
   const tail = answer("repaired answer", "resp_repaired", "msg_repaired", "repaired_turn");
   tail.providerReplay = structuredClone(prefix.providerReplay);
   const oldResult = makeTextToolResult("call_old|fc_old", "lookup", "old result", false, 1);
@@ -414,7 +432,7 @@ it.each([
   ];
   for (const content of contents) {
     const failed = createAssistant(model, content, { stopReason: "error" });
-    suppressOpenAIResponsesCompaction(failed, model, undefined, undefined, "repair-anchor");
+    recordOpenAIResponsesItemRecovery(failed, model, undefined, "repair-anchor");
     const old = asyncPrefix("resp_old", undefined, "old");
     const fresh = asyncPrefix("resp_fresh", undefined, "fresh");
     const context: Context = {

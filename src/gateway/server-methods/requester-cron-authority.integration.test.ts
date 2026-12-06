@@ -20,8 +20,7 @@ import {
 } from "../../agents/subagents/requester-cron-authority.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
-import { isConfiguredCommandOwner } from "../../auto-reply/command-auth.js";
-import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
+import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveExecApprovalsPath } from "../../infra/exec-approvals-config.js";
@@ -63,7 +62,11 @@ vi.mock("../../agents/node-exec-availability.js", () => ({
 
 installRequesterCronAuthorityTestHooks();
 
-async function withSuccessor<T>(admin: boolean | "channel-owner", run: RequesterRun<T>) {
+async function withSuccessor<T>(
+  admin: boolean | "channel-owner",
+  run: RequesterRun<T>,
+  personalProfileId?: string,
+) {
   const originalRunId = "original-requester";
   const requesterTurn = {
     requesterSessionKey: SESSION,
@@ -90,20 +93,13 @@ async function withSuccessor<T>(admin: boolean | "channel-owner", run: Requester
       ? {
           runId: originalRunId,
           callerOrigin: { kind: "unknown" as const },
-          managementEntitlement: {
-            source: "channel-owner" as const,
-            isCurrent: () =>
-              isConfiguredCommandOwner(getRuntimeConfig(), {
-                channel: "discord",
-                senderId: "owner-1",
-              }),
-          },
+          managementEntitlement: { source: "channel-owner" as const },
         }
       : admission(originalRunId, requester);
   if (admin === "channel-owner") {
     setRuntimeConfigSnapshot({ ...cfg, commands: { ownerAllowFrom: ["discord:owner-1"] } });
   }
-  await inRun(originalRunId, admitted, () =>
+  await inRun(originalRunId, admitted && { ...admitted, personalProfileId }, () =>
     markRequesterTurnYieldedWithAuthority({ ...requesterTurn, runs, transfer }),
   );
   await settleRequesterTurnAfterSessionSpawns({
@@ -140,7 +136,12 @@ async function withSuccessor<T>(admin: boolean | "channel-owner", run: Requester
         if (admin) {
           const management = bindCronManagementGrant(runId);
           expect(management?.managementOnly).toBe(true);
-          expect(() => management?.mint("cron.add")).toThrow("management-only");
+          if (personalProfileId) {
+            expect(management?.mint("cron.add")).toBeUndefined();
+            expect(() => management?.mint("wake")).toThrow("management-only");
+          } else {
+            expect(() => management?.mint("cron.add")).toThrow("management-only");
+          }
         }
         await mutateSubagentRuns(
           [child.runId],
@@ -376,6 +377,53 @@ describe("requester continuation persisted automation management", () => {
     });
   });
 
+  it.each([false, true])(
+    "creates a personal automation after a verified requester handoff (admin=%s)",
+    async (admin) => {
+      const config: OpenClawConfig = { ...cfg, tools: { allow: [AUTOMATIONS_TOOL_NAME] } };
+      setRuntimeConfigSnapshot(config);
+      const fixture = createCronFixture(undefined, config);
+      await withSuccessor(
+        admin,
+        async (_identity, admitted, creator) => {
+          bindGatewayContextResolver(admitted, () => fixture.context);
+          try {
+            const tools = await createCreatorTransportTools({
+              transport: "embedded",
+              config,
+              admitted,
+              creator,
+              senderIsOwner: admin,
+            });
+            await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "plan", names: ["Replacement"] });
+            await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+              action: "add",
+              job: {
+                name: "Replacement",
+                enabled: false,
+                schedule: { kind: "every", everyMs: 60000 },
+                sessionTarget: "isolated",
+                payload: { kind: "script", script: "return 1", toolsAllow: [] },
+                delivery: { mode: "none" },
+              },
+            });
+            expect(await fixture.read()).toMatchObject([
+              {
+                name: "Replacement",
+                enabled: false,
+                ownerProfileId: "fixture-operator",
+                payload: { toolsAllow: [] },
+              },
+            ]);
+          } finally {
+            clearGatewayContextResolver(admitted);
+          }
+        },
+        "fixture-operator",
+      );
+    },
+  );
+
   it("blocks creation after requester handoff", async () => {
     const config: OpenClawConfig = { ...cfg, tools: { allow: [AUTOMATIONS_TOOL_NAME] } };
     setRuntimeConfigSnapshot(config);
@@ -476,7 +524,7 @@ describe("requester continuation persisted automation management", () => {
     }
   });
 
-  it.each(["fresh user turn", "session reset", "global owner removal"])(
+  it.each(["fresh user turn", "session reset"])(
     "rejects %s during update validation",
     async (reason) => {
       const entered = createDeferred();
@@ -490,10 +538,7 @@ describe("requester continuation persisted automation management", () => {
         return [];
       });
       hold = true;
-      const update = withSuccessor(
-        reason === "global owner removal" ? "channel-owner" : true,
-        fixture.update,
-      );
+      const update = withSuccessor(true, fixture.update);
       try {
         await awaitGateBeforeSettlement(
           entered.promise,
@@ -501,9 +546,7 @@ describe("requester continuation persisted automation management", () => {
           "Update returned before service validation",
         );
         expect(await fixture.read()).toEqual(fixture.before);
-        if (reason === "global owner removal") {
-          setRuntimeConfigSnapshot(cfg);
-        } else if (reason === "fresh user turn") {
+        if (reason === "fresh user turn") {
           const requester = createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] });
           requester.internal = {};
           admission("new-user-turn", requester);

@@ -75,8 +75,6 @@ it("verifies primary inference before creation without using its output as the g
   activeConfig();
   vi.mocked(verifySetupInferenceConfig).mockResolvedValue(verified);
   const options = invocation();
-  let authorityCurrent = true;
-  options.hasCurrentClientAuthority = () => authorityCurrent;
   const prepared = await prepareAgentOnboarding(options, "bot-stable", {
     name: "New agent",
     onboarding: true,
@@ -90,9 +88,6 @@ it("verifies primary inference before creation without using its output as the g
   expect(cfg.agents?.entries).not.toHaveProperty("bot-stable");
   options.context.getRuntimeConfig = () => ({ ...cfg });
   expect(prepared.assertCurrent).toThrow("Gateway settings changed");
-  expect(prepared.assertAuthorityCurrent).not.toThrow();
-  authorityCurrent = false;
-  expect(prepared.assertAuthorityCurrent).toThrow("Gateway requester authority changed");
 });
 it("rejects failed inference and settings drift before persistence", async () => {
   activeConfig();
@@ -171,7 +166,7 @@ it("prepares Template chat without a canned assistant greeting or model run", as
   });
 });
 
-it("asks for one of four roles in plain text without tools", async () => {
+it("dispatches the four-role onboarding question without tools", async () => {
   const release = vi.fn();
   const work = new AsyncWorkScope();
   const options = invocation(cfg, "pt-BR");
@@ -191,13 +186,13 @@ it("asks for one of four roles in plain text without tools", async () => {
 
   const [request, , internalOptions] = sendInternalChat.mock.calls[0]!;
   expect(request.params.message).toContain("pt-BR");
-  expect(request.params.message).toContain("Ask the user in plain text");
-  expect(request.params.message).toContain("introduction has already been saved");
-  expect(request.params.message).not.toContain("Ask User");
-  expect(request.params.message).not.toContain("JSON");
+  for (const role of ["Chief of staff", "Researcher", "Writer", "Reviewer"]) {
+    expect(request.params.message).toContain(role);
+  }
   expect(request.params).toMatchObject({
     sessionKey: "agent:bot-stable:home",
     agentId: "bot-stable",
+    idempotencyKey: "agents.create:bot-stable:onboarding-question",
     deliver: false,
     suppressCommandInterpretation: true,
     systemInputProvenance: {
@@ -205,11 +200,6 @@ it("asks for one of four roles in plain text without tools", async () => {
       sourceTool: "agents_create_onboarding",
     },
   });
-  expect(request.params.message).toContain("What role would you like me to take on?");
-  expect(request.params.message).toMatch(/do not offer a team/i);
-  expect(request.params.message).toContain("Ask only about the role in this opening turn");
-  expect(request.params.message).toContain("do not ask for their goal");
-  expect(request.params.message).toContain("one open-ended follow-up");
   expect(internalOptions).toMatchObject({
     transcript: { display: false },
     toolsAllow: [],
@@ -218,7 +208,7 @@ it("asks for one of four roles in plain text without tools", async () => {
   expect(waitForAgentJob).not.toHaveBeenCalled();
   expect(release).toHaveBeenCalledOnce();
 });
-it("starts one normal Template personality greeting without the four-role question or tools", async () => {
+it("starts one Template greeting without tools and waits for its settlement", async () => {
   const release = vi.fn();
   const options = invocation();
   options.sessionMutationAuthorization = {
@@ -230,15 +220,17 @@ it("starts one normal Template personality greeting without the four-role questi
   await startAgentOnboardingConversation(options, "scout", "agent:scout:home", "template");
   expect(sendInternalChat).toHaveBeenCalledOnce();
   const [request, , internal] = sendInternalChat.mock.calls[0]!;
-  expect(request.params.message).toContain("SOUL personality");
-  expect(request.params.message).toContain("installer owns all remaining declared setup");
-  expect(request.params.message).not.toContain("What role would you like me to take on?");
+  expect(request.params.message).toContain("SOUL");
   expect(request.params.message).not.toContain("Chief of staff");
   expect(request.params.systemInputProvenance).toEqual({
     kind: "internal_system",
     sourceTool: "agents_create_onboarding",
   });
-  expect(internal).toMatchObject({ transcript: { display: false }, toolsAllow: [] });
+  expect(internal).toMatchObject({
+    transcript: { display: false },
+    toolsAllow: [],
+    deferWorkspaceBootstrap: true,
+  });
   expect(waitForAgentJob).toHaveBeenCalledWith({
     runId: "agents.create:scout:template-greeting",
     source: "chat",
@@ -293,13 +285,20 @@ it("runs a chat-based Template opening hidden, under the agent's own tool policy
 });
 
 it("reports failed transcript admission without changing the already-created agent receipt", async () => {
-  const options = invocation();
-  options.hasCurrentClientAuthority = () => false;
-  const result = await completeAgentOnboarding(options, "main");
-  expect(result).toEqual({
-    status: "error",
-    sessionKey: "agent:main:home",
-    error: expect.stringContaining("authority changed"),
+  await withOpenClawTestState({ label: "onboarding-commit-refused" }, async () => {
+    const options = invocation();
+    options.sessionMutationCommitGuard = () => {
+      throw new Error("Fixture session commit refused");
+    };
+    const result = await completeAgentOnboarding(options, "main");
+    expect(result).toEqual({
+      status: "error",
+      sessionKey: "agent:main:home",
+      error: expect.stringContaining("Fixture session commit refused"),
+    });
+    expect(
+      loadSessionEntryReadOnly({ agentId: "main", sessionKey: "agent:main:home" }),
+    ).toBeUndefined();
   });
 });
 

@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { testing as cliBackendsTesting } from "../agents/cli-backends.test-support.js";
 import {
   buildDefaultTestCliBackend,
@@ -153,12 +153,12 @@ function createQuestionFixture(
   runtime: { port: number; ownerToken: string },
   signal: AbortSignal,
 ) {
-  const operatorAuthority = createAdmittedRunOperatorAuthority({
+  const operatorAuthority = createTestOperatorAuthority({
     profileId: "question-owner",
     scopes: ["operator.admin"],
     gatewayAccessGrant: null,
     modelPolicy: prepareOperatorModelPolicy({ cfg: config, policy: {} }),
-    assertCurrent: () => signal.throwIfAborted(),
+    signal,
   });
   const toolCalls: Promise<unknown>[] = [];
   const resolveTools = toolResolution.resolveGatewayScopedTools;
@@ -319,9 +319,10 @@ it.each(["main", undefined])("binds cached creator authority for session %s", (t
       )(() => {});
       expect(nativeAuthority.sessionKey).toBe(owner.context.params.sessionId);
     }
-    expect((await fixture.list(owner.token)).result.tools?.map((tool) => tool.name)).toEqual([
+    // A session's grant lists the session's tools; ask_user is among them and the rest refuse.
+    expect((await fixture.list(owner.token)).result.tools?.map((tool) => tool.name)).toContain(
       "ask_user",
-    ]);
+    );
     const question = await fixture.ask(owner.token);
     expect(fixture.manager.get(question.id)?.sessionKey).toBe(sessionKey);
     await expect(fixture.answer({ ...caller, toolsAllow: [] })).rejects.toThrow("caller policy");

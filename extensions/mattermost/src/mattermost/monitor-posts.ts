@@ -510,34 +510,12 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
             limit: historyLimit,
           })
         : undefined;
-    const ctxPayload = core.channel.inbound.buildContext({
-      channel: "mattermost",
-      accountId: route.accountId,
+    const ctxPayload = eventPlan.buildContext({
       channelIngress: accessDecision,
-      from: eventPlan.from,
       messageId: post.id,
       timestamp: post.create_at ?? undefined,
-      sender: { id: senderId, name: senderName, isBot: isBotPost || undefined },
-      conversation: {
-        kind,
-        id: channelId,
-        nativeChannelId: channelId,
-        routePeer: { kind, id: kind === "direct" ? senderId : channelId },
-        label: fromLabel,
-        spaceId: eventPlan.teamId,
-        threadId: effectiveReplyToId,
-      },
-      route: {
-        ...route,
-        routeSessionKey: route.sessionKey,
-        dispatchSessionKey: sessionKey,
-        parentSessionKey: thread.parentSessionKey,
-      },
-      reply: {
-        to: eventPlan.to,
-        replyToId: effectiveReplyToId,
-        messageThreadId: effectiveReplyToId,
-      },
+      sender: { name: senderName, isBot: isBotPost || undefined },
+      label: fromLabel,
       message: {
         body: combinedBody,
         bodyForAgent,
@@ -545,13 +523,9 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
         commandBody,
         inboundHistory,
       },
-      access: {
-        commands: accessDecision.commandAccess,
-      },
+      commandAuthorized,
       media: await toInboundMediaFactsWithMetadata(mediaList),
       extra: {
-        GroupSubject: kind !== "direct" ? channelDisplay || roomLabel : undefined,
-        GroupChannel: eventPlan.channelName ? `#${eventPlan.channelName}` : undefined,
         WasMentioned: kind !== "direct" ? mentionDecision.effectiveWasMentioned : undefined,
         MessageSids: allMessageIds.length > 1 ? allMessageIds : undefined,
         MessageSidFirst: allMessageIds.length > 1 ? allMessageIds[0] : undefined,

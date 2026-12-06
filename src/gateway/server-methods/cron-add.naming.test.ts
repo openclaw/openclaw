@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import {
@@ -24,11 +24,7 @@ vi.mock("../../config/config.js", async () => ({
   getRuntimeConfig,
 }));
 
-// These fixtures have no inference account or live delivery metadata.
-vi.mock("../../cron/inference-binding.runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../cron/inference-binding.runtime.js")>()),
-  captureCronInferenceBinding: async () => undefined,
-}));
+// These fixtures have no live delivery metadata.
 vi.mock("../../cron/delivery-preview.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../cron/delivery-preview.js")>()),
   resolveCronDeliveryFailurePreview: async () => undefined,
@@ -49,10 +45,9 @@ const uiClient: GatewayClient = {
   connect: gatewayConnect(["operator.cron"]),
   internal: {
     authenticatedControlUi: true,
-    operatorRunAuthority: createAdmittedRunOperatorAuthority({
+    operatorRunAuthority: createTestOperatorAuthority({
       profileId: "synthetic-operator",
       scopes: ["operator.cron"],
-      assertCurrent() {},
     }),
   },
 };

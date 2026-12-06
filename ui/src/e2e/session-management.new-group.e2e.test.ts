@@ -22,7 +22,7 @@ suite.define(() =>
             "chat.metadata",
             "chat.startup",
             "sessions.groups.list",
-            "sessions.groups.put",
+            "sessions.groups.create",
             "sessions.patch",
           ],
           sessionKey: key,
@@ -45,7 +45,7 @@ suite.define(() =>
         const create = page.getByRole("button", { name: "Create group" });
         await support.captureUiProof(suite, page, "new-group-dialog-dark.png");
 
-        expect(await gateway.getRequests("sessions.groups.put")).toHaveLength(0);
+        expect(await gateway.getRequests("sessions.groups.create")).toHaveLength(0);
         await expect
           .poll(() => field.evaluate((element) => element === document.activeElement))
           .toBe(true);
@@ -67,14 +67,14 @@ suite.define(() =>
 
         await page.keyboard.press("Escape");
         await field.waitFor({ state: "detached" });
-        await ui.expectNoRequests(gateway, "sessions.groups.put", "sessions.patch");
+        await ui.expectNoRequests(gateway, "sessions.groups.create", "sessions.patch");
 
         await openNewGroupDialog();
         await support.submitInputDialog(page, "  Client work  ");
 
         await ui.visible(page.locator('[data-session-section="category:Client work"]'));
-        const putRequest = await gateway.waitForRequest("sessions.groups.put");
-        expect(support.requireRecord(putRequest.params)).toMatchObject({ names: ["Client work"] });
+        const createRequest = await gateway.waitForRequest("sessions.groups.create");
+        expect(createRequest.params).toEqual({ name: "Client work" });
         await ui.sessionPatch(gateway, key, { category: "Client work" });
         const categoryPatches = (await gateway.getRequests("sessions.patch")).filter(
           (request) => support.requireRecord(request.params).category === "Client work",

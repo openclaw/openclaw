@@ -40,7 +40,7 @@ import {
   createRequesterPublicationFixture,
 } from "./github-publication-requester.test-support.js";
 import { commandResult, githubPublicationTestMocks } from "./github-publication.test-support.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import type { GatewayRequestOptions } from "./server-methods/types.js";
 import { createContext as createRequestContext } from "./server-plugin-in-process-dispatch.test-support.js";
@@ -123,7 +123,9 @@ export async function fixture(
     ...original,
     ownerId,
   }));
-  const f = await createRequesterPublicationFixture(checkpoint, "local");
+  const f = await createRequesterPublicationFixture(checkpoint, "local", undefined, {
+    initialLocalChanges: options.empty === true || options.priorPublication === true,
+  });
   const local = f.local!;
   const scope = { agentId: "main", sessionKey: f.session.sessionKey };
   const readSession = () => loadSessionEntryReadOnly(scope)!;
@@ -171,9 +173,8 @@ export async function fixture(
       });
     }
   }
-  // The publication harness starts with staged work. A fresh selected-project
-  // fixture instead starts at the real, clean project base; prior publications
-  // retain their existing work and must be refused by initial preparation.
+  // A fresh selected-project fixture starts at the real, clean project base.
+  // Prior publications retain their existing work and must be refused by initial preparation.
   if (!options.empty) {
     await local.git("fetch", "--no-write-fetch-head", upstream, "main");
     await local.git("update-ref", "refs/heads/main", projectCommit);
@@ -377,7 +378,7 @@ export async function fixture(
     const operator =
       caller === null
         ? undefined
-        : await captureGatewayOperatorRunAuthority({
+        : await prepareGatewayOperatorRunAuthority({
             ...callerSource,
             client: invocation.client ?? callerSource.client,
           });

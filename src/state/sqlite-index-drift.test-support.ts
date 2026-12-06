@@ -1,9 +1,9 @@
 import { expect } from "vitest";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { readSqliteNumberPragma } from "../infra/sqlite-pragma.test-support.js";
+import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import {
   collectSqliteSchemaShape,
-  createSqliteSchemaShapeFromSql,
   normalizeSqliteSchemaShapeSql,
   replaceNamedIndexesWithNoncanonicalIndexes,
 } from "./sqlite-schema-shape.test-support.js";
@@ -110,10 +110,16 @@ export function createCanonicalAgentIndexDrift(databasePath: string): void {
   );
 }
 
+export function createCurrentAgentSqliteSchemaShape() {
+  using canonical = open(":memory:");
+  canonical.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+  // The v46 writer publishes its lower reader floor outside the canonical DDL.
+  canonical.exec("ALTER TABLE schema_meta ADD COLUMN min_reader INTEGER");
+  return collectSqliteSchemaShape(canonical);
+}
+
 export function expectCanonicalAgentIndexRepair(database: Database): void {
-  const canonicalShape = normalizeSqliteSchemaShapeSql(
-    createSqliteSchemaShapeFromSql(new URL("./openclaw-agent-schema.sql", import.meta.url)),
-  );
+  const canonicalShape = normalizeSqliteSchemaShapeSql(createCurrentAgentSqliteSchemaShape());
   expect(normalizeSqliteSchemaShapeSql(collectSqliteSchemaShape(database))).toEqual(canonicalShape);
   expect(database.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
 }

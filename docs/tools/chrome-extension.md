@@ -562,8 +562,9 @@ A complete tab-list request returns an error when native targets cannot yet be
 matched to Playwright pages, rather than reporting a partial list as complete.
 Pages that Chrome permanently refuses to debug, such as the Chrome Web Store
 or tabs Chrome reports as "Cannot attach to this target.", are excluded from
-this list. The Gateway logs a warning naming the skipped tab
-and Chrome's refusal; ordinary tabs remain available. Transient attachment
+this list. The Gateway warns the first time it skips a tab for a given refusal,
+then retries on each listing without repeating the same warning. Ordinary tabs
+remain available. Transient attachment
 failures still fail the complete request. This handling is Gateway-side and
 does not require a new Chrome extension release.
 
@@ -610,6 +611,11 @@ authorization header.
 cannot use Browser Relay Authentication v2. It
 works only while `browser.extensionRelay.allowLegacyAuth=true` and prints the
 legacy credential on request.
+
+Replacing or removing the host's relay key retires connections authenticated
+with that key. Re-pair the extension and reconnect CDP clients with the current
+key before sending more commands. For a suspected compromise, follow
+[Operator incident response](/gateway/security/operator-incident-response).
 
 ## Permissions
 

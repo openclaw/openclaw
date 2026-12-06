@@ -105,7 +105,7 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
         {
           ...createStubTool("read"),
           execute: async () => ({
-            content: [{ type: "text", text: "x".repeat(5_000) }],
+            content: [{ type: "text", text: "Read complete." }],
             details: {},
           }),
         },
@@ -135,6 +135,16 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
         return;
       }
       reloaded = true;
+      // A pending background result takes precedence over the summary on bounded reload.
+      const pending = {
+        ...createAssistant(
+          { ...testModel, provider: "openclaw", id: "automation-result" },
+          "x".repeat(5_000),
+        ),
+        excludeFromContext: true,
+        openclawModelPlacement: "pending",
+      };
+      await sessionManager.appendMessageAsync(pending);
       await sessionManager.reloadPersistedTranscriptAsync();
       expect(sessionManager.getBoundaryCount()).toBe(1);
       expect(sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
@@ -158,8 +168,6 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
       activeSession: session,
       prependContext: undefined,
       appendContext: undefined,
-      toolResultMaxChars: 20_000,
-      toolResultAggregateMaxChars: 20_000,
       persistToolResultProjections: () =>
         persistSessionSystemPrompt(input.sessionPromptState, (kind, data) =>
           sessionManager.appendCustomEntryAsync(kind, data),
@@ -369,7 +377,7 @@ it("rechecks authority after awaiting persistence, before dispatch", async () =>
           await activeSession.agent.streamFn(testModel, { messages: [] }, {});
         },
       }),
-    ).rejects.toThrow("admitted run authority is no longer active");
+    ).rejects.toThrow("This agent run is no longer active. Start a new turn to retry.");
     expect(stream).not.toHaveBeenCalled();
   } finally {
     admission.close();
@@ -486,7 +494,6 @@ describe("provider retry and cold history", () => {
                   sessionManager: manager,
                   toolResultPromptProjectionState: baseInput.toolResultPromptProjectionState,
                   transcriptPolicy: policy,
-                  transport: { compactionReplayEnabled: false },
                   state: { systemPromptText: "Test session prompt" },
                   isOpenAIResponsesApi: false,
                 },
@@ -553,29 +560,26 @@ describe("provider retry and cold history", () => {
   it.each([
     {
       name: "transient override",
-      suppressOnly: false,
       api: "openai-completions",
       override: false,
       retained: false,
     },
     {
       name: "retained override",
-      suppressOnly: false,
       api: "openai-completions",
       override: true,
       retained: true,
     },
   ])(
     "preserves hidden runtime input across provider retry and cold session reopen: $name",
-    async ({ api, override, retained, suppressOnly }) => {
+    async ({ api, override, retained }) => {
       const { appendOnlyRuntimeContext } = resolveTranscriptPolicy({
         modelApi: api,
         runtimeHandle: {
           provider: "fixture",
           plugin: {
             ...provider,
-            buildReplayPolicy:
-              override === undefined ? undefined : () => ({ appendOnlyRuntimeContext: override }),
+            buildReplayPolicy: () => ({ appendOnlyRuntimeContext: override }),
           },
         },
       });
@@ -600,11 +604,11 @@ describe("provider retry and cold history", () => {
               : createAssistant(model, "done"),
           );
         });
-        const createPersistedSession = async (suppressInput = false) => {
+        const createPersistedSession = async () => {
           const sessionManager = guardSessionManager(
             SessionManager.open(target, state.workspaceDir),
             {
-              suppressNextUserMessagePersistence: suppressInput,
+              suppressNextUserMessagePersistence: false,
             },
           );
           const { session } = await createTestSession({ sessionManager, settingsManager });
@@ -622,11 +626,11 @@ describe("provider retry and cold history", () => {
             sessionManager,
             setActiveSessionSystemPrompt: vi.fn(),
           });
-          const submit = (text: string, runtimeOnly = false, suppressPrompt = false) => {
+          const submit = (text: string, runtimeOnly = false) => {
             const baseInput = createBaseInput();
             return submitEmbeddedAttemptPrompt({
               ...baseInput,
-              attempt: { ...baseInput.attempt, suppressNextUserMessagePersistence: suppressPrompt },
+              attempt: { ...baseInput.attempt, suppressNextUserMessagePersistence: false },
               activeSession: session,
               appendOnlyRuntimeContext,
               runtimeOnly,
@@ -642,14 +646,14 @@ describe("provider retry and cold history", () => {
           };
           return { session, sessionManager, submit };
         };
-        const first = await createPersistedSession(suppressOnly);
+        const first = await createPersistedSession();
         if (retained) {
           await first.session.sendCustomMessage(
             { customType: "test.extension-context", content: "extension context", display: false },
             { deliverAs: "nextTurn" },
           );
         }
-        await first.submit(RUNTIME_EVENT_USER_PROMPT, !suppressOnly, suppressOnly);
+        await first.submit(RUNTIME_EVENT_USER_PROMPT, true);
         expect(requests).toHaveLength(2);
         expect(requests[1]).toEqual(requests[0]);
         expect(requests[0]).toContainEqual(
