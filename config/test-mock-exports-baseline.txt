@@ -4428,7 +4428,6 @@
 ["src/gateway/server-methods/plugins.lifecycle-ownership.test.ts","../../plugins/management-uninstall.js","582a32a79241a5e5ada390cd24eec4ccf0e5e51d1dc92872d2d0e2349664bc18",1]
 ["src/gateway/server-methods/plugins.test.ts","../../infra/clawhub-plugin-catalog.js","f4376491dad8836eb554bef553e42dcfa9f0760f097e0a503fbdc44b5660d2da",1]
 ["src/gateway/server-methods/plugins.test.ts","../../plugins/catalog-search.js","9cce17cd3931de318ee347c1cf624d185dc71df3915aeabb44397e3472347503",1]
-["src/gateway/server-methods/plugins.test.ts","../../plugins/management-service.js","b6673ff144ccee8729715cb94fdf4d06316d3902217e89f6cd55a4f1a79987f8",1]
 ["src/gateway/server-methods/presence.test.ts","../server-plugin-in-process-dispatch.js","20e638fb0789add1e3e8cf3436890bc6ae4901f4e3d17780e6694a69bf47ce9f",1]
 ["src/gateway/server-methods/progress-card-refresh.queued.test.ts","../../auto-reply/reply/agent-runner-result-accounting.js","7d2d1e74afa477e3629a333de1384e1116567e765d118aaaffadfc6d0534e34f",1]
 ["src/gateway/server-methods/progress-card-refresh.queued.test.ts","../../auto-reply/reply/followup-delivery.js","ba019fca3d8c8de031fa439ca0fb6e9d75adb7a7a3ce2dbdedb790cdc3d47d58",1]
