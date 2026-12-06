@@ -9,6 +9,7 @@ import {
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { runCronCommandJob } from "../command-runner.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import * as schedule from "../schedule.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
@@ -579,17 +580,16 @@ it("replaces the retained end when a manual failure schedules a retry", () => {
   expect(job.state.oneShotEnded).toBeUndefined();
 });
 
-it("keeps a failed source-bound command paused with a fresh one-shot attempt for Enable", () => {
+it.each([
+  { failure: "nonzero exit", argv: [process.execPath, "-e", "process.exit(1)"] },
+  { failure: "missing executable", argv: ["openclaw-command-that-does-not-exist"] },
+])("rearms a source-bound one-shot on Enable after $failure", async ({ argv }) => {
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(startedAt).toISOString() },
-    payload: { kind: "command", argv: ["false"] },
+    payload: { kind: "command", argv },
     operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
   });
-  apply({
-    status: "error",
-    errorClassification: { kind: "permanent" },
-    failureNotificationDetail: { kind: "command-exit", exitCode: 1 },
-  });
+  apply(await runCronCommandJob({ job }));
   expect(job.enabled).toBe(false);
   expect(job.state.nextRunAtMs).toBeUndefined();
   const nextJob = { ...structuredClone(job), enabled: true };
