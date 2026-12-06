@@ -206,6 +206,22 @@ Once a successful one-shot consumes its scheduled occurrence, its finished event
 
 Control UI run history shows `OK · Error` or `OK · Unknown` when execution succeeded but whole-run completion failed or remains unknown. Its status filter still selects the execution status.
 
+An isolated agent turn can qualify for **Run this automation as a script?** when its entire alert decision is one comparison against one command's numeric output. For example: “Run `cat disk.txt`. If usage is at or above 85, say so. Otherwise reply NO_REPLY.” The rule can refer to the reading directly, or use a metric name that its alert format explicitly binds to the reading: `Alert if the salinity is above 3%. For an alert, say "Salinity: N%." with N replaced by the reading.` A numeric example reply is wording, not a second limit.
+
+The comparison recognizes directions for making one call, using its result, and returning the reply. When the limit has units, the instructions must place the **unconverted** reading in the alert in those same units. At least two distinct alert readings must demonstrate that format, and every recorded alert must match exactly. For example, past alert decisions alone do not establish that a temperature reading is in Celsius rather than Fahrenheit. An exception, another decision, or unrecognized wording leaves the job on the agent.
+
+Each run records its instruction and tool version. Qualifying runs must all use the same replayable `exec` call and print just one number. Recording the outcome with `automations` (`record_result`) doesn't count as another tool call. The comparison preserves `command`, `workdir`, `env`, and `timeoutSeconds`; a display title or yield interval doesn't affect the decision. Both alerts and quiet runs must appear. At least four more runs must agree after both outcomes have appeared, and no compared run may lack its reading. The offer shows average tokens per checked run.
+
+**Switch to script** replaces the agent turn with a [script payload](/automation/cron-jobs/payloads#script-payloads) that repeats the same `exec` call, compares the number using the instructed limit, and preserves the alert text. A prescribed literal stays literal; `N` changes only when the instructions mark it as the reading. Without prescribed wording, at least two distinct alert readings must demonstrate one consistent template. There is no invented fallback message. Schedule and delivery stay as they were, and the script may use only `exec`.
+
+An automation configured to skip runs when its scratch is empty stays on the agent. A script would otherwise run even after the scratch was cleared.
+
+A saved job timeout carries over unchanged if it is a whole number from 1 to 900 seconds. No offer appears for an unlimited (`0`), fractional, or longer timeout. With no saved timeout, switching uses the normal 300-second script default.
+
+No offer appears when the Gateway would refuse the script: for automations with a condition trigger, when `cron.triggers.enabled` is `false`, or when host execution is disabled. A parent-bound isolated agent turn gets no automatic offer: a headless script cannot inherit the parent's workspace, working directory, sandbox, or access lifetime. Binding a parent changes the job revision, so a previously displayed offer cannot be applied. You can still deliberately replace the payload with a script in the editor. An offer applies only to the version of the automation it was made for. Editing the instructions or tools starts the comparison over. Gateway clients read the offer as `scriptOffer` on a `cron.runs` response for one job.
+
+After each run, the Gateway also records whether the automation qualifies in the job's `state.scriptOffer` (with `tokensPerRun` when runs reported usage), and the Control UI Inbox lists each such automation once, linking to its offer. Any edit to the automation clears it.
+
 A scheduled run can use the automations tool with `action: "runs"`, its own
 `jobId`, and optional `limit`, `offset`, or `runId` to read its job's recorded
 outcomes. This includes `deliveryStatus`, the recorded channel and target, and

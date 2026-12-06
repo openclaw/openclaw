@@ -8,7 +8,6 @@ export {
   type NodePtyCommandResult,
   type NodePtyResumeParams,
 } from "../node-host/pty-command.js";
-export { resolveCodexWorkerAuthHelper } from "../node-host/codex-worker-auth-helper.js";
 export { validateClaudeSessionId } from "../node-host/invoke-agent-cli-claude-params.js";
 export type {
   OpenClawPluginNodeHostCommandIo,
