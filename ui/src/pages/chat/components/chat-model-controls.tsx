@@ -60,7 +60,7 @@ function resolveCatalogTriggerStatus(
 
 type ModelControlsViewProps = ChatModelControlsProps & {
   showEffort?: boolean;
-  compactKeyboard?: boolean;
+  settingsInModelPicker?: boolean;
   initialDefaultsPending?: boolean;
 };
 
@@ -679,6 +679,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
 
 export function ChatModelControls(props: ModelControlsViewProps) {
   const controls = createChatModelControls(props);
+  const showEffort = () => props.showEffort !== false && controls().showEffort;
   return (
     <div
       class="chat-controls__session chat-controls__model chat-controls__model-settings"
@@ -686,9 +687,15 @@ export function ChatModelControls(props: ModelControlsViewProps) {
         !(controls().model.triggerStatusLabel ?? controls().model.triggerModelLabel) || undefined
       }
     >
-      <ChatModelPicker {...controls().model} />
-      {props.showEffort !== false && controls().showEffort ? (
-        <ChatEffortPicker {...controls().effort} compactKeyboard={props.compactKeyboard} />
+      <ChatModelPicker
+        {...controls().model}
+        preserveComposerFocus={props.settingsInModelPicker}
+        sessionPreferences={
+          props.settingsInModelPicker && showEffort() ? controls().effort : undefined
+        }
+      />
+      {!props.settingsInModelPicker && showEffort() ? (
+        <ChatEffortPicker {...controls().effort} />
       ) : undefined}
     </div>
   );

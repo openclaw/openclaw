@@ -99,14 +99,13 @@ function ChatPreferenceSegments<T extends string>(props: {
 type ChatEffortPickerPanelProps = Pick<
   ChatEffortPickerParams,
   | "accessProgram"
-  | "compactKeyboard"
   | "fastMode"
   | "sessionKey"
   | "thinkingDisabled"
   | "onFastModeSelect"
   | "onThinkingSelect"
 > & {
-  speedOnly?: boolean;
+  embedded?: boolean;
   view: {
     sliderStops: ChatEffortPickerParams["thinking"]["options"];
     showReasoning: boolean;
@@ -295,52 +294,50 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
   };
   return (
     <div
-      class="chat-controls__inline-select-menu chat-controls__effort-menu"
+      class={
+        props.embedded
+          ? "chat-controls__model-preferences"
+          : "chat-controls__inline-select-menu chat-controls__effort-menu"
+      }
       aria-label={t(
-        view().showReasoning && !props.speedOnly
-          ? "chat.modelControls.effort"
-          : "chat.modelControls.fastMode",
+        view().showReasoning ? "chat.modelControls.effort" : "chat.modelControls.fastMode",
       )}
     >
-      {!props.speedOnly && props.accessProgram && (
-        <ChatAccessProgramControl {...props.accessProgram} />
-      )}
-      {!props.speedOnly && view().showReasoning && (
+      {props.accessProgram && <ChatAccessProgramControl {...props.accessProgram} />}
+      {view().showReasoning && (
         <div class="chat-controls__reasoning-panel">
-          {!props.compactKeyboard && (
-            <MenuHeading
-              label={t("chat.modelControls.effort")}
-              trailing={
+          <MenuHeading
+            label={t("chat.modelControls.effort")}
+            trailing={
+              <span
+                ref={(element) => (valueLabel = element)}
+                class="oc-menu-heading__value chat-controls__effort-value"
+                data-inherited={!view().hasThinkingOverride ? "true" : "false"}
+                aria-hidden="true"
+              >
                 <span
-                  ref={(element) => (valueLabel = element)}
-                  class="oc-menu-heading__value chat-controls__effort-value"
-                  data-inherited={!view().hasThinkingOverride ? "true" : "false"}
-                  aria-hidden="true"
+                  ref={(element) => (committedLabel = element)}
+                  data-chat-thinking-preview-committed
                 >
-                  <span
-                    ref={(element) => (committedLabel = element)}
-                    data-chat-thinking-preview-committed
-                  >
-                    {view().reasoningValueText}
-                  </span>
-                  <For each={view().sliderStops} keyed={(stop) => stop.value}>
-                    {(stop, index) => (
-                      <span
-                        ref={elementRef<HTMLSpanElement>((element) => {
-                          previewLabels.add(element);
-                          return () => previewLabels.delete(element);
-                        })}
-                        data-chat-thinking-preview-index={index()}
-                        hidden
-                      >
-                        {formatEffortLabel(stop().label)}
-                      </span>
-                    )}
-                  </For>
+                  {view().reasoningValueText}
                 </span>
-              }
-            />
-          )}
+                <For each={view().sliderStops} keyed={(stop) => stop.value}>
+                  {(stop, index) => (
+                    <span
+                      ref={elementRef<HTMLSpanElement>((element) => {
+                        previewLabels.add(element);
+                        return () => previewLabels.delete(element);
+                      })}
+                      data-chat-thinking-preview-index={index()}
+                      hidden
+                    >
+                      {formatEffortLabel(stop().label)}
+                    </span>
+                  )}
+                </For>
+              </span>
+            }
+          />
           {view().sliderStops.length > 1 ? (
             <div
               ref={elementRef<HTMLDivElement>((element) => {
@@ -394,7 +391,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                 type="range"
                 min="0"
                 max={view().sliderStops.length - 1}
-                step={props.compactKeyboard ? "1" : "any"}
+                step="any"
                 ref={liveValue(committedSliderValue)}
                 data-chat-thinking-slider="true"
                 data-chat-thinking-values={view()
@@ -499,7 +496,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
           ) : undefined}
         </div>
       )}
-      {props.fastMode.supported && (!props.compactKeyboard || props.speedOnly) && (
+      {props.fastMode.supported && (
         <div class="chat-controls__speed-panel chat-controls__speed-panel--inline">
           <span class="oc-menu-heading__label">{t("chat.modelControls.speed")}</span>
           <ChatPreferenceSegments

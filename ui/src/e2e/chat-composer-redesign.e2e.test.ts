@@ -32,19 +32,18 @@ const modelFixture = (extra: Partial<Model> = {}): Model => ({
 });
 
 suite.define(() => {
-  it("keeps phone keyboard focus while saving speed and a supported effort step", async () => {
+  it("changes model, effort and speed in one keyboard-open mobile picker", async () => {
     await suite.withPage(
       { ...devices["iPhone 16 Pro"], viewport: { width: 320, height: 874 }, deviceScaleFactor: 1 },
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           models: [
+            modelFixture({ thinkingOptions: ["off", "low"], thinkingDefault: "low" }),
             modelFixture({
-              thinkingLevels: [
-                { id: "off", label: "Off" },
-                { id: "low", label: "Low" },
-                { id: "high", label: "High" },
-              ],
-              thinkingDefault: "low",
+              id: "gpt-5.4",
+              name: "GPT-5.4",
+              thinkingOptions: ["off", "medium", "high"],
+              thinkingDefault: "medium",
             }),
           ],
         });
@@ -52,10 +51,9 @@ suite.define(() => {
         await page.goto(suite.server.baseUrl + "chat");
         const composer = page.locator(".agent-chat__input--chat");
         const editor = composer.locator("textarea");
-        const speed = composer.locator(".chat-controls__keyboard-speed summary");
-        const effort = composer.locator("[data-chat-thinking-select]");
-        await effort.waitFor({ state: "attached" });
-        await polledVisible(speed).toBe(false);
+        const model = composer.locator("[data-chat-model-select]");
+        const standalone = composer.locator("[data-chat-thinking-select]");
+        await standalone.waitFor({ state: "attached" });
         await editor.tap();
         await page.evaluate(() => {
           const viewport = window.visualViewport!;
@@ -65,22 +63,19 @@ suite.define(() => {
           viewport.dispatchEvent(new Event("resize"));
           viewport.dispatchEvent(new Event("scroll"));
         });
-        await polledVisible(speed).toBe(true);
-        await polledFocus(editor).toBe(true);
-        const tapWithinKeyboardViewport = async (control: typeof effort, fraction = 0.5) => {
+        await polledCount(standalone).toBe(0);
+        const tap = async (control: typeof model, fraction = 0.5) => {
           await control.waitFor();
           await expect
             .poll(() =>
-              control.evaluate((element, fraction) => {
-                const box = element.getBoundingClientRect();
-                const x = box.x + box.width * fraction;
-                const y = box.y + box.height / 2;
+              control.evaluate((el, f) => {
+                const b = el.getBoundingClientRect();
                 return (
-                  box.left >= 0 &&
-                  box.right <= 320 &&
-                  box.top >= 0 &&
-                  box.bottom <= 634 &&
-                  element.contains(document.elementFromPoint(x, y))
+                  b.left >= 0 &&
+                  b.right <= 320 &&
+                  b.top >= 0 &&
+                  b.bottom <= 634 &&
+                  el.contains(document.elementFromPoint(b.left + b.width * f, b.top + b.height / 2))
                 );
               }, fraction),
             )
@@ -88,30 +83,29 @@ suite.define(() => {
           const box = await layoutBox(control);
           await page.touchscreen.tap(box.x + box.width * fraction, box.y + box.height / 2);
         };
-        await tapWithinKeyboardViewport(speed);
-        const fast = composer.locator('[data-chat-speed-option="on"]');
-        await tapWithinKeyboardViewport(fast);
-        await expect.poll(() => speed.getAttribute("data-chat-fast-mode")).toBe("true");
+        await tap(model);
+        const menu = composer.locator(".chat-controls__model-menu");
+        const slider = menu.getByRole("slider");
+        await polledAttribute(slider, "data-chat-thinking-values").toBe("off,low");
+        await tap(menu.locator('[data-chat-model-option="openai/gpt-5.4"]').first());
+        await polledAttribute(model, "data-chat-select-value").toBe("openai/gpt-5.4");
+        await polledAttribute(slider, "data-chat-thinking-values").toBe("off,medium,high");
+        await tap(slider, 0.98);
+        await polledAttribute(slider, "aria-valuetext").toBe("High");
+        const fast = menu.locator('[data-chat-speed-option="on"]');
+        await tap(fast);
+        await polledAttribute(fast, "aria-checked").toBe("true");
         await polledFocus(editor).toBe(true);
-        await tapWithinKeyboardViewport(speed);
-        await polledVisible(fast).toBe(false);
-        await tapWithinKeyboardViewport(effort);
-        const slider = composer.getByRole("slider");
-        await polledAttribute(slider, "step").toBe("1");
-        const expanded = composer.locator(".chat-controls__keyboard-effort-panel");
-        await polledCount(expanded.locator(".chat-controls__reasoning-dot")).toBe(3);
-        expect(await expanded.locator(".oc-menu-heading").count()).toBe(0);
-        expect((await layoutBox(slider)).y).toBeGreaterThanOrEqual(bottom(await layoutBox(effort)));
-        await polledAttribute(slider, "data-chat-thinking-values").toBe("off,low,high");
-        await tapWithinKeyboardViewport(slider, 0.98);
-        await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("high");
-        await polledFocus(editor).toBe(true);
-        expect(
-          (await gateway.getRequests("sessions.patch")).map((request) => request.params),
-        ).toEqual([
-          expect.objectContaining({ fastMode: true }),
-          expect.objectContaining({ thinkingLevel: "high" }),
-        ]);
+        const patches = (await gateway.getRequests("sessions.patch")).map(
+          (request) => request.params,
+        );
+        expect(patches).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ model: "openai/gpt-5.4" }),
+            expect.objectContaining({ thinkingLevel: "high" }),
+            expect.objectContaining({ fastMode: true }),
+          ]),
+        );
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
       },
@@ -348,7 +342,8 @@ suite.define(() => {
           .toBe(true);
       }
       await result.click();
-      await polledVisible(modelMenu).toBe(false);
+      // The reduced viewport keeps settings in this picker after model selection.
+      await polledVisible(modelMenu).toBe(true);
     });
   });
 
