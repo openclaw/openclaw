@@ -873,7 +873,7 @@ var External = [
     /(^profileId$|^connectId$)/u,
     /(^profileId$|^authProfileId$)/u,
     /(^profileId$|^provider$)/u,
-    /(^sessionKey$|^agentId$|^cursor$|^knownState$|^limit$|^maxBytes$|^offset$|^pendingBefore$|^inputRunIds$|^messageId$|^sessionId$|^maxChars$|^toolResultMaxChars$)/u,
+    /(^sessionKey$|^agentId$|^resumeToolEventsForRun$|^cursor$|^knownState$|^limit$|^maxBytes$|^offset$|^pendingBefore$|^inputRunIds$|^messageId$|^sessionId$|^maxChars$|^toolResultMaxChars$)/u,
     /(^pendingInputs$|^sessionInfo$|^commands$)/u,
     /(^shortId$|^slugHint$|^agentId$|^limit$|^maxBytes$|^toolResultMaxChars$)/u,
     /(^agentId$|^includeModels$|^ifRevision$|^authProfileId$|^sessionKey$)/u,
@@ -6175,6 +6175,9 @@ var External = [
     ) &&
     check_6(value.sessionKey) &&
     (value.agentId === void 0 || !("agentId" in value) || check_65(value.agentId)) &&
+    (value.resumeToolEventsForRun === void 0 ||
+      !("resumeToolEventsForRun" in value) ||
+      check_104(value.resumeToolEventsForRun)) &&
     (value.cursor === void 0 || !("cursor" in value) || check_276(value.cursor)) &&
     (value.knownState === void 0 || !("knownState" in value) || check_833(value.knownState)) &&
     (value.limit === void 0 || !("limit" in value) || check_834(value.limit)) &&

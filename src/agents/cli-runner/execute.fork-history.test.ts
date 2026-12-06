@@ -18,7 +18,9 @@ import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.
 import { rememberCliForkRequester, readLiveCliForkRequester } from "../cli-fork-requester.js";
 import { requireArgAfter } from "../cli-runner.test-helpers.js";
 import { persistCliCompactionCheckpoint } from "../cli-session-store.js";
+import { FailoverError } from "../failover-error.js";
 import { SessionManager } from "../sessions/session-manager.js";
+import { runCliRecovery } from "./cli-run-recovery.js";
 import { persistCliAssistantTranscript } from "./cli-run-transcript.js";
 import {
   closePluginTestAdmissions,
@@ -39,6 +41,7 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
   });
   const { context } = await createExecution({
     config: {},
+    timeoutMs: 60_000,
     resumeArgs: ["--resume", "{sessionId}"],
   });
   onTestFinished(closePluginTestAdmissions);
@@ -218,14 +221,16 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
   if (requesterId) {
     // Same copied transcript, but message policy invalidated its native checkpoint.
     const fresh = (
-      reason: "message-policy" | "auth-unknown" | "cwd" = "message-policy",
+      reason: "message-policy" | "auth-unknown" | "cwd" | "session-expired" = "message-policy",
       child = target,
       opener = requesterId,
+      nativeSessionId?: string,
     ) =>
       loadCliSessionPromptContext({
         ...context.params,
         ...child,
         sessionTarget: child,
+        nativeSessionId,
         rawTranscriptReseedReason: reason,
         allowRawTranscriptReseed: true,
         forkRequesterUserEntryId: opener,
@@ -244,6 +249,49 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
       { type: "image", mimeType: "image/png", data: png.toString("base64") },
     ]);
     assert(opening.resumeContext && opening.forkImages);
+    // Claude rejected the native checkpoint, not the OpenClaw copy of the spawning input.
+    const rejected = await fresh("session-expired", target, requesterId, binding.sessionId);
+    Object.assign(context, rejected);
+    context.openClawHistoryPrompt = context.params.prompt;
+    const retry = () =>
+      runCliRecovery({
+        context,
+        executeAttempt: async (sessionId, options) => {
+          if (sessionId) {
+            throw new FailoverError("checkpoint rejected", {
+              reason: "session_expired",
+              code: "cli_resume_at_unsupported",
+            });
+          }
+          return executePreparedCliRun(
+            {
+              ...context,
+              params: {
+                ...context.params,
+                forkCliSessionOnResume: options?.forkCliSessionOnResume,
+                cliSessionResumeAt: options?.resumeAt,
+              },
+            },
+            sessionId,
+            { ...options, forkImages: rejected.forkImages },
+          );
+        },
+        finishAttempt: async () => ({ meta: { durationMs: 0 } }),
+        finishDeliveredFailure: async () => undefined,
+        onTerminalFailure: async () => {},
+      });
+    await retry();
+    const replacement = execute.mock.calls.at(-1)?.[0];
+    expect(replacement?.promptContext?.forkInputImages).toEqual(opening.forkImages);
+    expect(replacement?.promptContext?.prependContext).not.toMatch(
+      /STOPPED-123|BEGIN-FABLE|unrelated queued input/,
+    );
+    assert(rejected.freshForkImageContext);
+    context.openClawHistoryPrompt = rejected.freshForkImageContext;
+    context.beforeModelRequest = async ({ prompt }) => ({ prompt });
+    await retry();
+    expect(execute.mock.calls.at(-1)?.[0].promptContext?.forkInputImages).toBeUndefined();
+    context.openClawHistoryPrompt = undefined;
     context.reusableCliSession = { mode: "none" };
     context.params.cliSessionResumeAt = undefined;
     context.resumeContext = opening.resumeContext;
