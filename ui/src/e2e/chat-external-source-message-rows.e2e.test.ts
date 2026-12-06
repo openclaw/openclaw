@@ -18,54 +18,53 @@ suite.define(() => {
           { id: "here", target: "telegram:123", message: reply },
           { id: "elsewhere", target: "telegram:456", message: "A separate update." },
         ];
-        const history = prepareChatHistoryFixture(
-          [
-            { role: "user", content: "Send the travel updates." },
-            {
-              role: "assistant",
-              stopReason: "toolUse",
-              content: sends.map(({ id, target, message }) => ({
-                type: "toolCall",
-                id,
-                name: "message",
-                arguments: { action: "send", final: false, target, message },
-              })),
-            },
-            ...sends.map(({ id, target }) => ({
-              role: "toolResult",
-              toolName: "message",
-              toolCallId: id,
-              isError: false,
-              content: [{ type: "text", text: "Delivered." }],
-              details: {
-                channel: "telegram",
-                to: target,
-                deliveryStatus: "sent",
-                ...(id === "here" ? { sourceReplyRoute: "current-source" } : {}),
-                messageDelivery: {
-                  status: "settled",
-                  partialDelivery: false,
-                  primaryPlatformMessageId: id,
-                  createdThreadIds: [],
-                },
-              },
+        const messages: Record<string, unknown>[] = [
+          { role: "user", content: "Send the travel updates." },
+          {
+            role: "assistant",
+            stopReason: "toolUse",
+            content: sends.map(({ id, target, message }) => ({
+              type: "toolCall",
+              id,
+              name: "message",
+              arguments: { action: "send", final: false, target, message },
             })),
-            {
-              role: "assistant",
-              content: [{ type: "text", text: reply }],
-              openclawDeliveryMirror: {
-                kind: "message-tool-source-reply",
-                final: false,
-                toolCallId: "here",
+          },
+          ...sends.map(({ id, target }) => ({
+            role: "toolResult",
+            toolName: "message",
+            toolCallId: id,
+            isError: false,
+            content: [{ type: "text", text: "Delivered." }],
+            details: {
+              channel: "telegram",
+              to: target,
+              deliveryStatus: "sent",
+              ...(id === "here" ? { sourceReplyRoute: "current-source" } : {}),
+              messageDelivery: {
+                status: "settled",
+                partialDelivery: false,
+                primaryPlatformMessageId: id,
+                createdThreadIds: [],
               },
             },
-            { role: "assistant", content: final, stopReason: "stop" },
-          ].map((message, index) => ({
-            ...message,
-            runId: "travel-updates",
-            timestamp: 1_800_000_000_000 + index * 1000,
           })),
-        );
+          {
+            role: "assistant",
+            content: [{ type: "text", text: reply }],
+            openclawDeliveryMirror: {
+              kind: "message-tool-source-reply",
+              final: false,
+              toolCallId: "here",
+            },
+          },
+          { role: "assistant", content: final, stopReason: "stop" },
+        ];
+        for (const [index, message] of messages.entries()) {
+          message.runId = "travel-updates";
+          message.timestamp = 1_800_000_000_000 + index * 1000;
+        }
+        const history = prepareChatHistoryFixture(messages);
         await installMockGateway(page, {
           sessionKey,
           historyMessages: history.messages,
