@@ -31,7 +31,6 @@ import {
   canUseCodexModelBackedApprovalsReviewerForModel,
   isCodexPairedNodeRemoteExecPlacementSandbox,
   isCodexRemoteExecPlacementSandbox,
-  readCodexPluginConfig,
   readCodexRequirementsToml,
   resolveCodexAppServerHomeScope,
   resolveCodexComputerUseConfig,
@@ -85,7 +84,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
         ? { expected: params.expectedRuntimeArtifact }
         : {}
       : undefined;
-  const pluginConfig = readCodexPluginConfig(options.pluginConfig);
+  const pluginConfig = options.pluginConfig ?? {};
   const requirementsToml = readCodexRequirementsToml({});
   const computerUseConfig = resolveCodexComputerUseConfig({ pluginConfig });
   const { sessionAgentId } = resolveSessionAgentIdsStrict({

@@ -1,12 +1,15 @@
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import type { OpenClawPluginCommandDefinition } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  OpenClawPluginCommandDefinition,
+  PluginCommandContext,
+} from "openclaw/plugin-sdk/plugin-entry";
 import type { CodexCommandDeps } from "./command-handler-deps.js";
 
 const loadCommandDispatch = createLazyRuntimeModule(() => import("./command-dispatch.js"));
 
 export type CodexCommandOptions = {
   pluginConfig?: unknown;
-  resolvePluginConfig?: () => unknown;
+  resolvePluginConfig?: (config: PluginCommandContext["config"]) => unknown;
   deps: CodexCommandDeps;
 };
 

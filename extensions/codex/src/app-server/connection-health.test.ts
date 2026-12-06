@@ -3,7 +3,6 @@ import type { OpenClawPluginServiceContextV2 } from "openclaw/plugin-sdk/plugin-
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import { loadPluginInstanceForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
-import { readCodexConfigEntry } from "./config-parsing.js";
 import { createCodexAppServerConnectionHealthService } from "./connection-health.js";
 import { createClientHarness } from "./test-support.js";
 
@@ -129,7 +128,6 @@ async function createService(
     logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   };
   const service = createCodexAppServerConnectionHealthService({
-    getPluginConfig: () => readCodexConfigEntry(ctx.config),
     getRuntimeConfig: () => ctx.config,
   });
   stopService = async () => {

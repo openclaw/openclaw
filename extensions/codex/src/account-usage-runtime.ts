@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { listAgentIds, resolveAgentDir } from "openclaw/plugin-sdk/agent-scope-runtime";
+import { selectCurrentPluginConfig } from "openclaw/plugin-sdk/config-contracts";
 import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
 import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
@@ -65,7 +66,7 @@ export async function handleCodexAccountUsage({
       };
       assertPrepared();
       const { start } = resolveCodexAppServerRuntimeOptions({
-        pluginConfig: readCodexPluginConfig(config.plugins?.entries?.codex?.config),
+        pluginConfig: readCodexPluginConfig(selectCurrentPluginConfig(config)),
       });
       if (isCodexAppServerProxyLaunch(start.args)) {
         throw new Error(

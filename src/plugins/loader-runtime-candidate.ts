@@ -16,6 +16,7 @@ import {
   PluginDashboardDeclarationError,
   registerPluginDashboardCapabilities,
 } from "./dashboard-capabilities.js";
+import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import type { PluginCandidate } from "./discovery.js";
 import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import { loadSetupRuntimeChannelCandidate } from "./loader-channel-runtime.js";
@@ -55,7 +56,7 @@ import { resolvePluginModuleExport } from "./module-export.js";
 import { resolveExternalPluginRuntimeDependencyRepairHint } from "./official-external-plugin-repair-hints.js";
 import { resolveConfiguredRuntimePluginInstallCandidate } from "./official-runtime-plugins.js";
 import { openPluginRootFileSync } from "./path-safety.js";
-import { getPluginInstance } from "./plugin-instance-scope.js";
+import { getPluginInstance, resolvePluginInstanceOwner } from "./plugin-instance-scope.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { withProfile } from "./plugin-load-profile.js";
 import { preparePluginModule } from "./plugin-module-loader-cache.js";
@@ -335,6 +336,9 @@ export function* loadRuntimePluginCandidate(params: {
     return;
   }
 
+  if (isPluginEnabledByDefaultForPlatform(manifestRecord)) {
+    resolvePluginInstanceOwner(record, registry).enabledByDefault = true;
+  }
   const beforeArtifactPreparation = performance.now();
   const artifactParams = {
     pluginId,

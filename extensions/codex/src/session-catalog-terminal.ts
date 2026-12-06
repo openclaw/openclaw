@@ -1,6 +1,9 @@
 import { resolveDefaultAgentDir } from "openclaw/plugin-sdk/agent-harness-registration";
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-scope-runtime";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  selectCurrentPluginConfig,
+  type OpenClawConfig,
+} from "openclaw/plugin-sdk/config-contracts";
 import {
   decodeNodePtyResumeParams,
   decodeNodePtyStartParams,
@@ -143,8 +146,8 @@ export function createCodexTerminalNodeHostCommand(
     duplex: true,
     hasActiveWork: () => false,
     isAvailable: ({ config, env }) =>
-      (readCodexPluginConfig(config.plugins?.entries?.codex?.config).appServer?.transport ??
-        "stdio") === "stdio" &&
+      (readCodexPluginConfig(selectCurrentPluginConfig(config)).appServer?.transport ?? "stdio") ===
+        "stdio" &&
       Boolean(
         resolveNodeHostExecutable("codex", {
           env,

@@ -1,11 +1,16 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, expect, it, vi } from "vitest";
 import * as snapshots from "../config/runtime-snapshot.js";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import * as normalization from "../plugins/config-normalization-shared.js";
 import { normalizePluginsConfig as readNormalizedPluginsConfig } from "../plugins/config-state.js";
 import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
-import { createPluginConfigReader, type OpenClawConfig } from "./config-contracts.js";
+import { createRuntimeConfig } from "../plugins/runtime/runtime-config.js";
+import {
+  createPluginConfigParser,
+  selectCurrentPluginConfig,
+  type OpenClawConfig,
+} from "./config-contracts.js";
 import * as runtime from "./plugin-config-runtime.js";
 
 afterEach(() => snapshots.clearRuntimeConfigSnapshot());
@@ -13,66 +18,59 @@ const configFor = (entries: NonNullable<OpenClawConfig["plugins"]>["entries"]): 
   plugins: { entries },
 });
 
-it("selects only the invoking plugin’s entry and detaches parser inputs and results across publications", () => {
+it("selects only the active instance’s immutable block from the supplied generation", () => {
   const alpha = createOwnedTestInstance("alpha", "bundled");
   const beta = createOwnedTestInstance("beta", "bundled");
+  alpha.owner!.enabledByDefault = true;
   const own = { nested: { count: 1 } };
-  const other = { nested: { count: 10 } };
-  const cfg = configFor({ " ALPHA ": { config: own }, beta: { config: other } });
-  const parser = vi.fn((value: unknown) => {
-    const nested = asOptionalRecord(asOptionalRecord(value)?.nested);
-    if (!nested || typeof nested.count !== "number") {
-      throw new Error("expected one settings block");
-    }
-    nested.count++;
-    return nested;
+  const cfg = configFor({
+    " ALPHA ": { config: own },
+    beta: { enabled: true, config: { count: 10 } },
   });
-  const reader = createPluginConfigReader(parser);
+  const select = (root: OpenClawConfig) => alpha.run(() => selectCurrentPluginConfig(root));
   snapshots.setRuntimeConfigSnapshot(cfg);
-  expect(reader.entry(cfg)).toBeUndefined();
-  const readAlpha = () => alpha.run(() => reader.entry(cfg));
-  const first = readAlpha();
-  expect(first).toEqual({ count: 2 });
-  expect(reader.parse(own)).toBe(first);
-  expect(beta.run(() => reader.entry(cfg))).toEqual({ count: 11 });
-  expect(parser).toHaveBeenCalledTimes(2);
-  expect([own.nested.count, other.nested.count]).toEqual([1, 10]);
+  expect(selectCurrentPluginConfig(cfg)).toBeUndefined();
+  const first = alpha.run(() => selectCurrentPluginConfig(createRuntimeConfig().current()));
+  const stale = alpha.run(() => AsyncLocalStorage.snapshot());
+  expect(() => stale(() => selectCurrentPluginConfig(cfg))).toThrow("reloaded or disabled");
+  expect(first).toEqual(own);
+  expect(Object.isFrozen(first?.nested)).toBe(true);
   expect(Object.isFrozen(own.nested)).toBe(false);
+  expect(select(cfg)).toBe(first);
+  expect(beta.run(() => selectCurrentPluginConfig(cfg))).toEqual({ count: 10 });
+  expect(
+    beta.run(() => selectCurrentPluginConfig(configFor({ beta: { config: own } }))),
+  ).toBeUndefined();
+  alpha.owner!.record.id = "beta";
   own.nested.count = 4;
   snapshots.setRuntimeConfigSnapshot(cfg);
-  expect(readAlpha()).toEqual({ count: 5 });
-  expect(first).toEqual({ count: 2 });
-  alpha.owner!.record.id = "beta";
-  expect(readAlpha()).toEqual({ count: 5 });
+  expect(select(cfg)).toEqual({ nested: { count: 4 } });
+  expect(first).toEqual({ nested: { count: 1 } });
+  for (const plugins of [{ deny: ["alpha"] }, { allow: ["beta"] }, { enabled: false }]) {
+    expect(select({ plugins: { ...cfg.plugins, ...plugins } })).toBeUndefined();
+  }
+  expect(select(configFor({ alpha: { enabled: false, config: own } }))).toBeUndefined();
+  expect(select({})).toBeUndefined();
+  const standalone = configFor({ alpha: { config: own }, beta: { config: { date: new Date(0) } } });
+  const held = select(standalone);
+  own.nested.count = 7;
+  expect(held).toEqual({ nested: { count: 4 } });
+  expect(select(standalone)).toEqual({ nested: { count: 7 } });
+  expect(() => select(configFor({ alpha: { config: { date: new Date(0) } } }))).toThrow(TypeError);
 });
 
 it("does not grant a legacy alias the canonical plugin's settings", () => {
   const alias = createOwnedTestInstance("google-gemini-cli", "global");
   const google = createOwnedTestInstance("google", "global");
   const config = configFor({ google: { enabled: true, config: { marker: "google-only" } } });
-  const reader = createPluginConfigReader((value) => value);
-  expect(google.run(() => reader.entry(config))).toEqual({ marker: "google-only" });
-  expect(alias.run(() => reader.entry(config))).toBeUndefined();
-});
-
-it("does not cache caller-owned opaque input or lend an opaque published entry", () => {
-  const value = { date: new Date(0) };
-  const parser = vi.fn(() => value.date.getTime());
-  const reader = createPluginConfigReader(parser);
-  expect(reader.parse(value)).toBe(0);
-  value.date.setTime(1);
-  expect(reader.parse(value)).toBe(1);
-  const cfg = configFor({ alpha: { config: value } });
-  snapshots.setRuntimeConfigSnapshot(cfg);
-  const alpha = createOwnedTestInstance("alpha", "bundled");
-  expect(() => alpha.run(() => reader.entry(cfg))).toThrow(TypeError);
-  expect(() => reader.parse(value)).toThrow(TypeError);
-  expect(parser).toHaveBeenCalledTimes(2);
+  expect(google.run(() => selectCurrentPluginConfig(config))).toEqual({ marker: "google-only" });
+  expect(alias.run(() => selectCurrentPluginConfig(config))).toBeUndefined();
 });
 
 it("parses published and captured plugin configs once without retaining mutable inputs", () => {
   const parse = vi.fn((value: unknown) => structuredClone(value as { nested: { value: number } }));
-  const read = runtime.createPluginConfigParser("demo", parse);
+  expect(createPluginConfigParser).toBe(runtime.createPluginConfigParser);
+  const read = createPluginConfigParser("demo", parse);
   const live = { nested: { value: 1 } };
   const config = configFor({ demo: { config: live } });
   snapshots.setRuntimeConfigSnapshot(config);

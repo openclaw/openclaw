@@ -11,6 +11,7 @@ import type {
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import type { resolveCodexAppServerAuthProfileIdForAgent } from "./app-server/auth-profile.js";
+import type { CodexPluginConfig } from "./app-server/config-contracts.js";
 import { assertCodexBindingMayBeReplaced } from "./app-server/session-binding-record.js";
 import type { CodexAppServerBindingStore } from "./app-server/session-binding.js";
 import { withCodexConversationThreadActivity } from "./app-server/thread-ownership-queue.js";
@@ -34,7 +35,7 @@ const loadThreadOwnership = createLazyRuntimeModule(
 
 type CodexConversationRunOptions = {
   bindingStore: CodexAppServerBindingStore;
-  pluginConfig?: unknown;
+  pluginConfig?: CodexPluginConfig;
   config?: Parameters<typeof resolveCodexAppServerAuthProfileIdForAgent>[0]["config"];
   resumeCodexCliSessionOnNode?: (
     params: Omit<Parameters<typeof resumeCodexCliSessionOnNode>[0], "runtime">,

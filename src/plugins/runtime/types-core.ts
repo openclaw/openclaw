@@ -17,14 +17,6 @@ type RuntimeWriteConfigOptions = {
   unsetPaths?: string[][];
 };
 
-type DeepReadonly<T> = T extends (...args: never[]) => unknown
-  ? T
-  : T extends readonly (infer U)[]
-    ? ReadonlyArray<DeepReadonly<U>>
-    : T extends object
-      ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
-      : T;
-
 type RuntimeConfigAfterWrite = import("../../config/config.js").ConfigWriteAfterWrite;
 type RuntimeConfigReplaceResult = import("../../config/mutate.js").ConfigReplaceResult;
 type RuntimeProviderListParams = {
@@ -97,7 +89,7 @@ export type PluginRuntimeCore = {
       /** Independent mutable copy retaining the published config's resolution facts. */
       (options: { clone: true }): import("../../config/types.openclaw.js").OpenClawConfig;
       /** Keep the default last so ReturnType consumers retain the readonly snapshot. */
-      (): DeepReadonly<import("../../config/types.openclaw.js").OpenClawConfig>;
+      (): import("../../config/types.openclaw.js").ReadonlyOpenClawConfig;
     };
     /**
      * Persist a focused config mutation. Callers must choose the post-write

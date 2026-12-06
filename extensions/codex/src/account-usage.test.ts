@@ -1,11 +1,12 @@
-import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
 import { withAuthProfileStoreAtEffect } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { handleCodexAccountUsage } from "./account-usage-runtime.js";
 import { readCodexAppServerUsage } from "./app-server/request.js";
+import { useCodexInvocationScope } from "./config-reader.test-support.js";
 
 vi.mock("openclaw/plugin-sdk/provider-auth-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/provider-auth-runtime")>()),
@@ -24,6 +25,8 @@ function usage(usedPercent: number) {
     },
   };
 }
+
+useCodexInvocationScope();
 
 describe("codex.accountUsage", () => {
   let config: OpenClawConfig;

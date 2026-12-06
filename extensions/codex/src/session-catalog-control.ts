@@ -7,7 +7,6 @@ import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { resolveCodexAppServerLocalHomeDir } from "./app-server/auth-start-options.js";
 import { CODEX_CONTROL_METHODS } from "./app-server/capabilities.js";
 import type { CodexAppServerStartOptions } from "./app-server/config-contracts.js";
-import { readCodexPluginConfig } from "./app-server/config-parsing.js";
 import { fingerprintCodexPolicy } from "./app-server/config-policy-json.js";
 import type { resolveCodexSupervisionAppServerRuntimeOptions } from "./app-server/config-runtime.js";
 import type { CodexManagedThreadStore } from "./app-server/managed-thread-store.js";
@@ -31,6 +30,7 @@ import {
 import { requireEligibleCodexThread } from "./session-catalog-eligibility.js";
 import { codexCatalogResidentHomeKey } from "./session-catalog-events.js";
 import { createCodexCatalogHomeResolver, type CodexCatalogHome } from "./session-catalog-homes.js";
+import type { CodexCatalogIndexOptions } from "./session-catalog-index-contract.js";
 import type { CodexCatalogState } from "./session-catalog-index-state.js";
 import type { CodexCatalogIndex } from "./session-catalog-index.js";
 import {
@@ -196,7 +196,7 @@ function createCodexSessionCatalogControlFromRequests(params: {
 
 type CodexCatalogRequestOptions = {
   agentDir: string | undefined;
-  config: OpenClawConfig | undefined;
+  config: OpenClawConfig;
   startOptions: CodexAppServerStartOptions;
 };
 
@@ -209,7 +209,7 @@ type CodexCatalogControlSource = Pick<
 export function createCodexSessionCatalogControl(params: {
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
-  getPluginConfig: () => unknown;
+  getPluginConfig: (config: OpenClawConfig) => unknown;
   getRuntimeConfig: () => OpenClawConfig | undefined;
   resolveRuntimeOptions: typeof resolveCodexSupervisionAppServerRuntimeOptions;
   now?: () => number;
@@ -218,7 +218,6 @@ export function createCodexSessionCatalogControl(params: {
 }): CodexSessionCatalogControlFactory & { start(): Promise<void>; stop(): Promise<void> } {
   const now = params.now ?? Date.now;
   const sourceBackoff = new CodexCatalogSourceBackoff(now);
-  const noConfig: OpenClawConfig = {};
   const resolveRuntimeOptions: typeof params.resolveRuntimeOptions = (options) => {
     const runtime = params.resolveRuntimeOptions(options);
     return runtime.start.transport === "stdio" && runtime.start.commandSource === "managed"
@@ -232,16 +231,16 @@ export function createCodexSessionCatalogControl(params: {
     resolveRuntimeOptions,
     ...(params.env ? { env: params.env } : {}),
   });
+  type Admission = ReturnType<typeof homeResolver.admit>;
   type ResidentBinding = {
     agentId: string | undefined;
     source: CodexCatalogControlSource | undefined;
     options: CodexCatalogRequestOptions;
-    pluginConfig: ReturnType<typeof readCodexPluginConfig>;
+    admission: Admission;
   };
   const indexes = new Map<string, { index: CodexCatalogIndex; binding: ResidentBinding }>();
   const directHomes = new Map<string, Promise<string>>();
   const residentRequests = new Set<Promise<CodexCatalogIndex>>();
-  type Admission = ReturnType<typeof homeResolver.admit>;
   let generation: Admission | undefined;
   let closed = false;
   let runBackground = (run: () => Promise<void>) => run();
@@ -267,8 +266,13 @@ export function createCodexSessionCatalogControl(params: {
         // Keep the home's rows and watchers, not the old request's config or source fence.
         binding.agentId = agentId;
         binding.source = current;
-        binding.options = resolveRequestOptions(current.appServer.start, agentId, current);
-        binding.pluginConfig = admission.pluginConfig;
+        binding.options = resolveRequestOptions(
+          admission.config,
+          current.appServer.start,
+          agentId,
+          current,
+        );
+        binding.admission = admission;
       } else {
         indexes.delete(id);
         closing.push(index.close());
@@ -303,16 +307,16 @@ export function createCodexSessionCatalogControl(params: {
     return homes;
   };
   const resolveResident = async (
+    admission: Admission,
     agentId: string | undefined,
     source?: CodexCatalogControlSource,
   ): Promise<CodexCatalogIndex> => {
     if (closed) {
       throw new Error("Codex resident catalog is closed");
     }
-    const admission = homeResolver.admit();
     const pluginConfig = admission.pluginConfig;
     const runtime = source?.appServer ?? resolveRuntimeOptions({ pluginConfig });
-    const requestOptions = resolveRequestOptions(runtime.start, agentId, source);
+    const requestOptions = resolveRequestOptions(admission.config, runtime.start, agentId, source);
     // Direct controls without discovery have no current inventory to adopt.
     observeHomes(admission, agentId, source ? [source] : []);
     const key = source?.sourceHomeId ?? agentId ?? "";
@@ -356,51 +360,18 @@ export function createCodexSessionCatalogControl(params: {
               "sessions",
             )
           : undefined);
-      const binding: ResidentBinding = { agentId, source, options: requestOptions, pluginConfig };
+      const binding: ResidentBinding = { agentId, source, options: requestOptions, admission };
       let nativeAttempt: ReturnType<CodexCatalogSourceBackoff["begin"]> | undefined;
       // A smaller wire limit belongs to this resident home and resets with its index.
       let nativePageLimit = Infinity;
-      index = new CodexCatalogIndex({
-        homeId,
-        requestTimeoutMs: runtime.requestTimeoutMs,
-        runBackground: (run) => runBackground(run),
-        localSessionsRoot: root,
-        // A local event home can be reached through different launchers or authenticated sockets.
-        state: params.openResidentState?.(
-          fingerprintCodexPolicy({
-            homeId,
-            root,
-            start: runtime.start,
-            remoteWorkspaceRoot: runtime.remoteWorkspaceRoot,
-          }),
-        ),
-        runNativeWalk: async (run) => {
-          try {
-            const result = await run();
-            if (nativeAttempt?.allowed) {
-              nativeAttempt.resolved();
-            }
-            return result;
-          } catch (error) {
-            if (nativeAttempt?.allowed) {
-              nativeAttempt.rejected(error);
-            }
-            throw error;
-          } finally {
-            nativeAttempt = undefined;
-          }
-        },
-        assertCurrent: () => {
-          if (closed) {
-            throw new Error("Codex resident catalog is closed");
-          }
-        },
-        readNative: async (query, remainingRows, foreground) => {
+      const readNativeFor =
+        (admitted: ResidentBinding): CodexCatalogIndexOptions["readNative"] =>
+        async (query, remainingRows, foreground) => {
           const currentSource = binding.source;
           currentSource?.assertCurrent();
           const requests = createRequestSnapshot(
-            binding.agentId,
-            currentSource,
+            admitted.agentId,
+            admitted.source,
             true,
             query.useStateDbOnly
               ? (thread) => {
@@ -409,7 +380,7 @@ export function createCodexSessionCatalogControl(params: {
                 }
               : undefined,
             Math.min(64, remainingRows),
-            binding,
+            admitted,
           );
           const attempt = foreground
             ? requests.beginList(foreground)
@@ -486,6 +457,45 @@ export function createCodexSessionCatalogControl(params: {
             observation?.close();
             diagnostics?.finish(outcome);
           }
+        };
+      index = new CodexCatalogIndex({
+        homeId,
+        requestTimeoutMs: runtime.requestTimeoutMs,
+        runBackground: (run) => runBackground(run),
+        localSessionsRoot: root,
+        // A local event home can be reached through different launchers or authenticated sockets.
+        state: params.openResidentState?.(
+          fingerprintCodexPolicy({
+            homeId,
+            root,
+            start: runtime.start,
+            remoteWorkspaceRoot: runtime.remoteWorkspaceRoot,
+          }),
+        ),
+        runNativeWalk: async (run) => {
+          try {
+            const result = await run();
+            if (nativeAttempt?.allowed) {
+              nativeAttempt.resolved();
+            }
+            return result;
+          } catch (error) {
+            if (nativeAttempt?.allowed) {
+              nativeAttempt.rejected(error);
+            }
+            throw error;
+          } finally {
+            nativeAttempt = undefined;
+          }
+        },
+        assertCurrent: () => {
+          if (closed) {
+            throw new Error("Codex resident catalog is closed");
+          }
+        },
+        get readNative() {
+          // A native walk retains its settings; the resident source still owns liveness.
+          return readNativeFor({ ...binding });
         },
       });
       indexes.set(homeId, { index, binding });
@@ -493,26 +503,26 @@ export function createCodexSessionCatalogControl(params: {
     return index;
   };
   const residentFor = (
+    admission: Admission,
     agentId: string | undefined,
     source?: CodexCatalogControlSource,
   ): Promise<CodexCatalogIndex> => {
-    const request = resolveResident(agentId, source);
+    const request = resolveResident(admission, agentId, source);
     residentRequests.add(request);
     const release = () => residentRequests.delete(request);
     void request.then(release, release);
     return request;
   };
   const resolveRequestOptions = (
+    runtimeConfig: OpenClawConfig,
     startOptions: CodexAppServerStartOptions,
     agentId: string | undefined,
     source?: CodexCatalogControlSource,
   ): CodexCatalogRequestOptions => {
     source?.assertCurrent();
-    const runtimeConfig = params.getRuntimeConfig();
     // Keep owner-published config and prepared connection facts without copying them.
     return {
-      agentDir:
-        source?.agentDir ?? (agentId ? resolveAgentDir(runtimeConfig ?? {}, agentId) : undefined),
+      agentDir: source?.agentDir ?? (agentId ? resolveAgentDir(runtimeConfig, agentId) : undefined),
       config: runtimeConfig,
       startOptions: source?.appServer.start ?? startOptions,
     };
@@ -526,10 +536,11 @@ export function createCodexSessionCatalogControl(params: {
     resident?: ResidentBinding,
   ): CodexSessionCatalogRequestSnapshot => {
     // Resident hydration outlives the call that read the scoped settings.
-    const pluginConfig = resident?.pluginConfig ?? readCodexPluginConfig(params.getPluginConfig());
+    const admission = resident?.admission ?? homeResolver.admit();
+    const pluginConfig = admission.pluginConfig;
     const runtime = source?.appServer ?? resolveRuntimeOptions({ pluginConfig });
     const requestOptions =
-      resident?.options ?? resolveRequestOptions(runtime.start, agentId, source);
+      resident?.options ?? resolveRequestOptions(admission.config, runtime.start, agentId, source);
     return createCodexCatalogRequestSnapshot(
       runtime.requestTimeoutMs,
       async (method, requestParams, timeoutMs, assertCurrent, observation) => {
@@ -549,14 +560,9 @@ export function createCodexSessionCatalogControl(params: {
           ...(timeoutMs === undefined ? {} : { timeoutMs }),
         });
       },
-      () => residentFor(agentId, source),
+      () => residentFor(admission, agentId, source),
       (request) =>
-        sourceBackoff.begin(
-          requestOptions.config ?? noConfig,
-          agentId,
-          source?.sourceHomeId,
-          request,
-        ),
+        sourceBackoff.begin(requestOptions.config, agentId, source?.sourceHomeId, request),
       catalogPreview === true,
     );
   };
@@ -568,13 +574,14 @@ export function createCodexSessionCatalogControl(params: {
     const withPinnedConnection: CodexSessionCatalogControl["withPinnedConnection"] = async (
       run,
     ) => {
-      const pluginConfig = readCodexPluginConfig(params.getPluginConfig());
+      const admission = homeResolver.admit();
+      const pluginConfig = admission.pluginConfig;
       const runtime = source?.appServer ?? resolveRuntimeOptions({ pluginConfig });
       const {
         agentDir,
         config: runtimeConfig,
         startOptions,
-      } = resolveRequestOptions(runtime.start, agentId, source);
+      } = resolveRequestOptions(admission.config, runtime.start, agentId, source);
       let catalogIndex: Promise<CodexCatalogIndex> | undefined;
       // Capture the request's config/home before loading execution; imports must
       // not let a concurrent reload move this pinned operation to another owner.
@@ -606,9 +613,8 @@ export function createCodexSessionCatalogControl(params: {
               assertCurrent,
               ...(observation ? { controlObservation: observation } : {}),
             }),
-          () => (catalogIndex ??= residentFor(agentId, source)),
-          (request) =>
-            sourceBackoff.begin(runtimeConfig ?? noConfig, agentId, source?.sourceHomeId, request),
+          () => (catalogIndex ??= residentFor(admission, agentId, source)),
+          (request) => sourceBackoff.begin(runtimeConfig, agentId, source?.sourceHomeId, request),
         );
         const pinnedControl: CodexSessionCatalogControl =
           createCodexSessionCatalogControlFromRequests({

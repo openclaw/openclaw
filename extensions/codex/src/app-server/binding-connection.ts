@@ -1,10 +1,11 @@
 // Codex helper module selects an app-server connection from private binding ownership.
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
 import type { EmbeddedRunAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { CodexCatalogHome } from "../session-catalog-types.js";
-import type { CodexAppServerRuntimeOptions } from "./config-contracts.js";
+import type { CodexAppServerRuntimeOptions, CodexPluginConfig } from "./config-contracts.js";
 import type { resolveCodexAppServerRuntimeOptions } from "./config-runtime.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
 
@@ -12,7 +13,11 @@ const loadBindingConnectionRuntime = createLazyRuntimeModule(
   () => import("./binding-connection.runtime.js"),
 );
 
-export type CodexCatalogHomeDiscovery = (agentDir: string) => Promise<readonly CodexCatalogHome[]>;
+export type CodexCatalogHomeDiscovery = (
+  agentDir: string,
+  config: OpenClawConfig | undefined,
+  pluginConfig: CodexPluginConfig,
+) => Promise<readonly CodexCatalogHome[]>;
 
 const catalogHomes = createPluginRuntimeStore<CodexCatalogHomeDiscovery>({
   key: "codex:catalog-home-resolver",

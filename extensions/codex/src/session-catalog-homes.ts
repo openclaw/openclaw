@@ -36,6 +36,7 @@ type CatalogHomeCandidate = {
 
 type CatalogGeneration = {
   config: OpenClawConfig;
+  runtimeOwner: OpenClawConfig;
   assertCurrent: () => void;
   pluginConfig: CodexPluginConfig;
   agentIds?: string[];
@@ -58,7 +59,7 @@ type CodexNodeHome = Pick<
 export function createCodexCatalogHomeResolver(params: {
   config: OpenClawConfig;
   getRuntimeConfig: () => OpenClawConfig | undefined;
-  getPluginConfig: () => unknown;
+  getPluginConfig: (config: OpenClawConfig) => unknown;
   resolveRuntimeOptions: typeof resolveCodexSupervisionAppServerRuntimeOptions;
   env?: NodeJS.ProcessEnv;
 }) {
@@ -66,20 +67,28 @@ export function createCodexCatalogHomeResolver(params: {
   const generations = new WeakMap<OpenClawConfig, CatalogGeneration>();
   let lastConfig = params.config;
   const currentConfig = () => (lastConfig = params.getRuntimeConfig() ?? lastConfig);
-  const generation = (prepared?: CodexPluginConfig) => {
-    const config = currentConfig();
+  const generation = (
+    config: OpenClawConfig,
+    pluginConfig: CodexPluginConfig,
+    runtimeOwner = config,
+  ) => {
     let current = generations.get(config);
-    if (!current || (prepared && !isDeepStrictEqual(prepared, current.pluginConfig))) {
+    if (
+      !current ||
+      current.runtimeOwner !== runtimeOwner ||
+      !isDeepStrictEqual(pluginConfig, current.pluginConfig)
+    ) {
       current = {
         config,
+        runtimeOwner,
         assertCurrent: () => {
-          if (currentConfig() !== config || generations.get(config) !== current) {
+          if (currentConfig() !== runtimeOwner || generations.get(config) !== current) {
             throw new CatalogParamsError(
               "Codex session catalog configuration changed; retry the request",
             );
           }
         },
-        pluginConfig: prepared ?? readCodexPluginConfig(params.getPluginConfig()),
+        pluginConfig,
         agentDirs: new Map(),
         paths: new Map(),
         directories: new Set(),
@@ -243,8 +252,10 @@ export function createCodexCatalogHomeResolver(params: {
     return homes;
   };
 
-  setCodexCatalogConnectionHomeResolver(async (directory) => {
-    const snapshot = generation();
+  setCodexCatalogConnectionHomeResolver(async (directory, config, pluginConfig) => {
+    // A rootless caller still owns its settings; only directory lookup uses the live root.
+    const runtimeOwner = currentConfig();
+    const snapshot = generation(config ?? runtimeOwner, pluginConfig, runtimeOwner);
     for (const id of agentIds(snapshot)) {
       await scheduler.yield();
       if (agentDir(snapshot, id) === directory) {
@@ -254,7 +265,10 @@ export function createCodexCatalogHomeResolver(params: {
     return [];
   });
 
-  const admit = () => generation(readCodexPluginConfig(params.getPluginConfig()));
+  const admit = () => {
+    const config = currentConfig();
+    return generation(config, readCodexPluginConfig(params.getPluginConfig(config)));
+  };
   return {
     admit,
     forAgent: (agentId: string, snapshot = admit()) => prepareAgentHomes(snapshot, agentId, true),

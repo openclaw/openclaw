@@ -41,6 +41,7 @@ import {
   threadStartResult as createThreadStartResult,
   turnStartResult,
 } from "./codex-app-server.test-fixtures.js";
+import { readCodexPluginConfig } from "./config-parsing.js";
 import * as codexRequirements from "./config-requirements.js";
 import { createCodexDynamicToolBridge } from "./dynamic-tools.js";
 import {
@@ -141,8 +142,9 @@ const activeHarnessHostClosuresForTest = new Set<() => void>();
 
 type RunCodexAppServerAttemptOptions = Omit<
   NonNullable<Parameters<typeof runCodexAppServerAttemptImpl>[1]>,
-  "bindingStore"
+  "bindingStore" | "pluginConfig"
 > & {
+  pluginConfig?: unknown;
   bindingStore?: NonNullable<Parameters<typeof runCodexAppServerAttemptImpl>[1]>["bindingStore"];
   registeredHarness?: NonNullable<
     Parameters<typeof runInHarnessToolAuthorityForTest>[3]
@@ -248,6 +250,7 @@ export function runCodexAppServerAttempt(
     try {
       return await runCodexAppServerAttemptImpl(admitted, {
         ...attemptOptions,
+        pluginConfig: readCodexPluginConfig(attemptOptions.pluginConfig),
         startupTimeoutFloorMs: attemptOptions.startupTimeoutFloorMs ?? 30_000,
         bindingStore: attemptOptions.bindingStore ?? testCodexAppServerBindingStore,
         ...(clientFactory ? { clientFactory } : {}),

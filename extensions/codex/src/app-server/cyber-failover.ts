@@ -1,5 +1,5 @@
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
-import { readCodexPluginConfig } from "./config-parsing.js";
+import type { CodexPluginConfig } from "./config-contracts.js";
 
 export type CodexCyberFailoverConfig = {
   mode: "auto" | "off";
@@ -11,8 +11,10 @@ const DEFAULT_CYBER_FAILOVER: CodexCyberFailoverConfig = {
   cooloffMs: 600_000,
 };
 
-export function resolveCodexCyberFailoverConfig(pluginConfig: unknown): CodexCyberFailoverConfig {
-  const configured = readCodexPluginConfig(pluginConfig).appServer?.cyberFailover;
+export function resolveCodexCyberFailoverConfig(
+  pluginConfig?: CodexPluginConfig,
+): CodexCyberFailoverConfig {
+  const configured = pluginConfig?.appServer?.cyberFailover;
   if (!configured) {
     return DEFAULT_CYBER_FAILOVER;
   }

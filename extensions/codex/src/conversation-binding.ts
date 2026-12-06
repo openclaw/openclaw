@@ -22,6 +22,7 @@ import {
   isCodexAppServerOverloadError,
   type CodexAppServerClient,
 } from "./app-server/client.js";
+import type { CodexPluginConfig } from "./app-server/config-contracts.js";
 import { codexSandboxPolicyForTurn } from "./app-server/config.js";
 import {
   assertCodexThreadAcceptsDirectInput,
@@ -92,7 +93,7 @@ async function runBoundTurn(params: {
   data: CodexAppServerConversationBindingData;
   prompt: string;
   event: PluginHookInboundClaimEvent;
-  pluginConfig?: unknown;
+  pluginConfig?: CodexPluginConfig;
   config?: CodexConversationConfig;
   sessionKey?: string;
   incognito: boolean;

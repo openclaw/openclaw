@@ -259,7 +259,7 @@ function publishRuntimeConfigSnapshot(
   ) {
     runtimeModelConfigCacheKey = hashModelConfig(config, sourceConfig ?? config);
   }
-  runtimeConfigPublication.current = { config, revision: metadata };
+  runtimeConfigPublication.current = { config, revision: metadata, captured };
   runtimeConfigValueFact = configFact;
   runtimeSourceConfigValueFact = sourceFact;
   sessionChanges.emit({ all: true, scope });

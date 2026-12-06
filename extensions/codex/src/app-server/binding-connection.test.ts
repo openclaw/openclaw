@@ -62,8 +62,9 @@ describe("Codex binding app-server connection", () => {
       const betaAgentDir = path.join(root, "agents/beta/agent");
       const processCodexHome = path.join(root, "process-codex-home");
       const alphaCodexHome = homeDir(alphaAgentDir);
+      const secondary = path.join(root, "configured-home");
       await Promise.all(
-        [processCodexHome, alphaCodexHome, homeDir(betaAgentDir)].map((dir) =>
+        [processCodexHome, alphaCodexHome, homeDir(betaAgentDir), secondary].map((dir) =>
           fs.mkdir(dir, { recursive: true }),
         ),
       );
@@ -73,14 +74,21 @@ describe("Codex binding app-server connection", () => {
           entries: { alpha: { agentDir: alphaAgentDir }, beta: { agentDir: betaAgentDir } },
         },
       } as OpenClawConfig;
-      const pluginConfig = { ...supervisedConfig(), appServer: { homeScope } };
+      const pluginConfig = {
+        ...supervisedConfig(),
+        appServer: { homeScope },
+        sessionCatalog: { homes: [secondary] },
+      };
+      config.plugins = { entries: { codex: { config: pluginConfig } } };
+      const captured = structuredClone(config);
+      let liveConfig = config;
       const env = { ...process.env, CODEX_HOME: processCodexHome };
       const registerCatalog = () =>
         createCodexCatalogHomeResolver({
           resolveRuntimeOptions: supervisionOptions,
           config,
-          getRuntimeConfig: () => config,
-          getPluginConfig: () => pluginConfig,
+          getRuntimeConfig: () => liveConfig,
+          getPluginConfig: (cfg) => cfg.plugins?.entries?.codex?.config,
           env,
         });
       const homes = await registerCatalog().forAgent("beta");
@@ -89,16 +97,19 @@ describe("Codex binding app-server connection", () => {
       const persistedFingerprint = fingerprint(source!.appServer, betaAgentDir);
       // Recovery must not depend on warming the fresh plugin's catalog.
       registerCatalog();
-      const connection = await connect({
-        binding: {
-          connectionScope: "supervision",
-          appServerRuntimeFingerprint: persistedFingerprint,
-        },
-        pluginConfig,
-        config,
-        agentDir: betaAgentDir,
-        env,
-      });
+      const recover = (
+        appServerRuntimeFingerprint: string,
+        requestConfig: OpenClawConfig | undefined,
+        settings = pluginConfig,
+      ) =>
+        connect({
+          binding: { connectionScope: "supervision", appServerRuntimeFingerprint },
+          config: requestConfig,
+          pluginConfig: settings,
+          agentDir: betaAgentDir,
+          env,
+        });
+      const connection = await recover(persistedFingerprint, undefined);
       expect(connection).toMatchObject({
         appServer: {
           start: {
@@ -109,6 +120,22 @@ describe("Codex binding app-server connection", () => {
         clientAuthProfileId: null,
       });
       expect(fingerprint(connection.appServer, betaAgentDir)).toBe(persistedFingerprint);
+
+      const configured = homes.find((home) => home.appServer.start.env?.CODEX_HOME === secondary);
+      expect(configured).toBeDefined();
+      const configuredFingerprint = fingerprint(configured!.appServer, betaAgentDir);
+      const updated = { ...pluginConfig, sessionCatalog: { homes: [] } };
+      config.plugins = { entries: { codex: { config: updated } } };
+      // Same root, new admission. Recovery cannot depend on an intervening catalog browse.
+      await expect(recover(configuredFingerprint, config, updated)).rejects.toThrow(
+        "supervision connection changed",
+      );
+
+      // This admitted operation still owns its captured beta agent and configured home.
+      liveConfig = { agents: { ownership: "explicit", entries: { other: { agentDir: root } } } };
+      const scoped = await recover(configuredFingerprint, captured);
+      expect(scoped.appServer.start.env?.CODEX_HOME).toBe(secondary);
+      expect(fingerprint(scoped.appServer, betaAgentDir)).toBe(configuredFingerprint);
     },
   );
 

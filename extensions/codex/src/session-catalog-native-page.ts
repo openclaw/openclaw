@@ -76,6 +76,7 @@ export class CodexCatalogNativePages {
     options: Pick<CodexCatalogIndexOptions, "readNative" | "assertCurrent">,
     request: CodexCatalogListRequest,
   ): Promise<CodexSessionCatalogPage> {
+    const { readNative } = options;
     const limit = Math.min(normalizeLimit(params.limit, "limit"), NATIVE_PAGE_SIZE);
     const cwd = params.cwd?.trim();
     let position: CodexNativeCatalogCursor =
@@ -106,7 +107,7 @@ export class CodexCatalogNativePages {
       const ascending = position.backwards && !position.anchorThreadId;
       const pageLimit = position.anchorThreadId ? NATIVE_PAGE_SIZE : limit;
       const page = await request.read(Number.POSITIVE_INFINITY, () =>
-        options.readNative(
+        readNative(
           {
             archived: false,
             modelProviders: [],

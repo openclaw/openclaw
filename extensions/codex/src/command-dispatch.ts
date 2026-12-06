@@ -15,7 +15,9 @@ export async function handleCodexCommand(
     const { handleCodexSubcommand } = await loadCommandHandlers();
     return await handleCodexSubcommand(ctx, {
       ...subcommandOptions,
-      pluginConfig: resolvePluginConfig?.() ?? subcommandOptions.pluginConfig,
+      pluginConfig: resolvePluginConfig
+        ? resolvePluginConfig(ctx.config)
+        : subcommandOptions.pluginConfig,
     });
   } catch (error) {
     return {

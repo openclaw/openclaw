@@ -1,3 +1,4 @@
+import { selectCurrentPluginConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
   OpenClawPluginServiceContextV2,
@@ -15,7 +16,6 @@ const INITIAL_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 
 type CodexAppServerConnectionHealthServiceOptions = {
-  getPluginConfig: () => unknown;
   getRuntimeConfig: () => OpenClawPluginServiceContextV2["config"];
 };
 
@@ -34,10 +34,12 @@ export function createCodexAppServerConnectionHealthService(
       if (signal.aborted) {
         return;
       }
+      let config: OpenClawPluginServiceContextV2["config"];
       let pluginConfig: CodexPluginConfig;
       let runtime: CodexAppServerRuntimeOptions;
       try {
-        pluginConfig = readCodexPluginConfig(options.getPluginConfig());
+        config = options.getRuntimeConfig();
+        pluginConfig = readCodexPluginConfig(selectCurrentPluginConfig(config));
         runtime = resolveCodexAppServerRuntimeOptions({ pluginConfig });
       } catch (error) {
         if (!signal.aborted) {
@@ -62,7 +64,7 @@ export function createCodexAppServerConnectionHealthService(
       try {
         leasedClient = await getLeasedSharedCodexAppServerClient({
           pluginConfig,
-          config: options.getRuntimeConfig(),
+          config,
           timeoutMs: runtime.requestTimeoutMs,
           abandonSignal: signal,
         });

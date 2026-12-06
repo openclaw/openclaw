@@ -112,23 +112,43 @@ it("hydrates and refreshes with the last admitted settings, outside the service 
   });
   await startup.run(true, () => factory.start());
   const rpc = fixture.commandRpcMocks.codexControlRequest;
-  rpc.mockResolvedValue({ data: [nativeThread("cold")] });
-  const provider = registeredProvider(factory);
   const home = (await factory.homesForAgent("main"))[0]!;
+  const control = factory.forRequest("main", home);
+  const firstPage = createDeferred<void>();
+  const continueWalk = createDeferred<void>();
+  rpc
+    .mockImplementationOnce(async () => {
+      firstPage.resolve();
+      await continueWalk.promise;
+      return { data: [nativeThread("cold")], nextCursor: "tail" };
+    })
+    .mockResolvedValue({ data: [] });
+  const initialized = control.initialize();
+  try {
+    await firstPage.promise;
+    settings.codexDynamicToolsExclude = ["next-tool"];
+    await factory.homesForAgent("main");
+  } finally {
+    continueWalk.resolve();
+    await initialized;
+  }
+  expect(
+    rpc.mock.calls.map(([config, , query]) => [config.codexDynamicToolsExclude, query.cursor]),
+  ).toEqual([
+    [["first-tool"], undefined],
+    [["first-tool"], "tail"],
+  ]);
+
+  const provider = registeredProvider(factory);
   const query = { agentId: "main", hostIds: [home.hostId] };
   await expect(provider.list(query)).resolves.toMatchObject([
     { connected: true, sessions: [{ threadId: "cold" }] },
   ]);
-  expect(rpc.mock.calls[0]?.[0]).toMatchObject({ codexDynamicToolsExclude: ["first-tool"] });
-
-  settings.codexDynamicToolsExclude = ["next-tool"];
-  await provider.list(query);
-  expect(rpc).toHaveBeenCalledOnce();
   using clock = vi.spyOn(Date, "now");
   clock.mockReturnValue(Date.now() + 16 * 60_000);
   await provider.list(query);
   await vi.waitFor(() =>
-    expect(rpc.mock.calls[1]?.[0]).toMatchObject({ codexDynamicToolsExclude: ["next-tool"] }),
+    expect(rpc.mock.calls[2]?.[0]).toMatchObject({ codexDynamicToolsExclude: ["next-tool"] }),
   );
 });
 

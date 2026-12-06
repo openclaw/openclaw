@@ -30,10 +30,10 @@ import {
   releaseCodexAppServerLiveThread,
 } from "./app-server/client-runtime.js";
 import type { CodexAppServerClient } from "./app-server/client.js";
+import type { CodexPluginConfig } from "./app-server/config-contracts.js";
 import { readCodexEffectiveConfig } from "./app-server/config-layer-policy.js";
 import {
   canUseCodexModelBackedApprovalsReviewerForModel,
-  readCodexPluginConfig,
   readCodexRequirementsToml,
   resolveOpenClawExecPolicyForCodexAppServer,
   resolveCodexAppServerRuntimeOptions,
@@ -98,7 +98,7 @@ import {
 
 export type CodexConversationConfig = CodexAppServerAuthProfileLookup["config"];
 export async function resolveConversationAppServerRuntime(params: {
-  pluginConfig?: unknown;
+  pluginConfig?: CodexPluginConfig;
   config?: CodexConversationConfig;
   agentId?: string;
   agentDir?: string;
@@ -179,7 +179,7 @@ export async function resolveConversationAppServerRuntime(params: {
     throw new Error(block);
   }
   const permissionMode = entry?.permissionMode;
-  const pluginConfig = readCodexPluginConfig(params.pluginConfig);
+  const pluginConfig = params.pluginConfig ?? {};
   const sessionRoot = permissionMode ? entry?.sessionRoot : undefined;
   // The rootless permission boundary comes from agent config only. A bound
   // thread's requested cwd (/codex bind --cwd) must never widen or become it.
@@ -542,7 +542,7 @@ async function bindThread(params: CodexThreadBindingParams, threadId?: string) {
 export async function prepareCodexConversationBinding(params: {
   bindingStore: CodexAppServerBindingStore;
   data: CodexAppServerConversationBindingData;
-  pluginConfig?: unknown;
+  pluginConfig?: CodexPluginConfig;
   config?: CodexConversationConfig;
   sessionKey?: string;
   incognito: boolean;

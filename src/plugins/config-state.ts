@@ -1,7 +1,12 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
 /** Normalizes plugin config and resolves effective enablement, slots, and activation sources. */
-import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
+import type { OpenClawConfig, ReadonlyOpenClawConfig } from "../config/types.openclaw.js";
+import {
+  freezeJsonSnapshot,
+  isDeeplyFrozenPlainData,
+  isPlainData,
+} from "../shared/immutable-data.js";
 import {
   resolveMemorySlotDecisionShared,
   resolvePluginActivationStateShared,
@@ -51,26 +56,84 @@ export function isExplicitPluginDisableMarker(value: unknown): boolean {
 }
 
 /** Builds caller-owned policy without exposing the host's prepared objects. */
-export const createNormalizedPluginsConfig = (
-  config?: OpenClawConfig["plugins"],
+const normalizePluginPolicy = (
+  config?: ReadonlyOpenClawConfig["plugins"],
 ): NormalizedPluginsConfig => normalizePluginsConfigWithResolverCore(config, normalizePluginId);
 
+export const createNormalizedPluginsConfig: (
+  config?: OpenClawConfig["plugins"],
+) => NormalizedPluginsConfig = normalizePluginPolicy;
+
 export const normalizePluginsConfig = (
-  input?: OpenClawConfig["plugins"],
+  input?: ReadonlyOpenClawConfig["plugins"],
 ): NormalizedPluginsConfig => resolvePluginsConfigSnapshot(input).value;
+
+/** Reads a plugin's object-shaped `plugins.entries[id].config` block from resolved config. */
+export function resolvePluginConfigObject(
+  config: OpenClawConfig | undefined,
+  pluginId: string,
+): Record<string, unknown> | undefined {
+  const plugins = normalizePluginsConfig(config?.plugins);
+  const pluginConfig = plugins.entries[pluginId]?.config;
+  return asOptionalRecord(pluginConfig);
+}
+
+/** Reuse a pure parser's owned JSON result for one published or immutable config revision. */
+export function createPluginConfigParser<T>(
+  pluginId: string,
+  parse: (value: unknown) => T,
+): (value: unknown) => T {
+  const parsed = new WeakMap<object, { revision: object | undefined; value: T }>();
+  return (value) => {
+    if (!value || typeof value !== "object") {
+      return parse(value);
+    }
+    const current = runtimeConfigPublication.current;
+    const revision =
+      current && resolvePluginConfigObject(current.config, pluginId) === value
+        ? current.revision
+        : undefined;
+    if (!revision && !isDeeplyFrozenPlainData(value)) {
+      return parse(value);
+    }
+    const cached = parsed.get(value);
+    if (cached && cached.revision === revision) {
+      return cached.value;
+    }
+    const result = freezeJsonSnapshot(parse(value));
+    parsed.set(value, { revision, value: result });
+    return result;
+  };
+}
+
+/** Plugin callbacks may retain their own immutable data, never a writable host payload. */
+export function snapshotPluginConfigBlock(
+  value: unknown,
+): Readonly<Record<string, unknown>> | undefined {
+  const raw = asOptionalRecord(value);
+  if (!raw || isDeeplyFrozenPlainData(raw)) {
+    return raw;
+  }
+  if (!isPlainData(raw)) {
+    throw new TypeError("Plugin config entries must contain plain data");
+  }
+  return freezeJsonSnapshot(structuredClone(raw));
+}
 
 type PluginsConfigSnapshot = {
   value: NormalizedPluginsConfig;
   registrationKeys?: WeakMap<NormalizedPluginsConfig, string>;
 };
 
-function resolvePluginsConfigSnapshot(input?: OpenClawConfig["plugins"]): PluginsConfigSnapshot {
+function resolvePluginsConfigSnapshot(
+  input?: ReadonlyOpenClawConfig["plugins"],
+): PluginsConfigSnapshot {
   if (preparedRuntimePluginsConfig && preparedRuntimePluginsConfig.source === input) {
     return preparedRuntimePluginsConfig;
   }
   const config = input ?? EMPTY_PLUGINS_CONFIG;
   if (!isDeeplyFrozenPlainData(config)) {
-    return { value: createNormalizedPluginsConfig(config) };
+    return { value: normalizePluginPolicy(config) };
   }
   // Captured configs are frozen and cannot change in place, so they share one frozen policy.
   let value = frozenPluginsConfigs.get(config);
@@ -117,18 +180,18 @@ function contextEngineOwnerPluginId(record: ContextEngineOwnerRecord): string {
 }
 
 let preparedRuntimePluginsConfig:
-  | (PluginsConfigSnapshot & { source: OpenClawConfig["plugins"]; payloads?: WeakSet<object> })
+  | (PluginsConfigSnapshot & { source: OpenClawConfig["plugins"] })
   | undefined;
 const EMPTY_PLUGINS_CONFIG = Object.freeze({});
 const frozenPluginsConfigs = new WeakMap<
-  NonNullable<OpenClawConfig["plugins"]>,
+  NonNullable<ReadonlyOpenClawConfig["plugins"]>,
   PluginsConfigSnapshot
 >();
 
 function createSharedNormalizedPluginsConfig(
-  config: OpenClawConfig["plugins"],
+  config: ReadonlyOpenClawConfig["plugins"],
 ): NormalizedPluginsConfig {
-  const value = createNormalizedPluginsConfig(config);
+  const value = normalizePluginPolicy(config);
   for (const entry of Object.values(value.entries)) {
     // Normalization owns these fixed-depth policy fields; plugin payloads retain their owner.
     Object.freeze(entry.hooks?.timeouts);
@@ -145,20 +208,6 @@ function createSharedNormalizedPluginsConfig(
     Object.freeze(field);
   }
   return Object.freeze(value);
-}
-
-/** Given an already-held block, identify its publication without handing out config or accepting an ID. */
-export function getPublishedPluginConfigRevision(value: object): object | undefined {
-  const current = preparedRuntimePluginsConfig;
-  if (!current) {
-    return undefined;
-  }
-  current.payloads ??= new WeakSet(
-    Object.values(current.value.entries).flatMap(({ config }) =>
-      config && typeof config === "object" ? [config] : [],
-    ),
-  );
-  return current.payloads.has(value) ? current.payloads : undefined;
 }
 
 /** Runtime config publication owns replacement, including same-object refreshes and teardown. */
@@ -405,7 +454,7 @@ export function resolveEffectivePluginActivationState(params: {
   origin: PluginOrigin;
   /** Omit when the runtime config already owns prepared plugin policy. */
   config?: NormalizedPluginsConfig;
-  rootConfig?: OpenClawConfig;
+  rootConfig?: ReadonlyOpenClawConfig;
   enabledByDefault?: boolean;
   activationSource?: PluginActivationConfigSource;
   autoEnabledReason?: string;
@@ -433,7 +482,10 @@ export const resolveEnableState = (
   );
 
 export const resolveEffectiveEnableState = (
-  params: Omit<Parameters<typeof resolveEffectivePluginActivationState>[0], "autoEnabledReason">,
+  params: Omit<
+    Parameters<typeof resolveEffectivePluginActivationState>[0],
+    "autoEnabledReason" | "rootConfig"
+  > & { rootConfig?: OpenClawConfig },
 ): { enabled: boolean; reason?: string } =>
   toEnableStateResult(resolveEffectivePluginActivationState(params));
 

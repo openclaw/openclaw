@@ -550,6 +550,38 @@ describe("codex plugin", () => {
     );
   });
 
+  it("uses the image operation's transport instead of its registration settings", async () => {
+    const registerMediaUnderstandingProvider =
+      vi.fn<OpenClawPluginApi["registerMediaUnderstandingProvider"]>();
+    const settings = (port: number) => ({
+      appServer: { transport: "websocket", url: `ws://127.0.0.1:${port}` },
+    });
+    registerPlugin({ registerMediaUnderstandingProvider, pluginConfig: settings(4502) });
+    const [provider] = registerMediaUnderstandingProvider.mock.calls[0]!;
+    const reached = new Error("bounded turn reached");
+    using turn = vi
+      .spyOn(await import("./src/app-server/bounded-turn.js"), "runBoundedCodexAppServerTurn")
+      .mockRejectedValue(reached);
+    const cfg = { plugins: { entries: { codex: { enabled: true, config: settings(4501) } } } };
+    const image = {
+      buffer: Buffer.from("image"),
+      fileName: "image.png",
+      provider: "codex",
+      model: "synthetic-image-model",
+      agentDir: "/fixture/agent",
+      timeoutMs: 1000,
+      cfg,
+    };
+    await expect(provider.describeImage?.(image)).rejects.toBe(reached);
+    await expect(
+      provider.describeImage?.({ ...image, cfg: { plugins: { deny: ["codex"] } } }),
+    ).rejects.toBe(reached);
+    expect(turn.mock.calls.map(([request]) => request.options.pluginConfig)).toEqual([
+      settings(4501),
+      {},
+    ]);
+  });
+
   it("enables the native hook relay for public Codex side questions", async () => {
     const harness = createCodexAppServerAgentHarness({
       pluginConfig: { appServer: {} },

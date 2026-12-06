@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import discovery from "../../provider-discovery.js";
 import type { CodexPluginConfig } from "./config-contracts.js";
 import { probeCodexNativeAuth } from "./native-auth.js";
 
@@ -32,7 +33,9 @@ describe("Codex native login discovery", () => {
     "API key configured - sk-synthetic***11111\nAuthentication is checked when you send a request.",
   ])("projects API key status as a native-only fact: %s", async (stderr) => {
     run.mockResolvedValue(loginResult(stderr));
-    expect(await probeCodexNativeAuth({ config, env: {} })).toMatchObject({
+    expect(
+      await discovery.prepareSyntheticAuth?.({ provider: "codex", config, env: {} }),
+    ).toMatchObject({
       source: "Codex native login",
       mode: "api-key",
       nativeAuth: { runtime: "codex", mode: "api-key" },
@@ -79,7 +82,10 @@ describe("Codex native login discovery", () => {
 
   it("does not borrow the user login for homeScope=agent", async () => {
     expect(
-      await probeCodexNativeAuth({ config: configFor({ homeScope: "agent" }) }),
+      await discovery.prepareSyntheticAuth?.({
+        provider: "codex",
+        config: configFor({ homeScope: "agent" }),
+      }),
     ).toBeUndefined();
     expect(run).not.toHaveBeenCalled();
   });

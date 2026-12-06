@@ -1,4 +1,4 @@
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { OpenClawConfig, ReadonlyOpenClawConfig } from "../config/types.openclaw.js";
 import {
   resolveChannelConfigEnablement,
   type NormalizedPluginsConfig,
@@ -26,7 +26,7 @@ export function resolvePluginActivationStateShared(params: {
   id: string;
   origin: string;
   config: NormalizedPluginsConfig;
-  rootConfig?: OpenClawConfig;
+  rootConfig?: ReadonlyOpenClawConfig;
   enabledByDefault?: boolean;
   activationSource?: PluginActivationConfigSourceLike;
   autoEnabledReason?: string;

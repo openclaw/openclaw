@@ -1,3 +1,4 @@
+import { selectCurrentPluginConfig } from "openclaw/plugin-sdk/config-contracts";
 import { validateJsonSchemaValue } from "openclaw/plugin-sdk/json-schema-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
@@ -9,6 +10,7 @@ import type {
 } from "openclaw/plugin-sdk/media-understanding";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexBoundedTurnOptions } from "./src/app-server/bounded-turn.js";
+import { readCodexPluginConfig } from "./src/app-server/config-parsing.js";
 import type { CodexUserInput } from "./src/app-server/protocol.js";
 
 const loadBoundedTurn = createLazyRuntimeModule(() => import("./src/app-server/bounded-turn.js"));
@@ -22,7 +24,7 @@ const DEFAULT_CODEX_IMAGE_PROMPT = "Describe the image.";
  * isolated Codex app-server session.
  */
 export function buildCodexMediaUnderstandingProvider(
-  options: CodexBoundedTurnOptions = {},
+  options?: CodexBoundedTurnOptions,
 ): MediaUnderstandingProvider {
   return {
     id: CODEX_MEDIA_PROVIDER_ID,
@@ -46,7 +48,7 @@ async function runCodexMediaTask(
   task:
     | { kind: "image"; request: ImagesDescriptionRequest }
     | { kind: "structured"; request: StructuredExtractionRequest },
-  options: CodexBoundedTurnOptions,
+  options: CodexBoundedTurnOptions | undefined,
 ): Promise<ImagesDescriptionResult | StructuredExtractionResult> {
   const { kind, request: req } = task;
   const taskLabel = kind === "image" ? "image understanding" : "structured extraction";
@@ -67,6 +69,9 @@ async function runCodexMediaTask(
     }
   }
   req.signal?.throwIfAborted();
+  const admitted = options ?? {
+    pluginConfig: readCodexPluginConfig(selectCurrentPluginConfig(req.cfg)),
+  };
   const { runBoundedCodexAppServerTurn } = await loadBoundedTurn();
   req.signal?.throwIfAborted();
   const { text } = await runBoundedCodexAppServerTurn({
@@ -78,7 +83,7 @@ async function runCodexMediaTask(
     signal: req.signal,
     agentDir: req.agentDir,
     authProfileStore: req.authStore,
-    options,
+    options: admitted,
     taskLabel,
     developerInstructions:
       kind === "image"

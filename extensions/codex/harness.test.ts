@@ -2,6 +2,7 @@ import { chmod, mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { AgentHarnessSupportContext } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import { CODEX_APP_SERVER_AUTH_MARKER } from "openclaw/plugin-sdk/agent-runtime";
 import {
   getSessionEntry,
   patchSessionEntry,
@@ -33,6 +34,7 @@ import {
   createCodexAppServerNativeCompaction,
 } from "./harness.js";
 import codexPluginPackage from "./package.json" with { type: "json" };
+import * as configParsing from "./src/app-server/config-parsing.js";
 import { setManagedCodexPluginRoot } from "./src/app-server/managed-binary.js";
 import { buildCodexRuntimeModelParams } from "./src/app-server/model-runtime.js";
 import { clearCodexBindingAfterInvalidImagePayload } from "./src/app-server/run-attempt-state.js";
@@ -186,7 +188,7 @@ describe("Codex agent harness supports()", () => {
     "filters picker tiers with enableUltrafast=$enableUltrafast",
     ({ enableUltrafast, expected }) => {
       const configuredHarness = makeHarness({
-        pluginConfig: { appServer: { enableUltrafast: !enableUltrafast } },
+        resolvePluginConfig: () => ({ appServer: { enableUltrafast: !enableUltrafast } }),
       });
       const serviceTiers = ["priority", "ultrafast", "flex"];
       expect(
@@ -271,8 +273,12 @@ describe("Codex agent harness supports()", () => {
       pluginConfig: { appServer: { homeScope: "agent" } },
       resolvePluginConfig: () => ({ appServer: { homeScope: "agent" } }),
     });
+    using parse = vi.spyOn(configParsing, "readCodexPluginConfig");
+    const raw = {
+      appServer: { transport: "stdio", homeScope: "user", remoteWorkspaceRoot: " /fixture/work " },
+    };
     const params = {
-      config: codexConfig({ appServer: { transport: "stdio", homeScope: "user" } }),
+      config: codexConfig(raw),
       model: {
         id: "gpt-5.6-sol",
         params: buildCodexRuntimeModelParams("gpt-5.6-sol", "codex-execution-model"),
@@ -281,13 +287,53 @@ describe("Codex agent harness supports()", () => {
 
     await attemptHarness.runAttempt?.(params);
 
+    // The parser trims the path. Re-parsing its result would not see this raw input.
+    expect(parse.mock.calls).toEqual([[raw]]);
     expect(runCodexAppServerAttempt).toHaveBeenCalledWith(
       params,
       expect.objectContaining({
-        pluginConfig: { appServer: { transport: "stdio", homeScope: "user" } },
+        pluginConfig: {
+          appServer: {
+            transport: "stdio",
+            homeScope: "user",
+            remoteWorkspaceRoot: "/fixture/work",
+          },
+        },
         runtimeModelId: "codex-execution-model",
       }),
     );
+  });
+
+  it("uses the usage request's transport, never a later live entry", async () => {
+    const transport = (port: number) => ({
+      appServer: { transport: "websocket", url: `ws://127.0.0.1:${port}` },
+    });
+    const harness = makeHarness({ resolvePluginConfig: () => transport(4502) });
+    const expected = new Error("usage transport reached");
+    using readUsage = vi
+      .spyOn(await import("./src/app-server/request.js"), "readCodexAppServerUsage")
+      .mockRejectedValue(expected);
+    const config = { plugins: { entries: { codex: { enabled: true, config: transport(4501) } } } };
+    const request = {
+      config,
+      env: {},
+      provider: "openai",
+      token: CODEX_APP_SERVER_AUTH_MARKER,
+      timeoutMs: 1000,
+      fetchFn: fetch,
+    };
+    await expect(harness.fetchUsageSnapshot?.(request)).rejects.toBe(expected);
+    await expect(
+      harness.fetchUsageSnapshot?.({
+        ...request,
+        config: { plugins: { ...config.plugins, deny: ["codex"] } },
+      }),
+    ).rejects.toBe(expected);
+    expect(readUsage.mock.calls.map(([input]) => input.startOptions?.transport)).toEqual([
+      "websocket",
+      "stdio",
+    ]);
+    expect(readUsage.mock.calls[0]?.[0].startOptions).toMatchObject(transport(4501).appServer);
   });
 
   it("does not restore older settings when a registered reader loses its entry", () => {

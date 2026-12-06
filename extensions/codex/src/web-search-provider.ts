@@ -1,3 +1,4 @@
+import { selectCurrentPluginConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { WebSearchProviderPlugin } from "openclaw/plugin-sdk/provider-web-search-contract";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -39,11 +40,13 @@ export function createCodexWebSearchProvider(
         parameters: CodexWebSearchSchema,
         execute: async (args, executionContext) => {
           const { executeCodexWebSearchProviderTool } = await loadCodexWebSearchRuntime();
-          const { readCodexConfigEntry, readCodexPluginConfig } = await loadConfigParsing();
+          const { readCodexPluginConfig } = await loadConfigParsing();
           return await executeCodexWebSearchProviderTool(ctx, args, executionContext, {
-            pluginConfig: options.resolvePluginConfig
-              ? readCodexPluginConfig(options.resolvePluginConfig())
-              : readCodexConfigEntry(ctx.config),
+            pluginConfig: readCodexPluginConfig(
+              options.resolvePluginConfig
+                ? options.resolvePluginConfig()
+                : selectCurrentPluginConfig(ctx.config),
+            ),
           });
         },
       };

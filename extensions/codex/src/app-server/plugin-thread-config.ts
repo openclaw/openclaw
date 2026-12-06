@@ -7,7 +7,7 @@ import {
 import { readCodexAppRuntimeTools } from "./app-runtime-tools.js";
 import { fingerprintCodexPolicy } from "./config-policy-json.js";
 import {
-  readCodexPluginConfig,
+  type CodexPluginConfig,
   resolveCodexPluginsPolicy,
   type CodexPluginDestructiveApprovalMode,
   type ResolvedCodexPluginPolicy,
@@ -67,7 +67,7 @@ export type CodexPluginThreadConfig = {
 };
 
 type BuildCodexPluginThreadConfigParams = {
-  pluginConfig?: unknown;
+  pluginConfig?: CodexPluginConfig;
   policy?: ResolvedCodexPluginsPolicy;
   request: CodexPluginRuntimeRequest;
   configCwd?: string;
@@ -83,8 +83,8 @@ type BuildCodexPluginThreadConfigParams = {
 const CODEX_PLUGIN_THREAD_CONFIG_INPUT_FINGERPRINT_VERSION = 16;
 const CODEX_PLUGIN_THREAD_CONFIG_FINGERPRINT_VERSION = 2;
 
-export function shouldBuildCodexPluginThreadConfig(pluginConfig?: unknown): boolean {
-  return resolveCodexPluginsPolicy(readCodexPluginConfig(pluginConfig)).configured;
+export function shouldBuildCodexPluginThreadConfig(pluginConfig?: CodexPluginConfig): boolean {
+  return resolveCodexPluginsPolicy(pluginConfig).configured;
 }
 
 /** Fingerprints policy and app-cache identity before runtime inventory is read. */
@@ -129,8 +129,7 @@ export async function buildCodexPluginThreadConfig(
 ): Promise<CodexPluginThreadConfig> {
   const appCache = params.appCache ?? defaultCodexAppInventoryCache;
   const threadAppCacheKey = resolveCodexPluginThreadAppCacheKey(params);
-  const policy =
-    params.policy ?? resolveCodexPluginsPolicy(readCodexPluginConfig(params.pluginConfig));
+  const policy = params.policy ?? resolveCodexPluginsPolicy(params.pluginConfig);
   const inputFingerprint = buildCodexPluginThreadConfigInputFingerprint({
     policy,
     appCacheKey: params.appCacheKey,

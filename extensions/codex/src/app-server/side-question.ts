@@ -38,7 +38,6 @@ import {
   isCodexPairedNodeRemoteExecPlacementSandbox,
   isCodexRemoteExecPlacementSandbox,
   isCodexSandboxExecServerEnabled,
-  readCodexPluginConfig,
   readCodexRequirementsToml,
   resolveCodexAppServerHomeScope,
   resolveOpenClawExecPolicyForCodexAppServer,
@@ -187,7 +186,7 @@ export async function runCodexAppServerSideQuestion(
       "Normal Codex turns are supported on nodes, but /btw is not yet bound to the active placement.",
     );
   }
-  const pluginConfig = readCodexPluginConfig(options.pluginConfig);
+  const pluginConfig = options.pluginConfig ?? {};
   const { sessionAgentId } = resolveSessionAgentIdsStrict({
     sessionKey: params.sessionKey,
     config: params.cfg,

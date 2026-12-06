@@ -6,7 +6,7 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
 import { normalizeChatChannelId } from "../channels/ids.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ReadonlyOpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginEntryConfig } from "../config/types.plugins.js";
 import { DEFAULT_PLUGINS_ENABLED } from "./default-enablement.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
@@ -182,7 +182,7 @@ function normalizePluginEntries(
 
 /** Normalizes plugin config while allowing callers to resolve aliases first. */
 export function normalizePluginsConfigWithResolverCore(
-  config?: OpenClawConfig["plugins"],
+  config?: ReadonlyOpenClawConfig["plugins"],
   normalizePluginId: NormalizePluginId = identityNormalizePluginId,
 ): NormalizedPluginsConfig {
   const memorySlot = resolveSlotSelection("memory", config?.slots?.memory);
@@ -205,7 +205,7 @@ export function normalizePluginsConfigWithResolverCore(
  * Unspecified channels leave the plugin's own activation policy in control.
  */
 export function resolveChannelConfigEnablement(
-  cfg: OpenClawConfig | undefined,
+  cfg: ReadonlyOpenClawConfig | undefined,
   pluginId: string,
   channelIds?: readonly string[],
 ): boolean | undefined {

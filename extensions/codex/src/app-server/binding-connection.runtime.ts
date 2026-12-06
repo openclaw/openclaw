@@ -19,7 +19,8 @@ export async function resolveCodexBindingAppServerConnection(
   await assertCurrentAsync?.();
   assertCurrent?.();
   const usesSupervisionConnection = binding?.connectionScope === "supervision";
-  if (usesSupervisionConnection && runtimeParams.pluginConfig?.supervision?.enabled !== true) {
+  const pluginConfig = runtimeParams.pluginConfig ?? {};
+  if (usesSupervisionConnection && pluginConfig.supervision?.enabled !== true) {
     throw new Error(
       "Codex supervision is disabled; refusing to open a native user-home supervised session",
     );
@@ -42,7 +43,11 @@ export async function resolveCodexBindingAppServerConnection(
       currentFingerprint !== persistedFingerprint &&
       runtimeParams.agentDir
     ) {
-      const homes = await discoverHomes?.(runtimeParams.agentDir);
+      const homes = await discoverHomes?.(
+        runtimeParams.agentDir,
+        runtimeParams.config,
+        pluginConfig,
+      );
       const home = homes?.find(
         (source) =>
           source.appServer.start.transport === "stdio" &&

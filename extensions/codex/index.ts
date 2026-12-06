@@ -1,6 +1,12 @@
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  selectCurrentPluginConfig,
+  type OpenClawConfig,
+} from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  definePluginEntry,
+  type OpenClawPluginToolContext,
+} from "openclaw/plugin-sdk/plugin-entry";
 import type {
   PluginStateKeyedStore,
   PluginStateSyncKeyedStore,
@@ -14,7 +20,7 @@ import { buildCodexMediaUnderstandingProvider } from "./media-understanding-prov
 import codexProviderDiscovery from "./provider-discovery.js";
 import { createCodexAuthProfileSelection } from "./src/app-server/auth-profile-selection.js";
 import { createCodexAppServerConfig } from "./src/app-server/config-options.js";
-import { readCodexConfigEntry, readCodexPluginConfig } from "./src/app-server/config-parsing.js";
+import { readCodexPluginConfig } from "./src/app-server/config-parsing.js";
 import { createCodexAppServerConnectionHealthService } from "./src/app-server/connection-health.js";
 import { createCodexDesktopGenerationService } from "./src/app-server/desktop-generation.js";
 import { setManagedCodexPluginRoot } from "./src/app-server/managed-binary.js";
@@ -111,7 +117,12 @@ export default definePluginEntry({
     setManagedCodexPluginRoot(api.rootDir);
     api.registerProvider(codexProviderDiscovery);
     const resolveCurrentConfig = () => api.runtime.config.current() as OpenClawConfig;
-    const resolveCurrentPluginConfig = () => readCodexConfigEntry(resolveCurrentConfig());
+    const resolveCurrentPluginConfig = () => selectCurrentPluginConfig(resolveCurrentConfig());
+    const toolConfig = (context: OpenClawPluginToolContext<2>) =>
+      context.getRuntimeConfig?.() ??
+      context.runtimeConfig ??
+      context.config ??
+      resolveCurrentConfig();
     const registrationConfig = readCodexPluginConfig(api.pluginConfig);
     const appServerConfig = registrationConfig.appServer;
     api.registerService(
@@ -123,7 +134,6 @@ export default definePluginEntry({
     if (appServerConfig?.transport === "websocket") {
       api.registerService(
         createCodexAppServerConnectionHealthService({
-          getPluginConfig: resolveCurrentPluginConfig,
           getRuntimeConfig: resolveCurrentConfig,
         }),
       );
@@ -192,7 +202,7 @@ export default definePluginEntry({
       resolveRuntimeOptions: resolveCodexSupervisionAppServerRuntimeOptions,
       managedThreads: bindingStore.managedThreads,
       config: api.config as OpenClawConfig,
-      getPluginConfig: resolveCurrentPluginConfig,
+      getPluginConfig: selectCurrentPluginConfig,
       getRuntimeConfig: resolveCurrentConfig,
       openResidentState: (homeId) =>
         api.runtime.state.openKeyedStoreV2<StoredCodexCatalogEntry>({
@@ -235,13 +245,9 @@ export default definePluginEntry({
         {
           contextVersion: 2,
           create: (context) => {
-            const resolveToolRuntimeConfig = () =>
-              context.getRuntimeConfig?.() ??
-              context.runtimeConfig ??
-              context.config ??
-              resolveCurrentConfig();
+            const resolveToolRuntimeConfig = () => toolConfig(context);
             return createCodexSupervisionTools({
-              getPluginConfig: () => readCodexConfigEntry(resolveToolRuntimeConfig()),
+              getPluginConfig: () => selectCurrentPluginConfig(resolveToolRuntimeConfig()),
               getRuntimeConfig: resolveToolRuntimeConfig,
               resolveAuthProfileId: resolveCodexAppServerAuthProfileIdForAgent,
               withAuthProfileIdAtEffect: withCodexAppServerAuthProfileIdAtEffect,
@@ -257,19 +263,19 @@ export default definePluginEntry({
       );
     }
     const agentHarnessOptions = {
-      pluginConfig: registrationConfig,
       bindingStore,
       sessionCatalogControlFactory,
       resolveConfig: resolveCurrentConfig,
       resolvePluginConfig: resolveCurrentPluginConfig,
       runtime: api.runtime,
     };
-    api.registerAgentHarness(createCodexAppServerAgentHarness(agentHarnessOptions), {
-      nativeCompaction: createCodexAppServerNativeCompaction(agentHarnessOptions),
-    });
-    api.registerMediaUnderstandingProvider(
-      buildCodexMediaUnderstandingProvider({ pluginConfig: registrationConfig }),
+    api.registerAgentHarness(
+      createCodexAppServerAgentHarness(agentHarnessOptions, registrationConfig),
+      {
+        nativeCompaction: createCodexAppServerNativeCompaction(agentHarnessOptions),
+      },
     );
+    api.registerMediaUnderstandingProvider(buildCodexMediaUnderstandingProvider());
     api.registerWebSearchProvider(
       createCodexWebSearchProvider({ resolvePluginConfig: resolveCurrentPluginConfig }),
     );
@@ -282,7 +288,7 @@ export default definePluginEntry({
             bindingStore,
             context,
             runtime: api.runtime,
-            getPluginConfig: resolveCurrentPluginConfig,
+            getPluginConfig: () => selectCurrentPluginConfig(toolConfig(context)),
           }),
       },
       { name: "codex_threads", workspaceAccess: "execute" },
@@ -301,7 +307,7 @@ export default definePluginEntry({
           createCodexPluginsTool({
             bindingStore,
             context,
-            getPluginConfig: resolveCurrentPluginConfig,
+            getPluginConfig: () => selectCurrentPluginConfig(toolConfig(context)),
           }),
       },
       { name: "codex_plugins", workspaceAccess: "execute" },
@@ -327,7 +333,7 @@ export default definePluginEntry({
     api.registerNodeInvokePolicy(createCodexNodeExecServerInvokePolicy());
     api.registerCommand(
       createCodexCommand({
-        resolvePluginConfig: resolveCurrentPluginConfig,
+        resolvePluginConfig: selectCurrentPluginConfig,
         deps: {
           bindingStore,
           listCodexCliSessionsOnNode: (params) =>
@@ -336,8 +342,7 @@ export default definePluginEntry({
             resolveCodexCliSessionForBindingOnNode({ runtime: api.runtime, ...params }),
           codexPluginsManagementIo: {
             readConfig: () => {
-              const codexPlugins =
-                resolveCurrentConfig().plugins?.entries?.codex?.config?.codexPlugins;
+              const codexPlugins = resolveCurrentPluginConfig()?.codexPlugins;
               if (!codexPlugins || typeof codexPlugins !== "object") {
                 return Promise.resolve({});
               }
@@ -372,7 +377,7 @@ export default definePluginEntry({
     api.on("inbound_claim", (event, ctx) =>
       handleCodexConversationInboundClaim(event, ctx, {
         bindingStore,
-        pluginConfig: resolveCurrentPluginConfig(),
+        pluginConfig: readCodexPluginConfig(resolveCurrentPluginConfig()),
         config: resolveCurrentConfig(),
         resumeCodexCliSessionOnNode: (params) =>
           resumeCodexCliSessionOnNode({ runtime: api.runtime, ...params }),

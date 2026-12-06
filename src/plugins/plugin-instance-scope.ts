@@ -93,6 +93,8 @@ export type PluginInvocationContext = {
 
 export type PluginInstanceOwner = {
   record: PluginRecord;
+  /** Platform default from the owning manifest, independent of the config that loaded it. */
+  enabledByDefault?: true;
   instance?: PluginInstanceHandle;
   incarnationId?: string;
 } & (
@@ -198,7 +200,7 @@ export function hasCurrentPluginInstanceAuthority(pluginId: string): boolean {
  * or disposed, or when called from another instance's scope. Undefined outside a plugin call.
  */
 export function captureCurrentPluginInstanceAuthority():
-  | { pluginId: string; record: PluginRecord; assertCurrent: () => void }
+  | { pluginId: string; record: PluginRecord; enabledByDefault: boolean; assertCurrent: () => void }
   | undefined {
   // SAFETY: PluginInstance is the only producer of this private invocation scope.
   const instance = pluginInstanceInvocation.getStore()?.instance as
@@ -211,6 +213,7 @@ export function captureCurrentPluginInstanceAuthority():
   return {
     pluginId: instance.pluginId,
     record,
+    enabledByDefault: instance.owner?.enabledByDefault === true,
     assertCurrent: () => {
       if (
         pluginInstanceInvocation.getStore()?.instance !== instance ||

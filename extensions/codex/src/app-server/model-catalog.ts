@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AgentHarnessModelCatalogParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
 import type { ProviderCatalogOutcome } from "openclaw/plugin-sdk/provider-catalog-shared";
@@ -73,7 +74,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
     accountType?: "apiKey" | "chatgpt";
   };
   type Observation = {
-    pluginConfig: unknown;
+    pluginConfig?: ReturnType<typeof readCodexPluginConfig>;
     authProfileId?: string;
     discovery?: Discovery;
     models?: ReadonlySet<string>;
@@ -94,18 +95,32 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       pluginConfig: unknown,
     ) {
       const observation = scopes.get(params.config)?.get(scopeKey(params));
-      return !disposed &&
-        params.provider === "openai" &&
-        observation !== undefined &&
-        observation.pluginConfig === pluginConfig &&
-        observation.models?.has(params.modelId) &&
-        observation.accountType &&
-        observation.isCurrent?.()
-        ? {
-            accountType: observation.accountType,
-            ...(observation.authMode ? { authMode: observation.authMode } : {}),
-          }
-        : undefined;
+      if (
+        disposed ||
+        params.provider !== "openai" ||
+        !observation?.models?.has(params.modelId) ||
+        !observation.accountType ||
+        !observation.isCurrent?.()
+      ) {
+        return undefined;
+      }
+      try {
+        if (
+          !isDeepStrictEqual(
+            observation.pluginConfig,
+            pluginConfig === undefined ? undefined : readCodexPluginConfig(pluginConfig),
+          )
+        ) {
+          return undefined;
+        }
+      } catch {
+        // Bad replacement settings cannot attest a previous account; load reports the parser error.
+        return undefined;
+      }
+      return {
+        accountType: observation.accountType,
+        ...(observation.authMode ? { authMode: observation.authMode } : {}),
+      };
     },
     async load(
       params: AgentHarnessModelCatalogParams,
@@ -121,10 +136,13 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       }
       const key = scopeKey(params);
       const previous = observations.get(key);
-      const observation: Observation = { pluginConfig };
+      const observation: Observation = {};
       // Revoke before any await, including failed/disabled refreshes and superseded reads.
       observations.set(key, observation);
       const configured = readCodexPluginConfig(pluginConfig);
+      // A mutable scoped root lends a fresh detached block per call. Keep the admitted
+      // settings, not the temporary copy’s identity, within this exact observation root.
+      observation.pluginConfig = pluginConfig === undefined ? undefined : configured;
       const discovery = configured.discovery;
       if (discovery?.enabled === false) {
         return { entries: [] };
@@ -145,7 +163,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       observation.authProfileId = authProfileId;
       const reusable =
         previous &&
-        previous.pluginConfig === pluginConfig &&
+        isDeepStrictEqual(previous.pluginConfig, observation.pluginConfig) &&
         previous.authProfileId === authProfileId
           ? previous.discovery
           : undefined;

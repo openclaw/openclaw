@@ -488,6 +488,7 @@ export class CodexCatalogIndex {
 
   private async hydratePages(useStateDbOnly: boolean, incremental: boolean): Promise<void> {
     this.assertCurrent();
+    const { readNative } = this.options;
     const files =
       this.rolloutScanner && !useStateDbOnly
         ? (await this.rolloutScanner.scan(new Set())).files
@@ -499,7 +500,7 @@ export class CodexCatalogIndex {
     const remaining = trackRemovals ? new Map(this.rows) : undefined;
     const pages = readCodexCatalogHydrationPages(async (params, remainingRows) => {
       this.assertCurrent();
-      return await this.options.readNative(params, remainingRows);
+      return await readNative(params, remainingRows);
     }, useStateDbOnly);
     for await (const page of pages) {
       this.assertCurrent();

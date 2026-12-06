@@ -6,18 +6,17 @@ import type {
   AgentHarnessNativeCompactionParams,
   ContextEngineHostCapability,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  selectCurrentPluginConfig,
+  type OpenClawConfig,
+} from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
-import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   CODEX_NATIVE_TOOL_REQUIREMENTS,
   CODEX_TOOL_POLICY_SAFE_DENY_NAMES,
 } from "./native-tool-policy.js";
-import {
-  readCodexConfigEntry,
-  readCodexPluginConfig as readWorkerPluginConfig,
-} from "./src/app-server/config-parsing.js";
+import { readCodexPluginConfig } from "./src/app-server/config-parsing.js";
 import { hasManagedCodexAppServerBinary } from "./src/app-server/managed-binary.js";
 import { readCodexRuntimeModelId } from "./src/app-server/model-runtime.js";
 import { sessionBindingIdentity } from "./src/app-server/session-binding-record.js";
@@ -60,9 +59,6 @@ const loadSimpleCompletionRuntime = createLazyRuntimeModule(
 );
 const loadIsolatedCompletion = createLazyRuntimeModule(
   () => import("./src/app-server/isolated-completion.js"),
-);
-const loadConfigParsing = createLazyRuntimeModule(
-  () => import("./src/app-server/config-parsing.js"),
 );
 const loadSettledTurnFinalizer = createLazyRuntimeModule(
   () => import("./src/app-server/settled-turn-finalizer.js"),
@@ -128,15 +124,15 @@ type CodexAppServerAgentHarnessOptions = {
   sessionCatalogControlFactory?: CodexSessionCatalogControlFactory;
 };
 
-function resolveHarnessPluginConfig(
+function resolveHarnessConfigBlock(
   options: Pick<CodexAppServerAgentHarnessOptions, "resolvePluginConfig" | "pluginConfig">,
   config?: OpenClawConfig,
 ) {
-  if (options.resolvePluginConfig) {
-    // A registered reader's missing or disabled entry is a result, not a request for older settings.
-    return config ? readCodexConfigEntry(config) : options.resolvePluginConfig();
+  // Standalone consumers supply their own block; registered consumers select from the callback root.
+  if (!options.resolvePluginConfig && options.pluginConfig !== undefined) {
+    return options.pluginConfig;
   }
-  return readCodexConfigEntry(config) ?? options.pluginConfig;
+  return config ? selectCurrentPluginConfig(config) : options.resolvePluginConfig?.();
 }
 
 async function disposeSharedCodexAppServerClients(): Promise<void> {
@@ -150,6 +146,9 @@ async function disposeSharedCodexAppServerClients(): Promise<void> {
 
 export function createCodexAppServerAgentHarness(
   options: CodexAppServerAgentHarnessOptions,
+  registrationConfig = readCodexPluginConfig(
+    options.pluginConfig ?? options.resolvePluginConfig?.(),
+  ),
 ): AgentHarnessV3 {
   const harnessRuntimeId = options?.id ?? "codex";
   const normalizedHarnessRuntimeId = harnessRuntimeId.trim().toLowerCase();
@@ -161,9 +160,7 @@ export function createCodexAppServerAgentHarness(
     ),
   ];
   // The replacement generation's config takes precedence over the published config.
-  const registrationAppServer = readWorkerPluginConfig(
-    options.pluginConfig ?? options.resolvePluginConfig?.(),
-  ).appServer;
+  const registrationAppServer = registrationConfig.appServer;
   const availability =
     (registrationAppServer?.transport ?? "stdio") !== "stdio" ||
     // Worker placement owns its binary; selection has no admitted placement yet.
@@ -309,24 +306,22 @@ export function createCodexAppServerAgentHarness(
         if (!isCodexConfiguredConnectionArtifact(binding.id)) {
           return validateCodexAppServerRuntimeArtifact(binding);
         }
-        const { readCodexPluginConfig, resolveCodexAppServerRuntimeOptions } =
-          await loadAppServerConfig();
+        const { resolveCodexAppServerRuntimeOptions } = await loadAppServerConfig();
         return validateCodexAppServerRuntimeArtifact(
           binding,
           undefined,
           resolveCodexAppServerRuntimeOptions({
             pluginConfig: readCodexPluginConfig(
-              resolveHarnessPluginConfig(options, options.resolveConfig?.()),
+              resolveHarnessConfigBlock(options, options.resolveConfig?.()),
             ),
           }).start,
         );
       },
     },
     fetchUsageSnapshot: async (ctx) => {
+      const pluginConfig = resolveHarnessConfigBlock(options, ctx.config);
       const { fetchCodexAppServerUsageSnapshot } = await loadUsage();
-      return await fetchCodexAppServerUsageSnapshot(ctx, {
-        pluginConfig: resolveHarnessPluginConfig(options),
-      });
+      return await fetchCodexAppServerUsageSnapshot(ctx, { pluginConfig });
     },
     loadModelCatalog: async (params) => {
       const { createCodexAppServerModelCatalog } = await loadModelCatalog();
@@ -334,14 +329,12 @@ export function createCodexAppServerAgentHarness(
         return { entries: [] };
       }
       modelCatalog ??= createCodexAppServerModelCatalog(harnessRuntimeId);
-      return await modelCatalog.load(params, resolveHarnessPluginConfig(options, params.config));
+      return await modelCatalog.load(params, resolveHarnessConfigBlock(options, params.config));
     },
     readModelCatalogReadiness: (params) =>
-      modelCatalog?.read(params, resolveHarnessPluginConfig(options, params.config)),
+      modelCatalog?.read(params, resolveHarnessConfigBlock(options, params.config)),
     filterModelServiceTiers: ({ config, serviceTiers }) => {
-      const appServer = asOptionalRecord(
-        asOptionalRecord(resolveHarnessPluginConfig(options, config))?.appServer,
-      );
+      const appServer = readCodexPluginConfig(resolveHarnessConfigBlock(options, config)).appServer;
       return appServer?.enableUltrafast === false
         ? serviceTiers.filter((tier) => tier !== "ultrafast")
         : serviceTiers;
@@ -354,7 +347,7 @@ export function createCodexAppServerAgentHarness(
       params.assertCurrent();
       return await acquireCodexMcpAppRuntime(params, {
         bindingStore: options.bindingStore,
-        pluginConfig: resolveHarnessPluginConfig(options, params.config),
+        pluginConfig: resolveHarnessConfigBlock(options, params.config),
       });
     },
     readNativeSubagents: async (params) => {
@@ -406,7 +399,7 @@ export function createCodexAppServerAgentHarness(
         resolveCodexCyberFailoverConfig,
       } = await loadCyberFailover();
       const { emitCodexCyberNotice } = await loadCyberFailoverNotice();
-      const pluginConfig = resolveHarnessPluginConfig(options, params.config);
+      const pluginConfig = readCodexPluginConfig(resolveHarnessConfigBlock(options, params.config));
       // Retry only the Access setting; retain this runtime model and all other
       // request settings without touching the session's stored selection.
       const attemptModel = readCodexRuntimeModelId(params.model, params.modelId);
@@ -520,9 +513,8 @@ export function createCodexAppServerAgentHarness(
         );
       }
       const { runCodexIsolatedCompletion } = await loadIsolatedCompletion();
-      const { readCodexPluginConfig } = await loadConfigParsing();
       return runCodexIsolatedCompletion(params, {
-        pluginConfig: readCodexPluginConfig(resolveHarnessPluginConfig(options, params.config)),
+        pluginConfig: readCodexPluginConfig(resolveHarnessConfigBlock(options, params.config)),
       });
     },
     runIsolatedCompletion: async (params) => {
@@ -549,17 +541,18 @@ export function createCodexAppServerAgentHarness(
       });
     },
     finalizeSettledTurn: async (params) => {
+      const pluginConfig = readCodexPluginConfig(
+        resolveHarnessConfigBlock(options, params.attempt.config),
+      );
       const { runCodexSettledTurnFinalization } = await loadSettledTurnFinalizer();
-      const { readCodexPluginConfig } = await loadConfigParsing();
-      return runCodexSettledTurnFinalization(params, {
-        pluginConfig: readCodexPluginConfig(resolveHarnessPluginConfig(options)),
-      });
+      return runCodexSettledTurnFinalization(params, { pluginConfig });
     },
     runSideQuestion: async (params) => {
+      const pluginConfig = readCodexPluginConfig(resolveHarnessConfigBlock(options, params.cfg));
       const { runCodexAppServerSideQuestion } = await loadSideQuestion();
       return runCodexAppServerSideQuestion(params, {
         bindingStore: options.bindingStore,
-        pluginConfig: resolveHarnessPluginConfig(options),
+        pluginConfig,
         runtime: sessionRuntime,
         runtimeModelId: readCodexRuntimeModelId(params.runtimeModel, params.model),
         nativeHookRelay: { enabled: true },
@@ -567,11 +560,13 @@ export function createCodexAppServerAgentHarness(
     },
     compact: async (params) => {
       const admittedParams = requireCodexCompactionCapabilities(params);
+      const pluginConfig = readCodexPluginConfig(
+        resolveHarnessConfigBlock(options, admittedParams.config),
+      );
       const { maybeCompactCodexAppServerSession } = await loadCompact();
-      const { readCodexPluginConfig } = await loadConfigParsing();
       return maybeCompactCodexAppServerSession(admittedParams, {
         bindingStore: options.bindingStore,
-        pluginConfig: readCodexPluginConfig(resolveHarnessPluginConfig(options)),
+        pluginConfig,
       });
     },
     withDescendantCancellation: async (params, run) => {
@@ -643,11 +638,13 @@ export function createCodexAppServerNativeCompaction(
   return async (params) => {
     const admittedParams: AgentHarnessNativeCompactionParams<2> =
       requireCodexCompactionCapabilities(params);
+    const pluginConfig = readCodexPluginConfig(
+      resolveHarnessConfigBlock(options, admittedParams.config),
+    );
     const { maybeCompactCodexAppServerSession } = await loadCompact();
-    const { readCodexPluginConfig } = await loadConfigParsing();
     return maybeCompactCodexAppServerSession(admittedParams, {
       bindingStore: options.bindingStore,
-      pluginConfig: readCodexPluginConfig(resolveHarnessPluginConfig(options)),
+      pluginConfig,
       allowNonManualNativeRequest: true,
       nativeCompactionRequest: admittedParams.nativeCompactionRequest,
     });

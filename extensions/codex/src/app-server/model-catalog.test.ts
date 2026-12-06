@@ -1,6 +1,7 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useCodexInvocationScope } from "../config-reader.test-support.js";
 import { createCodexAppServerModelCatalog } from "./model-catalog.js";
 import { listAllCodexAppServerModels } from "./models.js";
 import { probeCodexNativeAuth } from "./native-auth.js";
@@ -376,6 +377,58 @@ describe("Codex app-server model catalog", () => {
       expect(read({}, nativePluginConfig)).toBeUndefined();
     },
   );
+
+  describe("registered harness observation", () => {
+    useCodexInvocationScope();
+    it("reuses unchanged scoped settings and revokes readiness after an in-place edit", async () => {
+      const [{ createCodexAppServerAgentHarness }, { createCodexTestBindingStore }] =
+        await Promise.all([
+          import("../../harness.js"),
+          import("./session-binding.test-helpers.js"),
+        ]);
+      const harness = createCodexAppServerAgentHarness({
+        bindingStore: createCodexTestBindingStore(),
+        resolvePluginConfig: () => undefined,
+      });
+      const settings = { discovery: { timeoutMs: 700 } };
+      const config = { plugins: { entries: { codex: { enabled: true, config: settings } } } };
+      const params = { ...catalogParams, config };
+      const model = { ...params, provider: "openai", modelId: "synthetic-opaque" };
+      listModelsMock.mockResolvedValue(opaqueCatalog());
+      await harness.loadModelCatalog?.(params);
+      expect(harness.readModelCatalogReadiness?.(model)).toEqual({
+        accountType: "apiKey",
+        authMode: "api_key",
+      });
+      expect(
+        harness.readModelCatalogReadiness?.({ ...model, config: structuredClone(config) }),
+      ).toBeUndefined();
+      await harness.loadModelCatalog?.(params);
+      expect(listModelsMock).toHaveBeenCalledTimes(1);
+      settings.discovery.timeoutMs = 800;
+      expect(harness.readModelCatalogReadiness?.(model)).toBeUndefined();
+      await harness.loadModelCatalog?.(params);
+      expect(listModelsMock).toHaveBeenCalledTimes(2);
+      expect(harness.readModelCatalogReadiness?.(model)).toBeDefined();
+
+      const { setRuntimeConfigSnapshot, getRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } =
+        await import("openclaw/plugin-sdk/runtime-config-snapshot");
+      try {
+        setRuntimeConfigSnapshot(config);
+        const capture = getRuntimeConfigSnapshot({ capture: true });
+        if (!capture) {
+          throw new Error("expected a published capture");
+        }
+        await harness.loadModelCatalog?.({ ...params, config: capture });
+        settings.discovery.timeoutMs = 900;
+        setRuntimeConfigSnapshot(config);
+        expect(harness.readModelCatalogReadiness?.(model)).toBeUndefined();
+        expect(harness.readModelCatalogReadiness?.({ ...model, config: capture })).toBeDefined();
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+    });
+  });
 
   it("discovers once per catalog app-server, account revision, scope and Codex cache TTL", async () => {
     listModelsMock.mockResolvedValue(opaqueCatalog());
