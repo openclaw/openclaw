@@ -39,6 +39,7 @@ import { isInternalRouteContext } from "../../utils/delivery-context.shared.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { createToolTurnHandoff } from "../agent-tools.abort.js";
 import { buildSessionToolHandoffNotice } from "../sessions-yield-context.js";
+import { isToolResultValueDelivery } from "../tool-result-limits.js";
 import { jsonResult, ToolInputError } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import type { SessionsYieldCallback } from "./sessions-yield-tool.js";
@@ -82,9 +83,10 @@ export async function handoffSessionTool(
     completedToolCall?: (payload: Record<string, unknown>) => InputProvenance["completedToolCall"];
   },
 ) {
+  // A Code Mode handoff ends its cell at once, so it never skips unread async results.
+  const valueDelivery = isToolResultValueDelivery();
   if (
-    !params.yield &&
-    !params.terminal &&
+    (valueDelivery || (!params.yield && !params.terminal)) &&
     getAgentToolExecutionContext()?.hasUnobservedAsyncToolResults
   ) {
     return jsonResult({
@@ -225,7 +227,7 @@ export async function handoffSessionTool(
     } as const;
     const handoffResult = jsonResult(handoffReceipt);
     const message = buildSessionToolHandoffNotice(params.name);
-    if (params.terminal) {
+    if (params.terminal || valueDelivery) {
       await params.onYield(message, undefined, undefined, {
         terminal: createToolTurnHandoff(
           getAgentToolExecutionContext()?.toolCall.id,
