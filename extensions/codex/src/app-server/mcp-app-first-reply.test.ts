@@ -100,7 +100,7 @@ async function appFixture(threadIds: string[]) {
     openApp: () =>
       acquireCodexMcpAppRuntime(
         {
-          agentId: params.agentId,
+          agentId: "main",
           sessionId: params.sessionId,
           sessionKey: params.sessionKey!,
           workspaceDir: params.workspaceDir,
