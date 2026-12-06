@@ -86,6 +86,7 @@ type SystemPromptRestartReason =
   | "new"
   | "history"
   | "model-change"
+  | "requester-mcp-listing"
   | `route:${SystemPromptRoutePart}`;
 export type SystemPromptSeriesStatus = "pinned" | `restarted:${SystemPromptRestartReason}`;
 
@@ -278,10 +279,16 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
 
 /** Tool names the series' current pin sends, or undefined before the series' first request. */
 export function readSessionPinnedToolNames(
-  params: Omit<ToolSurfaceInput, "tools">,
+  params: Omit<ToolSurfaceInput, "tools"> & { requesterMcpListingKey?: string },
 ): ReadonlySet<string> | undefined {
-  const pinned = resolveSessionToolSurface({ ...params, tools: [] }).known?.tools;
-  return pinned && new Set(pinned.map((tool) => tool.name));
+  const known = resolveSessionToolSurface({ ...params, tools: [] }).known;
+  if (
+    params.requesterMcpListingKey !== undefined &&
+    params.requesterMcpListingKey !== known?.requesterMcpListingKey
+  ) {
+    return undefined;
+  }
+  return known?.tools && new Set(known.tools.map((tool) => tool.name));
 }
 
 /**
@@ -492,6 +499,7 @@ export function beginSessionSystemPrompt(state: EmbeddedSessionPromptState): voi
  * - `model-change` and `route:*`: a model or provider switch, including its API, base
  *   URL, system-message capability, harness or tool surface, or a change of the
  *   session's selected person.
+ * - `requester-mcp-listing`: a different requester or signed-in MCP server set.
  * The operator refresh is one of these: `/compact`, `/new` or a model switch.
  */
 export function prepareSessionSystemPrompt(params: {
@@ -500,6 +508,7 @@ export function prepareSessionSystemPrompt(params: {
   systemPrompt: string;
   entries: SessionEntry[];
   historyBoundaryCount?: number;
+  requesterMcpListingKey?: string;
 }) {
   const { permissionNotice, systemPrompt } = extractAttemptPermissionNotice(params.systemPrompt);
   const historyId = resolvePromptHistoryId(params);
@@ -552,7 +561,20 @@ export function prepareSessionSystemPrompt(params: {
     series?.renderedPrefix === systemPrompt
       ? series.renderedPrefix
       : shareSystemPromptPrefix(systemPrompt);
-  const restart = !series || series.routeKey !== params.routeKey || series.historyId !== historyId;
+  const previousSurface =
+    params.requesterMcpListingKey !== undefined && !params.state.pendingSystemPrompt
+      ? (params.state.toolSurface ?? readToolSurfaceCheckpoint(params.entries))
+      : undefined;
+  const requesterMcpListingChanged =
+    previousSurface?.tools !== undefined &&
+    previousSurface.routeKey === params.routeKey &&
+    previousSurface.historyId === historyId &&
+    previousSurface.requesterMcpListingKey !== params.requesterMcpListingKey;
+  const restart =
+    !series ||
+    series.routeKey !== params.routeKey ||
+    series.historyId !== historyId ||
+    requesterMcpListingChanged;
   const seriesStatus: SystemPromptSeriesStatus = !restart
     ? "pinned"
     : !previous
@@ -561,7 +583,9 @@ export function prepareSessionSystemPrompt(params: {
         ? "restarted:history"
         : afterCheckpoint.some((later) => later.type === "model_change")
           ? "restarted:model-change"
-          : `restarted:${changedPromptRoutePart(previous.routeKey, params.routeKey)}`;
+          : requesterMcpListingChanged
+            ? "restarted:requester-mcp-listing"
+            : `restarted:${changedPromptRoutePart(previous.routeKey, params.routeKey)}`;
   const sections =
     !restart && series && series.renderedPrefix !== renderedPrefix
       ? promptDelta(

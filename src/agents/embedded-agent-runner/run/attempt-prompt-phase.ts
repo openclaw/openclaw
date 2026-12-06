@@ -43,6 +43,7 @@ import {
 } from "./pre-persisted-user-turn.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 import {
+  createEngineRequestedCompactionBoundary,
   createRequestBoundaryCompaction,
   requestBoundaryOwnsCompaction,
 } from "./request-boundary-compaction.js";
@@ -52,6 +53,7 @@ type PromptPreflightState = Parameters<typeof prepareEmbeddedAttemptPromptPrefli
 
 export type EmbeddedAttemptPromptState = Pick<PromptPreflightState, "contextBudgetStatus"> & {
   requestBoundaryCompacted?: true;
+  engineCompactionRequested?: true;
   finalPromptText?: string;
   yieldAborted: boolean;
 };
@@ -112,12 +114,21 @@ export async function runEmbeddedAttemptPromptPhase(
   const toolSearchCompacted = prepared.toolCatalog.toolSearch.compacted;
   let skipPromptSubmission = false;
   let requestBoundaryCompacted = false;
+  let engineCompactionRequested = false;
   const requestBoundaryOwns = requestBoundaryOwnsCompaction({
     compactionEnabled,
     contextEngineOwnsCompaction: activeContextEngine?.info.ownsCompaction,
     operation: attempt.operation,
     trigger: attempt.trigger,
   });
+  // Same exclusions as the host boundary; the engine, not the host, writes the compaction.
+  const engineRequestBoundary =
+    activeContextEngine?.info.ownsCompaction === true &&
+    requestBoundaryOwnsCompaction({
+      compactionEnabled,
+      operation: attempt.operation,
+      trigger: attempt.trigger,
+    });
 
   const setFailure = (error: unknown, source: AgentRunAttemptFailureSource | null) => {
     input.state.terminal = setAgentRunAttemptTerminalFailure(
@@ -477,7 +488,20 @@ export async function runEmbeddedAttemptPromptPhase(
                 },
               }),
             }
-          : {}),
+          : engineRequestBoundary
+            ? {
+                compactBeforeRequest: createEngineRequestedCompactionBoundary({
+                  session: activeSession,
+                  runId: attempt.runId,
+                  isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
+                  compactionRequested: sessionRuntime.contextGuards.engineRequestedCompaction,
+                  onRequested: () => {
+                    requestBoundaryCompacted = true;
+                    engineCompactionRequested = true;
+                  },
+                }),
+              }
+            : {}),
         prepareRequestTokenPressure: (context) => {
           const pressure = estimateFixedRequest(context);
           if (!activeSession.isCompacting) {
@@ -578,6 +602,9 @@ export async function runEmbeddedAttemptPromptPhase(
       removeTrailingRequestBoundaryCompactedMessage({ activeSession, sessionManager }),
     );
     promptState.requestBoundaryCompacted = true;
+    if (engineCompactionRequested) {
+      promptState.engineCompactionRequested = true;
+    }
     setFailure(new RequestBoundaryCompactedSignal(), "precheck");
   }
 

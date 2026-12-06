@@ -40,6 +40,7 @@ import type {
   CronRunDeliveryResult,
   CronMessageChannel,
   CronRunOutcome,
+  CronJobExecutionResult,
   CronRunTelemetry,
   CronStoredJob,
   CronStoreFile,
@@ -267,6 +268,7 @@ export type CronServiceDeps = {
   >;
   /** Shared-conversation work settles through the session controller's ordinary turn owner. */
   runSessionEvent?: (params: {
+    onReplyCommitted?: (result: CronJobExecutionResult) => void;
     occurrence: ScheduledOccurrence;
     waitForIdle?: CronIdleAdmissionWait;
     sessionPreparation?: CronSessionRunPreparation;

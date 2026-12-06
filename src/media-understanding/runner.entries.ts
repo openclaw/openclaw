@@ -66,6 +66,7 @@ import type { MediaUnderstandingProvider } from "./provider-types.js";
 import {
   resolveCliModelEntry,
   resolveEntryRunOptions,
+  type ResolveImageModelHeaders,
   resolveImageRequestEndpoint,
 } from "./resolve.js";
 import { isTranscriptArtifactText } from "./transcription-text.js";
@@ -158,6 +159,7 @@ export function buildModelDecision(params: {
 
 export type MediaRequestOverrides = Pick<AudioTranscriptionRequest, "prompt" | "language"> & {
   modelOverride?: ProviderModelRef;
+  resolveModelHeaders?: ResolveImageModelHeaders;
 };
 
 function assertMinAudioSize(params: { size: number; attachmentIndex: number }): void {
@@ -264,7 +266,11 @@ export async function runProviderEntry(params: {
     }
     const provider = getMediaUnderstandingProvider(requestProviderId, params.providerRegistry);
     const imageInput = {
-      requestEndpoint: resolveImageRequestEndpoint(params.config, entry),
+      requestEndpoint: await resolveImageRequestEndpoint(
+        params.config,
+        entry,
+        params.request?.resolveModelHeaders,
+      ),
       buffer: optimizedMedia.buffer,
       fileName: optimizedMedia.fileName ?? media.fileName,
       mime: optimizedMedia.mime,

@@ -754,6 +754,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/auto-reply/reply/agent-runner-execution-message-tools.test.ts",
   "src/auto-reply/reply/agent-runner-execution-probes.test.ts",
   "src/auto-reply/reply/agent-runner-execution-progress.test.ts",
+  "src/auto-reply/reply/agent-runner-execution-provider-failure-audience.test.ts",
   "src/auto-reply/reply/agent-runner-execution-provider-failures.test.ts",
   "src/auto-reply/reply/agent-runner-execution-public-preflight.test.ts",
   "src/auto-reply/reply/agent-runner-execution-results.test.ts",

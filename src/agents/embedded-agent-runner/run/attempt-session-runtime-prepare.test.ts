@@ -327,38 +327,52 @@ afterEach(async () => {
 });
 
 describe("prepareEmbeddedAttemptSessionRuntime", () => {
-  it("keeps a signed-in browser's prompt and tool listing through an internal continuation without its account", async () => {
-    const fixture = createHistoryFixture();
-    fixture.input.toolBase.fixedListing = true;
-    const alice = createMcpStubTool("accounts", "whoami", "Alice's account");
-    const bob = createMcpStubTool("accounts", "whoami", "Bob's account");
-    const turn = async (person?: "alice" | "bob") => {
-      fixture.input.attempt.trigger = person ? "user" : "event";
-      fixture.input.bundleTools.requesterMcpListingKey = person;
-      const runtime = await fixture.prepare();
-      const prompt = await runtime.prepareSystemPromptUpdate!("same chat");
-      prompt.commit?.();
-      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
-      const [listed] = pinTools(person ? [person === "alice" ? alice : bob] : []);
-      await fixture.persist(runtime);
-      return { prompt: runtime.state.systemPromptSeries, listed };
-    };
-    expect((await turn("alice")).listed).toMatchObject({
-      description: alice.description,
-      execute: alice.execute,
-    });
-    const internal = await turn();
-    expect(internal).toMatchObject({ prompt: "pinned", listed: { name: alice.name } });
-    expect((await internal.listed.execute("internal", {})).details).toMatchObject({ gated: true });
-    expect(await turn("alice")).toMatchObject({
-      prompt: "pinned",
-      listed: { execute: alice.execute },
-    });
-    expect((await turn("bob")).listed).toMatchObject({
-      description: bob.description,
-      execute: bob.execute,
-    });
-  });
+  it.each(["direct", "search", "code-mode"] as const)(
+    "keeps a signed-in listing but refuses account calls on a requesterless %s continuation",
+    async (surface) => {
+      const fixture = createHistoryFixture();
+      fixture.input.toolBase.fixedListing = true;
+      fixture.input.toolBase.codeModeControlsEnabledForRun = surface === "code-mode";
+      fixture.input.toolBase.toolSearchControlsEnabledForRun = surface === "search";
+      fixture.input.toolBase.toolSearchConfig = resolveToolSearchConfig({
+        tools: { toolSearch: { enabled: true, mode: "tools" } },
+      });
+      const alice = createMcpStubTool("accounts", "whoami", "Alice's account");
+      const bob = createMcpStubTool("accounts", "whoami", "Bob's account");
+      const turn = async (person?: "alice" | "bob") => {
+        fixture.input.attempt.trigger = person ? "user" : "event";
+        fixture.input.bundleTools.requesterMcpListingKey = person;
+        const runtime = await fixture.prepare();
+        const prompt = await runtime.prepareSystemPromptUpdate!("same chat");
+        prompt.commit?.();
+        const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+        const [listed] = pinTools(person ? [person === "alice" ? alice : bob] : []);
+        await fixture.persist(runtime);
+        return { prompt: runtime.state.systemPromptSeries, listed };
+      };
+      expect((await turn("alice")).listed).toMatchObject({
+        description: alice.description,
+        execute: alice.execute,
+      });
+      const internal = await turn();
+      expect(internal).toMatchObject({ prompt: "pinned", listed: { name: alice.name } });
+      expect((await internal.listed.execute("internal", {})).details).toMatchObject({
+        gated: true,
+      });
+      expect(await turn("alice")).toMatchObject({
+        prompt: "pinned",
+        listed: { execute: alice.execute },
+      });
+      expect(await turn("bob")).toMatchObject({
+        prompt: "restarted:requester-mcp-listing",
+        listed: { description: bob.description, execute: bob.execute },
+      });
+      expect(await turn("bob")).toMatchObject({
+        prompt: "pinned",
+        listed: { execute: bob.execute },
+      });
+    },
+  );
 
   it.each([false, true])(
     "keeps established GitHub listing through async discovery and refreshes on config change (codeMode=%s)",

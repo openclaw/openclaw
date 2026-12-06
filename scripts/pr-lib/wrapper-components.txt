@@ -1211,6 +1211,7 @@ src/infra/net/fetch-request-authority.ts
 src/infra/net/form-data.ts
 src/infra/net/guarded-body-stream.ts
 src/infra/net/hostname.ts
+src/infra/net/outbound-http-body-metrics.ts
 src/infra/net/pinned-dispatcher-pool.ts
 src/infra/net/proxy-env.ts
 src/infra/net/proxy/active-managed-proxy-tls.ts

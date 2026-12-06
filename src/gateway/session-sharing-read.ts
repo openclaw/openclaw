@@ -529,7 +529,7 @@ export function prepareProjectedSessionSharing(params: {
   const rolesEnforced = isOperatorRoleEnforcedFor(cfg, subject) || subject.openclawIdMember;
   const policy =
     actor?.kind === "system"
-      ? undefined
+      ? client?.internal?.scheduledRequesterCeiling?.role
       : actor?.kind === "operator" && client?.internal?.operatorRunAuthority
         ? resolveOperatorRolePolicy(client, cfg)
         : openclawIdSubjectRolePolicy(principal, () =>
