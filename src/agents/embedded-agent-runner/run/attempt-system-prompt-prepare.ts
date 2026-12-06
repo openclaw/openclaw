@@ -414,7 +414,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       : extraPrompt.persistent;
   const turnInstructions: RuntimeContextFragment[] =
     !params.isRawModelRun && extraPrompt.turn
-      ? [buildCurrentTurnInstructions(extraPrompt.turn)]
+      ? [buildCurrentTurnInstructions(extraPrompt.turn, attempt.model.api === "openai-completions")]
       : [];
   const extraSystemPrompt = joinPresentTextSegments([
     subagentInstructions,

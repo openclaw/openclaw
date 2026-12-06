@@ -15,6 +15,7 @@ export type CurrentUserTimestampMatch = {
 };
 
 export type LlmBoundaryOptions = {
+  modelApi?: import("../../../llm/types.js").Api;
   sessionVersion?: number;
   appendOnlyRuntimeContext?: boolean;
   inHistorySystemUpdates?: boolean;

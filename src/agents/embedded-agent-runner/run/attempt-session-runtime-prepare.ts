@@ -485,6 +485,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     () =>
       sessionLock.withOwnedTranscriptWrite(() =>
         prepareEmbeddedAttemptSessionBoundary({
+          modelApi: attempt.model.api,
           abortSignal: runAbortSignal,
           activeSession,
           appendOnlyRuntimeContext: transcriptPolicy.appendOnlyRuntimeContext,

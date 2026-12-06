@@ -38,6 +38,7 @@ type SessionBoundaryAttempt = Pick<
 >;
 
 export type EmbeddedAttemptSessionBoundaryInput = {
+  modelApi?: LlmBoundaryOptions["modelApi"];
   abortSignal?: AbortSignal;
   activeSession: Pick<AgentSession, "agent" | "subscribe">;
   appendOnlyRuntimeContext?: boolean;
