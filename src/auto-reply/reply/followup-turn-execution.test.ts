@@ -348,9 +348,7 @@ describe("executeFollowupTurn", () => {
         await params.opts?.onApprovalEvent?.({ phase: "requested" }),
         await params.opts?.onPatchSummary?.({ phase: "end", modified: ["file.ts"] }),
       ]).toEqual([false, false, true, false, false, false, false]);
-      if (params.shouldEmitToolResult()) {
-        await params.opts?.onToolResult?.({ text: "Generic summary" });
-      }
+      await params.opts?.onToolResult?.({ text: "Generic summary" });
     });
 
     const result = await executeTestTurn({
