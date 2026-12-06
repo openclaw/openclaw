@@ -381,6 +381,18 @@ it("keeps a deleted session's spend in the summed totals", async () => {
           deleteTranscriptWithoutArchive: !archive,
         });
       const request = { projection: "overview", range: "7d", mode: "specific", groupBy: "family" };
+      const readCost = async () => {
+        const respond = vi.fn();
+        await invokeUsage(
+          "usage.cost",
+          { agentId, range: "7d", mode: "specific" },
+          getRuntimeConfig(),
+          { respond, context: { getRuntimeConfig } },
+        );
+        const [ok, payload, error] = respond.mock.calls[0] ?? [];
+        expect(ok, JSON.stringify(error)).toBe(true);
+        return (payload as { totals: { totalTokens: number } }).totals.totalTokens;
+      };
       const uncached = vi
         .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
         .mockImplementation((snapshot) => snapshot.load());
@@ -389,23 +401,28 @@ it("keeps a deleted session's spend in the summed totals", async () => {
         const before = (await readUsage(request)).totals;
         expect(before.totalTokens).toBe(123);
         expect(before.totalCost).toBeCloseTo(0.03, 9);
+        expect(await readCost()).toBe(123);
         // Deleted without an archive, then a full refresh prunes its rescan cache: the usage
-        // rows stay and still count.
+        // rows stay and the SQL overview still counts them. `usage.cost` sums only the sources
+        // of live sessions, so it drops the deleted spend once and never counts it twice.
         await remove("gone", false);
         await refresh();
         const after = (await readUsage(request)).totals;
         expect(after.totalTokens).toBe(123);
         expect(after.totalCost).toBeCloseTo(0.03, 9);
+        expect(await readCost()).toBe(103);
         // A store whose usage table predates the source fact columns answers per session.
         const { db } = openOpenClawAgentDatabase({ agentId });
         db.exec("ALTER TABLE session_usage_sources DROP COLUMN applied_seq;");
         expect((await readUsage(request)).totals.totalTokens).toBe(103);
         db.exec("ALTER TABLE session_usage_sources ADD COLUMN applied_seq INTEGER;");
         await refresh();
-        // An archived transcript is a file source, read per session: never counted twice.
+        // Archiving a transcript makes it a file source, so both reports read per session:
+        // the archive counts once and the kept rows of the earlier deletion do not count.
         await remove("archived", true);
         await refresh();
-        expect((await readUsage(request)).totals.totalTokens).toBeLessThanOrEqual(123);
+        expect((await readUsage(request)).totals.totalTokens).toBe(103);
+        expect(await readCost()).toBe(103);
       } finally {
         uncached.mockRestore();
       }
