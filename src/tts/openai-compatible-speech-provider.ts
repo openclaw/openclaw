@@ -1,4 +1,7 @@
-import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import {
+  asFiniteNumber,
+  asFiniteNumberInRange,
+} from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
@@ -56,6 +59,7 @@ export type OpenAiCompatibleSpeechProviderOptions<
   voiceCompatibleResponseFormats: readonly string[];
   baseUrlPolicy?: OpenAiCompatibleSpeechProviderBaseUrlPolicy;
   normalizeModel?: (value: string | undefined, fallback: string) => string;
+  speedRangeForModel?: (model: string) => { min: number; max: number } | undefined;
   configKey?: string;
   extraHeaders?: Record<string, string>;
   readExtraConfig?: (raw: Record<string, unknown> | undefined) => ExtraConfig;
@@ -252,9 +256,15 @@ export function createOpenAiCompatibleSpeechProvider<
     synthesize: async (req) => {
       const config = readProviderConfig(req.providerConfig);
       const overrides = req.providerOverrides;
-      const model = trimToUndefined(overrides?.model ?? overrides?.modelId);
+      const model = normalizeModel(
+        trimToUndefined(overrides?.model ?? overrides?.modelId) ?? config.model,
+        options.defaultModel,
+      );
       const voice = trimToUndefined(overrides?.voice ?? overrides?.voiceId);
-      const speed = asFiniteNumber(overrides?.speed) ?? config.speed;
+      const range = options.speedRangeForModel?.(model) ?? {};
+      const speed =
+        asFiniteNumberInRange(overrides?.speed, range) ??
+        asFiniteNumberInRange(config.speed, range);
       const apiKey = resolveApiKey({ cfg: req.cfg, providerConfig: config });
       if (!apiKey) {
         throw new Error(options.missingApiKeyError ?? `${options.label} API key missing`);
@@ -290,7 +300,7 @@ export function createOpenAiCompatibleSpeechProvider<
         url: `${baseUrl}/audio/speech`,
         headers,
         body: {
-          model: normalizeModel(model ?? config.model, options.defaultModel),
+          model,
           input: req.text,
           voice: voice ?? config.voice,
           response_format: responseFormat,

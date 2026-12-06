@@ -28,6 +28,7 @@ import { resolveElevenLabsApiKeyWithProfileFallback } from "./config-api.js";
 import { isValidElevenLabsVoiceId, normalizeElevenLabsBaseUrl } from "./shared.js";
 const DEFAULT_ELEVENLABS_VOICE_ID = "pMsXgVXv3BLzUgSXRplE";
 const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_multilingual_v2";
+const ELEVENLABS_SPEED_RANGE = { min: 0.7, max: 1.2 };
 const DEFAULT_ELEVENLABS_VOICE_SETTINGS = {
   stability: 0.5,
   similarityBoost: 0.75,
@@ -188,7 +189,7 @@ function normalizeVoiceSettings(
     similarityBoost: asFiniteNumberInRange(raw?.similarityBoost, { min: 0, max: 1 }),
     style: asFiniteNumberInRange(raw?.style, { min: 0, max: 1 }),
     useSpeakerBoost: asBoolean(raw?.useSpeakerBoost),
-    speed: asFiniteNumberInRange(raw?.speed, { min: 0.5, max: 2 }),
+    speed: asFiniteNumberInRange(raw?.speed, ELEVENLABS_SPEED_RANGE),
   });
 }
 
@@ -307,8 +308,8 @@ export function buildElevenLabsSpeechProvider({
               }
               requireInRange(
                 value,
-                setting === "speed" ? 0.5 : 0,
-                setting === "speed" ? 2 : 1,
+                setting === "speed" ? ELEVENLABS_SPEED_RANGE.min : 0,
+                setting === "speed" ? ELEVENLABS_SPEED_RANGE.max : 1,
                 setting,
               );
               return {
