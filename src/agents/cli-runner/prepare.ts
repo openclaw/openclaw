@@ -1493,6 +1493,7 @@ async function prepareCliRunContextWithinReadFence(
         promptForHooks,
       } = await prepareCliTurnPromptContext({
         configuredTimezone: params.config?.agents?.defaults?.userTimezone,
+        userMessage: params.userTurnTranscriptRecorder?.message,
         prompt: preparedPrompt,
         systemPrompt,
         privateContext: executionTarget.kind === "plugin",
