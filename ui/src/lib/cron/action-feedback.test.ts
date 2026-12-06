@@ -36,9 +36,9 @@ it.each([
   response.reject(new Error("Synthetic action unavailable"));
   const outcome = await mutation;
   if (action === "run") {
-    expect(outcome).toBe(state.cronError);
+    expect(outcome).toBe(cron.getCronFeedback(state, "cronError"));
   }
-  expect(state.cronError).toBe(
+  expect(cron.getCronFeedback(state, "cronError")).toBe(
     selection === "same"
       ? "Synthetic action unavailable"
       : "alpha display name: Synthetic action unavailable",
@@ -74,9 +74,11 @@ it.each(outcomes)("reports %s with history refresh", async (reason, message, ref
   });
   const state = createStateWithRequest(request, { cronRunsScope: "job", cronRunsJobId: "job" });
   expect(await cron.runCronJob(state, "job")).toBeUndefined();
-  expect(state.cronError).toBe(field === "cronError" ? `job: ${message}` : null);
+  expect(cron.getCronFeedback(state, "cronError")).toBe(
+    field === "cronError" ? `job: ${message}` : null,
+  );
   if (field === "cronNotice") {
-    expect(state.cronNotice).toBe(`job: ${message}`);
+    expect(cron.getCronFeedback(state, "cronNotice")).toBe(`job: ${message}`);
   }
   expect(request).toHaveBeenCalledWith("cron.run", { id: "job", mode: "force" });
   if (refresh) {

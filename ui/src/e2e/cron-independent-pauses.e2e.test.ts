@@ -12,7 +12,7 @@ import { cronSidebarFeatureMethods, openAutomation } from "./cron-fixtures.test-
 
 const suite = createControlUiE2eSuite({ name: "Independent automation pauses" });
 suite.define(() => {
-  it.each(["success", "failure"])(
+  it.each(["success", "failure", "failure-before-second-success"])(
     "keeps a different automation paused after %s",
     async (outcome) => {
       const jobs = [
@@ -36,6 +36,8 @@ suite.define(() => {
       ] as const;
       const [a, b] = jobs;
       const held = Promise.withResolvers<void>();
+      const second = Promise.withResolvers<void>();
+      const failureFirst = outcome === "failure-before-second-success";
       await suite.withPage(
         {
           viewport: { width: 390, height: 844 },
@@ -80,9 +82,12 @@ suite.define(() => {
                   }
                   if (job === a) {
                     await held.promise;
-                    if (outcome === "failure") {
+                    if (outcome !== "success") {
                       throw new Error("Pause was not saved");
                     }
+                  }
+                  if (job === b && failureFirst) {
+                    await second.promise;
                   }
                   job.enabled = false;
                   job.configRevision = job.id + "-v2";
@@ -111,7 +116,18 @@ suite.define(() => {
             await select(b.id);
             expect(await toggle.isEnabled()).toBe(true);
             await toggle.tap();
+            const failure = page.getByText(/Morning brief: .*Pause was not saved/);
+            if (failureFirst) {
+              await gateway.waitForRequest("cron.update", { match: { id: b.id } });
+              held.resolve();
+              await failure.waitFor();
+              expect(await toggle.isChecked()).toBe(true);
+              second.resolve();
+            }
             await expect.poll(() => toggle.getAttribute("aria-label")).toBe("Paused");
+            if (failureFirst) {
+              expect(await failure.isVisible()).toBe(true);
+            }
             expect(await gateway.getRequests("cron.update", { id: b.id })).toHaveLength(1);
             await page.locator('[data-test-id="cron-edit"]').tap();
             await page.locator("fieldset.cron-editor").waitFor();
@@ -122,7 +138,7 @@ suite.define(() => {
             const statusReads = (await gateway.getRequests("cron.status")).length;
             expect(a.enabled).toBe(true);
             held.resolve();
-            if (outcome === "failure") {
+            if (outcome !== "success") {
               await expect
                 .poll(() => page.locator(".cron-page").textContent())
                 .toContain("Morning brief: ");
@@ -136,9 +152,10 @@ suite.define(() => {
             await expect.poll(() => toggle.getAttribute("aria-label")).toBe("Paused");
             expect(await page.locator(".cron-detail-title").textContent()).toBe(b.name);
             await select(a.id);
-            expect(await toggle.isChecked()).toBe(outcome === "failure");
+            expect(await toggle.isChecked()).toBe(outcome !== "success");
           } finally {
             held.resolve();
+            second.resolve();
           }
         },
       );

@@ -1,4 +1,5 @@
 import {
+  getCronFeedback,
   loadCronJobsPage,
   loadCronScopeStats,
   loadCronStatus,
@@ -138,7 +139,7 @@ export function createAgentCronPresenter(deps: {
     const admitted = read((current) => runCronJob(current, jobId));
     const receipt = {
       ...admitted,
-      completion: admitted.completion.then(() => scope.cronError ?? undefined),
+      completion: admitted.completion.then(() => getCronFeedback(scope, "cronError") ?? undefined),
     };
     const settle = () => {
       if (deps.currentState() === scope) {
