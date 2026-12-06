@@ -56,7 +56,7 @@ suite.define(() => {
           return events;
         });
         const selected = await trigger.getAttribute("data-chat-select-value");
-        for (const [index, exit] of ["backdrop", "done"].entries()) {
+        for (const [index, exit] of ["backdrop", "close"].entries()) {
           await trigger.tap();
           await sheet.locator('[data-tab-value="preferences"]').tap();
           if (exit === "backdrop") {
@@ -65,7 +65,7 @@ suite.define(() => {
             const fast = sheet.getByRole("radio", { name: "Fast", exact: true });
             await fast.tap();
             expect(await fast.getAttribute("aria-checked")).toBe("true");
-            await sheet.getByRole("button", { name: "Done", exact: true }).tap();
+            await sheet.getByRole("button", { name: "Close model picker", exact: true }).tap();
           }
           await sheet.waitFor({ state: "hidden", timeout: 3000 });
           await page.keyboard.type("!");
@@ -75,7 +75,7 @@ suite.define(() => {
         }
         await editor.evaluate((node: HTMLTextAreaElement) => node.blur());
         await trigger.tap();
-        await sheet.getByRole("button", { name: "Done", exact: true }).tap();
+        await sheet.getByRole("button", { name: "Close model picker", exact: true }).tap();
         await sheet.waitFor({ state: "hidden" });
         expect(await editor.evaluate((node) => node === document.activeElement)).toBe(false);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);

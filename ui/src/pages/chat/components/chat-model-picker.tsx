@@ -144,7 +144,9 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
   }, "top");
   const dismissSheet = () => {
     const restore = editingOrigin && pickerOverlay.containsFocus();
-    if (pickerOverlay.close() && restore) editingOrigin?.focus({ preventScroll: true });
+    if (pickerOverlay.close() && restore) {
+      editingOrigin?.focus({ preventScroll: true });
+    }
   };
   const triggerModel = createMemo(() => {
     const triggerModelValue = params.triggerModelValue;
@@ -271,7 +273,9 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
           data-anchored-overlay
           onClick={(event) => {
             // Only the exposed part of the sheet surface dismisses it.
-            if (params.mobileSheet && event.target === event.currentTarget) dismissSheet();
+            if (params.mobileSheet && event.target === event.currentTarget) {
+              dismissSheet();
+            }
           }}
           popover="manual"
         >
@@ -290,7 +294,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
               )}
             >
               <Loading>
-                <ChatModelPickerPanel params={params} onDone={dismissSheet} />
+                <ChatModelPickerPanel params={params} onDismiss={dismissSheet} />
               </Loading>
             </Errored>
           </Show>

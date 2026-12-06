@@ -75,7 +75,7 @@ import { saveModelPickerFavoritesTab } from "./model-provider-order.ts";
 registerModelProviderAuthEnglish();
 
 type ChatModelPickerPanelProps = {
-  onDone: () => void;
+  onDismiss: () => void;
   params: ChatModelPickerParams;
 };
 
@@ -859,12 +859,9 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
                 }
               }}
             >
-              <Icon name={searchExpanded() ? "x" : "search"} />
+              <Icon name="search" />
             </button>
           </Show>
-          <button type="button" class="chat-controls__sheet-done" onClick={() => panel.onDone()}>
-            {t("chat.modelControls.done")}
-          </button>
         </div>
       </Show>
       <ModelsPanel />
@@ -880,6 +877,16 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
             <PreferencesPanel value={value()} />
           </div>
         )}
+      </Show>
+      <Show when={mobile()}>
+        <button
+          type="button"
+          class="chat-controls__sheet-close"
+          aria-label={t("chat.modelControls.closePicker")}
+          onClick={() => panel.onDismiss()}
+        >
+          <Icon name="x" />
+        </button>
       </Show>
     </div>
   );

@@ -5,7 +5,7 @@ import { en } from "./en.ts";
 const enModelControls = {
   chat: {
     modelControls: {
-      done: "Done",
+      closePicker: "Close model picker",
       modelsTab: "Models",
       subscription: "Subscription",
       api: "API",
