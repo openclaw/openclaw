@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentHarnessSessionPreparationV1 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { expect, it, vi } from "vitest";
@@ -145,44 +146,68 @@ it.each([true, false])(
   },
 );
 
-it("keeps the chat's native thread when an App opens after a restart", async () => {
-  const app = await appFixture(["chat-thread", "app-thread"]);
-  await expect(app.runTurn()).resolves.toBeDefined();
-  // The chat thread runs with native code mode, so no restricted-thread path applies.
-  expect(
-    app.wire.request.mock.calls.find(([method]) => method === "thread/start")?.[1],
-  ).toMatchObject({ config: { "features.code_mode": true } });
-  const chat = app.binding();
-  expect(chat).toMatchObject({ threadId: "chat-thread" });
-  expect(chat?.restrictedThreadConfigFingerprint).toBeUndefined();
-  // After a Gateway restart the stored client instance no longer exists and the
-  // new app-server has not loaded the saved thread.
-  await releaseCodexAppServerLiveThread(app.wire.client, "chat-thread");
-  await testCodexAppServerBindingStore.mutate(app.identity, {
-    kind: "set",
-    binding: { ...chat!, clientId: "client-before-restart" },
-  });
+it.each([false, true])(
+  "keeps the chat's native thread when an App opens after a restart (pending /codex resume=%s)",
+  async (pendingResume) => {
+    const app = await appFixture(["chat-thread", "app-thread"]);
+    await expect(app.runTurn()).resolves.toBeDefined();
+    const chatStart = app.wire.request.mock.calls.find(([method]) => method === "thread/start");
+    // The chat thread runs with native code mode, so no restricted-thread path applies.
+    expect(chatStart?.[1]).toMatchObject({ config: { "features.code_mode": true } });
+    const chat = app.binding();
+    expect(chat).toMatchObject({ threadId: "chat-thread" });
+    expect(chat?.restrictedThreadConfigFingerprint).toBeUndefined();
+    // `/codex resume` attaches a native thread whose configuration the next chat turn adopts.
+    const rolloutPath = path.join(app.params.agentDir!, "codex-home", "sessions", "chat.jsonl");
+    if (pendingResume) {
+      const { dynamicTools } = chatStart![1] as { dynamicTools?: unknown };
+      await fs.mkdir(path.dirname(rolloutPath), { recursive: true });
+      await fs.writeFile(
+        rolloutPath,
+        `${JSON.stringify({ type: "session_meta", payload: { id: "chat-thread", dynamic_tools: dynamicTools ?? [] } })}\n`,
+      );
+    }
+    // After a Gateway restart the stored client instance no longer exists and the
+    // new app-server has not loaded the saved thread.
+    await releaseCodexAppServerLiveThread(app.wire.client, "chat-thread");
+    const restartBinding = {
+      threadId: "chat-thread",
+      clientId: "client-before-restart",
+      ...(pendingResume ? { pendingResumeConfiguration: true, rolloutPath } : {}),
+    };
+    await testCodexAppServerBindingStore.mutate(app.identity, {
+      kind: "set",
+      binding: { ...chat!, ...restartBinding },
+    });
 
-  const lease = await app.openApp();
-  expect(lease).toBeDefined();
-  expect(app.binding()).toMatchObject({
-    threadId: "chat-thread",
-    clientId: "client-before-restart",
-  });
-  // The App's own thread leaves no rollout behind.
-  expect(
-    app.wire.request.mock.calls.findLast(([method]) => method === "thread/start")?.[1],
-  ).toMatchObject({ ephemeral: true });
-  lease!.releaseLease();
-  await lease!.runtime.joinCleanup?.();
+    const lease = await app.openApp();
+    expect(lease).toBeDefined();
+    // The App neither replaces the chat's thread nor completes its pending adoption.
+    expect(app.binding()).toMatchObject(restartBinding);
+    // The App's own thread leaves no rollout behind.
+    expect(
+      app.wire.request.mock.calls.findLast(([method]) => method === "thread/start")?.[1],
+    ).toMatchObject({ ephemeral: true });
+    lease!.releaseLease();
+    await lease!.runtime.joinCleanup?.();
 
-  app.wire.request.mockClear();
-  await expect(app.runTurn()).resolves.toBeDefined();
-  const lifecycle = app.wire.request.mock.calls.filter(
-    ([method]) => method === "thread/start" || method === "thread/resume",
-  );
-  expect(lifecycle).toEqual([
-    ["thread/resume", expect.objectContaining({ threadId: "chat-thread" }), expect.anything()],
-  ]);
-  expect(app.binding()).toMatchObject({ threadId: "chat-thread" });
-});
+    app.wire.request.mockClear();
+    await expect(app.runTurn()).resolves.toBeDefined();
+    const lifecycle = app.wire.request.mock.calls.filter(
+      ([method]) => method === "thread/start" || method === "thread/resume",
+    );
+    // The chat turn resumes its own thread with the chat's own configuration.
+    expect(lifecycle).toEqual([
+      [
+        "thread/resume",
+        expect.objectContaining({
+          threadId: "chat-thread",
+          config: expect.objectContaining({ "features.code_mode": true }),
+        }),
+        expect.anything(),
+      ],
+    ]);
+    expect(app.binding()).toMatchObject({ threadId: "chat-thread" });
+    expect(app.binding()?.pendingResumeConfiguration).toBeUndefined();
+  },
+);

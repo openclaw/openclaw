@@ -229,12 +229,11 @@ export async function prepareCodexMcpAppSession(params: {
         const bundleConfig = bundle.configPatch
           ? jsonObjectSchema.parse(bundle.configPatch)
           : undefined;
-        // A turn-scoped tool policy takes the lifecycle's transient path: the
-        // App thread never writes or replaces the session binding.
+        // The App's own thread: it never reads, writes or replaces the session binding.
         const thread = await startOrResumeThread({
           client,
           bindingStore: params.bindingStore,
-          params: { ...input, authProfileId, pluginHarnessToolPolicyScope: "turn" },
+          params: { ...input, authProfileId },
           ephemeral: true,
           assertCurrent,
           authority: admitted.authority,
