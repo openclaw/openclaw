@@ -144,6 +144,7 @@ export function createSessionRowRefresh(
     queries: readonly records.Lookup[],
     fromSelection: boolean,
     selectedRows?: readonly (records.Row | undefined)[],
+    prepared?: ReadonlyMap<string, number>,
   ) {
     const { cfg } = owner.state();
     const selected = new Set<string>();
@@ -167,7 +168,15 @@ export function createSessionRowRefresh(
         continue;
       }
       const id = records.identity(row);
-      if ((!owner.dirty.has(id) && records.ready(row)) || selected.has(id)) {
+      if (
+        (!owner.dirty.has(id) && records.ready(row)) ||
+        selected.has(id) ||
+        // A row republished after this request's worker read reaches the next request;
+        // retained facts still install without another read.
+        (prepared?.has(id) &&
+          prepared.get(id) !== row.databaseFactsRevision &&
+          rowNeedsDatabaseRead(id))
+      ) {
         continue;
       }
       const bytes = exactRowInputBytes(id);
@@ -185,19 +194,30 @@ export function createSessionRowRefresh(
     }
     return selected;
   }
+  /**
+   * `prepared` holds one request's read rows by facts revision. Unfinished reads continue;
+   * a row republished since its read is served as published.
+   */
   function prepareExactRows(
     queries: readonly records.Lookup[],
     fromSelection = false,
     selectedRows?: readonly (records.Row | undefined)[],
+    prepared?: Map<string, number>,
   ): Promise<void> | undefined {
     if (owner.state().disposed) {
       return undefined;
     }
-    const selected = pendingExactRows(queries, fromSelection, selectedRows);
+    const selected = pendingExactRows(queries, fromSelection, selectedRows, prepared);
     if (selected.size === 0) {
       return undefined;
     }
     const joined = new Set([...selected].flatMap((id) => bulkReads.get(id) ?? []));
+    // A joined bulk read skips materialization; its rows get their one exact read after it.
+    for (const id of selected) {
+      if (!bulkReads.has(id)) {
+        prepared?.set(id, owner.rows.get(id)!.databaseFactsRevision);
+      }
+    }
     const missing = [...selected].filter((id) => !exactReads.has(id) && !bulkReads.has(id));
     const bytes = missing.reduce((total, id) => total + exactRowInputBytes(id), 0);
     if (
@@ -234,7 +254,7 @@ export function createSessionRowRefresh(
     }
     // A list reselects after this wait. Exact callers still need to recheck a bulk read's facts.
     return Promise.all([exact, ...joined]).then(() =>
-      fromSelection ? undefined : prepareExactRows(queries),
+      fromSelection ? undefined : prepareExactRows(queries, false, undefined, prepared),
     );
   }
   function readRows(
