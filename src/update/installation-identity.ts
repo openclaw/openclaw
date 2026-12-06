@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
+import { resolveStateDir } from "../config/paths.js";
 import { resolveNodeService } from "../daemon/node-service.js";
+import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { resolveGatewayService } from "../daemon/service.js";
@@ -10,7 +12,9 @@ import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js"
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { readPackageVersion } from "../infra/package-json.js";
+import { sameFsObject } from "../infra/path-case.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
+import { resolveUpdateSqlitePath } from "../infra/update-database-path.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { detectGlobalInstallManagerForRoot } from "../infra/update-global.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
@@ -138,6 +142,24 @@ export async function isNodeOnlyUpdateInstallation(
   );
 }
 
+async function sameUpdateStateDirectory(left: string, right: string): Promise<boolean> {
+  const a = resolveUpdateSqlitePath(left);
+  const b = resolveUpdateSqlitePath(right);
+  if (a === b) {
+    return true;
+  }
+  // Bind mounts can expose the same slot under different canonical names.
+  const stat = (dir: string) => fs.stat(dir, { bigint: true }).catch(ignoreMissingPath);
+  const [first, second] = await Promise.all([stat(a), stat(b)]);
+  return Boolean(
+    first?.isDirectory() &&
+    second?.isDirectory() &&
+    first.ino !== 0n &&
+    (process.platform !== "win32" || first.dev !== 0n) &&
+    sameFsObject(first, second),
+  );
+}
+
 export async function checkUpdateInstallationSlot(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -193,7 +215,12 @@ export async function checkUpdateInstallationSlot(
       .readCommand(env, { requireEffective: true })
       .catch(ignoreNonCleanupCommandError);
     const layout = await summarizeGatewayServiceLayout(command).catch(ignoreNonCleanupCommandError);
-    if (layout?.packageRootReal) {
+    // A unit serving another state directory does not own this update's installation slot.
+    const serviceEnv = mergeGatewayServiceEnv(env, command);
+    if (
+      layout?.packageRootReal &&
+      (await sameUpdateStateDirectory(resolveStateDir(serviceEnv), resolveStateDir(env)))
+    ) {
       installedRoots.push(layout.packageRootReal);
     }
     const owner = await readActiveGatewayLockIdentity({
