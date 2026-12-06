@@ -72,7 +72,34 @@ export function createExactSecretValueRedactor(
   }
   const matcher = new RegExp(representations.map(secretRepresentationPattern).join("|"), "gu");
   return (text, sourceTruncated) => {
-    const redacted = text.replace(matcher, REDACTED_SECRET);
+    let redacted = text.replace(matcher, REDACTED_SECRET);
+    if (redacted.includes("\\u")) {
+      // Match decoded UTF-16 code units, but replace only their original source spans.
+      // Reflected text inside a serialized JSON string has a doubled backslash.
+      const escapes = /\\{1,2}u([\da-fA-F]{4})/gu;
+      let extra = 0;
+      const offsets: { end: number; extra: number }[] = [];
+      const decoded = redacted.replace(escapes, (escape, hex: string, index: number) => {
+        const end = index - extra + 1;
+        extra += escape.length - 1;
+        offsets.push({ end, extra });
+        return String.fromCharCode(Number.parseInt(hex, 16));
+      });
+      let next = 0;
+      const sourceOffset = (index: number) => {
+        while (next < offsets.length && offsets[next]!.end <= index) {
+          next++;
+        }
+        return index + (offsets[next - 1]?.extra ?? 0);
+      };
+      let result = "";
+      let cursor = 0;
+      for (const match of decoded.matchAll(matcher)) {
+        result += redacted.slice(cursor, sourceOffset(match.index)) + REDACTED_SECRET;
+        cursor = sourceOffset(match.index + match[0].length);
+      }
+      redacted = result + redacted.slice(cursor);
+    }
     if (!sourceTruncated) {
       return redacted;
     }
