@@ -12,6 +12,7 @@ import {
 } from "../../plugins/bundle-mcp.test-support.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { peekSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
 import {
   loopbackConfig,
   policyConfig,
@@ -45,10 +46,14 @@ describe("Codex app-server MCP projection of plugin bundle servers", () => {
     return { marker, script };
   };
   const starts = (marker: string) => fs.readFile(marker, "utf8").catch(() => "");
-  const project = (tools: OpenClawConfig["tools"], servers?: Record<string, McpServerConfig>) =>
+  const project = (
+    tools: OpenClawConfig["tools"],
+    servers?: Record<string, McpServerConfig>,
+    sessionId = `bundle-policy-${randomUUID()}`,
+  ) =>
     withEnvAsync({ HOME: homeDir, OPENCLAW_STATE_DIR: path.join(homeDir, ".openclaw") }, () =>
       prepareNativeMcpTestConfig({
-        sessionId: `bundle-policy-${randomUUID()}`,
+        sessionId,
         workspaceDir: cliBundleMcpHarness.bundleProbeWorkspaceDir,
         config: {
           plugins: { entries: { "bundle-policy": { enabled: true } } },
@@ -57,7 +62,10 @@ describe("Codex app-server MCP projection of plugin bundle servers", () => {
         },
       }),
     );
-  const runtimeProfile = { profile: "minimal", alsoAllow: ["group:fs", "group:runtime"] } as const;
+  const runtimeProfile: { profile: "minimal"; alsoAllow: string[] } = {
+    profile: "minimal",
+    alsoAllow: ["group:fs", "group:runtime"],
+  };
 
   beforeAll(async () => {
     homeDir = await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-codex-bundle-policy-");
@@ -74,22 +82,22 @@ describe("Codex app-server MCP projection of plugin bundle servers", () => {
     });
   });
 
-  it.each([
+  it.each<[string, OpenClawConfig["tools"]]>([
     ["a profile without bundle-mcp", runtimeProfile],
     ["a bundle-mcp deny", { ...runtimeProfile, deny: ["bundle-mcp"] }],
-  ] as const)("does not start or project bundle servers for %s", async (_label, tools) => {
+  ])("does not start or project bundle servers for %s", async (_label, tools) => {
     await fs.rm(bundle.marker, { force: true });
     expect(await project(tools)).toBeUndefined();
     expect(await starts(bundle.marker)).toBe("");
   });
 
-  it.each([
+  it.each<[string, OpenClawConfig["tools"]]>([
     ["coding", { profile: "coding" }],
     [
       "alsoAllow bundle-mcp",
       { ...runtimeProfile, alsoAllow: [...runtimeProfile.alsoAllow, "bundle-mcp"] },
     ],
-  ] as const)("projects bundle servers the %s profile allows", async (_label, tools) => {
+  ])("projects bundle servers the %s profile allows", async (_label, tools) => {
     const patch = await project(tools);
     expect(Object.keys(patch?.mcp_servers ?? {})).toEqual(["tracker"]);
     expect(patch?.mcp_servers.tracker).toMatchObject({
@@ -119,6 +127,20 @@ describe("Codex app-server MCP projection of plugin bundle servers", () => {
     expect(Object.keys(patch?.mcp_servers ?? {})).toEqual(["tracker"]);
     expect(patch?.mcp_servers.tracker).toMatchObject({ args: [configured.script] });
     expect(await starts(bundle.marker)).toBe("");
+  });
+
+  it("keeps configured servers in the session runtime and leaves bundle servers to Codex", async () => {
+    const configured = await writeProbe("kept");
+    const sessionId = `bundle-policy-${randomUUID()}`;
+    const patch = await project(
+      { profile: "coding" },
+      { docs: { command: process.execPath, args: [configured.script] } },
+      sessionId,
+    );
+    expect(Object.keys(patch?.mcp_servers ?? {}).toSorted()).toEqual(["docs", "tracker"]);
+    // A single-client bundle server must stay free for Codex's own connection.
+    const catalog = peekSessionMcpRuntime({ sessionId })?.peekCatalog();
+    expect([...new Set(catalog?.tools.map((tool) => tool.serverName))]).toEqual(["docs"]);
   });
 
   it("projects an edited bundle server once the plugin lifecycle drops its cached files", async () => {

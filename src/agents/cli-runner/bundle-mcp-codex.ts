@@ -308,7 +308,13 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
         preparedNativeMcpPolicy,
       },
     );
-    retainedServerNames = new Set(Object.keys(prepared?.mcp_servers ?? {}));
+    // Only configured servers stay connected for the session; Codex owns bundle server
+    // connections, so a single-client bundle server is free again before Codex starts.
+    retainedServerNames = new Set(
+      Object.keys(prepared?.mcp_servers ?? {}).filter((name) =>
+        Object.hasOwn(configuredMcpServers, name),
+      ),
+    );
     return prepared;
   } finally {
     await releaseSessionMcpRuntime(acquisition, retainedServerNames);

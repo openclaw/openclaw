@@ -642,7 +642,14 @@ describe("canonical descendant lifecycle through real owners", () => {
             nativeCalls(fixture, "thread/resume", offset).at(-1),
             "child resume",
           );
-          expect(Object.keys(resume.params.config?.mcp_servers ?? {})).toEqual(["tracker"]);
+          const resumeConfig = resume.params.config;
+          expect(
+            Object.keys(
+              isRecord(resumeConfig) && isRecord(resumeConfig.mcp_servers)
+                ? resumeConfig.mcp_servers
+                : {},
+            ),
+          ).toEqual(["tracker"]);
           const recorded = bindingFor(fixture, childKey)?.userMcpServersFingerprint;
           expect(recorded).toEqual(expect.any(String));
 
