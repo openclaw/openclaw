@@ -40,6 +40,7 @@ import { readModelPromptProjection } from "../../../sessions/user-turn-transcrip
 import { extractTextFromChatContent } from "../../../shared/chat-content.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
+import { isEngineCompactionDeclined } from "../../context-pressure.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
@@ -48,6 +49,7 @@ import type { SandboxContext } from "../../sandbox/types.js";
 import type { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
 import type { AgentSession } from "../../sessions/index.js";
+import { convertToLlm } from "../../sessions/messages.js";
 import { setSessionToolResultSpill } from "../../sessions/session-tool-result-preparation.js";
 import type { SpillOwner } from "../../sessions/tools/private-temp-file.js";
 import { invalidateComputerFrameIfMissing } from "../../tools/computer-tool-shared.js";
@@ -75,7 +77,10 @@ import {
 } from "./attempt-stage-timing.js";
 import { hydratePromptMediaMessages } from "./images.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
-import { estimateProjectedRequestTokenPressure } from "./preemptive-compaction.js";
+import {
+  estimateProjectedRequestTokenPressure,
+  resolvePersistedRequestAnchor,
+} from "./preemptive-compaction.js";
 import { promptImageSessionKey } from "./prompt-image-decisions.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
 
@@ -278,6 +283,8 @@ export function installEmbeddedAttemptContextGuards(input: {
     ),
   );
   let afterTurnCheckpoint: number | null = null;
+  // Set by the latest tool-loop assembly; the request boundary acts on it at a settled tool batch.
+  let engineRequestedCompaction = false;
 
   const cacheTtlCompat: ModelCompatConfig | undefined = attempt.model.compat;
   const contextPruning = attempt.config?.agents?.defaults?.contextPruning;
@@ -394,6 +401,30 @@ export function installEmbeddedAttemptContextGuards(input: {
               ),
             }),
         }),
+      getAssemblyBudget: (transcript) => {
+        // The newest measured response of this model anchors the price of the next request.
+        const anchor = resolvePersistedRequestAnchor(transcript, attempt.model);
+        const pressure = estimateProjectedRequestTokenPressure({
+          context: {
+            systemPrompt: input.getSystemPrompt(),
+            tools: activeSession.agent.state.tools,
+            messages: convertToLlm(transcript),
+          },
+          previousRequest: anchor,
+          model: attempt.model,
+        });
+        return {
+          contextWindowTokens: contextTokenBudget,
+          reserveTokens: settingsManager.getCompactionReserveTokens(),
+          promptTokens: pressure.estimatedPromptTokens,
+          source: anchor ? "provider_context_usage" : "transcript_estimate",
+          ...(anchor ? { measuredTokens: anchor.contextTokens } : {}),
+          compactionDeclined: isEngineCompactionDeclined(attempt.runId),
+        };
+      },
+      onCompactionRequest: (requested) => {
+        engineRequestedCompaction = requested;
+      },
       runtimeSettings,
     });
   }
@@ -447,6 +478,8 @@ export function installEmbeddedAttemptContextGuards(input: {
   };
 
   return {
+    /** Whether the latest tool-loop assembly asked for a compaction. */
+    engineRequestedCompaction: () => engineRequestedCompaction,
     /** Prices the projected request for context accounting; compaction belongs to the request boundary. */
     observeRequestPressure: async (
       request: Pick<

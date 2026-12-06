@@ -205,6 +205,18 @@ describe("embedded attempt phase lifecycle state", () => {
         expect(saved?.messageId).toBeTruthy();
         expect(requester()?.userEntryId).toBe(saved?.messageId);
       });
+      const fallback = {
+        ...attempt,
+        suppressNextUserMessagePersistence: true,
+        fallbackActive: true,
+      };
+      await withPreparedEmbeddedGatewayTools(fallback, async () =>
+        expect(requester()).toBeUndefined(),
+      );
+      recorder.markSentToProvider?.();
+      await withPreparedEmbeddedGatewayTools(fallback, async () => {
+        expect(requester()?.userEntryId).toBe(recorder.getAdmissionReceipt()?.entryId);
+      });
       for (const internal of [
         { suppressNextUserMessagePersistence: true },
         { skipPreparedUserTurnMessage: true },

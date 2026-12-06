@@ -43,7 +43,10 @@ import {
   needsReplyAfterFailedModelStep,
   resolveSettledToolBatchEvidence,
 } from "./incomplete-turn-recovery.js";
-import { recoverEmbeddedRunOverflow } from "./overflow-context-recovery.js";
+import {
+  compactForEngineRequest,
+  recoverEmbeddedRunOverflow,
+} from "./overflow-context-recovery.js";
 import { handleEmbeddedPromptFailure } from "./prompt-failure.js";
 import type { prepareAndDispatchEmbeddedRunAttempt } from "./run-attempt-dispatch.js";
 import type { prepareEmbeddedRunRuntime } from "./runtime.js";
@@ -450,6 +453,9 @@ export async function recoverEmbeddedRunAttempt(input: {
     await params.onAgentEvent?.(event);
   };
   if (boundaryCompacted && !aborted && !signalOwnedInterruption) {
+    if (attempt.engineCompactionRequested) {
+      await compactForEngineRequest(commonRecoveryInput);
+    }
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript();
     recordRecoveryDecision("accepted", "boundary_maintenance");
