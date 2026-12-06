@@ -19,10 +19,7 @@ import { presentSessionPin, usesLegacySessionPins } from "../session-pin-compati
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
-import {
-  hiddenSessionNotFound,
-  type PreparedSessionMutationFacts,
-} from "../session-sharing-policy.js";
+import { hiddenSessionNotFound } from "../session-sharing-policy.js";
 import {
   prepareSessionMutationFacts,
   type PreparedSessionSourceFacts,
@@ -118,11 +115,6 @@ export async function readChatHistoryRequestPage(
     },
   };
 }
-
-type SessionAccessFacts = {
-  readCurrent(cfg: OpenClawConfig): PreparedSessionMutationFacts;
-  release(): void;
-};
 
 /** Select and revalidate history metadata through its prepared row and sharing owners. */
 export async function prepareChatHistorySessionRead({
@@ -228,7 +220,7 @@ export async function prepareChatHistorySessionRead({
   };
   // Membership is read from committed SQLite at request start, never from the projected roster.
   // Callers without an operator boundary never consult membership, so they skip the read.
-  let access: SessionAccessFacts | undefined;
+  let access: SessionFactsRead<PreparedSessionSourceFacts> | undefined;
   const accessCfg = context.getRuntimeConfig();
   const requestedAgent = resolveRequestedSessionAgentId(
     accessCfg,
@@ -324,7 +316,7 @@ export async function prepareChatHistorySessionRead({
     return ownerKey === canonicalKey;
   };
   // A row the projection omits may still exist in SQLite; its facts can only refuse.
-  let excluded: SessionAccessFacts | undefined;
+  let excluded: SessionFactsRead<PreparedSessionSourceFacts> | undefined;
   const release = () => {
     access?.release();
     if (excluded !== access) {
