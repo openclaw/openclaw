@@ -1,3 +1,4 @@
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 /* @vitest-environment jsdom */
 import { getByRole } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -294,7 +295,7 @@ describe("browser sign-in recovery", () => {
       if (init.method === "HEAD") {
         heads++;
         return heads === 1
-          ? first.promise
+          ? racePromiseWithAbortSignal(first.promise, init.signal ?? undefined)
           : new Response(null, { headers: { "X-OpenClaw-Gateway-Authorization-Accepted": "v1" } });
       }
       writes++;

@@ -10,6 +10,32 @@ import { build } from "esbuild";
 import { chromium } from "playwright";
 import { resolvePlaywrightChromiumExecutablePath } from "../ui/src/test-helpers/playwright-chromium.ts";
 
+type WriteOutcome = {
+  elapsedMs: number;
+  status?: number;
+  accepted?: string | null;
+  error?: string;
+};
+declare global {
+  interface Window {
+    httpAuthBench: {
+      bindBrowserHttpAuthorization: (
+        root: URL,
+        credentials: () => string[],
+        connection?: () => string,
+      ) => () => void;
+      fetchWithControlUiAuth: (
+        url: string,
+        init: RequestInit,
+        tokens: string[],
+        current: () => boolean,
+      ) => Promise<Response>;
+      notifyBrowserAuthRestored: () => void;
+    };
+    runHttpAuthWrite: (change?: string) => Promise<WriteOutcome>;
+  }
+}
+
 const { values } = parseArgs({
   options: {
     gateway: { type: "string", default: "http://127.0.0.1:19733" },
@@ -20,11 +46,13 @@ const { values } = parseArgs({
     trace: { type: "string" },
   },
 });
-if (!values.out) throw new Error("--out is required");
+if (!values.out) {
+  throw new Error("--out is required");
+}
 const repo = process.cwd();
 const token = "double-auth-synthetic-gateway-token";
 const basic = `Basic ${Buffer.from("proof:double-auth-synthetic-proxy-password").toString("base64")}`;
-const sources = ["ui/src/app/browser-http.ts", "ui/src/app/control-ui-auth.ts"];
+const sources = new Set(["ui/src/app/browser-http.ts", "ui/src/app/control-ui-auth.ts"]);
 const bundles = new Map<string, string>();
 for (const ref of [values.baseline, "working-tree"]) {
   const result = await build({
@@ -50,8 +78,9 @@ for (const ref of [values.baseline, "working-tree"]) {
                   { filter: /\/ui\/src\/app\/(?:browser-http|control-ui-auth)\.ts$/ },
                   (args) => {
                     const relative = path.relative(repo, args.path);
-                    if (!sources.includes(relative))
+                    if (!sources.has(relative)) {
                       throw new Error(`Unexpected owner ${relative}`);
+                    }
                     return {
                       contents: execFileSync("git", ["show", `${ref}:${relative}`], {
                         encoding: "utf8",
@@ -65,47 +94,75 @@ for (const ref of [values.baseline, "working-tree"]) {
             },
           ],
   });
-  bundles.set(ref, result.outputFiles[0].text);
+  const output = result.outputFiles[0];
+  if (!output) {
+    throw new Error("Missing browser bundle");
+  }
+  bundles.set(ref, output.text);
 }
 
 type Mode = "ordinary" | "old" | "method-basic" | "strip" | "reset-head" | "stall-head";
 let mode: Mode = "ordinary";
-const requests: Array<{ method: string; path: string; status?: number }> = [];
+const requests: Array<{ method: string; path: string; status?: number; forwarded?: boolean }> = [];
+let clientNumber = 0;
+let clientIp = "198.18.0.1";
 const server = http.createServer((req, res) => {
   const entry = {
     method: req.method ?? "GET",
-    path: (req.url ?? "/").split("?")[0],
+    path: (req.url ?? "/").split("?")[0] ?? "/",
     status: undefined as number | undefined,
+    forwarded: false,
   };
   requests.push(entry);
-  if (entry.method === "HEAD" && mode === "reset-head") return req.socket.destroy();
-  if (entry.method === "HEAD" && mode === "stall-head") return;
+  if (entry.method === "HEAD" && mode === "reset-head") {
+    req.socket.destroy();
+    return;
+  }
+  if (entry.method === "HEAD" && mode === "stall-head") {
+    return;
+  }
   const mustAuthenticate =
     mode === "method-basic" &&
     (entry.method === "GET" || !["HEAD", "OPTIONS"].includes(entry.method));
   if (mustAuthenticate && req.headers.authorization !== basic) {
     entry.status = 401;
     res.writeHead(401, { "WWW-Authenticate": 'Basic realm="http-auth-bench"' });
-    return res.end();
+    res.end();
+    return;
   }
-  const upstream = new URL(req.url ?? "/", mode === "old" ? values["old-gateway"] : values.gateway);
-  const headers = { ...req.headers, host: upstream.host, "x-forwarded-for": "203.0.113.10" };
-  if (mode === "strip" && entry.path === "/tools/invoke")
+  const upstream = new URL(
+    req.url === "/" ? "/claw/control-ui-config.json" : (req.url ?? "/"),
+    mode === "old" ? values["old-gateway"] : values.gateway,
+  );
+  const headers: http.OutgoingHttpHeaders = {
+    ...req.headers,
+    host: upstream.host,
+    "x-forwarded-for": clientIp,
+  };
+  if (mode === "strip" && entry.path === "/tools/invoke") {
     delete headers["x-openclaw-gateway-authorization"];
+  }
+  entry.forwarded = true;
   const forwarded = http.request(upstream, { method: req.method, headers }, (response) => {
     entry.status = response.statusCode;
     res.writeHead(response.statusCode ?? 502, response.headers);
     response.pipe(res);
   });
   forwarded.on("error", () => {
-    if (!res.headersSent) res.writeHead(502);
+    if (!res.headersSent) {
+      res.writeHead(502);
+    }
     res.end();
   });
   req.pipe(forwarded);
 });
-await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+await new Promise<void>((resolve) => {
+  server.listen(0, "127.0.0.1", resolve);
+});
 const address = server.address();
-if (!address || typeof address === "string") throw new Error("Missing proxy address");
+if (!address || typeof address === "string") {
+  throw new Error("Missing proxy address");
+}
 const origin = `http://127.0.0.1:${address.port}`;
 const browser = await chromium.launch({
   executablePath: resolvePlaywrightChromiumExecutablePath(chromium.executablePath()),
@@ -130,6 +187,8 @@ try {
       "rollback",
     ] as const) {
       for (const ref of order) {
+        clientNumber++;
+        clientIp = `198.18.${Math.floor(clientNumber / 250)}.${(clientNumber % 250) + 1}`;
         mode =
           scenario === "old" ||
           scenario === "method-basic" ||
@@ -142,32 +201,16 @@ try {
           bypassCSP: true,
           httpCredentials: { username: "proof", password: "double-auth-synthetic-proxy-password" },
         });
-        if (values.trace && sample === 0 && scenario === "ordinary" && ref === "working-tree")
+        if (values.trace && sample === 0 && scenario === "ordinary" && ref === "working-tree") {
           await context.tracing.start({ screenshots: false, snapshots: false });
+        }
         const page = await context.newPage();
-        await page.goto(`${origin}/claw/control-ui-config.json`, { waitUntil: "domcontentloaded" });
+        await page.goto(`${origin}/`, { waitUntil: "domcontentloaded" });
         await page.addScriptTag({ content: bundles.get(ref)! });
         await page.evaluate(
-          ({ token, stale }) => {
-            const api = (
-              window as Window & {
-                httpAuthBench: {
-                  bindBrowserHttpAuthorization: (
-                    root: URL,
-                    credentials: () => string[],
-                    connection?: () => string,
-                  ) => () => void;
-                  fetchWithControlUiAuth: (
-                    url: string,
-                    init: RequestInit,
-                    tokens: string[],
-                    current: () => boolean,
-                  ) => Promise<Response>;
-                  notifyBrowserAuthRestored: () => void;
-                };
-              }
-            ).httpAuthBench;
-            let tokens = stale ? ["expired-synthetic-credential", token] : [token];
+          ({ token: authToken, stale }) => {
+            const api = window.httpAuthBench;
+            let tokens = stale ? ["expired-synthetic-credential", authToken] : [authToken];
             let connection = "connection-a";
             api.bindBrowserHttpAuthorization(
               new URL("/claw/", location.origin),
@@ -176,9 +219,15 @@ try {
             );
             Object.assign(window, {
               runHttpAuthWrite: async (change?: string) => {
-                if (change === "reconnect" || change === "rollback") connection = "connection-b";
-                if (change === "credentials") tokens = ["expired-synthetic-credential", token];
-                if (change === "renewal") api.notifyBrowserAuthRestored();
+                if (change === "reconnect" || change === "rollback") {
+                  connection = "connection-b";
+                }
+                if (change === "credentials") {
+                  tokens = ["expired-synthetic-credential", authToken];
+                }
+                if (change === "renewal") {
+                  api.notifyBrowserAuthRestored();
+                }
                 const start = performance.now();
                 try {
                   const response = await api.fetchWithControlUiAuth(
@@ -210,15 +259,15 @@ try {
           { token, stale: scenario === "stale-first" || scenario === "stall-head" },
         );
         for (const phase of ["cold", "warm"] as const) {
-          if (phase === "warm" && scenario === "rollback") mode = "old";
+          if (phase === "warm" && scenario === "rollback") {
+            mode = "old";
+          }
           const begin = requests.length;
           const outcome = await page.evaluate(
-            async ({ scenario, phase }) => {
-              const run = (
-                window as Window & { runHttpAuthWrite: (change?: string) => Promise<unknown> }
-              ).runHttpAuthWrite;
-              const change = phase === "warm" ? scenario : undefined;
-              return scenario === "concurrent"
+            async ({ scenario: selectedScenario, phase: selectedPhase }) => {
+              const run = window.runHttpAuthWrite;
+              const change = selectedPhase === "warm" ? selectedScenario : undefined;
+              return selectedScenario === "concurrent"
                 ? await Promise.all([run(change), run(change)])
                 : await run(change);
             },
@@ -233,12 +282,14 @@ try {
             outcome,
             heads: wire.filter((r) => r.method === "HEAD").length,
             writes: wire.filter((r) => r.method === "POST").length,
+            gatewayWrites: wire.filter((r) => r.method === "POST" && r.forwarded).length,
             wire,
             load: loadavg(),
           });
         }
-        if (values.trace && sample === 0 && scenario === "ordinary" && ref === "working-tree")
+        if (values.trace && sample === 0 && scenario === "ordinary" && ref === "working-tree") {
           await context.tracing.stop({ path: values.trace });
+        }
         await context.close();
       }
     }
@@ -251,7 +302,13 @@ try {
 } finally {
   await browser.close();
   server.closeAllConnections();
-  await new Promise<void>((resolve, reject) =>
-    server.close((error) => (error ? reject(error) : resolve())),
-  );
+  await new Promise<void>((resolve, reject) => {
+    server.close((error) => {
+      if (error) {
+        reject(error);
+      } else {
+        resolve();
+      }
+    });
+  });
 }
