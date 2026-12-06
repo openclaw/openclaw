@@ -1,4 +1,4 @@
-import { sql } from "kysely";
+import { expressionBuilder, sql } from "kysely";
 import { transcriptEventJsonSql } from "../config/sessions/transcript-payload.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import { engineGreatest } from "./database-engine/scalar.js";
@@ -89,6 +89,18 @@ function inheritedCuts(db: EngineConnection): (sessionId: string) => number | un
   };
 }
 
+// Usage counts message time, which can precede the transcript envelope's created_at.
+function usageTimestamp(db: EngineConnection, alias: "event" | "parent") {
+  const eb = expressionBuilder<Record<typeof alias, DB["transcript_events"]>, typeof alias>();
+  const args = [transcriptEventJsonSql(db, alias), eb.val("$.message.timestamp")];
+  return eb
+    .case()
+    .when(eb.fn<string>("json_type", args), "in", ["integer", "real"])
+    .then(eb.fn<number>("json_extract", args))
+    .else(eb.ref(`${alias}.created_at`))
+    .end();
+}
+
 /**
  * Turn latency read from the transcript, by the scanner rule: an assistant event's
  * `durationMs`, else its time since the previous user event; at most `MAX_LATENCY_MS`.
@@ -103,6 +115,7 @@ function timedTurns(
     return [];
   }
   const payload = transcriptEventJsonSql(db, "event");
+  const eventTime = usageTimestamp(db, "event");
   // CROSS JOIN keeps windows outer: the walk follows the window index, never every event.
   let query = getNodeSqliteKysely<LatencyDatabase>(db)
     .selectFrom("session_windows as w")
@@ -112,7 +125,7 @@ function timedTurns(
       const field = (path: string) => eb.fn<number | null>("json_extract", [payload, eb.val(path)]);
       const previousUser = eb
         .selectFrom("transcript_events as parent")
-        .select("parent.created_at")
+        .select(usageTimestamp(db, "parent").as("at"))
         .whereRef("parent.session_id", "=", "event.session_id")
         .whereRef("parent.seq", "<", "event.seq")
         .where("parent.message_role", "=", "user")
@@ -124,7 +137,7 @@ function timedTurns(
         .coalesce(
           field("$.message.durationMs"),
           field("$.durationMs"),
-          engineGreatest(db, [eb.val(0), eb(eb.ref("event.created_at"), "-", previousUser)]),
+          engineGreatest(db, [eb.val(0), eb(eventTime, "-", previousUser)]),
         )
         .as("ms");
     })
@@ -143,10 +156,10 @@ function timedTurns(
       /* kysely-allow-raw: the overview's internal-session predicate. */ sql<boolean>`NOT ${internalKey()}`,
     );
   if (params.startMs !== undefined) {
-    query = query.where("event.created_at", ">=", params.startMs);
+    query = query.where(eventTime, ">=", params.startMs);
   }
   if (params.endMs !== undefined) {
-    query = query.where("event.created_at", "<=", params.endMs);
+    query = query.where(eventTime, "<=", params.endMs);
   }
   if (params.sessionIds) {
     // One JSON bind for any population size. On the sampled range read, the unary `+` keeps
