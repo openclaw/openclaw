@@ -336,8 +336,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     return {
       bundleLspRuntime,
       bundleMcpRuntime,
-      authorizedRequesterMcpServers:
-        bundleMcpAcquisition?.runtime.requesterConnect?.authorizedServerNames,
+      requesterMcpListingKey: bundleMcpAcquisition?.runtime.requesterConnect?.requesterListingKey,
       clientTools,
       tools,
       uncompactedEffectiveTools,

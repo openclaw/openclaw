@@ -400,10 +400,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           entries: sessionManager[sessionManagerReadTranscriptBranch](),
           historyBoundaryCount: sessionManager.getBoundaryCount(),
           tools,
-          requesterMcpAccounts:
-            toolSurface === "direct" && input.bundleTools.authorizedRequesterMcpServers
-              ? JSON.stringify(input.bundleTools.authorizedRequesterMcpServers.toSorted())
-              : undefined,
+          requesterMcpListingKey:
+            toolSurface === "direct" ? input.bundleTools.requesterMcpListingKey : undefined,
           admitNewTools: !toolBase.fixedListing,
           sessionId: attempt.sessionId,
         });

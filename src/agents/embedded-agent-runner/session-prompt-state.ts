@@ -240,7 +240,7 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
           toolPolicy: params.toolPolicy,
           tools: pin.tools,
           publicationListing: pin.publicationListing,
-          requesterMcpAccounts: pin.requesterMcpAccounts,
+          requesterMcpListingKey: pin.requesterMcpListingKey,
         }
       : undefined;
   };
@@ -321,7 +321,7 @@ export function prepareSessionPublicationToolListing(
         tool.name === name ? { name, description, parameters } : tool,
       ),
       publicationListing: listing,
-      requesterMcpAccounts: known?.requesterMcpAccounts,
+      requesterMcpListingKey: known?.requesterMcpListingKey,
     };
   }
   const { scope: _scope, ...pin } = listing;
@@ -381,13 +381,13 @@ export function prepareSessionToolSurface(
   params: ToolSurfaceInput & {
     admitNewTools?: boolean;
     sessionId?: string;
-    requesterMcpAccounts?: string;
+    requesterMcpListingKey?: string;
   },
 ): AnyAgentTool[] {
   const { known, historyId } = resolveSessionToolSurface(params);
   // A turn without a requester has no new account observation. Keep the declarations, not the executors.
-  const requesterMcpAccounts = params.requesterMcpAccounts ?? known?.requesterMcpAccounts;
-  let pinned = requesterMcpAccounts === known?.requesterMcpAccounts ? known?.tools : undefined;
+  const requesterMcpListingKey = params.requesterMcpListingKey ?? known?.requesterMcpListingKey;
+  let pinned = requesterMcpListingKey === known?.requesterMcpListingKey ? known?.tools : undefined;
   const previous = new Map(pinned?.map((pin) => [pin.name, pin]));
   // Surfaces that still filter per turn admit tools the pin lacks. A pinned name keeps the
   // definition its series first sent until compaction, a route or tool policy change.
@@ -432,7 +432,7 @@ export function prepareSessionToolSurface(
       historyId,
       toolPolicy: params.toolPolicy,
       publicationListing: known?.publicationListing,
-      requesterMcpAccounts,
+      requesterMcpListingKey,
       tools: pinned,
     };
   }
@@ -648,7 +648,7 @@ export async function persistSessionSystemPrompt(
               toolPolicy: toolSurface.toolPolicy,
               tools: toolSurface.tools,
               publicationListing: toolSurface.publicationListing,
-              requesterMcpAccounts: toolSurface.requesterMcpAccounts,
+              requesterMcpListingKey: toolSurface.requesterMcpListingKey,
             }
           : snapshot,
       );
