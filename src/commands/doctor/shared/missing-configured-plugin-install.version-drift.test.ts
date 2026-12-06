@@ -54,6 +54,7 @@ vi.mock("../../../plugins/bundled-sources.js", async (importOriginal) => ({
 vi.mock("../../../plugins/update-capability-consent.js", () => ({
   // The lower installer is stubbed; its staged artifact consent has separate owner tests.
   preparePluginUpdateCapabilityConsent: () => ({
+    onPluginArtifactAccept: async () => {},
     onBeforePluginArtifactCommit: async () => {},
     acceptInstallRecord: <T extends PluginInstallRecord>(record: T): T => record,
   }),

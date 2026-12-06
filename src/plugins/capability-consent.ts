@@ -281,158 +281,156 @@ export function createManagedPluginArtifactConsentHandler(params: {
       contextEngineIdsByPlugin: Record<string, string[]>;
     }
   >();
-  // Accept a staged artifact; the returned last check runs right before commit.
-  const acceptArtifact = async (
-    artifact: PluginInstallArtifactConsentRequest,
-  ): Promise<() => Promise<void>> => {
-    // A fallback stage cannot inherit an earlier artifact's acceptance or exemption.
-    pendingAcceptedSurfaces.clear();
-    const matchingOwners = Object.entries(params.previousRecords ?? {}).filter(
-      ([installOwner, record]) =>
-        installOwner === artifact.pluginId ||
-        installOwner === params.previousPluginOwners?.get(artifact.pluginId) ||
-        Boolean(
-          artifact.currentArtifactDir &&
-          record.installPath &&
-          path.resolve(resolveUserPath(artifact.currentArtifactDir, params.env)) ===
-            path.resolve(resolveUserPath(record.installPath, params.env)),
-        ),
-    );
-    if (matchingOwners.length > 1) {
-      throw new ManagedPluginLifecycleError(
-        `Plugin "${artifact.pluginId}" matches multiple installed package owners.`,
+  let accepted: { stagedArtifactDir: string; commit: () => Promise<void> } | undefined;
+  const handler: ReturnType<typeof createManagedPluginArtifactConsentHandler> = {
+    onPluginArtifactAccept: async (
+      artifact: PluginInstallArtifactConsentRequest,
+    ): Promise<void> => {
+      accepted = undefined;
+      // A fallback stage cannot inherit an earlier artifact's acceptance or exemption.
+      pendingAcceptedSurfaces.clear();
+      const matchingOwners = Object.entries(params.previousRecords ?? {}).filter(
+        ([installOwner, record]) =>
+          installOwner === artifact.pluginId ||
+          installOwner === params.previousPluginOwners?.get(artifact.pluginId) ||
+          Boolean(
+            artifact.currentArtifactDir &&
+            record.installPath &&
+            path.resolve(resolveUserPath(artifact.currentArtifactDir, params.env)) ===
+              path.resolve(resolveUserPath(record.installPath, params.env)),
+          ),
       );
-    }
-    const [installOwner, previousRecord] = matchingOwners[0] ?? [];
-    const previousDeclared = installOwner ? previousDeclaredByOwner.get(installOwner) : undefined;
-    const { config, env } = params;
-    const pluginId = artifact.pluginId;
-    const artifactDir = artifact.stagedArtifactDir;
-    const currentArtifactDir = previousRecord?.installPath ?? artifact.currentArtifactDir;
-    const record: PluginInstallRecord = {
-      source: params.source,
-      installPath: artifact.stagedArtifactDir,
-      ...(params.spec ? { spec: params.spec } : {}),
-      ...(params.expectedIntegrity ? { integrity: params.expectedIntegrity } : {}),
-    };
-    const sourceRecord = artifact.sourceRecord;
-    const {
-      acknowledgeCapabilities,
-      onCapabilityConsent,
-      requireCapabilityConsent,
-      recordOfficialCapabilities,
-    } = params;
-    const beforePersistentEffect = params.beforePersistentEffect
-      ? () => params.beforePersistentEffect?.(artifact)
-      : undefined;
-    const mode = artifact.mode;
-    const enabled =
-      !params.updatingPluginIds?.length ||
-      params.updatingPluginIds.some(
-        (id) =>
-          resolveEffectiveEnableState({
-            id,
-            origin: "global",
-            config: normalizePluginsConfig(params.config.plugins),
-            rootConfig: params.config,
-          }).enabled,
-      );
-    const artifactContext = { config, currentArtifactDir };
-    const { declared, manifest } = inspectPluginCapabilityArtifact(
-      artifactDir,
-      env,
-      artifactContext,
-    );
-    const isOfficialArtifact = (artifactManifest: typeof manifest) =>
-      sourceRecord !== undefined &&
-      isTrustedOfficialPluginInstallRecord({
-        pluginId,
-        packageName: artifactManifest?.packageName,
-        record: sourceRecord,
-      });
-    const official = isOfficialArtifact(manifest);
-    const reviewArtifact = (
-      artifactDeclared: PluginAcceptedDeclaredSurface,
-      artifactManifest: typeof manifest,
-    ) =>
-      buildPluginCapabilityConsentReview({
-        pluginId,
-        manifest: artifactManifest ?? { name: pluginId },
-        record: sourceRecord ?? record,
-        config,
-        declared: artifactDeclared,
-        ...(previousDeclared ? { previousDeclared } : {}),
-      });
-    const review = reviewArtifact(declared, manifest);
-    let acceptanceCurrent = false;
-    if (mode === "update" && previousDeclared) {
-      const { hasWidening } = diffDeclaredSurfaceWidening(previousDeclared, declared);
-      const priorAcceptanceCurrent =
-        previousRecord !== undefined &&
-        resolveAcceptedSurfaceCurrent(previousRecord, previousDeclared) &&
-        resolvePluginInstallRecordIntegrity(previousRecord) !== undefined;
-      acceptanceCurrent = !hasWidening && priorAcceptanceCurrent;
-      // Reinstalls preserve authored disablement; required consent still precedes commit.
-      // Only update-only flows defer it in preparePluginUpdateCapabilityConsent.
-    }
-    const acknowledgment = requireCapabilityConsent
-      ? await onCapabilityConsent?.(review)
-      : (official && !recordOfficialCapabilities) || !enabled || acceptanceCurrent
-        ? { reviewToken: review.reviewToken }
-        : (acknowledgeCapabilities ?? (await onCapabilityConsent?.(review)));
-    const recovery = `The plugin was not ${currentArtifactDir ? "updated" : "installed"}. Re-run the same "openclaw plugins install" or "openclaw plugins update" command with --accept-capabilities, keeping its source and other options. For Doctor or setup, complete the plugin command first, then retry Doctor or setup.`;
-    if (!acknowledgment) {
-      throwManagedPluginCapabilityConsentRequired(review, recovery);
-    }
-    return async () => {
-      // Review and staged-package rollback remain cancellable. Lock only when
-      // committing this artifact, then recheck its bytes after npm and the callbacks yield.
-      await beforePersistentEffect?.();
-      // Re-read the final stage so a replaced or changed artifact cannot inherit acceptance.
-      const {
-        declared: finalDeclared,
-        manifest: finalManifest,
-        contextEngineIdsByPlugin,
-      } = inspectPluginCapabilityArtifact(artifactDir, env, artifactContext);
-      const finalToken = computeDeclaredSurfaceHash(finalDeclared);
-      if (
-        acknowledgment.reviewToken !== finalToken ||
-        (official && !isOfficialArtifact(finalManifest))
-      ) {
-        throwManagedPluginCapabilityConsentRequired(
-          finalToken === review.reviewToken ? review : reviewArtifact(finalDeclared, finalManifest),
-          recovery,
+      if (matchingOwners.length > 1) {
+        throw new ManagedPluginLifecycleError(
+          `Plugin "${artifact.pluginId}" matches multiple installed package owners.`,
         );
       }
-      pendingPluginCapabilityReviews.delete(pluginId);
-      // Provenance alone is not operator acceptance; an explicit review is.
-      const acceptedSurface =
-        (!official || recordOfficialCapabilities) && (enabled || acceptanceCurrent)
-          ? finalDeclared
-          : undefined;
-      pendingAcceptedSurfaces.set(artifact.pluginId, {
-        declared: acceptedSurface,
-        contextEngineIdsByPlugin,
-      });
-    };
-  };
-  let accepted: { stagedArtifactDir: string; commit: () => Promise<void> } | undefined;
-  return {
-    onPluginArtifactAccept: async (artifact) => {
-      accepted = undefined;
+      const [installOwner, previousRecord] = matchingOwners[0] ?? [];
+      const previousDeclared = installOwner ? previousDeclaredByOwner.get(installOwner) : undefined;
+      const { config, env } = params;
+      const pluginId = artifact.pluginId;
+      const artifactDir = artifact.stagedArtifactDir;
+      const currentArtifactDir = previousRecord?.installPath ?? artifact.currentArtifactDir;
+      const record: PluginInstallRecord = {
+        source: params.source,
+        installPath: artifact.stagedArtifactDir,
+        ...(params.spec ? { spec: params.spec } : {}),
+        ...(params.expectedIntegrity ? { integrity: params.expectedIntegrity } : {}),
+      };
+      const sourceRecord = artifact.sourceRecord;
+      const {
+        acknowledgeCapabilities,
+        onCapabilityConsent,
+        requireCapabilityConsent,
+        recordOfficialCapabilities,
+      } = params;
+      const beforePersistentEffect = params.beforePersistentEffect
+        ? () => params.beforePersistentEffect?.(artifact)
+        : undefined;
+      const mode = artifact.mode;
+      const enabled =
+        !params.updatingPluginIds?.length ||
+        params.updatingPluginIds.some(
+          (id) =>
+            resolveEffectiveEnableState({
+              id,
+              origin: "global",
+              config: normalizePluginsConfig(params.config.plugins),
+              rootConfig: params.config,
+            }).enabled,
+        );
+      const artifactContext = { config, currentArtifactDir };
+      const { declared, manifest } = inspectPluginCapabilityArtifact(
+        artifactDir,
+        env,
+        artifactContext,
+      );
+      const isOfficialArtifact = (artifactManifest: typeof manifest) =>
+        sourceRecord !== undefined &&
+        isTrustedOfficialPluginInstallRecord({
+          pluginId,
+          packageName: artifactManifest?.packageName,
+          record: sourceRecord,
+        });
+      const official = isOfficialArtifact(manifest);
+      const reviewArtifact = (
+        artifactDeclared: PluginAcceptedDeclaredSurface,
+        artifactManifest: typeof manifest,
+      ) =>
+        buildPluginCapabilityConsentReview({
+          pluginId,
+          manifest: artifactManifest ?? { name: pluginId },
+          record: sourceRecord ?? record,
+          config,
+          declared: artifactDeclared,
+          ...(previousDeclared ? { previousDeclared } : {}),
+        });
+      const review = reviewArtifact(declared, manifest);
+      let acceptanceCurrent = false;
+      if (mode === "update" && previousDeclared) {
+        const { hasWidening } = diffDeclaredSurfaceWidening(previousDeclared, declared);
+        const priorAcceptanceCurrent =
+          previousRecord !== undefined &&
+          resolveAcceptedSurfaceCurrent(previousRecord, previousDeclared) &&
+          resolvePluginInstallRecordIntegrity(previousRecord) !== undefined;
+        acceptanceCurrent = !hasWidening && priorAcceptanceCurrent;
+        // Reinstalls preserve authored disablement; required consent still precedes commit.
+        // Only update-only flows defer it in preparePluginUpdateCapabilityConsent.
+      }
+      const acknowledgment = requireCapabilityConsent
+        ? await onCapabilityConsent?.(review)
+        : (official && !recordOfficialCapabilities) || !enabled || acceptanceCurrent
+          ? { reviewToken: review.reviewToken }
+          : (acknowledgeCapabilities ?? (await onCapabilityConsent?.(review)));
+      const recovery = `The plugin was not ${currentArtifactDir ? "updated" : "installed"}. Re-run the same "openclaw plugins install" or "openclaw plugins update" command with --accept-capabilities, keeping its source and other options. For Doctor or setup, complete the plugin command first, then retry Doctor or setup.`;
+      if (!acknowledgment) {
+        throwManagedPluginCapabilityConsentRequired(review, recovery);
+      }
       accepted = {
-        stagedArtifactDir: artifact.stagedArtifactDir,
-        commit: await acceptArtifact(artifact),
+        stagedArtifactDir: artifactDir,
+        commit: async () => {
+          // Review and staged-package rollback remain cancellable. Lock only when
+          // committing this artifact, then recheck its bytes after npm and the callbacks yield.
+          await beforePersistentEffect?.();
+          // Re-read the final stage so a replaced or changed artifact cannot inherit acceptance.
+          const {
+            declared: finalDeclared,
+            manifest: finalManifest,
+            contextEngineIdsByPlugin,
+          } = inspectPluginCapabilityArtifact(artifactDir, env, artifactContext);
+          const finalToken = computeDeclaredSurfaceHash(finalDeclared);
+          if (
+            acknowledgment.reviewToken !== finalToken ||
+            (official && !isOfficialArtifact(finalManifest))
+          ) {
+            throwManagedPluginCapabilityConsentRequired(
+              finalToken === review.reviewToken
+                ? review
+                : reviewArtifact(finalDeclared, finalManifest),
+              recovery,
+            );
+          }
+          pendingPluginCapabilityReviews.delete(pluginId);
+          // Provenance alone is not operator acceptance; an explicit review is.
+          const acceptedSurface =
+            (!official || recordOfficialCapabilities) && (enabled || acceptanceCurrent)
+              ? finalDeclared
+              : undefined;
+          pendingAcceptedSurfaces.set(artifact.pluginId, {
+            declared: acceptedSurface,
+            contextEngineIdsByPlugin,
+          });
+        },
       };
     },
     onBeforePluginArtifactCommit: async (artifact) => {
       // Installers without an acceptance slot accept and check in one step.
-      const commit =
-        accepted?.stagedArtifactDir === artifact.stagedArtifactDir
-          ? accepted.commit
-          : await acceptArtifact(artifact);
+      if (accepted?.stagedArtifactDir !== artifact.stagedArtifactDir) {
+        await handler.onPluginArtifactAccept(artifact);
+      }
+      const current = accepted;
       accepted = undefined;
-      await commit();
+      await current?.commit();
     },
     applyAcceptedSurface: (pluginId, record) => {
       const reviewed = pendingAcceptedSurfaces.get(pluginId);
@@ -449,6 +447,7 @@ export function createManagedPluginArtifactConsentHandler(params: {
       return reviewed.declared ? acceptManagedPluginDeclaredSurface(next, reviewed.declared) : next;
     },
   };
+  return handler;
 }
 
 /** Prepare the same package-owned consent history for every managed installer. */

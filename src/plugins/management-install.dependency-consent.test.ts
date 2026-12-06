@@ -2,6 +2,7 @@ import fsSync from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
+import { readConfigFileSnapshot } from "../config/config.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -13,6 +14,7 @@ import { resolveDefaultPluginExtensionsDir, resolveDefaultPluginGitDir } from ".
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "./installed-plugin-index-records.js";
 import { installManagedPlugin } from "./management-mutations.js";
 import { packToArchive } from "./test-helpers/archive-fixtures.js";
+import { updateNpmInstalledPlugins } from "./update-installed.js";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -100,31 +102,80 @@ it("prepares no dependencies for a declined archive install and leaves no files"
   );
 });
 
+async function commitSource(source: string, init = false) {
+  for (const args of [
+    ...(init ? [["init", "--initial-branch=main"]] : []),
+    ["add", "."],
+    ["-c", "user.name=OpenClaw Test", "-c", "user.email=test@openclaw.invalid"].concat([
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-m",
+      "Synthetic plugin",
+    ]),
+  ]) {
+    const result = await runCommandWithTimeout(["git", ...args], {
+      cwd: source,
+      timeoutMs: 10_000,
+    });
+    expect(result.code, result.stderr).toBe(0);
+  }
+  return `git:${pathToFileURL(source).href}#main`;
+}
+
 it("prepares no dependencies for a declined Git install and leaves no files", async () => {
   await withOpenClawTestState(
     { label: "git-declined", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
     async (state) => {
-      const source = await writePlugin(state);
-      for (const args of [
-        ["init", "--initial-branch=main"],
-        ["add", "."],
-        ["-c", "user.name=OpenClaw Test", "-c", "user.email=test@openclaw.invalid"].concat([
-          "-c",
-          "commit.gpgsign=false",
-          "commit",
-          "-m",
-          "Synthetic plugin",
-        ]),
-      ]) {
-        const result = await runCommandWithTimeout(["git", ...args], {
-          cwd: source,
-          timeoutMs: 10_000,
-        });
-        expect(result.code, result.stderr).toBe(0);
-      }
-      const spec = `git:${pathToFileURL(source).href}#main`;
+      const spec = await commitSource(await writePlugin(state), true);
       await installDeclined(state, { source: "git", spec, mode: "install" });
       await expect(leftovers(resolveDefaultPluginGitDir(state.env))).resolves.toEqual([]);
+    },
+  );
+});
+
+it("prepares no dependencies for a declined Git update that widens capabilities", async () => {
+  await withOpenClawTestState(
+    { label: "git-update-declined", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
+    async (state) => {
+      const source = await writePlugin(state);
+      const spec = await commitSource(source, true);
+      await installManagedPlugin({
+        request: { source: "git", spec, mode: "install" },
+        env: state.env,
+        onCapabilityConsent: async (review) => ({ reviewToken: review.reviewToken }),
+        runtime: { log() {} },
+      });
+      const records = await readPersistedInstalledPluginIndexInstallRecordsAsync({
+        env: state.env,
+      });
+      const installed = records?.[id];
+      expect(installed?.acceptedSurface).toBeDefined();
+      await state.writeJson("source/openclaw.plugin.json", {
+        id,
+        configSchema: { type: "object", properties: {} },
+        contracts: { tools: [id, "added-in-update"] },
+      });
+      await commitSource(source);
+      const { config } = await readConfigFileSnapshot();
+      const info: string[] = [];
+      const onCapabilityConsent = vi.fn(async () => undefined);
+      const summary = await updateNpmInstalledPlugins({
+        config: { ...config, plugins: { ...config.plugins, installs: records ?? {} } },
+        pluginIds: [id],
+        onCapabilityConsent,
+        logger: { info: (message) => info.push(message) },
+      });
+      expect(onCapabilityConsent).toHaveBeenCalledOnce();
+      expect(summary.outcomes).toEqual([
+        expect.objectContaining({ pluginId: id, status: "error" }),
+      ]);
+      expect(info.filter((message) => message.includes("Installing plugin dependencies"))).toEqual(
+        [],
+      );
+      expect(
+        (await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }))?.[id],
+      ).toEqual(installed);
     },
   );
 });

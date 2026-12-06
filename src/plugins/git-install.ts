@@ -242,7 +242,6 @@ export async function installPluginFromGitSpec(
     if (dependencyError) {
       return dependencyError;
     }
-    // The last check sees the dependency scan's result, right before publication.
     if (!params.dryRun) {
       await params.onBeforePluginArtifactCommit?.(artifact);
     }
