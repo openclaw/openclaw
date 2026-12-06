@@ -152,6 +152,13 @@ const CHECKS = {
     message: () =>
       `Run authority minted: ${MINTER} outside admission. Pass the admitted run authority on; a started run keeps it until it ends.`,
   },
+  // Requests that re-check their connection's access after admission. The count reached zero;
+  // the check keeps it there.
+  recheck: {
+    files: new Map(),
+    message: () =>
+      "Access re-check: operatorAccessAuthority.assertCurrent() after the request started. Access is checked once when the request is admitted; a started request finishes.",
+  },
   tool: {
     files: TOOL_OWNER_READ_FILES,
     message: () =>
@@ -168,7 +175,8 @@ export default {
   meta: {
     type: "problem",
     docs: {
-      description: "Only admission files may read live operator permissions or mint run authority.",
+      description:
+        "Only admission files may read live operator permissions, mint run authority or re-check access.",
     },
     schema: [
       {
@@ -190,7 +198,7 @@ export default {
     }
     const ignoreAllowlists = context.options[0]?.ignoreAllowlists === true;
     const seen = new Set();
-    const counts = { read: 0, mint: 0, stop: 0, tool: 0 };
+    const counts = { read: 0, mint: 0, recheck: 0, stop: 0, tool: 0 };
     const toolModule = TOOL_ROOTS.some((root) => repoPath.startsWith(root));
     const stopModule = STOP_MODULES.has(repoPath);
     const report = (kind, node) => {
@@ -217,6 +225,12 @@ export default {
       MemberExpression(node) {
         if (toolModule && node.property.name === "senderIsOwner") {
           report("tool", node.property);
+        } else if (
+          node.property.name === "assertCurrent" &&
+          node.object.type === "MemberExpression" &&
+          node.object.property.name === "operatorAccessAuthority"
+        ) {
+          report("recheck", node.property);
         }
       },
     };
