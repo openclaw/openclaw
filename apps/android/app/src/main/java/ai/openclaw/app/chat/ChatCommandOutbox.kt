@@ -46,7 +46,7 @@ private const val OUTBOX_BRANCH_SWITCH_LEASE_MS = 5L * 60L * 1000L
 
 /**
  * gatedEpoch sentinel for rows migrated from schemas without epochs: it matches no live
- * connection generation, so legacy command-shaped rows park instead of auto-replaying.
+ * connection generation until a dispatch claims the row.
  */
 internal const val OUTBOX_GATED_EPOCH_NEVER = -1L
 
@@ -115,7 +115,7 @@ data class ChatOutboxItem(
   val status: ChatOutboxStatus,
   val retryCount: Int,
   val lastError: String?,
-  // Connection generation captured for slash commands; retained for outbox compatibility.
+  // Slash-command connection generation; the send claim rebinds it for late side answers.
   val gatedEpoch: Long? = null,
   // Captured at admission and sent explicitly on every replay. Unscoped session keys otherwise
   // follow the gateway's mutable default agent and can cross owners after process restart.
@@ -286,6 +286,7 @@ interface ChatCommandOutbox {
     expectedAttemptVersion: Int,
     retryCount: Int,
     lastError: String?,
+    dispatchEpoch: Long? = null,
   ): Int
 
   /**
@@ -524,13 +525,14 @@ internal interface ChatOutboxDao {
   ): Int
 
   @Query(
-    "UPDATE outbox_commands SET status = 'sending', retryCount = :retryCount, lastError = :lastError " +
+    "UPDATE outbox_commands SET status = 'sending', retryCount = :retryCount, lastError = :lastError, gatedEpoch = :gatedEpoch " +
       "WHERE id = :id AND status = 'queued'",
   )
   suspend fun claimQueuedForSending(
     id: String,
     retryCount: Int,
     lastError: String?,
+    gatedEpoch: Long?,
   ): Int
 
   @Query("UPDATE outbox_commands SET sessionKey = :sessionKey WHERE id = :id")
@@ -856,6 +858,7 @@ class RoomChatCommandOutbox internal constructor(
     expectedAttemptVersion: Int,
     retryCount: Int,
     lastError: String?,
+    dispatchEpoch: Long?,
   ): Int {
     val database = openDatabase()
     return database.withOutboxTransaction {
@@ -873,6 +876,7 @@ class RoomChatCommandOutbox internal constructor(
         id = id,
         retryCount = retryCount,
         lastError = lastError,
+        gatedEpoch = row.gatedEpoch?.let { dispatchEpoch ?: it },
       )
     }
   }

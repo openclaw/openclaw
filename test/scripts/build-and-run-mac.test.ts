@@ -278,6 +278,7 @@ const portableScripts = [
   "scripts/plugin-npm-publish.sh",
   "scripts/podman/setup.sh",
   "scripts/pr",
+  "scripts/qa/pond-convex.sh",
   "scripts/release-telegram-provenance.sh",
   "scripts/run-openclaw-podman.sh",
   "scripts/run-opengrep.sh",

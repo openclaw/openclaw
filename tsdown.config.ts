@@ -608,6 +608,7 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     // Preserve the cleanup binding imported after replacement by the 2026.11.11 updater.
     "commands/doctor-retained-runtime": "src/commands/doctor-retained-runtime.ts",
     "crabbox-wrapper": "scripts/crabbox-wrapper.mts",
+    "crabbox-staging-writer-owner": "scripts/crabbox-staging-writer-owner.mts",
     "docker-healthcheck": "src/docker-healthcheck.ts",
     // Ensure this module is bundled as an entry so legacy CLI shims can resolve its exports.
     "cli/daemon-cli": "src/cli/daemon-cli.ts",

@@ -149,6 +149,17 @@ describe("Control UI lazy LaTeX rendering", () => {
       readingSurface.getBoundingClientRect().right + 1,
     );
   });
+  it("lets readers scroll to the end of a wide inline fraction", async () => {
+    const host = mount(String.raw`Result: \(1 + \frac{${"x+".repeat(35)}z}{2}\).`);
+    host.style.width = "180px";
+    await typeset(host);
+    const fraction = host.querySelector<HTMLElement>(".mfrac")!;
+    const paneRight = host.getBoundingClientRect().right;
+    expect(fraction.getBoundingClientRect().right).toBeGreaterThan(paneRight);
+    const viewport = fraction.closest<HTMLElement>(".markdown-math-inline-group")!;
+    viewport.scrollLeft = viewport.scrollWidth;
+    expect(fraction.getBoundingClientRect().right).toBeLessThanOrEqual(paneRight + 1);
+  });
   it("fades only the clipped edges of overflowing display math", async () => {
     const wide = mount("$$" + Array.from({ length: 35 }, (_, i) => `x_{${i}}`).join("+") + "$$");
     const short = mount("$$x^2$$");

@@ -143,13 +143,17 @@ export function openCardMenu(card: Element): HTMLElement {
     card.querySelector<HTMLButtonElement>(".workboard-card__menu-trigger"),
     "card menu trigger",
   );
+  return openTestPopover(trigger);
+}
+
+export function openTestPopover(trigger: HTMLButtonElement): HTMLElement {
   trigger.click();
   flush();
   const panel = expectDefined(
     trigger.ownerDocument.getElementById(
-      expectDefined(trigger.getAttribute("popovertarget"), "card menu target"),
+      expectDefined(trigger.getAttribute("popovertarget"), "popover target"),
     ),
-    "card menu panel",
+    "popover panel",
   );
   // The unit DOM stubs native popover default actions; deliver its public event.
   panel.dispatchEvent(

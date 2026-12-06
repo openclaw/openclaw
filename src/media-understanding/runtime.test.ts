@@ -288,7 +288,7 @@ describe("media-understanding runtime", () => {
     expect(requireRunCapabilityRequest()).toMatchObject({
       capability: "image",
       cfg,
-      request: { prompt: "Count visible buttons" },
+      request: { prompt: "Count visible buttons", timeoutMs: 90_000 },
       ctx: {
         media: [{ url: "https://example.com/photo.png", contentType: "image/png" }],
       },
@@ -299,7 +299,6 @@ describe("media-understanding runtime", () => {
       providerRegistry,
       config: {
         prompt: "Count visible buttons",
-        timeoutSeconds: 90,
       },
       activeModel: undefined,
     });

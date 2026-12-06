@@ -145,10 +145,11 @@ class ChatControllerOutboxTest {
       expectedAttemptVersion: Int,
       retryCount: Int,
       lastError: String?,
+      dispatchEpoch: Long?,
     ): Int {
       claimGate?.await()
       sendingStatusUpdateFailure?.let { throw it }
-      return store.claimForSendingIfAttempt(id, expectedAttemptVersion, retryCount, lastError).also {
+      return store.claimForSendingIfAttempt(id, expectedAttemptVersion, retryCount, lastError, dispatchEpoch).also {
         if (it > 0) onStatusUpdated?.invoke(ChatOutboxStatus.Sending)
       }
     }
@@ -1871,6 +1872,32 @@ class ChatControllerOutboxTest {
       chat.handleGatewayEvent("health", null)
       advanceUntilIdle()
       assertEquals(listOf("/help", "/name"), gateway.sentMessages)
+    }
+
+  @Test
+  fun lateSideAnswerResolvesQuestionFirstSentAfterReconnect() =
+    outboxTest {
+      val key = "agent:main:side"
+      var epoch = 1L
+      val chat = controller(cacheScope = { ChatCacheScope("gateway-test", epoch) })
+      chat.load(key)
+      advanceUntilIdle()
+      assertTrue(chat.send("/btw what changed?"))
+      val rowId = outbox.rows().values.single().id
+
+      epoch++
+      gateway.online = true
+      gateway.sendFailureAfterDispatch = GatewayRequestOutcomeUnknown("ack lost")
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf(rowId), gateway.sentIdempotencyKeys)
+      assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, outbox.rows().getValue(rowId).lastError)
+
+      chat.handleGatewayEvent("chat.side_result", """{"kind":"btw","sessionKey":"$key","runId":"$rowId","text":"The build passed."}""")
+      advanceUntilIdle()
+      assertEquals("The build passed.", chat.sideAnswers.value[chat.messages.value.single().id])
+      assertTrue(outbox.rows().isEmpty())
+      assertEquals(listOf(rowId), gateway.sentIdempotencyKeys)
     }
 
   @Test
