@@ -85,7 +85,10 @@ const lifecycle = () => ({
   onAbandoned: vi.fn(),
 });
 
-let useRealDebouncer = false;
+const { createChannelInboundDebouncer: createRealDebouncer } = await vi.importActual<
+  typeof import("openclaw/plugin-sdk/channel-inbound")
+>("openclaw/plugin-sdk/channel-inbound");
+let useRealDebouncer: DebouncerFactory | undefined;
 const enqueueMock = vi.fn(async (_entry: Record<string, unknown>) => {});
 const flushKeyMock = vi.fn(async (_key: string) => {});
 type DebouncerFactory =
@@ -120,7 +123,7 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async () => {
     ) => {
       onFlushCallbacks.push(params.onFlush);
       if (useRealDebouncer) {
-        return actual.createChannelInboundDebouncer(params);
+        return useRealDebouncer(params);
       }
       return {
         debounceMs: 10,
@@ -178,8 +181,39 @@ function createContext(overrides?: HandlerOverrides) {
 }
 
 function attachDurableDms(queue: SlackIngressQueue) {
-  useRealDebouncer = true;
-  const handler = testHandler({ cfg: { messages: { inbound: { debounceMs: 250 } } } });
+  const pending: Array<{ ts: string | undefined; flush: () => void }> = [];
+  let manual = true;
+  useRealDebouncer = (params) => {
+    const result = createRealDebouncer(params);
+    const { enqueue, flushKey } = result.debouncer;
+    result.debouncer.enqueue = (entry) => {
+      if (!manual || !result.debouncer.shouldBuffer(entry)) {
+        return enqueue(entry);
+      }
+      // Stop only the timer armed synchronously by the real enqueue, not Bolt or SQLite timers.
+      using timer = vi.spyOn(globalThis, "setTimeout");
+      const queued = enqueue(entry);
+      const timeout = timer.mock.results[0];
+      if (timeout?.type === "return") {
+        clearTimeout(timeout.value);
+        const key = params.buildKey(entry)!;
+        pending.push({
+          ts: requireSlackMessageEvent(entry.message).ts,
+          flush: () => void flushKey(key),
+        });
+      }
+      return queued;
+    };
+    return result;
+  };
+  const waitForBuffered = (...timestamps: string[]) =>
+    vi.waitFor(() => expect(pending.map(({ ts }) => ts)).toEqual(timestamps));
+  const flushPending = () => pending.splice(0).forEach(({ flush }) => flush());
+  const flush = async (...timestamps: string[]) => {
+    await waitForBuffered(...timestamps);
+    flushPending();
+  };
+  const handler = testHandler({ cfg: debouncedConfig });
   const { app, ingress, receive } = attachBoltIngress(queue);
   app.event("message", async ({ event, context }) => {
     await handler(event as SlackMessageEvent, {
@@ -192,7 +226,20 @@ function attachDurableDms(queue: SlackIngressQueue) {
     envelope.body.event = makeMessage(ts, id, { channel: "D_TEST", user: "U_TEST" });
     return receive(envelope);
   };
-  return { app, ingress, receive, receiveDm, queue, handler };
+  return {
+    app,
+    ingress,
+    receive,
+    receiveDm,
+    queue,
+    handler,
+    flush,
+    waitForBuffered,
+    resumeTimers: () => {
+      manual = false;
+      flushPending();
+    },
+  };
 }
 
 async function withDurableDms(
@@ -204,6 +251,7 @@ async function withDurableDms(
     try {
       await run(fixture);
     } finally {
+      fixture.resumeTimers();
       for (const [turn] of dispatchMock.mock.calls) {
         await turn.turnAdoptionLifecycle?.onAbandoned?.();
       }
@@ -214,7 +262,7 @@ async function withDurableDms(
 
 describe("createSlackMessageHandler", () => {
   beforeEach(() => {
-    useRealDebouncer = false;
+    useRealDebouncer = undefined;
     clearRuntimeConfigSnapshot();
     enqueueMock.mockClear();
     flushKeyMock.mockClear();
@@ -228,13 +276,14 @@ describe("createSlackMessageHandler", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("dispatches consecutive durable DMs as one turn and adopts both rows after deferral", async () => {
-    await withDurableDms(async ({ ingress, receiveDm, queue }) => {
+    await withDurableDms(async ({ flush, ingress, receiveDm, queue }) => {
       prepareMock.mockResolvedValueOnce({ ctxPayload: {}, route: { sessionKey: "shared" } });
       dispatchMock.mockImplementationOnce(async ({ turnAdoptionLifecycle }) => {
         turnAdoptionLifecycle?.onDeferred?.();
       });
       await receiveDm("first", "1.0");
       await receiveDm("second", "1.1");
+      await flush("1.0", "1.1");
       await ingress.waitForIdle();
       expectPrepared({ text: "first\nsecond" }, { sourceMessageIds: ["1.0", "1.1"] });
       expect((await queue.listClaims()).map((row) => row.id).toSorted()).toEqual([
@@ -250,7 +299,7 @@ describe("createSlackMessageHandler", () => {
     const now = Date.now.bind(Date);
     let clockOffset = 0;
     vi.spyOn(Date, "now").mockImplementation(() => now() + clockOffset);
-    await withDurableDms(async ({ app, ingress, receive, receiveDm, queue }) => {
+    await withDurableDms(async ({ app, flush, ingress, receive, receiveDm, queue }) => {
       const order: string[] = [];
       const migration = createReceiverEvent("third");
       migration.body.event = {
@@ -292,6 +341,7 @@ describe("createSlackMessageHandler", () => {
       await receiveDm("second", "2.1");
       await receive(migration);
       for (const attempts of [1, 2]) {
+        await flush("2.0", "2.1");
         await ingress.waitForIdle();
         expect(await queue.listPending()).toMatchObject([
           { id: "first", attempts },
@@ -303,6 +353,7 @@ describe("createSlackMessageHandler", () => {
         clockOffset += 10_000;
         await receive(migration);
       }
+      await flush("2.0", "2.1");
       await ingress.waitForIdle();
       expect(order).toEqual(["dm", "migration"]);
       expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
@@ -310,19 +361,18 @@ describe("createSlackMessageHandler", () => {
   });
 
   it("requeues a later same-key flush when the earlier flush fails before routing", async () => {
-    await withDurableDms(async ({ ingress, receiveDm, queue }) => {
-      const preparing = createDeferred<void>();
+    await withDurableDms(async ({ flush, ingress, receiveDm, queue }) => {
       const fail = createDeferred<void>();
       prepareMock.mockImplementationOnce(async () => {
-        preparing.resolve();
         await fail.promise;
         throw new Error("temporary preparation failure");
       });
       try {
         await receiveDm("first", "4.0");
-        await preparing.promise;
+        await flush("4.0");
+        await vi.waitFor(() => expect(prepareMock).toHaveBeenCalledOnce());
         await receiveDm("second", "4.1");
-        await vi.waitFor(() => expect(resolveThreadTsMock).toHaveBeenCalledTimes(2));
+        await flush("4.1");
       } finally {
         fail.resolve();
       }
@@ -337,7 +387,7 @@ describe("createSlackMessageHandler", () => {
   });
 
   it("keeps native and relay DMs independently replayable after deferred turns are abandoned", async () => {
-    await withDurableDms(async ({ handler, ingress, receiveDm, queue }) => {
+    await withDurableDms(async ({ flush, handler, ingress, receiveDm, queue, waitForBuffered }) => {
       ingress.attachRelayDispatch(async (raw, turnAdoptionLifecycle) => {
         const message = requireSlackMessageEvent(raw);
         await handler(message, { awaitDispatch: true, turnAdoptionLifecycle });
@@ -349,11 +399,12 @@ describe("createSlackMessageHandler", () => {
         });
       }
       await receiveDm("native", "3.0");
-      await vi.waitFor(() => expect(resolveThreadTsMock).toHaveBeenCalledOnce());
+      await waitForBuffered("3.0");
       await ingress.acceptRelayEvent({
         deliveryId: "relay",
         message: makeMessage("3.1", "relay", { channel: "D_TEST", user: "U_TEST" }),
       });
+      await flush("3.0", "3.1");
       await ingress.waitForIdle();
       expect(prepareMock.mock.calls).toMatchObject([
         [{ message: { text: "native" } }],
@@ -451,7 +502,7 @@ describe("createSlackMessageHandler", () => {
   });
 
   it("separates replies received before and after a group DM task finishes", async () => {
-    useRealDebouncer = true;
+    useRealDebouncer = createRealDebouncer;
     const handler = testHandler({ cfg: debouncedConfig });
     const thread = { channel_type: "mpim", thread_ts: "77.001" } as const;
     const sessionKey = "agent:main:slack:group:c111";
@@ -687,10 +738,7 @@ describe("createSlackMessageHandler", () => {
       turnAdoptionLifecycle: { ...lifecycle(), onDispatchWaiting },
     });
     await vi.waitFor(() => expect(enqueueMock).toHaveBeenCalledOnce());
-    const { createChannelInboundDebouncer } = await vi.importActual<
-      typeof import("openclaw/plugin-sdk/channel-inbound")
-    >("openclaw/plugin-sdk/channel-inbound");
-    const { debouncer } = createChannelInboundDebouncer<Record<string, unknown>>({
+    const { debouncer } = createRealDebouncer<Record<string, unknown>>({
       cfg: {},
       channel: "slack",
       debounceMsOverride: 0,
@@ -751,7 +799,7 @@ describe("createSlackMessageHandler", () => {
   });
 
   it("settles rejected policy admission and dispatches after configuration is repaired", async () => {
-    useRealDebouncer = true;
+    useRealDebouncer = createRealDebouncer;
     const cfg: OpenClawConfig = {
       channels: { slack: { dmPolicy: "allowlist", allowFrom: ["U12345678"] } },
     };
