@@ -1,7 +1,6 @@
 import type { Command } from "commander";
 import type { StartupConfigPreflightOptions } from "../../commands/startup-config-preflight.js";
 import { setVerbose } from "../../globals.js";
-import { isTruthyEnvValue } from "../../infra/env.js";
 import type { LogLevel } from "../../logging/levels.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
@@ -141,15 +140,6 @@ export function registerPreActionHooks(program: Command, programVersion: string)
       secondary === "install" &&
       options.stageOnly !== true &&
       (options.force === true || inheritOptionFromParent<boolean>(actionCommand, "force") === true);
-    const updateDoctor =
-      primary === "doctor" &&
-      (options.fix === true || options.repair === true) &&
-      isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS);
-    if (updateDoctor) {
-      const { waitForServiceRepairState } =
-        await import("../daemon-cli/service-start-maintenance.js");
-      await waitForServiceRepairState();
-    }
     await runStateStoreGuard(commandPath);
     if (startupPolicy.skipConfigGuard) {
       // Config validation and plugin activation are independent startup policies.

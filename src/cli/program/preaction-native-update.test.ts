@@ -43,39 +43,39 @@ describe("native update capability startup", () => {
     vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
     const services = await import("../../daemon/service.js");
     const owners = await import("../../infra/gateway-state-owner.js");
-    let held = true;
-    let verified = false;
-    let observedRelease = false;
-    const rechecked = Promise.withResolvers<void>();
-    vi.spyOn(owners, "assertStateDatabaseAccessAllowed").mockImplementation((path) => {
-      if (verified) {
-        rechecked.resolve();
-      }
-      if (held) {
-        throw new StateDatabaseOfflineMaintenanceError(path, "startup maintenance", 42, true);
-      }
-      observedRelease = true;
-    });
+    const { registerMaintenanceCommands } = await import("./register.maintenance.js");
+    const { defaultRuntime } = await import("../../runtime.js");
+    const repair = vi
+      .spyOn(await import("../../commands/doctor.js"), "doctorCommand")
+      .mockResolvedValue();
+    const parse = (args: string[]) => {
+      const parser = new Command().name("openclaw");
+      registerMaintenanceCommands(parser);
+      registerPreActionHooks(parser, "test");
+      process.argv = ["node", "openclaw", "doctor", ...args];
+      return parser.parseAsync(process.argv);
+    };
+    const check = vi.spyOn(owners, "assertStateDatabaseAccessAllowed");
+    const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    await expect(parse(["--lint", "--fix", "--json"])).rejects.toMatchObject({ code: 2 });
+    expect(JSON.stringify(output.mock.calls)).toContain("cannot be combined");
+    expect(check).not.toHaveBeenCalled();
+
+    const released = vi.fn();
+    check
+      .mockImplementationOnce((pathname) => {
+        throw new StateDatabaseOfflineMaintenanceError(pathname, "startup maintenance", 42, true);
+      })
+      .mockImplementation(released);
     vi.spyOn(services, "resolveGatewayService").mockReturnValue({
       ...services.resolveGatewayService(),
       readRuntime: async () => {
-        verified = true;
+        vi.spyOn(performance, "now").mockReturnValue(performance.now() + 60_000);
         return { status: "running", pid: 42 };
       },
     });
-    const parser = new Command().name("openclaw");
-    const repair = vi.fn();
-    parser.command("doctor").option("--fix").action(repair);
-    registerPreActionHooks(parser, "test");
-    process.argv = ["node", "openclaw", "doctor", "--fix"];
-    const parsing = parser.parseAsync(process.argv);
-    await Promise.race([rechecked.promise, parsing]);
-    expect(repair).not.toHaveBeenCalled();
-    vi.spyOn(performance, "now").mockReturnValue(performance.now() + 60_000);
-    held = false;
-    await parsing;
-    expect(repair).toHaveBeenCalledOnce();
-    expect(observedRelease).toBe(true);
+    await expect(parse(["--fix", "--non-interactive"])).rejects.toMatchObject({ code: 0 });
+    expect(repair).toHaveBeenCalledAfter(released);
   });
 
   it("does not infer cold startup from an unparsed check token", async () => {

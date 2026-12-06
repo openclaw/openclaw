@@ -13,19 +13,19 @@ import { formatCliCommand } from "../command-format.js";
 import { isJsonOutputModeActive } from "../json-output-mode.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
 
-/** Retry the original config read after the managed Gateway releases maintenance. */
-export async function readServiceStartupConfig<T extends object>(
+/** Retry a refused state read after the managed Gateway releases its startup maintenance. */
+export async function readServiceStartupState<T extends object>(
   read: () => Promise<T>,
-  snapshotOf: (value: T) => ConfigFileSnapshot,
   action: "start" | "repair",
+  snapshotOf?: (value: T) => ConfigFileSnapshot,
   json?: boolean,
 ): Promise<T> {
-  const readConfig = async () => {
+  const readState = async () => {
     const result = await read();
-    const snapshot = snapshotOf(result);
+    const snapshot = snapshotOf?.(result);
     // Plugin validation can retain the refusal on a failed snapshot rather than throw it.
     const cause =
-      !snapshot.valid && isConfigReadFailure(snapshot)
+      snapshot && !snapshot.valid && isConfigReadFailure(snapshot)
         ? createConfigReadError(snapshot).cause
         : undefined;
     if (cause instanceof StateDatabaseOfflineMaintenanceError) {
@@ -34,10 +34,10 @@ export async function readServiceStartupConfig<T extends object>(
     return result;
   };
   try {
-    return await readConfig();
+    return await readState();
   } catch (error) {
     if (error instanceof StateDatabaseOfflineMaintenanceError) {
-      const result = await waitForServiceStartupMaintenance(error, action, readConfig, json);
+      const result = await waitForServiceStartupMaintenance(error, action, readState, json);
       if (result !== undefined) {
         return result;
       }
@@ -103,8 +103,8 @@ async function waitForServiceStartupMaintenance<T extends object>(
           }
           // Ordinary read admission owns transient schema leases.
         }
-        // The same Gateway can reacquire maintenance between migrations. Keep the
-        // actual read inside the wait, with the original PID and deadline.
+        // Normal validation owns its lifetime once admitted. If this read encounters
+        // the next migration, the original deadline still bounds further waiting.
         return await retryRead?.();
       } catch (error) {
         if (
