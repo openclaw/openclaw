@@ -1,9 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import {
-  resolveEffectiveEnableState,
-  resolveLivePluginConfigObject,
-} from "openclaw/plugin-sdk/plugin-config-runtime";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   PluginStateKeyedStore,
@@ -18,7 +14,7 @@ import { buildCodexMediaUnderstandingProvider } from "./media-understanding-prov
 import codexProviderDiscovery from "./provider-discovery.js";
 import { createCodexAuthProfileSelection } from "./src/app-server/auth-profile-selection.js";
 import { createCodexAppServerConfig } from "./src/app-server/config-options.js";
-import { readCodexPluginConfig } from "./src/app-server/config-parsing.js";
+import { readCodexConfigEntry, readCodexPluginConfig } from "./src/app-server/config-parsing.js";
 import { createCodexAppServerConnectionHealthService } from "./src/app-server/connection-health.js";
 import { createCodexDesktopGenerationService } from "./src/app-server/desktop-generation.js";
 import { setManagedCodexPluginRoot } from "./src/app-server/managed-binary.js";
@@ -115,27 +111,7 @@ export default definePluginEntry({
     setManagedCodexPluginRoot(api.rootDir);
     api.registerProvider(codexProviderDiscovery);
     const resolveCurrentConfig = () => api.runtime.config.current() as OpenClawConfig;
-    const resolvePluginConfig = (resolveConfig: () => OpenClawConfig) => {
-      const liveConfig = resolveConfig();
-      const livePluginConfig = resolveLivePluginConfigObject(
-        () => liveConfig,
-        "codex",
-        api.pluginConfig as Record<string, unknown>,
-      );
-      const enabled = resolveEffectiveEnableState({
-        id: "codex",
-        origin: "bundled",
-        rootConfig: liveConfig,
-        // Core auto-enables this bundled plugin whenever the operator declares a
-        // codex config block, so a live block is the plugin-side default. Gating
-        // on a feature flag (supervision) here would silently drop unrelated
-        // harness settings such as appServer.homeScope; feature gates belong in
-        // the feature's own surface (see requireLiveToolPolicy).
-        enabledByDefault: livePluginConfig !== undefined,
-      }).enabled;
-      return enabled ? livePluginConfig : undefined;
-    };
-    const resolveCurrentPluginConfig = () => resolvePluginConfig(resolveCurrentConfig);
+    const resolveCurrentPluginConfig = () => readCodexConfigEntry(resolveCurrentConfig());
     const registrationConfig = readCodexPluginConfig(api.pluginConfig);
     const appServerConfig = registrationConfig.appServer;
     api.registerService(
@@ -265,7 +241,7 @@ export default definePluginEntry({
               context.config ??
               resolveCurrentConfig();
             return createCodexSupervisionTools({
-              getPluginConfig: () => resolvePluginConfig(resolveToolRuntimeConfig),
+              getPluginConfig: () => readCodexConfigEntry(resolveToolRuntimeConfig()),
               getRuntimeConfig: resolveToolRuntimeConfig,
               resolveAuthProfileId: resolveCodexAppServerAuthProfileIdForAgent,
               withAuthProfileIdAtEffect: withCodexAppServerAuthProfileIdAtEffect,
@@ -351,7 +327,6 @@ export default definePluginEntry({
     api.registerNodeInvokePolicy(createCodexNodeExecServerInvokePolicy());
     api.registerCommand(
       createCodexCommand({
-        pluginConfig: api.pluginConfig,
         resolvePluginConfig: resolveCurrentPluginConfig,
         deps: {
           bindingStore,

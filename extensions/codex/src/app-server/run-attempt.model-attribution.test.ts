@@ -25,6 +25,7 @@ import {
 import { resolveProviderIdForAuth } from "openclaw/plugin-sdk/provider-auth-aliases";
 import { expect, it, vi } from "vitest";
 import plugin from "../../index.js";
+import { useCodexInvocationScope } from "../config-reader.test-support.js";
 import { CodexAppServerClient } from "./client.js";
 import type { CodexPluginConfig } from "./config.js";
 import { resolveCodexSupervisionAppServerRuntimeOptions } from "./config.js";
@@ -49,6 +50,7 @@ import { attachSqliteSessionTarget } from "./sqlite-session.test-helpers.js";
 import { createRequestClientHarness, isCodexTurnContextHandoff } from "./test-support.js";
 import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 
+useCodexInvocationScope();
 setupRunAttemptTestHooks();
 
 async function beforeResult<T>(signal: Promise<void>, run: Promise<T>, stage: string) {
@@ -100,6 +102,8 @@ it("attributes completed models and refreshes their selection on warm reuse", as
     supervision: { enabled: true },
     sessionCatalog: { enabled: false },
   } satisfies CodexPluginConfig;
+  const config = { ...params.config, plugins: { entries: { codex: { config: pluginConfig } } } };
+  params.config = config;
   const stateEnv = { ...process.env, OPENCLAW_STATE_DIR: path.join(tempDir, "plugin-state") };
   const openSyncKeyedStore = <T>(options: OpenKeyedStoreOptions) =>
     createPluginStateSyncKeyedStoreForTests<T>("codex", {
@@ -202,7 +206,7 @@ it("attributes completed models and refreshes their selection on warm reuse", as
       resolveAuthProfileOrder,
       resolveProviderIdForAuth,
     },
-    config: { current: () => ({ plugins: { entries: { codex: { config: pluginConfig } } } }) },
+    config: { current: () => config },
     state: stateRuntime.state,
   });
   const registerAgentHarness = vi.fn<NonNullable<TestPluginApiInput["registerAgentHarness"]>>();

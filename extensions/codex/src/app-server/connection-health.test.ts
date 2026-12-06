@@ -1,5 +1,9 @@
-import type { OpenClawPluginServiceContext } from "openclaw/plugin-sdk/plugin-entry";
-import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { fileURLToPath } from "node:url";
+import type { OpenClawPluginServiceContextV2 } from "openclaw/plugin-sdk/plugin-entry";
+import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
+import { loadPluginInstanceForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { readCodexConfigEntry } from "./config-parsing.js";
 import { createCodexAppServerConnectionHealthService } from "./connection-health.js";
 import { createClientHarness } from "./test-support.js";
 
@@ -11,12 +15,25 @@ vi.mock("./shared-client.js", () => ({
 }));
 
 let stopService: (() => void | Promise<void>) | undefined;
+let plugin: Awaited<ReturnType<typeof loadPluginInstanceForTest>>;
 const clients: ReturnType<typeof createClientHarness>["client"][] = [];
 
 beforeAll(async () => {
   // Complete lazy-module fixture preparation before measuring connection and retry behavior.
   await Promise.all([import("./config-runtime.js"), import("./client.js")]);
+  plugin = await loadPluginInstanceForTest({
+    pluginId: "codex",
+    config: {
+      plugins: {
+        allow: ["codex"],
+        load: { paths: [fileURLToPath(new URL("../../", import.meta.url))] },
+        entries: { codex: { enabled: true } },
+      },
+    },
+  });
 });
+
+afterAll(() => plugin?.dispose());
 
 afterEach(async () => {
   try {
@@ -48,8 +65,15 @@ it.each(["handshake failure", "already-closed lease"])(
     lease.acquire.mockResolvedValueOnce(next.client);
     const ctx = await createService();
     if (closed) {
-      await vi.advanceTimersByTimeAsync(1_250);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ctx.logger.error).not.toHaveBeenCalled();
       expect(lease.release).toHaveBeenCalledWith(first.client);
+      const appServer = { transport: "websocket", url: "ws://127.0.0.1:39176" };
+      ctx.config = configWith({ appServer });
+      await vi.advanceTimersByTimeAsync(1_250);
+      expect(lease.acquire).toHaveBeenLastCalledWith(
+        expect.objectContaining({ pluginConfig: expect.objectContaining({ appServer }) }),
+      );
     } else {
       await vi.waitFor(() => expect(ctx.logger.info).toHaveBeenCalledOnce(), { timeout: 3_000 });
     }
@@ -85,21 +109,34 @@ function createClient() {
   return harness;
 }
 
+function configWith(config: Record<string, unknown>) {
+  return { plugins: { entries: { codex: { enabled: true, config } } } };
+}
+
 async function createService(
-  pluginConfig: unknown = {
+  pluginConfig: Record<string, unknown> = {
     appServer: { transport: "websocket", url: "ws://127.0.0.1:39175" },
   },
 ) {
-  const ctx: OpenClawPluginServiceContext = {
-    config: {},
+  const scheduler = createTestPluginServiceScheduler();
+  const ctx: OpenClawPluginServiceContextV2 = {
+    scheduler: {
+      ...scheduler,
+      schedule: (job) => scheduler.schedule({ ...job, run: () => plugin.run(job.run) }),
+    },
+    config: configWith(pluginConfig),
     stateDir: "/tmp/openclaw-codex-connection-health-test",
     logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   };
   const service = createCodexAppServerConnectionHealthService({
-    getPluginConfig: () => pluginConfig,
+    getPluginConfig: () => readCodexConfigEntry(ctx.config),
     getRuntimeConfig: () => ctx.config,
   });
-  stopService = () => service.stop?.(ctx);
-  await service.start(ctx);
+  stopService = async () => {
+    scheduler.beginClose();
+    await service.stop?.(ctx);
+    await scheduler.stop();
+  };
+  await plugin.run(() => service.start(ctx));
   return ctx;
 }

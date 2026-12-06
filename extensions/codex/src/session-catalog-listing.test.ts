@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { expect, it, vi } from "vitest";
 import { bridgeCodexAppServerStartOptions } from "./app-server/auth-bridge.js";
@@ -99,6 +100,37 @@ async function homeFixture(label: string) {
     runtimeConfig,
   };
 }
+
+it("hydrates and refreshes with the last admitted settings, outside the service start call", async () => {
+  const startup = new AsyncLocalStorage<boolean>();
+  const settings = { codexDynamicToolsExclude: ["first-tool"] };
+  const factory = createFactory({
+    getPluginConfig: () => {
+      assert(!startup.getStore(), "the service start call no longer owns a config read");
+      return settings;
+    },
+  });
+  await startup.run(true, () => factory.start());
+  const rpc = fixture.commandRpcMocks.codexControlRequest;
+  rpc.mockResolvedValue({ data: [nativeThread("cold")] });
+  const provider = registeredProvider(factory);
+  const home = (await factory.homesForAgent("main"))[0]!;
+  const query = { agentId: "main", hostIds: [home.hostId] };
+  await expect(provider.list(query)).resolves.toMatchObject([
+    { connected: true, sessions: [{ threadId: "cold" }] },
+  ]);
+  expect(rpc.mock.calls[0]?.[0]).toMatchObject({ codexDynamicToolsExclude: ["first-tool"] });
+
+  settings.codexDynamicToolsExclude = ["next-tool"];
+  await provider.list(query);
+  expect(rpc).toHaveBeenCalledOnce();
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(Date.now() + 16 * 60_000);
+  await provider.list(query);
+  await vi.waitFor(() =>
+    expect(rpc.mock.calls[1]?.[0]).toMatchObject({ codexDynamicToolsExclude: ["next-tool"] }),
+  );
+});
 
 it("waits for the registered provider's first page and then serves its resident host", async () => {
   const pending = createDeferred<{ data: ReturnType<typeof fixture.idleThread>[] }>();

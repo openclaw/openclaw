@@ -1,7 +1,7 @@
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import { redactSensitiveText, redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import { sanitizeEnvVars } from "openclaw/plugin-sdk/sandbox";
-import { formatErrorMessage, redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { RawData, WebSocket } from "ws";

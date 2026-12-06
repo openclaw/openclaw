@@ -41,10 +41,13 @@ import {
   createCodexTestBindingStateStore,
   testCodexAppServerBindingStore,
 } from "./src/app-server/session-binding.test-helpers.js";
+import { useCodexInvocationScope } from "./src/config-reader.test-support.js";
 import { createCodexSessionCatalogNodeHostCommands } from "./src/session-catalog-listing.js";
 import type { CodexSessionCatalogControl } from "./src/session-catalog-types.js";
 import { CODEX_SUPERVISION_COMPAT_TOOL_NAMES } from "./src/supervision-tools.js";
 import { registeredCodexTools } from "./src/tool-registration.test-support.js";
+
+useCodexInvocationScope();
 
 const runCodexAppServerAttemptMock = vi.hoisted(() => vi.fn());
 const runCodexAppServerSideQuestionMock = vi.hoisted(() => vi.fn());

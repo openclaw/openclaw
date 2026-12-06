@@ -1,4 +1,4 @@
-import { createPluginConfigParser } from "openclaw/plugin-sdk/plugin-config-runtime";
+import { createPluginConfigReader } from "openclaw/plugin-sdk/config-contracts";
 import { buildSecretInputSchema } from "openclaw/plugin-sdk/secret-input";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { detectWindowsSpawnCommandInlineArgs } from "openclaw/plugin-sdk/windows-spawn";
@@ -206,10 +206,8 @@ export type ParsedCodexPluginConfig = Omit<
   codexPlugins?: z.infer<typeof codexPluginsConfigSchema>;
 };
 
-export const readCodexPluginConfig = createPluginConfigParser<ParsedCodexPluginConfig>(
-  "codex",
-  parseCodexPluginConfig,
-);
+export const { parse: readCodexPluginConfig, entry: readCodexConfigEntry } =
+  createPluginConfigReader(parseCodexPluginConfig);
 
 function parseCodexPluginConfig(value: unknown): ParsedCodexPluginConfig {
   const appServer = asNullableRecord(asNullableRecord(value)?.appServer);

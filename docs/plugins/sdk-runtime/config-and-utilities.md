@@ -37,13 +37,18 @@ Use `current()`, a passed-in `cfg`, `mutateConfigFile(...)`, or
 
 For direct SDK imports, use `config-contracts` for types, `runtime-config-snapshot` for current process snapshots, and `config-mutation` for writes. The broad `openclaw/plugin-sdk/config-runtime` compatibility barrel has been removed. Read entry-scoped values from `api.pluginConfig`; use a supplied tool context only for its runtime-wide config snapshot, and keep plugin-specific merging at that boundary. Bundled plugin tests should mock these focused subpaths directly.
 
-Use `createPluginConfigParser(pluginId, parse)` from `openclaw/plugin-sdk/plugin-config-runtime`
-when a pure plugin-config parser runs repeatedly. It shares a frozen parsed result
-for the current published config revision or a deeply frozen input snapshot.
-Publish config changes through the host; mutating a published object alone does not invalidate it.
-Republishing config invalidates live results, including same-object updates;
-standalone mutable inputs are parsed on every call. The parser must return an owned
-JSON value without mutating its input. Errors propagate unchanged and are not cached.
+Use `createPluginConfigReader(parse)` from `openclaw/plugin-sdk/config-contracts`
+to parse your plugin’s settings. Inside a registered tool, hook, command, or service,
+`reader.entry(cfg)` parses only the calling plugin’s normalized entry from the supplied
+snapshot. It returns `undefined` outside a host-managed invocation or when that entry
+is missing or disabled. It never loads process config or accepts a plugin ID. This scope
+applies to the reader; it does not sandbox trusted native plugins or revoke data they already hold.
+
+Use `reader.parse(api.pluginConfig)` during registration, or pass an already supplied
+plugin block to a standalone artifact. The parser must be pure and return JSON data.
+Published and deeply frozen inputs reuse a frozen result; publishing a new revision,
+including an in-place update, invalidates the live result without changing older captures.
+Standalone mutable or opaque inputs are not cached. Parser errors are not cached.
 
 When using the direct `config-mutation` import to replace a source snapshot, pass
 the edited config as `sourceConfig` to `replaceConfigFile`, retaining its `snapshot`,

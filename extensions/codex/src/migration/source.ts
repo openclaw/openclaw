@@ -1,7 +1,7 @@
 import path from "node:path";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isPathInside } from "openclaw/plugin-sdk/file-access-runtime";
-import { pathExists } from "openclaw/plugin-sdk/security-runtime";
+import { pathExists } from "openclaw/plugin-sdk/setup";
 import {
   defaultCodexAppInventoryCache,
   type CodexAppInventoryRequest,

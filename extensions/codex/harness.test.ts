@@ -49,6 +49,9 @@ import {
   testCodexAppServerBindingStore,
   type CodexAppServerThreadBinding,
 } from "./src/app-server/session-binding.test-helpers.js";
+import { useCodexInvocationScope } from "./src/config-reader.test-support.js";
+
+useCodexInvocationScope();
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-codex-harness-reset-");
 beforeAll(() => setManagedCodexPluginRoot(import.meta.dirname));
@@ -285,6 +288,21 @@ describe("Codex agent harness supports()", () => {
         runtimeModelId: "codex-execution-model",
       }),
     );
+  });
+
+  it("does not restore older settings when a registered reader loses its entry", () => {
+    const stale = { appServer: { enableUltrafast: false } };
+    const registered = makeHarness({ pluginConfig: stale, resolvePluginConfig: () => stale });
+    const serviceTiers = ["priority", "ultrafast"];
+    expect(
+      registered.filterModelServiceTiers?.({
+        config: { plugins: { deny: ["codex"] } },
+        agentId: "main",
+        provider: "openai",
+        modelId: "synthetic-tier-model",
+        serviceTiers,
+      }),
+    ).toEqual(serviceTiers);
   });
 
   it("lets explicitly selected Codex discover a new model with harness-owned auth", () => {
