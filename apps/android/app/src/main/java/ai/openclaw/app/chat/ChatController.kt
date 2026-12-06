@@ -1779,10 +1779,8 @@ class ChatController internal constructor(
       // Fork leaves the source branch unchanged; its durable lease is only an entry gate.
       cancelOutboxSessionMutation(snapshot, mutationLease)
       val createdKey = root.nonBlankString("sessionKey") ?: return@runOutboxSessionMutation null
-      if (!isCurrentSessionAction(snapshot)) {
-        fetchSessionsForCurrentWindow()
-        return@runOutboxSessionMutation null
-      }
+      if (snapshot.gatewayScope != currentCacheScope()) return@runOutboxSessionMutation null
+      if (!isCurrentSessionAction(snapshot)) refreshSessionsForCurrentWindow()
       SessionForkResult(
         sessionKey = createdKey,
         editorText = root?.get("editorText").asStringOrNull(),
