@@ -6607,7 +6607,15 @@ class ChatController internal constructor(
       val thinking =
         if (direct == null && sessionKey == _sessionKey.value && !shouldSendThinkingLevel()) "off" else item.thinkingLevel
       val params = buildChatSendParams(sessionKey, ownerAgentId, item.text, thinking, item.id, attachments)
-      val response = renameLease?.request("chat.send", params, timeoutMs = null) ?: requestGatewayBound(gatewayId, "chat.send", params)
+      val response =
+        when {
+          renameLease == null -> requestGatewayBound(gatewayId, "chat.send", params)
+
+          // Like the ordinary chat sender, let audio transcription finish before admission.
+          attachments.any { it.mimeType.startsWith("audio/", ignoreCase = true) } -> renameLease.request("chat.send", params, timeoutMs = 0)
+
+          else -> renameLease.request("chat.send", params)
+        }
       return OutboxSendResult.Acknowledged(parseChatSendAck(json, response))
     }
 
