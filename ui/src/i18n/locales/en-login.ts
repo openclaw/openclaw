@@ -36,10 +36,10 @@ const enLogin = {
     browserPair: {
       action: "Pair this browser",
       open: "Pair with a code instead",
-      back: "Sign in with URL and secret",
+      back: "Back to sign-in",
       intro:
-        "Pair your own browser for administrator access. This is not a guest invitation. Get a code here, then approve it on the Gateway host.",
-      runOnGatewayHost: "Run on the Gateway host",
+        "Approving a code gives this browser administrator access. Run the command yourself on the computer running OpenClaw. Never send it to another person or an assistant. No terminal access? Go back and sign in instead. If you can’t sign in either, you can’t pair from here.",
+      runOnGatewayHost: "Run on the computer running OpenClaw",
       reconnecting: "Connection interrupted. Retrying with the same code…",
       cancelling: "Withdrawing the request on the Gateway…",
       cancelled: "Pairing request withdrawn.",
@@ -51,7 +51,8 @@ const enLogin = {
       continue: "Continue",
       getCode: "Get a code",
       starting: "Requesting a pairing code…",
-      waiting: "Waiting for approval. Keep this page open.",
+      waiting:
+        "Keep this page open while you approve the code. Browser codes don’t appear in the pending list in Devices.",
       failure: {
         identityRequired:
           "This Gateway requires a verified identity. Use its normal identity-aware sign-in instead of browser code pairing.",
