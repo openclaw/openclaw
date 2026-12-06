@@ -167,33 +167,37 @@ Get-Content -LiteralPath $path`,
   expect(result.stdout.trim()).toBe("current wrapper");
 });
 runWithPowerShell(
-  "scopes update context to post-install commands and restores the caller environment",
+  "scopes update context to a native child process and restores the caller environment",
   () => {
     const define = (name: string) => `function ${name} {\n${body(name)}}`;
     const dir = harness.createTempDir("openclaw-install-update-context-").replaceAll("'", "''");
+    const nodePath = process.execPath.replaceAll("'", "''");
+    // The stub is a real native executable (node), so the flag must cross an
+    // actual OS process boundary exactly like openclaw.cmd -> node on Windows.
     const result = runPowerShell([
       "-Command",
       `$ErrorActionPreference = 'Stop'
 ${define("Invoke-OpenClawCommand")}
-$fake = Join-Path '${dir}' 'fake-openclaw.ps1'
-function Get-OpenClawCommandPath { $fake }
-Set-Content -LiteralPath $fake -Value 'Write-Output ("flag=" + $env:OPENCLAW_UPDATE_IN_PROGRESS); $global:LASTEXITCODE = 0'
+$node = '${nodePath}'
+$probe = Join-Path '${dir}' 'probe-openclaw.cjs'
+function Get-OpenClawCommandPath { $node }
+Set-Content -LiteralPath $probe -Value 'console.log("flag=" + (process.env.OPENCLAW_UPDATE_IN_PROGRESS ?? ""));'
 Remove-Item -LiteralPath Env:OPENCLAW_UPDATE_IN_PROGRESS -ErrorAction SilentlyContinue
-$out = Invoke-OpenClawCommand -UpdateContext doctor --fix --non-interactive
-if ($out -ne 'flag=1') { throw "update context missing: $out" }
+$out = Invoke-OpenClawCommand -UpdateContext $probe doctor --fix --non-interactive
+if ($out -ne 'flag=1') { throw "update context missing in native child: $out" }
 if (Test-Path -LiteralPath Env:OPENCLAW_UPDATE_IN_PROGRESS) { throw 'caller absence not restored' }
 $env:OPENCLAW_UPDATE_IN_PROGRESS = '0'
-$out = Invoke-OpenClawCommand -UpdateContext gateway restart
-if ($out -ne 'flag=1') { throw "update context missing: $out" }
+$out = Invoke-OpenClawCommand -UpdateContext $probe gateway restart
+if ($out -ne 'flag=1') { throw "update context missing in native child: $out" }
 if ($env:OPENCLAW_UPDATE_IN_PROGRESS -ne '0') { throw 'caller value not restored' }
-$out = Invoke-OpenClawCommand gateway restart
+$out = Invoke-OpenClawCommand $probe gateway restart
 if ($out -ne 'flag=0') { throw 'normal invocation changed the caller flag' }
 Remove-Item -LiteralPath Env:OPENCLAW_UPDATE_IN_PROGRESS -ErrorAction SilentlyContinue
-$out = Invoke-OpenClawCommand gateway restart
+$out = Invoke-OpenClawCommand $probe gateway restart
 if ($out -ne 'flag=') { throw 'normal invocation set the update flag' }
-Set-Content -LiteralPath $fake -Value '$global:LASTEXITCODE = 1'
+Set-Content -LiteralPath $probe -Value 'process.exit(1);'
 $failed = $false
-try { Invoke-OpenClawCommand -UpdateContext doctor --fix } catch { $failed = $true }
+try { Invoke-OpenClawCommand -UpdateContext $probe doctor --fix } catch { $failed = $true }
 if (-not $failed) { throw 'command failure was swallowed' }
 if (Test-Path -LiteralPath Env:OPENCLAW_UPDATE_IN_PROGRESS) { throw 'caller absence not restored after failure' }
 Write-Output 'update-context ok'`,
