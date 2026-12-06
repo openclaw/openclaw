@@ -176,15 +176,19 @@ export function resolveScheduledRunMemoryReceipt(
     : undefined;
 }
 
-// In-session runs keep their session turn's own command-owner check, and ingress
-// turns keep their existing surface; neither takes the bit from the context.
+// In-session turns normally keep their own command-owner check. Scripts do not
+// start a session turn, so they take the bit from admission in-session too.
 function senderBitOf(
   facts: Pick<ScheduledExecutionFacts, "authority" | "placement" | "principal">,
+  execution: "session-turn" | "script" = "session-turn",
 ): Readonly<{ senderIsOwner?: false }> | undefined {
   if (facts.authority.basis === "operator-source" && !facts.authority.owner) {
     return { senderIsOwner: false };
   }
-  if (facts.placement === "in-session" || facts.principal.kind === "ingress") {
+  if (
+    (execution === "session-turn" && facts.placement === "in-session") ||
+    facts.principal.kind === "ingress"
+  ) {
     return undefined;
   }
   return facts.authority.owner ? {} : { senderIsOwner: false };
@@ -204,11 +208,12 @@ export function resolveScheduledSenderBit(
   return result.status === "ready" ? senderBitOf(result.facts) : undefined;
 }
 
-/** The sender bit for the run its owner names, when that run's context decides it. */
+/** The sender bit for tools from their already-admitted occurrence. */
 export function readScheduledSenderBit(
   owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
+  execution: "session-turn" | "script" = "session-turn",
 ): Readonly<{ senderIsOwner?: false }> | undefined {
   const run = owner?.operationalRunInstance;
   const context = run ? contextsByRun.get(run) : undefined;
-  return context ? senderBitOf(context) : undefined;
+  return context ? senderBitOf(context, execution) : undefined;
 }

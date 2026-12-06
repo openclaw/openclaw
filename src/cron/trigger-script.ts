@@ -70,6 +70,7 @@ import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { readScheduledSenderBit } from "./execution-context-registry.js";
 import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import { CronOperatorSourceError } from "./operator-source-error.js";
@@ -273,6 +274,7 @@ async function prepareTriggerRuntime(
             sessionKey,
             runId: admitted.operationalRunInstance.runId,
             agentId,
+            ...readScheduledSenderBit(admitted, "script"),
             workspaceDir: effectiveWorkspace,
             cwd: effectiveWorkspace,
             spawnWorkspaceDir: workspaceDir,
@@ -291,12 +293,16 @@ async function prepareTriggerRuntime(
         signal,
         messageActionTurnCapability,
       ) => {
-        const allTools = toolPlan.constructTools
+        const capabilityProfile = toolPlan.constructTools
+          ? await resolveCapabilityProfile(admitted)
+          : undefined;
+        const allTools = capabilityProfile
           ? await createOpenClawCodingToolsInternalAsync({
               agentId,
               runId: admitted.operationalRunInstance.runId,
               operationalRunInstance: admitted.operationalRunInstance,
               messageActionTurnCapability,
+              senderIsOwner: capabilityProfile.sender.isOwner,
               abortSignal: signal,
               // A short yieldMs still waits: no later turn collects that handle.
               // With the process tool, explicit background requests stay detached on supported hosts.
@@ -317,7 +323,7 @@ async function prepareTriggerRuntime(
               runtimeToolAllowlist: toolPlan.runtimeToolAllowlist,
               inheritRuntimeToolAllowlist: Boolean(toolPlan.runtimeToolAllowlist),
               scheduledToolPolicy,
-              conversationCapabilityProfile: await resolveCapabilityProfile(admitted),
+              conversationCapabilityProfile: capabilityProfile,
               toolConstructionPlan: toolPlan.codingToolConstructionPlan,
             })
           : [];
