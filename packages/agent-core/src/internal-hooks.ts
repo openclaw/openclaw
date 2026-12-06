@@ -1,6 +1,8 @@
 import type {
   AgentLoopConfig,
   AgentMessage,
+  AgentTool,
+  AgentToolCall,
   AgentToolResult,
   AgentToolUpdateCallback,
   ToolResultContentSource,
@@ -112,6 +114,93 @@ export type InternalToolExecutionPreparer = (params: {
 }) => Promise<InternalToolExecutionPreparation>;
 
 const toolExecutionPreparerByTool = new WeakMap<object, InternalToolExecutionPreparer>();
+
+export type InternalToolCallResolution = {
+  tool: AgentTool;
+  args: unknown;
+  validateInput?: (args: unknown) => Promise<void>;
+  validateResult?: (
+    result: AgentToolResult<unknown>,
+    args: unknown,
+    isError: boolean,
+  ) => Promise<void>;
+};
+
+export type InternalToolCallResolver = (
+  args: unknown,
+) => InternalToolCallResolution | Promise<InternalToolCallResolution>;
+
+type InternalResolvedToolCallContext = Pick<
+  InternalToolCallResolution,
+  "validateInput" | "validateResult"
+> & { transcriptCall: AgentToolCall };
+
+const toolCallResolverByTool = new WeakMap<object, InternalToolCallResolver>();
+const resolvedToolCallContext = new WeakMap<AgentToolCall, InternalResolvedToolCallContext>();
+
+/** Resolve host-owned dispatchers before policy without expanding the public tool contract. */
+export function attachInternalToolCallResolver<T extends object>(
+  tool: T,
+  resolver: InternalToolCallResolver | undefined,
+): T {
+  if (resolver) {
+    toolCallResolverByTool.set(tool, resolver);
+  } else {
+    toolCallResolverByTool.delete(tool);
+  }
+  return tool;
+}
+
+export function getInternalToolCallResolver(tool: object): InternalToolCallResolver | undefined {
+  return toolCallResolverByTool.get(tool);
+}
+
+export function copyInternalToolCallResolver(source: object, target: object): void {
+  const resolver = toolCallResolverByTool.get(source);
+  if (resolver) {
+    toolCallResolverByTool.set(target, resolver);
+  }
+}
+
+export function attachInternalResolvedToolCall(
+  call: AgentToolCall,
+  transcriptCall: AgentToolCall,
+  resolution: InternalToolCallResolution,
+): AgentToolCall {
+  resolvedToolCallContext.set(call, {
+    transcriptCall,
+    validateInput: resolution.validateInput,
+    validateResult: resolution.validateResult,
+  });
+  return call;
+}
+
+export function getInternalResolvedToolCall(
+  call: AgentToolCall,
+): InternalResolvedToolCallContext | undefined {
+  return resolvedToolCallContext.get(call);
+}
+
+const toolHandoffScopeByMessage = new WeakMap<object, object>();
+const acceptedToolHandoffScopes = new WeakSet<object>();
+
+/** Streamed fragments of one response share admission state without altering stored messages. */
+export function bindInternalToolHandoffScope(message: object, scope: object): void {
+  toolHandoffScopeByMessage.set(message, scope);
+}
+
+/** Host handoff producers call this only after their yield has been accepted. */
+export function markInternalToolHandoffAccepted(message: object | undefined): void {
+  const scope = message && toolHandoffScopeByMessage.get(message);
+  if (scope) {
+    acceptedToolHandoffScopes.add(scope);
+  }
+}
+
+export function hasInternalToolHandoffAccepted(message: object): boolean {
+  const scope = toolHandoffScopeByMessage.get(message);
+  return scope !== undefined && acceptedToolHandoffScopes.has(scope);
+}
 
 type InternalToolResultAcknowledgement = () => void;
 const toolResultAcknowledgementByValue = new WeakMap<object, InternalToolResultAcknowledgement>();

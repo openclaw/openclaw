@@ -14,6 +14,7 @@ import { ToolArgumentValidationError } from "./errors.js";
 import {
   copyInternalToolResultState,
   getInternalToolResultContentSource,
+  getInternalResolvedToolCall,
   type ObservedToolResultContentSource,
 } from "./internal-hooks.js";
 import type { AgentCoreStreamRuntimeDeps } from "./runtime-deps.js";
@@ -37,7 +38,7 @@ type ToolOutcomeContext = {
 };
 
 export type ResolvedToolCallOutcome =
-  | { kind: "resolved"; tool?: AgentTool }
+  | { kind: "resolved"; tool?: AgentTool; toolCall?: AgentToolCall }
   | { kind: "error"; error: unknown };
 
 export function hidesToolCallFromChannelProgress(
@@ -115,6 +116,20 @@ export async function finalizeExecutedToolCall(
       result = createErrorToolResult(coerceErrorMessage(error));
       isError = true;
     }
+  }
+
+  try {
+    await getInternalResolvedToolCall(prepared.toolCall)?.validateResult?.(
+      result,
+      finalArgs,
+      isError,
+    );
+  } catch (error) {
+    if (batch.isLocalError?.(error)) {
+      throw error;
+    }
+    result = createToolExecutionErrorResult(error);
+    isError = true;
   }
 
   return await finalizeToolCallOutcome(
@@ -258,6 +273,13 @@ export function createErrorToolResult(
     content: [{ type: "text", text: message }],
     details,
   };
+}
+
+export function createToolHandoffSkipResult(): AgentToolResult<unknown> {
+  return createErrorToolResult("Not executed: a previous tool call handed off this turn.", {
+    status: "skipped",
+    reason: "turn_handoff",
+  });
 }
 
 const STEERING_TOOL_SKIP_MESSAGE = "Skipped to process an incoming message.";

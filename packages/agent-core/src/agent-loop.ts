@@ -1,7 +1,6 @@
 import type { AssistantMessage, ToolResultMessage } from "@openclaw/llm-core";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { guardToolRepeatBatch } from "./agent-loop-repeat-batch.js";
-import * as runTools from "./agent-loop-run-tools.js";
 import {
   commitInputMessages,
   createStreamedSteeringConfig,
@@ -29,9 +28,14 @@ import {
 } from "./agent-stream-response.js";
 import { TranscriptNotContinuableError } from "./errors.js";
 import {
+  attachInternalResolvedToolCall,
+  bindInternalToolHandoffScope,
   getInternalBeforeRequest,
   getInternalToolTurnInputScope,
   getInternalSteeringQueueObserver,
+  getInternalResolvedToolCall,
+  getInternalToolCallResolver,
+  hasInternalToolHandoffAccepted,
   type InternalBeforeRequestHook,
 } from "./internal-hooks.js";
 import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
@@ -50,6 +54,8 @@ import {
   finalizeToolCallOutcome,
   finalizeExecutedToolCall,
   immediateToolCallError,
+  immediateToolArgumentValidationError,
+  createToolHandoffSkipResult,
   hidesToolCallFromChannelProgress,
   type ResolvedToolCallOutcome,
   type FinalizedToolCallOutcome,
@@ -235,7 +241,7 @@ async function runLoop(
 
       if (prepareContinuation) {
         const prepare = prepareContinuation;
-        const update = runTools.keepLoaded(await prepare(state.context), state.context);
+        const update = (await prepare(state.context)) ?? state.context;
         state.context = {
           ...state.context,
           systemPrompt: update.systemPrompt,
@@ -404,7 +410,7 @@ async function runLoop(
       });
       prepareContinuation = nextTurnSnapshot?.prepareContinuation;
       if (nextTurnSnapshot) {
-        state.context = runTools.keepLoaded(nextTurnSnapshot.context, state.context);
+        state.context = nextTurnSnapshot.context ?? state.context;
         const nextModel = nextTurnSnapshot.model ?? config.model;
         const nextThinkingLevel = nextTurnSnapshot.thinkingLevel ?? config.thinkingLevel;
         const shouldResolveReasoning =
@@ -480,6 +486,7 @@ async function executeToolCalls(
   hasUnobservedAsyncToolResults = false,
   isLocalError?: AgentCoreStreamRuntimeDeps["isLocalError"],
 ): Promise<ExecutedToolCallBatch> {
+  bindInternalToolHandoffScope(assistantMessage, toolPlan);
   if (config.completesToolTurn) {
     const inputScope = getInternalToolTurnInputScope(config.completesToolTurn);
     for (const toolCall of toolCalls) {
@@ -709,7 +716,10 @@ async function executeToolCallGroups(
       if (!toolCall) {
         continue;
       }
-      const finalized = await completeUnstartedToolCall(batch, toolCall, {
+      const resolution = await resolveToolCallTool(batch, toolCall);
+      const effectiveCall =
+        resolution.kind === "resolved" ? (resolution.toolCall ?? toolCall) : toolCall;
+      const finalized = await completeUnstartedToolCall(batch, effectiveCall, {
         reason: skippedReason,
         hideFromChannelProgress: hidesToolCallFromChannelProgress(batch, toolCall),
       });
@@ -734,21 +744,24 @@ async function prepareToolCallEntry(
   batch: ToolBatchContext,
   toolCall: AgentToolCall,
 ): Promise<FinalizedToolCallEntry> {
+  const resolution = await resolveToolCallTool(batch, toolCall);
+  const effectiveCall =
+    resolution.kind === "resolved" ? (resolution.toolCall ?? toolCall) : toolCall;
   const hideFromChannelProgress = hidesToolCallFromChannelProgress(batch, toolCall);
-  await emitToolExecutionStart(batch, toolCall, hideFromChannelProgress);
+  await emitToolExecutionStart(batch, effectiveCall, hideFromChannelProgress);
   const preparation = await prepareToolCall(batch, toolCall);
   if (preparation.kind === "immediate") {
     return await finalizeToolCallOutcome(
       batch,
       {
-        toolCall,
+        toolCall: effectiveCall,
         result: preparation.result,
         isError: preparation.isError,
         executionStarted: false,
         ...(preparation.errorKind ? { errorKind: preparation.errorKind } : {}),
         ...(hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
       },
-      toolCall.arguments,
+      effectiveCall.arguments,
     );
   }
   const inputQueue = getInternalSteeringQueueObserver(batch.config.getSteeringMessages);
@@ -762,7 +775,6 @@ async function prepareToolCallEntry(
           ? { hasPending: () => inputQueue.peek().length > 0, subscribe: subscribeInput }
           : undefined,
       toolCall: preparation.toolCall,
-      loadTool: (tool) => runTools.load(batch.currentContext, tool),
       hasUnobservedAsyncToolResults:
         batch.hasUnobservedAsyncToolResults ||
         batch.assistantMessage.content
@@ -805,9 +817,25 @@ async function resolveToolCallTool(
           `Deferred tool resolver returned "${resolvedTool.name}" for requested "${toolCall.name}"`,
         );
       }
-      tool = runTools.append(batch.currentContext, resolvedTool);
+      tool = resolvedTool;
     }
-    resolution = { kind: "resolved", ...(tool ? { tool } : {}) };
+    const resolveCall = tool && getInternalToolCallResolver(tool);
+    if (resolveCall) {
+      const inner = await resolveCall(toolCall.arguments);
+      const effectiveCall = attachInternalResolvedToolCall(
+        {
+          ...toolCall,
+          name: inner.tool.name,
+          // SAFETY: the target's native schema validates the decoded dispatch input below.
+          arguments: inner.args as AgentToolCall["arguments"],
+        },
+        toolCall,
+        inner,
+      );
+      resolution = { kind: "resolved", tool: inner.tool, toolCall: effectiveCall };
+    } else {
+      resolution = { kind: "resolved", ...(tool ? { tool } : {}) };
+    }
   } catch (error) {
     if (batch.isLocalError?.(error)) {
       throw error;
@@ -833,6 +861,12 @@ async function prepareToolCall(
   if (validation.kind === "immediate") {
     return validation;
   }
+  if (
+    getInternalResolvedToolCall(validation.toolCall) &&
+    hasInternalToolHandoffAccepted(batch.assistantMessage)
+  ) {
+    return { kind: "immediate", isError: true, result: createToolHandoffSkipResult() };
+  }
   const { args: validatedArgs } = validation;
 
   try {
@@ -840,7 +874,7 @@ async function prepareToolCall(
       const beforeResult = await batch.config.beforeToolCall(
         {
           assistantMessage: batch.assistantMessage,
-          toolCall,
+          toolCall: validation.toolCall,
           args: validatedArgs,
           context: batch.currentContext,
         },
@@ -880,5 +914,18 @@ async function validateToolCall(
     return immediateToolCallError(`Tool ${toolCall.name} not found`, "unknown-tool");
   }
 
-  return prepareResolvedToolCall(tool, toolCall);
+  const effectiveCall = resolution.toolCall ?? toolCall;
+  const validation = prepareResolvedToolCall(tool, effectiveCall);
+  if (validation.kind === "immediate" && validation.errorKind === "argument-validation") {
+    try {
+      // Catalog recovery supplies the target's bounded schema, not the dispatch envelope.
+      await getInternalResolvedToolCall(effectiveCall)?.validateInput?.(effectiveCall.arguments);
+    } catch (error) {
+      if (batch.isLocalError?.(error)) {
+        throw error;
+      }
+      return immediateToolArgumentValidationError(error);
+    }
+  }
+  return validation;
 }

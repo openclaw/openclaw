@@ -1,5 +1,7 @@
 import {
+  attachInternalToolCallResolver,
   attachInternalToolExecutionPreparer,
+  copyInternalToolCallResolver,
   copyInternalToolExecutionPreparer,
   getInternalToolExecutionPreparer,
 } from "../../packages/agent-core/src/internal-hooks.js";
@@ -138,6 +140,7 @@ export function copyBeforeToolCallWrapperMetadata(
     ToolActionMetadata.set(target, state);
   }
   copyAgentToolAvailability(source, target);
+  copyInternalToolCallResolver(source, target);
   copyAgentToolReplaySafety(source, target);
 }
 
@@ -171,6 +174,9 @@ export function copyAgentToolMetadata<T extends AnyAgentTool>(
   copyBeforeToolCallWrapperMetadata(source, target);
   copyBeforeToolCallMetadata(source, target, wrapExecution);
   copyCronScheduledToolProjection(source, target);
+  if (!retainsExecution) {
+    attachInternalToolCallResolver(target, undefined);
+  }
   if (retainsExecution) {
     copyInternalToolExecutionPreparer(source, target);
   }

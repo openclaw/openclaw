@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
@@ -71,6 +72,7 @@ import {
 import * as delivery from "./sessions-send-tool.delivery.js";
 import * as input from "./sessions-send-tool.input.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
+import { SessionsSendOutputSchema } from "./sessions-send-tool.schema.js";
 
 async function refuseSelfHeldAdmission(cause: unknown) {
   const error = errorShapeFromError(ErrorCodes.UNAVAILABLE, cause);
@@ -230,9 +232,13 @@ it.each([
       let releaseWork: (() => void) | undefined;
       let work: Parameters<typeof handoff.handoffSessionTool>[0] | undefined;
       const timeout = vi.spyOn(input, "readSessionsSendTimeout");
+      const actualHandoff = handoff.handoffSessionTool;
       const handoffs = vi
         .spyOn(handoff, "handoffSessionTool")
         .mockImplementation(async (params) => {
+          if (unobserved) {
+            return actualHandoff(params);
+          }
           work = params;
           // Transport/handoff are ports; retain the real send owner's live scope before yielding.
           releaseWork = params.retainWork?.({
@@ -321,8 +327,24 @@ it.each([
                   why: "unsupported-caller",
                 },
               }
-            : { status: "started", retained: { acceptance: "not_accepted" } },
+            : unobserved
+              ? {
+                  status: "error",
+                  selfHold: {
+                    retained: false,
+                    acceptance: "not_accepted",
+                    why: "unread-async-results",
+                  },
+                }
+              : { status: "started", retained: { acceptance: "not_accepted" } },
         );
+        if (unobserved) {
+          expect(Value.Check(SessionsSendOutputSchema, result.details)).toBe(true);
+          expect(onYield).not.toHaveBeenCalled();
+          expect(effect).not.toHaveBeenCalled();
+          expect(handoffs).toHaveBeenCalledOnce();
+          return;
+        }
         if (implicitResume) {
           subagentRuns.recordRequesterCompletion(sourceKey, "main", "source-run");
           await upsertSessionEntryCore(
@@ -388,7 +410,7 @@ it.each([
         await Promise.all([settled.promise, operation.ownerSettlement]);
         expect(handoffs).toHaveBeenCalledTimes(parentOwned ? 0 : 1);
         if (!parentOwned) {
-          expect(handoffs.mock.calls[0]?.[0].yield).toBe(unobserved ? "after_turn" : "conditional");
+          expect(handoffs.mock.calls[0]?.[0].yield).toBe("conditional");
         }
         expect(onYield).toHaveBeenCalledTimes(parentOwned ? 0 : 1);
         expect(effect).not.toHaveBeenCalled();
@@ -468,6 +490,7 @@ it.each([
   "entered-error",
   "different-requester",
   "handoff-failure",
+  "handoff-deferred",
   "target-reset",
 ] as const)("settles retained send at the %s boundary without a second replay", async (boundary) =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -537,7 +560,11 @@ it.each([
       settled: settled.promise,
     });
     let work: Parameters<typeof handoff.handoffSessionTool>[0] | undefined;
+    const actualHandoff = handoff.handoffSessionTool;
     const handoffs = vi.spyOn(handoff, "handoffSessionTool").mockImplementation(async (params) => {
+      if (boundary === "handoff-deferred" && handoffs.mock.calls.length === 1) {
+        return actualHandoff(params);
+      }
       if (boundary === "handoff-failure" && handoffs.mock.calls.length === 1) {
         throw new Error("handoff refused");
       }
@@ -610,7 +637,27 @@ it.each([
           },
           () => retain(proof, send, "call"),
         );
-      const result = await call("original");
+      const result =
+        boundary === "handoff-deferred"
+          ? await runWithAgentToolExecutionContext(
+              {
+                assistantMessage: makeAgentAssistantMessage({
+                  content: [],
+                  api: "test-api",
+                  provider: "test-provider",
+                  stopReason: "toolUse",
+                }),
+                toolCall: {
+                  type: "toolCall",
+                  id: "call",
+                  name: "sessions_send",
+                  arguments: send.args,
+                },
+                hasUnobservedAsyncToolResults: true,
+              },
+              () => call("original"),
+            )
+          : await call("original");
       if (boundary === "uncertain") {
         expect(result.details).toMatchObject({
           status: "error",
@@ -621,8 +668,22 @@ it.each([
         expect(replay).not.toHaveBeenCalled();
         return;
       }
-      if (boundary === "handoff-failure") {
-        expect(result.details).toMatchObject({ selfHold: { why: "handoff-unavailable" } });
+      if (boundary === "handoff-deferred") {
+        expect(Value.Check(SessionsSendOutputSchema, result.details)).toBe(true);
+        expect(result.details).toMatchObject({
+          status: "error",
+          error: expect.stringContaining(
+            "Read earlier async results, then retry this exact send in the same turn.",
+          ),
+          selfHold: { retained: false, acceptance: "not_accepted", why: "unread-async-results" },
+        });
+        expect(replay).not.toHaveBeenCalled();
+        expect(onYield).not.toHaveBeenCalled();
+      }
+      if (boundary === "handoff-failure" || boundary === "handoff-deferred") {
+        if (boundary === "handoff-failure") {
+          expect(result.details).toMatchObject({ selfHold: { why: "handoff-unavailable" } });
+        }
         expect((await call("original")).details).toMatchObject({ status: "started" });
         expect(handoffs).toHaveBeenCalledTimes(2);
       } else {

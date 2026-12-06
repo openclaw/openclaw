@@ -6,7 +6,7 @@ import {
   type Context,
   type Model,
 } from "openclaw/plugin-sdk/llm";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { prepareModelRequestBody } from "../../../packages/ai/src/transports/model-request-body.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { WorkerTaskPool } from "../../infra/worker-task-pool.js";
@@ -83,6 +83,54 @@ describe("provider prompt state", () => {
     } finally {
       runIds.forEach((runId) => clearProviderPromptState(runId));
     }
+  });
+
+  it("keeps serialized tool and system prefixes fixed until the series changes", async () => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
+    onTestFinished(() => vi.unstubAllEnvs());
+    let series = {};
+    state.getToolSeries = () => series;
+    let tools = [{ name: "first" }];
+    let system = "wire-system";
+    let messages = [{ role: "developer", content: "wire-prefix" }];
+    const sent: string[] = [];
+    const wrapped = observe(state, async (_model, _context, options) => {
+      const encoded = await prepareModelRequestBody(options)({ tools, system, input: messages });
+      sent.push(new TextDecoder().decode(encoded.body));
+      return createResultStream("stop");
+    });
+    await wrapped(model, context);
+    await wrapped(model, {
+      ...context,
+      messages: [{ role: "user", content: "next", timestamp: 1 }],
+    });
+    expect(sent).toEqual([
+      '{"tools":[{"name":"first"}],"system":"wire-system","input":[{"role":"developer","content":"wire-prefix"}]}',
+      '{"tools":[{"name":"first"}],"system":"wire-system","input":[{"role":"developer","content":"wire-prefix"}]}',
+    ]);
+    tools = [{ name: "second" }];
+    await expect(wrapped(model, context)).rejects.toThrow(
+      "serialized tools or system prompt changed",
+    );
+    expect(sent).toHaveLength(2);
+    series = {};
+    await wrapped(model, context);
+    expect(JSON.parse(sent.at(-1)!)).toMatchObject({ tools: [{ name: "second" }] });
+    system = "changed-wire-system";
+    await expect(wrapped(model, context)).rejects.toThrow(
+      "serialized tools or system prompt changed",
+    );
+    series = {};
+    await wrapped(model, context);
+    messages = [{ role: "developer", content: "changed-wire-prefix" }];
+    await expect(wrapped(model, context)).rejects.toThrow(
+      "serialized tools or system prompt changed",
+    );
+    series = {};
+    await wrapped(model, context);
+    await expect(wrapped(model, { ...context, systemPrompt: "changed" })).rejects.toThrow(
+      "serialized tools or system prompt changed",
+    );
   });
 
   it("records only bounded private observer evidence", async () => {

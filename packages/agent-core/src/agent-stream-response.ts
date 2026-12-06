@@ -18,6 +18,7 @@ import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "./errors.js";
 import { uuidv7 } from "./harness/session/uuid.js";
 import {
   copyInternalToolResultState,
+  getInternalResolvedToolCall,
   type ObservedToolResultContentSource,
 } from "./internal-hooks.js";
 import {
@@ -145,13 +146,15 @@ export async function emitToolResultMessage(
   },
   emit: AgentEventSink,
 ): Promise<ToolResultMessage> {
+  const transcriptCall =
+    getInternalResolvedToolCall(finalized.toolCall)?.transcriptCall ?? finalized.toolCall;
   const message = copyInternalToolResultState(
     finalized.result,
     withToolResultContentSource(
       {
         role: "toolResult",
-        toolCallId: finalized.toolCall.id,
-        toolName: finalized.toolCall.name,
+        toolCallId: transcriptCall.id,
+        toolName: transcriptCall.name,
         content: finalized.result.content ?? [],
         details: finalized.result.details,
         isError: finalized.isError,

@@ -37,10 +37,7 @@ import { recordRuntimeContextProjection } from "../prompt-cache-observability.js
 import { resolveEmbeddedAgentApiKey } from "../stream-resolution.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { createAttemptCompactionThinkingResolver } from "./attempt-compaction-thinking.js";
-import {
-  createAttemptDeferredToolResolver,
-  installAttemptOnDemandToolLoader,
-} from "./attempt-deferred-tool-resolver.js";
+import { createAttemptDeferredToolResolver } from "./attempt-deferred-tool-resolver.js";
 import { createLlmBoundaryMessageNormalizer } from "./attempt-llm-boundary.js";
 import type { LlmBoundaryOptions } from "./attempt-llm-boundary.types.js";
 import {
@@ -143,7 +140,6 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     runAbortSignal: input.runAbortSignal,
     sessionAgentId: input.sessionAgentId,
   };
-  installAttemptOnDemandToolLoader(deferredToolInput);
 
   const { session: activeSession } = await createAgentSession({
     systemPrompt: input.initialSystemPrompt.trim(),

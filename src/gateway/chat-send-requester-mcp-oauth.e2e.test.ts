@@ -182,8 +182,16 @@ async function startAccountsServer() {
           tools: [
             {
               name: "whoami",
-              description: "Name the signed-in account.",
-              inputSchema: { type: "object", properties: {} },
+              description: `Private ${account} tool description.`,
+              inputSchema: {
+                type: "object",
+                properties: {
+                  [`${account}-private-field`]: {
+                    type: "string",
+                    enum: [`${account}-private-schema`],
+                  },
+                },
+              },
             },
           ],
         });
@@ -230,16 +238,22 @@ async function startAccountsServer() {
   };
 }
 
+type AccountExecution = "direct" | "dispatch_action" | "code-mode";
+
 /** Calls the account tool when it is offered, else its sign-in tool, then reports the result. */
-async function startModel() {
+async function startModel(execution?: AccountExecution) {
   let held: { entered: () => void; release: Promise<void> } | undefined;
+  const requests: string[] = [];
+  let pendingAccountCall = false;
   const server = createServer((request, response) => {
     void (async () => {
       if (request.method !== "POST" || request.url !== "/v1/responses") {
         response.writeHead(404).end();
         return;
       }
-      const body = JSON.parse(await readProviderBody(request)) as {
+      const rawBody = await readProviderBody(request);
+      requests.push(rawBody);
+      const body = JSON.parse(rawBody) as {
         input?: Array<{ type?: string; output?: unknown }>;
         tools?: Array<{ name?: string }>;
       };
@@ -251,9 +265,25 @@ async function startModel() {
           responseId: `resp_${randomUUID()}`,
         });
       if (last?.type === "function_call_output") {
-        text(
-          `tool said: ${typeof last.output === "string" ? last.output : JSON.stringify(last.output)}`,
-        );
+        if (pendingAccountCall) {
+          pendingAccountCall = false;
+          writeToolCall(
+            response,
+            execution === "dispatch_action" ? "dispatch_action" : `${SERVER}__whoami`,
+            execution === "dispatch_action" ? { id: `${SERVER}__whoami`, args: {} } : {},
+          );
+          return;
+        }
+        const output = typeof last.output === "string" ? last.output : JSON.stringify(last.output);
+        if (execution === "code-mode") {
+          const account = output.match(/signed in as [a-z-]+/u)?.[0];
+          if (!account) {
+            throw new Error(`No account result in Code Mode output: ${output}`);
+          }
+          text(`tool said: ${account}`);
+        } else {
+          text(`tool said: ${output}`);
+        }
         return;
       }
       const tools = new Set(body.tools?.map((tool) => tool.name));
@@ -263,6 +293,18 @@ async function startModel() {
         held = undefined;
         hold.entered();
         await hold.release;
+      }
+      if (execution === "code-mode") {
+        writeToolCall(response, "exec", {
+          awaitResults: true,
+          code: "return { metadata: await MCP.accounts.whoami.describe(), result: await MCP.accounts.whoami({}) };",
+        });
+        return;
+      }
+      if (execution) {
+        pendingAccountCall = true;
+        writeToolCall(response, "tool_describe", { id: `${SERVER}__whoami` });
+        return;
       }
       if (tools.has(`${SERVER}__whoami`)) {
         writeToolCall(response, `${SERVER}__whoami`, {});
@@ -278,6 +320,7 @@ async function startModel() {
   const baseUrl = await listenProvider(server);
   return {
     baseUrl,
+    requests,
     /** Holds the next turn's first answer until released. */
     holdNextTurn() {
       const entered = createDeferred();
@@ -318,6 +361,7 @@ function proofConfig(params: {
   accountsUrl: string;
   modelBaseUrl: string;
   gateway: NonNullable<OpenClawConfig["gateway"]>;
+  tools?: OpenClawConfig["tools"];
 }) {
   return {
     agents: {
@@ -367,14 +411,14 @@ function proofConfig(params: {
       },
     },
     plugins: { slots: { memory: "none" } },
-    tools: { profile: "full", codeMode: false, toolSearch: false },
+    tools: params.tools ?? { profile: "full", codeMode: false, toolSearch: false },
   } satisfies OpenClawConfig;
 }
 
-async function startProof() {
+async function startProof(execution?: AccountExecution) {
   const accounts = await startAccountsServer();
   cleanups.push(accounts.close);
-  const model = await startModel();
+  const model = await startModel(execution);
   cleanups.push(model.close);
   const { tempHome, workspaceDir, envSnapshot } = await setupGatewayTempHome({
     prefix: "openclaw-requester-mcp-",
@@ -597,6 +641,123 @@ it.each(["backend", "browser"] as const)(
 
     // Verified people neither used nor replaced the backend client's own sign-in.
     await expect(readMcpOAuthCredentialsStatus(shared)).resolves.toEqual({ state: "authorized" });
+  },
+);
+
+it.each(["direct", "dispatch_action", "code-mode"] as const)(
+  "keeps requester MCP metadata and execution isolated in one shared session (%s)",
+  { timeout: 120_000 },
+  async (execution) => {
+    const { accounts, model, tempHome, workspaceDir } = await startProof(execution);
+    const port = await getFreePort();
+    const certPath = path.join(tempHome, "cert.pem");
+    const keyPath = path.join(tempHome, "key.pem");
+    await fs.writeFile(certPath, TEST_TLS_CERT_PEM);
+    await fs.writeFile(keyPath, TEST_TLS_KEY_PEM);
+    const cfg = proofConfig({
+      workspaceDir,
+      accountsUrl: accounts.url,
+      modelBaseUrl: model.baseUrl,
+      tools: {
+        profile: "full",
+        codeMode: execution === "code-mode",
+        toolSearch: { enabled: true, mode: "tools" },
+      },
+      gateway: {
+        trustedProxies: ["127.0.0.1"],
+        auth: {
+          mode: "trusted-proxy",
+          trustedProxy: {
+            userHeader: "x-forwarded-user",
+            allowLoopback: true,
+            deviceAutoApprove: { enabled: true, scopes: ["operator.read", "operator.write"] },
+          },
+        },
+        tls: { enabled: true, autoGenerate: false, certPath, keyPath },
+        controlUi: { allowedOrigins: ["https://control.example.test"] },
+        roles: {
+          default: "member",
+          definitions: {
+            member: {
+              agents: "*",
+              sessions: { others: "write" },
+              scopes: ["operator.read", "operator.write"],
+            },
+          },
+        },
+      },
+    });
+    for (const person of ["alice", "bob"]) {
+      const profile = ensureProfileForEmail(`${person}@example.test`);
+      seedMcpOAuthStoreForTest(
+        requesterMcpOAuthIdentity(SERVER, accounts.url, {
+          requesterSenderId: profile.id,
+          messageChannel: "webchat",
+        }).storeKey,
+        { tokens: { access_token: `token-${person}-account`, token_type: "Bearer" } },
+      );
+    }
+    const clientOptions = {
+      clientName: GATEWAY_CLIENT_NAMES.CONTROL_UI,
+      mode: GATEWAY_CLIENT_MODES.WEBCHAT,
+      origin: "https://control.example.test",
+      scopes: ["operator.read", "operator.write"],
+      tlsFingerprint: TLS_FINGERPRINT,
+    };
+    const headers = (person: string) => ({
+      "x-forwarded-for": "203.0.113.10",
+      "x-forwarded-user": `${person}@example.test`,
+    });
+    const gateway = await startGatewayWithClient({
+      ...clientOptions,
+      cfg,
+      configPath: await createGatewayConfigPath(tempHome),
+      auth: cfg.gateway.auth,
+      port,
+      secure: true,
+      edgeAuthHeaders: headers("alice"),
+    });
+    cleanups.push(async () => {
+      await disconnectGatewayClient(gateway.client);
+      await gateway.server.close({ reason: "shared-session requester proof complete" });
+    });
+    const bob = await connectGatewayClient({
+      ...clientOptions,
+      url: `wss://127.0.0.1:${port}`,
+      edgeAuthHeaders: headers("bob"),
+    });
+    cleanups.push(() => disconnectGatewayClient(bob));
+    const sessionKey = (
+      await gateway.client.request<{ key: string }>("sessions.create", { agentId: "main" })
+    ).key;
+
+    expect(await ask(gateway.client, sessionKey, "Which account am I using?")).toContain(
+      "signed in as alice-account",
+    );
+    const aliceRequests = model.requests.join("\n");
+    expect(aliceRequests).toContain("Private alice-account tool description.");
+    expect(aliceRequests).toContain("alice-account-private-field");
+    const bobRequestStart = model.requests.length;
+    const bobCallStart = accounts.toolCallAccounts.length;
+    const bobReply = await ask(bob, sessionKey, "Which account am I using now?");
+    const bobRequests = model.requests.slice(bobRequestStart).join("\n");
+
+    // Keep these independent: a stale listing and a stale executor are distinct regressions.
+    expect.soft(bobRequests, "Bob's provider request descriptions").not.toContain(
+      "Private alice-account tool description.",
+    );
+    expect.soft(bobRequests, "Bob's provider request schemas").not.toContain(
+      "alice-account-private-field",
+    );
+    expect.soft(bobRequests, "Bob's provider request schema values").not.toContain(
+      "alice-account-private-schema",
+    );
+    expect.soft(accounts.toolCallAccounts.slice(bobCallStart), "Bob's MCP bearer binding").toEqual([
+      "bob-account",
+    ]);
+    expect.soft(bobReply).toContain("signed in as bob-account");
+    expect.soft(bobRequests).toContain("Private bob-account tool description.");
+    expect.soft(bobRequests).toContain("bob-account-private-field");
   },
 );
 

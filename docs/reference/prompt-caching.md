@@ -99,19 +99,15 @@ that list is the boundary between two people, so each switch between the owner a
 a participant starts the prompt cache again while every owner turn shares one list.
 
 An isolated cron run and a Side chat question each start their own request series.
-They list only the tools allowed for that run. On-demand promotion can add a tool
-found through the catalog after the first request.
+They list only the tools allowed for that run. A memory flush reuses matching
+session prompts and tools without widening what it can execute; overflow recovery
+and flushes without a usable pin keep their smaller request.
 
-With Tool Search and Code Mode off, the direct-tool list refreshes when the requester
-or their set of signed-in MCP servers changes. After sign-in, the account tools
-replace the sign-in action; in a shared chat, each person sees their own account's
-tool descriptions. Token refreshes and ordinary tool discovery do not restart the
-list. Internal continuations keep the same definitions but cannot use a person's
-account.
-
-A memory flush reuses matching session prompts and tools without widening what it
-can execute; overflow recovery and flushes without a usable pin keep their smaller
-request.
+When the requester or their signed-in MCP servers change, the session starts a
+new series. After sign-in, the account tools replace the sign-in action; in a
+shared chat, each person sees their own account's tool descriptions. Token
+refreshes and ordinary tool discovery do not start a new series. Internal
+continuations keep the same definitions but cannot use a person's account.
 
 A tool already in the pinned list keeps its pinned definition. A turn that builds
 it with a different description or schema
@@ -119,7 +115,8 @@ it with a different description or schema
 definition, its calls are validated against that definition, and the Gateway
 logs `tool definition differs from the session pin` once per session and tool,
 naming the tool and the differing fields. The new definition applies after
-compaction, `/new` or `/reset`, a model or route change, or a tool policy change.
+compaction, `/new` or `/reset`, a model or route change, a tool policy change, or
+a requester MCP listing change.
 
 Within an embedded run, bounded transcript reloads retain the admitted history
 boundary even when its compaction summary falls outside the loaded window.
@@ -172,12 +169,9 @@ channel, scheduled, heartbeat, and senderless wake turns retain the same
 Gateway checks current identity, target access, and full operator write authority
 for privileged PR actions when called. Listing an action does not grant it.
 
-With Tool Search or Code Mode active, `computer` and the yielding
-`github_publish` listing are [on-demand](/tools/tool-search#on-demand-tools):
-they stay out of the provider tool list until the model first looks one up or
-calls it. Loading appends that definition, so the tool list changes once, on
-the next request, and the session pin keeps it fixed for the rest of the
-series.
+With Tool Search or Code Mode active, `computer` and `github_publish` can stay
+deferred for the full prompt series. Looking up or calling them does not add
+their definitions to the provider tool list.
 
 The `message` description and schema use the session's channel, bound account,
 and configured bindings, not the current turn's source. CLI, restart recovery, and subagent

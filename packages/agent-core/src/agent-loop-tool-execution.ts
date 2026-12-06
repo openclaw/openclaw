@@ -1,12 +1,15 @@
 import type { AgentEventSink, ExecutedToolCallBatch } from "./agent-stream-response.js";
 import {
   getInternalToolExecutionPreparer,
+  getInternalResolvedToolCall,
+  hasInternalToolHandoffAccepted,
   type InternalToolExecutionPreparation,
 } from "./internal-hooks.js";
 import type { AgentCoreStreamRuntimeDeps } from "./runtime-deps.js";
 import { mergeToolExecutionFailure } from "./tool-batch-completion.js";
 import {
   createErrorToolResult,
+  createToolHandoffSkipResult,
   immediateToolArgumentValidationError,
   immediateToolPreparationError,
   createToolExecutionErrorResult,
@@ -83,6 +86,16 @@ function interruptedResult(result?: AgentToolResult<unknown>): AgentToolResult<u
   };
 }
 
+const HANDOFF_SKIPPED = Symbol("handoff-skipped");
+
+function handoffSkippedOutcome(): ExecutedToolCallOutcome {
+  return {
+    result: createToolHandoffSkipResult(),
+    isError: true,
+    executionStarted: false,
+  };
+}
+
 export async function prepareToolCallExecution(
   prepared: PreparedToolCall,
   executionContext: AgentToolExecutionContext,
@@ -91,6 +104,14 @@ export async function prepareToolCallExecution(
   isLocalError?: AgentCoreStreamRuntimeDeps["isLocalError"],
   interruptions?: ToolInterruptions,
 ): Promise<PreparedToolCallExecution> {
+  const blockedByHandoff = () =>
+    Boolean(
+      getInternalResolvedToolCall(prepared.toolCall) &&
+      hasInternalToolHandoffAccepted(executionContext.assistantMessage),
+    );
+  if (blockedByHandoff()) {
+    return { kind: "immediate", outcome: handoffSkippedOutcome() };
+  }
   const canInterrupt = prepared.tool.interruptible;
   const interruption = interruptions?.register(prepared.toolCall, Boolean(canInterrupt), runSignal);
   const signal = interruption?.signal ?? runSignal;
@@ -127,8 +148,6 @@ export async function prepareToolCallExecution(
     interruption?.dispose();
     acceptingUpdates = false;
     scopedExecutionContext.pendingInput = undefined;
-    // The run-context loader holds the run's history; a settled call must not keep it alive.
-    scopedExecutionContext.loadTool = undefined;
     pendingInput = undefined;
     for (const release of inputSubscriptions) {
       release();
@@ -208,13 +227,21 @@ export async function prepareToolCallExecution(
               executionStarted: false,
             };
           }
+          if (blockedByHandoff()) {
+            return handoffSkippedOutcome();
+          }
           try {
+            await getInternalResolvedToolCall(prepared.toolCall)?.validateInput?.(args);
             // Hooks finish rewriting args before this prepared source can launch.
             interruption?.ready(
               canInterrupt === true || (typeof canInterrupt === "function" && canInterrupt(args)),
             );
             const result = await run(() => {
               try {
+                // Preparation may await approval while another call accepts a handoff.
+                if (blockedByHandoff()) {
+                  throw HANDOFF_SKIPPED;
+                }
                 onImplementationStart?.();
               } catch (error) {
                 implementationStartError = { error };
@@ -234,6 +261,9 @@ export async function prepareToolCallExecution(
                 }
               : { result, isError: false, executionStarted };
           } catch (error) {
+            if (implementationStartError?.error === HANDOFF_SKIPPED) {
+              return handoffSkippedOutcome();
+            }
             executionFailure = { error: implementationStartError?.error ?? error };
             if (implementationStartError) {
               throw implementationStartError.error;

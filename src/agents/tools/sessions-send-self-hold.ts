@@ -71,7 +71,7 @@ type Batch = {
     invocationScopes: string[] | undefined;
     gatewayScopes: string[] | undefined;
   };
-  ready: Promise<unknown>;
+  ready: Promise<Result | undefined>;
 };
 const batches = new WeakMap<ReplyOperation, Batch>();
 /**
@@ -178,9 +178,11 @@ export function createSelfHeldSendRetainer(
         error:
           proof.admission.acceptance === "uncertain"
             ? "Outcome unknown; do not resend. After this turn, inspect run " + send.runId + "."
-            : "This send was not delivered or retained (" +
-              why +
-              "). Finish this turn before inspecting the target and deciding whether to send again.",
+            : why === "unread-async-results"
+              ? "This send was not delivered or retained. Read earlier async results, then retry this exact send in the same turn."
+              : "This send was not delivered or retained (" +
+                why +
+                "). Finish this turn before inspecting the target and deciding whether to send again.",
         selfHold: { retained: false, acceptance: proof.admission.acceptance, plugins, why },
       });
     if (proof.admission.acceptance !== "not_accepted") {
@@ -239,7 +241,7 @@ export function createSelfHeldSendRetainer(
         work,
         operations: new Map([[send.runId, held]]),
         requester,
-        ready: Promise.resolve(),
+        ready: Promise.resolve(undefined),
       };
       batches.set(operation, batch);
       const ownedBatch = batch;
@@ -419,16 +421,30 @@ export function createSelfHeldSendRetainer(
           return { outcomes };
         },
         formatResult: (payload) => JSON.stringify(payload),
-      }).catch((error: unknown) => {
-        batches.delete(operation);
-        throw error;
-      });
+      })
+        .then((result) => {
+          if (result.details.status === "deferred") {
+            batches.delete(operation);
+            for (const item of ownedBatch.operations.values()) {
+              item.state = { kind: "settled", result: result.details };
+            }
+            ownedBatch.operations.clear();
+          }
+          return result;
+        })
+        .catch((error: unknown) => {
+          batches.delete(operation);
+          throw error;
+        });
     } else if (!batch.operations.has(send.runId)) {
       trackRetainedSend(held);
       batch.operations.set(send.runId, held);
     }
     try {
-      await batch.ready;
+      const result = await batch.ready;
+      if (result?.details.status === "deferred") {
+        return notRetained("unread-async-results");
+      }
     } catch {
       return notRetained("handoff-unavailable");
     }
