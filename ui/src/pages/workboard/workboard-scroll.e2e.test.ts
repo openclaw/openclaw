@@ -40,9 +40,9 @@ suite.define(() => {
       const body = page.locator(".workboard-detail__body");
       const top = () => body.evaluate((el) => el.scrollTop);
       await body.evaluate(async (el) => {
-        const scrolled = new Promise((resolve) =>
-          el.addEventListener("scroll", resolve, { once: true }),
-        );
+        const scrolled = new Promise((resolve) => {
+          el.addEventListener("scroll", resolve, { once: true });
+        });
         el.scrollTo(0, 500);
         await scrolled;
       });

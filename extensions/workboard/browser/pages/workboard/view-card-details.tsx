@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { For, Show, createEffect, createMemo, merge } from "solid-js";
+import { For, Show, createEffect, createMemo, merge, untrack } from "solid-js";
 import { AgentAvatar, SessionSummary, Dialog } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
 import { WorkboardErrorToast } from "../../components/toast.tsx";
@@ -238,7 +238,9 @@ function CardDetailsContent(
         ? [{ id: "details", label: t("workboard.detailTabDetails") } as const]
         : []),
     ] as const;
-  const restoredTab = props.reading.tab && tabs().find((tab) => tab.id === props.reading.tab);
+  const restoredTab = untrack(
+    () => props.reading.tab && tabs().find((tab) => tab.id === props.reading.tab),
+  );
   if (restoredTab) {
     state().detailTab = restoredTab.id;
   }
