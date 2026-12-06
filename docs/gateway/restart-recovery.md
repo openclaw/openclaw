@@ -329,6 +329,17 @@ retirement; the warning does not permanently abandon the close operation. Resume
 markers do not replace pending transcript or cron outcome writes. Embedded hosts
 also join those resources before reusing the runtime.
 
+The received-connection-work span includes `abortRequested` and up to seven
+fixed work categories. Each category reports `pending count:oldest age in ms`
+(for example, `workerFrame=2:5040ms`). `connection` tracks transport lifetimes;
+`cleanup` tracks their finalizers; `received` covers unclassified received work.
+Other categories distinguish preauthentication, WebSocket dispatch, worker tool
+dispatch and worker frame queues. Completed or rejected operations disappear.
+These are aggregate observations, not request identities or a diagnosis of the
+underlying wait. No request content, session identifiers or abort reasons are
+included. The existing grace warning, pending reports and process-deadline summary
+use the same live snapshot without changing the cleanup deadline or join order.
+
 Plugin-origin finalizers retain shared-state admission through this drain so
 worktree run leases and subagent settle records can persist before SDK retirement.
 Final cleanup failures are reported as shutdown failures, not startup failures.

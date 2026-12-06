@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
+import { formatGatewayPendingCloseSteps } from "./restart-trace.js";
+import { GatewayConnectionWork } from "./server-connection-work.js";
 import {
   hasGatewayCleanupRetainedError,
   isGatewayCleanupRetainedError,
@@ -142,3 +144,52 @@ it.for(["optional", "fatal", "required", "required-close"])(
     }
   },
 );
+
+it("reports pending connection categories at grace and deadline without releasing their finalizers", async () => {
+  vi.useFakeTimers();
+  const work = new GatewayConnectionWork();
+  const gate = createDeferredCore();
+  const cleanup = createDeferredCore();
+  const request = work.track(() => gate.promise);
+  const release = work.registerConnection(() => {
+    void work.trackCleanup(() => cleanup.promise).then(release);
+  });
+  const noWork = async () => undefined;
+  const close = vi.fn(noWork);
+  const onError = vi.fn();
+  const closing = runGatewayCloseSteps({
+    owner: {
+      connectionWork: work,
+      stopConnectionDependentSidecars: noWork,
+      stopRegisteredGatewayLifetimeSidecars: noWork,
+      stopRegisteredPostReadySidecars: noWork,
+      runClosePrelude: noWork,
+      sealAndJoinRegisteredSidecarStops: noWork,
+    },
+    exitAfterClose: true,
+    close,
+    onError,
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(onError).toHaveBeenCalledWith(expect.stringMatching(/abortRequested=true.*received=1:/));
+    expect(formatGatewayPendingCloseSteps()).toContain("cleanup=1:");
+    expect(close).not.toHaveBeenCalled();
+    gate.resolve();
+    await request;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(formatGatewayPendingCloseSteps()).not.toContain("received=");
+    expect(formatGatewayPendingCloseSteps()).toContain("connection=1:");
+    expect(close).not.toHaveBeenCalled();
+    cleanup.resolve();
+    await closing;
+    expect(close).toHaveBeenCalledOnce();
+    expect(work.inspectPending()).toEqual({ abortRequested: true });
+    expect(formatGatewayPendingCloseSteps()).toBe("none");
+  } finally {
+    gate.resolve();
+    cleanup.resolve();
+    await closing;
+    vi.useRealTimers();
+  }
+});
