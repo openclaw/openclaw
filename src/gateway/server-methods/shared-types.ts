@@ -9,6 +9,7 @@ import type {
   ConnectParams,
   RequestFrame,
 } from "../../../packages/gateway-protocol/src/schema/frames.js";
+import type { AdmittedRunInvocationAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import type { CliDeps } from "../../cli/deps.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -210,6 +211,7 @@ type GatewayKernelContext = {
   isConfigReloadSettled: () => boolean;
   /** Prepared listener certificate pin; undefined when Gateway TLS is disabled. */
   gatewayTlsFingerprint?: string;
+  getTlsRenewalValidFrom?: () => string | undefined;
   sessionCompanion?: import("../session-companion.js").SessionCompanionService;
   sessionObserver?: SessionObserverService;
   sessionActivitySummaries?: import("../session-activity-summaries.js").SessionActivitySummaryService;
@@ -238,6 +240,13 @@ type GatewayKernelContext = {
     handleRequested: <TPayload>(record: ExecApprovalRecord<TPayload>) => boolean | Promise<boolean>;
     handleResolved: (resolved: { id: string }) => Promise<void>;
     handleExpired: (request: { id: string }) => Promise<void>;
+  };
+  /** Chat app DM alerts for pending approvals; resolution sends nothing. */
+  approvalChannelDelivery?: {
+    handleApprovalRequested: <TPayload>(
+      record: ExecApprovalRecord<TPayload>,
+      kind: "exec" | "plugin",
+    ) => Promise<boolean>;
   };
   pluginApprovalIosPushDelivery?: {
     handleRequested?: (
@@ -331,6 +340,10 @@ type GatewayTransportContext = {
   ensureSandboxHostPort?: () => Promise<number>;
   broadcast: GatewayBroadcastFn;
   broadcastToConnIds: GatewayBroadcastToConnIdsFn;
+  captureChatHistoryEventSeq?: (
+    client: GatewayClient | null,
+    group?: AbortSignal,
+  ) => number | undefined;
   getClientConnIds?: (filter?: (client: GatewayClient) => boolean) => ReadonlySet<string>;
   nodeSendToSession: (
     sessionKey: string,
@@ -487,6 +500,8 @@ export type GatewayRequestContext = GatewayKernelContext &
 
 /** Full dispatch context for raw request frames before params are normalized. */
 export type GatewayRequestOptions = {
+  /** Host-captured physical target, never accepted from a request frame. */
+  expectedSessionMutationTarget?: import("../session-sharing-authorization.js").ExpectedSessionMutationTarget;
   /** Transport can forward trusted worker JSON without materializing it. */
   acceptsSerializedJson?: boolean;
   /** Transport can reuse worker-produced raw deflate with the default 15-bit window. */
@@ -515,6 +530,8 @@ export type GatewayRequestOptions = {
 
 /** Commit-time guard captured by the pre-dispatch session participation check. */
 export type SessionMutationAuthorization = {
+  /** Descriptive sharing fact for this input; never a grant to send. */
+  hasInvitedSessionWriter?: true;
   /** Reuse the exact retained target's membership at synchronous mutation fences. */
   readTargetSharing?: (target: {
     sessionKey: string;
@@ -527,12 +544,7 @@ export type SessionMutationAuthorization = {
   /** Retain these facts until a detached effect settles, independently of the request. */
   retain?: () => () => void;
   /** Retain published sharing facts for a run, independently of request and writer guards. */
-  retainForRun?: () => {
-    assertCurrent: () => void;
-    release: () => void;
-    participationAuthority?: import("../../agents/admitted-run-context.js").AdmittedRunOperatorAuthority;
-    participationCeiling?: import("../../agents/participation-ceiling.js").BoundParticipationCeiling;
-  };
+  retainForRun?: () => AdmittedRunInvocationAuthority & { release: () => void };
   /** Transfer retained facts to admitted work; request cleanup then leaves them with that owner. */
   takeRelease?: () => () => void;
   bindCreation?: (
@@ -680,12 +692,24 @@ type GatewayBroadcastStateVersion = {
   health?: number;
 };
 
+/** The ending run's facts, read from its owners before terminal cleanup or id remapping. */
+export type NotificationRunFacts = Readonly<{
+  /** An automation started the run and no person's message has taken it over. */
+  automation: boolean;
+  /** The run replied even though its final carries no message, as transcript-owned text. */
+  replied?: true;
+  /** The chat conversation the run's reply is delivered to, when it came from a chat app. */
+  replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
+}>;
+
 export type GatewayBroadcastOpts = {
   /** Agent scope for agent-relative keys such as `global`. */
   agentId?: string;
   dropIfSlow?: boolean;
   /** Omit a redundant projection for clients that advertise this capability. */
   excludeClientCapability?: GatewayClientCap;
+  /** Connections receiving a separate private projection of this publication. */
+  excludeConnIds?: ReadonlySet<string>;
   /** Canonical subscription keys for session-scoped delivery. */
   sessionKeys?: readonly string[];
   /** Producer-resolved exact subscription keys for traffic attribution; never changes recipients. */
@@ -696,9 +720,13 @@ export type GatewayBroadcastOpts = {
   sessionSubscriptionVerified?: boolean;
   /** Question owner authorizes ordinary own-run recipients without a broad question grant. */
   questionRecipient?: (client: GatewayClient) => boolean;
+  /** Presentation only, after the worker question's recipient check. */
+  questionRequesterSessionKey?: (client: GatewayClient) => string | null | undefined;
   /** Host-only exact live exec binding; does not replace session disclosure checks. */
   participationApprovalRecipient?: (client: GatewayClient) => boolean;
   stateVersion?: GatewayBroadcastStateVersion;
+  /** Gateway-internal facts about the run a chat terminal ends; never sent to clients. */
+  notificationRun?: NotificationRunFacts;
   /** Private live-text ownership; omitting coalesce flushes this group's progress. */
   liveText?: {
     group: AbortSignal;
@@ -769,6 +797,7 @@ export type VisibleActiveSessionRunSelection = Omit<SessionRuntimeScope, "storeP
   defaultAgentId?: string;
 };
 
-export type VisibleActiveSessionRunProjector = (
-  params: Omit<VisibleActiveSessionRunSelection, "physicalPaths">,
-) => VisibleActiveSessionRunState;
+export type VisibleActiveSessionRunProjector = {
+  (params: Omit<VisibleActiveSessionRunSelection, "physicalPaths">): VisibleActiveSessionRunState;
+  candidateSessionIdsOrKeys?: () => ReadonlySet<string>;
+};

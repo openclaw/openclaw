@@ -40,7 +40,7 @@ import {
 } from "./session-row-projection-record.js";
 import { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
 import { createSessionRowProjection, type SessionRowProjection } from "./session-row-projection.js";
-import { createSessionRowSelection } from "./session-row-selection.js";
+import { createSessionRowSelection, selectUniqueSessionRow } from "./session-row-selection.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
 import { deriveSessionTitle } from "./session-utils-core.js";
@@ -164,7 +164,7 @@ export function createSessionRowProjectionFixture(params: {
   titleFieldsBySessionKey?: ReadonlyMap<string, SessionTitleFields>;
 }) {
   const { cfg, modelCatalog } = params;
-  const storePath = params.storePath ?? "";
+  const storePath = params.storePath ?? "/synthetic/session-row-projection.sqlite";
   const rowContext = params.rowContext ?? buildSessionListRowMetadataContext({ now: Date.now() });
   const rows = new Map<string, Row>();
   const childActivity = createSessionRowChildActivity((link) =>
@@ -293,6 +293,7 @@ export function createSessionRowProjectionFixture(params: {
   const projection: SessionRowProjection = {
     readRestoredCompletion: () => undefined,
     readChildVisibility: (...args) => childVisibility.read(...args),
+    readLinkedSubagentWork: childActivity.readLinkedSubagentWork,
     readChildActivity: (record, now, excluded, token) =>
       childActivity.read(record, rowContext, now, excluded, token),
     findUrlCandidates(selection, agentId) {
@@ -320,6 +321,10 @@ export function createSessionRowProjectionFixture(params: {
     async readLookup() {
       throw new Error("Indexed lookup requires a real session row projection");
     },
+    readLinkedWorkParents: (row) =>
+      Array.from(row.parents, (ref) => matching({ key: ref })[0]).filter(
+        (parent) => parent !== undefined,
+      ),
     onSelectionChange: revisions.onSelectionChange,
     onMembershipChange() {},
     onFactsChange: revisions.onFactsChange,
@@ -484,6 +489,15 @@ export function createSessionRowProjectionFixture(params: {
     },
     isCurrent: (row) => rows.get(id(row))?.generation === row.generation,
     selectEntries,
+    withExactEntrySelection(consume) {
+      const scope = projection.state.scope({});
+      return consume((key, agentQualified) => {
+        const matches = selectEntries({ key, sortBy: null });
+        return agentQualified && matches[0]?.selection.parsedKey === null
+          ? undefined
+          : selectUniqueSessionRow(cfg, scope, matches);
+      });
+    },
     async projectRecentCandidates(profileIds) {
       const selection = createSessionRowSelection(
         cfg,

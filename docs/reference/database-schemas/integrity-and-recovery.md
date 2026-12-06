@@ -32,6 +32,14 @@ process holding state. An "Internal state ownership error" instead means the
 current command lost its maintenance scope; retry the command and report the
 error if it persists.
 
+## Chat history projection recovery
+
+If a session fails with `Active transcript bounded message page is incomplete`,
+update OpenClaw and restart the Gateway. Startup maintenance detects missing
+leading projection rows and rebuilds them from the durable chat history.
+The rebuild preserves stored events and healthy sessions. Cold-archived sessions
+must be restored before this maintenance can rebuild their projection.
+
 ## Integrity checks
 
 Admission validates SQLite format, schema, required indexes, and required
@@ -70,6 +78,12 @@ opens record `deferred/pending`, log repaired index names, and leave full verifi
 owed without minting a verification timestamp or clean-close seal. Gateway startup
 can defer verification only for an exact read-ready schema with a live background
 verifier; pending schema/index repair retains foreground verification.
+
+Agent version-only upgrades check only the relations declared by the pending
+steps. They do not scan unchanged session tables for startup-additive repairs
+that the version phase does not run. Historical rebuilds and ordinary additive
+convergence retain their affected-table FULL checks. The Gateway startup owner
+still runs whole-file verification in a background worker after preparation.
 
 Full admission can also repair a missing or drifted canonical unique index that
 backs a foreign key. Physical integrity checks run first. If SQLite then reports
@@ -175,8 +189,14 @@ At startup, admission accepts the seal only when its JSON parses, its short
 checksum matches, and all of the following match the current database: device,
 inode, stable birthtime, byte size, nanosecond modification time, and schema
 identity. Metadata comes from the owner's retained file descriptor through
-`fstat`, not a database query. WAL and rollback-journal files must be absent or
-empty. The accepted verification must be no more than seven days old; clean
+`fstat`, not a database query. Before publishing or reusing a seal, the owner compares
+the catalog’s schema cookie with the checkpointed file header on that descriptor.
+A peer can create a first-use table after the catalog was captured. A mismatch leaves
+the next reader to admit the current catalog. SQLite can also create its own
+`sqlite_stat1` table during planner maintenance. Admission tracks `ANALYZE` and
+write-capable `PRAGMA optimize` calls so a clean close can seal that catalog.
+WAL and rollback-journal files must be absent or empty. The accepted verification
+must be no more than seven days old; clean
 close and seal reuse do not advance that timestamp. On Linux, where Node can
 substitute change time for unavailable birthtime, the existing physical-file
 identity policy uses a stable unknown birthtime value.
@@ -413,7 +433,7 @@ does not hold a large store offline for a whole-file scan; a quick result never
 publishes full-verification facts, so the next Gateway start runs the whole-database
 check in the background. Recorded corruption still requires full verification
 before its quarantine is cleared. See
-[migration integrity checks](/install/updating#migration-integrity-checks).
+[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
 
 Within the same exclusive Doctor maintenance operation, a recovery-free raw
 backup can supply the pre-mutation QUICK proof once: capture must compare the
@@ -549,8 +569,12 @@ revoked while its original physical database custody remains held. That cleanup
 authority does not admit new ordinary work or a replacement database.
 After shutdown grace, cached native handles also retire through their normal idle
 eviction path as soon as their final borrower releases them, unless dependent
-resources remain for that path. The orderly close owner drains those readers
-before closing the final writer, allowing its checkpoint and seal to complete.
+resources remain for that path. A final active worker borrower waits for its own
+native connection to close and its lease to be released. If a reader blocked
+that writer's checkpoint, shutdown can perform a separate writable checkpoint
+on the same physical database after its readers drain. The reader does not
+publish the seal. An incomplete checkpoint or failed close leaves the database
+unsealed for normal admission at next startup.
 Once restart marker persistence settles or times out, independent idle handles
 do not wait for unrelated service teardown or the ordinary 30-minute idle window.
 Accepted cleanup can reopen through normal admission, which invalidates the seal again.
@@ -1522,6 +1546,13 @@ data. Retain them until the updated Gateway is verified and any needed payload
 has been recovered. Do not overwrite newer runtime state with this original
 copy. This recovery does not establish which writer created the orphan rows.
 
+### Workboard orphaned card rows
+
+With the Gateway stopped and Workboard enabled, `openclaw doctor --fix` backs up
+the Workboard SQLite database (including committed WAL data), then removes only
+supported child rows whose card is missing. Doctor prints the private backup path
+and refuses repair if the database also has unrelated foreign-key violations.
+
 ### Why you cannot go back after updating to 2026.7.2
 
 Every release through `v2026.7.1` used agent schema 1 and state schema 1. The 2026.7.2 release train (starting with `v2026.7.2-beta.1`) migrates your databases forward on first start. That migration is one-way: the data is rewritten into the newer schema, and installing an older OpenClaw afterwards does not undo it. The older build refuses to start with a `newer schema version` error that names the build that owns the database.
@@ -1551,6 +1582,12 @@ this version refusal even when the older build cannot read the newer catalog.
 Install a compatible newer build, or restore the backup matching the older build;
 `doctor --fix` cannot repair a newer schema. These refusals leave the database and
 its SQLite sidecars unchanged, including during `update status --json`.
+
+On macOS, `openclaw doctor --fix` also checks the running Gateway LaunchAgent.
+If it uses the same profile, config file and state database, the refusal ends
+with the exact command for the Gateway's own CLI, for example
+`Run: /path/to/node /path/to/openclaw.mjs doctor --fix`. Doctor does not run
+that CLI. If any of these checks fails, the refusal is unchanged.
 
 Config reads also save health fingerprints to this database. If that write fails,
 `Config health-state write failed` reports the first failure for that database

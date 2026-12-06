@@ -94,9 +94,10 @@ const sharedWorkerHostBuildEntries = createRuntimeProcessBuildEntries([
   runtimeProcessEntrypoints.sessionTranscript,
 ]);
 
-// Both resources attach inside the broker isolate. One private graph keeps their
+// These resources attach inside the broker isolate. One private graph keeps their
 // module identities intact without loading shared Gateway chunks with the first claim.
 export const brokerNativeResourceBuildEntries = createRuntimeProcessBuildEntries([
+  runtimeProcessEntrypoints.containerEnvFileResource,
   runtimeProcessEntrypoints.pluginCaptureNativeResource,
   runtimeProcessEntrypoints.sqliteReadOnlyNativeResource,
 ]);
@@ -167,6 +168,10 @@ export function standaloneRuntimeProcessBuildGroups(entries: Record<string, stri
 export function shouldBundleRuntimeSqliteDependency(id: string): boolean {
   return id === "kysely" || id.startsWith("kysely/");
 }
+
+// Explicit ESM chunks avoid repeated package-format parsing in Node;
+// named entrypoints retain their public .js paths.
+export const sharedRuntimeChunkFileNames = "[name]-[hash].mjs";
 
 export function sharedRuntimeProcessBuildEntries(entries: Record<string, string>) {
   return Object.fromEntries(

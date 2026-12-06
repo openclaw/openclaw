@@ -717,6 +717,7 @@ type FallbackRunnerParams = {
   model: string;
   sessionId?: string;
   fallbacksOverride?: string[];
+  resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
   resolveAgentHarnessRuntimeOverride?: (provider: string, model: string) => string | undefined;
   run: (provider: string, model: string, options: ModelFallbackRunOptions) => Promise<unknown>;
   onFallbackStep?: (step: Record<string, unknown>) => void | Promise<void>;
@@ -1388,6 +1389,11 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       await runBasicAgentCommand();
 
       if (configured) {
+        const preflight = mockCallArg(state.runWithModelFallbackMock) as FallbackRunnerParams;
+        expect(preflight.resolveConfiguredAuthProfileId?.(provider, model)).toBe(
+          "anthropic:verified",
+        );
+        expect(preflight.resolveConfiguredAuthProfileId?.(provider, "sibling")).toBeUndefined();
         expectAttempt({
           providerOverride: provider,
           modelOverride: model,
@@ -2853,7 +2859,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       const controller = new AbortController();
       const direct = source === "active-run";
       if (direct) {
-        state.runWithModelFallbackMock.mockRejectedValueOnce(createAgentRunDirectAbortError());
+        state.runWithModelFallbackMock.mockRejectedValueOnce(createAgentRunDirectAbortError("rpc"));
       } else {
         state.runWithModelFallbackMock.mockImplementationOnce(async () => {
           controller.abort();

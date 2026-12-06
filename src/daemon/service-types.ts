@@ -87,6 +87,7 @@ export type GatewayServiceControlArgs = {
   env?: GatewayServiceEnv;
   /** Prepare service-targeted restart intent after foreground recovery has settled. */
   prepareRestart?: () => Promise<void>;
+  /** An explicit macOS stop persists operator intent; updater parking owns its own suppression. */
   disable?: boolean;
   preserveDefinition?: boolean;
   /** Start the captured manager without changing its separately restored enable policy. */
@@ -331,6 +332,12 @@ export type GatewayServiceCommandConfig = GatewayServiceCommandSnapshot & {
   managedDefinition?: GatewayServiceCommandSnapshot;
   managedOverrides?: GatewayServiceManagedOverrides;
   reloadPending?: true;
+  /**
+   * Observed `User=` of a system unit that runs as another non-root account than the
+   * inspecting caller. The unit stays visible, but its port, environment, and
+   * credentials belong to that account and must not become the caller's probe target.
+   */
+  foreignServiceAccount?: string;
 };
 
 export function resolveManagedGatewayServiceCommand(

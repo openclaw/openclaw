@@ -224,19 +224,18 @@ it("selects the saved theme and refreshes group boards when sidebar membership c
   expect(changes).toHaveBeenCalledOnce();
 });
 
-it("projects readable references without deleting selections the editor could not see", async () => {
+it("redacts unreadable references and removes only visible picks or confirmed deletions", async () => {
   const [visible, restricted, hidden] = [facts("visible"), facts("restricted"), facts("hidden")];
   const scope = {
     includeSessionKeys: [visible.key, restricted.key],
     hiddenSessionKeys: [hidden.key],
   };
   const board = await createFixture([visible, restricted, hidden], { spec: { scope } });
+  // The board rows stay cached while readability of its saved references changes.
+  board.selectOnce({ sessions: [visible] });
   expect((await board.read()).board.sessions.scope).toEqual(scope);
-
   board.state.sessions = [visible];
-  board.state.revision = "restricted";
-  const restrictedRead = await board.read();
-  expect(restrictedRead.board.sessions.scope).toEqual({ includeSessionKeys: [visible.key] });
+  expect((await board.read()).board.sessions.scope).toEqual({ includeSessionKeys: [visible.key] });
   const edited = await board.update({ scope: { group: "Mobile", includeSessionKeys: [] } });
   expect(edited.sessions.scope).toEqual({ group: "Mobile", includeSessionKeys: [] });
   expect((await board.stored()).sessions.scope).toEqual({
@@ -244,23 +243,14 @@ it("projects readable references without deleting selections the editor could no
     includeSessionKeys: [restricted.key],
     hiddenSessionKeys: [hidden.key],
   });
-});
 
-it("clears confirmed absent selections and exclusions without exposing their keys", async () => {
-  const selected = facts("deleted-selection").key;
-  const hidden = facts("deleted-exclusion").key;
-  const board = await createFixture([], {
-    spec: { scope: { includeSessionKeys: [selected], hiddenSessionKeys: [hidden] } },
-  });
-  expect((await board.read()).board.sessions.scope).toEqual({ includeSessionKeys: [] });
+  // A later reset can clear the last references once their deletion is confirmed.
   board.readFacts.mockResolvedValueOnce({
     sessions: [],
-    confirmedAbsentSessionKeys: [selected, hidden],
+    confirmedAbsentSessionKeys: [restricted.key, hidden.key],
   });
   await board.update({ scope: {} });
-  const stored = (await board.stored()).sessions.scope;
-  expect(stored).not.toHaveProperty("includeSessionKeys");
-  expect(stored).not.toHaveProperty("hiddenSessionKeys");
+  expect((await board.stored()).sessions.scope).toEqual({});
 });
 
 it("edits the picked list and clears a legacy exclusion the facts reader cannot route", async () => {
@@ -269,15 +259,6 @@ it("edits the picked list and clears a legacy exclusion the facts reader cannot 
   const legacy = `agent:main:${"x".repeat(600)}`;
   const board = await createFixture([kept, dropped], {
     spec: { scope: { includeSessionKeys: [kept.key, dropped.key], hiddenSessionKeys: [legacy] } },
-  });
-  board.readFacts.mockImplementation(async ({ sessionKeys, confirmAbsence }) => {
-    if (sessionKeys.some((key) => key.length > 512) && !confirmAbsence) {
-      throw new Error("Session facts require keys of at most 512 characters");
-    }
-    return {
-      sessions: board.state.sessions.filter(({ key }) => sessionKeys.includes(key)),
-      confirmedAbsentSessionKeys: sessionKeys.filter((key) => key === legacy),
-    };
   });
 
   await board.update({ scopeChanges: { includeSessionKeys: [kept.key] } });
@@ -288,24 +269,21 @@ it("edits the picked list and clears a legacy exclusion the facts reader cannot 
     hiddenSessionKeys: [legacy],
   });
 
+  board.readFacts.mockResolvedValueOnce({ sessions: [], confirmedAbsentSessionKeys: [legacy] });
   await board.update({ scope: { includeSessionKeys: [kept.key] } });
+  expect(board.readFacts).toHaveBeenCalledWith({ sessionKeys: [legacy], confirmAbsence: true });
   expect((await board.stored()).sessions.scope).toEqual({ includeSessionKeys: [kept.key] });
 });
 
-it("rejects a scope reset when the exact session read is unavailable", async () => {
-  const key = facts("unavailable").key;
+it("preserves references through a failed or inconclusive exact read", async () => {
+  const visible = facts("unavailable");
+  const key = visible.key;
   const scope = { includeSessionKeys: [key], hiddenSessionKeys: [key] };
-  const board = await createFixture([], { spec: { scope } });
+  const board = await createFixture([visible], { spec: { scope } });
   const before = await board.stored();
   board.readFacts.mockRejectedValueOnce(new Error("Session read unavailable"));
   await expect(board.update({ scope: {} })).rejects.toThrow(/refresh|retry/i);
   expect(await board.stored()).toEqual(before);
-});
-
-it("keeps existing references when the exact reader cannot classify them", async () => {
-  const existing = facts("existing");
-  const scope = { includeSessionKeys: [existing.key], hiddenSessionKeys: [existing.key] };
-  const board = await createFixture([existing], { spec: { scope } });
   board.readFacts.mockResolvedValueOnce({ sessions: [] });
   await board.update({ scope: { group: "Mobile" } });
   expect((await board.stored()).sessions.scope).toEqual({ ...scope, group: "Mobile" });

@@ -6,11 +6,10 @@ import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawPluginApi } from "../api.js";
 import plugin from "../index.js";
-import type { SessionReferenceGateway } from "./sessions-board-references.js";
 import { facts } from "./sessions-board.test-support.js";
 import { WorkboardStore } from "./store.js";
 import { toolsByName } from "./test/interaction-fixtures.js";
-import { startEmptySessionsBoardService } from "./test/sessions-board.js";
+import { referenceGateway, startEmptySessionsBoardService } from "./test/sessions-board.js";
 import {
   createWorkboardSqliteTestHarness,
   createWorkboardSqliteTestStore,
@@ -116,16 +115,7 @@ describe("workboard tools", () => {
     const mobile = facts("mobile");
     const hidden = facts("dashboard:long-running");
     let readable = [mobile, hidden];
-    const gateway: SessionReferenceGateway = {
-      withSessionFacts: async (selection, run) =>
-        run({
-          scope: "test",
-          revision: "test",
-          sessions: selection.activeMinutes
-            ? []
-            : readable.filter(({ key }) => selection.sessionKeys?.includes(key)),
-        }),
-    };
+    const gateway = referenceGateway(() => readable);
     const sessionsBoard = await startEmptySessionsBoardService(store, gateway);
     try {
       using openStore = vi.spyOn(WorkboardStore, "openSqlite");

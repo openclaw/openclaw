@@ -1,6 +1,7 @@
 import { request as httpRequest, type RequestOptions } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { resolveRequestClientIp } from "../plugin-sdk/webhook-ingress.js";
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
@@ -316,7 +317,8 @@ describe("managed Tailscale gateway ingress", () => {
       handleUpgrade: (req, socket) => {
         observedClient({
           remoteAddress: req.socket.remoteAddress,
-          clientIp: getPluginRuntimeGatewayRequestScope()?.client?.clientIp,
+          clientIp: resolveRequestClientIp(req, ["127.0.0.1"]),
+          runtimeClient: getPluginRuntimeGatewayRequestScope()?.client,
         });
         socket.end(
           "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
@@ -355,13 +357,11 @@ describe("managed Tailscale gateway ingress", () => {
         headers: proxyHeaders,
       }),
     ).resolves.toMatchObject({ status: 101 });
-    expect(observedClient).toHaveBeenCalledWith({
+    expect(observedClient).toHaveBeenCalledExactlyOnceWith({
       remoteAddress: "127.0.0.1",
       clientIp: "127.0.0.1",
+      runtimeClient: undefined,
     });
-    expect(observedClient).not.toHaveBeenCalledWith(
-      expect.objectContaining({ clientIp: "198.51.100.20" }),
-    );
 
     const rejectedGatewayUpgrade = await requestUpgrade({
       host: "127.0.0.1",

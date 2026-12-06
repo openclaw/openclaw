@@ -310,6 +310,27 @@ function stagePluginStateDeletions(db: EngineConnection, rows: readonly EntryKey
 
 export type PluginStateCommitReceipt = Receipt;
 
+/** Reuse a compound writer's already serialized inputs in its native receipt. */
+export function compactPluginStateCommitReceipt(
+  captured: PluginStateCommitReceipt,
+  submitted: ReadonlyMap<string, string> | undefined,
+) {
+  const facts = submitted
+    ? new Map<string, SqliteCommittedFact<PluginStateRow> | SubmittedFact>(
+        [...captured.facts].map(([key, fact]) => {
+          if (fact.kind === "postimage") {
+            const { value_json, ...value } = fact.value;
+            if (submitted.get(key) === value_json) {
+              return [key, { kind: "submitted", value }];
+            }
+          }
+          return [key, fact];
+        }),
+      )
+    : captured.facts;
+  return { ...captured, facts };
+}
+
 /** Lend exact staged facts to a compound owner's existing settlement receipt. */
 export function capturePluginStateReceipt<T>(db: EngineConnection, write: () => T) {
   return publication.capture(db, write);
@@ -325,20 +346,7 @@ export function withPluginStateWorkerReceipt<T>(
   const { result, receipt: captured } = capturePluginStateReceipt(db, write);
   // Empty receipts distinguish a confirmed no-op from missing commit evidence.
   const metadata = additionalFacts?.(result);
-  const facts = submitted
-    ? new Map<string, SqliteCommittedFact<PluginStateRow> | SubmittedFact>(
-        [...captured.facts].map(([key, fact]) => {
-          if (fact.kind === "postimage") {
-            const { value_json, ...value } = fact.value;
-            if (submitted.get(key) === value_json) {
-              return [key, { kind: "submitted", value }];
-            }
-          }
-          return [key, fact];
-        }),
-      )
-    : captured.facts;
-  const receipt = { ...metadata, ...captured, facts };
+  const receipt = { ...metadata, ...compactPluginStateCommitReceipt(captured, submitted) };
   // Publication cannot make a previously valid large clear/import fail to commit.
   // Unbounded retained namespaces may exceed the transport even with keys alone.
   deferSqliteWorkerCommitReceipt(
@@ -481,6 +489,7 @@ export function withPluginStatePublication(
   onCommitted?: (facts: unknown) => void,
   scope?: PluginStatePublicationScope,
   effect?: PluginStatePublicationEffect,
+  selectReceipt: (facts: unknown) => unknown = (facts) => facts,
 ): SqliteWorkerAdmissionFactory {
   let submitted = values;
   return (operation) => {
@@ -513,7 +522,7 @@ export function withPluginStatePublication(
       );
     });
     observeSqliteWorkerCommittedFacts(owner.admission, ({ facts }) => {
-      const resolved = resolveSubmittedReceipt(facts, submitted);
+      const resolved = resolveSubmittedReceipt(selectReceipt(facts), submitted);
       if (resolved === undefined) {
         pending.finish("unknown");
         return;

@@ -592,16 +592,19 @@ export function registerWorkboardGatewayMethods(params: {
       board: await sessionsBoard().update(boardId, input.patch, sessionsBoardCaller(request)),
     };
   });
-  register("workboard.sessionsBoard.move", WRITE_SCOPE, async (request) =>
-    sessionsBoardPage(
-      await sessionsBoard().move(
-        readStringParam(request.params, "boardId", { required: true }),
-        readStringParam(request.params, "sessionKey", { required: true }),
-        readStringParam(request.params, "columnId", { required: true }),
-        sessionsBoardCaller(request),
-      ),
-    ),
-  );
+  register("workboard.sessionsBoard.move", WRITE_SCOPE, async (request) => {
+    const boardId = readStringParam(request.params, "boardId", { required: true });
+    const sessionKey = readStringParam(request.params, "sessionKey", { required: true });
+    const columnId = readStringParam(request.params, "columnId", { required: true });
+    const { placement, ...result } = await sessionsBoard().move(
+      boardId,
+      sessionKey,
+      columnId,
+      sessionsBoardCaller(request),
+    );
+    const page = sessionsBoardPage(result);
+    return placement ? { ...page, placement } : page;
+  });
   register("workboard.boards.archive", WRITE_SCOPE, async ({ params: input }) => ({
     board: await presentWorkboardBoard(
       api.runtime.gateway,

@@ -235,6 +235,35 @@ describe("provider local service shutdown", () => {
     },
   );
 
+  it("protects only the child serving the outstanding request", async ({ signal }) => {
+    const port = await fixture.claimPort();
+    const target = serviceTarget(
+      port,
+      "local-process-leases",
+      `let status=200;require("node:http").createServer((req,res)=>{if(req.url==="/busy")status=503;res.writeHead(status);res.end(String(process.pid));}).listen(${port},"127.0.0.1");`,
+    );
+    const { healthUrl } = target.service;
+    const oldLease = await acquireService(target);
+    const oldPid = captureServicePid(healthUrl);
+    await killOwnedServices(new Set([oldPid]), signal);
+
+    const replacement = await acquireService(target);
+    const replacementPid = captureServicePid(healthUrl);
+    expect(replacementPid).not.toBe(oldPid);
+    expect((await fetch(new URL("/busy", healthUrl), { signal })).status).toBe(503);
+    const overlapping = await acquireService(target);
+    expect(captureServicePid(healthUrl)).toBe(replacementPid);
+    overlapping.release();
+    replacement.release();
+
+    // The unreleased request belonged to the dead child, not this idle replacement.
+    const recovered = await acquireService(target);
+    expect(captureServicePid(healthUrl)).not.toBe(replacementPid);
+    expect((await fetch(healthUrl, { signal })).status).toBe(200);
+    oldLease.release();
+    recovered.release();
+  });
+
   it("keeps a replacement service owned when a retired lease releases late", async () => {
     const port = await fixture.claimPort();
     const healthUrl = `http://127.0.0.1:${port}/v1/models`;

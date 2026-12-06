@@ -8,6 +8,7 @@ import { classifyAgentToolSource, getPluginToolMeta } from "../../../plugins/too
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
   isAgentToolRunPolicyDenied,
 } from "../../agent-tool-availability.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
@@ -17,6 +18,7 @@ import {
   logAgentRuntimeToolDiagnostics,
   normalizeAgentRuntimeTools,
 } from "../../runtime-plan/tools.js";
+import { restrictToolOperations } from "../../tool-operation-policy.js";
 import { createToolPolicyMatcher } from "../../tool-policy-match.js";
 import {
   createToolExecutionMatcher,
@@ -202,12 +204,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         ...(deferredDirectoryToolsCallable ? uncompactedEffectiveTools : effectiveTools),
       ].filter((tool) => {
         const meta = getPluginToolMeta(tool);
-        return !meta?.mcp && meta?.pluginId !== "bundle-mcp";
+        return isAgentToolExecutionAvailable(tool) && !meta?.mcp && meta?.pluginId !== "bundle-mcp";
       }),
     });
     for (const entry of preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current
       ?.entries ?? []) {
-      if (entry.source === "openclaw") {
+      if (entry.source === "openclaw" && isAgentToolExecutionAvailable(entry.tool)) {
         capabilityToolNames.add(normalizeToolPolicyName(entry.name));
       }
     }
@@ -439,8 +441,9 @@ function gateToolExecution(
 ): AnyAgentTool[] {
   const executionAllowed = createToolExecutionMatcher(allowNames);
   return tools.map((tool) =>
-    executionAllowed(tool.name) || TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name)
+    TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name)
       ? tool
-      : gateAgentToolExecution(tool, formatToolExecutionGatedMessage(tool.name, allowNames)),
+      : (restrictToolOperations(tool, executionAllowed) ??
+        gateAgentToolExecution(tool, formatToolExecutionGatedMessage(tool.name, allowNames))),
   );
 }

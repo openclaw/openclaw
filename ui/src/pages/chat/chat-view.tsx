@@ -6,7 +6,7 @@ import type { ApplicationContext } from "../../app/context-types.ts";
 import { createSkillFileHovercard } from "../../components/skill-file-hovercard.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
-import { composerInputFocusElement } from "../../lib/composer-input.ts";
+import { composerInputFocusElement, focusComposerInput } from "../../lib/composer-input.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
@@ -22,7 +22,7 @@ import { PluginSurface } from "../../plugins/control-ui-view.solid.tsx";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { hasTerminalRunStatus, isChatRunWorking } from "./chat-run-working.ts";
 import { forwardChatWheelToTranscript } from "./chat-scroll-input.ts";
-import { listSubagents, projectProgressCardRuntime } from "./chat-subagent-wait.ts";
+import { listSubagents } from "./chat-subagent-wait.ts";
 import { createChatViewFrame, type ChatProps } from "./chat-view-frame.ts";
 import {
   renderChatComposerNotices as ChatComposerNoticesView,
@@ -31,7 +31,7 @@ import {
 import { ChatTranscript, type ChatTranscriptInput } from "./chat-view-transcript.tsx";
 import type { ChatActivityPillsProps } from "./components/chat-activity-pills-types.ts";
 import { publicationOutsidePills } from "./components/chat-activity-pills-visibility.ts";
-import { ChatCommentController } from "./components/chat-comment-controller.ts";
+import { ChatCommentController } from "./components/chat-comment-controller.tsx";
 import { ChatComposerPluginContributions } from "./components/chat-composer-plugin-contributions.tsx";
 import {
   ComposerQuestionDock,
@@ -187,16 +187,8 @@ function ChatComposerView(input: ChatViewInput) {
         card && destinations?.onOpenProgress
           ? {
               card,
-              sessionStatus: input.props.selectedSession?.status,
-              startedAt: input.props.selectedSession?.startedAt,
-              endedAt: input.props.selectedSession?.endedAt,
+              pane: input.props,
               hasActiveRun: isChatRunWorking(input.props),
-              runtime: projectProgressCardRuntime(
-                input.props.selectedSession,
-                input.props,
-                card.updatedAt,
-                input.props.connected,
-              ),
               refresh: input.props.progressCardRefresh?.state,
               onOpen: destinations.onOpenProgress,
             }
@@ -231,7 +223,7 @@ function ChatComposerView(input: ChatViewInput) {
           activities={activities()}
         />
       }
-      pluginActionsPresented={input.presented}
+      composerPresented={input.presented}
       mobileActivityPills={activities()}
       mobileApprovalContent={
         <Show
@@ -356,6 +348,7 @@ function ChatSurface(input: {
 
 export function ChatView(input: {
   props: ChatProps;
+  sessionChat?: ChatProps;
   application?: ApplicationContext;
   questions: ComposerQuestions;
 }) {
@@ -363,18 +356,32 @@ export function ChatView(input: {
     <Show
       when={input.application}
       keyed
-      fallback={<ChatContent props={input.props} questions={input.questions} />}
+      fallback={
+        <ChatContent
+          props={input.props}
+          sessionChat={input.sessionChat}
+          questions={input.questions}
+        />
+      }
     >
       {(application) => (
         <ApplicationProvider value={application}>
-          <ChatContent props={input.props} questions={input.questions} />
+          <ChatContent
+            props={input.props}
+            sessionChat={input.sessionChat}
+            questions={input.questions}
+          />
         </ApplicationProvider>
       )}
     </Show>
   );
 }
 
-function ChatContent(input: { props: ChatProps; questions: ComposerQuestions }) {
+function ChatContent(input: {
+  props: ChatProps;
+  sessionChat?: ChatProps;
+  questions: ComposerQuestions;
+}) {
   // Composer sizing needs the viewport even before the virtualizer has rows.
   const { bind: bindTranscriptViewport, read: getTranscriptElement } =
     connectedElementRef<HTMLDivElement>();
@@ -409,7 +416,7 @@ function ChatContent(input: { props: ChatProps; questions: ComposerQuestions }) 
   const presented = () => presentation().read();
   const frame = createMemo(() => {
     return createChatViewFrame(
-      input.props,
+      input.sessionChat ?? input.props,
       (replacement) => {
         const replacementElement = replacement && replacementComposer.read();
         const footer = getComposerFooter();
@@ -424,6 +431,7 @@ function ChatContent(input: { props: ChatProps; questions: ComposerQuestions }) 
       },
       // This view mounts only while its pane's question source exists.
       input.questions.source()!.asyncQuestions,
+      () => input.props,
     );
   });
   const viewProps = () => ({
@@ -511,7 +519,17 @@ function ChatContent(input: { props: ChatProps; questions: ComposerQuestions }) 
         }
         if (matchesShortcutCombo(KEYBOARD_SHORTCUT_COMBOS.transcriptSearch, event)) {
           event.preventDefault();
-          toggleTranscriptSearch(input.props.paneId, event, frame().threadProps.onFocusComposer);
+          const origin = event.target;
+          const focusComposer = frame().threadProps.onFocusComposer;
+          toggleTranscriptSearch(input.props.paneId, () => {
+            if (!(origin instanceof HTMLElement) || !origin.isConnected) {
+              focusComposer?.();
+            } else if (origin instanceof HTMLTextAreaElement) {
+              focusComposerInput(origin, { preventScroll: true });
+            } else {
+              origin.focus({ preventScroll: true });
+            }
+          });
         }
       }}
     >

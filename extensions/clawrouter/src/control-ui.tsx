@@ -514,7 +514,7 @@ const mountPool: ControlUiView = (container, initialContext) => {
                 ) : null}
               </Errored>
             </Loading>
-            {view.busy ? (
+            {view.busy && !view.result ? (
               <p class="clawrouter-pool__hint" role="status">
                 {t("clawrouter.pool.loading")}
               </p>

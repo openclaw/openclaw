@@ -481,8 +481,9 @@ suite.define(() => {
             message: "Connect Twitch now?",
           }),
         );
-        const noButton = page.getByRole("button", { name: "No" });
-        const yesButton = page.getByRole("button", { name: "Yes" });
+        const confirmation = page.getByRole("region", { name: "Connect Twitch now?", exact: true });
+        const noButton = confirmation.getByRole("button", { name: "No", exact: true });
+        const yesButton = confirmation.getByRole("button", { name: "Yes", exact: true });
         await noButton.waitFor();
 
         await gateway.deferNext("openclaw.chat");

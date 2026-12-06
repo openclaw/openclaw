@@ -3,12 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 import { convertMessages } from "../../../packages/ai/src/openai-completions-messages.js";
 import { transformMessages } from "../../../packages/ai/src/transcript-transform.js";
 import { resolveOpenAICompletionsCompat } from "../../../packages/ai/src/transports/openai-completions-compat.js";
-import { suppressOpenAIResponsesCompaction } from "../../../packages/ai/src/transports/openai-responses-compaction-replay.js";
+import { recordOpenAIResponsesItemRecovery } from "../../../packages/ai/src/transports/openai-responses-item-recovery.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-marker.js";
 import { normalizeTranscriptJsonValue } from "../../config/sessions/transcript-json-normalize.js";
 import { createAssistantMessageEventStream } from "../../llm/utils/event-stream.js";
-import { OPENCLAW_TRANSCRIPT_ARTIFACT_API } from "../../shared/transcript-only-openclaw-assistant.js";
+import {
+  OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+  STOPPED_PARTIAL_MODEL_TAG,
+} from "../../shared/transcript-only-openclaw-assistant.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
@@ -152,7 +155,7 @@ describe("normalizeAssistantReplayContent", () => {
         content,
         stopReason: kind === "silent" ? "stop" : "error",
       });
-      suppressOpenAIResponsesCompaction(source, model, undefined, undefined, "repair-anchor");
+      recordOpenAIResponsesItemRecovery(source, model, undefined, "repair-anchor");
       const normalized = normalize([source]);
       expect(normalized).toHaveLength(1);
       expect(normalized[0]).toMatchObject({ content: [], providerReplay: source.providerReplay });
@@ -354,7 +357,6 @@ describe("normalizeAssistantReplayContent", () => {
             validateGeminiTurns: false,
             preserveSignatures: true,
             dropThinkingBlocks: false,
-            appendOnlyRuntimeContext: true,
           },
           api === "bedrock-converse-stream" ? "amazon-bedrock" : "anthropic",
         );
@@ -425,21 +427,20 @@ describe("normalizeAssistantReplayContent", () => {
   );
 
   it.each([
-    { type: "openai-responses-retained-compaction", stopReason: "stop", retained: true },
-    { type: "openai-responses-retained-compaction", stopReason: "error", retained: false },
-    { type: "openai-responses-compaction-suppression", stopReason: "stop", retained: false },
-    { type: "unrelated-provider-replay", stopReason: "stop", retained: false },
-  ] as const)("keeps only successful empty compaction carriers: $type/$stopReason", (testCase) => {
-    const message = assistant([], testCase.stopReason);
+    "openai-responses-retained-compaction",
+    "anthropic-compaction",
+    "openai-responses-compaction-suppression",
+  ])("drops an empty assistant that only carries %s replay state", (type) => {
+    const message = assistant([], "stop");
     message.providerReplay = {
-      type: testCase.type,
+      type,
       v: 1,
       data: "opaque-checkpoint",
       provider: message.provider,
       api: message.api,
       model: message.model,
     };
-    expect(normalize([message])).toEqual(testCase.retained ? [message] : []);
+    expect(normalize([message])).toEqual([]);
   });
 
   it.each(["billed", "normalized"])("drops %s reasoning-only length turns", (kind) => {
@@ -596,6 +597,24 @@ describe("normalizeAssistantReplayContent", () => {
       transcriptArtifact("gateway-injected"),
     ];
     expect(normalize(messages)).toMatchObject([{ role: "user" }, { provider: "amazon-bedrock" }]);
+  });
+
+  it("replays a stopped partial with streamed text; notices and textless partials stay out", () => {
+    const stoppedRow = (content: unknown[]) =>
+      ({
+        ...transcriptArtifact("gateway-injected"),
+        content,
+        openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+      }) as unknown as AgentMessage;
+    const stopped = stoppedRow([textBlock("partial answer"), textBlock(STOPPED_PARTIAL_MODEL_TAG)]);
+    // A media-only partial (tag only) or an older row with no model content must never reach a
+    // provider as `content: []`.
+    const tagOnly = stoppedRow([textBlock(STOPPED_PARTIAL_MODEL_TAG)]);
+    const legacyEmpty = stoppedRow([]);
+    const notice = transcriptArtifact("gateway-injected");
+    expect(
+      normalize([user("question"), stopped, user("continue"), notice, tagOnly, legacyEmpty]),
+    ).toEqual([user("question"), stopped, user("continue")]);
   });
 
   it.each([

@@ -15,7 +15,10 @@ import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.j
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import * as registryListing from "../state/openclaw-agent-db-registry-listing.js";
 import { invalidateRegisteredAgentDatabasesMemo } from "../state/openclaw-agent-db-registry-listing.js";
-import { unregisterOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
+import {
+  registerOpenClawAgentDatabase,
+  unregisterOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
@@ -143,8 +146,8 @@ function holdRegistryRead() {
       const prepared = prepare(...args);
       return {
         ...prepared,
-        async read(signal) {
-          const result = await prepared.read(signal);
+        async read(signal, unchangedBy) {
+          const result = await prepared.read(signal, unchangedBy);
           entered.resolve();
           await resume.promise;
           return result;
@@ -564,6 +567,50 @@ it.each(["inventory", "registry", "registered-extension", "validation"] as const
         gate.resume.resolve();
         registry.mockRestore();
         preparations.mockRestore();
+        await pending.catch(() => undefined);
+      }
+    });
+  },
+);
+
+// Windows cannot rename over a store that SQLite holds open.
+it.each(process.platform === "win32" ? ["renewed", "added"] : ["renewed", "added", "replaced"])(
+  "keeps discovery across registration renewals but refuses other registry changes (%s)",
+  async (change) => {
+    await withState(async () => {
+      const { main, params } = mainSources();
+      const { entered, resume, spy } = holdRegistryRead();
+      const pending = prepareSourcesAsync(params);
+      void pending.catch(() => undefined);
+      try {
+        await awaitGateBeforeSettlement(entered.promise, pending, "Registry read not reached");
+        if (change === "added") {
+          openOpenClawAgentDatabase({ agentId: "added", env: state.env });
+        } else {
+          if (change === "replaced") {
+            fs.copyFileSync(main.path, `${main.path}.replacement`);
+            fs.renameSync(`${main.path}.replacement`, main.path);
+          }
+          registerOpenClawAgentDatabase({
+            agentId: "main",
+            path: main.path,
+            env: state.env,
+            ...(change === "renewed" ? { admittedDb: main.db } : {}),
+          });
+        }
+        resume.resolve();
+        if (change === "renewed") {
+          expectRegistered(await pending, main);
+        } else if (change === "added") {
+          await expect(pending).rejects.toMatchObject({
+            name: "AgentDatabaseRegistryChangedError",
+          });
+        } else {
+          await expect(pending).rejects.toThrow();
+        }
+      } finally {
+        resume.resolve();
+        spy.mockRestore();
         await pending.catch(() => undefined);
       }
     });

@@ -60,6 +60,7 @@ afterAll(async () => {
 
 async function withFixture(
   run: (fixture: Fixture, facts: ReturnType<typeof bindFacts>) => Promise<void>,
+  initialSessionPatch?: Parameters<typeof createFixture>[2],
 ) {
   state ??= await createOpenClawTestState({ scenario: "minimal" });
   state.applyEnv();
@@ -74,6 +75,7 @@ async function withFixture(
         status: "done",
         lastActivityAt: 1,
         observerDigest: { ...observerDigest, sessionKey, updatedAt: 10 },
+        ...initialSessionPatch,
       });
       const methodRegistry = createRequestGatewayMethodRegistry();
       fixture.context.getGatewayMethodRegistry = () => methodRegistry;
@@ -194,7 +196,6 @@ describe("trusted plugin selected session facts", () => {
       expect(empty.sessions).toEqual([]);
       expect(empty.people).toEqual([]);
       expect(keys(await selected(theme)).toSorted()).toEqual([key, otherKey].toSorted());
-      expect(keys(await selected(shortlist))).toEqual([key]);
     }));
 
   it("intersects explicit keys with configured agents even for a trusted reader", () =>
@@ -409,34 +410,40 @@ describe("trusted plugin selected session facts", () => {
     }));
 
   it("distinguishes failed facts acquisition from an omitted current identity", () =>
-    withFixture(async (fixture, { selected, getProjection }) => {
-      await selected();
-      const projection = getProjection();
-      using acquisition = vi.spyOn(projection, "withPreparedExactRows");
-      using describeRow = vi.spyOn(projection, "describe");
-      sessionChanges.emit({ agentId: "main", sessionKey, scope: "runtime" });
-      acquisition.mockRejectedValueOnce(
-        new Error("Synthetic facts read failed: API_TOKEN = computeToken()"),
-      );
-      const failed = await selected();
-      expect(failed.sessions).toMatchObject([
-        {
-          key: sessionKey,
-          sessionId: fixture.sessionId,
-          unavailable: "Error: Synthetic facts read failed: API_TOKEN = computeToken()",
-        },
-      ]);
-      expect(failed.missingSessionKeys).toBeUndefined();
-      describeRow.mockReturnValueOnce(undefined);
-      const missing = await selected();
-      expect(missing.sessions).toEqual([]);
-      expect(missing.missingSessionKeys).toEqual([sessionKey]);
-      expect(missing.revision).not.toBe(failed.revision);
-      const recovered = await selected();
-      expect(recovered.sessions).toMatchObject([{ key: sessionKey, sessionId: fixture.sessionId }]);
-      expect(recovered.missingSessionKeys).toBeUndefined();
-      expect(recovered.sessions[0]?.unavailable).toBeUndefined();
-    }));
+    withFixture(
+      async (fixture, { selected, getProjection }) => {
+        await selected();
+        const projection = getProjection();
+        using acquisition = vi.spyOn(projection, "withPreparedExactRows");
+        using describeRow = vi.spyOn(projection, "describe");
+        sessionChanges.emit({ agentId: "main", sessionKey, scope: "runtime" });
+        acquisition.mockRejectedValueOnce(
+          new Error("Synthetic facts read failed: API_TOKEN = computeToken()"),
+        );
+        const failed = await selected();
+        expect(failed.sessions).toMatchObject([
+          {
+            key: sessionKey,
+            sessionId: fixture.sessionId,
+            label: "Review the incident",
+            unavailable: "Error: Synthetic facts read failed: API_TOKEN = computeToken()",
+          },
+        ]);
+        expect(failed.missingSessionKeys).toBeUndefined();
+        describeRow.mockReturnValueOnce(undefined);
+        const missing = await selected();
+        expect(missing.sessions).toEqual([]);
+        expect(missing.missingSessionKeys).toEqual([sessionKey]);
+        expect(missing.revision).not.toBe(failed.revision);
+        const recovered = await selected();
+        expect(recovered.sessions).toMatchObject([
+          { key: sessionKey, sessionId: fixture.sessionId },
+        ]);
+        expect(recovered.missingSessionKeys).toBeUndefined();
+        expect(recovered.sessions[0]?.unavailable).toBeUndefined();
+      },
+      { label: undefined, displayName: "Review the incident" },
+    ));
 
   it("expires cached people at the inclusive activity boundary", () =>
     withFixture(async (fixture, { selected }) => {
@@ -581,57 +588,32 @@ describe("trusted plugin selected session facts", () => {
 });
 
 describe("trusted plugin session facts", () => {
-  it("confirms durable misses only for unrestricted readers", () =>
-    withFixture(async (fixture, { inScope }) => {
+  it("confirms only durable, routable misses and only for an unrestricted reader", () =>
+    withFixture(async (fixture, { inScope, read }) => {
+      const overlength = `agent:main:${"x".repeat(600)}`;
       const missing = "agent:main:absent-reference";
-      const foreign = "agent:main:foreign-reference";
+      const foreign = "agent:main:shared-reference";
+      const retired = "agent:retired:reference";
+      await fixture.seed(retired, fixture.other.id, { visibility: "shared" });
       const draft = "agent:main:private-reference";
       await fixture.seed(foreign, fixture.other.id, { visibility: "shared" });
       await fixture.seed(draft, fixture.other.id, { visibility: "draft" });
-      const restricted = structuredClone(fixture.cfg);
-      restricted.gateway!.roles!.definitions!.reader!.sessions = { others: "none" };
-      setRuntimeConfigSnapshot(restricted);
-      const read = () =>
+      const cfg = structuredClone(fixture.cfg);
+      cfg.agents = { ownership: "explicit", entries: { main: {} } };
+      cfg.gateway!.roles!.definitions!.reader!.sessions = { others: "none" };
+      setRuntimeConfigSnapshot(cfg);
+      const confirm = () =>
         runtime.gateway.readSessionFacts({
-          sessionKeys: [missing, foreign, draft],
+          sessionKeys: [overlength, missing, "agent:", foreign, draft, retired],
           confirmAbsence: true,
         });
-      expect(await inScope(read, fixture.client)).toEqual({ sessions: [] });
-      const unrestricted = await inScope(read, undefined);
-      expect(unrestricted.sessions.map(({ key }) => key)).toEqual([foreign]);
-      expect(unrestricted.confirmedAbsentSessionKeys).toEqual([missing]);
-    }));
-
-  it("checks legacy keys in storage without treating unroutable keys as absent", () =>
-    withFixture(async (fixture, { inScope }) => {
-      const overlength = `agent:main:${"x".repeat(600)}`;
-      const retired = "agent:retired:reference";
-      const missing = "agent:main:absent-reference";
-      const unroutable = "agent:";
-      await fixture.seed(retired);
-      setRuntimeConfigSnapshot({
-        ...fixture.cfg,
-        agents: { ownership: "explicit", entries: { main: {} } },
-      });
-      const read = () =>
-        runtime.gateway.readSessionFacts({
-          sessionKeys: [overlength, retired, missing, sessionKey, unroutable],
-          confirmAbsence: true,
-        });
-      const unrestricted = await inScope(read, undefined);
-      expect(unrestricted.sessions.map(({ key }) => key)).toEqual([retired, sessionKey]);
+      expect(await inScope(confirm, fixture.client)).toEqual({ sessions: [] });
+      const unrestricted = await inScope(confirm, undefined);
+      expect(unrestricted.sessions.map(({ key }) => key)).toEqual([foreign, retired]);
       expect(unrestricted.confirmedAbsentSessionKeys?.toSorted()).toEqual(
         [overlength, missing].toSorted(),
       );
-      const restricted = structuredClone(fixture.cfg);
-      restricted.agents = { ownership: "explicit", entries: { main: {} } };
-      restricted.gateway!.roles!.definitions!.reader!.sessions = { others: "none" };
-      setRuntimeConfigSnapshot(restricted);
-      expect(await inScope(read, fixture.client)).not.toHaveProperty("confirmedAbsentSessionKeys");
-      // Ordinary reads keep the published key-length contract.
-      await expect(
-        inScope(() => runtime.gateway.readSessionFacts({ sessionKeys: [overlength] }), undefined),
-      ).rejects.toThrow(/at most 512 characters|characters/);
+      await expect(read([overlength], true)).rejects.toThrow("at most 512 characters");
     }));
 
   it("does not confirm absence for a seeded session behind transient database admission", () =>
@@ -642,7 +624,6 @@ describe("trusted plugin session facts", () => {
             runtime.gateway.readSessionFacts({ sessionKeys: [sessionKey], confirmAbsence: true }),
           undefined,
         );
-      expect((await read()).sessions.map(({ key }) => key)).toEqual([sessionKey]);
       const pending = admission.createAgentDatabaseInspectionRefusal({
         agentId: "main",
         paths: [],

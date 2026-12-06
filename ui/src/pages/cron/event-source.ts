@@ -70,10 +70,11 @@ export function createCronEventSource(notify: () => void) {
     state.statusError = null;
   }
   async function load(scope: Scope) {
-    reset();
-    const request = generation;
+    const request = ++generation;
     const current = () => generation === request && scope.isCurrent();
     state.loading = true;
+    state.error = null;
+    state.statusError = null;
     notify();
     const catalog = async () => {
       if (!scope.serverName) {
@@ -117,6 +118,7 @@ export function createCronEventSource(notify: () => void) {
         await catalog();
       } catch (error) {
         if (current()) {
+          state.events = [];
           const message = formatUiError(error);
           state.error =
             error instanceof GatewayProtocolRequestError && error.gatewayCode === "UNAVAILABLE"
@@ -144,6 +146,7 @@ export function createCronEventSource(notify: () => void) {
         }
       } catch (error) {
         if (current()) {
+          state.subscriptions = [];
           state.statusError = formatUiError(error);
         }
       }
@@ -183,13 +186,13 @@ export function validateCronEventSelection(
   if (!view.available) {
     return { eventName: "cron.events.unavailable" };
   }
-  if (view.loading) {
+  const definition = view.events.find((event) => event.name === form.eventName);
+  if (view.loading && !definition) {
     return { eventName: "cron.events.loading" };
   }
   if (view.error) {
     return { eventName: "cron.events.discoveryFailed" };
   }
-  const definition = view.events.find((event) => event.name === form.eventName);
   if (!definition) {
     return { eventName: "cron.events.eventNameRequired" };
   }

@@ -54,7 +54,7 @@ export async function prepareCronAutomationPrompt(
     > & { cronStorePath?: string; signal?: AbortSignal },
 ) {
   const message = await resolveCronAutomationMessage(params);
-  const prompt = await buildCronCommandBody({ ...params, message });
+  const prompt = buildCronCommandBody({ ...params, message });
   const scratchSnapshot = await readCronScratchSnapshot(
     params.cronStorePath ?? (await resolveCronJobsStorePathFromConfigAsync(params.cfg)),
     { kind: "job", jobId: params.job.id, createdAtMsFallback: params.job.createdAtMs },

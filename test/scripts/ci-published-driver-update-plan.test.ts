@@ -106,7 +106,7 @@ it.each<
   },
 );
 
-it("keeps candidate execution read-only and bound to this run", () => {
+it("keeps candidate execution read-only with permissions granted by its caller", () => {
   const checkout = actionStep("actions/checkout@");
   const revision = "a".repeat(40);
   expect(
@@ -116,12 +116,25 @@ it("keeps candidate execution read-only and bound to this run", () => {
       targetRef: "b".repeat(40),
     }),
   ).toBe(revision);
-  expect(updateWorkflow.permissions).toEqual({ contents: "read" });
+  expect(updateWorkflow.permissions).toEqual({ contents: "read", actions: "read" });
+  expect(
+    readWorkflow(".github/workflows/ci.yml").jobs["published-driver-update"].permissions,
+  ).toEqual(updateWorkflow.permissions);
   expect(checkout.with["persist-credentials"]).toBe(false);
   const download = actionStep("actions/download-artifact@");
   expect(download.with["artifact-ids"]).toBe("${{ inputs.candidate_artifact_id }}");
-  expect(download.with["run-id"]).toBeUndefined();
-  expect(download.with["github-token"]).toBeUndefined();
+  expect(download.with["github-token"]).toBe("${{ github.token }}");
+});
+
+it.each(["", "123456"])("downloads the selected candidate run %j", (candidateRunId) => {
+  const download = actionStep("actions/download-artifact@");
+  expect(
+    evaluateWorkflowExpression(download.with["run-id"], {
+      ...baseContext,
+      runId: 654321,
+      inputs: { candidate_run_id: candidateRunId },
+    }),
+  ).toBe(candidateRunId || 654321);
 });
 
 it.each<[number, number, boolean, boolean, boolean?]>([

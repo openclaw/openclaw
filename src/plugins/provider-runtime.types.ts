@@ -154,6 +154,8 @@ export type ProviderResolveUsageAuthContext = {
   provider: string;
   /** This plugin's CLI backend ids that config routes agent turns through. */
   configuredCliBackends?: readonly string[];
+  /** A session is requesting this saved account's quota, not provider-wide usage. */
+  requiredAuthProfileId?: string;
   /** @deprecated Await resolveApiKeyCandidatesFromConfigAndStore instead. Removal follows an announced ordinary stable release window. */
   resolveApiKeyFromConfigAndStore: (params?: {
     providerIds?: string[];
@@ -207,6 +209,8 @@ export type ProviderResolvedUsageAuth = ProviderUsageAuthToken | { handled: true
  * owns the provider-specific HTTP request + response normalization.
  */
 export type ProviderFetchUsageSnapshotContext = ProviderUsageAuthToken & {
+  /** Do not substitute an ambient credential when fetching this account's quota. */
+  requiredAuthProfileId?: string;
   /** Custom transports must preserve this signal; fetchFn already includes it. */
   signal?: AbortSignal;
   config: OpenClawConfig;

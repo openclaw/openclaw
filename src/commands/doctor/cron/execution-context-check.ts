@@ -20,7 +20,7 @@ import { tryResolveCronJobEffectiveAgentId } from "../../../cron/agent-id.js";
 import {
   assembleScheduledAdmissionFacts,
   parentRowFactsFromEntry,
-  scheduledParentKeyOf,
+  scheduledParentOf,
 } from "../../../cron/execution-context-admission.js";
 import {
   buildScheduledExecutionContext,
@@ -218,13 +218,13 @@ async function reviewJob(
   const actor = job.createdActor;
   const profile =
     actor?.type === "human" && actor.id ? await readCreatorProfile(env, actor.id) : undefined;
-  // Read the parent row and requester only for a job linked to an exact incarnation.
-  const parentKey = scheduledParentKeyOf(job);
+  // Read the parent row and requester for a job linked to its conversation, exactly or by key.
+  const parent = scheduledParentOf(job, agentId);
   let entry: SessionEntry | undefined;
   let parentRow;
   let owner: OwnerResult = { owner: undefined, check: "not-needed" };
-  if (parentKey) {
-    entry = await readParentEntry(cfg, agentId, parentKey);
+  if (parent) {
+    entry = await readParentEntry(cfg, parent.agentId, parent.sessionKey);
     const worktreePath = entry?.worktree ? entry.spawnedCwd : undefined;
     parentRow = parentRowFactsFromEntry(entry, worktreePath ? await exists(worktreePath) : false);
     const requester = resolveScheduledRequester(job);

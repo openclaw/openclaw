@@ -47,10 +47,8 @@ const toolSchemas = {
     icon: Type.Optional(Type.String({ description: "Short icon or label." })),
     color: Type.Optional(Type.String({ description: "Display color token." })),
     automationJobId: Type.Optional(
-      Type.String({
-        description: "Owning automation job id.",
-        minLength: 1,
-        maxLength: 128,
+      Type.Union([Type.String({ minLength: 1, maxLength: 128 }), Type.Null()], {
+        description: "Owning automation job id, or null to unlink the board.",
       }),
     ),
     defaultWorkspace: workspaceField(),
@@ -241,7 +239,7 @@ export function createWorkboardOrchestrationTools(params: {
     {
       name: "workboard_board_delete",
       label: "Workboard Board Delete",
-      description: "Delete an empty non-default Workboard board metadata record.",
+      description: "Delete a Workboard board that has no active or archived cards.",
       parameters: toolSchemas.board_delete,
       execute: async (_toolCallId, rawParams) =>
         jsonResult(await store.deleteBoard(asNonArrayRecord(rawParams).id)),

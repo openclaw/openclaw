@@ -516,9 +516,7 @@ export function mountComposerEditor(
     },
     sync,
     requestSync,
-    focus(focusOptions) {
-      view.contentDOM.focus(focusOptions);
-    },
+    focus: () => view.focus(),
     select,
     replace(text, from, to) {
       sync();

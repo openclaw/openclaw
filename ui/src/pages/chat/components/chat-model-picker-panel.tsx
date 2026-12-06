@@ -5,6 +5,8 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { registerModelProviderAuthEnglish } from "../../../i18n/locales/en-model-provider-auth.ts";
 import { i18nRevision, t } from "../../../lib/reactive/i18n.ts";
+import { ChatEffortPickerPanel } from "./chat-effort-picker-panel.tsx";
+import { createChatEffortPickerView } from "./chat-effort-picker.tsx";
 import {
   ChatModelAccountOptions,
   ChatModelAccountSectionView,
@@ -30,7 +32,7 @@ import {
   ChatModelPickerOption,
   ChatModelPickerTargets,
   ModelList,
-  modelOptionSearchRow,
+  modelOptionSearchRows,
 } from "./chat-model-picker-options.tsx";
 import {
   createChatModelSearchView,
@@ -148,6 +150,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       ] as const,
     { equals: (before, after) => before.every((value, index) => value === after[index]) },
   );
+  const filtering = createMemo(() => Boolean(search?.query().trim()));
   const catalog = createMemo<ChatModelSearchCatalog>(() => {
     const [defaultLabel] = searchCopy();
     const current = state();
@@ -156,6 +159,11 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
     const targetGroups = unlocked ? current.targetGroups : [];
     const account = accounts();
     const modelSearchProps = {
+      groups: providerGroups,
+      heading: rowHeading,
+      filtering: filtering(),
+      favoriteRefs: filtering() ? opening().keys : [],
+      modelOptions: filtering() ? runtimeModelOptions() : [],
       disabled: disabled(),
       selectedModelValue: selectedModelValue(),
       selectedAgentRuntime: selectedAgentRuntime(),
@@ -168,30 +176,14 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
         ...targetGroups.map((group) => `target:${group.id}`),
       ],
       lists: [
-        ...providerGroups.flatMap(([provider, group]) => [
-          provider,
-          ...(group.more.length ? [`${provider}:more`] : []),
-        ]),
+        ...providerGroups.flatMap(([provider, group]) =>
+          group.more.length ? [provider, `${provider}:more`] : [provider],
+        ),
         ...targetGroups.map((group) => `target:${group.id}`),
         ...(account ? ["accounts"] : []),
       ],
       rows: [
-        ...providerGroups
-          .filter(([provider]) => provider !== FAVORITES_GROUP || !search?.query().trim())
-          .flatMap(([provider, group]) => {
-            const row = (entry: ModelPickerOption, list: string) =>
-              Object.assign(
-                modelOptionSearchRow(
-                  { ...modelSearchProps, entry, groupLabel: rowHeading(provider) },
-                  defaultLabel,
-                ),
-                { key: modelRowKey(entry, provider), provider, list },
-              );
-            const more = group.more.map((entry) => row(entry, `${provider}:more`));
-            return group.lead
-              .map((entry) => row(entry, provider))
-              .concat(more.map((entry) => Object.assign(entry, { more: true })));
-          }),
+        ...modelOptionSearchRows(modelSearchProps, defaultLabel),
         ...targetGroups.flatMap((group) =>
           group.options.map((entry) => ({
             key: `target:${group.id}:${entry.value}`,
@@ -314,7 +306,9 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       entry.runtimeOverride ??
         (entry.isDefault || entry.agentRuntime !== undefined ? null : undefined),
     );
-    searchView?.closeAfterSelection(event);
+    if (!panel.params.preserveComposerFocus) {
+      searchView?.closeAfterSelection(event);
+    }
   };
   const selectTarget = (groupId: string, value: string, event: MouseEvent) => {
     event.stopPropagation();
@@ -701,6 +695,12 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
           ) : undefined}
         </>
       )}
+      <Show when={panel.params.sessionPreferences}>
+        {(preferences) => {
+          const view = createChatEffortPickerView(preferences);
+          return <ChatEffortPickerPanel {...preferences()} view={view()} embedded />;
+        }}
+      </Show>
       {modelSelectionLocked() && panel.params.accountSection ? (
         <div class="chat-controls__model-settings-block">
           <ChatModelAccountSectionView {...accounts()!} startIndex={0} />

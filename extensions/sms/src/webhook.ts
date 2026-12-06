@@ -285,7 +285,7 @@ export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
     }
     // Durable admission also reserves the monitor pump under this HTTP request's
     // detached work root, so the response can acknowledge immediately after commit.
-    // Duplicates map to the committed row, so replays still ack durable (#104407).
+    // Duplicates map to the committed row, so replays still ack durable.
     res.setHeader(SMS_WEBHOOK_ACCEPTED_HEADER, SMS_WEBHOOK_ACCEPTED_VALUE);
     respondTwiml(res, 200);
     return true;
