@@ -222,7 +222,7 @@ export function setExitWakeRecorder(recorder: ExitWakeRecorder | undefined) {
 }
 
 /** True while a restored durable or lost ordinary background exec still owes this chat a wake. */
-export function hasPendingExitWake(chat: { agentId: string; sessionKey: string }): boolean {
+function hasPendingExitWake(chat: { agentId: string; sessionKey: string }): boolean {
   return exitWakeRecorder?.hasPendingWake?.(chat) === true;
 }
 
