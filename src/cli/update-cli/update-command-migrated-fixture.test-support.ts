@@ -14,6 +14,7 @@ const input: {
   replay?: { path: string; refuseStep?: string };
   progressGate?: string;
   serviceAbsent?: true;
+  node?: { root: string; sourcePath: string; started: string };
 } = JSON.parse(runtimeEntry);
 const { readOnlyEntrypoint, replay, progressGate } = input;
 const source = (relative: string) =>
@@ -31,6 +32,26 @@ replace(
   `import {runtimeProcessEntrypoints as actual} from ${JSON.stringify(source("../../infra/runtime-process-entrypoints.ts") + "?fixture-original")};
      export const runtimeProcessEntrypoints = {...actual, sqliteReadOnly: ${JSON.stringify(readOnlyEntrypoint)}};`,
 );
+if (input.node) {
+  const { root, sourcePath, started } = input.node;
+  replace(
+    "../../daemon/node-service.ts",
+    `import { existsSync } from 'node:fs';
+     export const resolveNodeService = () => ({
+       readCommand: async () => ({ sourcePath: ${JSON.stringify(sourcePath)},
+         programArguments: [process.execPath, ${JSON.stringify(root + "/openclaw.mjs")}, 'node', 'run'],
+         environment: { OPENCLAW_SERVICE_KIND: 'node', OPENCLAW_STATE_DIR: ${JSON.stringify(scratch)} } }),
+       isEnabled: async () => true,
+       readRuntime: async () => ({status: existsSync(${JSON.stringify(started)}) ? 'running' : 'stopped'}),
+     });`,
+  );
+  replace(
+    "./update-command-convergence.ts",
+    `export async function convergeUpdatePlugins(p) {
+       p.assertCurrent(); return {resultWithPostUpdate:p.result, postUpdateConfigSnapshot:p.configSnapshot};
+     }`,
+  );
+}
 if (replay && process.argv[2] !== "--check") {
   // Observe real receipt settlement and refuse only the selected native commit.
   const control = `data:text/javascript,${encodeURIComponent(`
