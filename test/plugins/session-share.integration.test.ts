@@ -38,6 +38,7 @@ import * as stateReads from "../../src/state/openclaw-state-db-readonly.js";
 import { openOpenClawStateDatabase } from "../../src/state/openclaw-state-db.js";
 import { linkEmail, syncGitHubIdentity } from "../../src/state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../src/state/user-profiles.js";
+import { describeSqliteTestCloses } from "../sqlite-test-close-diagnostic.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -414,10 +415,23 @@ describe("session-share node commands", () => {
     });
   });
 
-  it.each(["list", "read"] as const)(
+  it.for(["list", "read"] as const)(
     "refuses a replaced physical source during %s identity preparation",
-    async (operation) => {
-      await withCommands(async (fixture) => {
+    { meta: { reportSqliteCloseWait: true } },
+    async (operation, { signal }) => {
+      let entered = "fixture-setup";
+      let completed = "none";
+      const next = (phase: string) => {
+        completed = entered;
+        entered = phase;
+      };
+      const report = () =>
+        console.warn(
+          `[session-share-stall] operation=${operation} entered=${entered} completed=${completed} ${describeSqliteTestCloses()}`,
+        );
+      signal.addEventListener("abort", report, { once: true });
+      const checkSource = async (fixture: ReturnType<typeof commandFixture>) => {
+        next("source-setup");
         const profile = ensureProfileForEmail("physical@example.test");
         const scope = await writeSession("physical", {
           label: "Shared",
@@ -432,25 +446,41 @@ describe("session-share node commands", () => {
           },
         });
         const pathname = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+        next("agent-database-close");
         await closeOpenClawAgentDatabaseByPathAsync(pathname);
+        next("prepare-replacement");
         const replacement = `${pathname}.replacement`;
         fs.copyFileSync(pathname, replacement);
         const execute = stateReads.executeExistingOpenClawStateRead;
         vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementation(
           async (...args) => {
+            const identityRead = args[1].type === "userProfiles.catalogIdentity";
+            if (identityRead) {
+              next("catalog-identity-read");
+            }
             const reply = await execute(...args);
-            if (args[1].type === "userProfiles.catalogIdentity") {
+            if (identityRead) {
+              next("source-replacement");
               fs.renameSync(replacement, pathname);
+              next("catalog-revalidation");
             }
             return reply;
           },
         );
+        next("catalog-dispatch");
         const pending = operation === "list" ? fixture.list() : fixture.read(scope.sessionKey);
         await expect(pending).rejects.toThrow(
           /file identity changed|Session reader validation is no longer current/u,
         );
         expect(fs.existsSync(replacement)).toBe(false);
-      });
+        completed = entered;
+      };
+      await withCommands((fixture) =>
+        checkSource(fixture).finally(() => {
+          // Cleanup also runs after a failed check. Don't mark that phase complete.
+          entered = "fixture-drain";
+        }),
+      ).finally(() => signal.removeEventListener("abort", report));
     },
   );
 
