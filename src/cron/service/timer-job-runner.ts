@@ -285,14 +285,14 @@ async function executeJobCoreWithTimeoutUnfinalized(
       return settled;
     }
     if (interruption !== "cancelled" && committedReminder) {
-      const deliveryError =
+      const reminderDeliveryError =
         "The reminder reply was saved, but delivery was not confirmed before timeout";
       return {
         ...committedReminder,
-        deliveryError,
+        deliveryError: reminderDeliveryError,
         deliveryState: {
           status: "unknown",
-          error: deliveryError,
+          error: reminderDeliveryError,
           failureNotification: { status: "not-requested" },
         },
       };
