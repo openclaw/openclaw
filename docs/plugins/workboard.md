@@ -422,7 +422,9 @@ or saved board metadata. Each board has a primary
 sidebar. The previously shipped `/workboard?board=<boardId>` form remains a
 compatibility alias and redirects to that page while preserving other query
 parameters. If a link points to an unavailable board, its address stays in place.
-Choose **View all boards** to open `/workboard`.
+Choose **View all boards** to open `/workboard`. Opening a card adds it to the
+page address, so reloading returns to its details if it is still visible.
+Closing the details removes the card from the address without clearing other filters.
 
 A board can store an `automationJobId` reference to the automation job that
 owns its AI-categorization prompt, model, schedule, and run history. The board

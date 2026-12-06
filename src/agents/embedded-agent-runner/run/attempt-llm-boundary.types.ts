@@ -15,6 +15,7 @@ export type CurrentUserTimestampMatch = {
 };
 
 export type LlmBoundaryOptions = {
+  supportsTurnInstructionReferences?: boolean;
   sessionVersion?: number;
   appendOnlyRuntimeContext?: boolean;
   inHistorySystemUpdates?: boolean;

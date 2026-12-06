@@ -20,7 +20,6 @@ package.json
 packages/acp-core/package.json
 packages/acp-core/src/structured-auth-redaction.ts
 packages/agent-core/package.json
-packages/agent-core/src/harness/compaction/conversation-serialization.ts
 packages/agent-core/src/harness/compaction/file-operations.ts
 packages/agent-core/src/harness/env/kill-tree.ts
 packages/agent-core/src/harness/messages.ts
@@ -385,6 +384,7 @@ src/agents/tool-catalog.ts
 src/agents/tool-description-presets.ts
 src/agents/tool-display-call.ts
 src/agents/tool-input-error.ts
+src/agents/tool-operation-identity.ts
 src/agents/tool-policy-match.ts
 src/agents/tool-policy-shared.ts
 src/agents/tool-policy.ts
@@ -2551,7 +2551,6 @@ scripts/github/dependency-manifests.mjs
 scripts/github/guard-review.mjs
 scripts/github/guard-shared.mjs
 scripts/github/security-review-policy.mjs
-scripts/github/security-review-rollout.mjs
 scripts/github/security-review.mjs
 scripts/github/security-sensitive-guard.mjs
 scripts/lib/bounded-response.mjs
@@ -2600,7 +2599,6 @@ src/config/sessions/session-participant-identity.ts
 src/config/sessions/session-participant-prepared-read.ts
 src/config/sessions/session-participation-source.ts
 packages/agent-core/src/harness/session/session.ts
-packages/ai/src/transports/provider-compaction-checkpoint.ts
 src/config/sessions/session-accessor.sqlite-delete-snapshot.ts
 src/config/sessions/session-accessor.sqlite-export-slices.ts
 src/config/sessions/session-accessor.sqlite-entry-cache-projection.ts

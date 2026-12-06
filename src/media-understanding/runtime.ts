@@ -121,10 +121,14 @@ export async function runMediaUnderstandingFile(
   return runFile(params, { prompt: params.prompt?.trim() || undefined }, execution);
 }
 
+type FileExecutionContext = MediaExecutionContext & {
+  providerRegistry?: ReturnType<typeof buildProviderRegistry>;
+};
+
 async function runFile(
   params: RunMediaUnderstandingFileParams,
   request: MediaRequestOverrides,
-  execution?: MediaExecutionContext,
+  execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   const run = () => runFileInScope(params, request, execution);
   return execution
@@ -138,7 +142,7 @@ async function runFile(
 async function runFileInScope(
   params: RunMediaUnderstandingFileParams,
   request: MediaRequestOverrides,
-  execution?: MediaExecutionContext,
+  execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   const { cfg } = params;
   const requestTimeoutSeconds =
@@ -191,7 +195,7 @@ async function runFileInScope(
       },
     };
   }
-  const providerRegistry = buildProviderRegistry(undefined, cfg);
+  const providerRegistry = execution?.providerRegistry ?? buildProviderRegistry(undefined, cfg);
   const agentDir =
     params.agentDir ?? (params.agentId ? resolveAgentDir(cfg, params.agentId) : undefined);
   const cache = createMediaAttachmentCache(attachments, {
@@ -447,7 +451,7 @@ function audioRequest(params: TranscribeAudioFileParams): MediaRequestOverrides 
 
 export async function transcribeAudioFile(
   params: TranscribeAudioFileParams,
-  execution?: MediaExecutionContext,
+  execution?: FileExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
   return await runFile({ ...params, capability: "audio" }, audioRequest(params), execution);
 }

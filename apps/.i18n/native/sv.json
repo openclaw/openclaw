@@ -4959,6 +4959,7 @@
     "native.apple.ccc00528d93d0664": "%@ av tokenantalet · okänd prissättning",
     "native.apple.cced3f1dba867c36": " (\\(command) pid \\(pid))",
     "native.apple.ccfa2446b23d96b2": "Röstfunktionen har ingen nätverksadress redo.",
+    "native.apple.ccffc84c12c641cc": "Den uppdaterade Gateway kunde inte starta, så OpenClaw återgick till den tidigare versionen. Avsluta och öppna OpenClaw igen för att försöka på nytt.",
     "native.apple.cd0a3051d699b98a": "Transkribering i realtid",
     "native.apple.cd0d41d2c20a48ff": "\\(self.fixture.responsePrefix) Jag kan hjälpa till med \\(subject), sammanfatta aktuell projektkontext, förbereda agentåtgärder och hålla det mobila arbetsflödet anslutet till gatewayen.",
     "native.apple.cd0f84f421fa43de": "Inloggningen slutfördes inte.",

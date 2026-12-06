@@ -637,8 +637,9 @@ omitting the field keeps that behavior unchanged, and callers with
 `projects.list` and can be opened with `sessions.create`, native background
 spawns, inherited child checkouts, and [conversation moves](/tools/session-project). When the grant is the only reason a
 caller can use a project, the Gateway always creates an isolated managed
-worktree, even if the request asks for the current checkout. Grants do not
-extend folder browsing, `cwd`, `projectGitUrl`, or `projects.searchRemote`.
+worktree, even if the request asks for the current checkout. A `projectGitUrl`
+that names a granted project opens it like its `projectId`. Grants do not extend
+folder browsing, `cwd`, cloning by URL, or `projects.searchRemote`.
 A grant admits local checkouts and projects whose origin is not on GitHub as
 before. For a private GitHub repository, the grant admits only people whose own
 GitHub account can read it: the person needs a verified GitHub account on their
@@ -1171,8 +1172,11 @@ dispatch so authorization failures have one standard structured response:
   `operator.admin`.
   For non-admin callers, the handler limits `cwd` to configured agent
   workspaces. `projectId` cannot be combined with `cwd` or `execNode`.
-  `projectGitUrl` (clone or reuse a repository by URL with the Gateway's GitHub
-  identity) requires `operator.write`.
+  Cloning or reusing a repository by `projectGitUrl` with the Gateway's GitHub
+  identity requires `operator.write`. Without it, a `projectGitUrl` that names a
+  registered project the caller can open continues as that `projectId`; any
+  other URL is refused with the same error, whether or not it is registered, and
+  nothing is cloned or fetched.
 - Callers without `operator.write` (for example the `guest` and `contributor`
   roles) only see and open agent-workspace projects, registry projects whose
   origin is a public GitHub repository on the configured host, and registry

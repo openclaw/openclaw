@@ -164,8 +164,32 @@ describe("wake (cron timer)", () => {
   );
 
   it.each([
+    [10, "other"],
+    [13, "restricted"],
+  ] as const)(
+    "compares runnable cron slots after consecutive skips (other due at %i:00)",
+    async (hour, expected) => {
+      const daily = (id: string, hours: string, nextHour: number) =>
+        receiverJob({
+          id,
+          schedule: { kind: "cron", expr: `0 ${hours} * * *`, tz: "UTC", staggerMs: 0 },
+          state: { nextRunAtMs: nextHour * 3_600_000 },
+        });
+      const restricted = daily("restricted", "8,9,12", 8);
+      restricted.activeHours = { start: "12:00", end: "13:00", timezone: "UTC" };
+      const { state, deferSessionEvent } = createState([
+        restricted,
+        daily("other", String(hour), hour),
+      ]);
+      await wake(state, { mode: "next-heartbeat", text: "Deploy finished" });
+      expect(deferSessionEvent.mock.calls.map(([, job]) => job.id)).toEqual([expected]);
+    },
+  );
+
+  it.each([
     ["00:03", undefined, "waiting"],
     ["00:08", undefined, "open"],
+    ["00:08", "at", "open"],
     ["00:08", "cron", "repeat"],
     ["00:04", "every", "waiting"],
   ] as const)(
@@ -183,7 +207,9 @@ describe("wake (cron timer)", () => {
         state: { nextRunAtMs: at },
       });
       const jobs = [waiting, open];
-      if (competing) {
+      if (competing === "at") {
+        open.activeHours = { ...restrictedHours, start: "00:06" };
+      } else if (competing) {
         jobs.push(
           receiverJob({
             id: "repeat",

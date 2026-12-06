@@ -463,6 +463,24 @@ export async function finishSessionsSendReply(params: {
       requesterTurnRunId: params.requesterTurnRunId,
     });
   }
+  if (result.missingScope) {
+    // The target accepted the message; only observing its run is out of this caller's reach.
+    return finishInline(
+      jsonResult({
+        runId,
+        status: "accepted",
+        sessionKey: replyContext.displayKey,
+        targetDisposition: start.targetDisposition,
+        delivery: { status: "skipped" },
+        replyWait: {
+          status: "unavailable",
+          reason:
+            "The message was delivered, but this session cannot wait for the target's reply. Do not send it again; read the reply later with sessions_history for this sessionKey.",
+        },
+        ...watchField,
+      }),
+    );
+  }
   if (result.status === "timeout" || result.status === "error") {
     return finishInline(
       jsonResult({
