@@ -95,7 +95,8 @@ it.each([
   "refused",
   "no-inventory",
   "published-before-error",
-  "selected-package",
+  "committed-package",
+  "restored-package",
 ] as const)(
   "retains only an admitted first dev worktree under the original run (%s)",
   async (publication) => {
@@ -114,10 +115,11 @@ it.each([
     vi.spyOn(nodeService, "resolveNodeService").mockReturnValue(uninstalled);
     const { checkout, sha } = await repository(false, ">=1", { ok: admit, surfaces: [] });
     const prefix = resolvePrefix();
-    const serving =
-      publication === "selected-package"
-        ? path.join(prefix, "releases", "package", "openclaw")
-        : path.join(root, "npm-package");
+    const selectedPackage =
+      publication === "committed-package" || publication === "restored-package";
+    const serving = selectedPackage
+      ? path.join(prefix, "releases", "package", "openclaw")
+      : path.join(root, "npm-package");
     await fs.mkdir(serving, { recursive: true });
     await fs.writeFile(
       path.join(serving, "package.json"),
@@ -139,15 +141,21 @@ it.each([
     const releaseRoot = path.join(prefix, "releases", "walker-winner", "openclaw");
     const git = (...args: string[]) => exec("git", ["-C", checkout, ...args]);
     openOpenClawStateDatabase({ env: process.env });
-    if (publication === "selected-package") {
+    if (selectedPackage) {
       const { runId } = await createUpdateRunAsync({ trigger: "cli", target: { kind: "package" } });
       await switchLink(serving);
       await writeTrial({
         v: 2,
         runId,
-        phase: "committed",
-        target: path.relative(prefix, serving),
-        previous: path.join(root, "npm-package"),
+        phase: publication === "restored-package" ? "rolled-back" : "committed",
+        target:
+          publication === "restored-package"
+            ? "releases/failed/openclaw"
+            : path.relative(prefix, serving),
+        previous:
+          publication === "restored-package"
+            ? path.relative(prefix, serving)
+            : path.join(root, "npm-package"),
         version: servingVersion,
         createdAt: 0,
         attempts: 1,

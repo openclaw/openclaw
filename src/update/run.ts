@@ -17,6 +17,7 @@ import { gitCommandArgv } from "../infra/git-exec.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
+import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import type { DevUpdateTarget, HistoricalDevTarget } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
@@ -24,7 +25,7 @@ import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js"
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import type { UpdateRunPhasePatch } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
-import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
+import { listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import type {
   FinishUpdateRunInput,
   UpdateRunPhase,
@@ -283,13 +284,13 @@ export async function prepareUpdate(params: {
         install.kind === "package" && !runningRoot.startsWith(releases + path.sep);
       const firstSwitch = params.firstDevSwitch;
       if (firstSwitch) {
-        // A committed package or a failed Git switch can leave a package serving the slot.
+        // After rollback the failed target is not the installation serving the slot.
         const servingPackage = residentPackage
           ? trial &&
             serving.selection &&
             runningRoot === (await fs.realpath(params.runningRoot)) &&
-            (await getUpdateRunAsync(trial.runId, { env }))?.target.kind ===
-              (trial.phase === "committed" ? "package" : "git")
+            (await resolveUpdateInstallKind(runningRoot, { timeoutMs: remainingMs() })) ===
+              "package"
           : globalPackage;
         if (
           !servingPackage ||
