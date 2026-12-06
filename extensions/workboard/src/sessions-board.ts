@@ -60,7 +60,10 @@ type SessionsBoardServiceParams = {
   store: WorkboardBoardStore;
   gateway: Gateway;
 };
-type CallerAuthority = { assertCurrent: () => void };
+type CallerAuthority = {
+  assertCurrent: () => void;
+  canRead?: (row: WorkboardSessionFacts) => boolean;
+};
 type Operations = {
   read: (
     boardId: string,
@@ -393,12 +396,16 @@ function createOwner(
     }
     const board = await boardRead;
     assertReadCurrent();
-    return params.gateway.withSessionFacts(sessionSelection(board, view), async (source) => {
+    return params.gateway.withSessionFacts(sessionSelection(board, view), async (selected) => {
       assertReadCurrent();
+      const source = caller?.canRead
+        ? { ...selected, sessions: selected.sessions.filter(caller.canRead) }
+        : selected;
       scheduleRetryWake(source.retryAt);
       const key = JSON.stringify([id, view, source.scope ?? source.revision]);
       const admittedAt = Date.now();
-      const previous = projections.get(key);
+      // Tool callers have an additional session policy. Their projections are private.
+      const previous = caller?.canRead ? undefined : projections.get(key);
       let projection = previous;
       if (
         projection &&
@@ -447,21 +454,25 @@ function createOwner(
             return { snapshot, complete };
           }),
         };
-        if (projections.size >= 64) {
-          projections.delete(projections.keys().next().value!);
+        if (!caller?.canRead) {
+          if (projections.size >= 64) {
+            projections.delete(projections.keys().next().value!);
+          }
+          projections.set(key, prepared);
         }
-        projections.set(key, prepared);
         projection = prepared;
       }
       try {
         const { snapshot, complete } = await projection.read;
         assertReadCurrent();
-        if (!complete || params.store.sessionsRevision !== admittedRevision) {
+        if (!caller?.canRead && (!complete || params.store.sessionsRevision !== admittedRevision)) {
           projections.delete(key);
         }
         return snapshot;
       } catch (error) {
-        projections.delete(key);
+        if (!caller?.canRead) {
+          projections.delete(key);
+        }
         assertReadCurrent();
         throw error;
       }

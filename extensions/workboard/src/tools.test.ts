@@ -234,6 +234,81 @@ describe("workboard tools", () => {
   });
 
   it.each([
+    ["self", { sessions: { visibility: "self" } }, "work", false, ["work"]],
+    ["agent", { sessions: { visibility: "agent" } }, "work", false, ["work", "other"]],
+    ["tree main", { sessions: { visibility: "tree" } }, "main", false, ["work", "other"]],
+    ["sandbox tree", {}, "work", true, ["work"]],
+    [
+      "agent-to-agent disabled",
+      { agentToAgent: { enabled: false } },
+      "work",
+      false,
+      ["work", "other"],
+    ],
+    ["all", {}, "work", false, ["work", "other", "payroll"]],
+    ["missing requester", {}, undefined, false, []],
+  ] as const)(
+    "applies session policy to registered board reads and moves (%s)",
+    async (_name, policy, requester, sandboxed, visible) => {
+      const store = createWorkboardSqliteTestStore();
+      const rows = [
+        facts("work", { key: "agent:helper:work", agentId: "helper", lastActivityAt: Date.now() }),
+        facts("other", {
+          key: "agent:helper:other",
+          agentId: "helper",
+          lastActivityAt: Date.now(),
+        }),
+        facts("payroll", { lastMessagePreview: "private fixture", lastActivityAt: Date.now() }),
+      ];
+      await startEmptySessionsBoardService(store, {
+        withSessionFacts: async (_selection, run) =>
+          run({ scope: "fixed", revision: "fixed", sessions: rows }),
+        readSessionFacts: async ({ sessionKeys }) => ({
+          sessions: rows.filter(({ key }) => sessionKeys.includes(key)),
+        }),
+      });
+      await store.upsertBoard({ id: "sessions", kind: "sessions" });
+      using openStore = vi.spyOn(WorkboardStore, "openSqlite");
+      openStore.mockReturnValue(store);
+      const [factory] = registeredSessionsFactory("workboard_sessions_board_read");
+      if (typeof factory === "function" || !("create" in factory)) {
+        throw new Error("Expected the registered version-2 Sessions board factory.");
+      }
+      const created = factory.create({
+        assertInvocationCurrent() {},
+        config: { tools: policy },
+        agentId: "helper",
+        sessionKey: requester ? `agent:helper:${requester}` : undefined,
+        sandboxed,
+      });
+      if (!Array.isArray(created)) {
+        throw new Error("Expected Sessions board tools.");
+      }
+      const tools = toolsByName(created);
+      const expected = rows
+        .filter(({ label }) => visible.some((id) => id === label))
+        .map(({ key }) => key);
+      const read = await runTool(tools, "sessions_board_read", {});
+      expect((read.sessions as Array<{ key: string }>).map(({ key }) => key)).toEqual(expected);
+      const move = { sessionKey: "agent:main:payroll", columnId: "working" };
+      if (expected.includes(move.sessionKey)) {
+        expect((await runTool(tools, "sessions_board_move", move)).sessions).toMatchObject([
+          { key: "agent:helper:work" },
+          { key: "agent:helper:other" },
+          { key: move.sessionKey, source: "operator" },
+        ]);
+      } else {
+        await expect(executeTool(tools, "sessions_board_move", move)).rejects.toThrow(
+          "Session is not available in this board's scope.",
+        );
+      }
+      expect((await store.listSessionPlacements("sessions")).map((pin) => pin.sessionKey)).toEqual(
+        expected.includes(move.sessionKey) ? [move.sessionKey] : [],
+      );
+    },
+  );
+
+  it.each([
     ["workspace-only", true, false],
     ["unrestricted", false, false],
     ["sandboxed", false, true],

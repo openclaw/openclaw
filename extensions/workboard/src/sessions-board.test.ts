@@ -154,6 +154,31 @@ function authority(isActive: () => boolean) {
     },
   };
 }
+
+it("keeps a caller-filtered roster out of the shared projection", async () => {
+  const own = facts("own", { key: "agent:helper:own", agentId: "helper" });
+  const hidden = facts("payroll", {
+    lastMessagePreview: "private fixture",
+    pullRequestsRateLimited: true,
+  });
+  const board = await createFixture([own, hidden]);
+  const caller = {
+    ...authority(() => true),
+    canRead: (row: WorkboardSessionFacts) => row.key === own.key,
+  };
+  expect((await board.read()).sessions.map(({ key }) => key)).toEqual([own.key, hidden.key]);
+  const narrowed = await board.read(undefined, caller);
+  expect(narrowed.sessions.map(({ key }) => key)).toEqual([own.key]);
+  expect(narrowed.warning).toBeUndefined();
+  expect((await board.read()).sessions.map(({ key }) => key)).toEqual([own.key, hidden.key]);
+  await expect(board.move(hidden.key, "focus", caller)).rejects.toThrow(
+    "not available in this board's scope",
+  );
+  expect(await board.pins()).toEqual([]);
+  expect((await board.move(own.key, "focus", caller)).sessions).toMatchObject([
+    { key: own.key, source: "operator" },
+  ]);
+});
 async function expectClassification(
   spec: Partial<WorkboardSessionsBoardSpec>,
   rows: [string, Partial<WorkboardSessionFacts>, string][],
