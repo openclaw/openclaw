@@ -10,10 +10,12 @@ import { resolveUpdateSqlitePath } from "./update-database-path.js";
 // owner registers its migration attribution when it starts, so workers that open databases
 // never load update inspection code.
 export type UpdateDoctorMigrationCapture = {
+  /** Only paired worker observations within this Doctor capture exchange verified file digests. */
+  verifiedDatabases?: Map<string, string>;
+  /** Physical-fingerprint updaters can keep their shared ledger open while waiting for Doctor. */
+  legacyLedger?: { path: string; readerPinned: boolean };
   /** Captured SQLite sources admitted by this Doctor session. */
   openedSqlitePaths?: Set<string>;
-  /** Digests this Doctor run's generation reads verified; never outlives the capture. */
-  digests?: import("./sqlite-file-generation.js").SqliteFileDigests;
   expected(pathname: string): string | null | undefined;
   /** The generation an index rebuilt over the expected WAL frames binds without a commit. */
   rebuiltIndex(pathname: string): string | undefined;

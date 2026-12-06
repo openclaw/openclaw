@@ -1,6 +1,6 @@
 import { setInternalBeforeRequest } from "../../../packages/agent-core/src/internal-hooks.js";
 import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
-import type { AssistantMessage, Model, ModelRequestHeaders } from "../../llm/types.js";
+import type { AssistantHistoryMessage, Model, ModelRequestHeaders } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { notifyListeners } from "../../shared/listeners.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
@@ -290,7 +290,7 @@ export abstract class AgentSessionBase {
   }
 
   // Track last assistant message for auto-compaction check
-  protected lastAssistantMessage: AssistantMessage | undefined = undefined;
+  protected lastAssistantMessage: AssistantHistoryMessage | undefined = undefined;
   private lastAssistantEntryId: string | undefined;
   protected lastRunEndedForTurnHandoff = false;
 
@@ -308,9 +308,9 @@ export abstract class AgentSessionBase {
     if (event.type === "message_end" || this.currentExtensionRunner.hasHandlers(event.type)) {
       return this.runWithSessionWriteSettlement(() =>
         this.handleAgentEventUnlocked(event, prepareToolResult),
-      ).then(() => {
+      ).then(async () => {
         // Supported callbacks can replace the current result.
-        prepareToolResult();
+        await prepareToolResult?.();
       });
     }
     return this.handleAgentEventUnlocked(
@@ -322,7 +322,7 @@ export abstract class AgentSessionBase {
 
   private async handleAgentEventUnlocked(
     event: AgentEvent,
-    prepareToolResult: () => boolean,
+    prepareToolResult: (() => Promise<boolean>) | undefined,
     hasExtensionHandlers?: boolean,
   ): Promise<void> {
     if (event.type === "agent_start") {
@@ -345,8 +345,10 @@ export abstract class AgentSessionBase {
     if (event.type === "turn_end") {
       this.turnIndex++;
     }
-    // Extensions can replace the final result. Apply the size cap before publishing it.
-    messageChanged = prepareToolResult() || messageChanged;
+    // Extensions can replace the final result. Bound it before publishing it.
+    if (prepareToolResult) {
+      messageChanged = (await prepareToolResult()) || messageChanged;
+    }
     const publishAfterPersistence = event.type === "message_end" && event.message.role === "user";
 
     if (event.type === "agent_end") {
@@ -358,8 +360,10 @@ export abstract class AgentSessionBase {
     } else if (!publishAfterPersistence) {
       this.emit(event);
     }
-    // Persist the same prepared bytes after synchronous listener changes.
-    messageChanged = prepareToolResult() || messageChanged;
+    // Persist the same bounded bytes after synchronous listener changes.
+    if (prepareToolResult) {
+      messageChanged = (await prepareToolResult()) || messageChanged;
+    }
 
     if (event.type === "message_end") {
       if (event.message.role === "custom") {
@@ -448,7 +452,7 @@ export abstract class AgentSessionBase {
   }
 
   /** Find the last assistant message in agent state (including aborted ones) */
-  protected findLastAssistantMessage(): AssistantMessage | undefined {
+  protected findLastAssistantMessage(): AssistantHistoryMessage | undefined {
     return this.agent.state.messages.findLast((message) => message.role === "assistant");
   }
 
@@ -712,10 +716,10 @@ export abstract class AgentSessionBase {
     };
   }
 
-  protected abstract isRetryableError(message: AssistantMessage): boolean;
-  protected abstract prepareRetry(message: AssistantMessage): Promise<boolean>;
+  protected abstract isRetryableError(message: AssistantHistoryMessage): boolean;
+  protected abstract prepareRetry(message: AssistantHistoryMessage): Promise<boolean>;
   protected abstract checkCompaction(
-    assistantMessage: AssistantMessage,
+    assistantMessage: AssistantHistoryMessage,
     skipAbortedCheck?: boolean,
     requestBudget?: CompactionRequestBudget,
   ): Promise<boolean>;

@@ -312,7 +312,6 @@ export function createImageTool(options?: {
           : suppliedSignal;
         const assertCurrent = () => {
           capturedOperator.assertInvocationCurrent?.();
-          operatorAuthority?.assertCurrent();
           signal?.throwIfAborted();
         };
         assertCurrent();
@@ -536,7 +535,15 @@ export function createImageTool(options?: {
           preparedModelRuntime: options?.preparedModelRuntime,
         });
 
-        return buildTextToolResult(result, buildMediaReferenceDetails(loadedImages, "image"));
+        const output = buildTextToolResult(
+          result,
+          buildMediaReferenceDetails(loadedImages, "image"),
+        );
+        output.content.push({
+          type: "text",
+          text: `Image model: ${result.provider}/${result.model}`,
+        });
+        return output;
       }),
   };
 }

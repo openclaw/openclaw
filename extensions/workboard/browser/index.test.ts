@@ -169,13 +169,18 @@ it("keeps catalog navigation ordered and disambiguates names only while boards s
   connection.canWrite = false;
   expect(operationsNavigation.actions?.map(({ id }) => id)).toEqual(["pin"]);
   connection.canWrite = true;
+  boards = [{ ...operations, total: 1, active: 0, archived: 1 }, sessions];
+  await change();
+  expect(operationsNavigation.actions?.map(({ id }) => id)).toEqual(["pin"]);
+  boards = [operations, sessions];
   register.mockClear();
   await change();
   expect(register).not.toHaveBeenCalled();
+  expect(operationsNavigation.actions?.map(({ id }) => id)).toEqual(["pin", "delete"]);
 
   await showBoards(
     [sessions, { ...operations, name: "Alpha", icon: "kanban", color: "green" }],
-    ["Alpha (sessions)", "Alpha (cards)"],
+    ["Alpha (Sessions)", "Alpha (Cards)"],
   );
   expect(boardNavigation().map(({ id }) => id)).toEqual(["board-sessions", "board-ops"]);
   expect(navigation("ops").icon).toBe("kanban");
@@ -237,7 +242,7 @@ it.each(["open", "another board", "hidden"] as const)(
     expect(document.querySelector("[data-test-dialog]")).toBeNull();
     if (presentation === "open") {
       expect(host.navigation.openPage).toHaveBeenCalledExactlyOnceWith(
-        { id: "workboard", path: [] },
+        { id: "workboard", path: ["other"] },
         { replace: true, preserveSearch: true },
       );
     } else {
@@ -344,8 +349,8 @@ it("disambiguates a created board and its sibling before pinning through a stale
   form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await vi.advanceTimersByTimeAsync(0);
   expect(host.ui.pinNavigation).toHaveBeenCalledExactlyOnceWith("board-created");
-  expect(pinnedNavigation).toMatchObject(navigationItem("created", "Created (cards)", "rocket"));
-  expect(siblingAtPin).toMatchObject({ label: "Created (sessions)" });
+  expect(pinnedNavigation).toMatchObject(navigationItem("created", "Created (Cards)", "rocket"));
+  expect(siblingAtPin).toMatchObject({ label: "Created (Sessions)" });
 
   stale.resolve({ cards: [], boards: [existing] });
   await vi.advanceTimersByTimeAsync(0);

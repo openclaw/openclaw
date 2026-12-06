@@ -3,9 +3,10 @@ import {
   isRuntimeContextMessage,
   runtimeContextContentToText,
   type Api,
-  type AssistantMessage,
+  type AssistantHistoryMessage,
   type Context,
   type Model,
+  type PreparedSystemPrompt,
 } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
@@ -14,7 +15,7 @@ import type {
   ResponseInputItem,
   ResponseInputMessageContentList,
 } from "openai/resources/responses/responses.js";
-import { getAiTransportHost } from "../host.js";
+import { getAiTransportHost, type AiTransportHost } from "../host.js";
 import { isImageWithMediaPayload } from "../media-payload.js";
 import { preparedRequestSuffix } from "../provider-options.js";
 import { transformProviderMessages } from "../provider-transcript-transform.js";
@@ -145,7 +146,7 @@ function prepareOpenAIResponsesReasoningItemForReplay(
 
 export { encodeTextSignatureV1 } from "../utils/text-signature.js";
 
-function responsesAssistantTurnKey(message: AssistantMessage) {
+function responsesAssistantTurnKey(message: AssistantHistoryMessage) {
   // Early fragments keep this identity when the provider ID arrives at completion.
   const id = message.turnId || message.responseId;
   return id ? `${message.provider}:${message.api}:${message.model}:${id}` : undefined;
@@ -235,10 +236,23 @@ export type ConvertResponsesMessagesOptions = {
 
 // Weak source keys release projections with history. Keep a bounded set of route/position
 // variants so interleaved requests reuse their own result without retaining every route.
-const responsesMessageProjections = new WeakMap<
-  Context["messages"][number],
-  Map<string, ResponseInput>
->();
+type ResponsesMessageSource = Context["messages"][number] | PreparedSystemPrompt;
+const messageProjections = new WeakMap<ResponsesMessageSource, Map<string, ResponseInput>>();
+
+function publishResponsesProjection(
+  source: ResponsesMessageSource,
+  key: string,
+  output: ResponseInput,
+  immutable: NonNullable<AiTransportHost["immutableData"]>,
+): void {
+  const projections = messageProjections.get(source) ?? new Map<string, ResponseInput>();
+  const oldest = projections.size >= 8 ? projections.keys().next().value : undefined;
+  if (oldest !== undefined) {
+    projections.delete(oldest);
+  }
+  projections.set(key, immutable.freezeJsonSnapshot(output));
+  messageProjections.set(source, projections);
+}
 
 /** Detach hook-editable JSON containers while retaining scalar strings. */
 export function cloneResponsesInputForPayloadHook<T>(value: T): T {
@@ -320,8 +334,9 @@ function convertResponsesMessagesWithStyle(
   }
   const transformMessages = (source: Context["messages"]) =>
     providerStyle
-      ? transformProviderMessages(source, model, normalizeToolCallId)
+      ? transformProviderMessages(source, model, normalizeToolCallId, undefined, "raw")
       : getAiTransportHost().transformTransportMessages(source, model, normalizeToolCallId, {
+          toolArgumentReplay: "raw",
           normalizeSameModelToolCallIds: shouldNormalizeSameModelToolCallIds,
           preserveUnframedToolResults:
             replayPlan.preserveUnframedToolResults || preparedRequestSuffix.has(context),
@@ -332,23 +347,8 @@ function convertResponsesMessagesWithStyle(
     transformMessages(replayPlan.messages),
   );
   const nativeOpenAI = supportsNativeOpenAIResponsesEndpoint(model);
-  const systemPrompt =
-    (options?.includeSystemPrompt ?? true) && context.systemPrompt
-      ? Object.assign(
-          buildResponsesInputMessage(resolveResponsesInstructionRole(model), [
-            {
-              type: "input_text",
-              text: prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt)
-                .instructions,
-            },
-          ]),
-          { [RESPONSES_SYSTEM_PROMPT]: true },
-        )
-      : undefined;
-  // Compatible endpoints (including xAI /responses/compact) expect the prompt first.
-  if (systemPrompt && !nativeOpenAI) {
-    messages.push(systemPrompt);
-  }
+  const immutable = getAiTransportHost().immutableData;
+  const instructionRole = resolveResponsesInstructionRole(model);
   // The compact endpoint's output is already canonical provider input, not
   // internal user content to normalize or reinterpret as text/image blocks.
   if (replayPlan.compactedWindow) {
@@ -368,11 +368,24 @@ function convertResponsesMessagesWithStyle(
         : replayPlan.compaction,
     );
   }
-  // OpenAI drops input placed before a compaction item, so the system prompt follows
-  // the checkpoint. It stays in the stored prefix: continuation deltas never repeat it,
-  // and a changed prompt changes that prefix, which forces a full replay.
-  if (systemPrompt && nativeOpenAI) {
-    messages.push(systemPrompt);
+  if ((options?.includeSystemPrompt ?? true) && context.systemPrompt) {
+    const prompt = prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt);
+    const owner = options?.mutableInput ? undefined : immutable;
+    let input = owner && messageProjections.get(prompt)?.get(instructionRole);
+    if (!input) {
+      const item = {
+        type: "message" as const,
+        role: instructionRole,
+        content: [{ type: "input_text" as const, text: prompt.instructions }],
+        [RESPONSES_SYSTEM_PROMPT]: true,
+      };
+      input = [item];
+      if (owner) {
+        publishResponsesProjection(prompt, instructionRole, input, owner);
+      }
+    }
+    // OpenAI drops input before its checkpoint. Compatible endpoints expect the prompt first.
+    messages.splice(nativeOpenAI ? messages.length : 0, 0, ...input);
   }
   // A checkpoint is already emitted above; it anchors an otherwise userless tail.
   const replayMessages = anchorRuntimeContextCarriers(
@@ -548,17 +561,19 @@ function convertResponsesMessagesWithStyle(
             (!itemIdRaw?.startsWith("fc_") || (seenReplayableReasoning && !isDifferentModel))
               ? itemIdRaw
               : undefined;
+          const args = replayOpenAIResponsesToolArguments(
+            block,
+            providerStyle,
+            msg.model === model.id && msg.provider === model.provider && msg.api === model.api,
+          );
           output.push({
             type: "function_call",
-            ...(itemId ? { id: itemId } : {}),
+            // A saved provider item is immutable, including its argument bytes.
+            ...(itemId && !args.rewritten ? { id: itemId } : {}),
             call_id: replayCallId(callId),
             name: block.name,
             ...(block.async ? { async: true } : {}),
-            arguments: replayOpenAIResponsesToolArguments(
-              block,
-              providerStyle,
-              msg.model === model.id && msg.provider === model.provider && msg.api === model.api,
-            ),
+            arguments: args.value,
           });
           previousReasoningHasId = false;
         }
@@ -630,13 +645,12 @@ function convertResponsesMessagesWithStyle(
     }
     return converted;
   };
-  const immutable = getAiTransportHost().immutableData;
   const projectionKey = JSON.stringify([
     conversionStyle,
     replayContext,
     shouldReplayResponsesItemIds,
     nativeOpenAI,
-    resolveResponsesInstructionRole(model),
+    instructionRole,
     model.input.includes("image"),
     options?.retainUserProvenance === true,
   ]);
@@ -663,7 +677,7 @@ function convertResponsesMessagesWithStyle(
     }
     // Prepared suffix results resolve IDs against the current request's call map.
     // Retained projections already prove source immutability. Images retain their own scalar facts.
-    let projections = responsesMessageProjections.get(msg);
+    const projections = messageProjections.get(msg);
     const reusable =
       immutable &&
       !preparedRequestSuffix.has(context) &&
@@ -678,18 +692,7 @@ function convertResponsesMessagesWithStyle(
     if (!output) {
       output = convertMessage(msg, msgIndex);
       if (reusable) {
-        immutable.freezeJsonSnapshot(output);
-        if (!projections) {
-          projections = new Map();
-          responsesMessageProjections.set(msg, projections);
-        }
-        if (projections.size >= 8) {
-          const oldest = projections.keys().next().value;
-          if (oldest !== undefined) {
-            projections.delete(oldest);
-          }
-        }
-        projections.set(key, output);
+        publishResponsesProjection(msg, key, output, immutable);
       }
     }
     if (reusable && options?.mutableInput) {

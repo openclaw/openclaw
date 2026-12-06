@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,11 +16,6 @@ import {
 } from "./runtime-process-entrypoints.js";
 import { captureRuntimeWorkerSource } from "./runtime-worker-generation.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
-import {
-  parseSqliteFileDigests,
-  serializeSqliteFileDigests,
-  type SqliteFileDigests,
-} from "./sqlite-file-generation.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
 import { retainSnapshotWork } from "./sqlite-readonly-location-cleanup.js";
 import { resolveAggregateSqliteInspectionTimeoutMs } from "./sqlite-readonly-worker.js";
@@ -39,6 +33,7 @@ import {
 import {
   createUpdateStateResultPath,
   readUpdateStateResult,
+  UPDATE_STATE_STDOUT_BYTES,
 } from "./update-candidate-state.result.js";
 import {
   readUpdateStateDatabaseSizes,
@@ -128,6 +123,9 @@ export async function runUpdateStateInspectionWorker(params: {
             ? undefined
             : JSON.stringify({
                 ...params.input,
+                ...(params.input.mode === "discover"
+                  ? { preserveSourceArtifacts: params.input.preserveSourceArtifacts ?? false }
+                  : {}),
                 resultPath,
                 ...(params.root === undefined &&
                 path.basename(params.stagingRoot).startsWith(SQLITE_SNAPSHOT_PREFIX)
@@ -153,7 +151,10 @@ export async function runUpdateStateInspectionWorker(params: {
           },
           killGraceMs: 500,
           killProcessTree: true,
-          maxOutputBytes: { stdout: params.maxOutputBytes ?? 1024 * 1024, stderr: 20_000 },
+          maxOutputBytes: {
+            stdout: params.maxOutputBytes ?? UPDATE_STATE_STDOUT_BYTES,
+            stderr: 20_000,
+          },
           outputCapture: { stdout: "head", stderr: "discard" },
           terminateOnOutputLimit: { stdout: true },
           onOutputChunk: inspection.onOutputChunk,
@@ -243,9 +244,8 @@ type UpdateDatabaseGenerationReadOptions = {
   signal?: AbortSignal;
   acquisition?: UpdateRecoveryCaptureAcquisition;
   retryAdvice?: boolean;
+  verifiedDatabases?: Map<string, string>;
   pluginOwners?: import("./database-engine/port-descriptor.js").DatabasePortPluginOwners;
-  /** The update run's verified digests; paired reads seed their worker and record its results. */
-  digests?: SqliteFileDigests;
 };
 
 export async function readUpdateDatabaseGenerationPairIsolated(
@@ -281,44 +281,26 @@ async function inspectUpdateDatabaseGenerations(
     root !== undefined,
     signal,
   );
-  // Only a worker from this same runtime exchanges digests; another release may predate the field.
-  // Update-invoked Doctor names its own install root, so compare the resolved worker files.
-  const workerFile = (selectedRoot?: string) =>
-    fs.realpathSync(
-      fileURLToPath(
-        resolveRuntimeWorkerUrl({
-          ...runtimeProcessEntrypoints.updateCandidateState,
-          root: selectedRoot,
-        }),
-      ),
-    );
-  const carried = options.digests;
-  let carry = paired && carried !== undefined && root === undefined;
-  if (paired && carried !== undefined && root !== undefined) {
-    try {
-      carry = workerFile(root) === workerFile();
-    } catch {
-      // A root without this worker selects another runtime; it hashes as before.
-    }
-  }
-  const families = new Set(
-    paths.flatMap((pathname) => [pathname, `${pathname}-journal`, `${pathname}-wal`]),
-  );
-  // Take the seeds out first: only a successful worker returns digests, so a refusal
-  // leaves these files to be hashed afresh by the next read.
-  const seeds: SqliteFileDigests = new Map();
-  if (carry && carried) {
-    for (const file of families) {
-      const digest = carried.get(file);
-      if (digest) {
-        seeds.set(file, digest);
-        carried.delete(file);
-      }
-    }
-  }
   const inspection = withStateInspectionCleanup(stagingRoot, async () => {
     const worker = { nodeRunner: process.execPath, sourceEnv, stagingRoot, timeoutMs, signal };
     const inventorySchema = z.record(z.string(), z.nullable(z.string().regex(/^[a-f0-9]{64}$/u)));
+    const carried = paired ? options.verifiedDatabases : undefined;
+    // Explicit roots can select another release. A path alias that does not match just hashes fresh.
+    const local =
+      carried &&
+      (root === undefined ||
+        resolveRuntimeWorkerUrl({ ...runtimeProcessEntrypoints.updateCandidateState, root })
+          .href === resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.updateCandidateState).href);
+    const seeds: Record<string, string> = {};
+    if (carried) {
+      for (const pathname of paths) {
+        const seed = carried.get(pathname);
+        if (local && seed !== undefined) {
+          seeds[pathname] = seed;
+        }
+        carried.delete(pathname);
+      }
+    }
     const generations = parseUpdateStateInspectionWorker(
       await runUpdateStateInspectionWorker({
         ...worker,
@@ -329,9 +311,9 @@ async function inspectUpdateDatabaseGenerations(
         input: {
           mode: engine === "sqlite" ? "sqlite-generations" : "database-generations",
           generationFormat: paired ? "paired" : "committed",
+          ...(local ? { verifiedDatabases: seeds } : {}),
           paths,
           ...(options.pluginOwners ? { pluginOwners: options.pluginOwners } : {}),
-          ...(carry ? { digests: serializeSqliteFileDigests(seeds) } : {}),
           stateDir: resolveStateDir(sourceEnv),
           config: {},
         },
@@ -345,14 +327,14 @@ async function inspectUpdateDatabaseGenerations(
             physical: inventorySchema,
             emptyReaderAlternates: z.record(z.string(), z.string()),
             rebuiltIndexAlternates: z.record(z.string(), z.string()),
-            digests: z.unknown().optional(),
+            verifiedDatabases: z.record(z.string(), z.string()).optional(),
           })
         : inventorySchema.transform((committed) => ({
             committed,
             physical: committed,
             emptyReaderAlternates: {},
             rebuiltIndexAlternates: {},
-            digests: undefined,
+            verifiedDatabases: undefined,
           })),
     );
     if (
@@ -364,11 +346,12 @@ async function inspectUpdateDatabaseGenerations(
     ) {
       throw new Error("Database generation worker did not return the supplied inventory.");
     }
-    const { digests, ...pair } = generations;
-    if (carry && carried) {
-      for (const [file, digest] of parseSqliteFileDigests(digests ?? {})) {
-        if (families.has(file)) {
-          carried.set(file, digest);
+    const { verifiedDatabases, ...pair } = generations;
+    if (local && carried && verifiedDatabases) {
+      for (const pathname of paths) {
+        const digest = verifiedDatabases[pathname];
+        if (digest !== undefined) {
+          carried.set(pathname, digest);
         }
       }
     }

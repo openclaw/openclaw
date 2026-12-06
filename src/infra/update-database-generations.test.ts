@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { configureFsSafeNative, getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { hashFileDescriptorSync } from "./file-descriptor.js";
 import * as nodeSqlite from "./node-sqlite.js";
 import * as fileGeneration from "./sqlite-file-generation.js";
 import {
@@ -294,18 +295,41 @@ it.each([
   expect(fs.readdirSync(staging)).toEqual([]);
 });
 
-// Readers that outlive the last writer keep its frames and live index, as a status reader can.
-function retainedWalFixture() {
+// Readers that outlive the last writer retain its index, even after a checkpoint.
+function retainedWalFixture(checkpointed = false) {
   const fixture = generationFixture("wal");
   const writer = new DatabaseSync(fixture.file);
   writer.exec("INSERT INTO receipt VALUES ('retained');");
   const reader = openReader(fixture.file);
+  if (checkpointed) {
+    writer.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  }
   writer.close();
   reader.close();
-  expect(fs.statSync(`${fixture.file}-wal`).size).toBeGreaterThan(32);
+  if (checkpointed) {
+    expect(fs.statSync(`${fixture.file}-wal`).size).toBe(0);
+  } else {
+    expect(fs.statSync(`${fixture.file}-wal`).size).toBeGreaterThan(32);
+  }
   expect(fs.readFileSync(`${fixture.file}-shm`).readUInt32LE(8)).not.toBe(0);
   return fixture;
 }
+
+it("hashes SQLite's lock bytes as the zeros SQLite leaves", () => {
+  // Windows enforces SQLite's EXCLUSIVE lock on these 512 bytes: reading them fails with EBUSY.
+  const lockBytes = 0x4000_0000;
+  const file = path.join(dirs.make("update-generation-lock-bytes-"), "state.sqlite");
+  fs.writeFileSync(file, "SQLite format 3\0");
+  fs.truncateSync(file, lockBytes + 4096);
+  const fd = fs.openSync(file, "r+");
+  try {
+    const fullRead = hashFileDescriptorSync(fd).sha256;
+    fs.writeSync(fd, Buffer.alloc(512, 0xff), 0, 512, lockBytes);
+    expect(createSqliteFileGenerationReader()(file).database.sha256).toBe(fullRead);
+  } finally {
+    fs.closeSync(fd);
+  }
+});
 
 it("binds a WAL index an outside reader rebuilds over retained frames during the read", () => {
   const { file, staging } = retainedWalFixture();
@@ -326,19 +350,40 @@ it("binds a WAL index an outside reader rebuilds over retained frames during the
   expect(fs.readdirSync(staging)).toEqual([]);
 });
 
-it("refuses a generation when a writer commits during the read", () => {
-  const { file, staging } = generationFixture("wal-absent");
-  const writer = new DatabaseSync(file);
-  try {
-    duringGenerationRead(() => writer.exec("INSERT INTO receipt VALUES ('during')"));
-    expect(() => readUpdateDatabaseGenerationPair([file])).toThrow(
-      /SQLite file generation changed while reading/,
-    );
-  } finally {
-    writer.close();
-  }
-  expect(fs.readdirSync(staging)).toEqual([]);
-});
+it.each([false, true])(
+  "refuses a writer committing during the read (checkpointed=%s)",
+  (checkpointed) => {
+    const { file, staging } = checkpointed
+      ? retainedWalFixture(true)
+      : generationFixture("wal-absent");
+    const writer = new DatabaseSync(file);
+    let reader: DatabaseSync | undefined;
+    if (checkpointed) {
+      expect(fs.readFileSync(`${file}-shm`).readUInt32LE(8)).not.toBe(0);
+    }
+    try {
+      duringGenerationRead(() => {
+        writer.exec("INSERT INTO receipt VALUES ('during')");
+        if (checkpointed) {
+          writer.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+          writer.close();
+          reader = openReader(file);
+        }
+      });
+      expect(() => readUpdateDatabaseGenerationPair([file])).toThrow(
+        checkpointed
+          ? /SQLite (?:file generation changed while reading|WAL commit publication could not be verified)/
+          : /SQLite file generation changed while reading/,
+      );
+    } finally {
+      reader?.close();
+      if (writer.isOpen) {
+        writer.close();
+      }
+    }
+    expect(fs.readdirSync(staging)).toEqual([]);
+  },
+);
 
 it("reuses a receipt when a reader opens without committing during verification", () => {
   const { file, staging } = generationFixture("wal-absent");
@@ -714,6 +759,63 @@ it("preserves update custody when database timestamps drift during hashing", asy
   expect(observations).toBeGreaterThan(1);
 });
 
+it("reuses only a bare, unchanged database from an earlier Doctor observation", () => {
+  const { file, immutableRead } = generationFixture();
+  immutableRead.mockRestore();
+  const digests: Record<string, string> = {};
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3000);
+  const read = fs.readSync.bind(fs);
+  let bytes = 0;
+  const original = fs.statSync(file);
+  let source = original;
+  vi.spyOn(fs, "readSync").mockImplementation(
+    (
+      fd,
+      buffer,
+      offsetOrOptions: number | fs.ReadOptions = {},
+      length?: number,
+      position?: fs.ReadPosition | null,
+    ) => {
+      const count = read(
+        fd,
+        buffer,
+        typeof offsetOrOptions === "number"
+          ? { offset: offsetOrOptions, length, position }
+          : offsetOrOptions,
+      );
+      const stat = fs.fstatSync(fd);
+      if (stat.dev === source.dev && stat.ino === source.ino) {
+        bytes += count;
+      }
+      return count;
+    },
+  );
+  const observe = () => {
+    source = fs.statSync(file);
+    const expected = expectedClosedGeneration(file);
+    bytes = 0;
+    expect(readUpdateDatabaseGenerationPair([file], undefined, digests).committed[file]).toBe(
+      expected,
+    );
+    return bytes;
+  };
+  expect(observe()).toBe(original.size * 2);
+  expect(observe()).toBe(0);
+  fs.writeFileSync(file + "-wal", "");
+  expect(observe()).toBe(original.size * 2);
+  fs.unlinkSync(file + "-wal");
+  expect(observe()).toBe(original.size * 2);
+  fs.utimesSync(file, 1, 1);
+  expect(observe()).toBe(original.size * 2);
+  fs.copyFileSync(file, file + ".new");
+  fs.renameSync(file + ".new", file);
+  expect(observe()).toBe(original.size * 2);
+  const db = new DatabaseSync(file);
+  db.exec("UPDATE receipt SET value='after!'");
+  db.close();
+  expect(observe()).toBe(original.size * 2);
+});
+
 it("invalidates ctime-only source changes across interleaved files", () => {
   const directory = dirs.make("update-generation-reuse-");
   const first = path.join(directory, "first.sqlite");
@@ -812,113 +914,4 @@ it("refuses a write that lands during a drained read", () => {
   ).toThrow(/snapshot hash mismatch/);
   expect(wrote).toBe(true);
   expect(copy).toHaveBeenCalledOnce();
-});
-
-function countSourceHashBytes(file: string) {
-  const source = fs.statSync(file, { bigint: true });
-  const read = fs.readSync.bind(fs);
-  const counter = { bytes: 0 };
-  vi.spyOn(fs, "readSync").mockImplementation(
-    (
-      descriptor: number,
-      buffer: NodeJS.ArrayBufferView,
-      offsetOrOptions: number | fs.ReadOptions = {},
-      length?: number,
-      position?: fs.ReadPosition | null,
-    ) => {
-      const options =
-        typeof offsetOrOptions === "number"
-          ? { offset: offsetOrOptions, length, position }
-          : offsetOrOptions;
-      const count = read(descriptor, buffer, options);
-      const opened = fs.fstatSync(descriptor, { bigint: true });
-      if (opened.dev === source.dev && opened.ino === source.ino) {
-        counter.bytes += count;
-      }
-      return count;
-    },
-  );
-  return counter;
-}
-
-function drainedPayloadFixture() {
-  const { file, immutableRead } = generationFixture();
-  const database = new DatabaseSync(file);
-  database.exec(
-    "CREATE TABLE payload(value BLOB); INSERT INTO payload VALUES (zeroblob(2097152));",
-  );
-  database.close();
-  immutableRead.mockRestore();
-  // Older than the timestamp quantum, so verified digests may be retained.
-  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_000);
-  return file;
-}
-
-it("skips both hashes of an unchanged drained family an earlier observation verified", () => {
-  const file = drainedPayloadFixture();
-  const size = fs.statSync(file).size;
-  const digests: fileGeneration.SqliteFileDigests = new Map();
-  const counter = countSourceHashBytes(file);
-  const first = readUpdateDatabaseGeneration(file, undefined, undefined, digests);
-  // The first observation has no earlier digest: both reads hash fresh bytes.
-  expect(counter.bytes).toBe(2 * size);
-  counter.bytes = 0;
-  const second = readUpdateDatabaseGeneration(file, undefined, undefined, digests);
-  expect(counter.bytes).toBe(0);
-  expect(second).toEqual(first);
-  expect(first.generation).toBe(expectedClosedGeneration(file));
-});
-
-it.each([
-  [
-    "a new inode with the same bytes",
-    (file: string) => {
-      fs.copyFileSync(file, `${file}.replacement`);
-      fs.renameSync(`${file}.replacement`, file);
-    },
-  ],
-  [
-    "changed timestamps with the same bytes",
-    (file: string) => {
-      const old = new Date(Date.now() - 60_000);
-      fs.utimesSync(file, old, old);
-    },
-  ],
-])("reads fresh bytes at both checks after %s", (_name, change) => {
-  const file = drainedPayloadFixture();
-  const digests: fileGeneration.SqliteFileDigests = new Map();
-  const before = readUpdateDatabaseGeneration(file, undefined, undefined, digests);
-  change(file);
-  const size = fs.statSync(file).size;
-  const counter = countSourceHashBytes(file);
-  const after = readUpdateDatabaseGeneration(file, undefined, undefined, digests);
-  expect(counter.bytes).toBe(2 * size);
-  expect(after.generation).toBe(expectedClosedGeneration(file));
-  expect(before.generation).toBeDefined();
-});
-
-it("hashes fresh bytes when a journal appears after the digest", () => {
-  const file = drainedPayloadFixture();
-  const digests: fileGeneration.SqliteFileDigests = new Map();
-  readUpdateDatabaseGeneration(file, undefined, undefined, digests);
-  fs.writeFileSync(`${file}-journal`, "");
-  const counter = countSourceHashBytes(file);
-  readUpdateDatabaseGeneration(file, undefined, undefined, digests);
-  // A family with a journal never takes an earlier digest.
-  expect(counter.bytes).toBeGreaterThanOrEqual(fs.statSync(file).size);
-});
-
-it("rehashes a drained family written between observations", () => {
-  const file = drainedPayloadFixture();
-  const digests: fileGeneration.SqliteFileDigests = new Map();
-  const before = readUpdateDatabaseGeneration(file, undefined, undefined, digests);
-  using writer = new DatabaseSync(file);
-  writer.exec("UPDATE receipt SET value = 'after!'");
-  writer.close();
-  const size = fs.statSync(file).size;
-  const counter = countSourceHashBytes(file);
-  const after = readUpdateDatabaseGeneration(file, undefined, undefined, digests);
-  expect(counter.bytes).toBe(2 * size);
-  expect(after.generation).toBe(expectedClosedGeneration(file));
-  expect(after.generation).not.toBe(before.generation);
 });

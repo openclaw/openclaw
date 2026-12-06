@@ -91,6 +91,42 @@ async function renderCatalog(props: Partial<PluginCatalogResultsProps>) {
   await nextFrame();
 }
 
+it("keeps a pinned community tool ahead of official and more-downloaded community tools", async () => {
+  const pin = plugin("pinned-tool", {
+    catalog: {
+      name: "Notebook",
+      author: "notebook-labs",
+      official: false,
+      downloads: 120,
+      categoryRanks: { tools: 0 },
+      summary: "Save notes from a conversation.",
+    },
+    local: { present: true, installed: true, enabled: false, state: "disabled", action: "manage" },
+  });
+  const official = plugin("official-tool", {
+    catalog: { name: "Calendar", downloads: 900, summary: "Read and manage calendar events." },
+  });
+  const community = plugin("community-tool", {
+    catalog: {
+      name: "Task Board",
+      author: "taskboard-labs",
+      official: false,
+      downloads: 42_000,
+      summary: "Track tasks on a shared board.",
+    },
+  });
+  await renderCatalog(
+    baseProps({ featured: [], trending: [], result: { items: [community, official, pin] } }),
+  );
+  const shelf = find('[data-catalog-section="tools"]');
+  expect(
+    [...shelf.querySelectorAll<HTMLElement>("[data-plugin-id]")].map(
+      (card) => card.dataset.pluginId,
+    ),
+  ).toEqual([pin.id, official.id, community.id]);
+  expect(find("[data-plugin-state]", shelf).textContent).toBe("Installed");
+});
+
 it("windows large catalogs without losing keyboard traversal, reordered cards, or resized rows", async () => {
   container.className = "content";
   Object.assign(container.style, { height: "500px", width: "1100px", overflow: "auto" });
@@ -348,7 +384,24 @@ it.each([263, 362])(
       const text = identity.getBoundingClientRect();
       const button = action.getBoundingClientRect();
       expect(text.width).toBeGreaterThan(0);
-      expect(text.right).toBeLessThanOrEqual(button.left);
+      const name = find("h3", card);
+      const publisher = find(".plugin-card-author", card);
+      for (const field of [name, publisher]) {
+        const glyphs = document.createRange();
+        glyphs.selectNodeContents(field);
+        expect(new Set(Array.from(glyphs.getClientRects(), (fragment) => fragment.top)).size).toBe(
+          1,
+        );
+        expect(field.getBoundingClientRect().right).toBeLessThanOrEqual(text.right + 1);
+      }
+      expect(name.textContent).toBe(entry.catalog.name);
+      expect(publisher.textContent).toBe("@" + entry.catalog.author);
+      // A large progress button moves to the next line rather than reducing the name to a column of letters.
+      if (button.top < text.bottom) {
+        expect(text.right).toBeLessThanOrEqual(button.left);
+      } else {
+        expect(text.width).toBeGreaterThan(120);
+      }
       expect(button.right).toBeLessThanOrEqual(card.getBoundingClientRect().right);
       expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
       expect(action.disabled).toBe(false);

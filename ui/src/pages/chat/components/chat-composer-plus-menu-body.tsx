@@ -28,6 +28,7 @@ import type {
   ChatComposerPlusMenuContentProps,
   ChatComposerPlusMenuResolvedProps,
 } from "./chat-composer-plus-menu.types.ts";
+import { createComposerResourceMenu } from "./chat-composer-resource-menu.tsx";
 
 registerEnglishCatalog(registerChatComposerMenuEnglish);
 
@@ -40,7 +41,12 @@ function rootRenderInputs(menu: ChatComposerPlusMenuContentProps) {
   for (const action of menu.pluginActions ?? []) {
     inputs.push(action.pluginId, action.pluginName);
   }
-  inputs.push(uploadsEnabled(menu.attachments.uploadConfig), menu.showCapabilities);
+  inputs.push(
+    uploadsEnabled(menu.attachments.uploadConfig),
+    menu.showCapabilities,
+    Boolean(menu.capabilityMenu),
+    Boolean(menu.resourceCatalog),
+  );
   for (const toggle of menu.rootToggles ?? []) {
     inputs.push(
       toggle.value,
@@ -78,30 +84,42 @@ function rootItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
     }),
   );
   const finish = (): MenuEntry[] => {
-    const rows: MenuEntry[] = [
+    if (plugins.length) {
+      if (entries.length) {
+        entries.push(menuDivider("plugin-actions-divider"));
+      }
+      entries.push(...plugins);
+    }
+    if (menu.resourceCatalog) {
+      entries.push({
+        id: "open-resources",
+        label: t("mcpApp.resources"),
+        icon: <Icon name="link" />,
+        details: menuChevron(),
+        class: "agent-chat__capability-menu-item",
+        closeOnSelect: false,
+      });
+    }
+    if (!entries.length) {
+      return attachments;
+    }
+    if (attachments.length) {
+      entries.push(menuDivider("attachment-divider"));
+    }
+    // Capabilities can arrive mid-click. Grow their scroll region above the
+    // attachment controls so those controls stay at the menu's anchored edge.
+    return [
+      { kind: "group", id: "root-list", class: "chat-plugin-menu-scroll", items: entries },
       ...attachments,
-      ...(entries.length && attachments.length ? [menuDivider("attachment-divider")] : []),
-      ...entries,
-      ...(plugins.length && (entries.length || attachments.length)
-        ? [menuDivider("plugin-actions-divider")]
-        : []),
-      ...plugins,
     ];
-    return plugins.length
-      ? [
-          {
-            kind: "group",
-            id: "root-list",
-            class: "chat-plugin-menu-scroll",
-            items: rows,
-          },
-        ]
-      : rows;
   };
   if (menu.showCapabilities || menu.rootToggles?.length) {
     entries.push(...(menu.rootToggles ?? []).map(renderCapabilityToggleRow));
   }
   if (!menu.showCapabilities) {
+    if (menu.capabilityMenu && !attachments.length && !entries.length && !plugins.length) {
+      entries.push({ id: "plus-menu-loading", label: t("common.loading"), disabled: true });
+    }
     return finish();
   }
   for (const view of ["skills", "connectors"] as const) {
@@ -139,25 +157,13 @@ function rootItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
   if (menu.mutationBlockedReason === t("chat.composer.menu.offlineBlocked")) {
     entries.push(renderCapabilityMenuState("capability-blocked", menu.mutationBlockedReason));
   }
-  const overrideCount = countSessionToolOverrides(menu.toolOverrides);
-  if (overrideCount > 0) {
+  if (countSessionToolOverrides(menu.toolOverrides) > 0) {
     entries.push(menuDivider("overrides-divider"), {
-      id: "clear-overrides",
-      label: t(
-        overrideCount === 1
-          ? "chat.composer.menu.sessionChange"
-          : "chat.composer.menu.sessionChanges",
-        { count: String(overrideCount) },
-      ),
-      class: "agent-chat__capability-menu-item agent-chat__capability-menu-overrides",
-      disabled: menu.mutationBlockedReason !== null,
-      attributes: { title: menu.mutationBlockedReason ?? "" },
-      icon: <Icon name="rotateCcw" />,
-      details: (
-        <span class="agent-chat__capability-menu-clear-overrides" aria-hidden="true">
-          {t("chat.composer.menu.reset")}
-        </span>
-      ),
+      id: "open-session-tools",
+      label: t("chat.composer.menu.sessionTools"),
+      class: "agent-chat__capability-menu-item",
+      icon: <Icon name="slidersHorizontal" />,
+      details: menuChevron(),
       closeOnSelect: false,
     });
   }
@@ -231,6 +237,12 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
       }
       return;
     }
+    if (value === "open-resources") {
+      event.preventDefault();
+      resources()?.reopen();
+      changeView("resources");
+      return;
+    }
     if (value === "open-skills" || value === "open-connectors") {
       event.preventDefault();
       changeView(value === "open-skills" ? "skills" : "connectors");
@@ -257,11 +269,9 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
       );
       return;
     }
-    if (value === "clear-overrides") {
+    if (value === "open-session-tools") {
       event.preventDefault();
-      if (!menu.mutationBlockedReason) {
-        menu.onPatchToolOverrides(null);
-      }
+      changeView("session-tools");
     }
   };
   const rootInputs = createMemo(
@@ -308,9 +318,13 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
       props.menu.onLoadSkills();
     }
   });
+  const visitedResources = createMemo((visited = false) => visited || props.view === "resources");
+  const resources = createMemo(() =>
+    visitedResources() ? createComposerResourceMenu(props, changeView) : undefined,
+  );
   return (
     <Show
-      when={props.view === "root" || props.view.startsWith("plugin:")}
+      when={props.view === "root" || props.view.startsWith("plugin:") || props.view === "resources"}
       fallback={
         <Subview
           {...props}
@@ -327,7 +341,17 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
         />
       }
     >
-      <ChatComposerPlusMenuFrame {...props} items={items} select={select} />
+      <ChatComposerPlusMenuFrame
+        {...props}
+        items={() => (props.view === "resources" ? resources()!.items() : items())}
+        select={(item, event) => {
+          if (props.view === "resources") {
+            resources()?.select(item, event);
+          } else {
+            select(item, event);
+          }
+        }}
+      />
     </Show>
   );
 }

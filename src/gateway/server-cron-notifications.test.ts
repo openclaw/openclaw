@@ -6,6 +6,7 @@ import {
 import type { CliDeps } from "../cli/deps.types.js";
 import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../cron/agent-id.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
+import { CRON_QUEUED_JOB_REMOVED } from "../cron/execution-error-constants.js";
 import type * as deliveryTarget from "../cron/isolated-agent/delivery-target.js";
 import type { CronJob } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
@@ -17,6 +18,7 @@ import {
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
 import { setActiveDegradedSecretOwners } from "../secrets/runtime-degraded-state.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 
 const mocks = vi.hoisted(() => ({
   fetchWithSsrFGuard:
@@ -208,6 +210,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
   it.each([
     { name: "quiet trigger", status: "skipped", quietTrigger: true, notice: false },
     { name: "unstarted skip", status: "skipped", quietTrigger: false, notice: true },
+    { name: "deleted job", status: "skipped", error: CRON_QUEUED_JOB_REMOVED, notice: false },
     { name: "unstarted error", status: "error", quietTrigger: false, notice: true },
     { name: "active-hours", status: "skipped", deferred: "active-hours", notice: false },
     { name: "busy", status: "skipped", deferred: "busy", notice: false },
@@ -222,7 +225,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         status,
         completionStatus: "failed" as const,
         runAtMs,
-        error: "The payload did not run.",
+        error: "error" in admission ? admission.error : "The payload did not run.",
       };
       dispatchCompletion(job, {
         evt,
@@ -321,6 +324,16 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     expect(mocks.sendCronAnnouncePayloadStrict).not.toHaveBeenCalled();
     expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
     expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  it("sends a failure alert that starts after its run's async scope closed", async () => {
+    // The owner-repair fallback starts once the failed run's scope is closing.
+    mocks.sendCronAnnouncePayloadStrict.mockResolvedValue(sentFailureAlert());
+    const runScope = new AsyncWorkScope();
+    runScope.beginClose();
+    await runScope.run(() => sendGatewayCronFailureAlert({ job: announceJob() }));
+    expect(mocks.sendCronAnnouncePayloadStrict).toHaveBeenCalledOnce();
+    expectSettlement();
   });
 
   it("settles already-admitted cron notifications while draining rejects unrelated work", async () => {

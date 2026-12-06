@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readToolApprovalReviews } from "../../lib/chat/tool-approval-reviews.ts";
 import { readPreparedActivity, summarizeToolGroup } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolCardsCached, resolveToolCardOutcome } from "../../lib/chat/tool-cards.ts";
@@ -14,6 +14,7 @@ import { resetToolStream, resetToolStreamRun } from "./tool-stream-state.ts";
 import {
   agentEvent,
   createHost,
+  registerToolStreamNodeHooks,
   TOOL_STREAM_TEST_NOW,
   useToolStreamFakeTimers,
 } from "./tool-stream.test-helpers.ts";
@@ -55,25 +56,7 @@ function reviewData(
   };
 }
 
-const globalWithWindow = globalThis as typeof globalThis & {
-  window?: Window & typeof globalThis;
-};
-let installedTestWindow = false;
-
-beforeAll(() => {
-  if (!globalWithWindow.window) {
-    globalWithWindow.window = globalThis as unknown as Window & typeof globalThis;
-    installedTestWindow = true;
-  }
-});
-
-afterAll(() => {
-  if (installedTestWindow) {
-    Reflect.deleteProperty(globalWithWindow, "window");
-  }
-});
-
-afterEach(() => vi.useRealTimers());
+registerToolStreamNodeHooks();
 
 it.each(["live", "history"] as const)(
   "declines marked stdout before sequence admission without changing legacy updates (%s)",
@@ -837,28 +820,6 @@ describe("app-tool-stream result blocks", () => {
     expect(host.chatToolMessages[0]).not.toHaveProperty("__openclawToolStreamLiveOutput");
     expect(entry?.liveOutput).toBeUndefined();
     expect(entry?.output).toBe("captured beginning");
-  });
-
-  it("projects live edit counts and lets the resolved result replace them without flicker", () => {
-    useToolStreamFakeTimers();
-    const host = createHost({ chatRunId: "run-1" });
-    const toolCallId = "call-live-edit";
-    const identity = buildToolStreamIdentity("run-1", toolCallId);
-    const emit = toolEvents(host, "run-1", { name: "edit", toolCallId });
-    emit(1, { phase: "start", args: { path: "src/report.ts" } });
-    emit(2, { phase: "input_delta", diff: { added: 12, removed: 3 } });
-    vi.advanceTimersByTime(80);
-    expect(host.toolStreamById.get(identity)?.liveDiffStat).toEqual({ added: 12, removed: 3 });
-    expect(host.chatToolMessages[0]?.["__openclawToolStreamDiffStat"]).toEqual({
-      added: 12,
-      removed: 3,
-    });
-    emit(3, { phase: "result", result: { details: { diff: "-1 old\n+1 new" } } });
-    const resolved = host.toolStreamById.get(identity);
-    expect(resolved?.liveDiffStat).toBeUndefined();
-    expect(resolved?.details).toEqual({ diff: "-1 old\n+1 new" });
-    expect(resolved?.message).not.toHaveProperty("__openclawToolStreamDiffStat");
-    expect(host.chatToolMessages[0]).not.toHaveProperty("__openclawToolStreamDiffStat");
   });
 
   it("applies session-status effects when the result reports a placeholder tool name", () => {

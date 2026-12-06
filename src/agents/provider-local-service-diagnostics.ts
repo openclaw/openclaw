@@ -1,23 +1,26 @@
 import type { ChildProcess } from "node:child_process";
+import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
+import {
+  collectNestedErrorCandidates,
+  extractErrorCodeOrErrno,
+} from "@openclaw/normalization-core/error-coercion";
 import type { ModelProviderLocalServiceConfig } from "../config/types.models.js";
+import { collectRequestHeaderSecretValues } from "../infra/request-header-secrets.js";
 import { isSensitiveFieldKey, redactSensitiveText } from "../logging/redact.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { setProcessTimeout } from "../process/process-deadline.js";
 import { truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import type { ProviderLocalServiceLease } from "./provider-local-service-target.js";
-import {
-  collectRequestHeaderSecretValues,
-  redactProviderResponseErrorText,
-} from "./provider-request-header-redaction.js";
+import { redactProviderResponseErrorText } from "./provider-request-header-redaction.js";
 
 const LOCAL_SERVICE_OUTPUT_TAIL_MAX_BYTES = 8 * 1024;
 const LOCAL_SERVICE_OUTPUT_TAIL_MAX_LINES = 64;
-
-export type LocalServiceExit = {
-  code: number | null;
-  signal: NodeJS.Signals | null;
-};
+const LOCAL_SERVICE_EXIT_OBSERVATION_MS = 250;
 
 export type LocalServiceDiagnostics = {
+  serverName: string;
+  exit?: { code: number | null; signal: NodeJS.Signals | null };
+  waitForExit?: (signal: AbortSignal) => Promise<unknown>;
   healthUrl: string;
   pid?: number;
   spawnedAt?: number;
@@ -120,14 +123,50 @@ export function getLocalServiceDiagnosticTail(
   lease: ProviderLocalServiceLease | undefined,
 ): string {
   const owned = lease && leaseDiagnostics.get(lease);
-  return owned ? formatLocalServiceDiagnosticTail(owned.diagnostics, owned.headers) : "";
+  const stderr = owned && readLocalServiceStderr(owned.diagnostics, owned.headers);
+  return stderr ? `; stderr: ${stderr}` : "";
 }
 
-export function attachLocalServiceDiagnostics(
+export async function attachLocalServiceDiagnostics(
   error: unknown,
   lease: ProviderLocalServiceLease | undefined,
-): unknown {
-  if (error instanceof Error && error.name !== "AbortError") {
+  signal?: AbortSignal | null,
+): Promise<unknown> {
+  if (!signal?.aborted && error instanceof Error && error.name !== "AbortError") {
+    const owned = lease && leaseDiagnostics.get(lease);
+    const diagnostics = owned?.diagnostics;
+    if (
+      diagnostics &&
+      collectNestedErrorCandidates(error).some((candidate) =>
+        ["ECONNRESET", "ECONNREFUSED", "EPIPE", "ECONNABORTED", "UND_ERR_SOCKET"].includes(
+          extractErrorCodeOrErrno(candidate) ?? "",
+        ),
+      )
+    ) {
+      // A dying child's socket can close before Node delivers its exit event. Never
+      // wait indefinitely for a live server that only dropped the connection.
+      if (!diagnostics.exit && diagnostics.waitForExit) {
+        const controller = new AbortController();
+        const deadline = setProcessTimeout(
+          () => controller.abort(),
+          LOCAL_SERVICE_EXIT_OBSERVATION_MS,
+        );
+        const waitSignal = signal
+          ? AbortSignal.any([signal, controller.signal])
+          : controller.signal;
+        try {
+          await diagnostics.waitForExit(waitSignal).catch(() => undefined);
+        } finally {
+          deadline.clear();
+        }
+        if (signal?.aborted) {
+          return error;
+        }
+      }
+      if (diagnostics.exit) {
+        return createLocalServiceError(diagnostics, "stopped", error, owned?.headers);
+      }
+    }
     const tail = getLocalServiceDiagnosticTail(lease);
     if (tail) {
       // DOMException has a getter-only message. Preserve the error and its metadata.
@@ -141,7 +180,28 @@ export function attachLocalServiceDiagnostics(
   return error;
 }
 
-export function formatLocalServiceDiagnosticTail(
+export function createLocalServiceError(
+  diagnostics: LocalServiceDiagnostics,
+  detail: string,
+  cause?: unknown,
+  headers?: HeadersInit,
+): Error {
+  const stderr = readLocalServiceStderr(diagnostics, headers).trimEnd();
+  const name = diagnostics.serverName.replace(/\s+/gu, " ").trim().replace(/^the /iu, "");
+  const server = /\bserver$/iu.test(name) ? name : `${name} server`;
+  const exit = diagnostics.exit;
+  const reason = exit?.signal ?? (exit?.code != null ? `exit code ${exit.code}` : undefined);
+  const summary = `The ${server} ${!stderr && reason ? "stopped" : detail}${reason ? ` (${reason})` : ""}.`;
+  const nextLine = stderr
+    ? `Server output: ${stderr}`
+    : "Try starting it manually to see the error.";
+  return Object.assign(new Error(`${summary}\n${nextLine}`, { cause }), {
+    name: "LocalServiceError",
+    code: Symbol.for(LOCAL_SERVICE_ERROR_CODE),
+  });
+}
+
+function readLocalServiceStderr(
   diagnostics: LocalServiceDiagnostics,
   headers?: HeadersInit,
 ): string {
@@ -149,9 +209,5 @@ export function formatLocalServiceDiagnosticTail(
   const tail = headers
     ? redactProviderResponseErrorText(rawTail, headers, { sourceTruncated: true })
     : rawTail;
-  return tail ? `; stderr: ${truncateUtf8Suffix(tail, LOCAL_SERVICE_OUTPUT_TAIL_MAX_BYTES)}` : "";
-}
-
-export function formatLocalServiceExit(exit: LocalServiceExit): string {
-  return exit.signal ? `signal ${exit.signal}` : `code ${exit.code ?? 0}`;
+  return truncateUtf8Suffix(tail, LOCAL_SERVICE_OUTPUT_TAIL_MAX_BYTES);
 }

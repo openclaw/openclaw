@@ -1,17 +1,18 @@
-import { createHash } from "node:crypto";
-import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { spawnNodeEvalSync } from "../test-utils/node-process.js";
+import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
+import { storageProcessTestEntrypoints } from "./storage-process-runtime.test-support.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
-import * as candidateState from "./update-candidate-state.js";
-import { readUpdateDatabaseGenerations } from "./update-database-generations.js";
+import { readUpdateDatabaseGenerationPair } from "./update-database-generations.js";
 import {
   captureUpdateDoctorConfigWrites,
   consumeUpdatePostInstallDoctorResult,
   createDeferredConfiguredPluginRepairDoctorResult,
-  createUpdateDoctorDatabaseWriteCapture,
   createUpdatePostInstallDoctorResultPath,
   normalizeUpdatePostInstallDoctorWarnings,
   recordUpdateDoctorConfigMigration,
@@ -20,6 +21,7 @@ import {
   UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV,
 } from "./update-doctor-result.js";
 
+const dirs = useAutoCleanupTempDirTracker(afterEach);
 const resultPaths: string[] = [];
 function resultFile() {
   const file = createUpdatePostInstallDoctorResultPath();
@@ -42,6 +44,70 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await Promise.all(resultPaths.splice(0).map((resultPath) => fs.rm(resultPath, { force: true })));
+});
+
+it("carries digest evidence between the shipped bridge's Doctor capture workers", async () => {
+  const dir = dirs.make("doctor-capture-reads-");
+  const file = path.join(dir, "fixture.sqlite");
+  const log = path.join(dir, "source-reads");
+  const preload = path.join(dir, "observe.mjs");
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TABLE example(value BLOB); INSERT INTO example VALUES(zeroblob(131072))");
+  db.close();
+  const stat = await fs.stat(file, { bigint: true });
+  const input = readUpdateDatabaseGenerationPair([file]).committed;
+  // Measure only this file's hash reads; native SQLite admission remains enabled.
+  await fs.writeFile(
+    preload,
+    [
+      'import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";',
+      "const now = Date.now; Date.now = () => now() + 3000;",
+      "const read = fs.readSync; fs.readSync = (fd, ...args) => {",
+      "const count = read(fd, ...args); const stat = fs.fstatSync(fd, {bigint:true});",
+      "if (count && stat.dev === " +
+        stat.dev +
+        "n && stat.ino === " +
+        stat.ino +
+        "n) fs.appendFileSync(" +
+        JSON.stringify(log) +
+        ', count + ",");',
+      "return count; }; syncBuiltinESMExports();",
+    ].join("\n"),
+  );
+  const entry = resolveRuntimeWorkerUrl(storageProcessTestEntrypoints.updateDoctorResult);
+  const root = fileURLToPath(new URL("../../", entry));
+  const child = spawnNodeEvalSync(
+    [
+      'import fs from "node:fs";',
+      "import { createUpdateDoctorDatabaseWriteCapture as capture } from " +
+        JSON.stringify(entry.href) +
+        ";",
+      "const options = {env: process.env, root: " +
+        JSON.stringify(root) +
+        ", signal: new AbortController().signal, warn: message => { throw Error(message); }};",
+      "const make = () => capture(" + JSON.stringify(input) + ", options), first = make();",
+      "const log = " + JSON.stringify(log) + "; const counts = [];",
+      "for (const read of [() => first.admit(), () => first.settle(), () => make().admit()]) {",
+      'fs.writeFileSync(log, ""); await read(); counts.push(fs.readFileSync(log, "utf8").split(",").reduce((n,s) => n+Number(s),0)); }',
+      "console.log(JSON.stringify({counts, unchanged: first.receipt?.unchanged}));",
+    ].join("\n"),
+    {
+      env: {
+        ...process.env,
+        HOME: dir,
+        OPENCLAW_STATE_DIR: dir,
+        TMPDIR: dir,
+        FS_SAFE_NATIVE_MODE: "off",
+        NODE_OPTIONS: "--import=" + pathToFileURL(preload).href,
+      },
+      timeout: 30000,
+    },
+  );
+  expect(child.status, child.stderr).toBe(0);
+  expect(JSON.parse(child.stdout)).toEqual({
+    counts: [2 * Number(stat.size), 0, 2 * Number(stat.size)],
+    unchanged: true,
+  });
 });
 
 describe("post-install doctor result IPC", () => {
@@ -192,61 +258,5 @@ describe("post-install doctor result IPC", () => {
       },
       null,
     );
-  });
-});
-
-describe("Doctor database write capture digest reuse", () => {
-  const dirs: string[] = [];
-  afterEach(async () => {
-    await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
-  });
-
-  it("reuses a digest its own capture verified through the real worker, never across captures", async () => {
-    const dir = await fs.mkdtemp(path.join(resolvePreferredOpenClawTmpDir(), "doctor-digests-"));
-    dirs.push(dir);
-    const file = path.join(dir, "state.sqlite");
-    const database = new DatabaseSync(file);
-    database.exec("CREATE TABLE t(v TEXT); INSERT INTO t VALUES ('x');");
-    database.close();
-    // Digest reuse needs mtime and ctime more than two seconds older than the worker's clock,
-    // so the worker's clock runs three seconds ahead instead of the test waiting.
-    const workerClock = `--import=data:text/javascript,${encodeURIComponent(
-      "const now = Date.now; Date.now = () => now() + 3000;",
-    )}`;
-    const expected = readUpdateDatabaseGenerations([file]);
-    const spy = vi.spyOn(candidateState, "readUpdateDatabaseGenerationPairIsolated");
-    const open = () => {
-      const warnings: string[] = [];
-      const capture = createUpdateDoctorDatabaseWriteCapture(expected, {
-        env: {
-          ...process.env,
-          OPENCLAW_STATE_DIR: dir,
-          NODE_OPTIONS: [process.env.NODE_OPTIONS, workerClock].filter(Boolean).join(" "),
-        },
-        signal: new AbortController().signal,
-        warn: (message) => warnings.push(message),
-      })!;
-      return { capture, warnings };
-    };
-    const first = open();
-    await first.capture.admit();
-    const digests = spy.mock.calls.at(-1)![1]!.digests!;
-    const stat = fsSync.statSync(file, { bigint: true });
-    expect(digests.get(file)).toMatchObject({
-      sha256: createHash("sha256").update(fsSync.readFileSync(file)).digest("hex"),
-      size: stat.size,
-      ino: stat.ino,
-    });
-    digests.set(file, { ...digests.get(file)!, sha256: "0".repeat(64) });
-    await first.capture.settle();
-    // The worker took the poisoned digest instead of hashing, so the generation moved.
-    expect(first.capture.receipt?.unchanged).toBe(false);
-    expect(first.warnings).toEqual([]);
-    const second = open();
-    await second.capture.admit();
-    await second.capture.settle();
-    expect(spy.mock.calls.at(-1)![1]!.digests).not.toBe(digests);
-    expect(spy.mock.calls.at(-1)![1]!.digests!.get(file)?.sha256).not.toBe("0".repeat(64));
-    expect(second.capture.receipt?.unchanged).toBe(true);
   });
 });

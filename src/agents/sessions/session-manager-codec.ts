@@ -8,7 +8,10 @@ import {
   partitionSessionFileEntries,
 } from "../../config/sessions/session-entry-codec.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
-import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
+import {
+  cloneTranscriptView,
+  freezeTranscriptEvents,
+} from "../../config/sessions/transcript-snapshot.js";
 import { selectSessionTranscriptLeafControlledPath } from "../../config/sessions/transcript-tree.js";
 import { MIN_READABLE_SESSION_VERSION } from "../../config/sessions/version.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
@@ -370,11 +373,14 @@ export function reuseResidentSessionEntryStrings(
 export function buildInitialContext(
   branch: SessionEntry[],
   residentEntries?: ReadonlyMap<string, SessionEntry>,
+  restore: (entries: SessionEntry[]) => SessionContext = buildCoreSessionContext,
 ): SessionContext {
   if (residentEntries) {
+    // Only the detached model reader supplies resident entries for string reuse.
     reuseResidentSessionEntryStrings(branch, residentEntries);
+    return restore(freezeTranscriptEvents(projectSessionModelContextData(branch)));
   }
-  return buildCoreSessionContext(projectSessionModelContextEntries(branch));
+  return restore(projectSessionModelContextEntries(branch));
 }
 
 export function buildSessionContext(

@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { root } from "@openclaw/fs-safe";
 
+export const UPDATE_STATE_STDOUT_BYTES = 1024 * 1024;
 const RESULT_FILE_RECEIPT = '"openclaw-update-state-result-file-v1"';
 
 export function createUpdateStateResultPath(stagingRoot: string): string {
@@ -10,7 +11,19 @@ export function createUpdateStateResultPath(stagingRoot: string): string {
 }
 
 /** Opt-in keeps current workers compatible with installed drivers that require stdout JSON. */
-export async function writeUpdateStateResult(value: unknown, resultPath?: string): Promise<void> {
+export async function writeUpdateStateResult(
+  value: unknown,
+  resultPath?: string,
+  verifiedDatabases?: Record<string, string>,
+): Promise<void> {
+  if (verifiedDatabases) {
+    const reply = JSON.stringify(Object.assign({ verifiedDatabases }, value));
+    if (Buffer.byteLength(reply) <= UPDATE_STATE_STDOUT_BYTES) {
+      process.stdout.write(reply);
+      return;
+    }
+    // Keep the required large result, not optional carry-over digests, in the staging file.
+  }
   const json = JSON.stringify(value);
   if (!resultPath) {
     process.stdout.write(json);

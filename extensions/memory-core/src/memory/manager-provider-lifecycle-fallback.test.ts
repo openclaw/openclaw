@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { describe, expect, it, vi } from "vitest";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
@@ -37,7 +39,9 @@ describe("memory index", () => {
   async function publish(params: Parameters<typeof createCfg>[0]) {
     const manager = await getFreshManager(createCfg(params));
     await manager.sync({ reason: "test", force: true });
+    const status = manager.status();
     await manager.close();
+    return status;
   }
   function expectFallback(manager: MemoryIndexManager) {
     expect(manager.status()).toMatchObject({
@@ -98,32 +102,95 @@ describe("memory index", () => {
     expect(fieldsOf(manager).provider?.id).toBe("local");
   });
 
-  it("reports the adopted fallback provider when the published index belongs to it", async () => {
-    await publish({
-      provider: "fallback-provider",
-      model: "fallback-provider-embed",
-    });
+  it.each([
+    {
+      label: "matching model and key",
+      indexedModel: "pinned-local.gguf",
+      documentPrefix: undefined,
+      matches: true,
+    },
+    {
+      label: "different model",
+      indexedModel: "local-embed",
+      documentPrefix: undefined,
+      matches: false,
+    },
+    {
+      label: "different key",
+      indexedModel: "pinned-local.gguf",
+      documentPrefix: "previous document format: ",
+      matches: false,
+    },
+  ])(
+    "adopts the published local fallback only for its configured identity: $label",
+    async ({ indexedModel, documentPrefix, matches }) => {
+      const published = await publish({
+        provider: "local",
+        model: "local-embed",
+        local: { modelPath: indexedModel },
+        documentPrefix,
+        cacheEnabled: false,
+      });
+      expect(published).toMatchObject({
+        provider: "local",
+        model: indexedModel,
+        custom: { indexIdentity: { status: "valid" } },
+      });
+      const indexedBatches = providerFixture.embedBatchCalls;
+      const callsBeforeReopen = providerFixture.providerCalls.length;
+      // The adapter still receives its default request model, but local.modelPath owns its index.
+      const cfg = createCfg({
+        provider: "openai",
+        model: "mock-embed",
+        fallback: "local",
+        local: { modelPath: "pinned-local.gguf" },
+        cacheEnabled: false,
+      });
+      const expectedStatus = {
+        provider: matches ? "local" : "mock",
+        model: matches ? "pinned-local.gguf" : "mock-embed",
+        custom: {
+          providerState: { mode: matches ? "fallback-active" : "active" },
+          indexIdentity: { status: matches ? "valid" : "mismatched" },
+          automaticRebuildNotice: { sequence: 0 },
+        },
+      };
 
-    const cfg = createCfg({ model: "mock-embed", fallback: "fallback-provider" });
+      const searchManager = await getFreshManager(cfg);
+      // The fixture embeds the substring "alpha"; the full token is absent from the note.
+      const results = await searchManager.search("alphasignal");
+      expect(providerFixture.providerCalls[callsBeforeReopen]?.provider).toBe("openai");
+      if (matches) {
+        expect(results).toContainEqual(
+          expect.objectContaining({
+            path: "memory/2026-01-12.md",
+            vectorScore: expect.closeTo(1, 5),
+            textScore: 0,
+          }),
+        );
+        expect(providerFixture.providerCalls.at(-1)).toMatchObject({
+          provider: "local",
+          model: "local-embed",
+        });
+      } else {
+        expect(results).toEqual([]);
+      }
+      expect(searchManager.status()).toMatchObject(expectedStatus);
+      await searchManager.close();
 
-    const searchManager = await getFreshManager(cfg);
-    const results = await searchManager.search("alpha");
-    expect(results.length).toBeGreaterThan(0);
-    expect(searchManager.status().provider).toBe("fallback-provider");
-    await searchManager.close?.();
-
-    const statusManager = await getFreshManager(cfg);
-    const probe = await statusManager.probeEmbeddingAvailability();
-    const status = statusManager.status();
-
-    expect(probe.ok).toBe(true);
-    expect(status).toMatchObject({
-      provider: "fallback-provider",
-      model: "fallback-provider-embed",
-      custom: { providerState: { mode: "fallback-active" } },
-    });
-    expect(status.custom?.indexIdentity).toEqual({ status: "valid" });
-  });
+      const statusManager = await getFreshManager(cfg);
+      expect((await statusManager.probeEmbeddingAvailability()).ok).toBe(true);
+      expect(statusManager.status()).toMatchObject(expectedStatus);
+      expect(providerFixture.embedBatchCalls).toBe(indexedBatches);
+      if (!matches) {
+        expect(
+          providerFixture.providerCalls
+            .slice(callsBeforeReopen)
+            .some((call) => call.provider === "local"),
+        ).toBe(false);
+      }
+    },
+  );
 
   it("keeps probing the configured provider when the published index matches it", async () => {
     const params = { fallback: "fallback-provider" } as const;
@@ -136,6 +203,28 @@ describe("memory index", () => {
     expect(probe.ok).toBe(true);
     expect(status.provider).toBe("mock");
     expect(status.custom?.providerState).toMatchObject({ mode: "active" });
+  });
+
+  it("publishes a new file when incremental CLI indexing switches to fallback", async () => {
+    const params = { fallback: "fallback-provider" } as const;
+    await publish(params);
+    await fs.writeFile(path.join(fixture.paths.memory, "new.md"), "Beta memory line.");
+    const manager = await getFreshManager(createCfg(params), "cli", true);
+    providerFixture.beforeEmbedBatch = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(providerFixture.createLocalWorkerExitError())
+      .mockResolvedValue(undefined);
+
+    await manager.sync({ reason: "cli" });
+
+    expect(manager.status()).toMatchObject({
+      provider: "fallback-provider",
+      files: 2,
+      dirty: false,
+    });
+    await expect(manager.search("beta")).resolves.toEqual(
+      expect.arrayContaining([expect.objectContaining({ path: "memory/new.md" })]),
+    );
   });
 
   it("rebuilds with fallback provider during explicit identity repair", async () => {

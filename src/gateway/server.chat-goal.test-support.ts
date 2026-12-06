@@ -12,6 +12,7 @@ import {
   patchSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import * as sessionIdentity from "../config/sessions/session-accessor.sqlite-identity.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { initializeGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { RespondFn } from "./server-methods/types.js";
@@ -73,16 +74,16 @@ export function registerGoalChatRestartSettlementCase(fixture: {
   scope: () => GoalChatScope;
   createStorePath: () => string;
   send: (params: Record<string, unknown>) => Promise<Mock<RespondFn>>;
-  assertNoModelRun: () => void;
+  assertOneModelRun: () => void;
 }) {
-  it("records a first Goal's retryable failure in its new store when input publication throws after commit", async () => {
+  it("keeps a committed first Goal replayable when its identity notification fails", async () => {
     await releaseGatewaySessionStoreFixture(path.dirname(fixture.scope().storePath));
     const storePath = fixture.createStorePath();
     await prepareGatewayReplyRuntimeForTest({ force: true });
     expect(existsSync(storePath)).toBe(false);
     const { sessionId: _sessionId, ...request } = createGoalChatStartRequest(
       fixture.scope(),
-      "Keep the committed Goal after publication fails",
+      "Keep the committed Goal after its notification fails",
       "goal-publication-failure",
     );
     const publish = sessionIdentity.publishCommittedSessionIdentity;
@@ -99,14 +100,22 @@ export function registerGoalChatRestartSettlementCase(fixture: {
     try {
       const response = await fixture.send(request);
       expect(rejected, `Publication calls: ${notification.mock.calls.length}`).toBe(true);
-      expect(response.mock.calls[0]?.[0]).toBe(false);
-      fixture.assertNoModelRun();
+      expect(response.mock.calls[0]).toMatchObject({
+        0: true,
+        1: { status: "started", runId: request.idempotencyKey },
+      });
+      expect((await waitForGatewayActiveWork(30_000)).drained).toBe(true);
+      fixture.assertOneModelRun();
+      expect(loadSessionEntry(fixture.scope())?.lastRunId).toBeUndefined();
       expect(loadSessionEntry(fixture.scope())).toMatchObject({
-        status: "failed",
-        lastRunId: request.idempotencyKey,
         abortedLastRun: false,
         goal: { objective: request.message },
       });
+      expect(readGoalChatUserMessages(fixture.scope())).toHaveLength(1);
+      const replay = await fixture.send(request);
+      expect(replay.mock.calls[0]?.[0]).toBe(true);
+      expect((await waitForGatewayActiveWork(30_000)).drained).toBe(true);
+      fixture.assertOneModelRun();
       expect(readGoalChatUserMessages(fixture.scope())).toHaveLength(1);
     } finally {
       notification.mockRestore();
@@ -337,5 +346,51 @@ export function registerGoalChatSpawnCases(fixture: {
     expect(loadSessionEntry(scope())?.goal).toBeUndefined();
     expect(userMessages()).toEqual([]);
     expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  });
+}
+
+export function registerGoalChatRejectedStartCases({
+  scope,
+  runEmbeddedAgent,
+  rpc,
+}: {
+  scope: () => GoalChatScope;
+  runEmbeddedAgent: MockInstance<typeof executeEmbeddedAgent>;
+  rpc: (method: "chat.send", params: Record<string, unknown>) => Promise<Mock<RespondFn>>;
+}) {
+  it.each([
+    { caseName: "the existing session is busy", busy: true, entry: {} },
+    {
+      caseName: "the session used the native Codex harness",
+      entry: { agentHarnessId: "codex" },
+    },
+  ])("leaves no Goal or turn when $caseName", async ({ entry, busy }) => {
+    const { sessionKey, sessionId } = scope();
+    await patchSessionEntryCore(scope(), () => entry);
+    const runId = "existing-goal-session-run";
+    if (busy) {
+      registerAgentRunContext(runId, {
+        sessionKey,
+        sessionId,
+        agentId: "main",
+        projectSessionActive: true,
+      });
+    }
+    try {
+      const result = await rpc(
+        "chat.send",
+        createGoalChatStartRequest(scope(), "Finish the release checklist", randomUUID()),
+      );
+      expect(result).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: "INVALID_REQUEST" }),
+      );
+      expect(loadSessionEntry(scope())?.goal).toBeUndefined();
+      expect(readGoalChatUserMessages(scope())).toEqual([]);
+      expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    } finally {
+      clearAgentRunContext(runId);
+    }
   });
 }

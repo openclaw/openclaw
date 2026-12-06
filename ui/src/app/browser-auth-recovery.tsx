@@ -15,6 +15,7 @@ import {
   resolveControlUiAuthCandidates,
   type ControlUiAuthSource,
 } from "./control-ui-auth.ts";
+import { registerControlUiReloadGuard } from "./document-reload-guard.ts";
 import { ensureCustomElementDefined } from "./lazy-custom-element.ts";
 import { webKitHostWindow } from "./native-webkit-bridge.ts";
 
@@ -128,6 +129,15 @@ export function startBrowserAuthRecovery(
     });
   };
 
+  const stopReloadGuard = registerControlUiReloadGuard(
+    () => !pending && !signInRequired,
+    () => {
+      if (signInRequired) {
+        showDialog();
+      }
+    },
+  );
+
   function check(explicit = false): Promise<void> | undefined {
     if (lifetime.signal.aborted || pending || (!explicit && Date.now() - lastProbeAt < 30_000)) {
       return pending;
@@ -215,12 +225,15 @@ export function startBrowserAuthRecovery(
     return pending;
   }
 
-  const stopFailures = bindBrowserHttpFailures((url) => {
-    const request = url === null ? root : URL.parse(url, window.location.href);
-    if (request?.origin === root.origin && request.pathname.startsWith(root.pathname)) {
-      void check();
-    }
-  });
+  const stopFailures = bindBrowserHttpFailures(
+    (url) => {
+      const request = url === null ? root : URL.parse(url, window.location.href);
+      if (request?.origin === root.origin && request.pathname.startsWith(root.pathname)) {
+        void check();
+      }
+    },
+    () => pending,
+  );
   const serviceWorker = navigator.serviceWorker;
   const onWorkerMessage = (event: MessageEvent) => {
     if (
@@ -250,6 +263,7 @@ export function startBrowserAuthRecovery(
   listen(document, "visibilitychange", onVisibilityChange, options);
   return () => {
     lifetime.abort();
+    stopReloadGuard();
     modalHost.dispose();
     stopFailures();
   };

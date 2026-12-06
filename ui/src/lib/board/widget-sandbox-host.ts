@@ -394,6 +394,7 @@ export class BoardWidgetSandboxHost {
       sandboxUrl: options.sandboxUrl,
       sandboxShellHtml: options.widget.sandboxShellHtml,
       documentKey: this.documentKey(),
+      documentUrl: options.resolveFrameUrl(options.widget.name, options.widget.revision),
       loadDocument: (signal) => this.fetchDocument(options, signal),
       retryDocument: retryableDocumentError,
       onLoaded: () => {

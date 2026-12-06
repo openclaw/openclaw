@@ -1,4 +1,9 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import {
+  handleMarkdownCodeBlockClick,
+  renderMarkdownCodeBlock,
+} from "../../../components/markdown-code-blocks.ts";
+import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import { registerChatSearchTextBlock, watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import { publishTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 import { TranscriptSearchState } from "./chat-transcript-search-state.ts";
@@ -44,8 +49,8 @@ it("updates changed text without replacing other blocks or panes and retires clo
   const ranges = () => Array.from(CSS.highlights.get(CHAT_SEARCH_HIGHLIGHT) ?? []);
   const inBlock = (block: Element) =>
     ranges().filter((range) => block.contains(range.startContainer));
-  firstSearch.setQuery("needle");
-  secondSearch.setQuery("needle");
+  firstSearch.setQuery(compileTranscriptSearch("needle"));
+  secondSearch.setQuery(compileTranscriptSearch("needle"));
   await nextFrame();
   expect(ranges().map((range) => (range instanceof Range ? range.toString() : null))).toEqual([
     "Needle",
@@ -83,6 +88,35 @@ it("updates changed text without replacing other blocks or panes and retires clo
   expect(CSS.highlights.has(CHAT_SEARCH_HIGHLIGHT)).toBe(false);
 });
 
+it("reveals a matching code block inside closed sections without expanding summary-only hits", async () => {
+  const root = document.body.appendChild(document.createElement("section"));
+  root.addEventListener("click", handleMarkdownCodeBlockClick);
+  const search = watchSearch(root);
+  const block = root.appendChild(document.createElement("div"));
+  block.className = "chat-text";
+  const lines = Array.from({ length: 12 }, (_, index) => `echo step${index}`);
+  lines[9] = "echo RELEASE_CHECKPOINT";
+  const code = renderMarkdownCodeBlock(lines.join("\n"), "bash", {
+    codeBlockInteraction: "interactive",
+  });
+  block.innerHTML = `<details><summary>Notes</summary><details><summary>Steps</summary>${code}</details></details>
+    <details><summary><b>RELEASE_CHECKPOINT</b></summary>Other notes</details>`;
+  const release = registerChatSearchTextBlock(block);
+  onTestFinished(() => {
+    search.close();
+    release();
+    root.remove();
+  });
+  search.setQuery(compileTranscriptSearch("release_checkpoint"));
+  await nextFrame();
+  expect(Array.from(block.querySelectorAll("details"), (section) => section.open)).toEqual([
+    true,
+    true,
+    false,
+  ]);
+  expect(block.querySelector(".code-block-wrapper")!.classList).toContain("is-expanded");
+});
+
 it("cancels a queued text refresh when a query changes and search closes before the frame", async () => {
   const root = document.body.appendChild(document.createElement("section"));
   const search = watchSearch(root);
@@ -96,11 +130,11 @@ it("cancels a queued text refresh when a query changes and search closes before 
     root.remove();
     vi.restoreAllMocks();
   });
-  search.setQuery("needle");
+  search.setQuery(compileTranscriptSearch("needle"));
   await nextFrame();
   block.firstChild!.textContent += " changed";
   await Promise.resolve();
-  search.setQuery("changed");
+  search.setQuery(compileTranscriptSearch("changed"));
   search.close();
   const read = vi.spyOn(document, "createTreeWalker");
   const range = vi.spyOn(document, "createRange");
@@ -132,7 +166,7 @@ it("materializes matches as their text enters the viewport without searching it 
   });
   const highlightedNodes = () =>
     Array.from(CSS.highlights.get(CHAT_SEARCH_HIGHLIGHT) ?? [], (range) => range.startContainer);
-  search.setQuery("needle");
+  search.setQuery(compileTranscriptSearch("needle"));
   await nextFrame();
   expect(highlightedNodes()).toEqual([first.firstChild]);
   const read = vi.spyOn(document, "createTreeWalker");

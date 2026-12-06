@@ -9,6 +9,7 @@ import {
   type CdpActionTimeouts,
   type CdpDocumentIdentities,
 } from "./cdp-page-session.js";
+import { PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS } from "./cdp-timeouts.js";
 import {
   appendCdpPath,
   assertCdpEndpointAllowed,
@@ -36,6 +37,35 @@ export async function getDocumentIdentitiesViaCdp(opts: {
     commandTimeoutMs: opts.timeoutMs ?? 5000,
     ...(opts.lookup ? { lookup: opts.lookup } : {}),
   });
+}
+
+/** Chrome emits Inspector.targetCrashed before acknowledging Inspector.enable on a dead page. */
+export async function readCdpTargetCrashState(opts: {
+  wsUrl: string;
+  lookup?: typeof dnsLookupCb;
+  signal?: AbortSignal;
+}): Promise<boolean | undefined> {
+  let crashed = false;
+  try {
+    await withCdpSocket(opts.wsUrl, (send) => send("Inspector.enable"), {
+      lookup: opts.lookup,
+      signal: opts.signal,
+      abortScope: "operation",
+      handshakeRetries: 0,
+      handshakeTimeoutMs: PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS,
+      commandTimeoutMs: PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS,
+      onEvent(method) {
+        if (method === "Inspector.targetCrashed") {
+          crashed = true;
+        }
+      },
+    });
+    return crashed;
+  } catch {
+    opts.signal?.throwIfAborted();
+    // A failed connection says nothing about the renderer. Let the requested action proceed.
+    return undefined;
+  }
 }
 
 export async function captureScreenshot(opts: {
@@ -85,6 +115,9 @@ export async function captureScreenshot(opts: {
 export async function createTargetViaCdp(opts: {
   cdpUrl: string;
   url: string;
+  /** The profile's CDP policy for the endpoint and its discovery. */
+  cdpPolicy: SsrFPolicy;
+  /** The page navigation policy for `url`. */
   ssrfPolicy?: SsrFPolicy;
   timeouts?: CdpActionTimeouts;
   signal?: AbortSignal;
@@ -99,8 +132,8 @@ export async function createTargetViaCdp(opts: {
       allowOperatorPages: opts.allowOperatorPages,
     }),
   });
-  const configuredCdpPin = await assertCdpEndpointAllowed(opts.cdpUrl, opts.ssrfPolicy);
-  const cdpControlPolicy = scopeCdpPolicyToConfiguredEndpoint(opts.cdpUrl, opts.ssrfPolicy);
+  const configuredCdpPin = await assertCdpEndpointAllowed(opts.cdpUrl, opts.cdpPolicy);
+  const cdpControlPolicy = scopeCdpPolicyToConfiguredEndpoint(opts.cdpUrl, opts.cdpPolicy);
 
   const endpoint = await resolveCdpWebSocketDiscovery(opts.cdpUrl, async (discoveryUrl) => {
     let version: { webSocketDebuggerUrl?: string } | null = null;

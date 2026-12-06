@@ -7,6 +7,21 @@ import (
 	"testing"
 )
 
+func TestPostprocessLocalizedDocsKeepsSourceOutlineForSectionLinks(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "docs.json"), "{}")
+	writeFile(t, filepath.Join(root, "tool-search.md"), "[Modes](#modes)\n\n## Modes\n\n~~~md\n## Example only\n~~~\n\n### Search\n")
+	page := filepath.Join(root, "zh-CN", "tool-search.md")
+	writeFile(t, page, "---\nx-i18n:\n  postprocess_version: locale-links-v1\n---\n\n[模式](#modes)\n\n## 模式\n\n### 搜索\n")
+	if err := postprocessLocalizedDocs(root, "zh-CN", []string{page}); err != nil {
+		t.Fatal(err)
+	}
+	front, body := splitFrontMatter(mustReadFile(t, page))
+	if !strings.Contains(front, "source_headings: [\"## Modes\",\"### Search\"]") || !strings.Contains(body, "[模式](#modes)") {
+		t.Fatalf("missing source outline or changed fragment:\n%s\n%s", front, body)
+	}
+}
+
 func TestPostprocessLocalizedDocsRejectsProtocolMarkerLeak(t *testing.T) {
 	docsRoot := t.TempDir()
 	writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)

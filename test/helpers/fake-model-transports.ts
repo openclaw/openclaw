@@ -3,6 +3,7 @@
 // with one text reply or one tool call in that transport's streaming format.
 import type { ServerResponse } from "node:http";
 import { crc32 } from "node:zlib";
+import { omitResponsesReplayEnvelopes } from "../../scripts/e2e/lib/anthropic-cache/prefix-stability.mts";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../src/config/types.models.js";
 
 const FAKE_TRANSPORTS = [
@@ -82,7 +83,9 @@ export function readWireRequest(api: FakeTransport, body: Record<string, unknown
     messages = (body.messages ?? []) as unknown[];
   }
   const systemJson = json(system);
-  const messageJson = messages.map(json);
+  const messageJson = (
+    api === "openai-responses" ? omitResponsesReplayEnvelopes(messages) : messages
+  ).map(json);
   return {
     system: systemJson,
     tools: json(tools),
@@ -416,10 +419,14 @@ export function writeReply(
 export function buildFakeProvider(
   api: FakeTransport,
   origin: string,
-  { reasoning = false, continuation = false }: { reasoning?: boolean; continuation?: boolean } = {},
+  {
+    reasoning = false,
+    continuation = false,
+    hostedSearch = false,
+  }: { reasoning?: boolean; continuation?: boolean; hostedSearch?: boolean } = {},
 ) {
   const id = MODEL_IDS[api];
-  const providerId = `fake-${api}`;
+  const providerId = hostedSearch ? "clawrouter" : `fake-${api}`;
   const model = (modelId: string, contextWindow: number): ModelDefinitionConfig => ({
     id: modelId,
     name: `Fake ${modelId}`,
@@ -431,6 +438,9 @@ export function buildFakeProvider(
     maxTokens: 4096,
     ...(api === "openai-responses" && continuation
       ? { compat: { supportsResponsesContinuation: true } }
+      : {}),
+    ...(hostedSearch
+      ? { params: { clawrouterRoute: { api, baseUrl, hostedWebSearch: true } } }
       : {}),
   });
   const baseUrl =

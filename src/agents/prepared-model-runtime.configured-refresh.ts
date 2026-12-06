@@ -1,3 +1,4 @@
+import { createRuntimeConfigReader, readRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { prepareModelPricingContext } from "../model-catalog/pricing.js";
@@ -10,7 +11,7 @@ import {
   type ActiveRemoteModelCatalog,
   type RemoteCatalogPublicationResult,
 } from "../model-catalog/remote-overlay.js";
-import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
   recordPreparedModelCatalogReplacement,
@@ -154,6 +155,10 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     progress?: Parameters<typeof publishPreparedModelRuntimeOwnerBatch>[0]["progress"];
   },
 ): Promise<void> {
+  // Gateway startup may prepare owners before publishing the live config.
+  const readPolicyConfig = context.gatewayLifecycleActive
+    ? readRuntimeConfig
+    : createRuntimeConfigReader(config);
   await prepareSharedAuthStoreOwnership();
   const { owners, agentBuildCompletions, gatewayLifecycleActive, isPublicationCurrent, progress } =
     context;
@@ -176,7 +181,7 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     }
     knownKeys.add(key);
     const owner = owners.get(key);
-    entries.push({ owner, input });
+    entries.push({ owner, input: { ...input, readPolicyConfig } });
   }
   for (const [key, owner] of owners) {
     if (!isPreparedModelRuntimeOwnerInRefreshScope(owner, options.agentIds)) {
@@ -379,10 +384,23 @@ async function publishPreparedModelRuntimeCatalogReplacement(
         }
       }
       for (const [index, { owner }] of claims.entries()) {
-        recordPreparedModelCatalogReplacement(owner.snapshot!, candidates[index]!.snapshot!);
+        const previousSnapshot = owner.snapshot!;
+        const replacement = candidates[index]!.snapshot!;
+        const providerIds = previousSnapshot.readPendingScopedNativeRefresh?.();
+        recordPreparedModelCatalogReplacement(previousSnapshot, replacement);
         owner.generation += 1;
         retirePreparedModelRuntimeGeneration(owner);
         releasePreparedPluginPublication(owner);
+        if (providerIds?.length) {
+          // Resume the admitted scoped demand, not the retired generation’s results.
+          void replacement
+            .loadFullModelCatalog?.({
+              providerIds,
+              refresh: true,
+              requireNativeProviderOwnership: true,
+            })
+            .catch(() => undefined);
+        }
       }
       publication.staged.clear();
     });

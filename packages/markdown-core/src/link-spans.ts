@@ -1,7 +1,9 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 type PositionedMarkdownNode = {
   type: string;
+  url?: string;
   position?: { start?: { offset?: number }; end?: { offset?: number } };
   children?: PositionedMarkdownNode[];
 };
@@ -32,4 +34,39 @@ export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, nu
   }
 
   return spans.toSorted((left, right) => left[0] - right[0]);
+}
+
+/** Explicit file links are attachment requests; references and images retain their own contracts. */
+export function findMarkdownFileLinkSpans(markdown: string): Array<{
+  start: number;
+  end: number;
+  destination: string;
+}> {
+  if (!/file:/i.test(markdown)) {
+    return [];
+  }
+  const tree: PositionedMarkdownNode = fromMarkdown(markdown);
+  const links: Array<{ start: number; end: number; destination: string }> = [];
+  const pending = [tree];
+  while (pending.length > 0) {
+    const span = pending.pop();
+    if (!span) {
+      continue;
+    }
+    let node = span;
+    // Emphasis with no other content belongs to the attachment, not the surrounding prose.
+    while ((node.type === "strong" || node.type === "emphasis") && node.children?.length === 1) {
+      node = expectDefined(node.children[0], "Sole emphasis child");
+    }
+    if (node.type === "link" && node.url && /^file:/i.test(node.url)) {
+      const start = span.position?.start?.offset;
+      const end = span.position?.end?.offset;
+      if (start !== undefined && end !== undefined) {
+        links.push({ start, end, destination: node.url });
+      }
+    } else {
+      pending.push(...(node.children ?? []));
+    }
+  }
+  return links.toSorted((left, right) => left.start - right.start);
 }
