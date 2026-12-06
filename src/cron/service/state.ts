@@ -215,6 +215,12 @@ export type CronServiceDeps = {
       jobId?: string;
     },
   ) => void | Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Post a script's passive notification without making it another requester's model input. */
+  postScriptNotice?: (
+    text: string,
+    target: SessionEventTarget,
+    assertCurrent: () => void,
+  ) => Promise<void>;
   deferSessionEvent?: (
     text: string,
     job: CronJob,

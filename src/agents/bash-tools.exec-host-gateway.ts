@@ -546,8 +546,6 @@ export async function processGatewayAllowlist(
   const approvalAllowAlwaysPersistence =
     params.approvalTransport ||
     mutableFileApprovalRequiresOneShot ||
-    (params.autoReview === true &&
-      (autoReviewBlockedByShellStartup || !unpinnedEligibility.eligible)) ||
     (requiresAllowlistPlanApproval && allowAlwaysPersistence.kind === "patterns")
       ? ONE_SHOT_ALLOW_ALWAYS
       : allowAlwaysPersistence;

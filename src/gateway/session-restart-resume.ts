@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { hasExecYieldWake } from "../agents/bash-tools.exec-notify.js";
 import {
   resolveSessionYieldedRequesterRunId,
   resolveSessionYieldWait,
@@ -20,7 +21,9 @@ import {
 } from "../config/sessions/session-restart-recovery.js";
 import {
   createLiveRestartResumeMarker,
+  isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
+  restartResumeSelectionOwnsRetainedRun,
   selectPendingRestartShellCalls,
   selectRestartResumeOperatorSource,
 } from "../config/sessions/session-restart-resume-scope.js";
@@ -40,6 +43,8 @@ import { completeGatewayAgentRestartRecovery } from "../infra/gateway-boot-lifec
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { chatRef } from "../sessions/chat-ref.js";
+import { shouldWake } from "../sessions/owed.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
@@ -172,11 +177,12 @@ async function persistRunningSessions(
               ? entry.lifecycleRunId
               : resolveSessionYieldedRequesterRunId(entry);
             const ownsCurrentRequester =
-              session.interruptedOperation &&
-              (!session.completionInput ||
-                (retainedRequesterRunId &&
-                  findSessionControllerOperationByRunId(retainedRequesterRunId) ===
-                    session.interruptedOperation));
+              restartResumeSelectionOwnsRetainedRun(session, retainedRequesterRunId) ||
+              (session.interruptedOperation &&
+                (!session.completionInput ||
+                  (retainedRequesterRunId &&
+                    findSessionControllerOperationByRunId(retainedRequesterRunId) ===
+                      session.interruptedOperation)));
             const recoverRetainedRequester = retainedRequesterRunId && !ownsCurrentRequester;
             // A watched steer can yield while the child retains its original completion
             // requester. Only the root's exact saved marker may recover that later yield.
@@ -457,7 +463,25 @@ async function resumeRestartStore(
                 parked = "waiting";
               }
             }
-            if (parked === "unreachable" && !skip) {
+            if (
+              parked === "unreachable" &&
+              !skip &&
+              (hasExecYieldWake({ sessionKey, agentId }) ||
+                (await shouldWake(chatRef({ agentId, storePath: target.storePath, sessionKey }))))
+            ) {
+              parked = "waiting";
+            }
+            if (
+              parked === "unreachable" &&
+              (!skip ||
+                (skip === "subagent" &&
+                  selected.resumeAfterRestart !== undefined &&
+                  !isRestartResumeEntryOutOfScope(selected) &&
+                  restartResumeMarkerMatchesRun(
+                    selected.resumeAfterRestart,
+                    selected.lifecycleRunId,
+                  )))
+            ) {
               parked = "resume";
             }
             if (

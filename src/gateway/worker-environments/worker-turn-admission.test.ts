@@ -414,7 +414,7 @@ describe("worker-side before_agent_run admission", () => {
       },
       isStopping: () => false,
       now: Date.now,
-      withLock: async (_key, task) => await task(),
+      withTurnLock: async (_key, task) => await task(),
     });
     const admissionError =
       "Worker turn input admission is required before persistence or inference";

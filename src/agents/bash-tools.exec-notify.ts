@@ -33,20 +33,22 @@ import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/sessio
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
-  listFinishedSessions,
-  listRunningSessions,
+  hasExecYieldWake,
+  listChatRunningSessions,
+  listYieldAwaitableExecs,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
   type ProcessSession,
 } from "./bash-process-registry.js";
 import {
   appendExecTimeoutRetryGuidance,
-  hasExitWake,
   renderExecDroppedOutputNote,
   renderExecExitLabel,
   renderExecOutputFile,
 } from "./bash-tools.exec-output.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+
+export { hasExecYieldWake, listChatRunningSessions, listYieldAwaitableExecs };
 
 /** Capture the original session before spawning work that may outlive its turn. */
 export function prepareExecExitNotification(
@@ -112,36 +114,6 @@ const processChat = (session: ProcessSession) =>
   session.sessionKey && session.agentId
     ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
     : undefined;
-
-/** Running commands this chat started, from any of its runs. */
-export function listChatRunningSessions(chat: ExecChat): ProcessSession[] {
-  const key = execChatKey(chat);
-  return listRunningSessions().filter((session) => processChat(session) === key);
-}
-
-/**
- * Wake-armed running commands of this chat; each one's deadline bounds a yield on it. The chat
- * owns its commands, so a later run awaits commands an earlier run started.
- */
-export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSession[] {
-  if (!chat?.sessionKey) {
-    return [];
-  }
-  return listChatRunningSessions(chat).filter(
-    (session) => !session.cancellationRequested && hasExitWake(session),
-  );
-}
-
-/** The notification owner keeps a wake alive through finalization; the owed row covers the rest. */
-export function hasExecYieldWake(chat: ExecChat): boolean {
-  if (listYieldAwaitableExecs(chat).length > 0) {
-    return true;
-  }
-  const key = execChatKey(chat);
-  return listFinishedSessions().some(
-    (session) => session.finalizing && session.resumesYieldedRun && processChat(session) === key,
-  );
-}
 
 /** An accepted sessions_yield awaits these commands: each exit resumes the yielded chat. */
 export function awaitExecsForYield(sessions: readonly ProcessSession[]): void {

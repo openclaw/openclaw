@@ -63,7 +63,8 @@ suite.define(() => {
         const editor = composer.locator("textarea");
         const model = composer.locator("[data-chat-model-select]");
         const standalone = composer.locator("[data-chat-thinking-select]");
-        await standalone.waitFor({ state: "attached" });
+        await model.waitFor({ state: "attached" });
+        await polledCount(standalone).toBe(0);
         await editor.tap();
         await page.evaluate(() => {
           const viewport = window.visualViewport!;
@@ -96,9 +97,13 @@ suite.define(() => {
         await tap(model);
         const menu = composer.locator(".chat-controls__model-menu");
         const slider = menu.getByRole("slider");
+        const preferences = menu.locator('[data-tab-value="preferences"]');
+        await tap(preferences);
         await polledAttribute(slider, "data-chat-thinking-values").toBe("off,low");
+        await tap(menu.getByRole("tab", { name: "Models", exact: true }));
         await tap(menu.locator('[data-chat-model-option="openai/gpt-5.4"]').first());
         await polledAttribute(model, "data-chat-select-value").toBe("openai/gpt-5.4");
+        await tap(preferences);
         await polledAttribute(slider, "data-chat-thinking-values").toBe("off,medium,high");
         await tap(slider, 0.98);
         await polledAttribute(slider, "aria-valuetext").toBe("High");
@@ -282,53 +287,43 @@ suite.define(() => {
       });
       await composer.locator(".chat-attachments-preview").waitFor({ state: "visible" });
       await composer.locator("textarea").click();
-      for (const [kind, trigger] of [
-        ["model", '[data-chat-model-select="true"]'],
-        ["effort", '[data-chat-thinking-select="true"]'],
-      ] as const) {
-        const menu = `.chat-controls__${kind}-menu`;
-        const popup = composer.locator(`.chat-controls__${kind}-picker > [data-anchored-overlay]`);
-        const visibleTrigger = composer.locator(trigger);
-        await polledVisible(visibleTrigger).toBe(true);
-        await visibleTrigger.click();
-        // The popup scales while opening; measure its settled viewport bounds.
-        await waitForControlUiProofSurface(popup, [page.locator(menu)]);
-        const [composerBox, footerBox, menuBox, triggerBox] = await Promise.all([
-          layoutBox(composer),
-          layoutBox(composer.locator(".agent-chat__composer-footer")),
-          layoutBox(page.locator(menu)),
-          layoutBox(visibleTrigger),
-        ]);
-        expect(menuBox.y).toBeGreaterThanOrEqual(0);
-        expect(bottom(menuBox)).toBeLessThanOrEqual(853);
-        if (kind === "model") {
-          expect(menuBox.x).toBeGreaterThanOrEqual(0);
-          expect(right(menuBox)).toBeLessThanOrEqual(394);
-        } else {
-          // The effort menu remains anchored above the composer.
-          expect(menuBox.x).toBeCloseTo(16, 0);
-          expect(right(menuBox)).toBeCloseTo(393 - 16, 0);
-          expect(menuBox.width).toBeCloseTo(393 - 2 * 16, 0);
-          expect(bottom(menuBox)).toBeLessThanOrEqual(composerBox.y + 1);
-        }
-        expect(bottom(triggerBox)).toBeLessThanOrEqual(853);
-        expect(bottom(footerBox)).toBeLessThanOrEqual(853);
-        await page.keyboard.press("Escape");
+      const model = composer.locator('[data-chat-model-select="true"]');
+      const popup = composer.getByRole("dialog");
+      const modelMenu = composer.locator(".chat-controls__model-menu");
+      const models = modelMenu.getByRole("tab", { name: "Models" });
+      const preferences = modelMenu.locator('[data-tab-value="preferences"]');
+      const firstPreference = modelMenu
+        .locator(
+          "[data-chat-thinking-slider]:not([disabled]), [data-chat-speed-option]:not([disabled])",
+        )
+        .first();
+      await polledVisible(model).toBe(true);
+      for (const control of [model, composer.locator(".agent-chat__composer-footer")]) {
+        // Focusing the attachment-expanded composer animates it into place.
+        await expect.poll(async () => bottom(await layoutBox(control))).toBeLessThanOrEqual(853);
       }
-      const effort = composer.locator('[data-chat-thinking-select="true"]');
-      await effort.press("Enter");
-      await polledVisible(composer.locator(".chat-controls__effort-menu")).toBe(true);
-      await effort.press("Tab");
-      const focusedEffortControl = composer.locator(
-        "[data-chat-thinking-slider]:not([disabled]), [data-chat-speed-option]:not([disabled])",
-      );
-      await polledFocus(focusedEffortControl.first()).toBe(true);
+      await model.press("Enter");
+      await waitForControlUiProofSurface(popup, [models]);
+      await page.keyboard.press("Tab");
+      await polledFocus(models).toBe(true);
+      await page.keyboard.press("ArrowRight");
+      await polledFocus(preferences).toBe(true);
+      await firstPreference.waitFor();
+      await page.keyboard.press("Tab");
+      await polledFocus(firstPreference).toBe(true);
+      const sheetBox = await layoutBox(popup);
+      expect(sheetBox.x).toBeCloseTo(0, 0);
+      expect(right(sheetBox)).toBeCloseTo(393, 0);
+      expect(sheetBox.y).toBeGreaterThanOrEqual(0);
+      expect(bottom(sheetBox)).toBeCloseTo(852, 0);
       await page.keyboard.press("Escape");
-      await polledFocus(effort).toBe(true);
+      await polledVisible(modelMenu).toBe(false);
+      await polledFocus(model).toBe(true);
 
       await page.setViewportSize({ width: 390, height: 900 });
-      await composer.locator('[data-chat-model-select="true"]').click();
-      const modelMenu = composer.locator(".chat-controls__model-menu");
+      await model.click();
+      await polledAttribute(models, "aria-selected").toBe("true");
+      await modelMenu.getByRole("button", { name: "Search models" }).click();
       const search = modelMenu.locator("[data-chat-model-search]");
       const result = modelMenu.locator('[data-chat-model-option="openai/gpt-5.5"]').first();
       // A mobile keyboard reduces and may pan the visual viewport without resizing layout.

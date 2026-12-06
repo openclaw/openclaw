@@ -429,6 +429,9 @@ function* createMessageToolSteps(
         params,
         action,
         requestedChannel,
+        requestedAccountId,
+        hasChannelTurnContext,
+        sessionKey: options?.runSessionKey,
         toolContext: effectiveCurrentChannel,
         agentId: resolvedAgentId,
       });

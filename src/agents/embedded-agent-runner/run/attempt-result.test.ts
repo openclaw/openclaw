@@ -9,6 +9,7 @@ import {
   captureAgentPluginRuntimeRefresh,
   createAgentPluginRuntimeRefresh,
 } from "../../plugin-runtime-refresh.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../prepared-model-runtime.errors.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
@@ -20,6 +21,7 @@ import { createSettledStreamResult } from "./attempt-stream.test-helpers.js";
 import { resolveSettledTurnFinalizationRequest } from "./incomplete-turn-recovery.js";
 import { buildPayloads } from "./payloads.test-helpers.js";
 import { normalizeEmbeddedRunAttemptResult } from "./run-attempt-result.js";
+import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./superseded-runtime-recovery.js";
 import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
 import { expectComplete, makeTerminalInput } from "./terminal-resolution.test-support.js";
 import type { EmbeddedRunAttemptResult, EmbeddedRunAttemptTrajectoryRecorder } from "./types.js";
@@ -443,6 +445,65 @@ describe("attempt result projection", () => {
           refresh.request();
           refresh.stopAtStep();
         }
+        completeFixture(fixture);
+      });
+
+      expect(output).toHaveBeenCalledTimes(outputs);
+    },
+  );
+
+  it.each([
+    { name: "settled superseded attempt within retry cap", retries: 0, activeCount: 0, outputs: 0 },
+    {
+      name: "retry cap exhausted",
+      retries: MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES,
+      activeCount: 0,
+      outputs: 1,
+    },
+    { name: "active unsettled tool", retries: 0, activeCount: 1, outputs: 1 },
+  ])(
+    "defers llm_output only when supersession recovery will continue ($name)",
+    ({ retries, activeCount, outputs }) => {
+      const toolAssistant = makeAssistantMessageFixture({
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "call_1", name: "write", arguments: {} }],
+      });
+      const supersededAssistant = makeAssistantMessageFixture({
+        stopReason: "error",
+        content: [],
+        errorCode: new PreparedModelRuntimePublicationSupersededError().code,
+        errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
+      });
+      const fixture = createResultFixture({
+        hasSuccessfulModelResponse: true,
+        currentAttemptCompletedAssistant: supersededAssistant,
+        messagesSnapshot: [
+          { role: "user", content: "finish work", timestamp: 1 } as never,
+          toolAssistant,
+          {
+            role: "toolResult",
+            toolCallId: "call_1",
+            toolName: "write",
+            content: [{ type: "text", text: "ok" }],
+            isError: false,
+            timestamp: 2,
+          } as never,
+          supersededAssistant,
+        ],
+        toolMetas: [{ toolCallId: "call_1", toolName: "write", replaySafe: false } as never],
+      });
+      vi.spyOn(
+        fixture.input.preparedStreamRuntime.stream.subscription,
+        "getItemLifecycle",
+      ).mockReturnValue({
+        startedCount: 1,
+        completedCount: 1 - activeCount,
+        activeCount,
+      });
+      vi.spyOn(fixture.hookRunner, "hasHooks").mockReturnValue(true);
+      const output = vi.spyOn(fixture.hookRunner, "runLlmOutput").mockResolvedValue(undefined);
+
+      createAgentPluginRuntimeRefresh({ getSupersededRuntimeRetries: () => retries }).run(() => {
         completeFixture(fixture);
       });
 

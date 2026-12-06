@@ -2,7 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 // Static method policy is shared by metadata discovery and runtime target resolution.
 // Keep it independent of session storage so scope/profile classification does not load the runtime.
-type SessionMutationTargetField = "key" | "parentSessionKey" | "sessionKey";
+type SessionMutationTargetField = "key" | "parentSessionKey" | "requesterSessionKey" | "sessionKey";
 
 type SessionTargetPolicy = {
   fields?: readonly SessionMutationTargetField[];
@@ -100,6 +100,10 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["talk.session.steer", { fields: ["sessionKey"], profileIndependent: true }],
   ["talk.session.appendAudio", { profileIndependent: true }],
   ["talk.session.close", { profileIndependent: true }],
+  // Voice Call forks requesterSessionKey into the call's session and reports back to it. The
+  // call's own sessionKey keeps the direct-key check: the plugin creates that session itself.
+  ["voicecall.initiate", { fields: ["requesterSessionKey"] }],
+  ["voicecall.start", { fields: ["requesterSessionKey"] }],
   ["wake", { fields: ["sessionKey"], profileIndependent: true, runStart: true }],
   ["board.action", { required: true }],
   ["sessions.groups.delete", { required: true }],

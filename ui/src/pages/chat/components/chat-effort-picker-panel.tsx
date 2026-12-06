@@ -106,6 +106,7 @@ type ChatEffortPickerPanelProps = Pick<
   | "onThinkingSelect"
 > & {
   embedded?: boolean;
+  phonePreferences?: boolean;
   view: {
     sliderStops: ChatEffortPickerParams["thinking"]["options"];
     showReasoning: boolean;
@@ -307,7 +308,11 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
       {view().showReasoning && (
         <div class="chat-controls__reasoning-panel">
           <MenuHeading
-            label={t("chat.modelControls.effort")}
+            label={t(
+              props.phonePreferences
+                ? "chat.modelControls.reasoningEffort"
+                : "chat.modelControls.effort",
+            )}
             trailing={
               <span
                 ref={(element) => (valueLabel = element)}
@@ -498,7 +503,19 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
       )}
       {props.fastMode.supported && (
         <div class="chat-controls__speed-panel chat-controls__speed-panel--inline">
-          <span class="oc-menu-heading__label">{t("chat.modelControls.speed")}</span>
+          {props.phonePreferences ? (
+            <MenuHeading
+              label={t("chat.modelControls.speed")}
+              trailing={
+                <span class="oc-menu-heading__value">
+                  {view().speedOptions.find((option) => option.value === view().selectedSpeed)
+                    ?.label ?? props.fastMode.label}
+                </span>
+              }
+            />
+          ) : (
+            <span class="oc-menu-heading__label">{t("chat.modelControls.speed")}</span>
+          )}
           <ChatPreferenceSegments
             label={t("chat.modelControls.speed")}
             options={view().speedOptions}

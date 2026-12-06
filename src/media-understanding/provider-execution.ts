@@ -225,7 +225,7 @@ export async function resolveProviderExecutionAuth(params: {
   const literalApiKey = normalizeNullableString(
     params.cfg.models?.providers?.[params.providerId]?.apiKey,
   );
-  if (literalApiKey) {
+  if (literalApiKey && !params.entry.profile) {
     return apiKeyAuth(literalApiKey, `models.providers.${params.providerId}.apiKey`);
   }
   const { isProviderAuthError, requireApiKey, resolveApiKeyForProviderCore } =

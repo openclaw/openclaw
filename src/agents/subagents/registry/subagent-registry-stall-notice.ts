@@ -122,7 +122,9 @@ export async function noticeStalledSubagentRuns(params: {
           };
           // The requester turn can outlive this tick; the custody scope stays with it.
           params.runDetached(first.runId, "stall notice", () =>
-            authority.requesterOrigin ? authority.runWithRequester(deliver) : deliver(),
+            authority.requesterOrigin || authority.runtimePolicySessionKey
+              ? authority.runWithRequester(deliver)
+              : deliver(),
           );
         });
       } catch (error) {

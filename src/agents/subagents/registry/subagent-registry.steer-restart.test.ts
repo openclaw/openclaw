@@ -24,6 +24,7 @@ import type { ContextEngine } from "../../../context-engine/types.js";
 import * as gatewayCallRuntime from "../../../gateway/call.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
+import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
 import { settleRestartInterruptedSubagentRun } from "./subagent-registry-sweep-settle.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import { settleSubagentRegistryPersistenceWork } from "./subagent-registry.persistence.test-support.js";
@@ -802,6 +803,71 @@ describe("subagent registry steer restarts", () => {
         }),
       ).resolves.toBe(true);
       expect(complete).toHaveBeenCalledOnce();
+    });
+
+    it("adopts a yielded child kept for graceful restart resume and wakes the parent once", async () => {
+      const settleRootWork = observeRootWork();
+      try {
+        await registerCompletionModeRun("run-yielded", childSessionKey, "yielded exec task");
+        await updateRun("run-yielded", (draft) => {
+          markSubagentRunPausedAfterYield({ entry: draft, endedAt: Date.now() - 1_000 });
+          draft.execution.lifecycleGeneration = "previous-gateway";
+        });
+        Object.assign(sessionStore[childSessionKey]!, {
+          resumeAfterRestart: {
+            sourceRunId: "run-yielded",
+            operatorSource: {
+              kind: "channel-owner",
+              sender: { channelId: "telegram", accountId: "default", senderId: "111" },
+            },
+          },
+        });
+
+        await expect(
+          mod.adoptRestartRetainedSubagentRun({ childSessionKey, runId: "run-yielded-resumed" }),
+        ).resolves.toBe(true);
+        const adopted = mod.getSubagentRunByRunId("run-yielded-resumed");
+        expect(adopted?.pauseReason).toBeUndefined();
+        expect(adopted?.execution.status).toBe("running");
+
+        emitLifecycleEnd("run-yielded-resumed");
+        await settleSubagentRegistryPersistenceWork(() => settleRootWork(true));
+        expect(announceSpy).toHaveBeenCalledTimes(1);
+        expect(requireFirstAnnounceCall().childRunId).toBe("run-yielded-resumed");
+      } finally {
+        await settleRootWork();
+      }
+    });
+
+    it("settles a yielded child once when its graceful restart resume is refused", async () => {
+      const settleRootWork = observeRootWork();
+      try {
+        await registerCompletionModeRun(
+          "run-yielded-refused",
+          childSessionKey,
+          "yielded refused task",
+        );
+        await updateRun("run-yielded-refused", (draft) => {
+          markSubagentRunPausedAfterYield({ entry: draft, endedAt: Date.now() - 1_000 });
+          draft.execution.lifecycleGeneration = "previous-gateway";
+        });
+        Object.assign(sessionStore[childSessionKey]!, { resumeAfterRestart: undefined });
+
+        await mod.settleRestartRetainedSubagentRun(childSessionKey);
+        await mod.settleRestartRetainedSubagentRun(childSessionKey);
+
+        await settleSubagentRegistryPersistenceWork(() => settleRootWork(true));
+        expect(announceSpy).toHaveBeenCalledTimes(1);
+        expect(mod.getSubagentRunByRunId("run-yielded-refused")?.execution).toMatchObject({
+          status: "terminal",
+          outcome: {
+            status: "error",
+            error: "Descendant completion can no longer continue this yielded requester.",
+          },
+        });
+      } finally {
+        await settleRootWork();
+      }
     });
   });
 });

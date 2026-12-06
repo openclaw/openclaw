@@ -1117,6 +1117,7 @@ class NodeRuntime internal constructor(
     val previousFingerprintSha256: String? = null,
     val probeFailure: GatewayTlsProbeFailure? = null,
     val systemTrustAvailable: Boolean = false,
+    val systemTrustLost: Boolean = false,
   )
 
   data class VoiceE2eSliceResult(
@@ -4890,6 +4891,9 @@ class NodeRuntime internal constructor(
                   storedFingerprint = storedFingerprint,
                   systemTrustCandidate = isGatewayTlsSystemTrustCandidate(endpoint.host),
                   probeResult = tlsProbe,
+                  previouslyConnected =
+                    prefs.gatewayRegistry.entries.value
+                      .any { it.stableId == endpoint.stableId && it.lastConnectedAtMs > 0L },
                 )
             ) {
               GatewayTlsTrustDecision.SystemTrusted -> {
@@ -4918,6 +4922,7 @@ class NodeRuntime internal constructor(
                       previousFingerprintSha256 = decision.previousFingerprintSha256,
                       probeFailure = decision.probeFailure,
                       systemTrustAvailable = decision.systemTrustAvailable,
+                      systemTrustLost = decision.systemTrustLost,
                     ),
                 )
               }
