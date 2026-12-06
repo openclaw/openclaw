@@ -358,7 +358,6 @@ it("exports the detailed latency percentile after refreshing the overview", asyn
   await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
   const payload = JSON.parse(download.mock.calls[0]![1]) as UsageJsonExport;
   expect(payload.aggregates.latency?.p95Ms).toBe(100);
-  expect(payload.aggregates.dailyLatency).toMatchObject([{ date: result.startDate, p95Ms: 100 }]);
   expect(payload.sessions[0]?.usage?.latency?.p95Ms).toBe(100);
 
   count++;

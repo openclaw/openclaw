@@ -15,13 +15,17 @@ import {
   type SessionCostUsageRollupRow,
 } from "./session-cost-usage-cache.kernel.js";
 import {
-  hasUsageCountedTranscriptFiles,
+  listUsageCountedTranscriptFiles,
   listUsageCountedTranscriptSources,
   readUsageCostTranscriptSourceStats,
   resolveUsageCostTranscriptFiles,
   resolveUsageCostTranscriptPaths,
   resolveUsageCostTranscriptSourcePath,
 } from "./session-cost-usage-collection.js";
+import {
+  readUsageLatencyInDatabase,
+  type UsageLatencyResult,
+} from "./session-cost-usage-latency.worker.js";
 import { readUsageOverviewSqlInWorker } from "./session-cost-usage-overview-sql.worker.js";
 import {
   partitionUsageCostRollup,
@@ -181,9 +185,13 @@ export async function executeUsageCostWorker(
   if (!cacheDatabase) {
     throw new Error("Usage cache database is not owned by this worker operation");
   }
-  const readCache = <T>(read: (db: EngineConnection) => T, missing: T): T => {
+  const readCache = <T>(
+    read: (db: EngineConnection) => T,
+    missing: T,
+    database = cacheDatabase,
+  ): T => {
     const result = withOpenClawAgentDatabaseReadOnly(({ db }) => read(db), {
-      ...cacheDatabase,
+      ...database,
       env,
     });
     return result.found ? result.value : missing;
@@ -253,11 +261,15 @@ export async function executeUsageCostWorker(
   const resolveCosts = createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs));
   const readGeneration = async (marker: SqliteSessionFileMarker) => readFacts(marker)?.generation;
   // A busy cache reads as not yet summarized; reports stay partial and refreshes retry.
-  const readCacheOrEmpty = <T>(read: (db: EngineConnection) => T, empty: () => T): Promise<T> =>
+  const readCacheOrEmpty = <T>(
+    read: (db: EngineConnection) => T,
+    empty: () => T,
+    database = cacheDatabase,
+  ): Promise<T> =>
     control.runNativeSection(() =>
-      readDatabase(cacheDatabase, () => {
+      readDatabase(database, () => {
         try {
-          return readCache(read, empty());
+          return readCache(read, empty(), database);
         } catch (error) {
           if (!isTransientSqliteError(error)) {
             throw error;
@@ -266,13 +278,25 @@ export async function executeUsageCostWorker(
         }
       }),
     );
+  const isCacheStore = (marker: SqliteSessionFileMarker) => {
+    const database = target(marker.agentId, marker.storePath);
+    return database.path === cacheDatabase.path && database.agentId === cacheDatabase.agentId;
+  };
+  if (operation.kind === "latency") {
+    // Turns live in the agent's session store, which a custom store path keeps apart from the cache.
+    return readCacheOrEmpty(
+      (db) => readUsageLatencyInDatabase(db, operation),
+      (): UsageLatencyResult => ({ kind: "latency", rows: [] }),
+      target(location.agentId, location.storePath),
+    );
+  }
   if (operation.kind === "overview-sql") {
     const storePath = access.resolveSqliteStorePath(location.agentId, location.storePath);
     return readUsageOverviewSqlInWorker({
       operation,
       agentId: location.agentId,
-      hasFileSources: () =>
-        hasUsageCountedTranscriptFiles(location.agentId, {
+      listFiles: () =>
+        listUsageCountedTranscriptFiles(location.agentId, {
           ...access,
           storePath: location.storePath,
           minMtimeMs: operation.startMs,
@@ -280,6 +304,7 @@ export async function executeUsageCostWorker(
       sessionFileOf: (sessionId) =>
         formatSqliteSessionFileMarker({ agentId: location.agentId, sessionId, storePath }),
       readCache: readCacheOrEmpty,
+      isCacheStore,
     });
   }
   const loadRollupEntry = (row: SessionCostUsageRollupRow, envelope: UsageCostRollupEnvelope) =>
@@ -306,10 +331,7 @@ export async function executeUsageCostWorker(
           })
         ).map((source) => ({ sessionFile: source.sourcePath, sessionId: source.sessionId })),
       readFreshness,
-      isCacheStore: (marker) => {
-        const database = target(marker.agentId, marker.storePath);
-        return database.path === cacheDatabase.path && database.agentId === cacheDatabase.agentId;
-      },
+      isCacheStore,
       readCache: readCacheOrEmpty,
       scan: {
         pricingFingerprint: operation.pricingFingerprint,

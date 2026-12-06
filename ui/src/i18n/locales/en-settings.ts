@@ -430,6 +430,13 @@ const enSettings = {
     },
   },
   talkPage: {
+    chimesSection: {
+      title: "Status chimes",
+    },
+    chimeStart: "Listening",
+    chimeEnd: "Call end",
+    chimeReply: "Ready for reply",
+    chimeReplyLive: "Live is always listening",
     revamp: {
       advanced: "Advanced",
       agent: "Talk agent",
