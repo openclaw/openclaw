@@ -769,6 +769,17 @@ describe("ComposerDictationOwner", () => {
     unsubscribe();
   });
 
+  it("does not start recording after a cold tap is cancelled during the availability check", async () => {
+    const ready = createDeferred<boolean>();
+    const { controller } = createHarness({ readDictationReady: () => ready.promise });
+    controller.startDirect();
+    await controller.finishActive();
+    ready.resolve(true);
+    await vi.dynamicImportSettled();
+    expect(request).not.toHaveBeenCalled();
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
   it("opens the microphone only after the Gateway admits the session", async () => {
     const created = createDeferred<ReturnType<typeof sessionResult>>();
     recordRequests(() => created.promise);
@@ -908,7 +919,7 @@ it.each([false, true])(
   async (cancel) => {
     const pending = createDeferred<string>();
     const prepareSession = vi.fn(() => pending.promise);
-    const { controller } = createHarness({ prepareSession, dictationAvailable: false });
+    const { controller } = createHarness({ prepareSession, readDictationReady: () => false });
     expect(controller.startDirect()).toBe(true);
     expect(prepareSession).toHaveBeenCalledOnce();
     expect(request).not.toHaveBeenCalledWith("talk.session.create", expect.anything());

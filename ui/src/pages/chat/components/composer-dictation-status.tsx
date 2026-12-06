@@ -1,6 +1,8 @@
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
+import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
+import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
 import type { MicrophoneMeterStatus } from "../talk/microphone-meter.ts";
 import { MicrophoneActivity } from "./chat-voice-activity.tsx";
 
@@ -68,6 +70,40 @@ export function ActiveDictationStatus(props: {
             inputLevel={current === "listening" ? props.readDictation()?.inputLevel : undefined}
           />
         </div>
+      )}
+    </Show>
+  );
+}
+
+export function ActiveDictationSetupNotice(props: {
+  notice: ReturnType<ComposerMicrophoneOwner["dictationNotice"]>;
+}) {
+  return (
+    <Show when={props.notice}>
+      {(notice) => (
+        <InlineAlert
+          tone="info"
+          onDismiss={() => notice().onDismiss()}
+          action={
+            <Show when={notice().status === "unavailable" && notice().onSetup}>
+              {(setup) => (
+                <button type="button" class="btn btn--sm" onClick={() => setup()()}>
+                  {t("chat.composer.setUpDictation")}
+                </button>
+              )}
+            </Show>
+          }
+        >
+          {t(
+            notice().status === "unavailable"
+              ? "chat.composer.dictationNotSetUp"
+              : notice().status === "ready"
+                ? "chat.composer.dictationReadyToStart"
+                : notice().status === "checking"
+                  ? "chat.composer.talkCapabilityChecking"
+                  : "chat.composer.talkCapabilityUnknown",
+          )}
+        </InlineAlert>
       )}
     </Show>
   );

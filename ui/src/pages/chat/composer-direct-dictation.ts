@@ -163,7 +163,7 @@ export class DirectDictationControl extends EventTarget {
         })
           ? this.options.prepareSession
           : undefined,
-      dictationAvailable: this.devicePicker.dictationStatus === "ready",
+      readDictationReady: this.devicePicker.readDictationReady,
       realtimeTalkActive: false,
       onCommit: (transcript: string, late?: true, preservePreview?: true) => {
         // Owner changes replace draft ownership. Object identity keeps even an

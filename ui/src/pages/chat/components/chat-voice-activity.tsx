@@ -7,7 +7,7 @@ import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
 import { isRealtimeTalkMicrophoneIssueMessage } from "../talk/input.ts";
 import type { RealtimeTalkLevelSignal } from "../talk/level.ts";
-import { createMicrophoneMeter, type MicrophoneMeterStatus } from "../talk/microphone-meter.ts";
+import type { createMicrophoneMeter, MicrophoneMeterStatus } from "../talk/microphone-meter.ts";
 import type { RealtimeTalkStatus } from "../talk/session.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
@@ -71,6 +71,8 @@ export function MicrophoneActivity(props: {
               return undefined;
             }
             let renderer: ReturnType<typeof createMicrophoneMeter> | undefined;
+            let createMeter: typeof createMicrophoneMeter | undefined;
+            let live = true;
             const initialLevel = initialSource?.value ?? 0;
             const setLevel = (level: number) => {
               const value = String(level);
@@ -80,25 +82,31 @@ export function MicrophoneActivity(props: {
               // CSS already draws silence. Allocate only when there is activity to paint.
               if (
                 !renderer &&
+                createMeter &&
                 (initialStatus === "thinking" || (initialStatus === "listening" && level > 0))
               ) {
-                renderer = createMicrophoneMeter(
-                  currentHost,
-                  surface,
-                  initialStatus,
-                  reducedMotion,
-                );
+                renderer = createMeter(currentHost, surface, initialStatus, reducedMotion);
                 // Preserve the first transition from silence rather than jumping to its target.
                 renderer.setLevel(initialLevel);
               }
               renderer?.setLevel(level);
             };
+            // CSS and the live level stay available while the decorative canvas code loads.
+            void import("../talk/microphone-meter.ts")
+              .then(({ createMicrophoneMeter }) => {
+                if (live) {
+                  createMeter = createMicrophoneMeter;
+                  setLevel(initialSource?.value ?? 0);
+                }
+              })
+              .catch(() => {});
             // The owner's subscription immediately supplies its current level.
             const stop = initialSource?.subscribe(setLevel);
             if (!initialSource) {
               setLevel(0);
             }
             return () => {
+              live = false;
               stop?.();
               renderer?.dispose();
             };
@@ -116,36 +124,18 @@ export function MicrophoneActivity(props: {
   );
 }
 
+const ActiveDictationSetupNotice = lazy(() => import("./composer-dictation-status.tsx"), {
+  export: "ActiveDictationSetupNotice",
+});
+
 export function DictationSetupNotice(props: {
   notice: ReturnType<ComposerMicrophoneOwner["dictationNotice"]>;
 }) {
   return (
     <Show when={props.notice}>
-      {(notice) => (
-        <InlineAlert
-          tone="info"
-          onDismiss={() => notice().onDismiss()}
-          action={
-            <Show when={notice().status === "unavailable" && notice().onSetup}>
-              {(setup) => (
-                <button type="button" class="btn btn--sm" onClick={() => setup()()}>
-                  {t("chat.composer.setUpDictation")}
-                </button>
-              )}
-            </Show>
-          }
-        >
-          {t(
-            notice().status === "unavailable"
-              ? "chat.composer.dictationNotSetUp"
-              : notice().status === "ready"
-                ? "chat.composer.dictationReadyToStart"
-                : notice().status === "checking"
-                  ? "chat.composer.talkCapabilityChecking"
-                  : "chat.composer.talkCapabilityUnknown",
-          )}
-        </InlineAlert>
-      )}
+      <ChatLazyBoundary>
+        <ActiveDictationSetupNotice {...props} />
+      </ChatLazyBoundary>
     </Show>
   );
 }

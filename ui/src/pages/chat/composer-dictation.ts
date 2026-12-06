@@ -24,7 +24,7 @@ type ComposerDictationOwnerOptions = {
   draftKey?: string;
   connected: boolean;
   enabled: boolean;
-  dictationAvailable?: boolean;
+  readDictationReady?: () => boolean | Promise<boolean>;
   realtimeTalkActive: boolean;
   onCommit: (text: string, late?: true, preservePreview?: true) => void;
   onError: (message: string, failure: ComposerDictationFailure) => void;
@@ -170,11 +170,6 @@ export class ComposerDictationOwner extends EventTarget {
       await this.stop({ commit: false });
       return;
     }
-    if (this.options.dictationAvailable === false && !this.options.prepareSession) {
-      this.setPhase("idle");
-      this.options.onDictationUnavailable?.();
-      return;
-    }
     // Recording does not depend on window focus or page visibility; explicit controls stop it.
     const captureStart = {};
     this.captureStart = captureStart;
@@ -189,6 +184,17 @@ export class ComposerDictationOwner extends EventTarget {
     try {
       // Preserve Safari playback activation before the lazy capture module loads.
       this.playback.prepare(client, () => this.cancel());
+      if (!this.options.prepareSession && this.options.readDictationReady) {
+        const ready = await this.options.readDictationReady();
+        if (this.captureStart !== captureStart) {
+          return;
+        }
+        if (!ready) {
+          void this.stop({ commit: false });
+          this.options.onDictationUnavailable?.();
+          return;
+        }
+      }
       const sessionKey = this.options.prepareSession
         ? await this.options.prepareSession()
         : this.options.sessionKey;
