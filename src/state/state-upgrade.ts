@@ -198,8 +198,9 @@ export async function upgradeStateDirectory(params: {
   const includeBoundary = includeRepair
     ? resolveConfigIncludeWriteBoundary({ snapshot, nextConfig: includeRepair.nextConfig })
     : null;
-  const includeTarget =
-    includeBoundary && writeOptions.includeFileTargetsForWrite?.[includeBoundary.includePath];
+  const includeTarget = includeBoundary
+    ? writeOptions.includeFileTargetsForWrite?.[includeBoundary.includePath]
+    : undefined;
   let configWritePending =
     configRepair !== null && !isDeepStrictEqual(configRepair.config, snapshot.sourceConfig);
   if (snapshot.valid && (configWritePending || includeRepair)) {
