@@ -129,10 +129,11 @@ async function resolveCronSessionWorkspace(params: {
   if (ownershipError) {
     throw new CronSessionLifecycleClaimError(params.sessionKey, ownershipError);
   }
-  const workspaceDir = override
-    ? await fs.realpath(resolveUserPath(override))
-    : params.defaultWorkspaceDir;
-  const cwd = requestedCwd ? await fs.realpath(resolveUserPath(requestedCwd)) : undefined;
+  // A bound worktree resolves its paths after its registry check: a removed one has none.
+  const resolve = async (dir: string) =>
+    entry.worktree ? dir : await fs.realpath(resolveUserPath(dir));
+  const workspaceDir = override ? await resolve(override) : params.defaultWorkspaceDir;
+  const cwd = requestedCwd ? await resolve(requestedCwd) : undefined;
   params.assertCurrent();
   const selected = await prepareCronSessionWorktree({
     sessionKey: bindingKey,

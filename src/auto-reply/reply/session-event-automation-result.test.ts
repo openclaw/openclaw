@@ -883,6 +883,62 @@ it.for([
   },
 );
 
+it("reports a removed session worktree instead of its missing path", async ({ signal }) => {
+  await withOpenClawTestState(
+    { label: "automation-removed-worktree", env: { OPENCLAW_TEST_FAST: "0" } },
+    async (state) => {
+      const cfg = completionConfig(state.workspaceDir);
+      setRuntimeConfigSnapshot(cfg);
+      await state.writeConfig(cfg);
+      openOpenClawStateDatabase();
+      const scope = { agentId: "main", sessionKey: "agent:main:automation-removed-worktree" };
+      // The registry holds no such worktree: it was removed after the chat bound it.
+      await replaceSessionEntry(scope, {
+        sessionId: "automation-removed-worktree-session",
+        updatedAt: Date.now(),
+        permissionMode: "full",
+        spawnedCwd: path.join(state.workspaceDir, "removed-checkout"),
+        worktree: { id: "removed-worktree", branch: "removed", repoRoot: state.workspaceDir },
+      });
+      model.mockReset();
+      const startedAt = Date.now();
+      const job = makeCronJob({
+        id: "removed-worktree-job",
+        agentId: "main",
+        sessionTarget: `session:${scope.sessionKey}`,
+        schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+        state: { nextRunAtMs: startedAt },
+        delivery: { mode: "none" },
+        payload: { kind: "agentTurn", message: "Check the checkout." },
+      });
+      try {
+        const outcome = await runGatewayCronSessionEvent(
+          {
+            occurrence: TEST_SCHEDULED_OCCURRENCE,
+            job,
+            text: "Check the checkout.",
+            admissionSource: "operator-schedule",
+            deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
+            abortSignal: signal,
+            assertCurrent() {},
+          },
+          createGatewayCronTargetResolver(state.env, { warn() {} }).resolveCronTarget,
+        );
+        // The worktree refusal, not a realpath ENOENT; its classification is unchanged.
+        expect(outcome).toMatchObject({
+          status: "error",
+          error: expect.stringContaining("CronSessionLifecycleClaimError"),
+          executionStarted: false,
+        });
+        expect(model).not.toHaveBeenCalled();
+      } finally {
+        await drainGlobalSingletonLifecycleState("restart");
+        resetSystemEventsForTest();
+      }
+    },
+  );
+});
+
 /** What remote skill discovery throws while the workspace node is absent. */
 function workspaceDisconnect(nodeCommandDispatched?: boolean) {
   return new WorkspaceAccessUnavailableError("Remote workspace skill discovery failed", {
