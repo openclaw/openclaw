@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, openSync } from "node:fs";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { stripNodeStartupHooks } from "../node-runtime-env.mjs";
 
@@ -14,6 +15,14 @@ export type WriterStart = {
   cwd: string;
   env: NodeJS.ProcessEnv;
 };
+
+export const writerStdio = [5, 6, 7] as const;
+
+export type WriterExit = { code: number | null; signal: NodeJS.Signals | null };
+export type WriterMessage =
+  | "ready"
+  | ({ type: "exit" } & WriterExit)
+  | { type: "closed"; groupError?: string };
 
 export async function prepareStagingWriter(root: string, pipeStderr: boolean, graceMs: number) {
   const generation = randomUUID();
@@ -39,24 +48,32 @@ export async function prepareStagingWriter(root: string, pipeStderr: boolean, gr
         {
           detached: true,
           env: { ...process.env, NODE_OPTIONS: stripNodeStartupHooks(process.env.NODE_OPTIONS) },
-          stdio: ["inherit", "inherit", pipeStderr ? "pipe" : "inherit", directory, "ipc"],
+          // The witness can outlive the wrapper. It passes these three native
+          // descriptors on at spawn and does not hold the launcher's pipes.
+          stdio: ["ignore", "ignore", "pipe", directory, "ipc", 0, 1, pipeStderr ? "pipe" : 2],
         },
       );
     } finally {
       closeSync(directory);
     }
   })();
-  let closed = false;
+  let closed: Extract<WriterMessage, { type: "closed" }> | undefined;
+  const { promise: exited, resolve: reportExit } = Promise.withResolvers<WriterExit>();
   const { promise: ready, resolve: reportReady } = Promise.withResolvers<boolean>();
-  const joined = new Promise<boolean>((resolve) => {
-    child.on("message", (message: unknown) => {
+  const joined = new Promise<typeof closed>((resolve) => {
+    // Only the spawned owner can send on this private channel.
+    child.on("message", (message: WriterMessage) => {
       if (message === "ready") {
         reportReady(true);
-      } else if (message === "closed") {
-        closed = true;
+      } else if (message.type === "exit") {
+        reportExit(message);
+      } else {
+        closed = message;
       }
     });
     child.once("error", () => reportReady(false));
+    // An owner crash can leave native output open; do not wait for close here.
+    child.once("exit", (code, signal) => reportExit({ code, signal }));
     child.once("close", () => {
       reportReady(false);
       resolve(closed);
@@ -66,10 +83,12 @@ export async function prepareStagingWriter(root: string, pipeStderr: boolean, gr
   if (!(await ready)) {
     return undefined;
   }
-  child.stderr?.unpipe(process.stderr);
+  const stderr = child.stdio.at(writerStdio[2]);
   return {
     child,
+    stderr: stderr instanceof Readable ? stderr : null,
     generation,
+    exited,
     joined,
     start(invocation: WriterStart) {
       child.send(invocation, (error) => {

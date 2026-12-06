@@ -797,7 +797,7 @@ type WrapperCleanupProof =
   | { kind: "preparation"; cleanupFails?: boolean }
   | { kind: "prepared" }
   | { kind: "stdin"; target: "macos" | "capsule" }
-  | { kind: "escaped" }
+  | { kind: "escaped"; interrupted?: boolean }
   | { kind: "removal"; target: "script" | "source"; exitCode: 0 | 23 };
 
 type WrapperFixtureIdentity = { pid: number; parentPid: number; cwd: string };
@@ -879,7 +879,7 @@ async function runWrapperCleanupProof(
   proof: WrapperCleanupProof,
   testSignal: AbortSignal,
 ): Promise<void> {
-  const interruptedWriter = proof.kind === "escaped" && process.platform === "linux";
+  const interruptedWriter = proof.kind === "escaped" && proof.interrupted === true;
   const entrypoint = proof.kind === "signal" ? proof.entrypoint : "node";
   const cooperative = proof.kind === "signal" && proof.cooperative;
   const scriptRemoval = proof.kind === "removal" && proof.target === "script";
@@ -1286,7 +1286,10 @@ child.once("exit", (code, signal) => {
             expect(readFileSync(receiptPath, "utf8")).toBe(receipt);
             writeFileSync(releasePath, "release");
             expect(await exited).toEqual({ status: null, signal: "SIGKILL" });
-            await waitForOwnedPidsToExit([identity!.pid, descendantPid], testSignal);
+            await waitForOwnedPidsToExit(
+              [identity!.pid, identity!.parentPid, descendantPid],
+              testSignal,
+            );
             expectFileText(fixtureRoot, "escaped.release.read", "original source\n");
             const closed = inspect();
             expect(closed.stdout, closed.stderr).not.toContain(
@@ -1437,6 +1440,9 @@ child.once("exit", (code, signal) => {
           writeFileSync(releasePath, "release");
           await waitForOwnedPidsToExit([descendantPid], testSignal);
           expect(readFileSync(releasePath + ".read", "utf8")).toBe("original source\n");
+          if (process.platform === "linux") {
+            await waitForOwnedPidsToExit([identity!.parentPid], testSignal);
+          }
         } else {
           identity ??= readJson(identityPath);
           expect(isProcessAlive(identity!.pid), output).toBe(false);
@@ -6912,6 +6918,7 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
     { kind: "stdin", target: "macos" },
     { kind: "stdin", target: "capsule" },
     { kind: "escaped" },
+    ...(process.platform === "linux" ? [{ kind: "escaped" as const, interrupted: true }] : []),
     { kind: "removal", target: "script", exitCode: 0 },
     { kind: "removal", target: "source", exitCode: 23 },
   ])(

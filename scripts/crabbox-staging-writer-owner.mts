@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   closeSync,
   constants,
@@ -9,7 +9,14 @@ import {
   unlinkSync,
 } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { writerClosureName, type WriterStart } from "./crabbox-staging-writer.mts";
+import {
+  writerClosureName,
+  writerStdio,
+  type WriterExit,
+  type WriterMessage,
+  type WriterStart,
+} from "./crabbox-staging-writer.mts";
+import { finalizeManagedChild } from "./lib/managed-child-process.mts";
 
 // The producer passes the opened staging root, not a pathname we could follow
 // to a replacement after the producer dies. It is never passed to the writer.
@@ -58,17 +65,21 @@ function attestClosure(generation: string) {
   }
 }
 
-async function reportClosure(generation: string) {
+async function report(message: WriterMessage) {
+  if (process.connected) {
+    await new Promise<void>((resolve) => {
+      process.send!(message, () => resolve());
+    });
+  }
+}
+
+async function reportClosure(generation: string, groupError?: string) {
   try {
     attestClosure(generation);
   } catch (error) {
     console.error("[crabbox] staging settlement receipt failed: " + (error as Error).message);
   }
-  if (process.connected) {
-    await new Promise<void>((resolve) => {
-      process.send!("closed", () => resolve());
-    });
-  }
+  await report({ type: "closed", groupError });
 }
 
 async function main() {
@@ -87,11 +98,9 @@ async function main() {
   let stop = (signal: NodeJS.Signals) => {
     cancelled ??= signal;
   };
-  const signals = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((signal) => {
-    const handler = () => stop(signal);
-    process.on(signal, handler);
-    return { signal, handler };
-  });
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => stop(signal));
+  }
   const launch = await new Promise<WriterStart | undefined>((resolve) => {
     if (!process.connected) {
       resolve(undefined);
@@ -123,58 +132,57 @@ async function main() {
     cwd: launch.cwd,
     detached: true,
     env: launch.env,
-    stdio: "inherit",
+    stdio: [...writerStdio],
   });
+  for (const fd of writerStdio) {
+    closeSync(fd);
+  }
   if (child.pid) {
     tree.retainSpawnedChild(child.pid, child);
   }
-  let killTimer: ReturnType<typeof setTimeout> | undefined;
-  let graceDeadline = Infinity;
-  const groupSignal = (signal: NodeJS.Signals) => {
-    // The unreaped native root still reserves this numeric process group.
-    if (child.pid && child.exitCode === null && child.signalCode === null) {
-      try {
-        process.kill(-child.pid, signal);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
-          throw error;
-        }
-      }
-    }
-  };
+  let groupFinalization: Promise<string | undefined> | undefined;
+  const finalizeGroup = (signal?: NodeJS.Signals) =>
+    (groupFinalization ??= finalizeManagedChild(child, signal, {
+      platform: "linux",
+      runTaskkill: spawnSync,
+      forceKillDelayMs: graceMs,
+      drainTimeoutMs: graceMs,
+    }).then(
+      () => undefined,
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    ));
+  let cancelDeadline: number | undefined;
   stop = (signal: NodeJS.Signals) => {
-    if (graceDeadline === Infinity) {
-      graceDeadline = performance.now() + graceMs;
-      groupSignal(signal);
-      killTimer = setTimeout(() => groupSignal("SIGKILL"), graceMs);
+    if (cancelDeadline === undefined) {
+      cancelDeadline = performance.now() + graceMs;
+      void finalizeGroup(signal);
     }
   };
-  const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-    (resolve) => {
-      child.once("exit", (code, signal) => resolve({ code, signal }));
-      child.once("error", (error) => {
-        console.error("[crabbox] failed to execute staging writer: " + error.message);
-        resolve({ code: 2, signal: null });
-      });
-    },
-  );
-  clearTimeout(killTimer);
-  if (graceDeadline === Infinity) {
-    graceDeadline = performance.now() + graceMs;
+  const outcome = await new Promise<WriterExit>((resolve) => {
+    child.once("exit", (code, signal) => resolve({ code, signal }));
+    child.once("error", (error) => {
+      console.error("[crabbox] failed to execute staging writer: " + error.message);
+      resolve({ code: 2, signal: null });
+    });
+  });
+  await report({ type: "exit", ...outcome });
+  if (process.connected) {
+    void finalizeGroup(outcome.signal ?? undefined);
   }
-  // setsid, double fork, and an idle child with no open staging FD do not
-  // escape adoption. Only the owner's kernel wait can certify extinction.
-  while (!tree.drain(performance.now() >= graceDeadline ? "SIGKILL" : "SIGTERM")) {
-    await delay(20);
+  // Group cleanup is not authority to signal escaped writers. Without an explicit
+  // cancellation, keep reaping passively, including after the wrapper times out.
+  while (
+    !tree.drain(
+      cancelDeadline === undefined
+        ? undefined
+        : performance.now() >= cancelDeadline
+          ? "SIGKILL"
+          : "SIGTERM",
+    )
+  ) {
+    await delay(process.connected || cancelDeadline !== undefined ? 20 : 1_000);
   }
-  await reportClosure(generation);
-  for (const { signal, handler } of signals) {
-    process.off(signal, handler);
-  }
-  if (outcome.signal) {
-    process.kill(process.pid, outcome.signal);
-  }
-  process.exitCode = outcome.code ?? 1;
+  await reportClosure(generation, await groupFinalization);
 }
 
 try {

@@ -4458,7 +4458,7 @@ const child =
   });
 runningChild = child;
 childTreeSettled = false;
-const childStderr = child.stderr;
+const childStderr = ownedStagingWriter ? ownedStagingWriter.stderr : child.stderr;
 if (childStderr) {
   const decoder = new StringDecoder("utf8");
   let pending = "";
@@ -4503,16 +4503,24 @@ if (childStderr) {
   childStderr.resume();
 }
 
-child.on("exit", (code, signal) => {
+function onNativeExit(code: number | null, signal: Signal | null) {
   if (childTreeShutdownStarted) {
     return;
   }
   childTreeShutdownStarted = true;
   void finishChildExit(code, signal);
-});
+}
+if (ownedStagingWriter) {
+  void ownedStagingWriter.exited.then(({ code, signal }) => onNativeExit(code, signal));
+} else {
+  child.on("exit", onNativeExit);
+}
 
 async function finishChildExit(code: number | null, signal: Signal | null) {
-  const settled = await settleChildTree(child, signal ?? undefined);
+  const settled = await settleChildTree(
+    child,
+    ownedStagingWriter ? undefined : (signal ?? undefined),
+  );
   let exitCode = code;
   const fullCheckoutAvailable =
     !fullCheckout || assertFullCheckoutAvailableBeforeExit(fullCheckout.dir);
@@ -4600,41 +4608,45 @@ if (fullCheckout) {
 }
 
 function settleChildTree(childProcess: ChildProcess, signal?: Signal): Promise<boolean> {
+  const recordSettlement = () => {
+    // The live producer also records the lease parsed from joined output.
+    try {
+      sourceStaging?.settled(capturedLeaseId ? [capturedLeaseId] : undefined);
+    } catch (error) {
+      console.error(
+        "[crabbox] staging settlement receipt failed: " +
+          (error instanceof Error ? error.message : String(error)),
+      );
+    }
+  };
   const finalize = async () => {
     if (ownedStagingWriter) {
       if (signal && childProcess.exitCode === null && childProcess.signalCode === null) {
         childProcess.kill(signal);
       }
-      // The subreaper owns escalation. Killing it here would orphan precisely
-      // the detached writers it must join; retain the stage on a bounded wait.
-      if (
-        !(await Promise.race([
-          ownedStagingWriter.joined,
-          delay(childKillGraceMs * 2 + 1_000, false, { ref: false }),
-        ]))
-      ) {
+      // Start the ordinary drain at native leader exit, not witness exit. On
+      // timeout keep inputs intact; the witness can still record later closure.
+      const joined = await Promise.race([
+        ownedStagingWriter.joined,
+        delay(signal ? childKillGraceMs * 2 + 1_000 : childKillGraceMs, undefined, { ref: false }),
+      ]);
+      if (!joined) {
         throw Object.assign(new Error("Independent staging writer closure was not confirmed"), {
           processTreeState: "indeterminate",
         });
       }
+      recordSettlement();
+      if (joined.groupError) {
+        throw new Error(joined.groupError);
+      }
+      return;
     }
-    return finalizeManagedChild(childProcess, ownedStagingWriter ? undefined : signal, {
+    return finalizeManagedChild(childProcess, signal, {
       platform: process.platform,
       runTaskkill: spawnSync,
       forceKillDelayMs: childKillGraceMs,
       drainTimeoutMs: childKillGraceMs,
-      onTerminated: () => {
-        // The live producer also records the lease parsed from joined output.
-        // A failed receipt write must not prevent its normal cleanup.
-        try {
-          sourceStaging?.settled(capturedLeaseId ? [capturedLeaseId] : undefined);
-        } catch (error) {
-          console.error(
-            "[crabbox] staging settlement receipt failed: " +
-              (error instanceof Error ? error.message : String(error)),
-          );
-        }
-      },
+      onTerminated: recordSettlement,
     });
   };
   return (childSettlement ??= finalize().then(
