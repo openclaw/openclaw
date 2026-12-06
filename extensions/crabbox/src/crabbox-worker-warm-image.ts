@@ -622,7 +622,7 @@ export function createCrabboxWarmImageManager(dependencies: {
         return false;
       }
       const image = (await openStore().lookup(owner.key))?.image;
-      // Exact commits need a completion witness before credentials can enter the machine.
+      // Exact commits need a completion witness before remote enrollment can activate.
       return Boolean(
         image &&
         skipsCrabboxForkCapture({

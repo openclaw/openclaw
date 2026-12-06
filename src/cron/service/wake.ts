@@ -164,15 +164,12 @@ export async function wake(
       } as const;
     }
     opts.commitGuard?.();
-    if (opts.captureImmediateTarget) {
+    if (opts.captureWakeTarget) {
       const target = state.deps.resolveSessionEventTarget?.({ sessionKey, agentId });
       if (!target?.agentId || !target.sessionKey) {
         throw new Error("Session event has no configured destination");
       }
-      enqueueOpts.expectedTarget = await opts.captureImmediateTarget(
-        target.agentId,
-        target.sessionKey,
-      );
+      enqueueOpts.expectedTarget = await opts.captureWakeTarget(target.agentId, target.sessionKey);
     }
     const pending = state.deps.enqueueSessionEvent(text, enqueueOpts);
     return pending
@@ -285,7 +282,14 @@ export async function wake(
       receiver = best;
     }
   }
-  if (!state.deps.cronEnabled || state.stopped || !receiver || !state.deps.deferSessionEvent) {
+  if (
+    !state.deps.cronEnabled ||
+    state.stopped ||
+    !receiver ||
+    !state.deps.deferSessionEvent ||
+    !target?.agentId ||
+    !target.sessionKey
+  ) {
     return {
       ok: false,
       reason:
@@ -331,7 +335,9 @@ export async function wake(
   const pending = state.deps.deferSessionEvent(
     text,
     job,
-    opts.expectedTarget,
+    opts.captureWakeTarget
+      ? await opts.captureWakeTarget(target.agentId, target.sessionKey)
+      : opts.expectedTarget,
     assertCurrent,
     runAtMs,
     opts.coalescing
