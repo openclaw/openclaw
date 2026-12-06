@@ -131,7 +131,8 @@ export type SessionLatencyStats = {
   avgMs: number;
   /**
    * Report-wide: p95 of 10,000 timed turns from the most recently active sessions in the
-   * range, exact when the range has fewer. Per session: exact p95 of its turns in the range.
+   * range, exact when the range has fewer; with more than one agent, the highest per-agent p95.
+   * Per session: exact p95 of its turns in the range.
    */
   p95Ms: number;
   minMs: number;

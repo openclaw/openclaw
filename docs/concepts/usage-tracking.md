@@ -120,8 +120,8 @@ On SQLite agent databases, the report's turn latency p95 (`aggregates.latency.p9
 in the `sessions.usage` reply) is the p95 of 10,000 timed turns from the most recently
 active sessions in the range: sessions newest first, each session's newest turns first.
 When the range has 10,000 or fewer timed turns, it is exact. A session selection narrows
-it to the selected sessions; other filters do not. With several agents, the report shows
-the largest agent p95. Each session row's p95 is exact for its turns in the range.
+it to the selected sessions; other filters do not. With more than one agent, the report
+shows the highest per-agent p95. Each session row's p95 is exact for its turns in the range.
 Turns of deleted or cold-stored sessions have no transcript to read and are outside p95;
 the count, average, minimum and maximum still include them. Daily latency entries no
 longer carry `p95Ms`. Agent databases on PostgreSQL keep the stored per-quarter value.
