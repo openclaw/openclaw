@@ -1,7 +1,10 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withEnvAsync } from "../test-utils/env.js";
 import { acquirePackageReleaseLease } from "./package-release-lease.js";
 import {
   collectPackageReleases,
@@ -49,6 +52,279 @@ async function switchTo(
 }
 
 describe.skipIf(process.platform === "win32")("release collection", () => {
+  it.each(["aliases", "lock", "publication"] as const)(
+    "retires only collectible Git worktrees and preserves locks and outside checkouts (%s)",
+    async (race) => {
+      const repo = path.join(dir, "repo");
+      fs.mkdirSync(repo);
+      const git = (...args: string[]) =>
+        execFileSync(
+          "git",
+          [
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-C",
+            repo,
+            ...args,
+          ],
+          {
+            encoding: "utf8",
+            env: {
+              ...process.env,
+              GIT_DIR: undefined,
+              GIT_COMMON_DIR: undefined,
+              GIT_WORK_TREE: undefined,
+            },
+          },
+        );
+      git("init", "--quiet");
+      fs.writeFileSync(
+        path.join(repo, "package.json"),
+        JSON.stringify({ name: "openclaw", version: "1.0.0" }),
+      );
+      fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\ndist/\n");
+      git("add", ".");
+      git("commit", "--quiet", "-m", "fixture");
+
+      const prefix = path.join(dir, "prefix");
+      const releasePrefix = (id: string) => path.join(prefix, "releases", id);
+      const root = (id: string) =>
+        id === "raced"
+          ? path.join(releasePrefix(id), "lib", "node_modules", "openclaw")
+          : path.join(releasePrefix(id), "openclaw");
+      for (const id of ["old", "selected", "young", "locked"]) {
+        git("worktree", "add", "--quiet", "--detach", root(id), "HEAD");
+      }
+      fs.symlinkSync(path.relative(prefix, root("selected")), path.join(prefix, "openclaw"));
+      fs.mkdirSync(path.join(root("old"), "node_modules"));
+      fs.writeFileSync(
+        path.join(root("old"), "node_modules", "fixture"),
+        "ignored build dependency",
+      );
+      fs.writeFileSync(
+        path.join(root("old"), "untracked-build-output"),
+        "existing release artifact",
+      );
+      const legacyAlias = path.join(releasePrefix("old"), "lib", "node_modules", "openclaw");
+      fs.mkdirSync(path.dirname(legacyAlias), { recursive: true });
+      fs.symlinkSync(root("old"), legacyAlias);
+      git("worktree", "lock", root("locked"));
+
+      const outside = path.join(dir, "outside", "openclaw");
+      const missing = path.join(dir, "missing");
+      git("worktree", "add", "--quiet", "--detach", outside, "HEAD");
+      git("worktree", "add", "--quiet", "--detach", missing, "HEAD");
+      fs.rmSync(missing, { recursive: true });
+      fs.mkdirSync(releasePrefix("alias"));
+      fs.symlinkSync(outside, root("alias"));
+      const broken = path.join(dir, "broken");
+      fs.mkdirSync(broken);
+      fs.writeFileSync(path.join(broken, ".git"), "gitdir: missing\n");
+      fs.mkdirSync(releasePrefix("broken-alias"));
+      fs.symlinkSync(broken, root("broken-alias"));
+      fs.mkdirSync(root("forged"), { recursive: true });
+      fs.copyFileSync(path.join(outside, ".git"), path.join(root("forged"), ".git"));
+      const interrupted = path.join(prefix, "releases", ".collecting-interrupted-deadbeef");
+      const retired = path.join(prefix, "releases", ".collecting-retired-deadbeef");
+      for (const id of ["interrupted", "retired"]) {
+        git("worktree", "add", "--quiet", "--detach", root(id), "HEAD");
+      }
+      const interruptedAdmin = git(
+        "-C",
+        root("interrupted"),
+        "rev-parse",
+        "--absolute-git-dir",
+      ).trim();
+      for (const [id, hidden] of [
+        ["interrupted", interrupted],
+        ["retired", retired],
+      ] as const) {
+        fs.renameSync(releasePrefix(id), hidden);
+      }
+      git("worktree", "add", "--quiet", "--force", "--detach", root("interrupted"), "HEAD");
+      const replacementAdmin = git(
+        "-C",
+        root("interrupted"),
+        "rev-parse",
+        "--absolute-git-dir",
+      ).trim();
+      fs.writeFileSync(path.join(root("interrupted"), "replacement"), "must survive collection");
+      git("worktree", "add", "--quiet", "--detach", root("partial"), "HEAD");
+      const partialAdmin = git("-C", root("partial"), "rev-parse", "--absolute-git-dir").trim();
+      const partial = path.join(prefix, "releases", ".collecting-partial-deadbeef");
+      fs.renameSync(releasePrefix("partial"), partial);
+      fs.unlinkSync(path.join(partialAdmin, "commondir"));
+      git("worktree", "add", "--quiet", "--detach", root("reused"), "HEAD");
+      const reusedAdmin = git("-C", root("reused"), "rev-parse", "--absolute-git-dir").trim();
+      const reused = path.join(prefix, "releases", ".collecting-reused-deadbeef");
+      fs.renameSync(releasePrefix("reused"), reused);
+      git("worktree", "remove", "--", root("reused"));
+      git("worktree", "add", "--quiet", "--detach", root("reused"), "HEAD");
+      expect(git("-C", root("reused"), "rev-parse", "--absolute-git-dir").trim()).toBe(reusedAdmin);
+      fs.writeFileSync(path.join(root("reused"), "replacement"), "must retain reused registration");
+      const quarantineAlias = path.join(prefix, "releases", ".collecting-alias-deadbeef");
+      fs.symlinkSync(path.dirname(outside), quarantineAlias);
+      const racedRepo = path.join(dir, "raced-repo");
+      git("init", "--quiet", racedRepo);
+      git("-C", racedRepo, "commit", "--quiet", "--allow-empty", "-m", "fixture");
+      git("-C", racedRepo, "worktree", "add", "--quiet", "--detach", root("raced"), "HEAD");
+      const racedAdmin = git("-C", root("raced"), "rev-parse", "--absolute-git-dir").trim();
+      fs.symlinkSync(root("raced"), path.join(releasePrefix("raced"), "openclaw"));
+      const stagingRoot = (id: string) =>
+        path.join(prefix, "releases", `.staging-${id}`, "openclaw");
+      for (const id of ["unrepaired", "pruned"]) {
+        git("worktree", "add", "--quiet", "--detach", stagingRoot(id), "HEAD");
+        fs.renameSync(path.dirname(stagingRoot(id)), releasePrefix(id));
+      }
+      const unrepairedAdmin = git(
+        "-C",
+        root("unrepaired"),
+        "rev-parse",
+        "--absolute-git-dir",
+      ).trim();
+      git("worktree", "remove", "--", stagingRoot("pruned"));
+      // Retire after the other adds so this recovery case still names absent administration.
+      git("worktree", "remove", "--", root("retired"));
+      const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
+      for (const id of [
+        "old",
+        "selected",
+        "locked",
+        "alias",
+        "broken-alias",
+        "forged",
+        "unrepaired",
+        "pruned",
+        ...(race === "publication" ? [] : ["raced"]),
+      ]) {
+        fs.utimesSync(releasePrefix(id), past, past);
+      }
+
+      if (race === "publication") {
+        fs.writeFileSync(
+          path.join(root("raced"), "replacement"),
+          "must retain inspected successor",
+        );
+      }
+      const administrationFd = fs.openSync(racedAdmin, fs.constants.O_RDONLY);
+      let replaced = false;
+      let inspections = 0;
+      const replaceCheckout = () => {
+        git("-C", racedRepo, "worktree", "remove", "--", root("raced"));
+        git("-C", racedRepo, "worktree", "add", "--quiet", "--detach", root("raced"), "HEAD");
+        expect(git("-C", root("raced"), "rev-parse", "--absolute-git-dir").trim()).toBe(racedAdmin);
+        fs.writeFileSync(
+          path.join(root("raced"), "replacement"),
+          "must retain inspected successor",
+        );
+        replaced = true;
+      };
+      const lstat = fsPromises.lstat;
+      const statSpy = vi.spyOn(fsPromises, "lstat").mockImplementation(async (...args) => {
+        if (
+          race === "aliases" &&
+          args[0] === path.join(root("raced"), ".git") &&
+          ++inspections === 2
+        ) {
+          // Replace after the first alias was inspected, before inspecting the second alias.
+          replaceCheckout();
+        }
+        return lstat(...args);
+      });
+      const open = fs.openSync;
+      const openSpy = vi.spyOn(fs, "openSync").mockImplementation((...args) => {
+        if (
+          race === "lock" &&
+          !replaced &&
+          args[0] === path.join(racedAdmin, "locked") &&
+          args[1] === "wx"
+        ) {
+          replaceCheckout();
+        }
+        return open(...args);
+      });
+      const outcome = await withEnvAsync(
+        { GIT_DIR: path.join(dir, "absent-git-dir"), GIT_COMMON_DIR: repo, GIT_WORK_TREE: repo },
+        () =>
+          collectPackageReleases({
+            slot: path.join(prefix, "openclaw"),
+            prefix,
+            readOpenRuns: noOpenRuns,
+          }),
+      ).finally(() => {
+        statSpy.mockRestore();
+        openSpy.mockRestore();
+        fs.closeSync(administrationFd);
+      });
+      expect(replaced).toBe(race !== "publication");
+      const registrations = git("worktree", "list", "--porcelain", "-z")
+        .split("\0")
+        .filter((field) => field.startsWith("worktree "))
+        .map((field) => field.slice("worktree ".length));
+      expect(registrations).not.toContain(root("old"));
+      expect(registrations.filter((rootPath) => rootPath === root("interrupted"))).toHaveLength(1);
+      expect(fs.existsSync(interruptedAdmin)).toBe(false);
+      expect(fs.existsSync(replacementAdmin)).toBe(true);
+      expect(fs.readFileSync(path.join(root("interrupted"), "replacement"), "utf8")).toBe(
+        "must survive collection",
+      );
+      expect(git("-C", racedRepo, "worktree", "list", "--porcelain")).toContain(root("raced"));
+      expect(fs.existsSync(path.join(racedAdmin, "gitdir"))).toBe(true);
+      expect(fs.existsSync(path.join(racedAdmin, "locked"))).toBe(false);
+      expect(fs.readFileSync(path.join(root("raced"), "replacement"), "utf8")).toBe(
+        "must retain inspected successor",
+      );
+      expect.soft(registrations).toContain(outside);
+      expect(registrations.filter((rootPath) => rootPath === root("reused"))).toHaveLength(1);
+      expect(fs.existsSync(reusedAdmin)).toBe(true);
+      expect(fs.readFileSync(path.join(root("reused"), "replacement"), "utf8")).toBe(
+        "must retain reused registration",
+      );
+      expect(fs.existsSync(reused)).toBe(true);
+      expect(fs.lstatSync(quarantineAlias).isSymbolicLink()).toBe(true);
+      expect(registrations).not.toContain(root("retired"));
+      expect(fs.existsSync(interrupted)).toBe(false);
+      expect(fs.existsSync(retired)).toBe(false);
+      expect(fs.existsSync(path.join(partial, "openclaw", ".git"))).toBe(true);
+      expect(fs.existsSync(path.join(partialAdmin, "gitdir"))).toBe(true);
+      expect(fs.existsSync(root("old"))).toBe(false);
+      for (const kept of [root("selected"), root("young"), root("locked")]) {
+        expect(registrations).toContain(kept);
+        expect(fs.existsSync(path.join(kept, "package.json"))).toBe(true);
+      }
+      expect(fs.existsSync(path.join(outside, "package.json"))).toBe(true);
+      expect(registrations).toContain(missing);
+      expect(registrations).toContain(stagingRoot("unrepaired"));
+      expect(fs.existsSync(unrepairedAdmin)).toBe(true);
+      expect(registrations).not.toContain(stagingRoot("pruned"));
+      expect(fs.existsSync(root("unrepaired"))).toBe(false);
+      expect(fs.existsSync(root("pruned"))).toBe(false);
+      expect(fs.existsSync(root("forged"))).toBe(true);
+      expect(fs.readFileSync(path.join(broken, ".git"), "utf8")).toBe("gitdir: missing\n");
+      expect(outcome.removed.toSorted()).toEqual(
+        ["alias", "broken-alias", "old", "unrepaired", "pruned"].map(releasePrefix).toSorted(),
+      );
+      expect(outcome.warnings).toHaveLength(race === "publication" ? 6 : 7);
+      expect(outcome.warnings).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining(releasePrefix("forged")),
+          expect.stringContaining(releasePrefix("locked")),
+          expect.stringContaining(partial),
+          expect.stringContaining(reused),
+          expect.stringContaining(quarantineAlias),
+          expect.stringContaining(stagingRoot("unrepaired")),
+          ...(race === "publication" ? [] : [expect.stringContaining(releasePrefix("raced"))]),
+        ]),
+      );
+    },
+  );
+
   it("removes only releases deselected more than a day ago that nothing names", async () => {
     const fixture = createPackageReleasePrefixFixture(dir);
     fixture.addRelease("old", "2026.10.9");
