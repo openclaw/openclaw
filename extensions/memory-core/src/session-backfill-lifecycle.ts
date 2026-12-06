@@ -20,7 +20,7 @@ import {
   renderSessionCorpusLine,
   releasedSessionMessageHash,
   LEGACY_SESSION_CORPUS_RELATIVE_DIR,
-  SESSION_CORPUS_RELATIVE_DIR,
+  sessionBackfillCorpusPath,
   type SessionIngestionCandidate,
 } from "./session-ingestion.js";
 
@@ -240,9 +240,10 @@ export function openSessionBackfillJournal(
   workspaceDir: string,
   seenMessages: Record<string, string[]>,
 ) {
-  const corpusDir = path.join(workspaceDir, SESSION_CORPUS_RELATIVE_DIR);
   const readDay = (day: string) =>
-    readWorkspaceText(workspaceDir, path.join(corpusDir, day + ".txt")).catch(emptyIfMissing(""));
+    readWorkspaceText(workspaceDir, path.join(workspaceDir, sessionBackfillCorpusPath(day))).catch(
+      emptyIfMissing(""),
+    );
   const days = new Map<string, Promise<ReturnType<typeof indexCorpusDay>>>();
   const corpusDay = (day: string) =>
     getOrCreate(days, day, async () => indexCorpusDay(day, await readDay(day)));
@@ -477,7 +478,7 @@ export async function rewindSessionBackfillIngestionState(params: {
   );
   let removedCorpusRows = 0;
   for (const [day, outputs] of outputsByDay) {
-    const relativePath = SESSION_CORPUS_RELATIVE_DIR + "/" + day + ".txt";
+    const relativePath = sessionBackfillCorpusPath(day);
     const filePath = path.join(params.workspaceDir, relativePath);
     const raw = await readWorkspaceText(params.workspaceDir, filePath).catch(emptyIfMissing(""));
     if (!raw) {

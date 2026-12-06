@@ -443,7 +443,8 @@ openclaw memory session-backfill --agent main --json
 ```
 
 Use `--from YYYY-MM-DD`, `--to YYYY-MM-DD`, or `--limit-days` to narrow the scan.
-Add `--apply` to import trusted excerpts. Use `--rollback` to remove imported
+Add `--apply` to import trusted excerpts into searchable workspace memory,
+even when live session search is off. Use `--rollback` to remove imported
 excerpts and rewind progress. `--archive-files` also scans specified transcript
 archives conservatively and runs locally rather than through the Gateway.
 

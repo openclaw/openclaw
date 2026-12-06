@@ -462,7 +462,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     });
   }
   function navigatePluginTab(tab: string) {
-    if (tab === "overview" || tab === "memories" || tab === "settings") {
+    if (tab === "dreams") {
+      navigateTab("overview");
+    } else if (tab === "overview" || tab === "memories" || tab === "settings") {
       navigateTab(tab);
     }
   }

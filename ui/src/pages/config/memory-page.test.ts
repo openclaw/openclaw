@@ -464,6 +464,19 @@ it("publishes a completed catalog to the mounted Settings presentation", async (
   }
 });
 
+it("routes a released plugin’s Dreaming destination to Overview without restoring the tab", async () => {
+  const navigate = vi.fn();
+  const { element, settingsViews } = createPage({
+    navigate,
+    routeData: memoryTabRoute("memories"),
+  });
+  await waitForSolid(() => expect(settingsViews.length).toBeGreaterThan(0));
+  const { navigate: navigateFromPlugin } = settingsViews.at(-1)!.context;
+  navigateFromPlugin("dreams");
+  expect(navigate).toHaveBeenCalledWith("memory", { pathname: "/settings/memory" });
+  expect(element.querySelector("#memory-tab-dreams")).toBeNull();
+});
+
 it("retires callbacks and pending RPCs when Config admits a same-agent Memory route", async () => {
   const reply = deferred<unknown>();
   const { element, settingsViews } = createPage({

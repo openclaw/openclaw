@@ -409,11 +409,11 @@ describe("memory forget", () => {
       timezone: "UTC",
     });
     expect(applied.stagedEntries).toBe(1);
+    const corpusPath = h.path("memory/.session-backfill/2026-08-26.md");
+    expect(await readText(corpusPath)).toContain(privateFact);
     const report = await forget("backfilled");
     expect(report.artifacts.sessionCorpusLines).toBe(1);
-    await expect(fs.stat(h.path("memory/.session-backfill/2026-08-26.txt"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
+    await expect(fs.stat(corpusPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("does not purge a dotted-suffix session when an unresolved selector is its prefix", async () => {

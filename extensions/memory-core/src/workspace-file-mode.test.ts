@@ -53,7 +53,7 @@ it.skipIf(process.platform === "win32").each([
     for (const file of files) {
       expect((await fs.stat(file)).mode & 0o777).toBe(0o620);
     }
-    const corpus = path.join(workspace, "memory", ".session-backfill", "2026-10-30.txt");
+    const corpus = path.join(workspace, "memory", ".session-backfill", "2026-10-30.md");
     await appendSessionCorpusText(corpus, "private input\n");
     for (const file of [corpus]) {
       expect((await fs.stat(file)).mode & 0o777).toBe(0o600);

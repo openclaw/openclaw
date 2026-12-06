@@ -18,6 +18,7 @@ import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-run
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runMemorySessionBackfillCli } from "./cli-session-backfill.js";
+import { getMemorySearchManager } from "./memory/index.js";
 import { registerSessionBackfillGatewayMethods } from "./session-backfill-gateway.js";
 import { executeSessionBackfillBatch, runSessionBackfill } from "./session-backfill.js";
 import { readSessionIngestionState } from "./session-ingestion-state.js";
@@ -340,7 +341,7 @@ describe("runSessionBackfill", () => {
       apply: true,
     });
     expect(first.stagedEntries).toBe(3);
-    const corpusPath = path.join(workspaceDir, "memory/.session-backfill/2026-03-01.txt");
+    const corpusPath = path.join(workspaceDir, "memory/.session-backfill/2026-03-01.md");
     const corpus = await fs.readFile(corpusPath, "utf8");
     expect(corpus.trimEnd().split("\n").toSorted()).toEqual([
       "[main/sessions/main/repeat#L2] User: The preferred editor is Nova",
@@ -353,12 +354,35 @@ describe("runSessionBackfill", () => {
     });
     expect(second.candidateCount).toBe(0);
     expect(second.stagedEntries).toBe(0);
-    const rollback = await runSessionBackfill({
+    const { manager, error } = await getMemorySearchManager({
       agentId: "main",
-      workspaceDir,
-      rollback: true,
+      purpose: "cli",
+      cfg: {
+        agents: { entries: { main: { workspace: workspaceDir } } },
+        memory: { search: { provider: "none", rememberAcrossConversations: false } },
+      },
     });
-    expect(rollback.rollback).toEqual({ removedDiaryEntries: 0, removedStagedEntries: 3 });
+    if (!manager) {
+      throw new Error(error ?? "Memory index unavailable");
+    }
+    try {
+      await manager.sync?.({ reason: "test", force: true });
+      await expect(manager.search("preferred editor Nova")).resolves.toEqual([
+        expect.objectContaining({
+          source: "memory",
+          path: "memory/.session-backfill/2026-03-01.md",
+          snippet: expect.stringContaining(
+            "[main/sessions/main/repeat#L2] User: The preferred editor is Nova",
+          ),
+        }),
+      ]);
+      const rollback = await runSessionBackfill({ agentId: "main", workspaceDir, rollback: true });
+      expect(rollback.rollback).toEqual({ removedDiaryEntries: 0, removedStagedEntries: 3 });
+      await manager.sync?.({ reason: "test", force: true });
+      await expect(manager.search("preferred editor Nova")).resolves.toEqual([]);
+    } finally {
+      await manager.close?.();
+    }
     await expect(fs.stat(corpusPath)).rejects.toMatchObject({ code: "ENOENT" });
     expect((await runBackfill(workspaceDir, { apply: true })).candidateCount).toBe(3);
     expect(await fs.readFile(corpusPath, "utf8")).toBe(corpus);

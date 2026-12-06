@@ -18,6 +18,13 @@ guide](/plugins/sdk-migration/sqlite-async). The final compatibility day is
 a Plugin SDK major version. The tables cover every affected member and its
 awaited or prepared replacement.
 
+## Memory settings navigation
+
+In `openclaw/plugin-sdk/control-ui`, use
+`ControlUiSettingsContext.navigate("overview")` instead of `navigate("dreams")`.
+The deprecated `"dreams"` destination still opens Memory Overview for existing
+plugins. It does not restore the retired Dreaming page or its controls.
+
 ## Memory flush model selection
 
 Remove `model` from plans returned by `flushPlanResolver` or

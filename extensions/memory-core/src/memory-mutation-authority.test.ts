@@ -193,7 +193,7 @@ describe("memory mutation authority at durable effects", () => {
       maxEntries: SHORT_TERM_LOCK_MAX_ENTRIES,
     });
     expect(await locks.lookup(memoryCoreWorkspaceStateKey(backfillWorkspace))).toBeUndefined();
-    const corpusPath = path.join(backfillWorkspace, "memory/.session-backfill/2026-01-02.txt");
+    const corpusPath = path.join(backfillWorkspace, "memory/.session-backfill/2026-01-02.md");
     const origins = () =>
       listMemoryEntryOrigins({ agentId: "main", sessionIds: ["backfill-source"] });
     await expect(read(corpusPath)).rejects.toMatchObject({ code: "ENOENT" });
@@ -205,7 +205,7 @@ describe("memory mutation authority at durable effects", () => {
       stagedEntries: 1,
     });
     expect(
-      await read(path.join(backfillWorkspace, "memory/.session-backfill/2026-01-02.txt")),
+      await read(path.join(backfillWorkspace, "memory/.session-backfill/2026-01-02.md")),
     ).toContain("Always use green tea for the weekly review.");
     expect(await locks.lookup(memoryCoreWorkspaceStateKey(backfillWorkspace))).toBeUndefined();
   });

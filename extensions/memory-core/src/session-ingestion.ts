@@ -29,6 +29,10 @@ import {
 } from "./session-ingestion-state.js";
 
 export const SESSION_CORPUS_RELATIVE_DIR = "memory/.session-backfill";
+
+export function sessionBackfillCorpusPath(day: string): string {
+  return `${SESSION_CORPUS_RELATIVE_DIR}/${day}.md`;
+}
 export const LEGACY_SESSION_CORPUS_RELATIVE_DIR = "memory/.dreams/session-corpus";
 export const SESSION_INGESTION_MAX_MESSAGES_PER_BATCH = 240;
 const SESSION_INGESTION_MAX_MESSAGES_PER_FILE = 80;
@@ -592,11 +596,8 @@ export async function appendSessionCorpusLines(params: {
     entry.existingCorpusLine ? [] : [entry.rendered],
   );
   if (appends.length) {
-    const absolutePath = path.join(
-      params.workspaceDir,
-      SESSION_CORPUS_RELATIVE_DIR,
-      `${params.day}.txt`,
-    );
+    // The ordinary workspace memory index reads this journal-owned corpus as Markdown.
+    const absolutePath = path.join(params.workspaceDir, sessionBackfillCorpusPath(params.day));
     const content = appends.join("\n") + "\n";
     const files = getMemoryWorkspaceMaintenance(params.workspaceDir);
     const assertCurrent = captureMemoryMutationAuthority();
