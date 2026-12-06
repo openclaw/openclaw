@@ -1016,7 +1016,7 @@ describe("gateway server cron", () => {
   registerCronRepairCases(() => caseDir, startCronClient, sendCronAnnouncePayloadStrictMock);
 
   test.for(["success", "error"] as const)(
-    "sends an owner-topic failure notice once while the same failure repeats (turn %s)",
+    "sends one owner-topic repair, then one alert when the failure repeats (turn %s)",
     { timeout: 45_000 },
     async (outcome, { signal }) => {
       testState.cronEnabled = true;
@@ -1097,25 +1097,25 @@ describe("gateway server cron", () => {
           MessageThreadId: 42,
           BodyForAgent: expect.stringContaining("Automation repair request from the scheduler"),
         });
-
-        // The same failure while the owner turn works is not raised again.
-        await run(jobId);
-        const pending = await request("cron.get", { id: jobId });
-        expect(pending.ok).toBe(true);
-        expect(pending.payload).toMatchObject({
-          state: { consecutiveErrors: 3, lastFailureNotificationDeliveryStatus: "not-requested" },
-        });
         expect(sendCronAnnouncePayloadStrictMock).not.toHaveBeenCalled();
-        expect(gatewayReplyMock).toHaveBeenCalledOnce();
-        expect(cronIsolatedRun).toHaveBeenCalledTimes(3);
+        expect(cronIsolatedRun).toHaveBeenCalledTimes(2);
       } finally {
         finishRepairTurn.resolve();
       }
       expect(chatDelivery).not.toHaveBeenCalled();
       chatDelivery.mockRestore();
-      // The owner turn was the user's notice: the same failure stays quiet until its daily reminder.
+      await vi.waitFor(async () => {
+        const settled = await request("cron.get", { id: jobId });
+        expect(settled.payload).toMatchObject({
+          state: { lastFailureNotificationDeliveryStatus: "delivered" },
+        });
+      });
+      // The repair did not work: the next failure alerts the user once, then the same failure
+      // stays quiet until its daily reminder.
       await run(jobId);
-      expect(sendCronAnnouncePayloadStrictMock).not.toHaveBeenCalled();
+      expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce();
+      await run(jobId);
+      expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce();
       expect(gatewayReplyMock).toHaveBeenCalledOnce();
     },
   );
